@@ -15,10 +15,11 @@ let added (m : inout mutable map) (s : inout mutable set) (sp : inout mutable sl
   let b = Pia.Mem.SparseHash.insert s sp 9? in
   Ok (a && b)
 
-(* Expected: a's insert is rewritten, and b's, a set's, is not.
+(* Expected: a's insert is rewritten, and b's, a set's, is not; the later
+   rule sparse-takes-no-slab then drops a's slab.
 // CHECK: {{.*}}:14:3: [insert-gives-spot]
 // CHECK-NOT: insert-gives-spot
 // NONE-NOT: {{.}}
-// MIGRATED: let _, a = Pia.Mem.SparseHash.insert m sp 2 20? in
+// MIGRATED: let _, a = Pia.Mem.SparseHash.insert m 2 20? in
 // MIGRATED: let b = Pia.Mem.SparseHash.insert s sp 9? in
 *)

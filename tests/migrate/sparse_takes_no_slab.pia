@@ -1,0 +1,48 @@
+(* Migration rule sparse-takes-no-slab (ADR 0100, amended, piac
+   0.1.0+990): Pia.Mem.SparseHash's map owns its slab, so its calls drop
+   the slab argument: `insert m sp k v` becomes `insert m k v`, and the
+   same for erase, take, consume, move and an entry's update. A set's
+   `insert s sp x` has as many arguments as a map's new insert, and
+   with_capacity as many as before, so both are left for the type checker.
+   The rule reads the syntax only, so this needs no interfaces.
+// RUN: cp %s %t.pia
+// RUN: not piac migrate --check --from=0.1.0+985 %t.pia | FileCheck %s
+// RUN: piac migrate --from=0.1.0+985 %t.pia
+// RUN: piac migrate --check --from=0.1.0+985 %t.pia | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t.pia
+*)
+
+let uses (m : inout mutable map) (s : inout mutable set) (sp : inout mutable slab) (d : inout mutable u8) : result bool oom =
+  let e, a = Pia.Mem.SparseHash.insert m sp 2 20? in
+  let b = Pia.Mem.SparseHash.erase m sp 2 in
+  let y = Pia.Mem.SparseHash.take m sp 3 in
+  let z = Pia.Mem.SparseHash.consume m sp 4 in
+  let w = Pia.Mem.SparseHash.move m sp 5 d in
+  Pia.Mem.SparseHash.update m sp 6 { key = 7; val = 8 }?;
+  Pia.Mem.SparseHash.update m 7 { val = 9 };
+  let c = Pia.Mem.SparseHash.insert s sp 9? in
+  let f = Pia.Mem.SparseHash.erase s sp 9 in
+  let g = Pia.Mem.SparseHash.erase m 2 in
+  Ok (a && b && c && f && g && w)
+
+(* Expected: the six map calls and the set's erase with a slab are
+   rewritten; the set's insert, the value update and the new erase are not.
+// CHECK: {{.*}}:16:42: [sparse-takes-no-slab]
+// CHECK: {{.*}}:17:38: [sparse-takes-no-slab]
+// CHECK: {{.*}}:18:37: [sparse-takes-no-slab]
+// CHECK: {{.*}}:19:40: [sparse-takes-no-slab]
+// CHECK: {{.*}}:20:37: [sparse-takes-no-slab]
+// CHECK: {{.*}}:21:31: [sparse-takes-no-slab]
+// CHECK: {{.*}}:24:38: [sparse-takes-no-slab]
+// CHECK-NOT: sparse-takes-no-slab
+// NONE-NOT: {{.}}
+// MIGRATED: let e, a = Pia.Mem.SparseHash.insert m 2 20? in
+// MIGRATED: let b = Pia.Mem.SparseHash.erase m 2 in
+// MIGRATED: let y = Pia.Mem.SparseHash.take m 3 in
+// MIGRATED: let z = Pia.Mem.SparseHash.consume m 4 in
+// MIGRATED: let w = Pia.Mem.SparseHash.move m 5 d in
+// MIGRATED: Pia.Mem.SparseHash.update m 6 { key = 7; val = 8 }?;
+// MIGRATED: Pia.Mem.SparseHash.update m 7 { val = 9 };
+// MIGRATED: let c = Pia.Mem.SparseHash.insert s sp 9? in
+// MIGRATED: let f = Pia.Mem.SparseHash.erase s 9 in
+*)

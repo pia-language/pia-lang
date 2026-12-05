@@ -3,10 +3,21 @@
    flat_sparse_hash_map and flat_sparse_hash_set, records over a type
    parameter, at the u16 and u8 instance the module makes (ADR 0043).
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/sparse_hash.goals
-// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/SparseHash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/SparseHash.pia
 *)
 
 (*
 // CHECK-NOT: failed
-// CHECK: 2192 proved, 0 failed, 0 skipped
+// CHECK: 2316 proved, 0 failed, 0 skipped
 *)

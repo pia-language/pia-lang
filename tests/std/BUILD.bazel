@@ -232,8 +232,8 @@ lit_tests(
         "json_shape_tagged.pia": "large",
         "json_shape_variants.pia": "large",
         # It proves Pia.Mem.SparseHash's records again at its own
-        # instance (ADR 0043): 769 goals, 263 s for 663 of them on the
-        # Linux CI runner but past large's 900 s on the macOS one.
+        # instance (ADR 0043), 346 goals over the default heap; with the
+        # slab a parameter it went past large's 900 s on the macOS runner.
         "sparse_hash_edges.pia": "enormous",
         "time_civil.pia": "large",
     },
@@ -997,10 +997,13 @@ pia_binary(
         "//lib/Pia/Core:order",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
     ],
 )
 

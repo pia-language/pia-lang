@@ -12,6 +12,7 @@ cc_library(
         "rules/InsertGivesSpot.cpp",
         "rules/KeepsLoans.cpp",
         "rules/RecordPatternRest.cpp",
+        "rules/SparseTakesNoSlab.cpp",
         "rules/TypeMakesDistinct.cpp",
     ],
     hdrs = [
