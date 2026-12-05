@@ -16504,19 +16504,33 @@ class Gen {
 
   // After an `if`: a local moved on either branch is moved, or maybe
   // moved, after it. `moved_` holds the else branch's moves.
+  // A linear local moved whole on one branch and destructured on the
+  // other, with every linear part moved out, is consumed on both.
   void mergeMoves(const std::map<BindingPtr, Move> &thenMoves) {
+    std::map<BindingPtr, Move> elseMoves = std::move(moved_);
+    auto partsGone = [&](const BindingPtr &b,
+                         const std::map<BindingPtr, Move> &moves) {
+      if (!isLinear(b->type))
+        return false;
+      moved_ = moves;
+      bool gone = partsConsumed(b, b->type, {});
+      moved_.clear();
+      return gone;
+    };
     std::map<BindingPtr, Move> out;
     for (auto &[b, m] : thenMoves) {
-      auto e = moved_.find(b);
+      auto e = elseMoves.find(b);
       Move merged = m;
-      merged.maybe = m.maybe || e == moved_.end() || e->second.maybe;
-      merged.emptied = m.emptied && (e == moved_.end() || e->second.emptied);
+      merged.maybe = m.maybe || e == elseMoves.end() || e->second.maybe;
+      if (e == elseMoves.end() && !m.maybe && partsGone(b, elseMoves))
+        merged.maybe = false;
+      merged.emptied = m.emptied && (e == elseMoves.end() || e->second.emptied);
       out[b] = merged;
     }
-    for (auto &[b, m] : moved_)
+    for (auto &[b, m] : elseMoves)
       if (!thenMoves.count(b)) {
         Move merged = m;
-        merged.maybe = true;
+        merged.maybe = m.maybe || !partsGone(b, thenMoves);
         out[b] = merged;
       }
     moved_ = std::move(out);

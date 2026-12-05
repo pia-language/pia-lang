@@ -1,0 +1,50 @@
+(* A value that is @linear because a field is, moved whole on one branch
+   and destructured on the other with every linear part moved out, is
+   consumed on both (#921). Leaving a part behind is still an error.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+// CHECK-NOT: linear_branch_parts.pia:{{(1[0-9]|2[0-9]|3[0-3])}}:
+*)
+
+let cell = type { x : u32 } @linear
+let pair = type { a : cell; b : cell }
+
+let eat (c : moved cell) : unit
+= match c with
+  | { x } -> ()
+
+let eat2 (p : moved pair) : unit
+= match p with
+  | { a; b } -> (eat a; eat b)
+
+(* Moved whole on the then branch, destructured on the else branch. *)
+let pick (p : moved pair) (c : bool) : u32
+= if c then (eat2 p; 0)
+  else (match p with | { a; b } -> (eat a; eat b; 1))
+
+(* The other way round. *)
+let pick2 (p : moved pair) (c : bool) : u32
+= if c then (match p with | { a; b } -> (eat a; eat b; 1))
+  else (eat2 p; 0)
+
+(* Arms of a match merge the same way. *)
+let choice = type | Yes | No
+let pick3 (p : moved pair) (c : choice) : u32
+= match c with
+  | Yes -> (eat2 p; 0)
+  | No -> (match p with | { a; b } -> (eat a; eat b; 1))
+
+(* Wrong: the else branch consumes nothing. *)
+(*
+// CHECK: linear_branch_parts.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'p' has the @linear type pair, so it must be consumed on every path out of its scope, by passing it as 'moved' or returning it; it is consumed on only some paths
+*)
+let half (p : moved pair) (c : bool) : u32
+= if c then (eat2 p; 0)
+  else 1
+
+(* Wrong: the else branch leaves a part behind. *)
+(*
+// CHECK: linear_branch_parts.pia:[[@LINE+4]]:29: error: 'b' has the @linear type cell, so it must be consumed on every path out of its scope, by passing it as 'moved' or returning it; nothing consumes it
+*)
+let leak (p : moved pair) (c : bool) : u32
+= if c then (eat2 p; 0)
+  else (match p with | { a; b } -> (eat a; 1))
