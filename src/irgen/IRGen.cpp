@@ -987,8 +987,12 @@ class Gen {
   void collectCall(const Node &n,
                    std::map<std::string, std::vector<size_t>> &byCallee,
                    std::set<std::string> &out, Pending &pending) {
-    if (n.kids[0]->kind == NodeKind::Name) {
-      const std::string &callee = n.kids[0]->text;
+    // `f<u8> x` threads the same arguments as `f x` (#922).
+    const Node *fn = n.kids[0].get();
+    if (fn->kind == NodeKind::Instantiate && !fn->kids.empty())
+      fn = fn->kids[0].get();
+    if (fn->kind == NodeKind::Name) {
+      const std::string &callee = fn->text;
       auto it = byCallee.find(callee);
       if (it == byCallee.end())
         it = byCallee.emplace(callee, threadedArgs(callee)).first;
