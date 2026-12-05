@@ -51,13 +51,20 @@ void collectOperators(const Node &program, OperatorTable &table);
 // Every comment is kept, attached to the node it describes (ADR 0029). With
 // `literate`, the source is a `.pia.md` file: Markdown prose, with code in
 // fenced `pia` blocks.
-NodePtr parseProgram(std::string_view source, Diagnostics &diags,
-                     const OperatorTable &operators, bool literate = false);
+//
+// Never inlined: the compiler benchmark (tools/bench/compiler_bench.py)
+// counts the parse phase as this function's inclusive cost, and ThinLTO in
+// CI's optimised build (#893) inlined it away, which left the phase at zero.
+[[gnu::noinline]] NodePtr parseProgram(std::string_view source,
+                                       Diagnostics &diags,
+                                       const OperatorTable &operators,
+                                       bool literate = false);
 
 // The same, with the prelude's operators and those the program declares:
 // when it declares any, it is parsed again with them.
-NodePtr parseProgram(std::string_view source, Diagnostics &diags,
-                     bool literate = false);
+[[gnu::noinline]] NodePtr parseProgram(std::string_view source,
+                                       Diagnostics &diags,
+                                       bool literate = false);
 
 // The same, for REPL cells: a top-level expression may be any expression,
 // such as `1 + 2` or `count <- 7`, where a file allows only a metaprogram's
