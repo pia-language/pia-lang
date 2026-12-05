@@ -3951,7 +3951,7 @@ class Gen {
       r = throughRef(rhs, *r);
       if (!r)
         return std::nullopt;
-      R l = genExpr(lhs, litType(r->type));
+      R l = genExpr(lhs, exactBeside(lhs, litType(r->type)));
       if (!l) return std::nullopt;
       return std::make_pair(*l, *r);
     }
@@ -3982,7 +3982,37 @@ class Gen {
       if (const sema::FuncSig *sig = recordOpSig(op, rt))
         if (sig->params.size() == 2)
           want = sig->params[1].type;
-    return want;
+    return exactBeside(rhs, want);
+  }
+
+  // The type a literal beside a value of type `t` takes. In a contract,
+  // whose arithmetic is exact, an integer literal that does not fit `t` is
+  // an `int`, so `2^128 * result` and `result * result <= 65025` with a u8
+  // `result` mean what they say (#934); the other side then joins `int`.
+  // A literal that fits keeps `t`, so ordinary contracts keep their
+  // encoding.
+  Type exactBeside(const Node &lit, Type t) {
+    if (!contract_ || !mlir::isa_and_nonnull<IntType>(t))
+      return t;
+    bool neg = lit.kind == NodeKind::Neg && lit.kids.size() == 1;
+    const Node &k = neg ? *lit.kids[0] : lit;
+    if (k.kind != NodeKind::IntLit || floatSuffix(k.text))
+      return t;
+    auto v = sema::parseIntLiteral(k.text);
+    if (v) {
+      if (!v->suffix.empty())
+        return t;
+      llvm::APInt x = neg ? -v->value : v->value;
+      if (mlir::cast<IntType>(t).contains(x))
+        return t;
+      return UnboundedIntType::get(&ctx_);
+    }
+    // Too large for a 128-bit literal: decimal digits are read exactly as
+    // an `int` (see genExprOf); anything else stays an error.
+    for (char c : k.text)
+      if (!syntax::isDigitSeparator(c) && (c < '0' || c > '9'))
+        return t;
+    return UnboundedIntType::get(&ctx_);
   }
 
   // The name of the function an operator on a record calls: `eq_<t>` for

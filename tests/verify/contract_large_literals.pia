@@ -1,0 +1,32 @@
+(* An integer literal in a contract that does not fit the type of the value
+   beside it is an exact `int`, since contract arithmetic is exact (#934).
+   Before, it took that value's type and was rejected: "invalid integer
+   literal" past 128 bits, "1000 does not fit in u8" below that.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+(* Past 128 bits, on the left of `result`. *)
+let huge (x : u8) : u8
+  ensures 340282366920938463463374607431768211456 * result >= 0
+= x
+
+(* Too large for u8, on either side, and negative. *)
+let square (x : u8) : u8
+  ensures result * result <= 65025
+  ensures 1000 * result <= 255000
+  ensures -300 * result <= 0
+= x
+
+(* The literal keeps its value, so a false bound still fails. *)
+let wrong (x : u8) : u8
+  ensures 1000 * result < 1000
+= x
+
+(* Expected report, in order.
+// CHECK: contract_large_literals.pia:10:3: proved: the postcondition holds
+// CHECK: contract_large_literals.pia:15:3: proved: the postcondition holds
+// CHECK: contract_large_literals.pia:16:3: proved: the postcondition holds
+// CHECK: contract_large_literals.pia:17:3: proved: the postcondition holds
+// CHECK: contract_large_literals.pia:22:3: failed: the postcondition holds
+// CHECK: 4 proved, 1 failed, 0 skipped
+*)
