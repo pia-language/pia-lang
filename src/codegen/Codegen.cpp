@@ -3036,17 +3036,23 @@ void eraseContracts(mlir::ModuleOp module) {
   // A generic's proof over sorts (ADR 0043) is for the verifier only.
   for (auto f : llvm::make_early_inc_range(module.getOps<mlir::func::FuncOp>()))
     if (f->hasAttr("pia.generic_proof")) f.erase();
+  // A module's lookupSymbol scans all its operations, and the walks below
+  // look up the callee of every call, many times over: in a file of a few
+  // hundred functions, that was most of this function's time (#878). The
+  // tables index the functions as they stand, and are made again after the
+  // imports are renamed.
+  std::optional<mlir::SymbolTable> table(std::in_place, module);
   // A constant of `Target` used in code, such as `Target.page_size`, is the
   // value its model gives for the target compiled for (ADR 0049): the
   // model's definition is a constant, which takes the call's place.
   module.walk([&](mlir::func::CallOp call) {
-    auto f = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    auto f = table->lookup<mlir::func::FuncOp>(call.getCallee());
     if (!f)
       return;
     auto of = f->getAttrOfType<mlir::StringAttr>("pia.target_value");
     if (!of)
       return;
-    auto def = module.lookupSymbol<mlir::func::FuncOp>(of.getValue());
+    auto def = table->lookup<mlir::func::FuncOp>(of.getValue());
     if (!def || def.getBody().empty())
       return;
     auto ret = mlir::dyn_cast<mlir::func::ReturnOp>(
@@ -3103,10 +3109,12 @@ void eraseContracts(mlir::ModuleOp module) {
     f.setPrivate();
     f->removeAttr(PiaDialect::getImportAttrName());
   }
+  // Nothing below adds, erases or renames a function until the last loop.
+  table.emplace(module);
   // Lemmas and spec functions exist only for the verifier: calls to them,
   // and the functions themselves, are erased (docs/codegen.md).
   auto isLemma = [&](mlir::func::CallOp call) {
-    auto f = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    auto f = table->lookup<mlir::func::FuncOp>(call.getCallee());
     return f && f->hasAttr(PiaDialect::getLemmaAttrName());
   };
   llvm::SmallVector<mlir::Operation *> statements;
@@ -3160,7 +3168,7 @@ void eraseContracts(mlir::ModuleOp module) {
       if (mlir::isa<StoreOp>(in))
         w = true;
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(in)) {
-        auto f = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+        auto f = table->lookup<mlir::func::FuncOp>(call.getCallee());
         bool spec = f && (f->hasAttr(PiaDialect::getSpecAttrName()) ||
                           f->hasAttr(PiaDialect::getLemmaAttrName()));
         bool buffers = llvm::any_of(call.getOperandTypes(), [](Type t) {
@@ -3225,8 +3233,7 @@ void eraseContracts(mlir::ModuleOp module) {
       if (mlir::isa<ErasedOp>(op)) return;
       if (!llvm::all_of(op->getResultTypes(), isSpecOnly)) return;
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
-        if (!specCallee(
-                module.lookupSymbol<mlir::func::FuncOp>(call.getCallee())))
+        if (!specCallee(table->lookup<mlir::func::FuncOp>(call.getCallee())))
           return;
       spec.push_back(op);
     });
@@ -3261,7 +3268,7 @@ void eraseContracts(mlir::ModuleOp module) {
       // that only a contract read, is dead too.
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
         if (call->use_empty() && call.getNumResults() > 0)
-          if (auto f = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee()))
+          if (auto f = table->lookup<mlir::func::FuncOp>(call.getCallee()))
             if (f->hasAttr(PiaDialect::getSpecAttrName()))
               dead.insert(op);
       // An unused region op, such as the `scf.if` of a `match` in a
@@ -3279,8 +3286,7 @@ void eraseContracts(mlir::ModuleOp module) {
               mlir::isa<LoadOp, ErasedOp>(in) || mlir::isMemoryEffectFree(in))
             return mlir::WalkResult::advance();
           if (auto call = mlir::dyn_cast<mlir::func::CallOp>(in))
-            if (auto f =
-                    module.lookupSymbol<mlir::func::FuncOp>(call.getCallee()))
+            if (auto f = table->lookup<mlir::func::FuncOp>(call.getCallee()))
               if (f->hasAttr(PiaDialect::getSpecAttrName()))
                 return mlir::WalkResult::advance();
           pure = false;
@@ -3320,7 +3326,7 @@ void eraseContracts(mlir::ModuleOp module) {
                in->hasAttr(PiaDialect::getSpecAttrName()) ||
                in->hasAttr(PiaDialect::getAxiomAttrName())))
       return;
-    auto f = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    auto f = table->lookup<mlir::func::FuncOp>(call.getCallee());
     if (f && f->hasAttr(PiaDialect::getSpecAttrName()) &&
         call->getNumResults() > 0 &&
         llvm::all_of(call->getResultTypes(),

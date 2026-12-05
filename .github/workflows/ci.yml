@@ -331,7 +331,7 @@ jobs:
             rm -rf "$objects"
             mkdir -p "$objects"
             bazel build --config=ci --config=release --config=macos_lto \
-              "--linkopt=-Wl,-object_path_lto,$objects" "//tools/$tool"
+              --define=pia_lto_objects=1 "--define=PIA_LTO_OBJECTS=$objects" "//tools/$tool"
             dsymutil "bazel-bin/tools/$tool/$tool" -o "$debug/$tool.dSYM"
           done
 

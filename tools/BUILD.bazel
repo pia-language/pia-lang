@@ -1,1 +1,9 @@
 # Shared Starlark for the toolchain: copts.bzl and link.bzl.
+
+# `--define=pia_lto_objects=1 --define=PIA_LTO_OBJECTS=<dir>`: the tools keep
+# their ThinLTO objects in <dir>, for dsymutil (tools/link.bzl).
+config_setting(
+    name = "lto_objects",
+    define_values = {"pia_lto_objects": "1"},
+    visibility = ["//visibility:public"],
+)

@@ -64,8 +64,8 @@
    eight `vpmulld` on `ymm`s, with no load or store of an accumulator.
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Simd.pia
-// RUN: piac --verify --proof-cache=%t/pc --iface-path=%t %s | FileCheck %s
-// RUN: piac --emit=asm -O2 --target=arm64-apple-macosx14.0.0 --cpu=apple-m1 --proof-cache=%t/pc --iface-path=%t -o %t/arm.s %s
+// RUN: piac --emit=asm -O2 --target=arm64-apple-macosx14.0.0 --cpu=apple-m1 --proof-cache=%t/pc --report=%t/goals --iface-path=%t -o %t/arm.s %s
+// RUN: FileCheck %s < %t/goals
 // RUN: FileCheck --check-prefix=NEON %s < %t/arm.s
 // RUN: grep -c fmla.4s %t/arm.s | FileCheck --check-prefix=FMAS %s
 // RUN: grep -c "	mla.4s" %t/arm.s | FileCheck --check-prefix=MLAS %s

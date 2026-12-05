@@ -1,0 +1,27 @@
+(* Two buffers reached through one value are apart when their paths part
+   at fields that each hold their slices alone: a lease, or a linear
+   record holding a record of buffers, such as a slab built from leases.
+   So a map may pass its keys, held by a lease, and its slab, held by a
+   linear box, to one kernel. A plain record of buffers holds nothing
+   alone, so the same call through one is an error.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let held = let (r : region) => type { slot : borrowed(r) mutable [i32]; i : u32 } @linear
+let pair = let (r : region) => type { a : borrowed(r) mutable [i32]; b : borrowed(r) mutable [i32] }
+let boxed = let (r : region) => type { p : pair r; i : u32 } @linear
+let table = let (r : region) => type { keys : held r; sb : boxed r }
+let loose = let (r : region) => type { keys : held r; p : pair r }
+
+let write (x : borrowed inout mutable [i32]) (q : inout mutable pair) : unit = ()
+
+(* A lease's buffer and a linear box's record of buffers: apart. *)
+let owned (r : region) (t : inout mutable table r) : unit = write t.keys.slot t.sb.p
+
+(* Wrong: the record of buffers is not held alone. *)
+let shared (r : region) (t : inout mutable loose r) : unit = write t.keys.slot t.p
+
+(*
+// CHECK-NOT: owned_records_apart.pia:{{1[0-9]}}:
+// CHECK: owned_records_apart.pia:22:80: error: the arguments for 'x' and 'q' of 'write' may share storage
+*)

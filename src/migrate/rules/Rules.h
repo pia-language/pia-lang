@@ -26,6 +26,10 @@ Rule insertGivesSpot();
 // ADR 0112: a record pattern names every field, or ends with `; _`.
 Rule recordPatternRest();
 
+// ADR 0100, amended: Pia.Mem.SparseHash's calls take no slab; the map
+// takes its allocators once, at construction.
+Rule sparseTakesNoSlab();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H
