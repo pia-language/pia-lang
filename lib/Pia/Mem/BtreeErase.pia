@@ -61,6 +61,24 @@ interface Erases = sig
     ensures result = Pia.Mem.Btree.has (old keys) (old cnt) llive x
     ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) llive z
     ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) llive z && Pia.Mem.Map.equiv x z = false ==> Pia.Mem.Btree.has keys cnt llive z
+  (** The leaf whose range holds x, by one descent from the root. *)
+  let pool_leaf : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (st : [usize]) -> (x : k) -> usize
+    requires len st = 5
+    requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+    ensures result < len cnt && llive.[result] && Pia.Mem.Btree.within llo llop lhi lhop result x
+  (** Takes x out of leaf l, whose range holds x; true when it had x. Only the leaves' keys, counts and values change. *)
+  let pool_del_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (vals : borrowed inout mutable [v]) -> (st : [usize]) -> (l : usize) -> (x : k) -> bool
+    requires len st = 5 && len vals = len keys
+    requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+    requires len cnt <= 4294967295 && len keys = 8 * len cnt
+    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+    requires l < len cnt && llive.[l] && Pia.Mem.Btree.within llo llop lhi lhop l x
+    ensures len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals)
+    ensures Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+    ensures Pia.Mem.Btree.has keys cnt llive x = false
+    ensures result = Pia.Mem.Btree.has (old keys) (old cnt) llive x
+    ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) llive z
+    ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) llive z && Pia.Mem.Map.equiv x z = false ==> Pia.Mem.Btree.has keys cnt llive z
   (** Takes x out of the tree st names, if it has it; true when it did. Only the leaves' keys, counts and values change. *)
   let pool_del : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (vals : borrowed inout mutable [v]) -> (st : [usize]) -> (x : k) -> bool
     requires len st = 5 && len vals = len keys
@@ -119,6 +137,11 @@ interface Erases = sig
     ensures Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
   (** Walks up from the leaf whose range holds x, fixing each internal node left under half full, at most 64 levels. *)
   let climb : (k : type where Pia.Core.Order.Ord k) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : [usize]) -> (ipar : borrowed inout mutable [u32]) -> (ilo : borrowed inout mutable [k]) -> (ilop : [bool]) -> (ihi : borrowed inout mutable [k]) -> (ihop : borrowed inout mutable [bool]) -> (ilive : borrowed inout mutable [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : borrowed inout mutable [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (st : [usize]) -> (x : k) -> unit
+    requires len st = 5
+    requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+    ensures Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+  (** Walks up from internal node n, fixing each node left under half full, and stops at the first that needs nothing (or after 64 levels). *)
+  let climb_from : (k : type where Pia.Core.Order.Ord k) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : [usize]) -> (ipar : borrowed inout mutable [u32]) -> (ilo : borrowed inout mutable [k]) -> (ilop : [bool]) -> (ihi : borrowed inout mutable [k]) -> (ihop : borrowed inout mutable [bool]) -> (ilive : borrowed inout mutable [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : borrowed inout mutable [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (st : [usize]) -> (n : usize) -> unit
     requires len st = 5
     requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
     ensures Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
@@ -226,6 +249,16 @@ let leaf_del (k : type where Pia.Core.Order.Ord k) (v : type) (keys : borrowed i
      Pia.Mem.Btree.alone keys cnt lpar llo llop lhi lhop llive l x;
      false)
 
+(* The leaf whose range holds x, found by one descent from the root. *)
+let pool_leaf (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (st : [usize]) (x : k) : usize
+  requires len st = 5
+  requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+  ensures result < len cnt && llive.[result] && Pia.Mem.Btree.within llo llop lhi lhop result x
+= Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
+  let root = st.[0] in
+  if st.[1] = 1 then (assert (Pia.Mem.Btree.within llo llop lhi lhop root x); root)
+  else (assert (Pia.Mem.Btree.within ilo ilop ihi ihop root x); Pia.Mem.Btree.seek seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive root x)
+
 (* Takes x out of the tree st names, if it has it; true when it did. Only
    the leaves' keys, counts and values change. *)
 let pool_del (k : type where Pia.Core.Order.Ord k) (v : type) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : borrowed inout mutable [k]) (cnt : borrowed inout mutable [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (vals : borrowed inout mutable [v]) (st : [usize]) (x : k) : bool
@@ -238,9 +271,25 @@ let pool_del (k : type where Pia.Core.Order.Ord k) (v : type) (seps : [k]) (kids
   ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) llive z
   ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) llive z && Pia.Mem.Map.equiv x z = false ==> Pia.Mem.Btree.has keys cnt llive z
 = Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
-  let root = st.[0] in
-  let l = if st.[1] = 1 then (assert (Pia.Mem.Btree.within llo llop lhi lhop root x); root)
-          else (assert (Pia.Mem.Btree.within ilo ilop ihi ihop root x); Pia.Mem.Btree.seek seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive root x) in
+  let l = pool_leaf seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st x in
+  pool_del_in seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st l x
+
+(* Takes x out of leaf l, the leaf whose range holds x, in the tree st
+   names; true when it had x. Only the leaves' keys, counts and values
+   change. *)
+let pool_del_in (k : type where Pia.Core.Order.Ord k) (v : type) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : borrowed inout mutable [k]) (cnt : borrowed inout mutable [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (vals : borrowed inout mutable [v]) (st : [usize]) (l : usize) (x : k) : bool
+  requires len st = 5 && len vals = len keys
+  requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+  requires len cnt <= 4294967295 && len keys = 8 * len cnt
+  requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+  requires l < len cnt && llive.[l] && Pia.Mem.Btree.within llo llop lhi lhop l x
+  ensures len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals)
+  ensures Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+  ensures Pia.Mem.Btree.has keys cnt llive x = false
+  ensures result = Pia.Mem.Btree.has (old keys) (old cnt) llive x
+  ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) llive z
+  ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) llive z && Pia.Mem.Map.equiv x z = false ==> Pia.Mem.Btree.has keys cnt llive z
+= Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
   let r = leaf_del keys cnt lpar llo llop lhi lhop llive vals l x in
   Pia.Mem.BtreeInsert.inner_keys seps kids deg ht ipar ilo ilop ihi ihop ilive (old keys) (old cnt) keys cnt lpar llo llop lhi lhop llive;
   Pia.Mem.BtreeInsert.pool_ok_by seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
@@ -405,11 +454,24 @@ let climb (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutable [
     (let root = st.[0] in
      assert (Pia.Mem.Btree.within ilo ilop ihi ihop root x);
      let l = Pia.Mem.Btree.seek seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive root x in
-     let n : mutable usize = lpar.[l] in
-     for i in 0 .. 64
-       invariant Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
-     do n <- fix_inner seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st n
-     done)
+     climb_from seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st lpar.[l])
+
+(* Walks up from internal node n, fixing each node left under half full,
+   and stops at the first that needs nothing (or after 64 levels). *)
+let climb_from (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutable [k]) (kids : borrowed inout mutable [u32]) (deg : borrowed inout mutable [usize]) (ht : [usize]) (ipar : borrowed inout mutable [u32]) (ilo : borrowed inout mutable [k]) (ilop : [bool]) (ihi : borrowed inout mutable [k]) (ihop : borrowed inout mutable [bool]) (ilive : borrowed inout mutable [bool]) (keys : [k]) (cnt : [usize]) (lpar : borrowed inout mutable [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (st : [usize]) (n : usize) : unit
+  requires len st = 5
+  requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+  ensures Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+= let at : mutable usize = n in
+  let i : mutable usize = 0 in
+  while i < 64 && at < len deg
+    invariant i <= 64
+    invariant Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+    decreases 64 - i
+  do
+    at <- fix_inner seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st at;
+    i <- i + 1
+  done
 
 (* Takes x out of the tree st names, if it has it, and rebalances the
    leaf it came from; true when it had x. *)
@@ -426,9 +488,13 @@ let pool_erase (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed
   ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z && Pia.Mem.Map.equiv x z = false ==> Pia.Mem.Btree.has keys cnt llive z
 = Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
   let dd : mutable [usize; 1] = zeros in
-  let r = pool_del seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st x in
-  rebalance_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st dd.[0 .. 1] x;
-  climb seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st x;
+  let l = pool_leaf seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st x in
+  let p : usize = lpar.[l] in
+  let r = pool_del_in seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st l x in
+  (if st.[1] = 1 then dd.[0] <- len llive
+   else rebalance seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st dd.[0 .. 1] l);
+  (if st.[1] = 1 then ()
+   else climb_from seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st p);
   Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
   let d = dd.[0] in
   let f = st.[3] in
