@@ -22,17 +22,25 @@ Today none of that holds:
 
 ## Decision
 
-### 1. `Pia.Text.string`: a UTF-8 lease, given back to the allocator it came from
+### 1. `Pia.Text.string`: small strings inline, larger ones in cache-sized buffers
+
+Dean (2026-12-05): "What I do want is a string with the small-buffer optimisation and a minimum buffer length that's cache friendly. Cache-line and multi-layer cache awareness is going to be important for sizing the buffers, and for concatenation to be smart about whether it uses a tree node or just appends to a sized buffer that's not filled yet."
 
 ```ocaml
-let string = let (r : region) => type { bytes : Pia.Mem.Pool.lease u8 r; len : usize } @linear
+let string = let (r : region) => type
+  | Inline of { bytes : [u8; inline_max]; len : u8{0..inline_max} }
+  | Held of { bytes : Pia.Mem.Pool.lease u8 r; len : usize }   (* capacity = len bytes.slot *)
+  @linear
 ```
 
-- **What it holds.** `bytes.slot.[0 .. len]` is valid UTF-8 (`Pia.Core.Utf8.valid`), the invariant `ok s`. `view s` lends it as a `str`, `borrowed(s)`, with no copy.
-- **Making one.** `copy a w ?` takes `len w` bytes from `a`, any `Freeing a u8 r`, and copies the `str` `w` in. It fails only with `OutOfMemory`.
-- **Giving it back.** `free a s` gives `s.bytes` back to `a`, and requires that `a` is the allocator it came from (`s.bytes.owner = owner a`), as `give` does. A string is `@linear`, so one that is neither freed nor moved into something that will free it is a compile error, not a leak. That is the strongest guarantee, and it costs nothing at run time.
-- **Comparing and hashing** go by content: `Eq` and `Hash` instances over `view s`, with the same hash as the `str` (section 3).
-- **Why a lease and not a vec.** A string does not hold an allocator, so it is a part of whatever holds the allocator: a map's keys all come from the map's one allocator, as its tables do. That is how ADR 0100's `lease` already works, and why `string` is linear like it. A standalone string that grows, the C++ `std::string`, is a container that holds its allocator; it is not planned: text made of pieces is a concatenation tree that is flattened into a `string` when it must be contiguous (Dean, 2026-12-05; its own ADR).
+- **The value is 32 bytes**, so two strings share a 64-byte line and four a 128-byte one (`Target.cache_line`, [ADR 0049](0049-targets-are-theories.md)). That leaves `inline_max = 30` bytes inline after the tag and the length. Most words, identifiers and header names fit, so they need no allocation at all. The variant's tag lives in the value's layout ([ADR 0030](0030-published-object-layouts.md)), and the published layout is the same on both targets.
+- **A held buffer is never smaller than a cache line, and always a whole number of lines.** It is aligned to a line, so a string's bytes never straddle a line they do not fill. Above that, capacities follow the heap's size classes, which `Pia.Mem.Heap` lays out by the target's cache levels: line multiples up to a fraction of L1, then L2-sized steps, then whole pages. `Pia.Target` gains the cache facts this needs, `l1d_bytes` and `l2_bytes` beside `cache_line`, as an amendment to ADR 0049 with each target's values. Sizing is a function of these facts, `capacity_for n`, proved monotone and at least `n`. It is not a table tuned to a benchmark.
+- **What it holds.** The first `len` bytes are valid UTF-8 (`Pia.Core.Utf8.valid`), the invariant `ok s`. `view s` lends them as a `str`, `borrowed(s)`, with no copy, in either form.
+- **Making one.** `copy a w ?` copies the `str` `w` inline when it fits, and otherwise into a buffer of `capacity_for (len w)` bytes from `a`, any `Freeing a u8 r`. It fails only with `OutOfMemory`, and never when `w` fits inline.
+- **Appending fills spare room, and never moves bytes.** `append a s w` writes `w` into the room left in `s`'s buffer (inline or held) when it fits, and keeps it valid UTF-8. When `w` does not fit, the string is not reallocated and copied. Joining it to `w` makes a node of a concatenation tree instead, the type that Dean asked for to carry text that need not be contiguous, such as text read from network buffers. That type, its balance, the point at which a node is better than an append, and `flatten`, which copies a tree once into one `string`, are their own ADR. This one fixes only that `string` never grows by copying.
+- **Giving it back.** `free a s` gives a held buffer back to `a`, and requires that `a` is the allocator it came from (`s.bytes.owner = owner a`), as `give` does. An inline string gives back nothing, and `free` compiles to nothing for it. A string is `@linear` either way, so one that is neither freed nor moved into something that will free it is a compile error, not a leak. That is the strongest guarantee, and it costs nothing at run time.
+- **Comparing and hashing** go by content: `Eq` and `Hash` instances over `view s`, with the same hash as the `str` (section 3), so the two forms of the same text are equal.
+- **Why a lease and not a vec.** A string does not hold an allocator, so it is a part of whatever holds the allocator: a map's keys all come from the map's one allocator, as its tables do. That is how ADR 0100's `lease` already works, and why `string` is linear like it.
 
 ### 2. `Release a t`: what a container calls to give back what an element holds
 
@@ -99,8 +107,8 @@ The showcase reads its input in chunks, splits it into words, lowercases each wo
 
 - **Strongest guarantee by default.** A string is linear, so not giving it back is a compile error. Every container requires `Release` of what it holds, and proves that its allocator holds exactly its tables and its elements, so `free` provably leaks nothing. Nothing about this is opt-in.
 - **Deferred steps, and what ships without them:**
-  - **Text built from pieces.** A `string` is made whole by `copy` and does not grow, which is everything count-words and map keys need. Dean chose a fixed `string` on a decision card (2026-12-05), and then set the direction for the rest (2026-12-05): "Growable text/strings are a performance minefield. I'm more keen to think about the concept of concatenation trees of strings that can be flattened. This type will be important for text coming in from buffers on the network where the text doesn't need to be contiguous all the time." So there is no growable string type. Text assembled from pieces is a concatenation tree, designed in its own ADR.
-  - **Small-string inline storage** (keys of up to 15 bytes kept in the table). It is an optimisation, and nothing ships weaker without it.
+  - **Concatenation trees** (Dean, 2026-12-05: "Growable text/strings are a performance minefield. I'm more keen to think about the concept of concatenation trees of strings that can be flattened."). Without them, a `string` appends only into the room its buffer has left, and joining two strings that do not fit is `copy` into a new one. That is everything count-words and map keys need, and nothing named `string` claims more. The trees are their own ADR, next after this one.
+  - **The cache facts on targets other than arm64 macOS and x86_64 Linux** come with those targets.
   - **The sparse hash map and the B+ tree** on these rules (section 5), in their own threads and PRs, for 0.1.1 as well.
 - **No workarounds in public APIs.** One allocator per map, taken at construction. A string takes the allocator it comes from to be made and freed, as a lease does, because it is a part of the container that holds that allocator, not a container. Lookups take the key's borrowed form through a concept, not a stand-in parameter.
 - **Benchmarks do like-for-like work.** Section 6: empty, not presized, every word copied in, everything freed, build times reported.
@@ -110,7 +118,7 @@ The showcase reads its input in chunks, splits it into words, lowercases each wo
 Each step is a PR, with tests in `tests/std` and `tests/verify`, docs and skills updated as it lands. Steps 2 to 4 stack on #835 until it merges.
 
 1. **`Release`, `Keyed` and `Make`** in `Pia.Mem.Pool`, with the compiler's instances for types that hold nothing, `@derive(release)` for records and variants, and the lint that names an element type with no `Release` instance.
-2. **`Pia.Text.string`**: `copy`, `free`, `view`, `Eq`, `Hash`, `Keyed string str`, `Make`, and `tests/std/text_string.pia`.
+2. **`Pia.Target`'s cache facts** (`l1d_bytes`, `l2_bytes`) and `capacity_for`, then **`Pia.Text.string`** with its inline and held forms: `copy`, `append`, `free`, `view`, `Eq`, `Hash`, `Keyed string str`, `Make`, and `tests/std/text_string.pia`.
 3. **The dense hash map and set on one `Freeing` allocator**, releasing as section 4 says, with the invariant proved and `free`'s "no block live" ensured, and a migration rule from three allocators to one.
 4. **Borrowed lookups and insert by a borrowed key** (section 3).
 5. **Count-words** with bigrams, its proofs, and the benchmark with build times.
