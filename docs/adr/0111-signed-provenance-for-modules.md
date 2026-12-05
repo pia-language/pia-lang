@@ -2,7 +2,7 @@
 
 Date: 2026-12-03
 
-Status: Accepted (Dean, 2026-12-03). Amended 2026-12-05 for post-quantum signatures (section 10), with Dean's choices recorded; awaiting his review of the text.
+Status: Accepted (Dean, 2026-12-03). Amended 2026-12-05 for post-quantum signatures (section 10), with Dean's choices recorded; awaiting Dean's review of the text.
 
 ## Context
 
