@@ -2,7 +2,7 @@
 
 Date: 2026-12-03
 
-Status: Accepted (Dean, 2026-12-03). Amended 2026-12-05 for post-quantum signatures (section 10), proposed and awaiting Dean's review.
+Status: Accepted (Dean, 2026-12-03). Amended 2026-12-05 for post-quantum signatures (section 10), with Dean's choices recorded; awaiting his review of the text.
 
 ## Context
 
@@ -29,7 +29,7 @@ The full design, with the statement formats, key custody, the policy file and pr
 
 ### 1. Signatures, not HMACs, for anything checked by someone else
 
-Post-quantum signatures over Pia-owned canonical statements: ML-DSA (FIPS 204) for working keys and SLH-DSA (FIPS 205) for the root, each paired with a second scheme that must also verify (section 10). The 2026-12-03 text said Ed25519 (RFC 8032); Dean replaced it on 2026-12-05. HMAC-SHA-256 is kept for the one place where maker and checker are the same party: an organisation's shared proof cache and build cache, so piac refuses cache entries written without that organisation's key. That is a later step and does not answer the provenance question.
+Post-quantum signatures over Pia-owned canonical statements: ML-DSA (FIPS 204) for working keys, paired with Ed25519, every part required to verify (section 10). The root stays Ed25519 on two hardware tokens until post-quantum tokens ship, and then rotates to SLH-DSA (FIPS 205) with ML-DSA-87 (section 10.5). The 2026-12-03 text said Ed25519 (RFC 8032); Dean replaced it on 2026-12-05. HMAC-SHA-256 is kept for the one place where maker and checker are the same party: an organisation's shared proof cache and build cache, so piac refuses cache entries written without that organisation's key. That is a later step and does not answer the provenance question.
 
 ### 2. Compilers are measured and their releases are signed
 
@@ -49,7 +49,7 @@ piac computes statements and never holds a private key. `pia-cert sign` or a Baz
 
 ### 4. Keys
 
-An offline **Pia root** key (SLH-DSA-SHA2-256s with ML-DSA-87, held offline by Dean; custody in section 10) certifies one **release key per minor series**, bounded to that series, held by CI in a protected environment that only the tagged release workflow can use. The root's public key is compiled into piac, pia-cert and the runtime. **Producers** and **rebuilders** use their own keys (a key file, PKCS#11 or the macOS keychain). Nothing is fetched over the network.
+An offline **Pia root** key (Ed25519 on two hardware tokens held by Dean, rotating to a post-quantum root when post-quantum tokens ship; section 10.5) certifies one **release key per minor series**, bounded to that series, held by CI in a protected environment that only the tagged release workflow can use. The root's public key is compiled into piac, pia-cert and the runtime. **Producers** and **rebuilders** use their own keys (a key file, PKCS#11 or the macOS keychain). Nothing is fetched over the network.
 
 **Libraries that release on their own.** Dean may later split the libraries into repositories that release independently (2026-12-03). The design does not assume one monorepo release:
 
@@ -108,13 +108,14 @@ Decided (Dean, 2026-12-03): HACL\* goes in the compiler and its tools (piac, pia
 
 ### 10. Post-quantum signatures (amendment, 2026-12-05)
 
-Dean (2026-12-05): "Use post-quantum cryptography for the signing keys." Ed25519 falls to Shor's algorithm on a large enough quantum computer, and these keys sign things meant to be checked for years: the root's certificates live as long as the root, and a release statement is checked by every future piac that imports a module built by that release. A forger with a quantum computer could sign a release statement for a tampered piac, or certify a release key of their own, and every check in this ADR would pass it. Since the 0.2.0 keys do not exist yet, the cheapest moment to switch is before the first one is made.
+Dean (2026-12-05): "Use post-quantum cryptography for the signing keys." Ed25519 falls to Shor's algorithm on a large enough quantum computer, and these keys sign things meant to be checked for years: the root's certificates live as long as the root, and a release statement is checked by every future piac that imports a module built by that release. A forger with a quantum computer could sign a release statement for a tampered piac, or certify a release key of their own, and every check in this ADR would pass it. Since the 0.2.0 keys do not exist yet, the cheapest moment to switch is before the first one is made. Every key below the root is post-quantum from the start; the root waits for hardware that can hold a post-quantum key (Dean, 2026-12-05; 10.5).
 
 #### 10.1 Schemes
 
 | Key | Scheme | Why |
 | --- | --- | --- |
-| **Pia root** | SLH-DSA-SHA2-256s (FIPS 205) **and** ML-DSA-87 (FIPS 204) | Signs a handful of certificates a year and must outlive every series it certifies. SLH-DSA rests only on the hash function, the most conservative assumption on offer; ML-DSA-87 guards against a flaw in the young SLH-DSA implementations (10.3). Size does not matter at this rate |
+| **Pia root, until post-quantum tokens ship** | Ed25519 on two hardware tokens, as before | Dean chose to keep the root on hardware tokens rather than move it to an air-gapped machine or an HSM (2026-12-05). It is the one key a quantum adversary could break; 10.5 bounds what that buys them and how the rotation ends it |
+| **Pia root, after rotation** | SLH-DSA-SHA2-256s (FIPS 205) **and** ML-DSA-87 (FIPS 204), on two post-quantum tokens | Signs a handful of certificates a year and must outlive every series it certifies. SLH-DSA rests only on the hash function, the most conservative assumption on offer; ML-DSA-87 guards against a flaw in the young SLH-DSA implementations (10.3). Size does not matter at this rate. If the tokens offer only ML-DSA, the root is ML-DSA-87 with Ed25519, and the rotation ceremony records why |
 | **Release, library, producer, rebuilder keys** | ML-DSA-65 **and** Ed25519 | ML-DSA-65 is NIST's category 3 and the common default; it verifies in about 0.1 ms. Ed25519 keeps today's classical strength as a floor if ML-DSA or its implementation breaks |
 | **Builder keys** ([ADR 0115](0115-proofs-keyed-by-their-queries.md)) | ML-DSA-65 **and** Ed25519, as above | Same reasoning; verdicts are checked on every build |
 | **Cache MACs** | HMAC-SHA-256, unchanged | Symmetric. Grover's algorithm only halves a 256-bit key's strength, which leaves 128 bits |
@@ -129,7 +130,7 @@ To stop an attacker stripping one component and passing the rest off as a weaker
 
 ```text
 signed bytes = "PIASIG2" || len(alg) || alg || len(kind) || kind || len(statement) || statement
-alg          = "mldsa65+ed25519" | "slhdsa-sha2-256s+mldsa87"
+alg          = "mldsa65+ed25519" | "ed25519" (the root until rotation) | "slhdsa-sha2-256s+mldsa87" (the root after)
 signature    = ML-DSA-65.Sign(sk1, signed bytes, ctx = "pia") || Ed25519.Sign(sk2, signed bytes)
 ```
 
@@ -145,7 +146,7 @@ ML-DSA and SLH-DSA sign in their pure mode with the context string `pia`, not pr
 
 HACL\* has no post-quantum signature. Cryspen's libcrux has a verified ML-DSA, but in Rust (hax and F\*), which would bring a Rust toolchain into the compiler build, and a February 2026 review reported a dead norm check and an unsound multiplication spec in it; mldsa-native is C, proved with tools whose assumptions it documents, and already in AWS-LC. Nothing on the list is GPL.
 
-slhdsa-c is the one unproved piece. It is used only to **verify** the root's signatures in piac, pia-cert and the runtime (signing happens in the offline ceremony, 10.5), and under 10.2 a verification bug in it alone cannot admit a forged root signature, because ML-DSA-87 must verify too. It is pinned to a reviewed commit, run against the ACVP vectors in CI, and listed by `--trust-report` as a trusted dependency. **`Pia.Crypto.SlhDsa`** replaces it: SLH-DSA verification is only SHA-2 calls and index arithmetic, which makes it the first `Pia.Crypto` module to write and prove in Pia (step 8), with slhdsa-c and the ACVP vectors as its test oracle.
+slhdsa-c is the one unproved piece, and it is needed only from the root rotation on (10.5), not in 0.2.0. It is used only to **verify** the root's signatures in piac, pia-cert and the runtime (signing happens on the root's tokens), and under 10.2 a verification bug in it alone cannot admit a forged root signature, because ML-DSA-87 must verify too. It is pinned to a reviewed commit, run against the ACVP vectors in CI, and listed by `--trust-report` as a trusted dependency. **`Pia.Crypto.SlhDsa`** replaces it: SLH-DSA verification is only SHA-2 calls and index arithmetic, which makes it the first `Pia.Crypto` module to write and prove in Pia (step 8), with slhdsa-c and the ACVP vectors as its test oracle.
 
 #### 10.4 Sizes, and where they go
 
@@ -153,23 +154,38 @@ slhdsa-c is the one unproved piece. It is used only to **verify** the root's sig
 | --- | --- | --- |
 | Ed25519 (before) | 32 B | 64 B |
 | ML-DSA-65 + Ed25519 (working keys) | 1,984 B | 3,373 B |
-| SLH-DSA-SHA2-256s + ML-DSA-87 (root) | 2,656 B | 34,419 B |
+| Ed25519 (root, until rotation) | 32 B | 64 B |
+| SLH-DSA-SHA2-256s + ML-DSA-87 (root, after rotation) | 2,656 B | 34,419 B |
 
 - **Module statements** are unchanged: they hold hashes, not keys or signatures. Certificate format 5's `statement` line is unchanged.
 - **ADR 0079's Pia IR frames** are unchanged: signatures never sit in the IR; they are in the detached `.piasig` and in the object's signature section, which the hashed sections exclude. The chain digest stays SHA-256.
 - **A module's envelope** holds about 3.4 KB per signer (producer, builder, each rebuilder) instead of 64 B.
-- **The chain** (a release statement, its release signature, and the root's certificate of the release key, about 40 KB) is the same for every module one piac release built. It is not copied into each envelope, as section 4 had it. An envelope names it by hash, and it ships **once**: in `piac.release`, once per library package as `<package>.piachain`, and once per linked image in the signature section, deduplicated by hash. A library of 30 modules therefore carries about 100 KB of signatures for one signer, not 1.2 MB.
-- **The root's public key** compiled into piac, pia-cert and the runtime grows from 32 B to 2.6 KB.
+- **The chain** (a release statement, its release signature, and the root's certificate of the release key: about 5.5 KB with the Ed25519 root, about 40 KB after rotation) is the same for every module one piac release built. It is not copied into each envelope, as section 4 had it. An envelope names it by hash, and it ships **once**: in `piac.release`, once per library package as `<package>.piachain`, and once per linked image in the signature section, deduplicated by hash. A library of 30 modules therefore carries about 100 KB of signatures for one signer, not 1.2 MB.
+- **The root's public key** compiled into piac, pia-cert and the runtime stays 32 B until rotation, then grows to 2.6 KB.
 - **Checking** costs about 0.1 ms per ML-DSA-65 signature, and a few milliseconds per root signature; piac checks each chain once per run and caches the result by its hash.
 - **Policy files** cannot inline a 2 KB key, so `[[signer]]` names a key file and pins its key id (`key_file`, `key_id`); docs/provenance.md shows the form.
 
 #### 10.5 Key custody
 
-No hardware token on sale today holds an ML-DSA or SLH-DSA key (Yubico's post-quantum PIV is a beta on new hardware), so the root cannot live on two YubiKeys as section 4 said. The recommendation, asked on a decision card (Questions, 5): the root's seeds are generated and used only on an **air-gapped machine** booted from a measured image, and the seed is split **2-of-3** onto encrypted media kept in separate places; the ceremony is scripted and recorded in `security/ceremonies/`. When post-quantum tokens ship, the root moves onto two of them with one more ceremony. Release, library and builder keys stay in CI's protected environments; producers and rebuilders use a key file, or a PKCS#11 URI where their token's PKCS#11 3.2 module offers ML-DSA.
+No hardware token on sale today holds an ML-DSA or SLH-DSA key (Yubico's post-quantum PIV is a beta on new hardware). Decided (Dean, 2026-12-05), over an air-gapped machine with a split seed or a post-quantum HSM: **the root stays Ed25519 on two hardware tokens until post-quantum tokens ship, then rotates.** This is an explicit relaxation (ADR 0004), and the trust report and docs/provenance.md say so.
+
+**What the interim costs.** Every signature on a module, release statement or verdict is post-quantum, so a quantum adversary cannot forge one directly. What they could do, while the Ed25519 root is trusted, is forge the root's signature on a certificate for a release or library key of their own, and sign with that. Two things bound it:
+
+- Every certificate the root signs is checked into `security/roots/`, so the repository history is a public log of them, and a certificate that is not in the log is evidence of a forgery.
+- The rotation closes the list. After it, piac trusts the Ed25519 root only for the certificates it signed before the rotation, named by hash in the compiled-in list, so a forged certificate made later is refused by every piac from that release on. Older piacs cannot be fixed this way; an advisory (ADR 0073) tells their users to upgrade.
+
+**The rotation**, when post-quantum tokens ship (step 10):
+
+1. Generate the post-quantum root on two new tokens, in a ceremony scripted and recorded in `security/ceremonies/`.
+2. The Ed25519 root signs a `root-rotate` statement naming the new root's key id; the new root counter-signs it. Both go in `security/roots/`.
+3. The next minor release compiles in the new root and the closed list of the Ed25519 root's certificates, and the new root re-certifies the current release and library keys.
+4. The Ed25519 root's tokens are retired; it signs nothing more except, if needed, its own revocation.
+
+ Release, library and builder keys stay in CI's protected environments; producers and rebuilders use a key file, or a PKCS#11 URI where their token's PKCS#11 3.2 module offers ML-DSA.
 
 #### 10.6 Release
 
-Nothing in this ADR is built yet, so the switch breaks nothing and needs no migration. Steps 2 and 3 ship it in **0.2.0** as planned; no Ed25519-only key is ever made.
+Nothing in this ADR is built yet, so the switch breaks nothing and needs no migration. Steps 2 and 3 ship it in **0.2.0** as planned; no key below the root is ever Ed25519-only. The root rotation (step 10) goes in the first minor release after post-quantum tokens ship, since it changes the root compiled into piac.
 
 ## Options considered
 
@@ -195,7 +211,8 @@ Sigstore is a sound choice for the project's own release artifacts and can be ad
 - Reproducibility becomes a tested property of piac and of every module, not a hope. Changes that add a path or a timestamp to output fail CI.
 - The project takes on key custody: an offline root, a release key per series, and the release workflow's protected environment.
 - Certificate format 5 adds a `statement` line (the hash the signatures cover), so `pia-cert dump` shows it and the link check can tie certificate and signature together. The interface hash does not change, so signing never changes a witness symbol.
-- New trusted dependencies, HACL\* and mldsa-native (both proved) and slhdsa-c (tested, not yet proved), until `Pia.Crypto` replaces them.
+- New trusted dependencies, HACL\* and mldsa-native (both proved), and from the root rotation slhdsa-c (tested, not yet proved), until `Pia.Crypto` replaces them.
+- Until post-quantum tokens ship, the root is Ed25519, the one key a quantum adversary could break (section 10.5, Dean's choice).
 - Signatures are post-quantum from the first key made (section 10): envelopes grow from 64 B to about 3.4 KB per signer, and each release's chain (about 40 KB) ships once per package.
 
 ## Release
@@ -205,21 +222,22 @@ This changes what piac and pia-cert accept, so it goes to a minor release, never
 ## Steps
 
 1. **Reproducible modules.** Objects without paths or timestamps; the twice-built comparison over `tests/verify` in CI.
-2. **Statements and envelopes.** HACL\*, mldsa-native and slhdsa-c as Bazel modules, with the ACVP vectors in CI; composite signatures (section 10.2); the module statement, the envelope, `__PIA_SIG,__sig` / `.pia_sig` / `.piasig`; `pia-cert sign`, `pia-cert verify`, `pia-cert dump` showing signatures; certificate format 5's `statement` line. Skills: `piac-build`. Docs: this page and abi.md's trust model.
-3. **Releases.** The post-quantum Pia root (its offline ceremony, section 10.5) and the 0.2 release key; the shared chain file; the release statement; `security/releases/`; two-builder reproduction in the release workflow, which refuses to sign otherwise.
+2. **Statements and envelopes.** HACL\* and mldsa-native as Bazel modules, with the ACVP vectors in CI; composite signatures (section 10.2); the module statement, the envelope, `__PIA_SIG,__sig` / `.pia_sig` / `.piasig`; `pia-cert sign`, `pia-cert verify`, `pia-cert dump` showing signatures; certificate format 5's `statement` line. Skills: `piac-build`. Docs: this page and abi.md's trust model.
+3. **Releases.** The Pia root (Ed25519 on two tokens until step 10), `security/roots/` and the 0.2 release key; the shared chain file; the release statement; `security/releases/`; two-builder reproduction in the release workflow, which refuses to sign otherwise.
 4. **Policy.** `pia-trust.toml`, `--trust-policy`, `--trust-unsigned`, reproving untrusted prebuilds from Pia IR with the `reproved_prebuild` warning and `[reprove] mode` (needs ADR 0079's reader), checks in piac's import path, `pia-cert check` and the Bazel rules; signers and compilers in `--trust-report`.
 5. **Revocation.** `pia-revoke`, `security/revocations/`, advisories by measurement.
 6. **Rebuilders.** Rebuilder signatures and the quorum; a `pia-cert rebuild` that rebuilds a module from its statement and signs if the bytes match.
 7. **Diverse output check** for piac in a nightly job.
 8. **Launch check** in the runtime, when abi.md's Layer 2 lands; **cache MACs**; then `Pia.Crypto`, starting with `Pia.Crypto.SlhDsa` verification to replace slhdsa-c.
 9. **Attested builders**: a CI builder in a Nitro Enclave or SEV-SNP guest, its attestation report beside its signature, and `builder attested` in the policy.
+10. **Post-quantum root rotation** (section 10.5), when post-quantum hardware tokens ship: slhdsa-c (or `Pia.Crypto.SlhDsa`) as a Bazel module, the ceremony, `root-rotate`, the closed list, re-certified keys, in the next minor release.
 
 The self-check of section 2 is part of step 3.
 
 ## Questions for Dean
 
 1. **The compiler as attesting tool.** Decided (Dean, 2026-12-03): the compiler's hash is a signed identity claim, keys stay outside the binary, piac self-checks at start, and attested builders come later (step 9).
-2. **Release key custody.** Decided (Dean, 2026-12-03): our own offline Ed25519 root on two hardware tokens, certifying a release key per minor series. Amended (Dean, 2026-12-05): the root is post-quantum, so it cannot live on today's tokens; its custody is question 5. Sigstore may be added for the release tarballs, but piac's checks do not depend on it.
+2. **Release key custody.** Decided (Dean, 2026-12-03): our own offline Ed25519 root on two hardware tokens, certifying a release key per minor series. Amended (Dean, 2026-12-05): unchanged until post-quantum tokens ship, then rotated to a post-quantum root on new tokens (question 5). Sigstore may be added for the release tarballs, but piac's checks do not depend on it.
 3. **Default for unsigned prebuilt modules.** Decided (Dean, 2026-12-03), first as "refuse unless named with `--trust-unsigned`", then revised the same day: since modules ship their Pia IR, an untrusted prebuild is rebuilt and reproved from it with a warning. Refusal, and `--trust-unsigned`, remain only for modules that cannot be reproved (section 5).
 4. **Release split.** Decided (Dean, 2026-12-03): steps 1 to 4 in 0.2.0, steps 5 to 9 in 0.3.0.
-5. **Post-quantum signatures.** Decided (Dean, 2026-12-05): "Use post-quantum cryptography for the signing keys." Decided (Dean, 2026-12-05): each post-quantum signature is paired with a second scheme and every part must verify (section 10.2). Open, asked on a decision card: where the root lives while no hardware token holds a post-quantum key (recommended: an air-gapped machine with a split seed, section 10.5).
+5. **Post-quantum signatures.** Decided (Dean, 2026-12-05): "Use post-quantum cryptography for the signing keys." Decided (Dean, 2026-12-05): each post-quantum signature is paired with a second scheme and every part must verify (section 10.2). Decided (Dean, 2026-12-05): the root stays Ed25519 on two hardware tokens until post-quantum tokens ship, then rotates (section 10.5), rather than moving to an air-gapped machine or an HSM now.
