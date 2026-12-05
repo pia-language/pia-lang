@@ -35,12 +35,12 @@ Peak resident memory on a 4-core Linux container, with the same output from all 
 
 ## Run and build times
 
-Median of 5 runs of each `-c opt` program, in milliseconds, on the same container:
+Median of 5 runs of each `-c opt` program, in milliseconds, on a 4-core x86-64 Linux cloud container (2026-12-05, after #925, #926 and #927: erase goes down once, the walk steps within a leaf, and a node is searched by counting rather than bisecting):
 
 | n | C++ | Rust | Pia |
 | --- | ---: | ---: | ---: |
-| 1,000,000 | 624 | 801 | 801 |
-| 2,000,000 | 1,382 | 1,758 | 1,696 |
-| 4,000,000 | 2,684 | 5,210 | 3,549 |
+| 1,000,000 | 421 | 735 | 411 |
+| 2,000,000 | 1,246 | 1,443 | 830 |
+| 4,000,000 | 2,403 | 4,206 | 1,978 |
 
 Building them takes 0.28 s for C++ (`clang++ -O3 -std=c++20`) and 0.55 s for Rust (`rustc -Copt-level=3`). Pia takes 729 s clean, 600 s of it Z3 proving the program and the 21 library modules it links, and 129 s with proofs cached. [docs/build-times.md](../../../docs/build-times.md#codegen-benchmarks-against-c-c-rust-and-zig) has the split, the flags and the machine, measured by `tools/bench/build_times.py`.

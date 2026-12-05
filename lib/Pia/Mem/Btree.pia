@@ -34,6 +34,18 @@ interface Btrees = sig
   let lemma upto : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (n : usize) -> (p : usize) -> (x : k) -> unit
   (** C++: std::upper_bound. The first position whose key is greater than x. *)
   let upper : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (n : usize) -> (x : k) -> usize
+  (** C++: std::lower_bound over a node's keys, by counting as upper does. *)
+  let node_lower : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (n : usize) -> (x : k) -> usize
+    requires n <= len ks && Pia.Mem.Map.sorted ks n
+    ensures result <= n
+    ensures forall (i in 0 .. result). less ks.[i] x
+    ensures forall (i in result .. n). less ks.[i] x = false
+  (** Where x is among a node's n keys, or n when none is equivalent to it: Pia.Mem.Map.find, by lower. *)
+  let node_find : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (n : usize) -> (x : k) -> usize
+    requires n <= len ks && Pia.Mem.Map.sorted ks n
+    ensures result <= n
+    ensures result < n ==> Pia.Mem.Map.equiv ks.[result] x
+    ensures result = n ==> forall (i in 0 .. n). Pia.Mem.Map.equiv ks.[i] x = false
   (** x is inside the range lo.[n] (or none, when lop.[n]) to hi.[n] (or none). *)
   let spec within : (k : type where Pia.Core.Order.Ord k) -> (lo : [k]) -> (lop : [bool]) -> (hi : [k]) -> (hop : [bool]) -> (n : usize) -> (x : k) -> bool
   (** The range from bound a (open when ao) to bound b is not empty. Opaque, so the order laws stay out of goals that don't need them. *)
@@ -160,26 +172,55 @@ let lemma upto (k : type where Pia.Core.Order.Ord k) (ks : [k]) (n : usize) (p :
 = if p <= 1 then ()
   else (assert (Pia.Mem.Map.nb ks (p - 2)); (with Pia.Mem.Map.nb in assert (less ks.[p - 2] ks.[p - 1])); upto ks n (p - 1) x)
 
-(* C++: std::upper_bound. The first position whose key is greater than x. *)
+(* C++: std::upper_bound. The first position whose key is greater than x.
+   A node holds at most eight keys, so it counts the keys not above x, a
+   loop with no branch whose loads do not wait on each other, rather than
+   bisecting, whose every probe waits on the one before. Sorted, the
+   keys not above x come first. *)
 let upper (k : type where Pia.Core.Order.Ord k) (ks : [k]) (n : usize) (x : k) : usize
   requires n <= len ks && Pia.Mem.Map.sorted ks n
   ensures result <= n
   ensures forall (i in 0 .. result). less x ks.[i] = false
   ensures forall (i in result .. n). less x ks.[i]
-= let lo : mutable usize = 0 in
-  let hi : mutable usize = n in
-  while lo < hi
-    invariant lo <= hi && hi <= n
-    invariant lo = 0 || less x ks.[lo - 1] = false
-    invariant hi = n || less x ks.[hi]
-    decreases hi - lo
+= let u : mutable usize = 0 in
+  for i in 0 .. n
+    invariant u <= i
+    invariant forall (j in 0 .. u). less x ks.[j] = false
+    invariant forall (j in u .. i). less x ks.[j]
   do
-    let mid = lo + (hi - lo) / 2 in
-    if less x ks.[mid] then hi <- mid else lo <- mid + 1
+    (if u < i then Pia.Mem.Map.beyond ks n u x else ());
+    if less x ks.[i] = false then u <- u + 1 else ()
   done;
-  Pia.Mem.Map.beyond ks n lo x;
-  upto ks n lo x;
-  lo
+  u
+
+(* C++: std::lower_bound over a node's keys, by counting as upper does:
+   the first position whose key is not less than x. *)
+let node_lower (k : type where Pia.Core.Order.Ord k) (ks : [k]) (n : usize) (x : k) : usize
+  requires n <= len ks && Pia.Mem.Map.sorted ks n
+  ensures result <= n
+  ensures forall (i in 0 .. result). less ks.[i] x
+  ensures forall (i in result .. n). less ks.[i] x = false
+= let u : mutable usize = 0 in
+  for i in 0 .. n
+    invariant u <= i
+    invariant forall (j in 0 .. u). less ks.[j] x
+    invariant forall (j in u .. i). less ks.[j] x = false
+  do
+    (if u < i then Pia.Mem.Map.above ks n u x else ());
+    if less ks.[i] x then u <- u + 1 else ()
+  done;
+  u
+
+(* Where x is among a node's n keys, or n when none is equivalent to it:
+   Pia.Mem.Map.find, by lower. *)
+let node_find (k : type where Pia.Core.Order.Ord k) (ks : [k]) (n : usize) (x : k) : usize
+  requires n <= len ks && Pia.Mem.Map.sorted ks n
+  ensures result <= n
+  ensures result < n ==> Pia.Mem.Map.equiv ks.[result] x
+  ensures result = n ==> forall (i in 0 .. n). Pia.Mem.Map.equiv ks.[i] x = false
+= let p = node_lower ks n x in
+  if p < n && less x ks.[p] = false then p
+  else (Pia.Mem.Map.beyond ks n p x; n)
 
 
 (* x is inside the range lo.[n] (or none, when lop.[n]) to hi.[n] (or none). *)
