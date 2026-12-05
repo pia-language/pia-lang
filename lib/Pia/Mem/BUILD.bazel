@@ -159,12 +159,14 @@ pia_library(
     deps = [
         ":alloc",
         ":blocks",
+        ":heap",
         ":map",
         ":pool",
         ":slab",
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
     ],
 )
 

@@ -1,9 +1,10 @@
 (* Runs Pia.Mem.SparseHash's compiled code, linked by pia_binary: a flat
-   sparse hash map of u16 keys and u8 values grown from a capacity of 1 by
-   40 inserts, its groups' blocks moving through the slab's size classes,
-   then searched, read, erased and taken from, and a set with a repeated
-   key. It exits 0 when every result is right, and otherwise with the
-   number of the first wrong one. *)
+   sparse hash map of u16 keys and u8 values on the default heaps, grown
+   from a capacity of 1 by 40 inserts, so its table and its slab are
+   rebuilt larger and its groups' blocks move through the slab's size
+   classes, then searched, read, erased and taken from, and a set with a
+   repeated key. Each frees what it took. It exits 0 when every result is
+   right, and otherwise with the number of the first wrong one. *)
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Core.Hash.Hash
@@ -12,25 +13,28 @@ import Pia.Mem.Map.Maps
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 import Pia.Mem.SparseHash.SparseHashes
 
 (* 1 when the key was added. *)
-let added_one (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Alloc.bump u64 r) (Pia.Mem.Alloc.bump u32 r) r) (p : inout mutable Pia.Mem.Slab.slab u8 r) (k : u16) (v : u8) : int{0..1}
-  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m p
-  ensures Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m p && p.id = old p.id && p.n = old p.n
-= match Pia.Mem.SparseHash.insert m p k v with
+let added_one (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) (k : u16) (v : u8) : int{0..1}
+  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+  ensures Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+= match Pia.Mem.SparseHash.insert m k v with
   | Ok (e, inserted) -> if inserted then 1 else 0
   | Err _ -> 0
 
 (* Erases 21 and takes 14 out: 0 when both go and every other key stays. *)
-let drops (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Alloc.bump u64 r) (Pia.Mem.Alloc.bump u32 r) r) (p : inout mutable Pia.Mem.Slab.slab u8 r) : i32
-  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m p
-= if Pia.Mem.SparseHash.erase m p 21 = false then 10
+let drops (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) : i32
+  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+  ensures Pia.Mem.SparseHash.owns m
+= if Pia.Mem.SparseHash.erase m 21 = false then 10
   else if Pia.Mem.SparseHash.contains m 21 then 11
   else if Pia.Mem.SparseHash.size m <> 39 then 12
   else if Pia.Mem.SparseHash.contains m 273 = false then 13
   else
-    (match Pia.Mem.SparseHash.consume m p 14 with
+    (match Pia.Mem.SparseHash.consume m 14 with
      | None -> 15
      | Some w ->
        if w <> 3 then 14
@@ -38,9 +42,10 @@ let drops (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_ma
        else 0)
 
 (* Reads the filled map: 0 when it holds the 40 keys and their values. *)
-let looks (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Alloc.bump u64 r) (Pia.Mem.Alloc.bump u32 r) r) (p : inout mutable Pia.Mem.Slab.slab u8 r) (added : u32) : i32
-  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m p
-= let again = added_one m p 14 0 in
+let looks (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) (added : u32) : i32
+  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+  ensures Pia.Mem.SparseHash.owns m
+= let again = added_one m 14 0 in
   if added <> 40 then 2
   else if again <> 0 then 3
   else if Pia.Mem.SparseHash.size m <> 40 then 4
@@ -49,61 +54,91 @@ let looks (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_ma
   else
     (match Pia.Mem.SparseHash.get m 70 with
      | None -> 8
-     | Some v -> if v <> 11 then 9 else drops m p)
+     | Some v -> if v <> 11 then 9 else drops m)
 
-let maps (bytes : borrowed mutable [u8]) (sbits : borrowed mutable [u64]) (cls : borrowed mutable [u8]) (spos : borrowed mutable [u32]) (lst : borrowed mutable [u32]) (tops : borrowed mutable [u32]) (cnt : borrowed mutable [u32]) (km : borrowed mutable [u16]) (vm : borrowed mutable [u8]) (bmem : borrowed mutable [u64]) (imem : borrowed mutable [u32]) : i32
-  requires len bytes = 512 && len sbits = 8 && len cls = 8 && len spos = 8 && len lst = 64 && len tops = 7 && len cnt = 7
-  requires len km = 512 && len vm = 512
-= let p : mutable Pia.Mem.Slab.slab u8 = { mem = bytes; bits = sbits; cls = cls; pos = spos; lst = lst; tops = tops; cnt = cnt; n = 8; used = 0; idle = 0; heap = Pia.Mem.Blocks.Blocks.none; id = 1 } in
-  Pia.Mem.Slab.reset p;
-  let bm : Pia.Mem.Alloc.bump u64 = { mem = bmem; used = 0 } in
-  let im : Pia.Mem.Alloc.bump u32 = { mem = imem; used = 0 } in
-  match Pia.Mem.SparseHash.with_capacity<u16, u8> km vm bm im p 1 with
+(* Five heaps over mapped pages, numbered from id, one per element type:
+   keys, values, bitmaps, block ids and slab bytes. *)
+let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (id : int{0..100}) : result (Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) Pia.Mem.Alloc.oom
+  ensures (match result with
+           | Ok m -> Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+           | Err _ -> true)
+= match Pia.Mem.Heap.make sp id 64 16 4 1 with
+  | Err e -> Err e
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp (id + 1) 64 16 4 1 with
+  | Err e -> (Pia.Mem.Heap.close hk; Err e)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp (id + 2) 64 16 4 1 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
+  | Ok hw ->
+  match Pia.Mem.Heap.make sp (id + 3) 64 16 4 1 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Err e)
+  | Ok hu ->
+  match Pia.Mem.Heap.make sp (id + 4) 64 16 4 1 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Pia.Mem.Heap.close hu; Err e)
+  | Ok hc ->
+  let km : Pia.Mem.Heap.typed u16 r = Pia.Mem.Heap.of_heap<u16> hk in
+  let vm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hv in
+  let wm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hw in
+  let um : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hu in
+  let cm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hc in
+  Pia.Mem.SparseHash.with_capacity<u16, u8> km vm wm um cm 1
+
+let maps (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
+  match made sp 0 with
   | Err _ -> 1
-  | Ok made ->
-    (let m : mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Alloc.bump u64) (Pia.Mem.Alloc.bump u32) = made in
-     let added : mutable u32 = 0 in
-     for i in 0 .. 40
-       invariant Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m p && added <= i
-     do (let k : u16 = i * 7 in let v : u8 = i + 1 in added <- added + added_one m p k v)
-     done;
-     looks m p added)
+  | Ok fresh ->
+    let m : mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) = fresh in
+    let added : mutable u32 = 0 in
+    for i in 0 .. 40
+      invariant Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m && added <= i
+    do (let k : u16 = i * 7 in let v : u8 = i + 1 in added <- added + added_one m k v)
+    done;
+    let code = looks m added in
+    Pia.Mem.SparseHash.free m;
+    code
 
-(* A set with a repeated key, from a slab of its own. *)
-let sets (bytes : borrowed mutable [u8]) (sbits : borrowed mutable [u64]) (cls : borrowed mutable [u8]) (spos : borrowed mutable [u32]) (lst : borrowed mutable [u32]) (tops : borrowed mutable [u32]) (cnt : borrowed mutable [u32]) (km : borrowed mutable [u16]) (tm : borrowed mutable [u8]) (bmem : borrowed mutable [u64]) (imem : borrowed mutable [u32]) : i32
-  requires len bytes = 128 && len sbits = 2 && len cls = 2 && len spos = 2 && len lst = 16 && len tops = 7 && len cnt = 7
-  requires len km = 128 && len tm = 128
-= let p : mutable Pia.Mem.Slab.slab u8 = { mem = bytes; bits = sbits; cls = cls; pos = spos; lst = lst; tops = tops; cnt = cnt; n = 2; used = 0; idle = 0; heap = Pia.Mem.Blocks.Blocks.none; id = 2 } in
-  Pia.Mem.Slab.reset p;
-  let bm : Pia.Mem.Alloc.bump u64 = { mem = bmem; used = 0 } in
-  let im : Pia.Mem.Alloc.bump u32 = { mem = imem; used = 0 } in
-  match Pia.Mem.SparseHash.with_capacity<u16> km tm bm im p 2 with
+(* A set with a repeated key, on heaps of its own. *)
+let sets (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
+  match Pia.Mem.Heap.make sp 10 64 16 4 1 with
   | Err _ -> 20
-  | Ok made ->
-    let s : mutable Pia.Mem.SparseHash.flat_sparse_hash_set u16 (Pia.Mem.Alloc.bump u64) (Pia.Mem.Alloc.bump u32) = made in
-    match Pia.Mem.SparseHash.insert s p 9 with
-    | Err _ -> 21
-    | Ok f ->
-      (match Pia.Mem.SparseHash.insert s p 9 with
-       | Err _ -> 22
-       | Ok g ->
-         if f = false || g then 23
-         else if Pia.Mem.SparseHash.size s <> 1 || Pia.Mem.SparseHash.contains s 9 = false then 24
-         else if Pia.Mem.SparseHash.erase s p 9 = false || Pia.Mem.SparseHash.size s <> 0 then 25
-         else 0)
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 11 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; 20)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp 12 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; 20)
+  | Ok hw ->
+  match Pia.Mem.Heap.make sp 13 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; 20)
+  | Ok hu ->
+  match Pia.Mem.Heap.make sp 14 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Pia.Mem.Heap.close hu; 20)
+  | Ok hc ->
+  let km : Pia.Mem.Heap.typed u16 r = Pia.Mem.Heap.of_heap<u16> hk in
+  let vm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hv in
+  let wm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hw in
+  let um : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hu in
+  let cm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hc in
+  match Pia.Mem.SparseHash.with_capacity<u16> km vm wm um cm 2 with
+  | Err _ -> 20
+  | Ok got ->
+    let s : mutable Pia.Mem.SparseHash.flat_sparse_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) = got in
+    let code : i32 =
+      match Pia.Mem.SparseHash.insert s 9 with
+      | Err _ -> 21
+      | Ok f ->
+        (match Pia.Mem.SparseHash.insert s 9 with
+         | Err _ -> 22
+         | Ok g ->
+           if f = false || g then 23
+           else if Pia.Mem.SparseHash.size s <> 1 || Pia.Mem.SparseHash.contains s 9 = false then 24
+           else if Pia.Mem.SparseHash.erase s 9 = false || Pia.Mem.SparseHash.size s <> 0 then 25
+           else 0) in
+    Pia.Mem.SparseHash.free s;
+    code
 
 let main () : i32 =
-  let bytes : mutable [u8; 640] = zeros in
-  let sbits : mutable [u64; 10] = zeros in
-  let cls : mutable [u8; 10] = zeros in
-  let spos : mutable [u32; 10] = zeros in
-  let lst : mutable [u32; 80] = zeros in
-  let tops : mutable [u32; 14] = zeros in
-  let cnt : mutable [u32; 14] = zeros in
-  let ks : mutable [u16; 640] = zeros in
-  let vs : mutable [u8; 640] = zeros in
-  let bmem : mutable [u64; 512] = zeros in
-  let imem : mutable [u32; 512] = zeros in
-  let a = maps bytes.[0 .. 512] sbits.[0 .. 8] cls.[0 .. 8] spos.[0 .. 8] lst.[0 .. 64] tops.[0 .. 7] cnt.[0 .. 7] ks.[0 .. 512] vs.[0 .. 512] bmem.[0 .. 256] imem.[0 .. 256] in
-  if a <> 0 then a
-  else sets bytes.[512 .. 640] sbits.[8 .. 10] cls.[8 .. 10] spos.[8 .. 10] lst.[64 .. 80] tops.[7 .. 14] cnt.[7 .. 14] ks.[512 .. 640] vs.[512 .. 640] bmem.[256 .. 512] imem.[256 .. 512]
+  let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let a = maps sp in
+  if a <> 0 then a else sets sp
