@@ -258,6 +258,13 @@ class Parser {
         // 0097).
         if ((n->text == "test" || n->text == "comptime") && !at(K::Eof))
           n->add(item());
+        // `@source "file" "positions"`, only in an interface artifact, says
+        // where the definition after it was written (#928).
+        if (n->text == "source")
+          while (at(K::String)) {
+            n->add(makeNode(N::StringLit, loc(), std::string(tok().text)));
+            take();
+          }
         return n;
       }
       case K::Import: {

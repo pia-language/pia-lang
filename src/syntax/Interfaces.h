@@ -30,6 +30,11 @@ struct InterfaceArtifact {
   std::string name;    // `Codec`
   std::string text;    // the canonical source
 
+  // The text that is the interface, which its hash and witness name: the
+  // text without its `@source` lines, since where a definition was written
+  // is not part of what it means (#928).
+  std::string identity() const;
+
   // `Image.Png.Codec.piai`
   std::string fileName() const { return module + "." + name + ".piai"; }
 };
@@ -38,10 +43,13 @@ struct InterfaceArtifact {
 // `source`, which `program` was parsed from. A program with interfaces
 // needs a module header, which names them. `embeds` is consulted only when an
 // interface explicitly exports an `@embed` binding (ADR 0070, section 5).
+// `file`, the path `source` was read from, places each exported definition's
+// tokens in an `@source` line, for importers' debug info; none without it.
 std::vector<InterfaceArtifact>
 interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds = nullptr,
-                   const std::map<std::string, std::string> *trusted = nullptr);
+                   const std::map<std::string, std::string> *trusted = nullptr,
+                   std::string_view file = {});
 
 // The functions of `resolved`, a program after resolveImports, whose
 // contracts may rest on a trusted item, each with the first such item

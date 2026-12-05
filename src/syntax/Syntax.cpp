@@ -1,6 +1,45 @@
 #include "syntax/Syntax.h"
 
+#include <deque>
+#include <map>
+#include <mutex>
+#include <tuple>
+
 namespace pia::syntax {
+
+namespace {
+// Origins, never freed: a deque keeps references stable as it grows, and
+// the REPL resolves imports on one thread while proofs read on others.
+struct Origins {
+  std::mutex mutex;
+  std::deque<SourceOrigin> all;
+  std::map<std::tuple<std::string, uint32_t, uint32_t>, uint32_t> index;
+};
+Origins &origins() {
+  static Origins *o = new Origins;
+  return *o;
+}
+} // namespace
+
+uint32_t addSourceOrigin(SourceOrigin o) {
+  Origins &all = origins();
+  std::lock_guard<std::mutex> lock(all.mutex);
+  auto key = std::make_tuple(o.file, o.line, o.column);
+  if (auto it = all.index.find(key); it != all.index.end())
+    return it->second;
+  all.all.push_back(std::move(o));
+  auto n = static_cast<uint32_t>(all.all.size());
+  all.index.emplace(std::move(key), n);
+  return n;
+}
+
+const SourceOrigin *sourceOrigin(uint32_t index) {
+  if (index == 0)
+    return nullptr;
+  Origins &all = origins();
+  std::lock_guard<std::mutex> lock(all.mutex);
+  return index <= all.all.size() ? &all.all[index - 1] : nullptr;
+}
 
 const char *nodeKindName(NodeKind kind) {
   switch (kind) {
