@@ -20,7 +20,7 @@ Each program prints those six numbers. The benchmark input is n = 1,000,000, the
 
 - **Allocation.** `std::map` and `BTreeMap` call `malloc` for each node and free it on erase. The Pia map takes one allocator per element type when it is made, here `Pia.Mem.Heap.typed` over mapped pages, the default heap (ADR 0100). It starts with room for one entry, as the others do, and its pools double as it grows: each doubling takes new arrays from the heap and gives the old ones back, so the heap's spans are reused by the next size class. `free` gives every array back and closes the heaps. Erase gives a leaf back to a free list in the pool, and insert reuses it.
 - **Node layout.** `std::map` is a red-black tree with one entry per node. `BTreeMap` has up to 11 entries per node, and the Pia B+ tree up to 8 per leaf. Pia stores its pools as struct of arrays, one array per field.
-- **The walk.** C++ and Rust walk with an iterator. Pia has no cursor yet (the walk protocol comes with ADR 0105), so it walks with `first` and then `next m x`, and each step searches down from the root again. That makes the walk O(n log n) where the others are O(n).
+- **The walk.** All three walk with an iterator: Pia with `for e in m` (ADR 0105), whose cursor is a slot; each step looks in its leaf first and goes down from the root only to reach the next leaf, since leaves have no sibling links.
 - **Overflow.** The sums saturate (`+|`) in Pia, because the verifier has no bound on them. At these sizes they never reach 2^64.
 
 ## Memory
