@@ -231,10 +231,6 @@ lit_tests(
         "json_shape_records.pia": "large",
         "json_shape_tagged.pia": "large",
         "json_shape_variants.pia": "large",
-        # It proves Pia.Mem.SparseHash's records again at its own
-        # instance (ADR 0043), 346 goals over the default heap; with the
-        # slab a parameter it went past large's 900 s on the macOS runner.
-        "sparse_hash_edges.pia": "enormous",
         "time_civil.pia": "large",
     },
     tools = ["//tools/piac"],
