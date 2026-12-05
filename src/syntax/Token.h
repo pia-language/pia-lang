@@ -18,7 +18,26 @@ struct SourceLoc {
   uint32_t line = 0;   // 1-based
   uint32_t column = 0; // 1-based
   uint32_t offset = 0; // byte offset into the buffer
+  // Where the token was written when that is another file: a definition an
+  // import brought in with its body sits at the import, for diagnostics and
+  // passes that read offsets, but its code is located in its own file for
+  // debug info (#928). An index for sourceOrigin(); 0 is this file.
+  uint32_t origin = 0;
 };
+
+// A place in another file, for SourceLoc::origin.
+struct SourceOrigin {
+  std::string file;
+  uint32_t line = 0;
+  uint32_t column = 0;
+};
+
+// The index of `o` for SourceLoc::origin, never 0. Origins live as long as
+// the process, since syntax trees are cloned freely.
+uint32_t addSourceOrigin(SourceOrigin o);
+
+// The origin at `index`, or null for 0 or an index never added.
+const SourceOrigin *sourceOrigin(uint32_t index);
 
 // One row per group of token kinds; clang-format would reflow the table.
 // clang-format off

@@ -1,0 +1,13 @@
+(* The module tests/debug/imported_generic.pia imports: a generic function,
+   which the importer instantiates, and whose lines are this file's (#928). *)
+module DebugTwice : Twice
+
+interface Twice = sig
+  let pick : (t : type) -> (xs : [t]) -> (i : usize) -> t
+    requires i < len xs
+end
+
+let pick (t : type) (xs : [t]) (i : usize) : t
+  requires i < len xs
+= let y = xs.[i] in
+  y

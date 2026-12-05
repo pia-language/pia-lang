@@ -29,6 +29,7 @@
 // IFACE-NEXT: {{^}}  let meta define : item{{$}}
 // IFACE-NEXT: {{^}}  let meta check : list{{$}}
 // IFACE-NEXT: {{^}}end{{$}}
+// IFACE-NEXT: {{^}}@source "{{[^"]+}}" "{{[0-9: ]+}}"{{$}}
 // IFACE-NEXT: {{^}}let spec value (r : ratio) : real requires r.den > 0{{$}}
 // IFACE-NEXT: {{^}}= real r.num / real r.den{{$}}
 *)

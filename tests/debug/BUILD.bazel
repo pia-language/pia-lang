@@ -10,13 +10,17 @@ lit_tests(
     srcs = [
         "box.pia",
         "facts.pia",
+        "imported_generic.pia",
         "kernel.pia",
         "lines.pia",
         "simd.pia",
         "spreads.pia",
         "types.pia",
     ],
-    data = ["//lib/Pia:Simd.pia"],
+    data = [
+        "Inputs/twice.pia",
+        "//lib/Pia:Simd.pia",
+    ],
     tools = [
         "//tools/pia-cert",
         "//tools/piac",

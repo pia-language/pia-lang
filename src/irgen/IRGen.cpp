@@ -506,8 +506,16 @@ class Gen {
 #endif
   }
 
-  Location loc(const Node &n) {
-    return mlir::FileLineColLoc::get(file_, n.loc.line, n.loc.column);
+  Location loc(const Node &n) { return loc(n.loc); }
+
+  // A definition an import brought in with its body is at the import, but
+  // its code is where it was written, in its own file, so a debugger steps
+  // through it there (#928).
+  Location loc(const syntax::SourceLoc &l) {
+    if (const syntax::SourceOrigin *o = syntax::sourceOrigin(l.origin))
+      return mlir::FileLineColLoc::get(b_.getStringAttr(o->file), o->line,
+                                       o->column);
+    return mlir::FileLineColLoc::get(file_, l.line, l.column);
   }
 
   R fail(const Node &n, std::string message) {
@@ -1617,13 +1625,11 @@ class Gen {
       const sema::Param &p = sig.params[i];
       // The verifier names counterexample values after the parameters, and
       // with `piac -g` the debugger shows them (`debugName`).
-      entry->getArgument(i).setLoc(
-          mlir::FileLineColLoc::get(file_, p.loc.line, p.loc.column));
+      entry->getArgument(i).setLoc(loc(p.loc));
       debugName(entry->getArgument(i), p.name, p.type);
       if (!mlir::isa<mlir::NameLoc>(entry->getArgument(i).getLoc()))
-        entry->getArgument(i).setLoc(mlir::NameLoc::get(
-            b_.getStringAttr(p.name),
-            mlir::FileLineColLoc::get(file_, p.loc.line, p.loc.column)));
+        entry->getArgument(i).setLoc(
+            mlir::NameLoc::get(b_.getStringAttr(p.name), loc(p.loc)));
       checkFresh(p.name, p.loc);
       BindingPtr b = bind(p.name, entry->getArgument(i), p.type,
                           sema::hasModifier(p.modifiers, "mutable"));
@@ -15130,7 +15136,7 @@ class Gen {
     uint64_t count = 1;
     for (int64_t e : tl.extents)
       count *= static_cast<uint64_t>(e);
-    Location l = mlir::FileLineColLoc::get(file_, p.loc.line, p.loc.column);
+    Location l = loc(p.loc);
     Type ft = rt.getFieldTypes()[tl.fieldIndex];
     Value buf = create<FieldOp>(l, ft, b->value, b_.getStringAttr(tl.field));
     Value n = create<FromIndexOp>(l, types_.usize(),
