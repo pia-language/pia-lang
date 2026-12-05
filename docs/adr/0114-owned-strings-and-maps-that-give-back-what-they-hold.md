@@ -41,6 +41,8 @@ let string = let (r : region) => type
   - **network assembly**: text arriving in fixed-size reads, joined, then parsed;
   - **substring search**, over contiguous strings and over text in pieces, including a match that crosses a boundary between pieces;
   - **hashing and comparing**, the map's own work.
+  - **random substring access**: taking the text at random byte offsets and lengths, which a tree answers by descending to a piece;
+  - **iteration forwards and backwards**, by bytes and by code points, over contiguous strings and over pieces, including code points split across pieces.
   The suite is part of ADR 0099's codegen benchmarks, so a change to the model is measured on every PR. Its counters gate, and its clocks trend, as for every other benchmark. The model and its fitted values are published per target, with the data they came from, and refitted when a pattern or a target is added.
 - **What it holds.** The first `len` bytes are valid UTF-8 (`Pia.Core.Utf8.valid`), the invariant `ok s`. `view s` lends them as a `str`, `borrowed(s)`, with no copy, in either form.
 - **Making one.** `copy a w ?` copies the `str` `w` inline when it fits, and otherwise into a buffer of `capacity_for (len w)` bytes from `a`, any `Freeing a u8 r`. It fails only with `OutOfMemory`, and never when `w` fits inline.
