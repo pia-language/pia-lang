@@ -110,7 +110,7 @@ nav:
       - "Spectre, Meltdown and Rowhammer": cases/spectre-rowhammer.pia.md
   - Status and roadmap: status.md
   - "Release notes: 0.1.0": releases/0.1.0.md
-  - Roadmap to 1.0: roadmap.md
+  - Roadmap: roadmap.md
   - Design:
       - Language design: design.md
       - Grammar: grammar.md
@@ -250,3 +250,4 @@ nav:
       - adr/0113-count-the-clauses-z3-makes.md
       - adr/0114-owned-strings-and-maps-that-give-back-what-they-hold.md
       - adr/0115-proofs-keyed-by-their-queries.md
+      - adr/0118-versioning-and-a-roadmap-without-version-numbers.md

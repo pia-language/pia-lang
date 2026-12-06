@@ -563,7 +563,7 @@ Metal records a trace only when `MTL_CAPTURE_ENABLED=1` is set before it starts,
 
 ## Coroutines
 
-Coroutines (`wait`, `yield` and tasks, [ADR 0027](adr/0027-coroutines-and-race-freedom.md)) are designed but not built yet ([#77](https://github.com/pia-language/pia-lang/issues/77), release 0.2.0). Debugging them is part of that issue: a suspended task's frame, its locals and the place it waits will show in gdb and lldb, and each task's chain of awaits stands in for a stack.
+Coroutines (`wait`, `yield` and tasks, [ADR 0027](adr/0027-coroutines-and-race-freedom.md)) are designed but not built yet ([#77](https://github.com/pia-language/pia-lang/issues/77), planned for a later release). Debugging them is part of that issue: a suspended task's frame, its locals and the place it waits will show in gdb and lldb, and each task's chain of awaits stands in for a stack.
 
 ## The proved facts in the binary
 

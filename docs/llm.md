@@ -236,11 +236,11 @@ at 191 in an earlier round.
 The GPU path is slower than the CPU at both sizes. Each matrix-vector
 product is a dispatch, and a dispatch's round trip, about a third of a
 millisecond, costs more than the product. Keeping a whole token on the GPU
-is 0.2.0 work.
+is work for a later release.
 
 ## What comes next
 
 The [walkthrough](llm.pia.md) goes through the port beside
 llama2.c's code, with the proof report and the trust report. The rest of
 the GPU work, a whole token kept on the GPU and `linalg` lowered through
-SPIR-V, is in 0.2.0 ([roadmap](roadmap.md)).
+SPIR-V, is planned for a later release ([roadmap](roadmap.md)).

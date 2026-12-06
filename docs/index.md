@@ -135,7 +135,7 @@ average_fixed.pia:2:3: proved: the postcondition holds [presburger]
 - [How verification works](verification.md): goals, intervals, Z3 and counterexamples
 - [Build times](build-times.md): how long the demos and benchmarks take to prove and compile, beside C, C++, Rust and Zig
 - [Status and roadmap](status.md): what works, what does not yet, and what is next
-- [Roadmap to 1.0](roadmap.md): the releases to 1.0 and the demo that completes each
+- [Roadmap](roadmap.md): the milestones ahead and the demo that completes each, how versions are numbered, and the bar for 1.0
 - [Language design](design.md): the whole language as designed
 - [Architecture Decision Records](adr/README.md): why Pia is the way it is
 
