@@ -1,0 +1,7 @@
+# Micro benchmarks (ADR 0117): one case per operation, in Pia, C++ and
+# Rust, each timed by the same Google Benchmark driver. defs.bzl has the
+# micro_benchmark macro; one package per benchmark.
+exports_files([
+    "driver.cc",
+    "same_output_test.sh",
+])

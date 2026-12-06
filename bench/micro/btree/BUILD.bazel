@@ -1,0 +1,34 @@
+load("//bench/micro:defs.bzl", "micro_benchmark")
+
+# The B+ tree's operations one at a time (ADR 0117, section 6):
+# Pia.Mem.BtreeMap against std::map and Rust's BTreeMap, insert, lookups
+# that hit and miss, a walk and erase, at 1,000, 65,536 and 1,048,576 keys.
+micro_benchmark(
+    name = "btree",
+    cases = "cases.h",
+    cpp = "btree.cpp",
+    pia = "btree.pia",
+    pia_deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:btree",
+        "//lib/Pia/Mem:btree_erase",
+        "//lib/Pia/Mem:btree_grow",
+        "//lib/Pia/Mem:btree_inner",
+        "//lib/Pia/Mem:btree_insert",
+        "//lib/Pia/Mem:btree_map",
+        "//lib/Pia/Mem:btree_range",
+        "//lib/Pia/Mem:btree_rebalance",
+        "//lib/Pia/Mem:btree_split",
+        "//lib/Pia/Mem:btree_walk",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+    rust = "btree.rs",
+)

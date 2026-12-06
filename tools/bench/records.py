@@ -15,6 +15,7 @@ tools/bench/goal.py treat every suite alike:
     python3 tools/bench/records.py proof bench-1.json [bench-2.json ...]
     python3 tools/bench/records.py codegen codegen-bench.json
     python3 tools/bench/records.py compiler compiler-bench.json
+    python3 tools/bench/records.py micro micro-bench.json
 
 prints the records as JSON Lines.
 """
@@ -34,7 +35,9 @@ GATES = os.path.join(ROOT, "tools", "bench", "gates.toml")
 UNITS = {"peak_rss_kib": "KiB", "bytes": "bytes", "object_bytes": "bytes",
          "startup_instructions": "instructions", "cost": "rlimit", "clauses": "clauses", "goals": "count", "solved": "count",
          "wall_ms_1": "ms", "wall_ms_n": "ms", "solve_ms_n": "ms",
-         "encode_ms_n": "ms", "instructions": "instructions", "wall_s": "s"}
+         "encode_ms_n": "ms", "instructions": "instructions", "wall_s": "s",
+         "instructions_per_item": "instructions", "real_ns_per_item": "ns",
+         "cpu_ns_per_item": "ns", "cv": "fraction"}
 
 
 def load_gates(path=GATES):
@@ -138,7 +141,26 @@ def from_compiler(data, gates, commit=None):
     return out
 
 
-READERS = {"proof": from_proof, "codegen": from_codegen, "compiler": from_compiler}
+MICRO_METRICS = ["instructions_per_item", "real_ns_per_item", "cpu_ns_per_item", "cv"]
+
+
+def from_micro(data, gates, commit=None):
+    """Records from a micro_bench.py --out report (ADR 0117): one name per
+    benchmark, case, language and size, `btree/insert/pia/1000`, with its
+    instructions and time per operation."""
+    host = data.get("host")
+    out = []
+    for bench, rows in sorted(data.get("benchmarks", {}).items()):
+        for key, row in sorted(rows.items()):
+            for m in MICRO_METRICS:
+                if row.get(m) is not None:
+                    out.append(record(gates, "micro", "%s/%s" % (bench, key), m, row[m],
+                                      host, commit))
+    return out
+
+
+READERS = {"proof": from_proof, "codegen": from_codegen, "compiler": from_compiler,
+           "micro": from_micro}
 
 
 def read(suite, paths, gates, commit=None):

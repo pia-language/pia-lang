@@ -160,3 +160,18 @@ tier = "trend"
 
 [compiler.total_ms]
 tier = "trend"
+
+# Micro benchmarks (ADR 0117): per operation, in Pia, C++ and Rust. Report
+# only until CI runs them and has a baseline (ADR 0117, step 3); then Pia's
+# instructions per item gate at +5%.
+[micro.instructions_per_item]
+tier = "report"
+
+[micro.real_ns_per_item]
+tier = "trend"
+
+[micro.cpu_ns_per_item]
+tier = "trend"
+
+[micro.cv]
+tier = "report"
