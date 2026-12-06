@@ -30,6 +30,7 @@ cc_binary(
         "//src/syntax",
         "//tools/pia-solve:signature",
         "//src/verify",
+        "//src/verify:solve",
         "//src/version",
         "@llvm-project//llvm:Core",
         "@llvm-project//llvm:Support",

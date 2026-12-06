@@ -30,6 +30,7 @@
 #include "pia-solve/Signature.h"
 #include "sema/Sema.h"
 #include "transforms/ScalarizeRecords.h"
+#include "verify/GoalFile.h"
 #include "verify/Presburger.h"
 #include "verify/Solve.h"
 #include "verify/Strategy.h"
@@ -7107,6 +7108,33 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
     }
 }
 
+// `--emit=goals` (ADR 0115): writes the job's goal file to `dir`, named by
+// its SHA-256, in place of solving it. Written to a unique file and renamed
+// into place, as the proof cache is, since two goals can have one file.
+void writeGoalFile(const Job &job, const solve::Options &options,
+                   const std::string &dir, Outcome &out) {
+  std::string text = solve::writeGoal(goalOf(job), options);
+  out.goalFile = solve::sha256(text);
+  out.status = Status::Skipped;
+  out.method = "encoded to " + out.goalFile + ".goal";
+  llvm::SmallString<256> path(dir);
+  llvm::sys::path::append(path, out.goalFile + ".goal");
+  if (llvm::sys::fs::exists(path))
+    return;
+  llvm::SmallString<256> tmp;
+  int fd;
+  if (llvm::sys::fs::createUniqueFile(path + ".%%%%%%%%.tmp", fd, tmp)) {
+    out.method = "the goal file could not be written";
+    return;
+  }
+  {
+    llvm::raw_fd_ostream os(fd, /*shouldClose=*/true);
+    os << text;
+  }
+  if (llvm::sys::fs::rename(tmp, path))
+    llvm::sys::fs::remove(tmp);
+}
+
 // An SMT goal listed by verifyModule whose queries are not encoded yet.
 struct PendingJob {
   size_t job; // its index in the jobs
@@ -7230,6 +7258,10 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
       size_t i = order[k];
       auto begin = std::chrono::steady_clock::now();
       Outcome &out = outcomes[jobs[i].outcome];
+      if (!options.goalsDir.empty()) {
+        writeGoalFile(jobs[i], solving, options.goalsDir, out);
+        continue;
+      }
       solveJob(jobs[i], solving, out, js[i], /*staged=*/true);
       // A failed goal's cost is every query it took to find that it fails,
       // which the proved paths do not record for it.
