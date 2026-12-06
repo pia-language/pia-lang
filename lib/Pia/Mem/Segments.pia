@@ -73,7 +73,7 @@ interface Segmented = sig
     ensures at g i = x
     ensures forall (j in 0 .. cap g). j <> i ==> at g j = old (at g j)
   (** Gives entry h of directory d back to a (shrink's step). `borrowed(d)`: #961. *)
-  let give_seg : (t : type) -> (r : region) -> (a : borrowed(d) inout mutable Pia.Mem.Heap.typed t r) -> (d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (h : usize) -> unit
+  let give_seg : (t : type) -> (r : region) -> (a : borrowed(d) inout mutable Pia.Mem.Heap.typed t r) -> (@keeps d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (h : usize) -> unit
     requires Pia.Mem.Heap.ready a && h < len d.slot && len d.slot.[h].slot >= 0
     requires d.slot.[h].owner = Pia.Mem.Heap.owner a && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) d.slot.[h].i
     ensures Pia.Mem.Heap.ready a && Pia.Mem.Heap.owner a = old (Pia.Mem.Heap.owner a)
@@ -203,7 +203,7 @@ let put (t : type) (r : region) (g : inout mutable segs t r) (i : usize) (x : t)
    from r (the caller passes g.alloc and g.dir, so the loan is g's own).
    `len ... >= 0`: element lengths of a buffer of slices are not known to
    be nonnegative, which the emptying store of a move needs. *)
-let give_seg (t : type) (r : region) (a : borrowed(d) inout mutable Pia.Mem.Heap.typed t r) (d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (h : usize) : unit
+let give_seg (t : type) (r : region) (a : borrowed(d) inout mutable Pia.Mem.Heap.typed t r) (@keeps d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (h : usize) : unit
   requires Pia.Mem.Heap.ready a && h < len d.slot && len d.slot.[h].slot >= 0
   requires d.slot.[h].owner = Pia.Mem.Heap.owner a && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) d.slot.[h].i
   ensures Pia.Mem.Heap.ready a && Pia.Mem.Heap.owner a = old (Pia.Mem.Heap.owner a)
