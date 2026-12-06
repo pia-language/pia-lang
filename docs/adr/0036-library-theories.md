@@ -233,4 +233,4 @@ Dean chose (2026-12-06, on a decision card) to let axioms take buffers, so that 
 - **A query whose axioms quantify over buffers runs with `auto_config` and model-based quantifier instantiation off.** With them, Z3 searched array models for minutes on a false goal; without them, E-matching on the axioms' triggers decides the true goals, and a false one fails at once as "the solver gave up", with no counterexample.
 - **A spec function exported by an interface may call its module's theory in its body**; the importer names it through the module, as it does in contracts.
 
-Found on the way and fixed with it: a parameter bound to an argument that a call computes passed on as a plain value, so a spec function's facts about it were assumed outside their precondition's range (#958); and importers did not qualify a theory's name in an inlined spec body (#964).
+Found on the way and fixed with it: importers did not qualify a theory's name in an inlined spec body (#964).
