@@ -336,6 +336,14 @@ interface SparseHashes = sig
     ensures forall (q in 0 .. len ks). (Pia.Mem.Slab.base nid <= q && q < Pia.Mem.Slab.base nid + Pia.Mem.Slab.size nid) || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
   (** ks, vs is ks0, vs0 with rank r taken out of the c packed entries at o: what squeeze does. *)
   let spec squeezed : (k : type) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (ks : [k]) -> (vs : [t]) -> (o : usize) -> (c : usize) -> (r : usize) -> bool
+  let lemma squeezed_at : (k : type) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (ks : [k]) -> (vs : [t]) -> (o : usize) -> (c : usize) -> (r : usize) -> (s : usize) -> unit
+    requires squeezed ks0 vs0 ks vs o c r && r <= s && s < c - 1
+    ensures o + s + 1 < len ks0 && o + s < len ks
+    ensures ks.[o + s] = ks0.[o + s + 1] && vs.[o + s] = vs0.[o + s + 1]
+  let lemma squeezed_keep : (k : type) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (ks : [k]) -> (vs : [t]) -> (o : usize) -> (c : usize) -> (r : usize) -> (q : usize) -> unit
+    requires squeezed ks0 vs0 ks vs o c r && q < len ks && (q < o + r || o + c - 1 <= q)
+    ensures q < len ks0 && q < len vs && q < len vs0
+    ensures ks.[q] = ks0.[q] && vs.[q] = vs0.[q]
   (** The tables before and after p's entry leaves group p >> 6. *)
   let spec shrunk : (n : usize) -> (bs0 : [u64]) -> (ids0 : [u32]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> bool
   let lemma cut_same : (k : type) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (bs0 : [u64]) -> (ids0 : [u32]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> (j : usize) -> unit
@@ -1631,6 +1639,21 @@ let spec squeezed (k : type) (t : type) (ks0 : [k]) (vs0 : [t]) (ks : [k]) (vs :
     else false)
   else false
 
+(* Entry s of the moved run: squeezed's first forall at one index, so a
+   caller's goal never instantiates it (#1014). *)
+let lemma squeezed_at (k : type) (t : type) (ks0 : [k]) (vs0 : [t]) (ks : [k]) (vs : [t]) (o : usize) (c : usize) (r : usize) (s : usize) : unit
+  requires squeezed ks0 vs0 ks vs o c r && r <= s && s < c - 1
+  ensures o + s + 1 < len ks0 && o + s < len ks
+  ensures ks.[o + s] = ks0.[o + s + 1] && vs.[o + s] = vs0.[o + s + 1]
+= ()
+
+(* Index q outside the moved run: squeezed's second forall at one index. *)
+let lemma squeezed_keep (k : type) (t : type) (ks0 : [k]) (vs0 : [t]) (ks : [k]) (vs : [t]) (o : usize) (c : usize) (r : usize) (q : usize) : unit
+  requires squeezed ks0 vs0 ks vs o c r && q < len ks && (q < o + r || o + c - 1 <= q)
+  ensures q < len ks0 && q < len vs && q < len vs0
+  ensures ks.[q] = ks0.[q] && vs.[q] = vs0.[q]
+= ()
+
 (* The tables before and after p's entry leaves group p >> 6. *)
 let spec shrunk (n : usize) (bs0 : [u64]) (ids0 : [u32]) (bs : [u64]) (ids : [u32]) (p : usize) : bool =
   if laid n bs0 ids0 && len ids0 = len bs0 && len bs0 <= 1099511627776 && n <= 4611686018427387904
@@ -1662,12 +1685,14 @@ let lemma cut_same (k : type) (t : type) (ks0 : [k]) (vs0 : [t]) (bs0 : [u64]) (
         assert (pos bs ids j = pos bs0 ids0 j);
         assert (pos bs0 ids0 j < o + rank b (p & 63));
         assert (on (len ks) bs ids j);
+        squeezed_keep ks0 vs0 ks vs o (p64 b) (rank b (p & 63)) (pos bs ids j);
         assert (ks.[pos bs ids j] = ks0.[pos bs0 ids0 j] && vs.[pos bs ids j] = vs0.[pos bs0 ids0 j]))
      else
        (rank_lt b (p & 63) (j & 63);
         assert (pos bs ids j + 1 = pos bs0 ids0 j);
         assert (o + rank b (p & 63) <= pos bs ids j && pos bs ids j < o + p64 b - 1);
         assert (on (len ks) bs ids j);
+        squeezed_at ks0 vs0 ks vs o (p64 b) (rank b (p & 63)) (pos bs ids j - o);
         assert (ks.[pos bs ids j] = ks0.[pos bs0 ids0 j] && vs.[pos bs ids j] = vs0.[pos bs0 ids0 j])))
   else ()
 
