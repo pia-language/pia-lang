@@ -96,6 +96,7 @@
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/IPO/ThinLTOBitcodeWriter.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
@@ -712,6 +713,9 @@ constexpr llvm::StringLiteral kRange = "pia.range";
 // The LLVM function attribute that says the proof shows a function's own
 // loops and recursion end (markEnds); markEffects reads it.
 constexpr llvm::StringLiteral kEnds = "pia-ends";
+// The LLVM function attribute that marks an `@abi(c)` function's C entry
+// point (buildEntry), whose call to the function inlineCEntries inlines.
+constexpr llvm::StringLiteral kCEntry = "pia-c-entry";
 
 template <typename OpTy, Arith kind>
 struct ArithLowering : mlir::OpConversionPattern<OpTy> {
@@ -3878,6 +3882,9 @@ struct Entry {
   // For each argument, the fewest elements a `requires` says its buffer
   // has (#679), or 0.
   std::vector<int64_t> minLength = {};
+  // Whether the function's interface is `@abi(c)`: C is its caller, so its
+  // entry point gets the body (inlineCEntries).
+  bool abiC = false;
 };
 
 // The C types of one core argument: a buffer is its data pointer, plus its
@@ -4077,6 +4084,10 @@ LogicalResult buildEntry(mlir::ModuleOp module, const Entry &entryInfo) {
     operands.push_back(block->getArgument(arg++));
   }
   auto call = make<mlir::LLVM::CallOp>(b, e.loc, internal, operands);
+  // The mark names the function, so inlineCEntries inlines only it.
+  if (e.abiC)
+    entry.setPassthroughAttr(b.getArrayAttr({b.getArrayAttr(
+        {b.getStringAttr(kCEntry), b.getStringAttr(e.internal)})}));
   // The result `i` as C sees it: an `option` of a reference is its
   // reference when the tag is the constructor's that carries it, and zero
   // otherwise.
@@ -5149,6 +5160,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     auto exported =
         f->getAttrOfType<mlir::StringAttr>(PiaDialect::getExportAttrName());
     bool abiC = f->hasAttr(PiaDialect::getAbiCAttrName());
+    e.abiC = abiC;
     if (exported && !exported.getValue().empty()) {
       if (exportsOnly) {
         e.internal = linkSymbol(exported.getValue(), linkName);
@@ -5748,6 +5760,55 @@ static void markEffects(llvm::Module &m) {
     f->setWillReturn();
 }
 
+// Each C entry point of an `@abi(c)` function (buildEntry marks them),
+// with the name of the function it calls, which the optimiser may delete
+// once it has inlined it. The mark has no meaning past piac, so it is
+// removed.
+using CEntry = std::pair<llvm::Function *, std::string>;
+static std::vector<CEntry> takeCEntries(llvm::Module &m) {
+  std::vector<CEntry> out;
+  for (llvm::Function &f : m) {
+    if (!f.hasFnAttribute(kCEntry))
+      continue;
+    std::string callee = f.getFnAttribute(kCEntry).getValueAsString().str();
+    f.removeFnAttr(kCEntry);
+    if (!f.isDeclaration())
+      out.push_back({&f, std::move(callee)});
+  }
+  return out;
+}
+
+// Inlines an `@abi(c)` function into its C entry point (#991), once the
+// pipeline has optimised it. The entry point passes each buffer as a
+// five-word descriptor, most of it unused, so with two buffers or more the
+// call needs the stack; a module's export stays callable by its link
+// symbol, and LLVM keeps it and judges a large body too costly to inline
+// into its one C caller, so each call from C paid a call, a frame and the
+// descriptors spilled to the stack. An `@abi(c)` interface says C is the
+// caller, so the entry point gets the body, as a C compiler would compile
+// it, at the cost of a second copy beside the link symbol's. Inlining
+// before the pipeline instead, as `alwaysinline` does, would take the body
+// before it is optimised: the `range` of each parameter would be lost, and
+// a private function the body calls would have two callers, and stay a
+// call in both.
+static void inlineCEntries(llvm::Module &m, llvm::ArrayRef<CEntry> entries) {
+  for (const auto &[entry, name] : entries) {
+    // None when LLVM inlined it already, as it does a private function.
+    llvm::Function *body = m.getFunction(name);
+    if (!body || body->isDeclaration())
+      continue;
+    llvm::SmallVector<llvm::CallBase *> calls;
+    for (llvm::Instruction &i : llvm::instructions(*entry))
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&i))
+        if (call->getCalledFunction() == body)
+          calls.push_back(call);
+    for (llvm::CallBase *call : calls) {
+      llvm::InlineFunctionInfo info;
+      (void)llvm::InlineFunction(*call, info);
+    }
+  }
+}
+
 // Whether `i` carries an `@fp` licence (ADR 0012): `reassoc` or
 // `contract`, from `@fp(...)` or a licensed type such as `fast f32`.
 static bool licensedFloatOp(const llvm::Instruction &i) {
@@ -5897,10 +5958,14 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   m->setDataLayout(tm->createDataLayout());
   lowerOrdered(*m);
   markEffects(*m);
+  std::vector<CEntry> cEntries = takeCEntries(*m);
   finishDebugInfo(*m, tm->getTargetTriple(), facts);
   fenceLicensedCalls(*m);
   if (optimise) {
     runPipeline(*m, tm.get(), options.optLevel, /*inlineThreshold=*/0);
+    // -O0 keeps the call, for the debugger.
+    if (options.optLevel > 0)
+      inlineCEntries(*m, cEntries);
     if (!checkTso(*m, tagged, error))
       return nullptr;
   }
