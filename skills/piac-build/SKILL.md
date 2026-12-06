@@ -111,6 +111,7 @@ Every object `piac` writes carries a certificate in the `__TEXT,__pia_cert` sect
 
 ```sh
 piac --version                             # piac's version, the Pia ABI version and Z3's
+piac --solver-signature                    # SHA-256 of the pia-solve built with this piac; keys the proof cache (ADR 0115)
 pia-cert dump f.o                          # print the certificate
 pia-cert facts f.o                         # the facts a -g build wrote, kept and dropped
 pia-cert check a.o b.o main.o              # every required interface is provided, with the same hash

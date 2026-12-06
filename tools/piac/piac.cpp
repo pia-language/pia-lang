@@ -102,6 +102,8 @@
 //                                   instruction (#658, docs/codegen.md)
 //   piac --version                  print piac's version, the Pia ABI
 //                                   version and the solver's (ADR 0073)
+//   piac --solver-signature         print the SHA-256 of the pia-solve built
+//                                   with this piac (ADR 0115)
 //   piac migrate [--from=V] [--check] file...
 //                                   rewrite old forms to new ones and list
 //                                   what needs a person, then prove each
@@ -176,6 +178,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
+#include "pia-solve/Signature.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/LLVMContext.h"
@@ -216,6 +219,7 @@ int usage() {
          "             [--test-link=<file.c|file.o>]... <file.pia>, with "
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
+         "       piac --solver-signature\n"
          "       piac migrate [--from=<version>] [--check] <file>...\n"
          "       piac --emit=interface -o <dir> <file.pia>\n"
          "       piac --emit=lean [-o <Statements.lean>] <file.pia>\n"
@@ -1642,6 +1646,15 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; ++i)
     if (std::string_view(argv[i]) == "--version")
       return printVersion(argc, argv);
+#ifndef PIA_NO_MLIR
+  // The solver signature (ADR 0115): the SHA-256 of the pia-solve built
+  // with this piac, which keys its proof cache.
+  for (int i = 1; i < argc; ++i)
+    if (std::string_view(argv[i]) == "--solver-signature") {
+      std::cout << pia::solver::signature() << "\n";
+      return 0;
+    }
+#endif
 #ifndef PIA_NO_MLIR
   for (int i = 1; i < argc; ++i)
     if (std::string_view(argv[i]) == "--link")

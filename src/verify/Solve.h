@@ -39,6 +39,9 @@ struct Options {
   bool trackAxioms = true;
   bool intBlast = true;
   bool presburgerCheck = false;
+  // The solver signature of the code deciding the goals (ADR 0115,
+  // //tools/pia-solve:signature), which keys the proof cache.
+  std::string signature;
 };
 
 // The sort of a symbol a counterexample reports.
@@ -149,8 +152,11 @@ std::string scriptOf(const std::string &smtlib);
 // What is hashed for the proof cache: the script and its strategy.
 std::string keyed(const std::string &script, const std::string &strategy);
 
-// The proof cache (ADR 0032).
-std::string goalHash(const std::string &query, unsigned long long rlimit);
+// The proof cache (ADR 0032). The key holds the solver signature (ADR
+// 0115), so an entry made by other solving code is never read as this
+// code's.
+std::string goalHash(const std::string &query, unsigned long long rlimit,
+                     const std::string &signature);
 std::string cachePath(const std::string &cacheDir, const std::string &key);
 bool cacheLookup(const std::string &cacheDir, const std::string &key,
                  SolverCost &cost, std::vector<std::string> *core = nullptr,

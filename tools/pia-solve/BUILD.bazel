@@ -1,0 +1,61 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools:copts.bzl", "PIA_MLIR_COPTS")
+load("//tools:link.bzl", "TOOL_LINKOPTS")
+
+# Decides goals that piac encoded (ADR 0115). It is the solving library and
+# a main, nothing else, so its bytes change only when the solving code, Z3
+# or MLIR's Presburger library does: its SHA-256 is the solver signature.
+cc_binary(
+    name = "pia-solve",
+    srcs = ["pia-solve.cpp"],
+    copts = PIA_MLIR_COPTS,
+    linkopts = TOOL_LINKOPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/verify:solve",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# The solver signature (ADR 0115, decision 2): the SHA-256 of pia-solve,
+# computed at build time and compiled into piac, which keys the proof cache
+# by it and prints it with --solver-signature.
+genrule(
+    name = "signature_inc",
+    srcs = [":pia-solve"],
+    outs = ["Signature.inc"],
+    cmd = """
+if command -v sha256sum >/dev/null 2>&1; then
+  sum=$$(sha256sum $< | cut -d' ' -f1)
+else
+  sum=$$(shasum -a 256 $< | cut -d' ' -f1)
+fi
+echo "#define PIA_SOLVER_SIGNATURE \\"$$sum\\"" > $@
+""",
+)
+
+cc_library(
+    name = "signature",
+    srcs = [
+        "Signature.cpp",
+        ":signature_inc",
+    ],
+    hdrs = ["Signature.h"],
+    strip_include_prefix = "/tools",
+    visibility = ["//visibility:public"],
+)
+
+# piac's compiled-in signature is the hash of the pia-solve built with it.
+sh_test(
+    name = "signature_test",
+    srcs = ["signature_test.sh"],
+    args = [
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-solve)",
+    ],
+    data = [
+        ":pia-solve",
+        "//tools/piac",
+    ],
+)
