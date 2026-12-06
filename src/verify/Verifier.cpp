@@ -1287,7 +1287,8 @@ class Encoder {
     if (which == "and") return create<mlir::smt::BVAndOp>(t, a, c);
     if (which == "or") return create<mlir::smt::BVOrOp>(t, a, c);
     if (which == "xor") return create<mlir::smt::BVXOrOp>(t, a, c);
-    if (which == "shl") return create<mlir::smt::BVShlOp>(t, a, c);
+    if (which == "shl")
+      return create<mlir::smt::BVShlOp>(t, a, c);
     if (which == "ashr") return create<mlir::smt::BVAShrOp>(t, a, c);
     Value neg = create<mlir::smt::BVNegOp>(t, c);  // "sub"
     return create<mlir::smt::BVAddOp>(t, a, neg);
@@ -1387,15 +1388,72 @@ class Encoder {
     return apply("/", {r, toReal(intConst(APInt(bits, den, 10)))}, realType());
   }
 
-  // A signed bit-vector as the Int it stands for: Z3's bv2int reads it
-  // unsigned, so 2^w is taken off a negative value.
+  // A signed bit-vector as the Int it stands for. A product of two
+  // non-constant terms is taken apart into the product of their Ints
+  // wherever they are small enough that the bit-vector cannot wrap (#1004).
+  // The machine operands of a goal always are, since the encoding is wider
+  // than any product of two of them (encodingWidth), but through bv2int the
+  // solver has to find that out itself: for a signed product it splits on
+  // both signs and reasons about a product modulo 2^w, which timed out
+  // where the same goal on unsigned operands took 33 ms. Taking it apart is
+  // exact either way, since outside the bound the term converts as before.
+  // Only products: taking sums apart too gave the bit-blaster more `Int`
+  // terms to relate to their bit-vectors, and a Pia.Time goal that took
+  // 5 ms timed out.
   Value bvToInt(Value x) {
+    llvm::DenseMap<Value, Value> done;
+    return bvToInt(x, kIntPushDepth, done);
+  }
+
+  // How many products deep bvToInt takes a term apart.
+  static constexpr unsigned kIntPushDepth = 4;
+
+  Value bvToInt(Value x, unsigned depth, llvm::DenseMap<Value, Value> &done) {
+    if (Value seen = done.lookup(x))
+      return seen;
+    Value whole = wrappedToInt(x);
+    if (depth > 0)
+      if (auto m = x.getDefiningOp<mlir::smt::BVMulOp>())
+        whole = productToInt(m, whole, depth - 1, done);
+    done[x] = whole;
+    return whole;
+  }
+
+  // Z3's bv2int reads a bit-vector unsigned, so 2^w is taken off a negative
+  // value.
+  Value wrappedToInt(Value x) {
     using P = mlir::smt::BVCmpPredicate;
     Value u = apply("bv2int", {x}, intType());
     Value neg = cmp(P::slt, x, bv(0));
     Value two = intConst(APInt::getOneBitSet(width_ + 2, width_));
     Value zero = intConst(APInt(64, 0));
     return create<mlir::smt::IntSubOp>(intType(), u, ite(neg, two, zero));
+  }
+
+  // -2^bits <= v < 2^bits.
+  Value within(Value v, unsigned bits) {
+    using P = mlir::smt::BVCmpPredicate;
+    APInt top = APInt::getOneBitSet(width_, bits);
+    return andOf(cmp(P::sle, bv(-top), v), cmp(P::slt, v, bv(top)));
+  }
+
+  // The Int of `m`, a product, given `whole`, its Int through bv2int. With
+  // both factors within 2^((w-2)/2), the product is within 2^(w-2) and does
+  // not wrap, so it is the product of the factors' Ints. A product by a
+  // constant is linear, which the solvers decide well through bv2int, so it
+  // is left as it is.
+  Value productToInt(mlir::smt::BVMulOp m, Value whole, unsigned depth,
+                     llvm::DenseMap<Value, Value> &done) {
+    Value a = m.getLhs(), c = m.getRhs();
+    if (width_ < 8 || a.getDefiningOp<mlir::smt::BVConstantOp>() ||
+        c.getDefiningOp<mlir::smt::BVConstantOp>())
+      return whole;
+    unsigned half = (width_ - 2) / 2;
+    Value guard = andOf(within(a, half), within(c, half));
+    Value exact = create<mlir::smt::IntMulOp>(
+        intType(),
+        mlir::ValueRange{bvToInt(a, depth, done), bvToInt(c, depth, done)});
+    return ite(guard, exact, whole);
   }
 
   Value exactArith(Operation *op, Value a, Value c, bool real) {
