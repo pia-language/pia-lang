@@ -3579,7 +3579,7 @@ class Encoder {
                  llvm::DenseMap<Value, Value> &lengths,
                  llvm::DenseMap<Value, Value> &views,
                  llvm::SmallVectorImpl<Value> &out,
-                 const llvm::DenseMap<Value, Value> *inner = nullptr) {
+                 llvm::DenseMap<Value, Value> *inner = nullptr) {
     using P = mlir::smt::BVCmpPredicate;
     // Buffers are tracked in `arrays` and `lengths`, not as operand terms.
     for (auto [v, operand] : llvm::zip(in, op->getOperands()))
@@ -3649,8 +3649,13 @@ class Encoder {
         if (mlir::isa<ArrayType, SliceType>(leaf)) {
           arrays[r] = field(k);
           lengths[r] = field(k + 1);
+          // A payload's buffer of slices keeps its element lengths, in
+          // code and in a contract, which reads `d.slot.[j].slot` of a
+          // result's `Ok d` through them.
           if (holdsSlices(leaf) && &arrays == &arrays_)
             innerLengths_[r] = field(k + 2);
+          else if (holdsSlices(leaf) && inner)
+            (*inner)[r] = field(k + 2);
           k += holdsSlices(leaf) ? 3 : 2;
           out.push_back(bv(0));  // a placeholder: buffers are not terms
           continue;
@@ -3818,6 +3823,10 @@ class Encoder {
         assertTerm(orOf(eq(got, in[1]), eq(got, bv(0))));
         lengths[v.getResult()] = got;
       }
+      // A cast to a buffer of leases fills it: every element's slice is
+      // empty, so it owns nothing (ADR 0116, step 1).
+      if (holdsSlices(v.getType()) && v->hasAttr("pia.fill"))
+        innerLengths_[v.getResult()] = emptyLengths();
       out.push_back(bv(0));  // a placeholder: buffers are not terms
       return true;
     }
@@ -4031,6 +4040,12 @@ class Encoder {
       Value t = thenInner.lookup(buffer);
       if (t && t != lens) lens = ite(c, t, lens);
     }
+    // A buffer the then branch made, such as a cast's view or an `out`
+    // result, keeps its element lengths, which only that branch reaches,
+    // so the branch's yield still says its elements are empty.
+    for (auto &[buffer, t] : thenInner)
+      if (!innerBefore.count(buffer) && !innerLengths_.count(buffer))
+        innerLengths_[buffer] = t;
     for (unsigned i = 0; i < ifOp.getNumResults(); ++i) {
       Value r = ifOp.getResult(i);
       if (mlir::isa<ArrayType, SliceType>(r.getType())) {
@@ -4040,6 +4055,19 @@ class Encoder {
         auto [ta, tl] = i < thenBufs.size() ? thenBufs[i] : std::pair<Value, Value>{};
         auto [ea, el] = i < elseBufs.size() ? elseBufs[i] : std::pair<Value, Value>{};
         Type sort = sortOf(r.getType());
+        // A branch that yields a buffer it does not know, such as the
+        // payload leaves of an `Err` where the other branch builds an
+        // `Ok`, yields any buffer, but the other branch's stays known
+        // under its condition (#957).
+        auto anyBuffer = [&](Value &a, Value &l) {
+          a = declare(sort, "", false);
+          l = declare(bvType(), "", false);
+          assertTerm(inRange(l, indexRange()));
+        };
+        if (sort && ta && tl && !(ea && el))
+          anyBuffer(ea, el);
+        else if (sort && ea && el && !(ta && tl))
+          anyBuffer(ta, tl);
         if (ta && tl && ea && el) {
           arrays_[r] = ite(c, ta, ea);
           lengths_[r] = ite(c, tl, el);
@@ -4056,10 +4084,13 @@ class Encoder {
           Value en = i < elseBufs.size() && elseBufs[i].first
                          ? calleeInner(ifOp.elseYield().getOperand(i))
                          : Value();
-          innerLengths_[r] = tn && en ? ite(c, tn, en)
-                                      : declare(mlir::smt::ArrayType::get(
-                                                    ctx_, bvType(), bvType()),
-                                                "", false);
+          auto anyLens = [&] {
+            return declare(mlir::smt::ArrayType::get(ctx_, bvType(), bvType()),
+                           "", false);
+          };
+          innerLengths_[r] =
+              tn || en ? ite(c, tn ? tn : anyLens(), en ? en : anyLens())
+                       : anyLens();
         }
         chosen_.insert(r);
         env_[r] = bv(0);  // a placeholder: buffers are not terms
@@ -4380,6 +4411,21 @@ class Encoder {
     return valueRange(t.getInput()).first.isNegative();
   }
 
+  // A buffer a loop carries is a new one in an arbitrary iteration, whose
+  // contents and length the invariants say what they know of.
+  void freshBuffer(Value b) {
+    Type sort = sortOf(b.getType());
+    if (!sort)
+      return;
+    arrays_[b] = declare(sort, "", false);
+    Value len = declare(bvType(), "", false);
+    assertTerm(inRange(len, indexRange()));
+    lengths_[b] = len;
+    if (holdsSlices(b.getType()))
+      innerLengths_[b] = declare(
+          mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), "", false);
+  }
+
   bool stepFor(mlir::scf::ForOp forOp) {
     using P = mlir::smt::BVCmpPredicate;
     Value lb = term(forOp.getLowerBound()), ub = term(forOp.getUpperBound());
@@ -4428,6 +4474,10 @@ class Encoder {
             d.arrays[arg] = a;
           if (Value l = lengths_.lookup(src))
             d.lengths[arg] = l;
+          // A buffer of slices brings its element lengths too, so a spec
+          // of it is the same term on entry as before the loop (#965).
+          if (Value l = innerLengths_.lookup(src))
+            d.inner[arg] = l;
           continue;
         }
         if (v)
@@ -4468,21 +4518,8 @@ class Encoder {
     ++statementGuards_;
     env_[forOp.getInductionVar()] = i;
     for (Value arg : forOp.getRegionIterArgs())
-      if (auto v = havoc(arg.getType())) env_[arg] = *v;
-    // A carried buffer is a new one in an arbitrary iteration, whose
-    // contents and length the invariants say what they know of.
-    auto freshBuffer = [&](Value b) {
-      Type sort = sortOf(b.getType());
-      if (!sort)
-        return;
-      arrays_[b] = declare(sort, "", false);
-      Value len = declare(bvType(), "", false);
-      assertTerm(inRange(len, indexRange()));
-      lengths_[b] = len;
-      if (holdsSlices(b.getType()))
-        innerLengths_[b] = declare(
-            mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), "", false);
-    };
+      if (auto v = havoc(arg.getType()))
+        env_[arg] = *v;
     for (Value arg : forOp.getRegionIterArgs())
       if (isBuffer(arg))
         freshBuffer(arg);
@@ -4630,29 +4667,62 @@ class Encoder {
   }
 
   bool stepWhile(mlir::scf::WhileOp w) {
+    // A buffer the loop carries, such as a record's lease that the body
+    // changes, has no term: it is tracked by its contents and lengths, as
+    // in stepFor (#963).
+    auto isBuffer = [](Value v) {
+      return mlir::isa<ArrayType, SliceType>(v.getType());
+    };
     llvm::SmallVector<Value> inits;
-    for (Value v : w.getInits()) inits.push_back(term(v));
+    for (Value v : w.getInits()) {
+      inits.push_back(term(v));
+      if (isBuffer(v) && arrays_.count(v) && lengths_.count(v))
+        inits.back() = bv(0); // a placeholder: buffers are not terms
+    }
     if (llvm::is_contained(inits, Value())) return skipLoop(w);
     mlir::Block &before = w.getBefore().front();
     mlir::Block &after = w.getAfter().front();
     auto cond = mlir::cast<mlir::scf::ConditionOp>(before.getTerminator());
     auto invariants = loopOps<contract::InvariantOp>(before);
     auto measures = loopOps<contract::DecreasesOp>(before);
-    // The values of the condition region's arguments.
-    auto at = [&](llvm::ArrayRef<Value> args) {
+    // The values of the condition region's arguments: `args` are their
+    // terms, and `from` the values they come from, whose buffers'
+    // contents and lengths a carried buffer has.
+    auto at = [&](llvm::ArrayRef<Value> args, mlir::ValueRange from) {
       Demand d;
-      for (auto [arg, v] : llvm::zip(before.getArguments(), args))
-        if (v) d.values[arg] = v;
       d.arrays = arrays_;
       d.lengths = lengths_;
+      for (auto [arg, v, src] : llvm::zip(before.getArguments(), args, from)) {
+        if (isBuffer(arg)) {
+          if (Value a = arrays_.lookup(src))
+            d.arrays[arg] = a;
+          if (Value l = lengths_.lookup(src))
+            d.lengths[arg] = l;
+          if (Value l = innerLengths_.lookup(src))
+            d.inner[arg] = l;
+          continue;
+        }
+        if (v)
+          d.values[arg] = v;
+      }
       // `old` inside reads the memory on entry, as it does outside.
       d.oldArrays = entryArrays_;
       d.envOutside = w;
       return d;
     };
+    // A buffer passed on from `from` to `to` (the condition's arguments to
+    // the body's, or to the loop's results) is the same memory.
+    auto passOn = [&](Value to, Value from) {
+      if (Value a = arrays_.lookup(from))
+        arrays_[to] = a;
+      if (Value l = lengths_.lookup(from))
+        lengths_[to] = l;
+      if (Value l = innerLengths_.lookup(from))
+        innerLengths_[to] = l;
+    };
 
     for (auto inv : invariants) {
-      Demand d = at(inits);
+      Demand d = at(inits, w.getInits());
       Value plain;
       Value t = demandInvariant(inv.getPredicate(), d, plain);
       assumeAs_ = plain;
@@ -4670,6 +4740,9 @@ class Encoder {
     ++statementGuards_;
     for (Value arg : before.getArguments())
       if (auto v = havoc(arg.getType())) env_[arg] = *v;
+    for (Value arg : before.getArguments())
+      if (isBuffer(arg))
+        freshBuffer(arg);
     havocBuffers(written);
     llvm::SmallVector<Value> passed;
     bool ok = walkBlock(before, &passed);
@@ -4681,6 +4754,10 @@ class Encoder {
       pc_.push_back(c);
       ++statementGuards_;
       for (auto [k, arg] : llvm::enumerate(after.getArguments())) {
+        if (isBuffer(arg)) {
+          passOn(arg, cond.getArgs()[k]);
+          continue;
+        }
         Value v = k + 1 < passed.size() ? passed[k + 1] : Value();
         if (v)
           env_[arg] = v;
@@ -4689,9 +4766,10 @@ class Encoder {
       }
       llvm::SmallVector<Value> yields;
       ok = walkBlock(after, &yields);
+      mlir::ValueRange yielded = after.getTerminator()->getOperands();
       if (ok) {
         for (auto inv : invariants) {
-          Demand d = at(yields);
+          Demand d = at(yields, yielded);
           afterIteration_ = true;
           goal(ObligationKind::invariant, inv,
                "the loop invariant holds after each iteration",
@@ -4701,7 +4779,7 @@ class Encoder {
         }
         for (auto [m, now] : llvm::zip(measures, nows)) {
           if (done_) break;
-          Demand d = at(yields);
+          Demand d = at(yields, yielded);
           goal(ObligationKind::decreases, m, "the measure decreases",
                decreasesTerm(now, demand(m.getMeasure(), d)), false);
         }
@@ -4723,15 +4801,27 @@ class Encoder {
     havocBuffers(written);
     llvm::SmallVector<Value> finals;
     for (Value arg : before.getArguments()) {
+      if (isBuffer(arg))
+        freshBuffer(arg);
       auto v = havoc(arg.getType());
       finals.push_back(v ? *v : Value());
     }
-    Demand d = at(finals);
+    Demand d = at(finals, before.getArguments());
     for (auto inv : invariants)
       if (Value p = demand(inv.getPredicate(), d))
         assumeInvariant(inv, p);
     if (Value c = demand(cond.getCondition(), d)) assume(notOf(c));
     for (auto [r, v] : llvm::zip(w.getResults(), cond.getArgs())) {
+      if (isBuffer(r)) {
+        // The condition passes a carried buffer on as it is; any other
+        // buffer it computes is unknown.
+        auto arg = mlir::dyn_cast<mlir::BlockArgument>(v);
+        if (arg && arg.getOwner() == &before)
+          passOn(r, v);
+        else
+          freshBuffer(r);
+        continue;
+      }
       if (Value t = demand(v, d))
         env_[r] = t;
       else if (auto h = havoc(r.getType()))

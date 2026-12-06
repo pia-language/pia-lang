@@ -29,6 +29,17 @@ exports_files([
     "Heap.pia",
     "Map.pia",
     "Pool.pia",
+    "RbTree.pia",
+    "RbLink.pia",
+    "RbRotate.pia",
+    "RbInsert.pia",
+    "RbDeficit.pia",
+    "RbCases.pia",
+    "RbFix.pia",
+    "RbSnip.pia",
+    "RbRename.pia",
+    "RbErase.pia",
+    "Segments.pia",
     "Release.pia",
     "Slab.pia",
     "SparseHash.pia",
@@ -138,6 +149,259 @@ pia_library(
         ":blocks",
         ":pool",
         ":slab",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+# A growable array over equal segments that never move (ADR 0116), the
+# storage under the red-black tree map: tests/std/segments.pia checks its
+# goals, tests/std/segments_edges.pia imports it, and
+# tests/std:segments_run_test runs it.
+pia_library(
+    name = "segments",
+    src = "Segments.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":pool",
+        ":slab",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+# The red-black tree (ADR 0116, section 3), one module per layer, each
+# importing the ones below through their interfaces: the nodes, invariant,
+# model and find (rb_tree), linking a leaf, the free list and unique keys
+# (rb_link), the theory of the insert's recolourings and rotations
+# (rb_rotate), the insert's fix-up and insert (rb_insert), a tree one
+# black short (rb_deficit), the cases of the erase's fix-up (rb_cases) and
+# their code (rb_fix), snipping a node with at most one child (rb_snip),
+# the successor taking a node's place (rb_rename), and erase (rb_erase).
+# tests/std/rb_*.pia check their goals; tests/std/rb_tree_edges.pia proves
+# their instances through their interfaces.
+pia_library(
+    name = "rb_tree",
+    src = "RbTree.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+pia_library(
+    name = "rb_link",
+    src = "RbLink.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":rb_tree",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+pia_library(
+    name = "rb_rotate",
+    src = "RbRotate.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":rb_link",
+        ":rb_tree",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+pia_library(
+    name = "rb_insert",
+    src = "RbInsert.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":rb_link",
+        ":rb_rotate",
+        ":rb_tree",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+pia_library(
+    name = "rb_deficit",
+    src = "RbDeficit.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":rb_insert",
+        ":rb_link",
+        ":rb_rotate",
+        ":rb_tree",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+pia_library(
+    name = "rb_cases",
+    src = "RbCases.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":rb_deficit",
+        ":rb_insert",
+        ":rb_link",
+        ":rb_rotate",
+        ":rb_tree",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+pia_library(
+    name = "rb_fix",
+    src = "RbFix.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":rb_cases",
+        ":rb_deficit",
+        ":rb_insert",
+        ":rb_link",
+        ":rb_rotate",
+        ":rb_tree",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+pia_library(
+    name = "rb_snip",
+    src = "RbSnip.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":rb_cases",
+        ":rb_deficit",
+        ":rb_fix",
+        ":rb_insert",
+        ":rb_link",
+        ":rb_rotate",
+        ":rb_tree",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+pia_library(
+    name = "rb_rename",
+    src = "RbRename.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":rb_cases",
+        ":rb_deficit",
+        ":rb_fix",
+        ":rb_insert",
+        ":rb_link",
+        ":rb_rotate",
+        ":rb_snip",
+        ":rb_tree",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+pia_library(
+    name = "rb_erase",
+    src = "RbErase.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":rb_cases",
+        ":rb_deficit",
+        ":rb_fix",
+        ":rb_insert",
+        ":rb_link",
+        ":rb_rename",
+        ":rb_rotate",
+        ":rb_snip",
+        ":rb_tree",
+        ":segments",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
         "//lib/Pia/Sys:pages",
     ],
 )

@@ -1144,9 +1144,15 @@ struct ErasedLowering : mlir::OpConversionPattern<ErasedOp> {
       auto one = mlir::MemRefType::get({1}, m.getElementType());
       Value cell = make<mlir::memref::AllocaOp>(rw, op.getLoc(), one);
       llvm::SmallVector<mlir::OpFoldResult> sizes, strides;
+      // A dynamic size must be a value: a constant attribute would give
+      // the cast a static shape that its dynamic result type disagrees
+      // with.
+      Value none;
       for (int64_t d : m.getShape()) {
+        if (d == mlir::ShapedType::kDynamic && !none)
+          none = make<mlir::arith::ConstantIndexOp>(rw, op.getLoc(), 0);
         sizes.push_back(d == mlir::ShapedType::kDynamic
-                            ? mlir::OpFoldResult(rw.getIndexAttr(0))
+                            ? mlir::OpFoldResult(none)
                             : mlir::OpFoldResult(rw.getIndexAttr(d)));
         strides.push_back(rw.getIndexAttr(1));
       }
@@ -2038,6 +2044,17 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       Value none = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
       len = make<mlir::arith::SelectOp>(rw, loc, failed, none, len);
     }
+    // A field of a buffer of records cast from bytes (ADR 0116, step 1):
+    // it starts after the n elements of each larger field, offset bytes
+    // per element.
+    if (auto offset = op->getAttrOfType<mlir::IntegerAttr>("pia.offset")) {
+      Location loc = op.getLoc();
+      Value n = make<mlir::arith::IndexCastOp>(rw, loc, rw.getI64Type(), len);
+      Value per = make<mlir::arith::ConstantOp>(
+          rw, loc, rw.getI64IntegerAttr(offset.getInt()));
+      Value skip = make<mlir::arith::MulIOp>(rw, loc, n, per);
+      addr = make<mlir::arith::AddIOp>(rw, loc, addr, skip);
+    }
     // `cast b`: bytes not aligned for the elements give an empty view.
     if (auto align = op->getAttrOfType<mlir::IntegerAttr>("pia.align")) {
       Location loc = op.getLoc();
@@ -2056,8 +2073,9 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     // pattern, so each element is set to the type's default first.
     if (auto fill = op->getAttrOfType<mlir::IntegerAttr>("pia.fill")) {
       Location loc = op.getLoc();
-      auto et = mlir::dyn_cast<mlir::IntegerType>(type.getElementType());
-      if (!et)
+      // A buffer of slices' addresses and lengths are indices.
+      Type et = type.getElementType();
+      if (!mlir::isa<mlir::IntegerType, mlir::IndexType>(et))
         return mlir::failure();
       Value value = make<mlir::arith::ConstantOp>(
           rw, loc, rw.getIntegerAttr(et, fill.getInt()));
@@ -3244,6 +3262,12 @@ void eraseContracts(mlir::ModuleOp module) {
     f.walk([&](StoreOp store) {
       if (isSpecBuffer(store.getBuffer().getType()))
         spec.push_back(store);
+    });
+    // A spec-only field's view, from a cast to a buffer of records (ADR
+    // 0116, step 1), lays nothing over the bytes.
+    f.walk([&](ViewOp view) {
+      if (isSpecBuffer(view.getType()))
+        spec.push_back(view);
     });
     // Uses come after definitions, so the last is replaced first.
     for (mlir::Operation *op : llvm::reverse(spec)) {

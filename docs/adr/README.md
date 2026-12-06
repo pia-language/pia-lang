@@ -131,6 +131,7 @@ Check each of these, and say in the ADR how it holds:
 | [0113](0113-count-the-clauses-z3-makes.md) | Proof cost also counts the clauses Z3 makes, so goals that bit-blast slowly are seen | Accepted |
 | [0114](0114-owned-strings-and-maps-that-give-back-what-they-hold.md) | Owned strings, and maps that give back what they hold: erase releases a key and its value, and freeing a map releases every one | Accepted |
 | [0115](0115-proofs-keyed-by-their-queries.md) | Bazel caches each module's proofs by their queries, not by the piac that encoded them | Accepted |
+| [0116](0116-red-black-tree-map-on-segmented-storage.md) | A red-black tree map and set on segmented storage, beside the B+ tree: entries never move, erase frees, segments are added and never copied | Proposed |
 | [0117](0117-micro-benchmarks-with-google-benchmark-and-pia-bench.md) | Micro benchmarks time one operation: Google Benchmark drives every language through the C ABI, `Pia.Bench` is the same harness in Pia, and instructions per operation gate | Accepted |
 | [0118](0118-versioning-and-a-roadmap-without-version-numbers.md) | Semantic versioning (patches fix only), a roadmap of milestones without version numbers, and 1.0 as competitive with and complementary to C, C++ and Rust | Accepted |
 | [0119](0119-coroutines-on-stacks-proved-big-enough.md) | Coroutines and green threads run on stacks of their own, lent by a stack allocator and proved big enough; the runtime holds the slots they pass values through | Accepted |

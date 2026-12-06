@@ -1,0 +1,354 @@
+(* Pia.Mem.Segments: a growable array over equal segments that never
+   move (ADR 0116, section 2), the storage under Pia.Mem.RbMap.
+
+   - `segs t r`: a directory of leases, `dir`, of which the first `held`
+     are segments of `1 << bits` elements, each a block of the heap
+     `alloc` (Pia.Mem.Heap.typed). Element i is
+     `dir.slot.[i >> bits].slot.[i & (1 << bits) - 1]`: a shift and a
+     mask, never a search.
+   - `grow` adds a segment; when the directory is full it takes one twice
+     as long and moves the leases into it, so a segment is never copied
+     and an index into it stays good while the array grows. `shrink`
+     gives the highest segment back to the heap.
+   - `make` takes the allocator once; `free` gives every segment and the
+     directory back and closes it.
+   - `seg` and `off` are opaque, with three lemmas (`pos`, `apart`,
+     `inside`), so a frame over every element never reasons about bits,
+     and `whole`, the directory's books, is opaque, so an importer's goals
+     see `ok` and the elements (`at`) and never unfold the directory.
+
+   Workarounds for compiler bugs, each marked where it is used:
+   #961 (a lease moved out of a buffer is taken to borrow from it, so
+   give_seg's allocator is `borrowed(d)`), #962 (element lengths of a
+   buffer of slices are not known to be nonnegative, so give_seg and
+   move_all require it). *)
+module Pia.Mem.Segments : Segmented
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+
+interface Segmented = sig
+  (** A directory `dir` of leases from `alloc`, the first `held` of them segments of `1 << bits` elements. *)
+  let segs = let (t : type) (r : region) => type { alloc : Pia.Mem.Heap.typed t r; dir : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r; held : usize; bits : int{0..16} } @linear
+  (** Elements in a segment. *)
+  let spec size : (t : type) -> (r : region) -> (g : segs t r) -> usize
+  (** Elements in all the segments. *)
+  let spec cap : (t : type) -> (r : region) -> (g : segs t r) -> usize
+    requires g.held <= 65536
+  (** Below `held`, entry j is a live block of `alloc` of `size g` elements; above, it is empty. *)
+  let spec seg_ok : (t : type) -> (r : region) -> (g : segs t r) -> (j : usize) -> bool
+    requires j < len g.dir.slot
+  (** The directory and every segment are live, distinct blocks of a ready allocator. Opaque, so an importer's goals never unfold the directory (ADR 0116, section 2). *)
+  let spec whole : (t : type) -> (r : region) -> (g : segs t r) -> bool @opaque
+  (** Well formed: at most 65536 segments, and `whole`. *)
+  let spec ok : (t : type) -> (r : region) -> (g : segs t r) -> bool
+  (** The segment of element j, `j >> b`. *)
+  let spec seg : (b : int{0..16}) -> (j : usize) -> usize @opaque
+  (** Element j's place in its segment, `j & (1 << b) - 1`. *)
+  let spec off : (b : int{0..16}) -> (j : usize) -> usize @opaque
+  let lemma pos : (b : int{0..16}) -> (j : usize) -> unit
+    ensures seg b j = j >> b && off b j = j & ((1 << b) - 1)
+  (** Two indices with the same segment and offset are the same index. *)
+  let lemma apart : (b : int{0..16}) -> (i : usize) -> unit
+    ensures forall (j : usize). j <> i ==> (seg b j <> seg b i || off b j <> off b i)
+  (** An index below h segments is in one of them. *)
+  let lemma inside : (b : int{0..16}) -> (h : usize) -> unit
+    requires h <= 65536
+    ensures forall (j : usize). j < h << b ==> (seg b j < h && off b j < 1 << b)
+  (** Element i. *)
+  let spec at : (t : type) -> (r : region) -> (g : segs t r) -> (i : usize) -> t
+    requires ok g && i < cap g
+  (** Reads element i. *)
+  let get : (t : type) -> (r : region) -> (g : borrowed segs t r) -> (i : usize) -> t
+    requires ok g && i < cap g
+    ensures result = at g i
+  (** Writes element i; no other element changes. *)
+  let put : (t : type) -> (r : region) -> (g : inout mutable segs t r) -> (i : usize) -> (x : t) -> unit
+    requires ok g && i < cap g
+    ensures ok g && g.held = old g.held && g.bits = old g.bits
+    ensures at g i = x
+    ensures forall (j in 0 .. cap g). j <> i ==> at g j = old (at g j)
+  (** Gives entry h of directory d back to a (shrink's step). `borrowed(d)`: #961. *)
+  let give_seg : (t : type) -> (r : region) -> (a : borrowed(d) inout mutable Pia.Mem.Heap.typed t r) -> (@keeps d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (h : usize) -> unit
+    requires Pia.Mem.Heap.ready a && h < len d.slot && len d.slot.[h].slot >= 0
+    requires d.slot.[h].owner = Pia.Mem.Heap.owner a && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) d.slot.[h].i
+    ensures Pia.Mem.Heap.ready a && Pia.Mem.Heap.owner a = old (Pia.Mem.Heap.owner a)
+    ensures Pia.Mem.Heap.blocks a = Pia.Mem.Blocks.Blocks.give (old (Pia.Mem.Heap.blocks a)) (old d.slot.[h].i)
+    ensures len d.slot = old (len d.slot) && len d.slot.[h].slot = 0
+    ensures forall (j in 0 .. len d.slot). j <> h ==> (d.slot.[j].i = old d.slot.[j].i && d.slot.[j].owner = old d.slot.[j].owner && len d.slot.[j].slot = old (len d.slot.[j].slot))
+    ensures forall (j in 0 .. len d.slot). j <> h ==> (forall (o in 0 .. len d.slot.[j].slot). d.slot.[j].slot.[o] = old (d.slot.[j].slot.[o]))
+  (** Gives the highest segment back; the elements below it stay. *)
+  let shrink : (t : type) -> (r : region) -> (g : inout mutable segs t r) -> unit
+    requires ok g && g.held > 0
+    ensures ok g && g.held = old g.held - 1 && g.bits = old g.bits
+    ensures cap g = old (cap g) - size g
+    ensures forall (j in 0 .. cap g). at g j = old (at g j)
+  (** Moves the first n leases of src into dst's empty entries (widen's step). *)
+  let move_all : (t : type) -> (r : region) -> (dst : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (src : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (n : usize) -> unit
+    requires n <= len src.slot && n <= len dst.slot
+    requires forall (j in 0 .. len dst.slot). len dst.slot.[j].slot = 0
+    requires forall (j in 0 .. len src.slot). len src.slot.[j].slot >= 0
+    ensures len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+    ensures len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
+    ensures forall (j in 0 .. len dst.slot). (if j < n then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
+    ensures forall (j in 0 .. n). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+    ensures forall (j in 0 .. n). len src.slot.[j].slot = 0
+  (** Moves the segments into a directory twice as long (grow's step). *)
+  let widen : (t : type) -> (r : region) -> (g : inout mutable segs t r) -> result unit Pia.Mem.Alloc.oom
+    requires ok g && g.held = len g.dir.slot
+    ensures ok g && g.held = old g.held && g.bits = old g.bits
+    ensures (match result with | Ok () -> g.held < len g.dir.slot | Err _ -> true)
+    ensures forall (j in 0 .. cap g). at g j = old (at g j)
+  (** Adds a segment, doubling the directory when it is full, or OutOfMemory with nothing changed. *)
+  let grow : (t : type) -> (r : region) -> (g : inout mutable segs t r) -> result unit Pia.Mem.Alloc.oom
+    requires ok g
+    ensures ok g && g.bits = old g.bits
+    ensures (match result with | Ok () -> g.held = old g.held + 1 | Err _ -> g.held = old g.held)
+    ensures (match result with | Ok () -> cap g = old (cap g) + size g | Err _ -> cap g = old (cap g))
+    ensures forall (j in 0 .. old (cap g)). at g j = old (at g j)
+  (** No segments over a, with segments of `1 << bits`; a is closed when that fails. *)
+  let make : (t : type) -> (r : region) -> (a : moved Pia.Mem.Heap.typed t r) -> (bits : int{0..16}) -> result (segs t r) Pia.Mem.Alloc.oom
+    requires Pia.Mem.Heap.ready a
+    ensures (match result with | Ok g -> ok g && g.held = 0 && g.bits = bits && cap g = 0 | Err _ -> true)
+  (** Gives every segment back, top first (free's step). *)
+  let drain : (t : type) -> (r : region) -> (g : inout mutable segs t r) -> unit
+    requires ok g
+    ensures ok g && g.held = 0
+    decreases g.held
+  (** Gives every segment and the directory back, and closes the allocator. *)
+  let free : (t : type) -> (r : region) -> (g : moved segs t r) -> unit
+    requires ok g
+end
+
+let segs = let (t : type) (r : region) => type { alloc : Pia.Mem.Heap.typed t r; dir : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r; held : usize; bits : int{0..16} } @linear
+
+let spec size (t : type) (r : region) (g : segs t r) : usize = 1 << g.bits
+
+let spec cap (t : type) (r : region) (g : segs t r) : usize
+  requires g.held <= 65536
+= g.held << g.bits
+
+(* Segment j's lease is the allocator's, live, and not the directory's. *)
+let spec seg_ok (t : type) (r : region) (g : segs t r) (j : usize) : bool
+  requires j < len g.dir.slot
+= if j < g.held then
+    len g.dir.slot.[j].slot = size g
+    && g.dir.slot.[j].owner = Pia.Mem.Heap.owner g.alloc
+    && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks g.alloc) g.dir.slot.[j].i
+    && g.dir.slot.[j].i <> g.dir.i
+  else len g.dir.slot.[j].slot = 0
+
+let spec whole (t : type) (r : region) (g : segs t r) : bool @opaque =
+  Pia.Mem.Heap.ready g.alloc
+  && len g.dir.slot >= 1 && len g.dir.slot <= 65536 && g.held <= len g.dir.slot
+  && g.dir.owner = Pia.Mem.Heap.owner g.alloc
+  && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks g.alloc) g.dir.i
+  && (forall (j in 0 .. len g.dir.slot). seg_ok g j)
+  && (forall (j in 0 .. g.held). forall (k in 0 .. g.held). j <> k ==> g.dir.slot.[j].i <> g.dir.slot.[k].i)
+
+let spec ok (t : type) (r : region) (g : segs t r) : bool = g.held <= 65536 && whole g
+
+(* Element j's segment and offset; opaque so a frame over every j never sees the bit arithmetic. *)
+let spec seg (b : int{0..16}) (j : usize) : usize @opaque = j >> b
+
+let spec off (b : int{0..16}) (j : usize) : usize @opaque = j & ((1 << b) - 1)
+
+let lemma pos (b : int{0..16}) (j : usize) : unit
+  ensures seg b j = j >> b && off b j = j & ((1 << b) - 1)
+  with seg, off
+= ()
+
+(* Two indices with the same segment and offset are the same index. *)
+let lemma apart (b : int{0..16}) (i : usize) : unit
+  ensures forall (j : usize). j <> i ==> (seg b j <> seg b i || off b j <> off b i)
+  with seg, off
+= ()
+
+(* An index below h segments is in one of them. *)
+let lemma inside (b : int{0..16}) (h : usize) : unit
+  requires h <= 65536
+  ensures forall (j : usize). j < h << b ==> (seg b j < h && off b j < 1 << b)
+  with seg, off
+= ()
+
+let spec at (t : type) (r : region) (g : segs t r) (i : usize) : t
+  requires ok g && i < cap g
+  with seg, off, whole
+= g.dir.slot.[seg g.bits i].slot.[off g.bits i]
+
+let get (t : type) (r : region) (g : borrowed segs t r) (i : usize) : t
+  requires ok g && i < cap g
+  ensures result = at g i
+  with whole
+= pos g.bits i;
+  g.dir.slot.[i >> g.bits].slot.[i & ((1 << g.bits) - 1)]
+
+let put (t : type) (r : region) (g : inout mutable segs t r) (i : usize) (x : t) : unit
+  requires ok g && i < cap g
+  ensures ok g && g.held = old g.held && g.bits = old g.bits
+  ensures at g i = x
+  ensures forall (j in 0 .. cap g). j <> i ==> at g j = old (at g j)
+  with whole
+= pos g.bits i;
+  inside g.bits g.held;
+  apart g.bits i;
+  g.dir.slot.[i >> g.bits].slot.[i & ((1 << g.bits) - 1)] <- x
+
+(* Gives segment h of directory d back to a. `borrowed(d)` on a: a lease
+   moved out of d is taken to borrow from d, though its slot is a loan
+   from r (the caller passes g.alloc and g.dir, so the loan is g's own).
+   `len ... >= 0`: element lengths of a buffer of slices are not known to
+   be nonnegative, which the emptying store of a move needs. *)
+let give_seg (t : type) (r : region) (a : borrowed(d) inout mutable Pia.Mem.Heap.typed t r) (@keeps d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (h : usize) : unit
+  requires Pia.Mem.Heap.ready a && h < len d.slot && len d.slot.[h].slot >= 0
+  requires d.slot.[h].owner = Pia.Mem.Heap.owner a && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) d.slot.[h].i
+  ensures Pia.Mem.Heap.ready a && Pia.Mem.Heap.owner a = old (Pia.Mem.Heap.owner a)
+  ensures Pia.Mem.Heap.blocks a = Pia.Mem.Blocks.Blocks.give (old (Pia.Mem.Heap.blocks a)) (old d.slot.[h].i)
+  ensures len d.slot = old (len d.slot) && len d.slot.[h].slot = 0
+  ensures forall (j in 0 .. len d.slot). j <> h ==> (d.slot.[j].i = old d.slot.[j].i && d.slot.[j].owner = old d.slot.[j].owner && len d.slot.[j].slot = old (len d.slot.[j].slot))
+  ensures forall (j in 0 .. len d.slot). j <> h ==> (forall (o in 0 .. len d.slot.[j].slot). d.slot.[j].slot.[o] = old (d.slot.[j].slot.[o]))
+= Pia.Mem.Heap.give a d.slot.[h]
+
+let shrink (t : type) (r : region) (g : inout mutable segs t r) : unit
+  requires ok g && g.held > 0
+  ensures ok g && g.held = old g.held - 1 && g.bits = old g.bits
+  ensures cap g = old (cap g) - size g
+  ensures forall (j in 0 .. cap g). at g j = old (at g j)
+  with whole
+= inside g.bits (g.held - 1);
+  assert (seg_ok g (g.held - 1));
+  assert (g.dir.slot.[g.held - 1].i <> g.dir.i);
+  give_seg g.alloc g.dir (g.held - 1);
+  assert (Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks g.alloc) g.dir.i);
+  g.held <- g.held - 1;
+  assert (Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks g.alloc) g.dir.i);
+  assert (forall (j in 0 .. len g.dir.slot). seg_ok g j);
+  assert (forall (j in 0 .. g.held). forall (k in 0 .. g.held). j <> k ==> g.dir.slot.[j].i <> g.dir.slot.[k].i)
+
+(* Moves the first n leases of src into dst's empty elements, leaving
+   src's empty. `>= 0` as for give_seg. *)
+let move_all (t : type) (r : region) (dst : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (src : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (n : usize) : unit
+  requires n <= len src.slot && n <= len dst.slot
+  requires forall (j in 0 .. len dst.slot). len dst.slot.[j].slot = 0
+  requires forall (j in 0 .. len src.slot). len src.slot.[j].slot >= 0
+  ensures len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+  ensures len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
+  ensures forall (j in 0 .. len dst.slot). (if j < n then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
+  ensures forall (j in 0 .. n). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+  ensures forall (j in 0 .. n). len src.slot.[j].slot = 0
+= for k in 0 .. n
+    invariant len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+    invariant len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
+    invariant forall (j in 0 .. len dst.slot). (if j < k then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
+    invariant forall (j in 0 .. k). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+    invariant forall (j in 0 .. len src.slot). (if j < k then len src.slot.[j].slot = 0 else src.slot.[j].i = old (src.slot.[j].i) && src.slot.[j].owner = old (src.slot.[j].owner) && len src.slot.[j].slot = old (len src.slot.[j].slot))
+    invariant forall (j in k .. len src.slot). forall (o in 0 .. len src.slot.[j].slot). src.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+  do dst.slot.[k] <- src.slot.[k] done
+
+(* Moves the segments into a directory twice as long, giving the old one back. *)
+let widen (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia.Mem.Alloc.oom
+  requires ok g && g.held = len g.dir.slot
+  ensures ok g && g.held = old g.held && g.bits = old g.bits
+  ensures (match result with | Ok () -> g.held < len g.dir.slot | Err _ -> true)
+  ensures forall (j in 0 .. cap g). at g j = old (at g j)
+  with whole
+= let n = len g.dir.slot in
+  if n > 32768 then Err Pia.Mem.Alloc.OutOfMemory else (
+  inside g.bits g.held;
+  match g with
+  | { alloc = a0; dir = d0; held = h0; bits = b0 } ->
+    let a : mutable Pia.Mem.Heap.typed t r = a0 in
+    let od : mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r = d0 in
+    match Pia.Mem.Heap.take_leases a (2 * n) with
+    | Err e ->
+      assert (Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) od.i);
+      assert (forall (j in 0 .. h0). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) od.slot.[j].i);
+      g <- { alloc = a; dir = od; held = h0; bits = b0 };
+      assert (forall (j in 0 .. len g.dir.slot). seg_ok g j);
+      Err e
+    | Ok d ->
+      assert (Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) d.i && d.i <> od.i);
+      assert (forall (j in 0 .. h0). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) od.slot.[j].i && od.slot.[j].i <> d.i && od.slot.[j].i <> od.i);
+      let nd : mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r = d in
+      move_all nd od n;
+      assert (forall (j in 0 .. h0). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) nd.slot.[j].i && nd.slot.[j].i <> nd.i && nd.slot.[j].i <> od.i);
+      Pia.Mem.Heap.give_leases a od;
+      assert (Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) nd.i);
+      assert (forall (j in 0 .. h0). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks a) nd.slot.[j].i && nd.slot.[j].i <> nd.i);
+      g <- { alloc = a; dir = nd; held = h0; bits = b0 };
+      assert (forall (j in 0 .. len g.dir.slot). seg_ok g j);
+      Ok ())
+
+(* Adds a segment of size g elements. *)
+let grow (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia.Mem.Alloc.oom
+  requires ok g
+  ensures ok g && g.bits = old g.bits
+  ensures (match result with | Ok () -> g.held = old g.held + 1 | Err _ -> g.held = old g.held)
+  ensures (match result with | Ok () -> cap g = old (cap g) + size g | Err _ -> cap g = old (cap g))
+  ensures forall (j in 0 .. old (cap g)). at g j = old (at g j)
+  with whole
+= (if g.held = len g.dir.slot then widen g else Ok ())?;
+  inside g.bits g.held;
+  let z : usize = 1 << g.bits in
+  match Pia.Mem.Heap.take g.alloc z with
+  | Err e -> Err e
+  | Ok s ->
+    g.dir.slot.[g.held] <- s;
+    g.held <- g.held + 1;
+    Ok ()
+
+(* An empty segmented array over a, with a directory of one; a is closed when that fails. *)
+let make (t : type) (r : region) (a : moved Pia.Mem.Heap.typed t r) (bits : int{0..16}) : result (segs t r) Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready a
+  ensures (match result with | Ok g -> ok g && g.held = 0 && g.bits = bits && cap g = 0 | Err _ -> true)
+  with whole
+= let m : mutable Pia.Mem.Heap.typed t r = a in
+  match Pia.Mem.Heap.take_leases m 1 with
+  | Err e -> (Pia.Mem.Heap.close m; Err e)
+  | Ok d -> Ok { alloc = m; dir = d; held = 0; bits = bits }
+
+(* Gives every segment back, top first. *)
+let rec drain (t : type) (r : region) (g : inout mutable segs t r) : unit
+  requires ok g
+  ensures ok g && g.held = 0
+  decreases g.held
+  with whole
+= if g.held > 0 then (shrink g; drain g) else ()
+
+(* Gives every segment and the directory back, and closes the allocator. *)
+let free (t : type) (r : region) (g : moved segs t r) : unit
+  requires ok g
+  with whole
+= let x : mutable segs t r = g in
+  drain x;
+  assert (forall (j in 0 .. len x.dir.slot). seg_ok x j);
+  match x with
+  | { alloc = a0; dir = d0; held = _; bits = _ } ->
+    let a : mutable Pia.Mem.Heap.typed t r = a0 in
+    Pia.Mem.Heap.give_leases a d0;
+    Pia.Mem.Heap.close a
+
+(* The instances this module proves (ADR 0043). *)
+let checks (r : region) (g : inout mutable segs u64 r) : u64
+  requires ok g && cap g > 3
+= put g 3 7;
+  let x = get g 3 in
+  shrink g;
+  match grow g with
+  | Ok () -> x
+  | Err _ -> x
+
+let checks_life (r : region) (a : moved Pia.Mem.Heap.typed u64 r) : result u64 Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready a
+= let g : mutable segs u64 r = make a 4? in
+  match grow g with
+  | Err e -> (free g; Err e)
+  | Ok () ->
+    put g 15 9;
+    let x = get g 15 in
+    free g;
+    Ok x

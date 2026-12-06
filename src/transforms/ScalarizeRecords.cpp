@@ -540,6 +540,124 @@ struct SliceLowering : mlir::OpConversionPattern<SliceOp> {
   }
 };
 
+// The bytes an element of a field's buffer takes when a cast lays a
+// buffer of records over bytes (ADR 0116, step 1): a slice is its address
+// and its length, 16 bytes, and an integer its storage. IRGen's
+// recordBytes sums the same sizes. 0 for anything else.
+uint64_t castLeafBytes(Type leaf) {
+  Type e = elementOf(leaf);
+  if (mlir::isa<SliceType>(e))
+    return 16;
+  if (auto it = mlir::dyn_cast<IntType>(e))
+    return llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
+  if (auto ft = mlir::dyn_cast<mlir::FloatType>(e))
+    return ft.getWidth() / 8;
+  if (auto it = mlir::dyn_cast<mlir::IntegerType>(e))
+    return llvm::PowerOf2Ceil(std::max(1u, (it.getWidth() + 7) / 8));
+  return 0;
+}
+
+// `cast b` to a buffer of records: a view of each field's buffer over the
+// bytes, largest fields first so that each is aligned, field j at the
+// address plus n times the sizes before it. The first view checks the
+// alignment and says how many elements there are; the others share its
+// length. Each is filled: slices empty, integers with their default, so a
+// buffer of leases owns nothing until something is stored in it.
+struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(ViewOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!elementRecord(op.getType()))
+      return mlir::failure();
+    llvm::SmallVector<Type> leafTypes;
+    leaves(op.getType(), leafTypes);
+    // A spec-only field (ADR 0041) or a spec field (ADR 0058) takes no
+    // bytes: its view is a buffer only the verifier sees, of unknown
+    // contents, which codegen erases.
+    llvm::SmallVector<bool> spec;
+    leafSpec(op.getType(), false, spec);
+    llvm::SmallVector<uint64_t> bytes;
+    for (auto [i, t] : llvm::enumerate(leafTypes)) {
+      uint64_t b = spec[i] ? 0 : castLeafBytes(t);
+      if (b == 0 && !spec[i] && !specOnlyLeaf(t))
+        return mlir::failure();
+      bytes.push_back(b);
+    }
+    if (llvm::all_of(bytes, [](uint64_t b) { return b == 0; }))
+      return mlir::failure();
+    llvm::SmallVector<unsigned> order(leafTypes.size());
+    for (unsigned i = 0; i < order.size(); ++i)
+      order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](unsigned a, unsigned b) {
+      return bytes[a] > bytes[b];
+    });
+    Value addr = adaptor.getAddress().front();
+    Value len = adaptor.getLength().front();
+    auto i64 = rw.getI64Type();
+    llvm::SmallVector<Value> views(leafTypes.size());
+    Value shared;
+    uint64_t offset = 0;
+    for (unsigned j : order) {
+      auto view = make<ViewOp>(rw, op.getLoc(), leafTypes[j], addr,
+                               shared ? shared : len);
+      if (bytes[j] == 0) {
+        if (spec[j])
+          view->setAttr(PiaDialect::getSpecStateAttrName(), rw.getUnitAttr());
+        views[j] = view;
+        continue;
+      }
+      if (!shared) {
+        if (auto a = op->getAttr("pia.align"))
+          view->setAttr("pia.align", a);
+      } else {
+        // n times the bytes before this field, added to the address.
+        view->setAttr("pia.offset", rw.getIntegerAttr(i64, offset));
+      }
+      int64_t fill = 0;
+      if (auto it = mlir::dyn_cast<IntType>(elementOf(leafTypes[j])))
+        if (!it.contains(llvm::APInt(it.getLo().getBitWidth(), 0)))
+          fill = it.getLo().getSExtValue();
+      view->setAttr("pia.fill", rw.getIntegerAttr(i64, fill));
+      if (!shared)
+        shared = make<LenOp>(rw, op.getLoc(), rw.getIndexType(), view);
+      views[j] = view;
+      offset += bytes[j];
+    }
+    llvm::SmallVector<llvm::SmallVector<Value>> results;
+    results.push_back(std::move(views));
+    rw.replaceOpWithMultiple(op, std::move(results));
+    return mlir::success();
+  }
+};
+
+// The address of a buffer of records, cast back to bytes: its largest
+// field's, which a cast laid first.
+struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(AddressOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!elementRecord(op.getSlice().getType()))
+      return mlir::failure();
+    mlir::ValueRange buffers = adaptor.getSlice();
+    llvm::SmallVector<bool> spec;
+    leafSpec(op.getSlice().getType(), false, spec);
+    unsigned first = 0;
+    uint64_t most = 0;
+    for (unsigned i = 0; i < buffers.size(); ++i)
+      if (uint64_t b = spec[i] ? 0 : castLeafBytes(buffers[i].getType());
+          b > most) {
+        most = b;
+        first = i;
+      }
+    rw.replaceOp(
+        op, make<AddressOp>(rw, op.getLoc(), rw.getIndexType(), buffers[first])
+                .getResult());
+    return mlir::success();
+  }
+};
+
 // Every field's buffer has the same length; the first one in code is used.
 struct LenLowering : mlir::OpConversionPattern<LenOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -860,15 +978,17 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
   });
 
   mlir::RewritePatternSet patterns(ctx);
-  patterns.add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
-               HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
-               SliceLowering, LenLowering, RecMakeLowering, RecPayloadLowering,
-               RegionLowering, CopyLowering, FlattenLowering<BoxPackOp>,
-               FlattenLowering<BoxCallOp>, FlattenLowering<BoxHoldsOp>,
-               FlattenLowering<BoxUnpackOp>, FlattenLowering<BoxEmptyOp>,
-               FlattenLowering<BoxDropOp>, FlattenLowering<BoxGiveOp>,
-               FlattenLowering<ClosureEnvOp>, FlattenLowering<ClosureUnpackOp>,
-               FlattenLowering<ClosureStoreOp>>(types, ctx);
+  patterns
+      .add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
+           HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
+           SliceLowering, LenLowering, ViewLowering, AddressLowering,
+           RecMakeLowering, RecPayloadLowering, RegionLowering, CopyLowering,
+           FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
+           FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
+           FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
+           FlattenLowering<BoxGiveOp>, FlattenLowering<ClosureEnvOp>,
+           FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>>(
+          types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);
