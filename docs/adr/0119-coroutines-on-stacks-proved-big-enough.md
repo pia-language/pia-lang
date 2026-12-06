@@ -2,7 +2,7 @@
 
 Date: 2026-12-06
 
-Status: Proposed. Dean chose, on a decision card (2026-12-06), to keep stackless coroutines beside the stackful ones (section 1a).
+Status: Accepted (Dean, 2026-12-07). Dean chose, on a decision card (2026-12-06), to keep stackless coroutines beside the stackful ones (section 1a).
 
 Amends [ADR 0027](0027-coroutines-and-race-freedom.md): its stackless coroutines stay, and stackful ones are added beside them, which its first bullet rejected. Dean chose both on a decision card (2026-12-06). The rest of ADR 0027 stands: `wait` and `yield`, the `@suspends` effect, structured `scope`/`spawn`/`join`, `Pia.Task`, locks that own their data, lock levels, channels, the race proof and the deadlock goals.
 
@@ -224,7 +224,7 @@ let keys (t : borrowed in tree) : result (coro u32 unit) oom =
 
 ## Steps
 
-The stackless coroutines of ADR 0027 (#77) are built as that ADR planned, independently of these steps.
+Steps 1 to 9 are tracked from #980; step 10 is #979. The stackless coroutines of ADR 0027 (#77) are built as that ADR planned, independently of these steps.
 
 1. **The `stack` counter** in the verifier: `frame f` constants, peak semantics, inferred bounds for call graphs without recursion, `costs stack` on recursion with `Pia.Coro.Stack`'s lemmas, bounds through function references and concept requirements, drops' `S(t)`, `@stack(n)` on externs. Tests in `tests/verify/stack_bounds.pia`.
 2. **The object check** (section 3): frame sizes from the code generator, the call graph of the object with inlining, dynamic frames, the per-target margin in `Pia.Target`, evaluated bounds in the certificate. Steps 1 and 2 land together: a bound with no check against the object is not a proof.
