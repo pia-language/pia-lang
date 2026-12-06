@@ -94,6 +94,120 @@ let keys (t : borrowed in tree) : result (coro u32 unit) oom =
 
 `resume g` returns `Yielded k` or `Done ()`. The yield happens two calls deep in `visit`, which a stackless coroutine could not do without making `visit` itself a coroutine. The `rows` generator above stays stackless, since its only `yield` is in its own body.
 
+### Worked example: a streaming parser that backtracks
+
+Dean (2026-12-07): "The canonical reason for mixing stackful and stackless coroutines is parsing with backtracking and resumption." This example parses statements that arrive over a socket in chunks of any size, in a grammar that needs backtracking. It uses each kind of coroutine where the other would be wrong.
+
+The grammar is a parsing expression grammar. `/` is ordered choice: try the left alternative, and if it fails, go back and try the right one.
+
+```text
+program := stmt*
+stmt    := assign / call          (both start with an identifier)
+assign  := ident '=' expr ';'
+call    := ident '(' args? ')' ';'
+args    := expr (',' expr)*
+expr    := term (('+' / '-') term)*
+term    := number / ident / '(' expr ')'
+```
+
+`stmt` cannot decide between `assign` and `call` until it has read past the identifier, which may be any length and may be split across two network reads. If `assign` fails at `(`, the parser must go back to the start of the identifier and try `call`. `expr` nests through `(`, so the parser recurses as deeply as the input nests.
+
+**Four pieces, and which kind each one is:**
+
+| Piece | Kind | Why |
+| --- | --- | --- |
+| The connection handler | green thread (stackful, a `fibre`) | it parks on the socket's reads, which are senders (ADR 0106), and runs one per connection |
+| The parser | stackful coroutine (`Pia.Coro.make`) | it runs out of input deep inside `expr`'s recursion, and must suspend there and resume there with the next chunk |
+| The lexer | stackless generator (`gen token`) | it suspends only in its own loop, its frame is a few words, and backtracking throws one away and starts a fresh one at a mark |
+| The input | a rope of chunks with marks (ADR 0114) | it keeps the bytes from the oldest live mark on, and nothing older |
+
+```ocaml
+import Pia.Coro { yielder, make, resume, Yielded, Done }
+import Pia.Task { fibre }
+import Pia.Io   { conn, read }
+import Pia.Text { rope, mark, reset, commit }
+
+let feed  = type | More of moved rope_chunk | Eof     (* driver to parser *)
+let event = type | Need | Stmt of moved stmt          (* parser to driver *)
+
+(* Stackless. Tokens from position `at` of the input seen so far. When a
+   token runs past the end of what has arrived, it yields Short and keeps
+   the partial token in its frame; stepping it again after more input
+   arrives carries on from there. *)
+let lex (inp : borrowed in rope) (at : pos) : gen lexed = ...
+
+(* The parser's state: the input, the lexer's frame, and the depth limit. *)
+let parser = type { inp : rope; lexer : gen lexed; max_depth : u32 } @linear
+
+(* The next token. If the lexer is short of bytes, the whole parse suspends
+   here, however deep in expr it is, and the driver resumes it with more. *)
+let next (p : borrowed inout parser) (y : borrowed inout yielder event feed) : result token syntax
+= loop
+    match step p.lexer with                    (* resume the stackless lexer *)
+    | Token t -> return (Ok t)
+    | Short ->
+      match yield y Need with                  (* switch to the driver's stack *)
+      | More c -> append p.inp c               (* the lexer's frame carries on *)
+      | Eof -> close p.inp
+
+(* Ordered choice with backtracking. A mark is @linear: it keeps the input
+   from its position, and must be committed or reset on every path. *)
+let stmt (p : borrowed inout parser) (y : borrowed inout yielder event feed) : result stmt syntax
+= let m = mark p.inp (position p.lexer) in
+  match assign p y 0 with
+  | Ok a -> commit p.inp m; Ok (Assign a)
+  | Err _ ->
+    p.lexer <- lex p.inp (reset p.inp m);      (* drop the lexer frame, start one at the mark *)
+    match call p y 0 with
+    | Ok c -> Ok (Call c)
+    | Err e -> Err e
+
+(* Recursion bounded by the depth limit, so the parser's stack is too. *)
+let rec expr (p : borrowed inout parser) (y : borrowed inout yielder event feed) (d : u32) : result expr syntax
+  requires d <= p.max_depth
+  costs stack <= (p.max_depth - d + 1) * (frame expr + frame term)
+  decreases p.max_depth - d
+= ...   (* a '(' at depth max_depth is Err TooDeep, never a deeper call *)
+
+(* The parse: committed statements go out one at a time. *)
+let program (p : moved parser) (y : borrowed inout yielder event feed) : result unit syntax
+= while not (at_end p) do
+    let s = stmt p y ? in
+    yield y (Stmt s)
+  done;
+  Ok ()
+
+(* The connection handler: a green thread. It parks on the socket, and
+   resumes the parser with each chunk. *)
+let serve (c : moved conn) (f : borrowed inout fibre) (h : borrowed inout handler) : result unit failure
+= let p = new_parser 64 ? in                   (* at most 64 levels of nesting *)
+  let g = make (let (y) => program p y) ? in   (* a stack sized for 64 levels *)
+  let mutable next_feed = Eof in               (* the first resume's value is ignored *)
+  loop
+    match resume g next_feed with
+    | Yielded Need -> next_feed <- (match wait f (read c) ? with | Some chunk -> More chunk | None -> Eof)
+    | Yielded (Stmt s) -> run h s; next_feed <- Eof
+    | Done r -> return r
+```
+
+**How it runs.** The handler resumes the parser. The parser calls `stmt`, `assign`, `expr`, `term`, and `next` asks the lexer for a token. The lexer runs out of bytes in the middle of an identifier and yields `Short`. `next` yields `Need`, which switches from the parser's stack back to the handler's, with every frame of the recursion left where it is. The handler parks its green thread on the socket. When bytes arrive, the scheduler wakes the handler, which resumes the parser with `More chunk`. `next` appends the chunk and steps the lexer, which finishes the identifier it had started. If `assign` then fails at `(`, `stmt` resets to its mark: the rope still holds the identifier's bytes, so a new lexer frame starts at the mark and `call` reads the same identifier again.
+
+**Why both kinds are needed:**
+
+- **The parser must be stackful.** Stackless, every parsing function would be a `@suspends` state machine, so every level of `expr` would be a heap frame and every call an await. The recursion would be written as code that drives coroutines, not as a parser.
+- **The lexer should be stackless.** Backtracking needs the lexer's state at an earlier position. A stackless lexer's state is a small frame that is a function of the input and a position, so going back means dropping one frame and starting another at the mark. A stack cannot be copied or rewound, because frames hold addresses into it, so a stackful lexer would need its own stack to be thrown away and a new one made at every reset.
+- **Backtracking is data, not continuations.** Pia's continuations are one-shot: a stack resumes once from where it stopped. Backtracking goes through marks, which are values the proof can see, and that is what makes it provable.
+
+**What is proved:**
+
+- **The parser's stack** is bounded by its depth limit: `make` evaluates `(64 + 1) * (frame expr + frame term)` plus `stmt`'s and `next`'s frames, and takes a stack of that size. Input nested deeper than 64 is `Err TooDeep`, never an overflow.
+- **Every mark ends.** Marks are `@linear`, so each one is committed or reset on every path, including through `?`. The rope keeps only the bytes from the oldest live mark on, so after each committed statement it gives back every chunk before it. With a lookahead limit, `mark` requires the bytes held to stay under it, and the memory per connection is bounded.
+- **Chunking does not change the parse.** The lexer's specification is over all the bytes received so far, and a lemma says that stepping it across `append` gives the same tokens as lexing the joined bytes. So the statements are the same however the network splits the input.
+- **Resetting restores the lexer exactly.** A lexer frame started at a position is determined by the input and that position, so `reset` gives the same tokens the first try saw.
+- **No speculative output escapes.** A statement is yielded only after its choice commits. A failed `assign` yields nothing.
+- **Handoffs are exactly once.** Chunks are `moved` into the parser through its in-slot, and statements `moved` out through its out-slot (ADR 0119, section 4). The yielder is pinned to the parser's stack, so no other stack can make it yield.
+- **The handler makes progress.** Each segment between suspensions terminates, so the scheduler runs every connection's handler in turn.
+
 ### Tasks are structured
 
 `scope` opens a region. `spawn s f` starts `f` as a task in scope `s` and returns a `task<T>`, which is `@linear` ([stdlib.md](stdlib.md#7-linear-resources-and-memory)). It must be consumed by `join` (or `wait`) before the scope ends, so no task outlives the scope that started it. This is structured concurrency, as in Trio's nurseries, Kotlin's `coroutineScope`, Swift's task groups and Rust's `thread::scope`.
