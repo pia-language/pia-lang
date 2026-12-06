@@ -1,0 +1,43 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+# The runtime a `spread` runs on (ADR 0060), MLIR's async runtime, as one
+# shared library with all it needs, so a program piac compiled links with
+# it outside Bazel (#895):
+#
+#   cc -o prog prog.o -L$PIA/lib -lmlir_async_runtime -Wl,-rpath,$PIA/lib
+#
+# Releases ship it in lib/ (.github/workflows/ci.yml), and
+# tools/release/link_test.sh links and runs a spread with it.
+# LLVM's own libmlir_async_runtime.so target links its dependencies
+# dynamically, so it exports none of the runtime; these link them in, and
+# keep_async_runtime.c makes the linker take the runtime's object. Both
+# leave out LLVM's debug info (-S), which names .dwo files only Bazel has.
+cc_binary(
+    name = "libmlir_async_runtime.so",
+    srcs = ["keep_async_runtime.c"],
+    linkopts = [
+        "-Wl,-S",
+        "-Wl,-soname,libmlir_async_runtime.so",
+    ],
+    linkshared = True,
+    linkstatic = True,
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = ["@llvm-project//mlir:mlir_async_runtime"],
+)
+
+# On macOS it is found through the program's rpath, as on Linux.
+cc_binary(
+    name = "libmlir_async_runtime.dylib",
+    srcs = ["keep_async_runtime.c"],
+    linkopts = [
+        "-Wl,-S",
+        "-Wl,-install_name,@rpath/libmlir_async_runtime.dylib",
+    ],
+    linkshared = True,
+    linkstatic = True,
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//visibility:public"],
+    deps = ["@llvm-project//mlir:mlir_async_runtime"],
+)
+

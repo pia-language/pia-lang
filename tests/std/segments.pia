@@ -1,0 +1,27 @@
+(* Pia.Mem.Segments (ADR 0116): a growable array over equal segments that
+   never move, proved over the interface of Pia.Mem.Heap.
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/segments.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Segments.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.Segments.Segmented.piai
+*)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: 246 proved, 0 failed, 0 skipped
+*)
+
+(* The interface keeps the element frame of put and grow, and hides the
+   directory's books behind `whole`.
+// IFACE: let spec whole : (t : type) -> (r : region) -> (g : segs t r) -> bool @opaque
+// IFACE: let put : (t : type) -> (r : region) -> (g : inout mutable segs t r) -> (i : usize) -> (x : t) -> unit
+// IFACE-SAME: ensures forall (j in 0 .. cap g). j <> i ==> at g j = old (at g j)
+// IFACE: let grow : (t : type) -> (r : region) -> (g : inout mutable segs t r) -> result unit Pia.Mem.Alloc.oom
+// IFACE-SAME: ensures forall (j in 0 .. old (cap g)). at g j = old (at g j)
+*)

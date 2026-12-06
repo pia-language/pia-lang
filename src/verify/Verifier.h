@@ -60,6 +60,8 @@ struct Outcome {
   // proof may rest on (ADR 0098): `assume file:line:col` and
   // `contract <callee>`. Theory axioms are in `axioms`.
   std::vector<std::string> premises;
+  // With Options::goalsDir: the SHA-256 that names the goal's goal file.
+  std::string goalFile;
   // Whether `premises` were narrowed to the goal's unsat core (#758). Then
   // they also hold `axiom <name>` for each theory axiom the core names,
   // and `goal <id>` for each goal of the function whose proof it used (an
@@ -103,6 +105,10 @@ struct Options {
   // cache. The hash covers the whole query, the solver version and the
   // rlimit, so a hit is the proof the solver would find again.
   std::string cacheDir;
+  // `piac --emit=goals` (ADR 0115): write each SMT goal's goal file here,
+  // named by its SHA-256, instead of solving it. The goal's outcome is
+  // skipped, with the name in `goalFile`.
+  std::string goalsDir;
   // Prove only the goals these specs select: a function name, a module
   // (its file name, such as "edges.pia"), or a location "file:line" or
   // "file:line:col". Empty selects every goal. Unselected goals are left out

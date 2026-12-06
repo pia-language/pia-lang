@@ -1,3 +1,4 @@
+load("@rules_cc//cc:cc_static_library.bzl", "cc_static_library")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools:copts.bzl", "PIA_COPTS")
 
@@ -33,4 +34,18 @@ cc_library(
     ],
     target_compatible_with = ["@platforms//os:macos"],
     visibility = ["//visibility:public"],
+)
+
+# The shim as a static archive, libpia_metal_shim.a, which releases ship in
+# lib/ (#895) so a program with `@place(gpu)` links outside Bazel:
+#
+#   cc -o prog prog.o -L$PIA/lib -lpia_metal_shim -lmlir_async_runtime \
+#     -Wl,-rpath,$PIA/lib -framework Metal -framework Foundation
+#
+# tools/release/link_test.sh links and runs a placed spread with it.
+cc_static_library(
+    name = "pia_metal_shim",
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//visibility:public"],
+    deps = [":metal"],
 )

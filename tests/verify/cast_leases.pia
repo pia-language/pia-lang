@@ -1,0 +1,61 @@
+(* `cast b` lays a buffer of records of slices, integers and bools over bytes,
+   such as a directory of leases (ADR 0116, step 1). Every element starts
+   empty: its slice has no elements and its integers their default, so
+   the buffer owns nothing and a lease can be stored in any element. The
+   bytes must be a whole number of elements, 20 bytes for `lease`: a
+   slice is 16 bytes, its address and its length, then 4 for `i`, largest
+   first, and `owner`, an `int`, is spec-only and takes none. Cast back
+   to bytes, the buffer is given up.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear
+
+let space = let (r : region) => type { maps : usize }
+
+let take (r : region) (s : borrowed inout mutable space r) (n : usize) : borrowed(r) out mutable [u8] @length(n)
+  ensures len result = n || len result = 0
+= extern "take"
+
+(* A directory over bytes: every element empty, whatever the bytes held. *)
+let directory (r : region) (s : borrowed inout mutable space r) (n : int{0..65536}) : borrowed(r) out mutable [lease u64 r]
+  ensures len result = n || len result = 0
+  ensures forall (j in 0 .. len result). len result.[j].slot = 0
+= let b = take s (n * 20) in
+  if len b = n * 20 then cast b else cast (take s 0)
+
+(* A lease stored in an element that owns nothing, as every element of
+   a fresh directory, and read back through it. *)
+let keep (r : region) (d : inout mutable [lease u64 r]) (l : moved lease u64 r) : u64
+  requires len d = 2 && len l.slot = 4
+  requires forall (j in 0 .. len d). len d.[j].slot = 0
+= d.[1] <- l;
+  d.[1].slot.[3] <- 9;
+  d.[1].slot.[3]
+
+(* A fresh directory meets keep's precondition. *)
+let fresh (r : region) (s : borrowed inout mutable space r) : bool
+= let d = directory s 2 in
+  len d = 0 || len d.[1].slot = 0
+
+(* Back to bytes: 2 leases are 40 of them. *)
+let bytes_of (r : region) (s : borrowed inout mutable space r) : usize
+= let d = directory s 2 in
+  let b : [u8] = cast d in len b
+
+(* A tree node, as the red-black map keeps one: its `bool` takes a byte
+   and its spec field none, so a node of u64 keys is 17 bytes, and a lease
+   of nodes 4 slices (one per field code keeps) and `i`, 68. `size_of`
+   takes an applied type, its region left out. *)
+let node = let (k : type) => type { key : k; left : u32; right : u32; red : bool; spec lo : k }
+
+let sizes (x : u8) : bool
+  ensures result
+= size_of (node u64) = 17 && size_of (lease (node u64) r) = 68 && size_of (lease u64 r) = 20
+
+(* The whole-number goal fails on 30 bytes, a lease and a half.
+   CHECK: cast_leases.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the slice is a whole number of 'lease
+   CHECK-NOT: failed: *)
+let ragged (r : region) (s : borrowed inout mutable space r) : usize
+= let b = take s 30 in
+  let d : [lease u64 r] = cast b in len d

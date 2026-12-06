@@ -1,0 +1,42 @@
+(* Issue #1011: elements whose size is not a power of two, such as a
+   29-byte record, taken from the typed heap. The cast's goal that the
+   bytes are a whole number of elements follows from Pia.Mem.Heap.whole,
+   proved once for every size, so it costs no remainder by 29 at the
+   instance.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+
+(* Every goal is proved, and none is costly.
+// CHECK-NOT: costly_goal
+// CHECK-NOT: failed
+// CHECK: proved: the slice is a whole number of 'cell' (29 bytes each)
+// CHECK-NOT: costly_goal
+// CHECK: 33 proved, 0 failed, 0 skipped
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages as G
+import Pia.Mem.Heap.Heaps as H
+
+(* 8 + 8 + 4 + 4 + 4 + 1 = 29 bytes. *)
+let cell = type { key : u64; val : u64; left : u32; right : u32; up : u32; red : bool }
+
+let run (r : region) (s : borrowed inout mutable G.space r) : i32
+= match H.make s 0 1 1 1 1 with
+  | Err _ -> 1
+  | Ok h ->
+    let m : mutable H.typed cell = H.of_heap<cell> h in
+    let got = match H.take m 1000 with
+      | Err _ -> 2
+      | Ok b -> (H.give m b; 0) in
+    H.close m;
+    got

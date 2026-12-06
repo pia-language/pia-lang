@@ -1,0 +1,460 @@
+#include "verify/GoalFile.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <thread>
+
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/SHA256.h"
+#include "llvm/Support/raw_ostream.h"
+
+namespace pia::verify::solve {
+
+namespace {
+
+constexpr llvm::StringLiteral kGoalHeader = "pia-goal 1";
+constexpr llvm::StringLiteral kVerdictHeader = "pia-verdict 1";
+
+struct Writer {
+  std::string out;
+  llvm::raw_string_ostream os{out};
+
+  void line(llvm::StringRef key, llvm::StringRef value) {
+    os << key << " " << value << "\n";
+  }
+  void number(llvm::StringRef key, unsigned long long v) {
+    os << key << " " << v << "\n";
+  }
+  // Text that may hold anything, newlines included.
+  void blob(llvm::StringRef key, llvm::StringRef text) {
+    os << key << " " << text.size() << "\n" << text << "\n";
+  }
+};
+
+llvm::StringRef sortName(Sort s) {
+  switch (s) {
+  case Sort::BitVector:
+    return "bv";
+  case Sort::Bool:
+    return "bool";
+  case Sort::Int:
+    return "int";
+  case Sort::Real:
+    return "real";
+  case Sort::Uninterpreted:
+    return "sort";
+  case Sort::F32:
+    return "f32";
+  case Sort::F64:
+    return "f64";
+  }
+  return "bv";
+}
+
+std::optional<Sort> sortOf(llvm::StringRef name) {
+  for (Sort s : {Sort::BitVector, Sort::Bool, Sort::Int, Sort::Real,
+                 Sort::Uninterpreted, Sort::F32, Sort::F64})
+    if (sortName(s) == name)
+      return s;
+  return std::nullopt;
+}
+
+llvm::StringRef fplName(presburger::Result::Kind k) {
+  switch (k) {
+  case presburger::Result::Kind::Proved:
+    return "proved";
+  case presburger::Result::Kind::Open:
+    return "open";
+  case presburger::Result::Kind::Outside:
+    return "outside";
+  }
+  return "outside";
+}
+
+void writeQuery(Writer &w, llvm::StringRef part, const Query &q,
+                const std::string &script) {
+  w.line("query", part);
+  w.blob("script", script);
+  w.blob("plain", q.plain);
+  for (const Symbol &s : q.symbols)
+    w.line("symbol", (sortName(s.sort) + " " + s.exported).str());
+  w.number("truncated", q.truncated);
+  w.number("generic", q.genericProof);
+  for (const std::string &a : q.axioms)
+    w.blob("axiom", a);
+  for (const std::string &a : q.assumes)
+    w.blob("assume", a);
+  for (const auto &[i, name] : q.axiomAsserts)
+    w.blob(("axiom-assert " + llvm::Twine(i)).str(), name);
+  for (const auto &[i, name] : q.premiseAsserts)
+    w.blob(("premise-assert " + llvm::Twine(i)).str(), name);
+  w.number("asserts", q.asserts);
+  w.line("fpl", fplName(q.fpl.kind));
+  if (q.fplProblem)
+    w.blob("fpl-problem", presburger::serialize(*q.fplProblem));
+  w.line("end", part);
+}
+
+// Reads writeGoal()'s lines back.
+struct Reader {
+  llvm::StringRef rest;
+  bool ok = true;
+
+  // The next line's key and value, or an empty key at the end.
+  std::pair<llvm::StringRef, llvm::StringRef> next() {
+    if (rest.empty())
+      return {"", ""};
+    auto [line, after] = rest.split('\n');
+    rest = after;
+    return line.split(' ');
+  }
+  // The bytes of a blob whose length is `value`.
+  std::string blob(llvm::StringRef value) {
+    size_t n = 0;
+    if (value.getAsInteger(10, n) || rest.size() < n + 1 || rest[n] != '\n') {
+      ok = false;
+      return "";
+    }
+    std::string text = rest.take_front(n).str();
+    rest = rest.drop_front(n + 1);
+    return text;
+  }
+  template <typename T> T number(llvm::StringRef value) {
+    T v{};
+    if (value.getAsInteger(10, v))
+      ok = false;
+    return v;
+  }
+};
+
+bool readQuery(Reader &r, llvm::StringRef part, GoalFile::Part &out) {
+  Query &q = out.query;
+  for (;;) {
+    auto [key, value] = r.next();
+    if (!r.ok || key.empty())
+      return false;
+    if (key == "end")
+      return value == part;
+    if (key == "script")
+      out.script = r.blob(value);
+    else if (key == "plain")
+      q.plain = r.blob(value);
+    else if (key == "symbol") {
+      auto [sort, name] = value.split(' ');
+      std::optional<Sort> s = sortOf(sort);
+      if (!s)
+        return false;
+      q.symbols.push_back({name.str(), *s});
+    } else if (key == "truncated")
+      q.truncated = r.number<unsigned>(value);
+    else if (key == "generic")
+      q.genericProof = r.number<unsigned>(value);
+    else if (key == "axiom")
+      q.axioms.push_back(r.blob(value));
+    else if (key == "assume")
+      q.assumes.push_back(r.blob(value));
+    else if (key == "axiom-assert" || key == "premise-assert") {
+      auto [index, length] = value.split(' ');
+      unsigned i = r.number<unsigned>(index);
+      (key == "axiom-assert" ? q.axiomAsserts : q.premiseAsserts)[i] =
+          r.blob(length);
+    } else if (key == "asserts")
+      q.asserts = r.number<unsigned>(value);
+    else if (key == "fpl") {
+      if (value == "proved")
+        q.fpl.kind = presburger::Result::Kind::Proved;
+      else if (value == "open")
+        q.fpl.kind = presburger::Result::Kind::Open;
+      else if (value == "outside")
+        q.fpl.kind = presburger::Result::Kind::Outside;
+      else
+        return false;
+    } else if (key == "fpl-problem") {
+      q.fplProblem = presburger::deserialize(r.blob(value));
+      if (!q.fplProblem)
+        return false;
+    } else
+      return false;
+    if (!r.ok)
+      return false;
+  }
+}
+
+llvm::StringRef sliceName(Options::Slice s) {
+  return s == Options::Slice::On    ? "on"
+         : s == Options::Slice::Off ? "off"
+                                    : "auto";
+}
+
+} // namespace
+
+Goal GoalFile::view() const {
+  Goal g;
+  g.encoded = encoded;
+  g.query = &main.query;
+  g.script = &main.script;
+  g.width = width;
+  g.autoSlice = autoSlice;
+  if (fallback) {
+    g.fallback = &fallback->query;
+    g.fallbackScript = &fallback->script;
+  }
+  if (witness) {
+    g.witness = &witness->query;
+    g.witnessScript = &witness->script;
+    g.witnessWidth = witnessWidth;
+  }
+  g.strategy = strategy;
+  return g;
+}
+
+std::string writeGoal(const Goal &goal, const Options &options) {
+  Writer w;
+  w.os << kGoalHeader << "\n";
+  w.number("rlimit", options.rlimit);
+  w.line("slice", sliceName(options.slice));
+  w.number("track-axioms", options.trackAxioms);
+  w.number("int-blast", options.intBlast);
+  w.number("presburger-check", options.presburgerCheck);
+  w.number("encoded", goal.encoded);
+  w.number("width", goal.width);
+  w.number("auto-slice", goal.autoSlice);
+  w.blob("strategy", goal.strategy);
+  if (goal.encoded) {
+    writeQuery(w, "main", *goal.query, *goal.script);
+    if (goal.fallback)
+      writeQuery(w, "fallback", *goal.fallback, *goal.fallbackScript);
+    if (goal.witness) {
+      w.number("witness-width", goal.witnessWidth);
+      writeQuery(w, "witness", *goal.witness, *goal.witnessScript);
+    }
+  }
+  return std::move(w.out);
+}
+
+std::optional<GoalFile> readGoal(llvm::StringRef text) {
+  Reader r{text};
+  if (!r.rest.consume_front(kGoalHeader) || !r.rest.consume_front("\n"))
+    return std::nullopt;
+  GoalFile g;
+  for (;;) {
+    auto [key, value] = r.next();
+    if (!r.ok)
+      return std::nullopt;
+    if (key.empty())
+      break;
+    if (key == "rlimit")
+      g.options.rlimit = r.number<unsigned>(value);
+    else if (key == "slice") {
+      if (value != "on" && value != "off" && value != "auto")
+        return std::nullopt;
+      g.options.slice = value == "on"    ? Options::Slice::On
+                        : value == "off" ? Options::Slice::Off
+                                         : Options::Slice::Auto;
+    } else if (key == "track-axioms")
+      g.options.trackAxioms = r.number<unsigned>(value);
+    else if (key == "int-blast")
+      g.options.intBlast = r.number<unsigned>(value);
+    else if (key == "presburger-check")
+      g.options.presburgerCheck = r.number<unsigned>(value);
+    else if (key == "encoded")
+      g.encoded = r.number<unsigned>(value);
+    else if (key == "width")
+      g.width = r.number<unsigned>(value);
+    else if (key == "auto-slice")
+      g.autoSlice = r.number<unsigned>(value);
+    else if (key == "strategy")
+      g.strategy = r.blob(value);
+    else if (key == "witness-width")
+      g.witnessWidth = r.number<unsigned>(value);
+    else if (key == "query") {
+      GoalFile::Part part;
+      if (!readQuery(r, value, part))
+        return std::nullopt;
+      if (value == "main")
+        g.main = std::move(part);
+      else if (value == "fallback")
+        g.fallback = std::move(part);
+      else if (value == "witness")
+        g.witness = std::move(part);
+      else
+        return std::nullopt;
+    } else
+      return std::nullopt;
+    if (!r.ok)
+      return std::nullopt;
+  }
+  return g;
+}
+
+std::string writeVerdict(const Verdict &v, llvm::StringRef signature) {
+  Writer w;
+  w.os << kVerdictHeader << "\n";
+  w.line("solver", signature);
+  w.line("result", v.proved ? "proved" : "failed");
+  w.blob("method", v.method);
+  w.number("cost", v.cost);
+  w.number("clauses", v.clauses);
+  for (const std::string &a : v.axiomsUsed)
+    w.blob("axiom-used", a);
+  w.number("fallback", v.fallback);
+  w.line("answer", v.answer == Answer::Witness    ? "witness"
+                   : v.answer == Answer::Fallback ? "fallback"
+                                                  : "goal");
+  w.number("undecided", v.undecided);
+  for (const std::string &value : v.values)
+    w.blob("value", value);
+  return std::move(w.out);
+}
+
+namespace {
+
+// Writes `text` to `path` through a unique file renamed into place.
+bool writeAtomically(const std::string &path, llvm::StringRef text) {
+  llvm::SmallString<256> tmp;
+  int fd;
+  if (llvm::sys::fs::createUniqueFile(path + ".%%%%%%%%.tmp", fd, tmp))
+    return false;
+  {
+    llvm::raw_fd_ostream os(fd, /*shouldClose=*/true);
+    os << text;
+  }
+  if (llvm::sys::fs::rename(tmp, path)) {
+    llvm::sys::fs::remove(tmp);
+    return false;
+  }
+  return true;
+}
+
+// A verdict that depends on the machine: the solver gave up because the
+// wall clock ran out, not because the rlimit did.
+bool timedOut(const Verdict &v) {
+  if (v.proved)
+    return false;
+  llvm::StringRef m(v.method);
+  return m.starts_with("the solver gave up") &&
+         (m.contains("timeout") || m.contains("canceled"));
+}
+
+} // namespace
+
+int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
+                   const std::string &outDir, unsigned jobs, unsigned timeoutMs,
+                   llvm::StringRef signature) {
+  std::vector<std::string> files;
+  for (const std::string &in : inputs) {
+    if (!llvm::sys::fs::is_directory(in)) {
+      files.push_back(in);
+      continue;
+    }
+    std::error_code ec;
+    for (llvm::sys::fs::directory_iterator it(in, ec), end; !ec && it != end;
+         it.increment(ec))
+      if (llvm::sys::path::extension(it->path()) == ".goal")
+        files.push_back(it->path());
+    if (ec) {
+      llvm::errs() << tool << ": " << in << ": " << ec.message() << "\n";
+      return 2;
+    }
+  }
+  // Sorted, so the messages come in the same order on every run.
+  std::sort(files.begin(), files.end());
+  if (std::error_code ec = llvm::sys::fs::create_directories(outDir)) {
+    llvm::errs() << tool << ": " << outDir << ": " << ec.message() << "\n";
+    return 2;
+  }
+  std::vector<int> status(files.size(), 0);
+  std::vector<std::string> messages(files.size());
+  std::atomic<size_t> next{0};
+  auto worker = [&] {
+    for (size_t i; (i = next.fetch_add(1)) < files.size();) {
+      auto buf = llvm::MemoryBuffer::getFile(files[i], /*IsText=*/false,
+                                             /*RequiresNullTerminator=*/false);
+      std::optional<GoalFile> goal;
+      if (buf)
+        goal = readGoal((*buf)->getBuffer());
+      if (!goal) {
+        status[i] = 2;
+        messages[i] = files[i] + ": not a goal file";
+        continue;
+      }
+      Options options = goal->options;
+      options.timeoutMs = timeoutMs;
+      options.reportCost = true;
+      options.signature = signature.str();
+      Verdict v;
+      Stats stats;
+      solveStaged(goal->view(), options, v, stats);
+      if (timedOut(v)) {
+        status[i] = 1;
+        messages[i] = files[i] + ": stopped by the wall-clock timeout, so it "
+                                 "has no verdict; raise --solver-timeout";
+        continue;
+      }
+      llvm::SmallString<256> out(outDir);
+      llvm::sys::path::append(out,
+                              llvm::sys::path::stem(files[i]) + ".verdict");
+      if (!writeAtomically(std::string(out), writeVerdict(v, signature))) {
+        status[i] = 2;
+        messages[i] = std::string(out) + ": cannot be written";
+      }
+    }
+  };
+  unsigned threads =
+      jobs ? jobs : std::max(1u, std::thread::hardware_concurrency());
+  threads = std::max<size_t>(1, std::min<size_t>(threads, files.size()));
+  std::vector<std::thread> pool;
+  for (unsigned t = 1; t < threads; ++t)
+    pool.emplace_back(worker);
+  worker();
+  for (std::thread &t : pool)
+    t.join();
+  int result = 0;
+  for (size_t i = 0; i < files.size(); ++i) {
+    if (!messages[i].empty())
+      llvm::errs() << tool << ": " << messages[i] << "\n";
+    result = std::max(result, status[i]);
+  }
+  return result;
+}
+
+int solveCommand(llvm::StringRef tool, const std::vector<std::string> &args,
+                 llvm::StringRef signature) {
+  std::vector<std::string> inputs;
+  std::string outDir;
+  unsigned jobs = 0, timeoutMs = 600000;
+  auto number = [](llvm::StringRef text, unsigned &out) {
+    return !text.getAsInteger(10, out) && out > 0;
+  };
+  for (size_t i = 0; i < args.size(); ++i) {
+    llvm::StringRef arg = args[i];
+    if (arg == "-o" && i + 1 < args.size())
+      outDir = args[++i];
+    else if (arg.consume_front("--jobs=")) {
+      if (!number(arg, jobs))
+        return 2;
+    } else if (arg.consume_front("--solver-timeout=")) {
+      if (!number(arg, timeoutMs))
+        return 2;
+    } else if (arg.starts_with("-"))
+      return 2;
+    else
+      inputs.push_back(arg.str());
+  }
+  if (outDir.empty() || inputs.empty())
+    return 2;
+  return solveGoalFiles(tool, inputs, outDir, jobs, timeoutMs, signature);
+}
+
+std::string sha256(llvm::StringRef bytes) {
+  llvm::SHA256 h;
+  h.update(bytes);
+  std::array<uint8_t, 32> digest = h.final();
+  return llvm::toHex(digest, /*LowerCase=*/true);
+}
+
+} // namespace pia::verify::solve

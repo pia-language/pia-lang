@@ -1,4 +1,3 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tests/lit:lit.bzl", "lit_tests")
 
@@ -53,17 +52,3 @@ exports_files([
     "types_main.c",
 ])
 
-# The runtime a `spread` runs on, as one shared library with all it needs,
-# for debugger_test.sh to link smooth.pia with outside Bazel: CI passes
-# bazel-bin/tests/debug/libmlir_async_runtime.so. LLVM's own target of
-# that name links its dependencies dynamically, so this one links them
-# in, and keep_async_runtime.c makes the linker take the runtime's object.
-cc_binary(
-    name = "libmlir_async_runtime.so",
-    srcs = ["keep_async_runtime.c"],
-    # Without LLVM's debug info, which names .dwo files only Bazel has.
-    linkopts = ["-Wl,-S"],
-    linkshared = True,
-    linkstatic = True,
-    deps = ["@llvm-project//mlir:mlir_async_runtime"],
-)

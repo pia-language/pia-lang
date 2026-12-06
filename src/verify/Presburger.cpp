@@ -921,4 +921,146 @@ Result decide(mlir::Block &block, smt::AssertOp goal, const Limits &limits) {
   return p ? solve(*p) : early;
 }
 
+// A problem as text (ADR 0115): a goal file carries it, so pia-solve runs
+// the search without the smt dialect it was translated from. The output
+// is a function of the problem alone: variables and terms are written in
+// increasing order, so it is the same on every run and any --jobs.
+std::string serialize(const Problem &prob) {
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  const Limits &l = prob.limits;
+  os << "fpl 1\n"
+     << "n " << prob.n << " variables " << prob.variables << "\n"
+     << "limits " << l.disjuncts << " " << l.variables << " " << l.checks << " "
+     << l.integerVariables << " " << l.integerMagnitude << "\n";
+  std::vector<std::pair<unsigned, unsigned>> at(prob.at.begin(), prob.at.end());
+  std::sort(at.begin(), at.end());
+  os << "at " << at.size();
+  for (auto [v, col] : at)
+    os << " " << v << " " << col;
+  os << "\n";
+  auto atom = [&](const Atom &a) {
+    os << (a.eq ? "= " : ">= ") << a.e.c << " " << a.e.coef.size();
+    for (const auto &[v, k] : a.e.coef)
+      os << " " << v << " " << k;
+    os << "\n";
+  };
+  os << "base " << prob.base.size() << "\n";
+  for (const Atom &a : prob.base)
+    atom(a);
+  os << "branch " << prob.branch.size() << "\n";
+  for (const Dnf &d : prob.branch) {
+    os << "dnf " << d.size() << "\n";
+    for (const Conj &c : d) {
+      os << "conj " << c.size() << "\n";
+      for (const Atom &a : c)
+        atom(a);
+    }
+  }
+  return out;
+}
+
+namespace {
+
+// Reads serialize()'s text back, a token at a time.
+struct Reader {
+  llvm::StringRef rest;
+  bool ok = true;
+
+  llvm::StringRef word() {
+    rest = rest.ltrim();
+    size_t end = rest.find_first_of(" \n");
+    llvm::StringRef w = rest.take_front(end);
+    rest = rest.drop_front(w.size());
+    if (w.empty())
+      ok = false;
+    return w;
+  }
+  void expect(llvm::StringRef w) {
+    if (word() != w)
+      ok = false;
+  }
+  template <typename T> T number() {
+    T v{};
+    if (word().getAsInteger(10, v))
+      ok = false;
+    return v;
+  }
+  // A decimal integer of any size.
+  DynamicAPInt big() {
+    llvm::StringRef w = word();
+    bool negative = w.consume_front("-");
+    if (w.empty())
+      ok = false;
+    DynamicAPInt v(0);
+    for (char ch : w) {
+      if (ch < '0' || ch > '9') {
+        ok = false;
+        return v;
+      }
+      v = v * DynamicAPInt(10) + DynamicAPInt(ch - '0');
+    }
+    return negative ? -v : v;
+  }
+  Atom atom() {
+    Atom a;
+    llvm::StringRef rel = word();
+    if (rel != "=" && rel != ">=")
+      ok = false;
+    a.eq = rel == "=";
+    a.e.c = big();
+    size_t terms = number<size_t>();
+    for (size_t i = 0; ok && i < terms; ++i) {
+      unsigned v = number<unsigned>();
+      a.e.coef[v] = big();
+    }
+    return a;
+  }
+};
+
+} // namespace
+
+std::shared_ptr<const Problem> deserialize(llvm::StringRef text) {
+  Reader r{text};
+  auto prob = std::make_shared<Problem>();
+  r.expect("fpl");
+  r.expect("1");
+  r.expect("n");
+  prob->n = r.number<unsigned>();
+  r.expect("variables");
+  prob->variables = r.number<unsigned>();
+  r.expect("limits");
+  prob->limits.disjuncts = r.number<unsigned>();
+  prob->limits.variables = r.number<unsigned>();
+  prob->limits.checks = r.number<unsigned>();
+  prob->limits.integerVariables = r.number<unsigned>();
+  prob->limits.integerMagnitude = r.number<int64_t>();
+  r.expect("at");
+  size_t at = r.number<size_t>();
+  for (size_t i = 0; r.ok && i < at; ++i) {
+    unsigned v = r.number<unsigned>();
+    prob->at[v] = r.number<unsigned>();
+  }
+  r.expect("base");
+  size_t base = r.number<size_t>();
+  for (size_t i = 0; r.ok && i < base; ++i)
+    prob->base.push_back(r.atom());
+  r.expect("branch");
+  size_t branch = r.number<size_t>();
+  for (size_t i = 0; r.ok && i < branch; ++i) {
+    r.expect("dnf");
+    Dnf d(r.number<size_t>());
+    for (Conj &c : d) {
+      r.expect("conj");
+      c.resize(r.number<size_t>());
+      for (Atom &a : c)
+        a = r.atom();
+    }
+    prob->branch.push_back(std::move(d));
+  }
+  if (!r.ok || !r.rest.trim().empty())
+    return nullptr;
+  return prob;
+}
+
 } // namespace pia::verify::presburger

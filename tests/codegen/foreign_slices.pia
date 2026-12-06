@@ -4,6 +4,9 @@
    whose test_take is malloc refusing more than 1 MiB. `words` sees the
    bytes as u32s with `cast` (ADR 0100, amended), and `skewed` casts
    bytes one past an aligned address, which gives an empty view.
+   `leases` lays a buffer of leases over bytes C filled with junk (ADR
+   0116, step 1): every element comes out empty, and a lease stored in
+   one is read back through it.
 *)
 module ForeignSlices : Runs
 
@@ -11,6 +14,7 @@ interface Runs @abi(c) = sig
   let run : (n : int{0..2097152}) -> (v : u8) -> u64
   let words : (n : int{0..262144}) -> u64
   let skewed : (n : int{8..262144}) -> u64
+  let leases : (n : int{1..4096}) -> u64
 end
 
 (* Where the bytes are borrowed from. *)
@@ -54,3 +58,26 @@ let skewed (n : int{8..262144}) : u64
 = let sp : mutable space = { taken = 0 } in
   let b = test_take sp n in
   if len b = n then (let w : [u32] = cast b.[1 .. 5] in len w) else 999999999
+
+let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear
+
+(* n leases over junk: the count of empty ones, n, times 1000, plus 42
+   written through a lease stored in the last one. *)
+let leases (n : int{1..4096}) : u64
+= let sp : mutable space = { taken = 0 } in
+  let b = test_take sp (n * 20) in
+  if len b = n * 20 then
+    (let d : [lease u8] = cast b in
+     if len d = n then
+       (let empty : mutable u64 = 0 in
+        for j in 0 .. n invariant empty <= j do
+          if len d.[j].slot = 0 && d.[j].i = 0 then empty <- empty + 1
+        done;
+        let c = test_take sp 8 in
+        d.[n - 1] <- { slot = c; i = 7; owner = 0 };
+        if len d.[n - 1].slot = 8 then
+          (d.[n - 1].slot.[5] <- 42;
+           empty * 1000 + d.[n - 1].slot.[5])
+        else empty * 1000)
+     else 999999998)
+  else 999999999

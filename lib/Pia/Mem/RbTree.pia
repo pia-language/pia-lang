@@ -1,0 +1,511 @@
+(* Pia.Mem.RbTree: the red-black tree's nodes, its invariant and its model
+   (ADR 0116, section 3), the base of the Pia.Mem.Rb* layers.
+
+   - `tree k v r` keeps its nodes in segments (Pia.Mem.Segments) as
+     `cell`s indexed by u32 (0 is nil), with a spec array, `view`, of
+     `node`s: each cell's fields and the node's key range (lo to hi, open
+     at an end when lop or hip), black height and liveness. `coupled` says
+     the segments hold the view; `shape` is the view, top and root as a
+     plain value, so a proof can hold a tree as it was and as it is.
+   - `ok`: every live node sits inside its range, its children split that
+     range at its key and agree on black height (`node_ok`), no red node
+     has a red child (`red_ok`), parent links match (`ups_ok`), no two
+     live slots' ranges meet (`slots_apart`), and the root is black and
+     open at both ends. `ok_but` and `fixing` are the same with one node
+     excused, as an insert's fix-up leaves it. `holds t x`: some live node
+     holds a key equivalent to x, the model.
+   - `nd` is opaque, so a spec that reads a node's child stays one term per
+     node; `held` is opaque, so goals never unfold the segments. `find`
+     walks down by the ranges, with `rank` as its measure.
+   - Every spec, lemma and kernel is generic in the key and value types and
+     proved once; the layers above import this one through its interface. *)
+
+module Pia.Mem.RbTree : RbTrees
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Map.Maps
+import Pia.Mem.Segments.Segmented
+
+interface RbTrees = sig
+  (** A node as the segments hold it: its entry, its children and parent (0 is nil) and its colour. A free node is on its segment's free list through `left`; a segment's books, at its offset 1, hold the list's head in `left` and the segment's live count in `right`. *)
+  let cell = let (k : type) (v : type) => type { key : k; val : v; left : u32; right : u32; up : u32; red : bool }
+  (** A node as the proofs see it: its cell's fields, its key range (lo to hi, open at an end when lop or hip), its black height and whether it is live. Only spec state holds one, so its black height is an unbounded int and raising it is never an overflow. *)
+  let node = let (k : type) (v : type) => type { key : k; val : v; left : u32; right : u32; up : u32; red : bool; lo : k; lop : bool; hi : k; hip : bool; bh : int; live : bool }
+  (** Cell c is node n's stored part. *)
+  let spec fits : (k : type) -> (v : type) -> (c : cell k v) -> (n : node k v) -> bool
+  (** Ids 1 .. top - 1 have been used; no segment below low has a free node; len live nodes; freed, in spec state, is the node the last erase freed; view is, in spec state, every node (coupled says it is what the segments hold). *)
+  let tree = let (k : type) (v : type) (r : region) => type { g : Pia.Mem.Segments.segs (cell k v) r; root : u32; top : u32; low : u32; len : usize; spec freed : u32; spec view : [node k v; 4294967296] } @linear
+  (** What the proofs see of a tree: its nodes, as a spec array the code keeps equal to the segments (coupled), its top and its root. A shape is a plain value, so a proof can hold the tree as it was and as it is. *)
+  let shape = let (k : type) (v : type) => type { spec view : [node k v; 4294967296]; spec top : u32; spec root : u32 }
+  (** Some id is used, and the root is one of them. *)
+  let spec ids : (k : type) -> (v : type) -> (t : shape k v) -> bool
+  (** Node i. Opaque, so a spec that reads a node's child's fields stays one term per node and never unfolds the view. *)
+  let spec nd : (k : type) -> (v : type) -> (t : shape k v) -> (i : u32) -> node k v @opaque
+  (** The segments hold the tree's nodes: ids 0 .. top - 1 are inside them and each is the node the view says. *)
+  let spec held : (k : type) -> (v : type) -> (r : region) -> (g : Pia.Mem.Segments.segs (cell k v) r) -> (w : [node k v; 4294967296]) -> (top : u32) -> bool @opaque
+  (** The tree's segments hold its view, and its root and low are below top. *)
+  let spec coupled : (k : type) -> (v : type) -> (r : region) -> (t : tree k v r) -> bool
+  (** Reading node i from the segments reads the view. *)
+  let lemma is_at : (k : type) -> (v : type) -> (r : region) -> (t : tree k v r) -> (i : u32) -> unit
+  (** Node i is the view's. *)
+  let lemma nd_is : (k : type) -> (v : type) -> (t : shape k v) -> (i : u32) -> unit
+  (** x is inside node n's range. *)
+  let spec inr : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (n : node k v) -> (x : k) -> bool
+  (** x is in side d of n: below its key (d false) or above it, inside its range. *)
+  let spec side : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (n : node k v) -> (d : bool) -> (x : k) -> bool
+  let spec kid : (k : type) -> (v : type) -> (n : node k v) -> (d : bool) -> u32
+  (** c's range is side d of n. *)
+  let spec halves : (k : type) -> (v : type) -> (n : node k v) -> (d : bool) -> (c : node k v) -> bool
+  (** What a child slot adds to its parent's black height. *)
+  let spec bhc : (k : type) -> (v : type) -> (t : shape k v) -> (c : u32) -> int
+  (** Side d of live node j: a live child one level down whose range is that side and whose parent is j, or nil, and then no live key is there. *)
+  let spec slot_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (j : u32) -> (d : bool) -> bool @opaque
+  (** The colour rule at node j: a live red node's children are not red. *)
+  let spec red_ok : (k : type) -> (v : type) -> (t : shape k v) -> (j : u32) -> bool @opaque
+  (** The colour rule at node j, but for its child e: a live red node's children other than e are not red. *)
+  let spec red_but : (k : type) -> (v : type) -> (t : shape k v) -> (j : u32) -> (e : u32) -> bool @opaque
+  (** Node j's parent link: nil at the root; at any other live node, a live node one of whose child links names j. *)
+  let spec up_ok : (k : type) -> (v : type) -> (t : shape k v) -> (j : u32) -> bool @opaque
+  (** Every node's parent link agrees with its parent's child link. *)
+  let spec ups_ok : (k : type) -> (v : type) -> (t : shape k v) -> bool @opaque
+  let spec node_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (j : u32) -> bool @opaque
+  (** The ends of side d of n: low end lov (none when loo), high end hiv (none when hio). *)
+  let spec lov : (k : type) -> (v : type) -> (n : node k v) -> (d : bool) -> k
+  let spec loo : (k : type) -> (v : type) -> (n : node k v) -> (d : bool) -> bool
+  let spec hiv : (k : type) -> (v : type) -> (n : node k v) -> (d : bool) -> k
+  let spec hio : (k : type) -> (v : type) -> (n : node k v) -> (d : bool) -> bool
+  (** Side da of a ends at or below where side db of b starts. *)
+  let spec before : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : node k v) -> (da : bool) -> (b : node k v) -> (db : bool) -> bool
+  (** Nil slots (j1, d1) and (j2, d2), if different, do not meet. *)
+  let spec apart : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (j1 : u32) -> (d1 : bool) -> (j2 : u32) -> (d2 : bool) -> bool @opaque
+  (** The root, not necessarily black. *)
+  let spec root_lax : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> bool
+  let spec root_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> bool
+  (** The model: a live node holds a key equivalent to x. *)
+  let spec holds : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (x : k) -> bool @opaque
+  (** Every node well formed. *)
+  let spec nodes_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> bool @opaque
+  (** Every node well formed, but the colour rule may fail where a red node's child is e, a red node (none when e is 0). *)
+  let spec nodes_but : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (e : u32) -> bool @opaque
+  (** Node j1's nil slots apart from every other. *)
+  let spec row : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (j1 : u32) -> bool @opaque
+  (** Nil slots apart. *)
+  let spec slots_apart : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> bool @opaque
+  (** The tree: its ids, every node well formed, the root black with the whole line as its range, nil slots apart. *)
+  let spec ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> bool
+  (** The tree during an insert's fix-up: as ok, but the root may be red and node e may be red with a red parent. *)
+  let spec ok_but : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (e : u32) -> bool
+  (** With no node excepted, nodes_but is nodes_ok. *)
+  let lemma but_none : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> unit
+  (** A node's parent link, as up_ok says it. *)
+  let lemma up_is : (k : type) -> (v : type) -> (t : shape k v) -> (j : u32) -> unit
+  let lemma ups_at : (k : type) -> (v : type) -> (t : shape k v) -> (j : u32) -> unit
+  (** The colour rule implies itself but for any child. *)
+  let lemma red_weak : (k : type) -> (v : type) -> (t : shape k v) -> (j : u32) -> (e : u32) -> unit
+  (** The root is where a search starts. *)
+  let lemma start : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (x : k) -> unit
+  (** How far below node c the nil slots can be: twice its black height, and one more for a black node, so each step down lowers it (a red node's children are black). This bounds every descent (ADR 0116, section 3). *)
+  let spec rank : (k : type) -> (v : type) -> (t : shape k v) -> (c : u32) -> int
+  (** Every node of a well-formed tree is well formed. *)
+  let lemma each : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (j : u32) -> unit
+  (** What a live node's well-formedness says. *)
+  let lemma parts : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (j : u32) -> unit
+  (** A child slot that is not nil holds a live child whose range is that side. *)
+  let lemma child : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (j : u32) -> (d : bool) -> unit
+  (** A red node's child is black. *)
+  let lemma red_kid : (k : type) -> (v : type) -> (t : shape k v) -> (j : u32) -> (d : bool) -> unit
+  (** A nil slot's side holds no live key. *)
+  let lemma nil_side : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (j : u32) -> (d : bool) -> unit
+  (** x inside n's range and not equivalent to its key is on one side of it. *)
+  let lemma sided : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (n : node k v) -> (x : k) -> unit
+  (** x on side d of n is inside the range of the child there. *)
+  let lemma inside : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (n : node k v) -> (d : bool) -> (c : node k v) -> (x : k) -> unit
+  (** A key equivalent to one on side d of n is there too. *)
+  let lemma alike : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (n : node k v) -> (d : bool) -> (x : k) -> unit
+  (** No live key on side d of n: then nothing equivalent to x there is held. *)
+  let lemma absent : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (n : node k v) -> (d : bool) -> (x : k) -> unit
+  (** One step down from a live node whose range holds x, to the side x is on: a live node whose range holds x, or nil, and then x is not held. *)
+  let lemma descend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (c : u32) -> (x : k) -> unit
+  (** Where x is: the live node holding a key equivalent to it, or 0. *)
+  let find : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : borrowed tree k v r) -> (x : k) -> u32
+  (** The tree during the fix-up at x: well formed but that x, red, may have a red parent; the root is black unless it is x. *)
+  let spec fixing : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : shape k v) -> (x : u32) -> bool
+end
+
+(* A node as the segments hold it: its entry, its children and parent (0
+   is nil) and its colour. A free node is on its segment's free list
+   through `left`; a segment's books, at its offset 1, hold the list's
+   head in `left` and the segment's live count in `right`. *)
+let cell = let (k : type) (v : type) => type { key : k; val : v; left : u32; right : u32; up : u32; red : bool }
+
+(* A node as the proofs see it: its cell's fields, its key range (lo to
+   hi, open at an end when lop or hip), its black height and whether it is
+   live. Only spec state holds one, so its black height is an unbounded
+   int and raising it is never an overflow. *)
+let node = let (k : type) (v : type) => type { key : k; val : v; left : u32; right : u32; up : u32; red : bool; lo : k; lop : bool; hi : k; hip : bool; bh : int; live : bool }
+
+(* Cell c is node n's stored part. *)
+let spec fits (k : type) (v : type) (c : cell k v) (n : node k v) : bool =
+  c.key = n.key && c.val = n.val && c.left = n.left && c.right = n.right && c.up = n.up && c.red = n.red
+
+(* Ids 1 .. top - 1 have been used; no segment below low has a free node
+   (a hint, so a take scans from there); len live nodes; freed, in spec
+   state, is the node the last erase freed; view is, in spec state, every
+   node (coupled says it is what the segments hold). *)
+let tree = let (k : type) (v : type) (r : region) => type { g : Pia.Mem.Segments.segs (cell k v) r; root : u32; top : u32; low : u32; len : usize; spec freed : u32; spec view : [node k v; 4294967296] } @linear
+
+(* What the proofs see of a tree: its nodes, as a spec array the code keeps
+   equal to the segments (coupled), its top and its root. A shape is a plain
+   value, so a proof can hold the tree as it was and as it is. *)
+let shape = let (k : type) (v : type) => type { spec view : [node k v; 4294967296]; spec top : u32; spec root : u32 }
+
+(* Some id is used, and the root is one of them. *)
+let spec ids (k : type) (v : type) (t : shape k v) : bool =
+  t.top >= 1 && t.root < t.top
+
+(* Node i. Opaque, so a spec that reads a node's child's fields stays one
+   term per node and never unfolds the view. *)
+let spec nd (k : type) (v : type) (t : shape k v) (i : u32) : node k v @opaque
+  requires ids t && i < t.top
+= t.view.[i]
+
+(* The segments hold the tree's nodes: ids 0 .. top - 1 are inside them and
+   each is the node the view says. *)
+let spec held (k : type) (v : type) (r : region) (g : Pia.Mem.Segments.segs (cell k v) r) (w : [node k v; 4294967296]) (top : u32) : bool @opaque =
+  if Pia.Mem.Segments.ok g then
+    (if top <= Pia.Mem.Segments.cap g then top >= 1 && (forall (i in 0 .. top). fits (Pia.Mem.Segments.at g i) w.[i]) else false)
+  else false
+
+(* The tree's segments hold its view, and its root and low are below top. *)
+let spec coupled (k : type) (v : type) (r : region) (t : tree k v r) : bool =
+  held t.g t.view t.top && t.root < t.top && t.low < t.top
+
+(* Reading node i from the segments reads the view. *)
+let lemma is_at (k : type) (v : type) (r : region) (t : tree k v r) (i : u32) : unit
+  requires coupled t && i < t.top
+  ensures Pia.Mem.Segments.ok t.g && t.top <= Pia.Mem.Segments.cap t.g && t.top >= 1 && t.root < t.top && t.low < t.top
+  ensures fits (Pia.Mem.Segments.at t.g i) (nd<k, v> { view = t.view; top = t.top; root = t.root } i)
+  ensures fits (Pia.Mem.Segments.at t.g i) t.view.[i]
+  with held, nd
+= ()
+
+(* Node i is the view's. *)
+let lemma nd_is (k : type) (v : type) (t : shape k v) (i : u32) : unit
+  requires ids t && i < t.top
+  ensures nd t i = t.view.[i]
+  with nd
+= ()
+
+(* x is inside node n's range. *)
+let spec inr (k : type where Pia.Core.Order.Ord k) (v : type) (n : node k v) (x : k) : bool =
+  (n.lop || less n.lo x) && (n.hip || less x n.hi)
+
+(* x is in side d of n: below its key (d false) or above it, inside its range. *)
+let spec side (k : type where Pia.Core.Order.Ord k) (v : type) (n : node k v) (d : bool) (x : k) : bool =
+  if d then less n.key x && (n.hip || less x n.hi)
+  else (n.lop || less n.lo x) && less x n.key
+
+let spec kid (k : type) (v : type) (n : node k v) (d : bool) : u32 = if d then n.right else n.left
+
+(* c's range is side d of n. *)
+let spec halves (k : type) (v : type) (n : node k v) (d : bool) (c : node k v) : bool =
+  if d then c.lop = false && c.lo = n.key && c.hip = n.hip && c.hi = n.hi
+  else c.lop = n.lop && c.lo = n.lo && c.hip = false && c.hi = n.key
+
+(* What a child slot adds to its parent's black height. *)
+let spec bhc (k : type) (v : type) (t : shape k v) (c : u32) : int
+  requires ids t
+= if c = 0 then 0 else if c < t.top then (if (nd t c).red then (nd t c).bh else (nd t c).bh + 1) else 0
+
+(* Side d of live node j: a live child one level down whose range is that
+   side and whose parent is j, or nil, and then no live key is there. *)
+let spec slot_ok (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (j : u32) (d : bool) : bool @opaque
+  requires ids t && j < t.top
+= if kid (nd t j) d = 0 then
+    (forall (i in 0 .. t.top). (nd t i).live ==> side (nd t j) d (nd t i).key = false)
+  else if kid (nd t j) d < t.top then
+    (nd t (kid (nd t j) d)).live && (nd t (kid (nd t j) d)).up = j
+    && halves (nd t j) d (nd t (kid (nd t j) d))
+  else false
+
+(* The colour rule at node j: a live red node's children are not red. *)
+let spec red_ok (k : type) (v : type) (t : shape k v) (j : u32) : bool @opaque
+  requires ids t && j < t.top
+= if (nd t j).live && (nd t j).red then
+    (if kid (nd t j) false <> 0 then (if kid (nd t j) false < t.top then (nd t (kid (nd t j) false)).red = false else true) else true)
+    && (if kid (nd t j) true <> 0 then (if kid (nd t j) true < t.top then (nd t (kid (nd t j) true)).red = false else true) else true)
+  else true
+
+(* The colour rule at node j, but for its child e: a live red node's
+   children other than e are not red. *)
+let spec red_but (k : type) (v : type) (t : shape k v) (j : u32) (e : u32) : bool @opaque
+  requires ids t && j < t.top
+= if (nd t j).live && (nd t j).red then
+    (if kid (nd t j) false <> 0 then (if kid (nd t j) false < t.top then kid (nd t j) false = e || (nd t (kid (nd t j) false)).red = false else true) else true)
+    && (if kid (nd t j) true <> 0 then (if kid (nd t j) true < t.top then kid (nd t j) true = e || (nd t (kid (nd t j) true)).red = false else true) else true)
+  else true
+
+(* Node j's parent link: nil at the root; at any other live node, a live
+   node one of whose child links names j. *)
+let spec up_ok (k : type) (v : type) (t : shape k v) (j : u32) : bool @opaque
+  requires ids t && j < t.top
+= if (nd t j).live then
+    (if j = t.root then (nd t j).up = 0
+     else (if (nd t j).up <> 0 then
+             (if (nd t j).up < t.top then (nd t (nd t j).up).live && (kid (nd t (nd t j).up) false = j || kid (nd t (nd t j).up) true = j) else false)
+           else false))
+  else true
+
+(* Every node's parent link agrees with its parent's child link. *)
+let spec ups_ok (k : type) (v : type) (t : shape k v) : bool @opaque
+  requires ids t
+= forall (j in 0 .. t.top). up_ok t j
+
+let spec node_ok (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (j : u32) : bool @opaque
+  requires ids t && j < t.top
+= if (nd t j).live then
+    j <> 0 && inr (nd t j) (nd t j).key && (nd t j).bh >= 0
+    && slot_ok t j false && slot_ok t j true
+    && (nd t j).bh = bhc t (nd t j).left && (nd t j).bh = bhc t (nd t j).right
+  else true
+
+(* The ends of side d of n: low end lov (none when loo), high end hiv
+   (none when hio). *)
+let spec lov (k : type) (v : type) (n : node k v) (d : bool) : k = if d then n.key else n.lo
+let spec loo (k : type) (v : type) (n : node k v) (d : bool) : bool = if d then false else n.lop
+let spec hiv (k : type) (v : type) (n : node k v) (d : bool) : k = if d then n.hi else n.key
+let spec hio (k : type) (v : type) (n : node k v) (d : bool) : bool = if d then n.hip else false
+
+(* Side da of a ends at or below where side db of b starts. *)
+let spec before (k : type where Pia.Core.Order.Ord k) (v : type) (a : node k v) (da : bool) (b : node k v) (db : bool) : bool =
+  hio a da = false && loo b db = false && less (lov b db) (hiv a da) = false
+
+(* Nil slots (j1, d1) and (j2, d2), if different, do not meet. *)
+let spec apart (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (j1 : u32) (d1 : bool) (j2 : u32) (d2 : bool) : bool @opaque
+  requires ids t && j1 < t.top && j2 < t.top
+= if (nd t j1).live && (nd t j2).live && kid (nd t j1) d1 = 0 && kid (nd t j2) d2 = 0 && (j1 <> j2 || d1 <> d2)
+  then before (nd t j1) d1 (nd t j2) d2 || before (nd t j2) d2 (nd t j1) d1
+  else true
+
+(* The root, not necessarily black. *)
+let spec root_lax (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) : bool
+  requires ids t
+= if t.root = 0 then (forall (i in 0 .. t.top). (nd t i).live = false)
+  else (nd t t.root).live && (nd t t.root).up = 0 && (nd t t.root).lop && (nd t t.root).hip
+
+let spec root_ok (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) : bool
+  requires ids t
+= if t.root = 0 then (forall (i in 0 .. t.top). (nd t i).live = false)
+  else (nd t t.root).live && (nd t t.root).up = 0 && (nd t t.root).lop && (nd t t.root).hip && (nd t t.root).red = false
+
+(* The model: a live node holds a key equivalent to x. *)
+let spec holds (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (x : k) : bool @opaque
+  requires ids t
+= exists (i in 0 .. t.top). (nd t i).live && Pia.Mem.Map.equiv (nd t i).key x
+
+(* Every node well formed. *)
+let spec nodes_ok (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) : bool @opaque
+  requires ids t
+= (nd t 0).live = false && (forall (j in 0 .. t.top). node_ok t j) && (forall (j in 0 .. t.top). red_ok t j)
+
+(* Every node well formed, but the colour rule may fail where a red node's
+   child is e, a red node (none when e is 0). *)
+let spec nodes_but (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (e : u32) : bool @opaque
+  requires ids t
+= (nd t 0).live = false && (forall (j in 0 .. t.top). node_ok t j) && (forall (j in 0 .. t.top). red_but t j e)
+
+(* Node j1's nil slots apart from every other. *)
+let spec row (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (j1 : u32) : bool @opaque
+  requires ids t && j1 < t.top
+= forall (j2 in 0 .. t.top). apart t j1 false j2 false && apart t j1 false j2 true && apart t j1 true j2 false && apart t j1 true j2 true
+
+(* Nil slots apart. *)
+let spec slots_apart (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) : bool @opaque
+  requires ids t
+= forall (j1 in 0 .. t.top). row t j1
+
+(* The tree: its ids, every node well formed, the root
+   black with the whole line as its range, nil slots apart. *)
+let spec ok (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) : bool =
+  if ids t then root_ok t && nodes_ok t && slots_apart t && ups_ok t else false
+
+(* The tree during an insert's fix-up: as ok, but the root may be red and
+   node e may be red with a red parent. *)
+let spec ok_but (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (e : u32) : bool =
+  if ids t then root_lax t && nodes_but t e && slots_apart t && ups_ok t else false
+
+(* With no node excepted, nodes_but is nodes_ok. *)
+let lemma but_none (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) : unit
+  requires ids t
+  ensures nodes_but t 0 = nodes_ok t
+  with nodes_but, nodes_ok, red_ok, red_but
+= ()
+
+(* A node's parent link, as up_ok says it. *)
+let lemma up_is (k : type) (v : type) (t : shape k v) (j : u32) : unit
+  requires ids t && j < t.top
+  ensures up_ok t j = (if (nd t j).live then
+    (if j = t.root then (nd t j).up = 0
+     else (if (nd t j).up <> 0 then
+             (if (nd t j).up < t.top then (nd t (nd t j).up).live && (kid (nd t (nd t j).up) false = j || kid (nd t (nd t j).up) true = j) else false)
+           else false))
+    else true)
+  with up_ok
+= ()
+
+let lemma ups_at (k : type) (v : type) (t : shape k v) (j : u32) : unit
+  requires ids t && j < t.top
+  requires ups_ok t
+  ensures up_ok t j
+  with ups_ok
+= ()
+
+(* The colour rule implies itself but for any child. *)
+let lemma red_weak (k : type) (v : type) (t : shape k v) (j : u32) (e : u32) : unit
+  requires ids t && j < t.top
+  requires red_ok t j
+  ensures red_but t j e
+  with red_ok, red_but
+= ()
+
+(* The root is where a search starts. *)
+let lemma start (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (x : k) : unit
+  requires ok t
+  ensures ids t && t.root < t.top
+  ensures t.root <> 0 ==> (nd t t.root).live && inr (nd t t.root) x
+  ensures t.root = 0 ==> holds t x = false
+  ensures t.root <> 0 ==> rank t t.root >= 1
+  with nodes_ok, holds
+= if t.root <> 0 then (each t t.root; parts t t.root) else ()
+
+(* How far below node c the nil slots can be: twice its black height, and
+   one more for a black node, so each step down lowers it (a red node's
+   children are black). This bounds every descent (ADR 0116, section 3). *)
+let spec rank (k : type) (v : type) (t : shape k v) (c : u32) : int
+  requires ids t
+= if c = 0 then 0 else if c < t.top then 2 * (nd t c).bh + (if (nd t c).red then 1 else 2) else 0
+
+(* Every node of a well-formed tree is well formed. *)
+let lemma each (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (j : u32) : unit
+  requires ok t && j < t.top
+  ensures node_ok t j && red_ok t j && (nd t 0).live = false
+  with nodes_ok
+= ()
+
+(* What a live node's well-formedness says. *)
+let lemma parts (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (j : u32) : unit
+  requires ids t && j < t.top
+  requires node_ok t j && (nd t j).live
+  ensures j <> 0 && inr (nd t j) (nd t j).key && slot_ok t j false && slot_ok t j true && (nd t j).bh >= 0
+  ensures (nd t j).bh = bhc t (nd t j).left && (nd t j).bh = bhc t (nd t j).right
+  with node_ok
+= ()
+
+(* A child slot that is not nil holds a live child whose range is that side. *)
+let lemma child (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (j : u32) (d : bool) : unit
+  requires ids t && j < t.top
+  requires slot_ok t j d && kid (nd t j) d <> 0
+  ensures kid (nd t j) d < t.top
+  ensures (nd t (kid (nd t j) d)).live && (nd t (kid (nd t j) d)).up = j && halves (nd t j) d (nd t (kid (nd t j) d))
+  with slot_ok
+= ()
+
+(* A red node's child is black. *)
+let lemma red_kid (k : type) (v : type) (t : shape k v) (j : u32) (d : bool) : unit
+  requires ids t && j < t.top
+  requires red_ok t j && (nd t j).live && kid (nd t j) d <> 0 && kid (nd t j) d < t.top
+  ensures (nd t j).red ==> (nd t (kid (nd t j) d)).red = false
+  with red_ok
+= ()
+
+(* A nil slot's side holds no live key. *)
+let lemma nil_side (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (j : u32) (d : bool) : unit
+  requires ids t && j < t.top
+  requires slot_ok t j d && kid (nd t j) d = 0
+  ensures forall (i in 0 .. t.top). (nd t i).live ==> side (nd t j) d (nd t i).key = false
+  with slot_ok
+= ()
+
+(* x inside n's range and not equivalent to its key is on one side of it. *)
+let lemma sided (k : type where Pia.Core.Order.Ord k) (v : type) (n : node k v) (x : k) : unit
+  requires inr n x && Pia.Mem.Map.equiv n.key x = false
+  ensures side n (less n.key x) x
+= ()
+
+(* x on side d of n is inside the range of the child there. *)
+let lemma inside (k : type where Pia.Core.Order.Ord k) (v : type) (n : node k v) (d : bool) (c : node k v) (x : k) : unit
+  requires halves n d c && side n d x
+  ensures inr c x
+= ()
+
+(* A key equivalent to one on side d of n is there too. *)
+let lemma alike (k : type where Pia.Core.Order.Ord k) (v : type) (n : node k v) (d : bool) (x : k) : unit
+  requires side n d x
+  ensures forall (y : k). Pia.Mem.Map.equiv y x ==> side n d y
+= ()
+
+(* No live key on side d of n: then nothing equivalent to x there is held. *)
+let lemma absent (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (n : node k v) (d : bool) (x : k) : unit
+  requires ids t && side n d x
+  requires forall (i in 0 .. t.top). (nd t i).live ==> side n d (nd t i).key = false
+  ensures holds t x = false
+  with holds
+= alike n d x
+
+(* One step down from a live node whose range holds x, to the side x is
+   on: a live node whose range holds x, or nil, and then x is not held. *)
+let lemma descend (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (c : u32) (x : k) : unit
+  requires ok t && c < t.top
+  requires (nd t c).live && inr (nd t c) x
+  requires Pia.Mem.Map.equiv (nd t c).key x = false
+  ensures ids t && kid (nd t c) (less (nd t c).key x) < t.top
+  ensures kid (nd t c) (less (nd t c).key x) <> 0 ==> (nd t (kid (nd t c) (less (nd t c).key x))).live && inr (nd t (kid (nd t c) (less (nd t c).key x))) x
+  ensures kid (nd t c) (less (nd t c).key x) = 0 ==> holds t x = false
+  ensures side (nd t c) (less (nd t c).key x) x
+  ensures rank t (kid (nd t c) (less (nd t c).key x)) < rank t c
+  ensures rank t (kid (nd t c) (less (nd t c).key x)) >= 0
+  ensures kid (nd t c) (less (nd t c).key x) <> 0 ==> rank t (kid (nd t c) (less (nd t c).key x)) >= 1
+= each t c;
+  parts t c;
+  let n = nd t c in
+  let d = less n.key x in
+  sided n x;
+  if kid n d = 0 then (nil_side t c d; absent t n d x)
+  else (child t c d; red_kid t c d; inside n d (nd t (kid n d)) x; each t (kid n d); parts t (kid n d))
+
+(* Where x is: the live node holding a key equivalent to it, or 0. *)
+let find (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : borrowed tree k v r) (x : k) : u32
+  requires coupled t && ok<k, v> { view = t.view; top = t.top; root = t.root }
+  ensures result < t.top
+  ensures result <> 0 ==> (nd<k, v> { view = t.view; top = t.top; root = t.root } result).live && Pia.Mem.Map.equiv (nd<k, v> { view = t.view; top = t.top; root = t.root } result).key x
+  ensures result = 0 ==> holds<k, v> { view = t.view; top = t.top; root = t.root } x = false
+= start<k, v> { view = t.view; top = t.top; root = t.root } x;
+  let c : mutable u32 = t.root in
+  let found : mutable u32 = 0 in
+  while c <> 0 && found = 0
+    invariant c < t.top && found < t.top
+    invariant found <> 0 ==> (nd<k, v> { view = t.view; top = t.top; root = t.root } found).live && Pia.Mem.Map.equiv (nd<k, v> { view = t.view; top = t.top; root = t.root } found).key x
+    invariant found = 0 && c <> 0 ==> (nd<k, v> { view = t.view; top = t.top; root = t.root } c).live && inr (nd<k, v> { view = t.view; top = t.top; root = t.root } c) x
+    invariant found = 0 && c = 0 ==> holds<k, v> { view = t.view; top = t.top; root = t.root } x = false
+    invariant found = 0 && c <> 0 ==> rank<k, v> { view = t.view; top = t.top; root = t.root } c >= 1
+    decreases (if found = 0 then rank<k, v> { view = t.view; top = t.top; root = t.root } c else 0)
+  do
+    is_at t c;
+    let n = Pia.Mem.Segments.get t.g c in
+    if less x n.key then (descend<k, v> { view = t.view; top = t.top; root = t.root } c x; c <- n.left)
+    else if less n.key x then (descend<k, v> { view = t.view; top = t.top; root = t.root } c x; c <- n.right)
+    else found <- c
+  done;
+  found
+
+(* The tree during the fix-up at x: well formed but that x, red, may have a
+   red parent; the root is black unless it is x. *)
+let spec fixing (k : type where Pia.Core.Order.Ord k) (v : type) (t : shape k v) (x : u32) : bool =
+  if ids t then (if x < t.top then ok_but t x && (nd t x).live && (nd t x).red && (t.root <> x ==> (nd t t.root).red = false) else false) else false
