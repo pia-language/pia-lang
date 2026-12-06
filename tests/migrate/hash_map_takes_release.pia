@@ -1,0 +1,31 @@
+(* Migration rule hash-map-takes-release (ADR 0114, amended, piac
+   0.1.0+1012): Pia.Mem.HashMap's keys and values meet
+   Pia.Mem.Release.Release, so a file that imports the hash map imports
+   Pia.Mem.Release.Releases before it, and a generic signature over a map
+   is reported, with no rewrite, for its key and value types. The rule
+   reads the syntax only, so this needs no interfaces.
+// RUN: cp %s %t.pia
+// RUN: not piac migrate --check --from=0.1.0+1010 %t.pia | FileCheck %s
+// RUN: piac migrate --from=0.1.0+1010 %t.pia | FileCheck %s --check-prefix=LEFT
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t.pia
+*)
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.HashMap.HashMaps
+
+let count (k : type where Pia.Core.Hash.Hash k) (r : region) (m : borrowed Pia.Mem.HashMap.flat_hash_set k (Pia.Mem.Heap.typed k r) (Pia.Mem.Heap.typed u8 r) r) : usize
+= Pia.Mem.HashMap.size m
+
+let plain (r : region) (m : borrowed Pia.Mem.HashMap.flat_hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : usize
+= Pia.Mem.HashMap.size m
+
+(* Expected: the import, then the generic count; plain is concrete.
+// CHECK: {{.*}}:15:1: [hash-map-takes-release]
+// CHECK: {{.*}}:17:1: [hash-map-takes-release] 'count'
+// CHECK-NOT: hash-map-takes-release
+// LEFT: [hash-map-takes-release] 'count'
+// MIGRATED: import Pia.Core.Option.Optional
+// MIGRATED-NEXT: import Pia.Mem.Release.Releases
+// MIGRATED-NEXT: import Pia.Mem.HashMap.HashMaps
+*)
