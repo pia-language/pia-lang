@@ -155,116 +155,111 @@ let spec room (l : [u8]) (n : int{0..320}) (bits : int{1..16}) : bool @opaque
     if first_code l n b + len_count l n b > B.pow2 b then false
     else room l n (bits + 1))
 
-(* The Kraft sum by length: each length's count times its weight, for
-   the first k lengths. Written out, so each weight is a constant. *)
-(* The Kraft sum by length on values: count i weighs 2^(15 - i). Opaque,
-   so the step lemmas see it as one term. *)
-let spec kflat (a1 : int{0..320}) (a2 : int{0..320}) (a3 : int{0..320}) (a4 : int{0..320}) (a5 : int{0..320}) (a6 : int{0..320}) (a7 : int{0..320}) (a8 : int{0..320}) (a9 : int{0..320}) (a10 : int{0..320}) (a11 : int{0..320}) (a12 : int{0..320}) (a13 : int{0..320}) (a14 : int{0..320}) (a15 : int{0..320}) : u32 @opaque
-= a1 * 16384u32 + a2 * 8192u32 + a3 * 4096u32 + a4 * 2048u32 + a5 * 1024u32 + a6 * 512u32 + a7 * 256u32 + a8 * 128u32 + a9 * 64u32 + a10 * 32u32 + a11 * 16u32 + a12 * 8u32 + a13 * 4u32 + a14 * 2u32 + a15 * 1u32
+(* The canonical code as a theory of its lengths (ADR 0036's layering,
+   and CLAUDE.md's rule that a costly proof calls for a theory):
+   len_count, first_code, offs and kraft are each revealed in one
+   one-step lemma (lc_zero and lc_succ, fc_next, offs_next, kraft_next),
+   and every other fact about them is proved by induction through those
+   steps, one length or one symbol at a time. No goal unfolds a
+   definition twice, sums the fifteen counts, or splits on the fifteen
+   lengths, so each is a small linear fact whatever the solver's
+   preprocessing eliminates first. *)
 
-let spec ksum (l : [u8]) (k : int{0..320}) : u32
-  requires k <= len l
-= kflat (len_count l k 1) (len_count l k 2) (len_count l k 3) (len_count l k 4) (len_count l k 5) (len_count l k 6) (len_count l k 7) (len_count l k 8) (len_count l k 9) (len_count l k 10) (len_count l k 11) (len_count l k 12) (len_count l k 13) (len_count l k 14) (len_count l k 15)
+(* B.pow2's step, which Bits does not export. *)
+let lemma p2_step (b : int{0..15}) : unit
+  ensures B.pow2 (b + 1) = 2 * B.pow2 b
+= ()
 
-(* One more length adds one to its own count: len_count's step, the
-   only place the step lemmas below reveal it. *)
+(* weight as a power of two. *)
+let lemma weight_p2 (x : u8) : unit
+  ensures 1 <= x && x <= 15 ==> weight x = B.pow2 (15 - x)
+= ()
+
+(* No lengths, no codes of any length. *)
+let lemma lc_zero (l : [u8]) (i : int{1..15}) : unit
+  ensures len_count l 0 i = 0
+  with len_count
+= ()
+
+(* One more length adds one to its own count: len_count's step. *)
 let lemma lc_succ (l : [u8]) (k : int{0..319}) (i : int{1..15}) : unit
   requires k < len l
   ensures len_count l (k + 1) i = len_count l k i + (if l.[k] = i then 1 else 0)
   with len_count
 = ()
 
-(* The step lemmas below work on plain values, so that no goal sees
-   len_count: one more length adds one to its own count only. Five
-   lengths at a time keep each goal small. *)
-let lemma g5 (x : u8) (i : int{0..10}) (a1 : int{0..320}) (a2 : int{0..320}) (a3 : int{0..320}) (a4 : int{0..320}) (a5 : int{0..320}) (b1 : int{0..320}) (b2 : int{0..320}) (b3 : int{0..320}) (b4 : int{0..320}) (b5 : int{0..320}) : unit
-  requires b1 = a1 + (if x = i + 1 then 1 else 0) && b2 = a2 + (if x = i + 2 then 1 else 0) && b3 = a3 + (if x = i + 3 then 1 else 0) && b4 = a4 + (if x = i + 4 then 1 else 0) && b5 = a5 + (if x = i + 5 then 1 else 0)
-  ensures b1 + b2 + b3 + b4 + b5 = a1 + a2 + a3 + a4 + a5 + (if i + 1 <= x && x <= i + 5 then 1 else 0)
+(* first_code's step: the codes of length b, shifted up one bit. *)
+let lemma fc_next (l : [u8]) (n : int{0..320}) (b : int{1..14}) : unit
+  requires n <= len l
+  ensures first_code l n (b + 1) = 2 * (first_code l n b + len_count l n b)
 = ()
 
-(* Five counts weighted 16, 8, 4, 2, 1. *)
-let spec w5v (a1 : int{0..320}) (a2 : int{0..320}) (a3 : int{0..320}) (a4 : int{0..320}) (a5 : int{0..320}) : u32 = a1 * 16u32 + a2 * 8u32 + a3 * 4u32 + a4 * 2u32 + a5 * 1u32
-
-let lemma gw5 (x : u8) (i : int{0..10}) (a1 : int{0..320}) (a2 : int{0..320}) (a3 : int{0..320}) (a4 : int{0..320}) (a5 : int{0..320}) (b1 : int{0..320}) (b2 : int{0..320}) (b3 : int{0..320}) (b4 : int{0..320}) (b5 : int{0..320}) : unit
-  requires b1 = a1 + (if x = i + 1 then 1 else 0) && b2 = a2 + (if x = i + 2 then 1 else 0) && b3 = a3 + (if x = i + 3 then 1 else 0) && b4 = a4 + (if x = i + 4 then 1 else 0) && b5 = a5 + (if x = i + 5 then 1 else 0)
-  ensures w5v b1 b2 b3 b4 b5 = w5v a1 a2 a3 a4 a5 + (if x = i + 1 then 16 else if x = i + 2 then 8 else if x = i + 3 then 4 else if x = i + 4 then 2 else if x = i + 5 then 1 else 0)
-= ()
-
-(* ksum's step on values: the 15 counts a before and b after. *)
-let lemma ks_vals (x : u8) (a1 : int{0..320}) (a2 : int{0..320}) (a3 : int{0..320}) (a4 : int{0..320}) (a5 : int{0..320}) (a6 : int{0..320}) (a7 : int{0..320}) (a8 : int{0..320}) (a9 : int{0..320}) (a10 : int{0..320}) (a11 : int{0..320}) (a12 : int{0..320}) (a13 : int{0..320}) (a14 : int{0..320}) (a15 : int{0..320}) (b1 : int{0..320}) (b2 : int{0..320}) (b3 : int{0..320}) (b4 : int{0..320}) (b5 : int{0..320}) (b6 : int{0..320}) (b7 : int{0..320}) (b8 : int{0..320}) (b9 : int{0..320}) (b10 : int{0..320}) (b11 : int{0..320}) (b12 : int{0..320}) (b13 : int{0..320}) (b14 : int{0..320}) (b15 : int{0..320}) : unit
-  requires b1 = a1 + (if x = 1 then 1 else 0) && b2 = a2 + (if x = 2 then 1 else 0) && b3 = a3 + (if x = 3 then 1 else 0) && b4 = a4 + (if x = 4 then 1 else 0) && b5 = a5 + (if x = 5 then 1 else 0)
-  requires b6 = a6 + (if x = 6 then 1 else 0) && b7 = a7 + (if x = 7 then 1 else 0) && b8 = a8 + (if x = 8 then 1 else 0) && b9 = a9 + (if x = 9 then 1 else 0) && b10 = a10 + (if x = 10 then 1 else 0)
-  requires b11 = a11 + (if x = 11 then 1 else 0) && b12 = a12 + (if x = 12 then 1 else 0) && b13 = a13 + (if x = 13 then 1 else 0) && b14 = a14 + (if x = 14 then 1 else 0) && b15 = a15 + (if x = 15 then 1 else 0)
-  ensures kflat b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 = kflat a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 + (if 1 <= x && x <= 15 then weight x else 0)
-  with kflat
-= gw5 x 0 a1 a2 a3 a4 a5 b1 b2 b3 b4 b5; gw5 x 5 a6 a7 a8 a9 a10 b6 b7 b8 b9 b10; gw5 x 10 a11 a12 a13 a14 a15 b11 b12 b13 b14 b15;
-  assert a1 * 16384u32 + a2 * 8192u32 + a3 * 4096u32 + a4 * 2048u32 + a5 * 1024u32 + a6 * 512u32 + a7 * 256u32 + a8 * 128u32 + a9 * 64u32 + a10 * 32u32 + a11 * 16u32 + a12 * 8u32 + a13 * 4u32 + a14 * 2u32 + a15 * 1u32 = w5v a1 a2 a3 a4 a5 * 1024u32 + w5v a6 a7 a8 a9 a10 * 32u32 + w5v a11 a12 a13 a14 a15;
-  assert b1 * 16384u32 + b2 * 8192u32 + b3 * 4096u32 + b4 * 2048u32 + b5 * 1024u32 + b6 * 512u32 + b7 * 256u32 + b8 * 128u32 + b9 * 64u32 + b10 * 32u32 + b11 * 16u32 + b12 * 8u32 + b13 * 4u32 + b14 * 2u32 + b15 * 1u32 = w5v b1 b2 b3 b4 b5 * 1024u32 + w5v b6 b7 b8 b9 b10 * 32u32 + w5v b11 b12 b13 b14 b15
-
-(* ctotal's step on values. *)
-let lemma ct_vals (x : u8) (a1 : int{0..320}) (a2 : int{0..320}) (a3 : int{0..320}) (a4 : int{0..320}) (a5 : int{0..320}) (a6 : int{0..320}) (a7 : int{0..320}) (a8 : int{0..320}) (a9 : int{0..320}) (a10 : int{0..320}) (a11 : int{0..320}) (a12 : int{0..320}) (a13 : int{0..320}) (a14 : int{0..320}) (a15 : int{0..320}) (b1 : int{0..320}) (b2 : int{0..320}) (b3 : int{0..320}) (b4 : int{0..320}) (b5 : int{0..320}) (b6 : int{0..320}) (b7 : int{0..320}) (b8 : int{0..320}) (b9 : int{0..320}) (b10 : int{0..320}) (b11 : int{0..320}) (b12 : int{0..320}) (b13 : int{0..320}) (b14 : int{0..320}) (b15 : int{0..320}) : unit
-  requires b1 = a1 + (if x = 1 then 1 else 0) && b2 = a2 + (if x = 2 then 1 else 0) && b3 = a3 + (if x = 3 then 1 else 0) && b4 = a4 + (if x = 4 then 1 else 0) && b5 = a5 + (if x = 5 then 1 else 0)
-  requires b6 = a6 + (if x = 6 then 1 else 0) && b7 = a7 + (if x = 7 then 1 else 0) && b8 = a8 + (if x = 8 then 1 else 0) && b9 = a9 + (if x = 9 then 1 else 0) && b10 = a10 + (if x = 10 then 1 else 0)
-  requires b11 = a11 + (if x = 11 then 1 else 0) && b12 = a12 + (if x = 12 then 1 else 0) && b13 = a13 + (if x = 13 then 1 else 0) && b14 = a14 + (if x = 14 then 1 else 0) && b15 = a15 + (if x = 15 then 1 else 0)
-  ensures b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 + b10 + b11 + b12 + b13 + b14 + b15 = a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 + (if 1 <= x && x <= 15 then 1 else 0)
-= g5 x 0 a1 a2 a3 a4 a5 b1 b2 b3 b4 b5; g5 x 5 a6 a7 a8 a9 a10 b6 b7 b8 b9 b10; g5 x 10 a11 a12 a13 a14 a15 b11 b12 b13 b14 b15;
-  assert a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15 = (a1 + a2 + a3 + a4 + a5) + (a6 + a7 + a8 + a9 + a10) + (a11 + a12 + a13 + a14 + a15);
-  assert b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 + b10 + b11 + b12 + b13 + b14 + b15 = (b1 + b2 + b3 + b4 + b5) + (b6 + b7 + b8 + b9 + b10) + (b11 + b12 + b13 + b14 + b15)
-
-(* One more length moves ksum by its weight, when it is 1 to 15. *)
-let lemma ks_step (l : [u8]) (k : int{0..319}) : unit
+(* kraft's step. *)
+let lemma kraft_next (l : [u8]) (k : int{0..319}) : unit
   requires k < len l
-  ensures ksum l (k + 1) = ksum l k + (if 1 <= l.[k] && l.[k] <= 15 then weight l.[k] else 0)
-= let k1 : int{1..320} = k + 1 in
-  lc_succ l k 1;
-  lc_succ l k 2;
-  lc_succ l k 3;
-  lc_succ l k 4;
-  lc_succ l k 5;
-  lc_succ l k 6;
-  lc_succ l k 7;
-  lc_succ l k 8;
-  lc_succ l k 9;
-  lc_succ l k 10;
-  lc_succ l k 11;
-  lc_succ l k 12;
-  lc_succ l k 13;
-  lc_succ l k 14;
-  lc_succ l k 15;
-  ks_vals l.[k] (len_count l k 1) (len_count l k 2) (len_count l k 3) (len_count l k 4) (len_count l k 5) (len_count l k 6) (len_count l k 7) (len_count l k 8) (len_count l k 9) (len_count l k 10) (len_count l k 11) (len_count l k 12) (len_count l k 13) (len_count l k 14) (len_count l k 15) (len_count l k1 1) (len_count l k1 2) (len_count l k1 3) (len_count l k1 4) (len_count l k1 5) (len_count l k1 6) (len_count l k1 7) (len_count l k1 8) (len_count l k1 9) (len_count l k1 10) (len_count l k1 11) (len_count l k1 12) (len_count l k1 13) (len_count l k1 14) (len_count l k1 15)
+  ensures kraft l (k + 1) = kraft l k + weight l.[k]
+  with kraft
+= ()
 
-(* The sum by length is at most the Kraft sum, which counts lengths over
-   15 too. *)
-let lemma ks_kraft (l : [u8]) (k : int{0..320}) : unit
+(* first_code l k b + len_count l k b is the code space the first k
+   lengths use up to length b, in units of 2^-b. With no lengths it is
+   none. *)
+let lemma used_zero (l : [u8]) (b : int{1..15}) : unit
+  ensures first_code l 0 b + len_count l 0 b = 0
+  decreases b
+= lc_zero l b;
+  if b > 1 then (let b' : int{1..14} = b - 1 in used_zero l b'; fc_next l 0 b') else ()
+
+(* One more length x uses 2^(b - x) more of it, when 1 <= x <= b. *)
+let lemma used_succ (l : [u8]) (k : int{0..319}) (b : int{1..15}) : unit
+  requires k < len l
+  ensures first_code l (k + 1) b + len_count l (k + 1) b = first_code l k b + len_count l k b + (if 1 <= l.[k] && l.[k] <= b then B.pow2 (b - l.[k]) else 0)
+  decreases b
+= lc_succ l k b;
+  if b > 1 then (
+    let b' : int{1..14} = b - 1 in
+    let k1 : int{1..320} = k + 1 in
+    used_succ l k b';
+    fc_next l k1 b';
+    fc_next l k b';
+    let x = l.[k] in
+    if 1 <= x && x <= b' then (let e : int{0..13} = b' - x in p2_step e) else ())
+  else ()
+
+(* At length 15 the units are the Kraft sum's, and the Kraft sum also
+   counts the lengths over 15. *)
+let lemma used_kraft (l : [u8]) (k : int{0..320}) : unit
   requires k <= len l
-  ensures ksum l k <= kraft l k
+  ensures first_code l k 15 + len_count l k 15 <= kraft l k
   decreases k
-  with kraft, len_count, kflat
-= if k > 0 then (let k' : int{0..319} = k - 1 in ks_kraft l k'; ks_step l k') else ()
+= if k = 0 then used_zero l 15
+  else (
+    let k' : int{0..319} = k - 1 in
+    used_kraft l k';
+    used_succ l k' 15;
+    kraft_next l k';
+    weight_p2 l.[k'])
 
-(* Within the Kraft bound, the codes of length b fit below 2^b: for each
-   b, first_code unfolds to a sum of counts with constant weights. *)
-let lemma room_at (l : [u8]) (n : int{0..320}) (b : int{1..15}) : unit @fuel(16) @allow(deep_fuel)
+(* What is used at length b at least doubles at each longer length, so
+   overflowing 2^b at b overflows 2^15 at 15. *)
+let lemma used_grow (l : [u8]) (n : int{0..320}) (b : int{1..15}) : unit
+  requires n <= len l
+  ensures first_code l n b + len_count l n b > B.pow2 b ==> first_code l n 15 + len_count l n 15 > 32768
+  decreases 15 - b
+= if b < 15 then (
+    let bb : int{1..14} = b in
+    let b1 : int{2..15} = b + 1 in
+    fc_next l n bb;
+    p2_step bb;
+    used_grow l n b1)
+  else ()
+
+(* Within the Kraft bound, the codes of length b fit below 2^b. *)
+let lemma room_at (l : [u8]) (n : int{0..320}) (b : int{1..15}) : unit
   requires n <= len l && kraft l n <= 32768
   ensures first_code l n b + len_count l n b <= B.pow2 b
-  with kflat
-= ks_kraft l n;
-  if b = 1 then assert first_code l n b + len_count l n b <= 2
-  else if b = 2 then assert first_code l n b + len_count l n b <= 4
-  else if b = 3 then assert first_code l n b + len_count l n b <= 8
-  else if b = 4 then assert first_code l n b + len_count l n b <= 16
-  else if b = 5 then assert first_code l n b + len_count l n b <= 32
-  else if b = 6 then assert first_code l n b + len_count l n b <= 64
-  else if b = 7 then assert first_code l n b + len_count l n b <= 128
-  else if b = 8 then assert first_code l n b + len_count l n b <= 256
-  else if b = 9 then assert first_code l n b + len_count l n b <= 512
-  else if b = 10 then assert first_code l n b + len_count l n b <= 1024
-  else if b = 11 then assert first_code l n b + len_count l n b <= 2048
-  else if b = 12 then assert first_code l n b + len_count l n b <= 4096
-  else if b = 13 then assert first_code l n b + len_count l n b <= 8192
-  else if b = 14 then assert first_code l n b + len_count l n b <= 16384
-  else assert first_code l n b + len_count l n b <= 32768
-
+= used_kraft l n;
+  used_grow l n b
 (* A code within the Kraft bound has room at every length from b up. *)
 let lemma kraft_room (l : [u8]) (n : int{0..320}) (b : int{1..16}) : unit
   decreases 16 - b
@@ -331,61 +326,39 @@ let put16 (t : borrowed inout mutable [u8]) (i : usize) (v : u16) : unit
   t.[i] <- lo;
   t.[i + 1] <- hi
 
-(* How many of the first k lengths are 1 to 15, written out. *)
-let spec ctotal (l : [u8]) (k : int{0..320}) : int{0..4800}
-  requires k <= len l
-= len_count l k 1 + len_count l k 2 + len_count l k 3 + len_count l k 4 + len_count l k 5 + len_count l k 6 + len_count l k 7 + len_count l k 8 + len_count l k 9 + len_count l k 10 + len_count l k 11 + len_count l k 12 + len_count l k 13 + len_count l k 14 + len_count l k 15
-
-(* At most one per length. *)
-let lemma ct_le (l : [u8]) (k : int{0..320}) : unit
-  requires k <= len l
-  ensures ctotal l k <= k
-  decreases k
-= if k > 0 then (
-    let k' : int{0..319} = k - 1 in
-    ct_le l k';
-    lc_succ l k' 1;
-    lc_succ l k' 2;
-    lc_succ l k' 3;
-    lc_succ l k' 4;
-    lc_succ l k' 5;
-    lc_succ l k' 6;
-    lc_succ l k' 7;
-    lc_succ l k' 8;
-    lc_succ l k' 9;
-    lc_succ l k' 10;
-    lc_succ l k' 11;
-    lc_succ l k' 12;
-    lc_succ l k' 13;
-    lc_succ l k' 14;
-    lc_succ l k' 15;
-    ct_vals l.[k'] (len_count l k' 1) (len_count l k' 2) (len_count l k' 3) (len_count l k' 4) (len_count l k' 5) (len_count l k' 6) (len_count l k' 7) (len_count l k' 8) (len_count l k' 9) (len_count l k' 10) (len_count l k' 11) (len_count l k' 12) (len_count l k' 13) (len_count l k' 14) (len_count l k' 15) (len_count l k 1) (len_count l k 2) (len_count l k 3) (len_count l k 4) (len_count l k 5) (len_count l k 6) (len_count l k 7) (len_count l k 8) (len_count l k 9) (len_count l k 10) (len_count l k 11) (len_count l k 12) (len_count l k 13) (len_count l k 14) (len_count l k 15);
-    assert ctotal l k = ctotal l k' + (if 1 <= l.[k'] && l.[k'] <= 15 then 1 else 0))
-  else ()
-
-(* Length b's symbols end within the n symbols: offs, unfolded for each
-   b, adds the counts below it. *)
-let lemma offs_fit (l : [u8]) (n : int{0..320}) (b : int{1..15}) : unit @fuel(16) @allow(deep_fuel)
+(* offs's step: length b's symbols follow the shorter ones. *)
+let lemma offs_next (l : [u8]) (n : int{0..320}) (b : int{1..15}) : unit
   requires n <= len l
-  ensures offs l n b + len_count l n b <= n
-= ct_le l n;
-  if b = 1 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 2 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 3 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 4 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 5 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 6 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 7 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 8 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 9 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 10 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 11 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 12 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 13 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 14 then assert offs l n b + len_count l n b <= ctotal l n
-  else if b = 15 then assert offs l n b + len_count l n b <= ctotal l n
+  ensures offs l n (b + 1) = offs l n b + len_count l n b
+= ()
+
+(* With no lengths, no symbol is shorter than b. *)
+let lemma offs_zero (l : [u8]) (b : int{1..16}) : unit
+  ensures offs l 0 b = 0
+  decreases b
+= if b > 1 then (let b' : int{1..15} = b - 1 in offs_zero l b'; offs_next l 0 b'; lc_zero l b') else ()
+
+(* One more length x adds one symbol shorter than b, when 1 <= x < b. *)
+let lemma offs_succ (l : [u8]) (k : int{0..319}) (b : int{1..16}) : unit
+  requires k < len l
+  ensures offs l (k + 1) b = offs l k b + (if 1 <= l.[k] && l.[k] < b then 1 else 0)
+  decreases b
+= if b > 1 then (
+    let b' : int{1..15} = b - 1 in
+    let k1 : int{1..320} = k + 1 in
+    offs_succ l k b';
+    offs_next l k1 b';
+    offs_next l k b';
+    lc_succ l k b')
   else ()
 
+(* At most one of the first k symbols is shorter than 16 per symbol. *)
+let lemma offs_total (l : [u8]) (k : int{0..320}) : unit
+  requires k <= len l
+  ensures offs l k 16 <= k
+  decreases k
+= if k = 0 then offs_zero l 16
+  else (let k' : int{0..319} = k - 1 in offs_total l k'; offs_succ l k' 16)
 (* Shorter lengths' symbols come first. *)
 let lemma offs_order (l : [u8]) (n : int{0..320}) : unit
   requires n <= len l
@@ -396,6 +369,13 @@ let lemma offs_order (l : [u8]) (n : int{0..320}) : unit
     let d' : int{1..15} = d - 1 in
     assert offs l n d = offs l n d' + len_count l n d'
   done
+
+(* Length b's symbols end within the n symbols. *)
+let lemma offs_fit (l : [u8]) (n : int{0..320}) (b : int{1..15}) : unit
+  requires n <= len l
+  ensures offs l n b + len_count l n b <= n
+= offs_order l n;
+  offs_total l n
 
 (* More symbols, no fewer of each length. *)
 let lemma lc_le (l : [u8]) (a : int{0..320}) (c : int{0..320}) (b : int{1..15}) : unit
