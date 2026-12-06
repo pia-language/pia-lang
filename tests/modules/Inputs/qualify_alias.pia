@@ -1,0 +1,8 @@
+(* Exports names it imported through an alias, `as B`: its interface
+   artifact writes them through their module (#977). *)
+module Demo.Qualify.Alias : Aliases
+import Demo.Qualify.Box.Boxes as B
+interface Aliases = sig
+  let spec fetch : (k : type) -> (b : B.box2 k) -> k
+end
+let spec fetch (k : type) (b : B.box2 k) : k = B.peek b
