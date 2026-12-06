@@ -267,6 +267,68 @@ let resolve (s : borrowed inout world) (xs : borrowed in [intent]) : unit
 
 **Rollback netcode is the limit.** A stack cannot be copied, so a fibre suspended across an epoch cannot be snapshotted and re-run from an earlier epoch when a late input arrives. A rollback game keeps an action's state across epochs as data in the canonical state (`walking: target, 7 epochs left`), and its fibres end at every boundary. The epoch's `scope` can require that (`scope_within_epoch`), so rollback safety is proved, not a convention. This is the same lesson as the parser's marks: what must be rewound is data, never a stack.
 
+### Worked example: a genetic algorithm over a mesh of machines, searching for proved optimisations
+
+Dean (2026-12-07): "Genetic algorithms over a distributed pool of workers over the network with generational migration and resampling. Think about supercompilation and using multiple machines in a mesh for distributed genetic algorithms for random exploration of potential optimisations."
+
+**What is being searched.** An individual is a recipe for optimising a Pia program: a supercompilation configuration (how far to unfold calls and drive them on known values, where to generalise, when the whistle blows), a `@schedule` transform script (tile sizes, unrolling, vector width, fusion; ADR 0065), and a sequence of proved rewrites. Its fitness is what the optimised program costs on a corpus of benchmarks. A random search over such recipes finds optimisations nobody wrote by hand, and the danger of random search is that it also finds wrong ones. Here it cannot: **every candidate is proved to refine the original program before it is measured** (the refinement goal of ADR 0065, as `f'lowered` is proved today). The search is random; what it keeps is correct.
+
+**The island model.** Each machine in the mesh runs an island: a population that evolves on its own. Every few generations an island sends copies of its best individuals to its neighbours and takes in theirs. Migration spreads good recipes without making the islands converge too early. Resampling re-measures individuals whose fitness is too close to call, because wall-clock times are noisy.
+
+| Piece | Kind | Why |
+| --- | --- | --- |
+| An island's generation loop | green thread | it waits on evaluations, on migration links and on timers |
+| Evaluating one candidate | green thread per candidate | build, prove, run the corpus, measure: each step waits on a subprocess, a proof or a remote worker, deep inside helpers |
+| Mutation and crossover | stackless generators | each yields children from a seeded random stream, suspending only in its own loop; thousands are cheap |
+| A migration link to a neighbour | green thread per link | sends emigrants and receives immigrants over the network, as senders on io_uring or kqueue (ADR 0050) |
+| Resampling | green thread | re-measures the individuals whose confidence intervals straddle the selection cut |
+
+```ocaml
+import Pia.Task { fibre, scope, spawn, join }
+import Pia.Chan { offer, drain }
+
+(* One generation on one island. Generations are epochs, as in the game
+   engine: candidates are evaluated against a population that nothing
+   writes until every evaluation has finished. *)
+let generation (isl : borrowed inout island) (f : borrowed inout fibre) : unit
+= let children = take isl.pop_size (breed (fixed isl.pop) isl.seed) in   (* stackless *)
+  let scored = scope (let (sc) =>
+      let ts = map children (let (c) => spawn sc (let (g) => evaluate c isl.corpus g)) in
+      map ts join) in
+  let immigrants = drain isl.inbox in             (* whatever has arrived; never waits *)
+  isl.pop <- select isl.pop_size (merge isl.pop scored immigrants);
+  resample isl f;
+  if isl.gen % isl.migrate_every = 0 then
+    for n in isl.neighbours do offer n.link (best isl.migrants isl.pop) done;   (* never blocks *)
+  isl.gen <- isl.gen + 1
+
+(* A candidate is measured only once it is proved. An unprovable recipe is
+   unfit, never run. *)
+let evaluate (c : moved recipe) (corpus : borrowed fixed corpus) (g : borrowed inout fibre) : scored
+= match wait g (prove_refines c) with           (* piac, offloaded: @blocking *)
+  | Err _ -> unfit c
+  | Ok prog ->
+    let counts = wait g (run_counted prog corpus) in    (* instructions: deterministic *)
+    let times  = wait g (run_timed prog corpus 5) in    (* wall clock: noisy, 5 samples *)
+    score c counts times
+```
+
+**What is proved:**
+
+- **Every survivor is correct.** `select` only ever sees individuals whose program was proved to refine the original. A recipe that miscompiles cannot win, because it is never measured.
+- **Elitism holds.** `select` keeps the best `k` by measured fitness, so an island's best fitness never gets worse from one generation to the next. It is in `select`'s contract.
+- **Memory is bounded.** Populations have a fixed size, genomes a bounded length, and each link's channel a fixed capacity, so an island's memory does not grow with the run.
+- **The mesh cannot deadlock.** A mesh is not a forest, so the forest lemma (section 5) does not apply. But no island ever waits on a neighbour: `offer` drops a migrant when the link is full, and `drain` takes what has arrived without waiting. The protocol checker matches that pattern, so the deadlock goal is proved for any mesh shape. A neighbour that dies only stops sending.
+- **Migration is exactly once per copy.** A migrant is serialised into the link and moved out on the other side. The sender keeps its own copy in its population.
+- **Evaluations do not race.** Each candidate's fibre reads the corpus `fixed` and writes only its own score. Builds and runs are separate processes.
+- **Stacks are small.** Each evaluation fibre's stack is sized by its bound, so an island can evaluate thousands of candidates at once.
+
+**Fitness follows ADR 0099: counters decide, clocks break ties.** Instruction counts and proof costs are deterministic, so they need no resampling. Wall-clock times are noisy, so they are sampled and compared by confidence interval, and `resample` re-measures only the individuals near the cut. A recipe never wins on a clock alone.
+
+**Reproducibility.** Each island's random stream is seeded by island and generation, so one island replays exactly. Asynchronous migration depends on network timing, so a whole run is reproducible from its seeds plus its migration log, which records each immigrant and the generation it joined. A synchronous mode, where every island migrates at the same generation boundary, is reproducible from the seeds alone, at the cost of the slowest island setting the pace.
+
+**Optimise on principle.** A recipe found by search must help every program it applies to, not one benchmark. So fitness is measured on a training corpus and a recipe is kept only if it also improves a held-out corpus. What the search finally produces is not a binary but a proved, general rewrite or schedule, proposed as its own pull request with its measurements and build times beside them.
+
 ### Tasks are structured
 
 `scope` opens a region. `spawn s f` starts `f` as a task in scope `s` and returns a `task<T>`, which is `@linear` ([stdlib.md](stdlib.md#7-linear-resources-and-memory)). It must be consumed by `join` (or `wait`) before the scope ends, so no task outlives the scope that started it. This is structured concurrency, as in Trio's nurseries, Kotlin's `coroutineScope`, Swift's task groups and Rust's `thread::scope`.
