@@ -232,7 +232,7 @@ let intent = type | Move of player * cell | Take of player * item | Hit of playe
 let epoch (s : borrowed inout world) (cmds : borrowed in [command]) : unit
 = let intents = scope (let (sc) =>
       let ts = map cmds (let (c) => spawn sc (let (f) => act (fixed s) c f)) in
-      map ts join)                              (* every fibre ends or parks at the boundary *)
+      map ts join)                              (* one-epoch actions end here *)
   in
   resolve s (sort_by canonical intents)         (* the only write to the state *)
 
@@ -254,7 +254,7 @@ let resolve (s : borrowed inout world) (xs : borrowed in [intent]) : unit
 = ...
 ```
 
-**Actions that last several epochs.** A `walk_to` that takes ten epochs is a fibre that waits for the next epoch inside its loop. At the boundary its borrow of the old state must end, because the resolver is about to write that state. ADR 0103 says a write to the lender ends its loans, so the fibre cannot keep a reference into the old state across the boundary: it is resumed with a fresh borrow of the new one and re-reads where it is. The proof makes stale reads of last epoch's world a compile error, not a desync.
+**Actions that last several epochs.** A `walk_to` that takes ten epochs is a fibre in the game's outer scope, not the epoch's. It waits for the next epoch inside its loop, and hands each epoch's intents through its slot before it parks, so the resolver sees them with the rest. At the boundary its borrow of the old state must end, because the resolver is about to write that state. ADR 0103 says a write to the lender ends its loans, so the fibre cannot keep a reference into the old state across the boundary: it is resumed with a fresh borrow of the new one and re-reads where it is. The proof makes stale reads of last epoch's world a compile error, not a desync.
 
 **What is proved:**
 
