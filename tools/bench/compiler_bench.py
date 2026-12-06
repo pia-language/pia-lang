@@ -98,10 +98,18 @@ def phase_instructions(costs):
     entry that names it (an overload that calls another counts once)."""
     out = {}
     for phase, patterns in PHASES.items():
-        n = 0
+        n, seen = 0, False
         for pat in patterns:
             found = [c for f, c in costs.items() if re.search(pat, f)]
+            seen = seen or bool(found)
             n += max(found) if found else 0
+        # A phase none of whose functions callgrind saw (inlined away, as
+        # ThinLTO once did to parseProgram, #893) has no count: zero would
+        # read as a 100% gain and ratchet the baseline to nothing.
+        if not seen:
+            print("compiler_bench: no function of phase %r in the profile; "
+                  "it is left out" % phase, file=sys.stderr)
+            continue
         out[phase] = n
     return out
 
