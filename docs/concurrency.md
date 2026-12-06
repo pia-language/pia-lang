@@ -208,6 +208,65 @@ let serve (c : moved conn) (f : borrowed inout fibre) (h : borrowed inout handle
 - **Handoffs are exactly once.** Chunks are `moved` into the parser through its in-slot, and statements `moved` out through its out-slot (ADR 0119, section 4). The yielder is pinned to the parser's stack, so no other stack can make it yield.
 - **The handler makes progress.** Each segment between suspensions terminates, so the scheduler runs every connection's handler in turn.
 
+### Worked example: a game engine whose epochs resolve fibres against one canonical state
+
+Dean (2026-12-07): "Another is a game engine with epochs and each epoch has fibres all representing multiplayer actions that get resolved against a canonical game state." Each epoch, a tick of the simulation, runs one fibre per player action. The fibres read the canonical state of that epoch, which nobody may change while they run. Each produces intents. When every fibre has finished its part of the epoch, a resolver applies the intents in a fixed order and makes the next epoch's state.
+
+**The pieces, and which kind each one is:**
+
+| Piece | Kind | Why |
+| --- | --- | --- |
+| A player's action | green thread (stackful, a `fibre`) | action scripts are straight-line code that waits deep in helpers: `walk_to` waits for the next epoch inside its loop, `attack` waits on an animation, and a script may wait on that player's network input |
+| Small per-entity effects (a cooldown, an easing curve, a particle burst) | stackless generators | thousands of them, each a few words of frame, stepped once per epoch, suspending only in their own loop |
+| The canonical state | a value shared read-only for the epoch | every fibre borrows it `fixed`, so no fibre writes it and they cannot race |
+| Intents | values moved into each fibre's slot | each fibre writes only its own, so the order the fibres ran in cannot change what they wrote |
+| The resolver | ordinary code, or a `spread` over disjoint regions | applies the epoch's intents in a canonical order, then the loans of the old state end |
+
+```ocaml
+import Pia.Task { fibre, scope, spawn, join }
+
+let intent = type | Move of player * cell | Take of player * item | Hit of player * player * u32
+
+(* One epoch: spawn an action fibre per player's command, give each a
+   read-only borrow of the state, join them, and resolve. *)
+let epoch (s : borrowed inout world) (cmds : borrowed in [command]) : unit
+= let intents = scope (let (sc) =>
+      let ts = map cmds (let (c) => spawn sc (let (f) => act (fixed s) c f)) in
+      map ts join)                              (* every fibre ends or parks at the boundary *)
+  in
+  resolve s (sort_by canonical intents)         (* the only write to the state *)
+
+(* A player's action: ordinary code that suspends anywhere. *)
+let act (s : borrowed fixed world) (c : command) (f : borrowed inout fibre) : [intent]
+= match c with
+  | Goto (p, target) -> [Move (p, step_towards s p target)]
+  | Grab (p, i) -> if reachable s p i then [Take (p, i)] else []
+  | Duel (p, q) ->
+    let swing = wait f (animation p Swing) in   (* parks this fibre only *)
+    [Hit (p, q, damage s p q swing)]
+
+(* Applies intents in canonical order. Two players taking one item: the
+   first in order takes it, and the second's intent is void. *)
+let resolve (s : borrowed inout world) (xs : borrowed in [intent]) : unit
+  requires sorted canonical xs
+  ensures conserved (old s) s                   (* no item made or lost *)
+  ensures forall (p in players s). hp s p <= max_hp
+= ...
+```
+
+**Actions that last several epochs.** A `walk_to` that takes ten epochs is a fibre that waits for the next epoch inside its loop. At the boundary its borrow of the old state must end, because the resolver is about to write that state. ADR 0103 says a write to the lender ends its loans, so the fibre cannot keep a reference into the old state across the boundary: it is resumed with a fresh borrow of the new one and re-reads where it is. The proof makes stale reads of last epoch's world a compile error, not a desync.
+
+**What is proved:**
+
+- **No races, without locks.** Every fibre borrows the state `fixed` and writes only its own intents, so the race proof (section 3) settles every pair of accesses by permissions alone. Fibres run in parallel on every worker.
+- **The result is independent of scheduling.** Intents are moved out of disjoint slots and sorted by a canonical key before resolution, so the next state is a function of the old state and the commands. Every client in a lockstep game computes the same state, and a replay gives the same game. The deterministic scheduler mode tests it, and the proof does not depend on it.
+- **The resolver keeps the game's invariants.** `resolve`'s contract states them: items are conserved, health stays in range, two intents for one item give it to the first. They are proved once, for every order of intents.
+- **No stale state.** A fibre that spans epochs cannot hold a borrow of the old state across the boundary.
+- **Each epoch ends.** Every segment of a fibre terminates, and the epoch's scope joins or parks every fibre at the boundary, so the barrier is always reached. A frame budget is an opt-in `costs` bound on each action's segment.
+- **Small stacks.** Each action's stack is sized by its proved bound, so ten thousand actions cost ten thousand small blocks, not ten thousand 64 KiB stacks.
+
+**Rollback netcode is the limit.** A stack cannot be copied, so a fibre suspended across an epoch cannot be snapshotted and re-run from an earlier epoch when a late input arrives. A rollback game keeps an action's state across epochs as data in the canonical state (`walking: target, 7 epochs left`), and its fibres end at every boundary. The epoch's `scope` can require that (`scope_within_epoch`), so rollback safety is proved, not a convention. This is the same lesson as the parser's marks: what must be rewound is data, never a stack.
+
 ### Tasks are structured
 
 `scope` opens a region. `spawn s f` starts `f` as a task in scope `s` and returns a `task<T>`, which is `@linear` ([stdlib.md](stdlib.md#7-linear-resources-and-memory)). It must be consumed by `join` (or `wait`) before the scope ends, so no task outlives the scope that started it. This is structured concurrency, as in Trio's nurseries, Kotlin's `coroutineScope`, Swift's task groups and Rust's `thread::scope`.
