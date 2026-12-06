@@ -25,6 +25,8 @@ let theory Target = sig
   let spec store_releases : bool  \ every atomic store releases (TSO)
   let spec load_acquires : bool   \ every atomic load acquires (TSO)
   let spec masked_bits : usize  \ the narrowest lane a vector load or store can mask, 0 if none
+  let spec l1d_bytes : usize    \ one core's level 1 data cache, on the target's smallest part
+  let spec l2_bytes : usize     \ the level 2 cache one core sees, on the target's smallest part
 
   let spec is_pow2 (n : usize) : bool = popcount n = 1
 
@@ -34,6 +36,16 @@ let theory Target = sig
   let axiom page_pow2 ensures is_pow2 page_size && page_size >= 4096
   let axiom line_pow2 ensures is_pow2 cache_line && cache_line >= 64
   let axiom vector_min ensures vector_bits >= 128
+  (* The cache sizes size a buffer (ADR 0114): a whole number of lines up
+     to a quarter of L1, then pages up to L2, then eighths of L2. These
+     say each step is a whole number of the one before, so the sizes are
+     whole lines and grow with what is asked for. *)
+  let axiom l1d_lines ensures
+    cache_line <= 4096 && l1d_bytes >= 16384 && l1d_bytes <= 1073741824
+    && (l1d_bytes / 4) % cache_line = 0
+  let axiom l2_pages ensures
+    page_size <= 1073741824 && l2_bytes > l1d_bytes && l2_bytes <= 1073741824
+    && l2_bytes % page_size = 0 && l2_bytes % cache_line = 0
   (* rmw_flags has no axiom: the targets differ, and no proof may depend
      on it. Codegen reads it to lower an atomic add's overflow check
      (ADR 0052, section 2). store_releases and load_acquires differ too:
@@ -46,7 +58,9 @@ end
 
 (* Apple silicon: 16 KiB pages, 128-byte cache lines, 128-bit NEON, with
    no masked loads or stores, and LSE atomics, whose `ldadd` sets no
-   flags. *)
+   flags. The caches are an M1 performance core's: 128 KiB of L1 data,
+   and the 12 MiB L2 its cluster shares; later parts have as much or
+   more. *)
 let model arm64_macos : Target = struct
   let spec ptr_bits : usize = 64
   let spec little_endian : bool = true
@@ -58,10 +72,14 @@ let model arm64_macos : Target = struct
   let spec store_releases : bool = false
   let spec load_acquires : bool = false
   let spec masked_bits : usize = 0
+  let spec l1d_bytes : usize = 131072
+  let spec l2_bytes : usize = 12582912
 end
 
 (* x86_64 Linux at x86-64-v3: 4 KiB pages, 64-byte lines, 256-bit AVX2,
-   whose `vmaskmov` masks 32- and 64-bit lanes, and a `lock`-prefixed add that sets the overflow and carry flags. *)
+   whose `vmaskmov` masks 32- and 64-bit lanes, and a `lock`-prefixed add that sets the overflow and carry flags.
+   The caches are the smallest of the x86-64-v3 parts, Haswell's: 32 KiB
+   of L1 data and 256 KiB of L2 per core. *)
 let model x86_64_linux : Target = struct
   let spec ptr_bits : usize = 64
   let spec little_endian : bool = true
@@ -73,4 +91,6 @@ let model x86_64_linux : Target = struct
   let spec store_releases : bool = true
   let spec load_acquires : bool = true
   let spec masked_bits : usize = 32
+  let spec l1d_bytes : usize = 32768
+  let spec l2_bytes : usize = 262144
 end

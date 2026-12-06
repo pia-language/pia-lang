@@ -1,0 +1,169 @@
+(* Pia.Mem.Capacity: how big a buffer to take for n bytes (ADR 0114,
+   section 1). `capacity_for n` is at least n, never less than a cache
+   line, and always a whole number of lines, so a buffer aligned to a line
+   never straddles one it does not fill. It is a function of the target's
+   cache facts (`Pia.Target`, ADR 0049), not a table:
+
+   - up to a quarter of L1 data, it rounds up to a whole line;
+   - from there up to L2, to a whole page;
+   - past L2, to a whole eighth of L2.
+
+   `capacity_grows` proves that asking for more never gives less, so a
+   bigger string never sits in a smaller buffer. The quarter and the
+   eighth are where the cost model starts: ADR 0114 fits them, and the
+   other sizes of a string, to benchmarks on each target.
+
+   The rounding works through `multiple`, an opaque fact, so the solver
+   meets `%` by a symbolic divisor only inside `round_up`. *)
+module Pia.Mem.Capacity : Capacities
+
+interface Capacities = sig
+  (** r is a whole number of g, for g at least 1. *)
+  let spec multiple : (r : usize) -> (g : usize) -> bool
+  (** What multiple says, for a caller that needs the remainder. *)
+  let lemma multiple_is : (r : usize) -> (g : usize) -> unit
+    requires multiple r g
+    ensures g >= 1 && r % g = 0
+  (** Every number is a whole number of ones. *)
+  let lemma multiple_one : (n : usize) -> unit
+    ensures multiple n 1
+  (** The least whole number of g at or above n. *)
+  let round_up : (n : usize) -> (g : usize) -> usize
+    requires g >= 1 && g <= 1073741824 && n <= 281474976710656
+    ensures result >= n && result - n < g && multiple result g
+  (** Rounding up keeps order. *)
+  let lemma round_up_grows : (a : usize) -> (b : usize) -> (g : usize) -> unit
+    requires g >= 1 && g <= 1073741824 && b <= 281474976710656 && a <= b
+    ensures round_up a g <= round_up b g
+  (** A whole number of g rounds up to itself. *)
+  let lemma round_up_exact : (n : usize) -> (g : usize) -> unit
+    requires g >= 1 && g <= 1073741824 && n <= 281474976710656 && multiple n g
+    ensures round_up n g = n
+  (** n, or 1 for 0. *)
+  let one_up : (n : usize) -> usize
+    ensures n = 0 ==> result = 1
+    ensures n >= 1 ==> result = n
+  (** n, at least 1, rounded up to a whole g and then to a whole line. *)
+  let in_lines : (n : usize) -> (g : usize) -> (line : usize) -> usize
+    requires line >= 64 && line <= 4096 && g >= 1 && g <= 1073741824 && n <= 140737488355328
+    ensures result >= n && result >= line && multiple result line
+    ensures result = round_up (round_up (one_up n) g) line
+  (** The size classes, for a line, a page, L1 data and L2 of these sizes: n rounded up to a whole line up to a quarter of l1, to a whole page then to a line up to l2, and to a whole eighth of l2 then to a line past it. *)
+  let sized : (line : usize) -> (page : usize) -> (l1 : usize) -> (l2 : usize) -> (n : usize) -> usize
+    requires line >= 64 && line <= 4096 && page >= 1 && page <= 1073741824
+    requires l1 >= 16384 && l1 <= 1073741824 && l2 > l1 && l2 <= 1073741824
+    requires n <= 140737488355328
+    ensures result >= n && result >= line && multiple result line
+    ensures n <= l1 / 4 ==> result = in_lines n 1 line
+    ensures n > l1 / 4 && n <= l2 ==> result = in_lines n page line
+    ensures n > l2 ==> result = in_lines n (l2 / 8) line
+  (** The sizes keep order, when each class tops out at a whole number of the next one's step. *)
+  let lemma sized_grows : (line : usize) -> (page : usize) -> (l1 : usize) -> (l2 : usize) -> (a : usize) -> (b : usize) -> unit
+    requires line >= 64 && line <= 4096 && page >= 1 && page <= 1073741824
+    requires l1 >= 16384 && l1 <= 1073741824 && l2 > l1 && l2 <= 1073741824
+    requires multiple (l1 / 4) line && multiple l2 page && multiple l2 line
+    requires a <= b && b <= 140737488355328
+    ensures sized line page l1 l2 a <= sized line page l1 l2 b
+  (** The bytes of buffer to take for n bytes on this target: its sizes, by its line, page and caches. *)
+  let capacity_for : (n : usize) -> usize
+    requires n <= 140737488355328
+    ensures result >= n && result >= Target.cache_line && multiple result Target.cache_line
+    ensures result = sized Target.cache_line Target.page_size Target.l1d_bytes Target.l2_bytes n
+  (** Asking for more never gives less. *)
+  let lemma capacity_grows : (a : usize) -> (b : usize) -> unit
+    requires a <= b && b <= 140737488355328
+    ensures capacity_for a <= capacity_for b
+end
+
+let spec multiple (r : usize) (g : usize) : bool @opaque =
+  if g >= 1 then r % g = 0 else false
+
+let lemma multiple_is (r : usize) (g : usize) : unit
+  with multiple
+= ()
+
+let lemma multiple_one (n : usize) : unit
+  with multiple
+= ()
+
+(** The rounding itself, with its remainder in the open: the one place
+    the solver sees `%` by a symbolic divisor. *)
+let rounded (n : usize) (g : usize) : usize @allow(range_requires)
+  requires g >= 1 && g <= 1073741824 && n <= 281474976710656
+  ensures result >= n && result - n < g && result % g = 0
+= (n + g - 1) / g * g
+
+let round_up (n : usize) (g : usize) : usize
+  with multiple
+= rounded n g
+
+let lemma round_up_grows (a : usize) (b : usize) (g : usize) : unit
+  with multiple
+= ()
+
+let lemma round_up_exact (n : usize) (g : usize) : unit
+  with multiple
+= ()
+
+(** A whole number of g, at least 1, is at least g. *)
+let lemma at_least (r : usize) (g : usize) : unit
+  requires g >= 1 && r >= 1 && multiple r g
+  ensures r >= g
+  with multiple
+= ()
+
+let one_up (n : usize) : usize
+= if n = 0 then 1 else n
+
+let in_lines (n : usize) (g : usize) (line : usize) : usize
+= let r = round_up (round_up (one_up n) g) line in
+  at_least r line;
+  r
+
+(** in_lines keeps order. *)
+let lemma in_lines_grows (a : usize) (b : usize) (g : usize) (line : usize) : unit
+  requires line >= 64 && line <= 4096 && g >= 1 && g <= 1073741824 && b <= 140737488355328 && a <= b
+  ensures in_lines a g line <= in_lines b g line
+= round_up_grows (one_up a) (one_up b) g;
+  round_up_grows (round_up (one_up a) g) (round_up (one_up b) g) line
+
+(** A whole number of g and of lines is its own size. *)
+let lemma in_lines_exact (n : usize) (g : usize) (line : usize) : unit
+  requires line >= 64 && line <= 4096 && g >= 1 && g <= 1073741824 && n >= 1 && n <= 140737488355328
+    && multiple n g && multiple n line
+  ensures in_lines n g line = n
+= round_up_exact n g;
+  round_up_exact n line
+
+let sized (line : usize) (page : usize) (l1 : usize) (l2 : usize) (n : usize) : usize
+= if n <= l1 / 4 then in_lines n 1 line
+  else if n <= l2 then in_lines n page line
+  else in_lines n (l2 / 8) line
+
+(* Within a class, in_lines keeps order. Across one, the last size below
+   it is a whole number of the step and of lines, so in_lines keeps it
+   as it is, and every size past it is bigger. *)
+let lemma sized_grows (line : usize) (page : usize) (l1 : usize) (l2 : usize) (a : usize) (b : usize) : unit
+= if b <= l1 / 4 then in_lines_grows a b 1 line
+  else if a > l2 then in_lines_grows a b (l2 / 8) line
+  else if a > l1 / 4 then
+    (if b <= l2 then in_lines_grows a b page line
+     else (in_lines_grows a l2 page line; in_lines_exact l2 page line))
+  else
+    (in_lines_grows a (l1 / 4) 1 line;
+     multiple_one (l1 / 4);
+     in_lines_exact (l1 / 4) 1 line)
+
+let capacity_for (n : usize) : usize
+= sized Target.cache_line Target.page_size Target.l1d_bytes Target.l2_bytes n
+
+(** The axioms' remainders, as multiple says them. *)
+let lemma steps : unit
+  ensures multiple (Target.l1d_bytes / 4) Target.cache_line
+  ensures multiple Target.l2_bytes Target.page_size && multiple Target.l2_bytes Target.cache_line
+  with multiple
+= ()
+
+let lemma capacity_grows (a : usize) (b : usize) : unit
+= steps;
+  sized_grows Target.cache_line Target.page_size Target.l1d_bytes Target.l2_bytes a b

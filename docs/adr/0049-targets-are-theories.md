@@ -86,8 +86,12 @@ Each target is a model of the theory, with each spec given its value:
 | `page_size` | 16384 | 4096 |
 | `cache_line` | 128 | 64 |
 | `vector_bits` | 128 (NEON) | 256 (AVX2 at `x86-64-v3`) |
+| `l1d_bytes` | 131072 (an M1 performance core) | 32768 (Haswell, the oldest `x86-64-v3` part) |
+| `l2_bytes` | 12582912 (the M1 performance cluster's shared L2) | 262144 (Haswell, per core) |
 
 `piac` proves that each model meets the axioms, as for any model ([ADR 0036](0036-library-theories.md)), so the theory is consistent by construction.
+
+**Amendment (2026-12-06, ADR 0114): the cache sizes.** `Pia.Target` also names `l1d_bytes`, one core's level 1 data cache, and `l2_bytes`, the level 2 cache one core sees, each on the target's smallest part, so a size chosen by them fits every machine the target runs on. Two axioms, `l1d_lines` and `l2_pages`, say what sizing needs of them: a line of at most 4096 bytes, L1 data between 16 KiB and 1 GiB with a quarter of it a whole number of lines, and L2 above L1, at most 1 GiB, and a whole number of pages and of lines. [`Pia.Mem.Capacity`](../../lib/Pia/Mem/Capacity.pia) sizes buffers by them ([ADR 0114](0114-owned-strings-and-maps-that-give-back-what-they-hold.md), section 1). The full theory, as compiled into `piac`, is in [docs/theories.md](../theories.md).
 
 Code that needs a target's own value says so with `@target`:
 

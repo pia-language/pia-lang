@@ -1,0 +1,50 @@
+(* A callee's contract that names a Target value reaches its callers
+   (#974). A goal that fails over the axioms is first tried in each
+   model's witness copy (ADR 0036), where the callee's contract still
+   names the theory's constants: they take the model's values there, or
+   the witness finds a counterexample that is none, as it did for a
+   division by `Target.cache_line`.
+// RUN: piac --verify %s | FileCheck %s
+// RUN: piac --verify --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s | FileCheck %s
+*)
+
+(* The buffer keeps `lines`' body from standing in for its calls, so the
+   caller sees only its contract. *)
+let lines (xs : [u8]) (n : usize) : usize
+  requires n <= 1000
+  ensures result = n / Target.cache_line
+= n / Target.cache_line
+
+let lemma lines_again (xs : [u8]) (a : usize) : unit
+  requires a <= 1000
+  ensures lines xs a = a / Target.cache_line
+= ()
+
+(* The same through a pure function, whose body stands in for its call,
+   under an `if`. *)
+let at_least (n : usize) (g : usize) : usize
+  requires g >= 1
+  ensures result = n
+= n
+
+let pick (n : usize) : usize
+  ensures result = (if n <= 5 then at_least n 1 else at_least n Target.cache_line)
+= if n <= 5 then at_least n 1 else at_least n Target.cache_line
+
+let lemma pick_again (a : usize) : unit
+  ensures pick a = (if a <= 5 then at_least a 1 else at_least a Target.cache_line)
+= ()
+
+(* A real counterexample still fails: the line is 128 bytes on one
+   target and 64 on the other, so no target-generic proof says which. *)
+let lemma not_a_line (xs : [u8]) (a : usize) : unit
+  requires a <= 1000
+  ensures lines xs a = a / 64
+= ()
+
+(*
+// CHECK-DAG: target_contracts.pia:20:3: proved: the postcondition holds
+// CHECK-DAG: target_contracts.pia:35:3: proved: the postcondition holds
+// CHECK-DAG: target_contracts.pia:42:3: failed: the postcondition holds
+// CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
+*)

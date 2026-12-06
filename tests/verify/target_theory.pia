@@ -12,12 +12,16 @@
 // CHECK-DAG: proved: the model 'arm64_macos' meets the axiom 'Target.page_pow2'
 // CHECK-DAG: proved: the model 'arm64_macos' meets the axiom 'Target.line_pow2'
 // CHECK-DAG: proved: the model 'arm64_macos' meets the axiom 'Target.vector_min'
+// CHECK-DAG: proved: the model 'arm64_macos' meets the axiom 'Target.l1d_lines'
+// CHECK-DAG: proved: the model 'arm64_macos' meets the axiom 'Target.l2_pages'
 // CHECK-DAG: proved: the model 'x86_64_linux' meets the axiom 'Target.ptr_pow2'
 // CHECK-DAG: proved: the model 'x86_64_linux' meets the axiom 'Target.little'
 // CHECK-DAG: proved: the model 'x86_64_linux' meets the axiom 'Target.align_16'
 // CHECK-DAG: proved: the model 'x86_64_linux' meets the axiom 'Target.page_pow2'
 // CHECK-DAG: proved: the model 'x86_64_linux' meets the axiom 'Target.line_pow2'
 // CHECK-DAG: proved: the model 'x86_64_linux' meets the axiom 'Target.vector_min'
+// CHECK-DAG: proved: the model 'x86_64_linux' meets the axiom 'Target.l1d_lines'
+// CHECK-DAG: proved: the model 'x86_64_linux' meets the axiom 'Target.l2_pages'
 // CHECK-NOT: rmw_flags
 // CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
 *)
