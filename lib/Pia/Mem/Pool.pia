@@ -103,6 +103,7 @@ let meta Freeing (a : type) (t : type) (r : region) : concept = sig
     ensures ready m && owner m = old (owner m)
     ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) b.i
   let close : (m : moved a) -> unit
+    requires ready m
 end
 
 (* Whether cap blocks of size elements fit in m elements. *)

@@ -1,0 +1,33 @@
+(* A lease read by value out of a buffer of leases is moved out of it
+   (ADR 0048, section 6): it is lent from the buffer's region, not from the
+   buffer, so a callee may store it under that region (#961). A record's
+   lease field, written back through an `inout` call, leaves the record
+   lent from nothing but that region, so the record can be returned
+   (#972).
+// RUN: piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32 } @linear
+
+let bin = let (r : region) => type { n : u32 }
+
+let give (r : region) (h : inout mutable bin r) (b : moved lease u64 r) : unit
+= match b with | { slot; i } -> h.n <- i
+
+let drop_first (r : region) (xs : inout [lease u64 r]) (h : inout mutable bin r) : unit
+  requires len xs > 0
+= let s = xs.[0] in
+  give h s
+
+let rc = let (r : region) => type { g : lease u64 r; n : u32 } @linear
+
+let put (r : region) (g : inout mutable lease u64 r) : unit
+= g.i <- 5
+
+let f (r : region) (t : moved rc r) : rc r
+= let u : mutable rc r = t in
+  put u.g;
+  u
+
+(* CHECK: proved, 0 failed
+*)
