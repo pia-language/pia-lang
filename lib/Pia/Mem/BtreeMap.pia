@@ -714,8 +714,10 @@ interface BtreeMaps = sig
     ensures forall (z : k). holds (old m) z && Pia.Mem.Map.equiv x z = false ==> holds m z
   (** Ends the map's allocators. *)
   let close_map_allocators : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (a : moved ka) -> (b : moved va) -> (u : moved ua) -> (z : moved za) -> (c : moved ba) -> unit
+    requires ready a && ready b && ready u && ready z && ready c
   (** Ends the set's allocators. *)
   let close_set_allocators : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (a : moved ka) -> (u : moved ua) -> (z : moved za) -> (c : moved ba) -> unit
+    requires ready a && ready u && ready z && ready c
 end
 
 (* Leaf pool b is pool a widened: the same up to a's length, and no leaf
@@ -1534,6 +1536,7 @@ let spec holds_value (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type
 
 (* Ends the map's allocators, which it took by move. *)
 let close_map_allocators (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (a : moved ka) (b : moved va) (u : moved ua) (z : moved za) (c : moved ba) : unit
+  requires ready a && ready b && ready u && ready z && ready c
 = close a; close b; close u; close z; close c
 
 (* Gives every lease of the map back to its allocator, and ends its
@@ -1976,6 +1979,7 @@ let spec holds_value (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.
 
 (* Ends the set's allocators, which it took by move. *)
 let close_set_allocators (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (a : moved ka) (u : moved ua) (z : moved za) (c : moved ba) : unit
+  requires ready a && ready u && ready z && ready c
 = close a; close u; close z; close c
 
 (* Gives every lease of the set back to its allocator, and ends its

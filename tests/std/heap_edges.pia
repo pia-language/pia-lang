@@ -14,7 +14,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 52 proved, 0 failed, 0 skipped
+// CHECK: 54 proved, 0 failed, 0 skipped
 *)
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol

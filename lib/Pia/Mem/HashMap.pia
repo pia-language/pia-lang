@@ -320,6 +320,7 @@ interface HashMaps = sig
   let with_capacity : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (km : moved ka) -> (vm : moved va) -> (gm : moved ga) -> (n : usize) -> result (flat_hash_map k v ka va ga r) Pia.Mem.Alloc.oom
   (** Ends the map's allocators, which it took by move. *)
   let close_map_allocators : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (a : moved ka) -> (c : moved va) -> (g : moved ga) -> unit
+    requires ready a && ready c && ready g
   (** Gives the map's three leases back to its allocators, and ends them. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : moved flat_hash_map k v ka va ga r) -> unit
     requires valid m
@@ -524,6 +525,7 @@ interface HashMaps = sig
   let with_capacity : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (km : moved ka) -> (gm : moved ga) -> (n : usize) -> result (flat_hash_set k ka ga r) Pia.Mem.Alloc.oom
   (** Ends the set's allocators, which it took by move. *)
   let close_set_allocators : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (a : moved ka) -> (g : moved ga) -> unit
+    requires ready a && ready g
   (** Gives the set's two leases back to its allocators, and ends them. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : moved flat_hash_set k ka ga r) -> unit
     requires valid s
@@ -1765,6 +1767,7 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
 
 (* Ends the map's allocators, which it took by move. *)
 let close_map_allocators (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (a : moved ka) (c : moved va) (g : moved ga) : unit
+  requires ready a && ready c && ready g
 = close a; close c; close g
 
 (* Gives the map's three leases back to its allocators, and ends them. *)
@@ -2779,6 +2782,7 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
 
 (* Ends the set's allocators, which it took by move. *)
 let close_set_allocators (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (a : moved ka) (g : moved ga) : unit
+  requires ready a && ready g
 = close a; close g
 
 (* Gives the set's two leases back to its allocators, and ends them. *)
