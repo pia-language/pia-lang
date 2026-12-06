@@ -5719,7 +5719,6 @@ class Encoder {
       post.inner = args.inner;
       post.oldArrays = args.arrays;
       post.oldInner = args.inner;
-      post.computed = args.computed;
       Value pre = argsInRange(entry, args), facts = boolConst(true);
       callee.walk([&](mlir::func::ReturnOp ret) {
         for (unsigned j = 0; j < ret.getNumOperands(); ++j) {
@@ -5795,7 +5794,6 @@ class Encoder {
     body.arrays = args.arrays;
     body.lengths = args.lengths;
     body.inner = args.inner;
-    body.computed = args.computed;
     Value def;
     callee.walk([&](mlir::func::ReturnOp ret) {
       if (k >= ret.getNumOperands())
@@ -5898,11 +5896,6 @@ class Encoder {
           def = o.getOperand().getDefiningOp();
         if (def && !mlir::isa<LoadOp>(def) &&
             !def->hasTrait<mlir::OpTrait::ConstantLike>())
-          args.computed.insert(formal);
-        // A parameter whose own argument was computed passes that value
-        // on: `cap k` in `s`'s postcondition, demanded for `s (k - 1)` at
-        // k = 0, is `cap (-1)`, outside cap's type too (#958).
-        if (!def && d.computed.contains(actual))
           args.computed.insert(formal);
       }
     }
