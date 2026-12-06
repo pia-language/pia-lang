@@ -4160,9 +4160,11 @@ class Encoder {
     if (!mlir::isa<ArrayType, SliceType>(call.getOperand(i).getType()))
       return false;
     auto callee = calleeOf(call);
-    if (!callee) return true;
+    if (!callee)
+      return true;
     // A theory's abstract function has no body, and reads its arguments.
-    if (callee.isExternal() && !isAbstract(callee)) return true;
+    if (callee.isExternal() && !isAbstract(callee))
+      return true;
     // An `unsafe` call may have written any buffer it was given (#55).
     if (call->hasAttr("pia.unsafe")) return true;
     auto mods = callee.getArgAttrOfType<mlir::StringAttr>(
@@ -5827,21 +5829,26 @@ class Encoder {
       Value inner = o.getValue();
       Value arr = d.oldArrays->lookup(inner);
       Value len = d.lengths.lookup(inner);
-      if (!len) len = lengths_.lookup(inner);
+      if (!len)
+        len = lengths_.lookup(inner);
       return {arr, len};
     }
-    (void)demand(actual, d);  // a view records its offset and length
+    (void)demand(actual, d); // a view records its offset and length
     Value root = rootBuffer(actual);
     Value arr = d.arrays.lookup(root);
     Value len = d.lengths.lookup(actual);
-    if (!len) len = lengths_.lookup(actual);
-    if (!arr || !len) return {};
+    if (!len)
+      len = lengths_.lookup(actual);
+    if (!arr || !len)
+      return {};
     if (actual != root) {
       Value off = d.views.lookup(actual);
-      if (!off) off = views_.lookup(actual);
+      if (!off)
+        off = views_.lookup(actual);
       // A view needs a fact about a fresh array, which a quantifier cannot
       // hold, unless it starts at 0 and is its root.
-      if (!off || (quantifierDepth_ > 0 && !isZeroBV(off))) return {};
+      if (!off || (quantifierDepth_ > 0 && !isZeroBV(off)))
+        return {};
       arr = viewArray(arr, off, len, /*reuse=*/true);
     }
     return {arr, len};
@@ -5859,7 +5866,8 @@ class Encoder {
       Value formal = entry.getArgument(i), actual = call.getOperand(i);
       if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
         auto [arr, len] = bufferArg(actual, d);
-        if (!arr || !len) return Value();
+        if (!arr || !len)
+          return Value();
         args.arrays[formal] = arr;
         args.lengths[formal] = len;
         if (auto o = actual.getDefiningOp<contract::OldOp>();
@@ -6210,7 +6218,8 @@ class Encoder {
     llvm::SmallVector<Type> sorts;
     llvm::SmallVector<std::string> names;
     for (mlir::BlockArgument a : entry.getArguments()) {
-      if (holdsSlices(a.getType())) return;
+      if (holdsSlices(a.getType()))
+        return;
       Type so = sortOf(a.getType());
       if (!so) return;
       sorts.push_back(so);
@@ -6411,7 +6420,7 @@ class Encoder {
   std::set<std::string> sorts_;  // the theory sorts the query uses
   mlir::smt::AssertOp goalAssert_;
   std::vector<std::string> sentAxioms_;
-  bool quantifiesBuffers_ = false;  // an axiom sent binds a buffer
+  bool quantifiesBuffers_ = false; // an axiom sent binds a buffer
   std::vector<std::string> sentAssumes_;
   std::vector<std::string> sentContracts_; // callees whose ensures it assumed
   std::vector<std::string> untrackedContracts_; // those as definitions

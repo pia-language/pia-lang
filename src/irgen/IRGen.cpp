@@ -3332,8 +3332,10 @@ class Gen {
       // a buffer of slices would need its elements' lengths too.
       for (mlir::Type t : f.getFunctionType().getInputs()) {
         mlir::Type e;
-        if (auto a = mlir::dyn_cast<ArrayType>(t)) e = a.getElementType();
-        if (auto sl = mlir::dyn_cast<SliceType>(t)) e = sl.getElementType();
+        if (auto a = mlir::dyn_cast<ArrayType>(t))
+          e = a.getElementType();
+        if (auto sl = mlir::dyn_cast<SliceType>(t))
+          e = sl.getElementType();
         if (e && mlir::isa<ArrayType, SliceType>(e)) {
           diags_.error(sourceLoc(f.getLoc()),
                        "an axiom's buffer parameters hold values, not "

@@ -1577,7 +1577,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
     }
     std::set<std::string> exportedTheories;
     for (const NodePtr &k : iface->kids)
-      if (k->kind == N::SigTheory) exportedTheories.insert(k->text);
+      if (k->kind == N::SigTheory)
+        exportedTheories.insert(k->text);
     // Exported theories, by name, and whether a model proved them.
     std::map<std::string, bool> theoriesListed;
     for (const NodePtr &k : iface->kids) {
@@ -1768,7 +1769,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       std::set<std::string> params;
       for (const NodePtr &p : copy->kids[0]->kids)
         if (p->kind == N::Param) params.insert(p->text);
-      qualify(*copy, module, typesAndConcepts, params, params, exportedTheories);
+      qualify(*copy, module, typesAndConcepts, params, params,
+              exportedTheories);
       if (metaprogramItem(*copy) && !metaCalls.empty())
         qualifyCalls(*copy, module, metaCalls, params, false);
       relocate(*copy, at, def.loc.offset, here);
