@@ -1283,22 +1283,8 @@ class Encoder {
     if (which == "and") return create<mlir::smt::BVAndOp>(t, a, c);
     if (which == "or") return create<mlir::smt::BVOrOp>(t, a, c);
     if (which == "xor") return create<mlir::smt::BVXOrOp>(t, a, c);
-    if (which == "shl") {
-      // By a constant, a shift is the product by its power of two, the
-      // same bits either way. Int-blasting reads a product as one, and a
-      // shift as a term of its own, so an equation that relates `c << k` to
-      // `2^k * c`, such as a postcondition assumed for the next one, sent
-      // it searching until its budget ran out (#1005).
-      if (auto k = c.getDefiningOp<mlir::smt::BVConstantOp>()) {
-        const APInt &amount = k.getValue().getValue();
-        APInt factor(width_, 0);
-        if (amount.ult(width_))
-          factor.setBit(static_cast<unsigned>(amount.getZExtValue()));
-        return create<mlir::smt::BVMulOp>(
-            t, create<mlir::smt::BVConstantOp>(factor), a);
-      }
+    if (which == "shl")
       return create<mlir::smt::BVShlOp>(t, a, c);
-    }
     if (which == "ashr") return create<mlir::smt::BVAShrOp>(t, a, c);
     Value neg = create<mlir::smt::BVNegOp>(t, c);  // "sub"
     return create<mlir::smt::BVAddOp>(t, a, neg);
