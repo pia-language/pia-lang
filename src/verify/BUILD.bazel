@@ -37,8 +37,14 @@ cc_library(
 # it on goal files that piac encoded.
 cc_library(
     name = "solve",
-    srcs = ["Solve.cpp"],
-    hdrs = ["Solve.h"],
+    srcs = [
+        "GoalFile.cpp",
+        "Solve.cpp",
+    ],
+    hdrs = [
+        "GoalFile.h",
+        "Solve.h",
+    ],
     copts = PIA_MLIR_COPTS,
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
