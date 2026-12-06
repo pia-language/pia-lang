@@ -1,0 +1,58 @@
+(* A slice of a local array's own storage points into the function's
+   frame (#960). It may be used and passed to calls inside the function,
+   and the array may be returned by value, which copies it out; but the
+   slice may not be stored in what the caller passed, or returned.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let view = let (r : region) => type { slot : borrowed(r) mutable [u64] }
+
+(* CHECK: frame_slice_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'field' stores in 'dst' a value borrowed from 'local', which ends with 'field'; 'dst' may hold only loans from its region 'r'
+*)
+let field (r : region) (dst : inout mutable view r) : unit
+= let local : mutable [u64; 4] = [1; 2; 3; 4] in
+  dst.slot <- local
+
+(* Through a slice of the array first.
+// CHECK: frame_slice_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'through' stores in 'dst' a value borrowed from 'local', which ends with 'through'; 'dst' may hold only loans from its region 'r'
+*)
+let through (r : region) (dst : inout mutable view r) : unit
+= let local : mutable [u64; 4] = [1; 2; 3; 4] in
+  let s : mutable [u64] = local in
+  dst.slot <- s
+
+(* CHECK: frame_slice_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'element' stores in 'dst' a value borrowed from 'local', which ends with 'element'; 'dst' may hold only loans from its region 'r'
+*)
+let element (r : region) (dst : inout [view r]) : unit
+  requires len dst > 0
+= let local : mutable [u64; 4] = [1; 2; 3; 4] in
+  dst.[0] <- { slot = local }
+
+(* CHECK: frame_slice_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: this value is borrowed from 'local', so it cannot outlive 'local', whose scope ends here
+*)
+let whole (n : u8) : [u64]
+= let local : mutable [u64; 4] = [1; 2; 3; 4] in
+  local
+
+(* CHECK: frame_slice_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: this value is borrowed from 'local', so it cannot outlive 'local', whose scope ends here
+*)
+let part (n : u8) : [u64]
+= let local : mutable [u64; 4] = [1; 2; 3; 4] in
+  local.[0..2]
+
+(* The array by value is copied out to the caller. *)
+let copy (n : u8) : [u64; 4]
+= let local : mutable [u64; 4] = [1; 2; 3; 4] in
+  local
+
+let first (xs : [u64]) : u64 = if len xs > 0 then xs.[0] else 0
+
+(* A slice used within the frame is fine. *)
+let inside (n : u8) : u64
+= let local : mutable [u64; 4] = [1; 2; 3; 4] in
+  let s : [u64] = local in
+  first s + first local.[1..3]
+
+(* Nothing else is an error.
+// CHECK-NOT: error
+*)

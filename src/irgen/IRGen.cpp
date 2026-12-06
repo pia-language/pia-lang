@@ -102,6 +102,10 @@ struct Binding {
   bool writable = false;
   // A `with_arena`'s arena, which lends its own memory (#70).
   bool arena = false;
+  // A local array with storage of its own in the function's frame: a
+  // slice of it is lent from it, so the slice cannot outlive the frame
+  // (#960).
+  bool frame = false;
   // The hidden scrutinee of a record `match` that took apart a value
   // owning its slices, such as a lease: the arm owns the fields, so a
   // slice read from it is lent from what the value was lent from.
@@ -649,6 +653,12 @@ class Gen {
           Value lo = create<mlir::arith::ConstantIndexOp>(l, 0);
           Value hi = create<mlir::arith::ConstantIndexOp>(
               l, static_cast<int64_t>(a.getLength()));
+          // A slice of a local array's own storage points into this
+          // frame, so it is lent from the array (#960).
+          if (BindingPtr b = frameArray(at)) {
+            addLenders(lent_[&at], {b});
+            lentTypes_.insert(target.getAsOpaquePointer());
+          }
           return TV{create<SliceOp>(l, sl, v.value, lo, hi), target};
         }
     // Every integer is an `int` (ADR 0036): the conversion is exact.
@@ -2188,6 +2198,28 @@ class Gen {
     spread_.reset();
     if (!body) return;
     if (!isSpec && !ghost_) {
+      // A slice of a local array's storage stored in what the caller
+      // passed would point into this frame once it returns (#960).
+      for (const sema::Param &p : sig.params) {
+        if (!sema::hasModifier(p.modifiers, "inout") &&
+            !sema::hasModifier(p.modifiers, "out"))
+          continue;
+        BindingPtr b = lookup(p.name);
+        if (!b)
+          continue;
+        for (const BindingPtr &l : b->lenders) {
+          if (!l->frame || l == b)
+            continue;
+          fail(bodyNode, "'" + name + "' stores in '" + b->name +
+                             "' a value borrowed from '" + l->name +
+                             "', which ends with '" + name + "'; '" + b->name +
+                             (p.regions.empty()
+                                  ? "' outlives it"
+                                  : "' may hold only loans from its region '" +
+                                        p.regions[0] + "'"));
+          return;
+        }
+      }
       for (size_t i : threaded(sig)) {
         BindingPtr b = lookup(sig.params[i].name);
         if (!b)
@@ -14348,6 +14380,8 @@ class Gen {
         R c = coerce(*v, elem, valueNode);
         if (!c) return c;
         fillElement(create<StoreOp>(loc(n), c->value, buf->value, *idx), elem);
+        if (rb)
+          addLenders(rb->lenders, frameLenders(valueNode));
         if (rb && !wroteThrough(obj, rb, buf->value, elem))
           return std::nullopt;
         if (rb)
@@ -14405,6 +14439,7 @@ class Gen {
       R c = coerce(*v, elem, valueNode);
       if (!c) return c;
       fillElement(create<StoreOp>(loc(n), c->value, b->value, *idx), elem);
+      addLenders(b->lenders, frameLenders(valueNode));
       if (!wroteThrough(obj, b, b->value, elem))
         return std::nullopt;
       forgetBorrowers(loc(n), b, elem);
@@ -15986,6 +16021,25 @@ class Gen {
     return {};
   }
 
+  // The local array whose own storage `n` names, if it does: a slice of
+  // it points into the function's frame (#960).
+  BindingPtr frameArray(const Node &n) {
+    if (contract_ || ghost_ || n.kind != NodeKind::Name || !n.flags.empty())
+      return nullptr;
+    BindingPtr b = lookup(n.text);
+    return b && b->frame ? b : nullptr;
+  }
+
+  // The local arrays whose own storage `n`'s value points into. An
+  // element written with it holds a loan of this frame (#960).
+  Lenders frameLenders(const Node &n) {
+    Lenders out;
+    for (const BindingPtr &l : lendersOf(n))
+      if (l->frame)
+        out.push_back(l);
+    return out;
+  }
+
   // Whether `n`'s value is a buffer borrowed as writable.
   bool writable(const Node &n) {
     if (writable_.count(&n)) return true;
@@ -16079,6 +16133,11 @@ class Gen {
     if (!contract_ && !ghost_ && n.kind == NodeKind::Field &&
         n.kids[0]->kind == NodeKind::Index && writable_.count(n.kids[0].get()))
       writable_.insert(&n);
+    // A slice of a local array's own storage is lent from the array
+    // (#960), so its type may borrow.
+    if (n.kind == NodeKind::Index && n.kids[1]->kind == NodeKind::Range &&
+        frameArray(*n.kids[0]))
+      lentTypes_.insert(r.type.getAsOpaquePointer());
     if (contract_ || ghost_ || lent_.count(&n) || !mayBorrow(r.type)) return;
     Lenders l;
     bool w = false;
@@ -16121,6 +16180,8 @@ class Gen {
         if (n.kids[1]->kind == NodeKind::Range) {
           l = lendersOf(*n.kids[0]);
           w = writable(*n.kids[0]);
+          if (BindingPtr b = frameArray(*n.kids[0]))
+            addLenders(l, {b});
         }
         break;
       case NodeKind::Sequence:
@@ -20092,7 +20153,10 @@ class Gen {
     // A local array has storage of its own, written when `mutable`. A
     // function's result that holds it is copied out to its caller
     // (codegen's arrayResultsToBuffers), so it may be returned.
-    if (ownStorage) b->writable = sema::hasModifier(modifiers, "mutable");
+    if (ownStorage) {
+      b->writable = sema::hasModifier(modifiers, "mutable");
+      b->frame = true;
+    }
     // A `with_arena`'s arena lends its own memory: it is borrowed from
     // itself, so neither it nor anything allocated in it outlives the
     // `let` (#70).
@@ -20121,6 +20185,22 @@ class Gen {
     }
     b->scope = bodyNode;  // with its drop, which uses it last
     R body = genExpr(*bodyNode, expected);
+    // The array itself, where a slice is expected: the caller views its
+    // storage, which ends with this frame (#960). An array result is
+    // copied out instead.
+    if (body && b->frame && mlir::isa_and_nonnull<SliceType>(expected) &&
+        mlir::isa<ArrayType>(body->type)) {
+      const Node *last = bodyNode;
+      while (last->kind == NodeKind::Sequence ||
+             last->kind == NodeKind::Cleanup)
+        last = last->kind == NodeKind::Sequence ? last->kids.back().get()
+                                                : last->kids[0].get();
+      if (frameArray(*last) == b) {
+        Lenders l = lendersOf(*bodyNode);
+        addLenders(l, {b});
+        lent_[bodyNode] = std::move(l);
+      }
+    }
     if (drop && !frames_.empty()) frames_.back().defers.pop_back();
     if (body && !consumed(b, n.loc)) body = std::nullopt;
     if (body && !borrowsEnd(b, n, *bodyNode)) body = std::nullopt;
