@@ -4,6 +4,8 @@ Date: 2026-12-01
 
 Status: Accepted (Dean, 2026-12-02). Dean answered both questions on 2026-12-01, recorded at the end.
 
+Note ([ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md), 2026-12-06): the release this ADR calls 0.1.1 is 0.2.0, and a step outside 0.2.0's [cut](../roadmap.md#020-the-cut) goes to the next minor release. Where it names a later release, read the [roadmap](../roadmap.md)'s milestones.
+
 ## Context
 
 Dean asked (2026-12-01) for model checking in 0.2.0, in his words "checking that the models are themselves sound rather than being left as assertions the compiler trusts as in today". This is not model checking in the sense of exploring a state space, which [ADR 0053](0053-protocols-checked-by-z3.md) covers with constrained Horn clauses. It is about the models of [ADR 0036](0036-library-theories.md): what a `let model` proves, what it leaves to faith, and how to close the gap.
