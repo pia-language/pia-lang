@@ -29,6 +29,24 @@ let use (r : region) (c : moved box r) : usize
   let v = peek c in
   len v
 
+(* The same where the borrow's last use is a later `let ... in` (#1009),
+   and where a `defer` that uses the borrow is registered after the move's,
+   so it runs first. *)
+let get (r : region) (c : moved box r) : usize
+= defer close c;
+  let v = peek c in
+  let n = len v in
+  n
+
+let seen (v : borrowed [u32]) : unit = ()
+
+let both (r : region) (c : moved box r) : usize
+= defer close c;
+  let v = peek c in
+  defer seen v;
+  let n = len v in
+  n
+
 (* Expected report.
 // CHECK: 0 failed, 0 skipped
 *)

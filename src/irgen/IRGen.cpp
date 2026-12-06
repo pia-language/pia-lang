@@ -16312,12 +16312,29 @@ class Gen {
                (k.kind == at.kind && k.loc.offset == at.loc.offset);
       });
     };
+    // When `at` is in a cleanup, which runs at an exit of `x`'s scope,
+    // everything in the scope has run by then but the cleanups after it,
+    // wherever their source is: `defer free b; let s = peek b in let y =
+    // s.[0] in y` moves `b` after `s`'s last use (#952, #1009).
+    // A `defer` is generated from a copy of its scope, so `at` may be in
+    // a copy of the cleanup found here.
+    auto cleanupHoldsAt = [&](const Node &root) {
+      return syntax::containsNode(root, [&](const Node &k) {
+        if (k.kind != NodeKind::Cleanup)
+          return false;
+        for (size_t i = 1; i < k.kids.size(); ++i)
+          if (holdsCopyOfAt(*k.kids[i]))
+            return true;
+        return false;
+      });
+    };
+    bool atInCleanup = cleanupHoldsAt(*x->scope);
     const Node *use = nullptr;
     std::function<void(const Node &, bool)> find = [&](const Node &k,
                                                        bool later) {
       if (use || inside.count(&k)) return;
       if (k.kind == NodeKind::Name && k.text == x->name &&
-          (later || k.loc.offset > at.loc.offset)) {
+          (later || (!atInCleanup && k.loc.offset > at.loc.offset))) {
         use = &k;
         return;
       }
@@ -16334,14 +16351,20 @@ class Gen {
         find(*k.kids[1], false);
         return;
       }
+      // A `defer` inside the scope of the one whose cleanup holds `at` is
+      // registered later, so its cleanup runs before `at` does.
+      if (atInCleanup && k.kind == NodeKind::Sequence && k.kids.size() == 2 &&
+          k.kids[0]->kind == NodeKind::Defer && cleanupHoldsAt(*k.kids[1])) {
+        find(*k.kids[1], later);
+        return;
+      }
       if (k.kind == NodeKind::Defer && !holdsCopyOfAt(k)) later = true;
-      // When `at` is in a cleanup, what that cleanup follows has run by
-      // then, wherever its source is: `defer close c; let v = peek c in
-      // len v` moves `c` after `v`'s last use (#952).
+      // What the cleanup that holds `at` follows, inner cleanups included,
+      // has run by then.
       size_t first = 0;
       if (k.kind == NodeKind::Cleanup)
         for (size_t i = 1; i < k.kids.size(); ++i)
-          if (holdsAt(*k.kids[i]))
+          if (holdsCopyOfAt(*k.kids[i]))
             first = i;
       for (size_t i = first; i < k.kids.size(); ++i) {
         bool cleanup = k.kind == NodeKind::Cleanup && i > 0 &&
