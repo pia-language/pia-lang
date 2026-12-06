@@ -1,0 +1,36 @@
+(* In a spec function's body, the right operand of `&&`, `||` and `==>` is
+   needed only under its guard: where the left holds for `&&` and `==>`,
+   and where it does not for `||`. Its goals assume that guard, as they do
+   in ordinary code and under `if` (#973). A goal the guard does not cover
+   still fails.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let spec divides (a : usize) (b : usize) : bool = b >= 1 && a % b = 0
+
+let spec divides_or (a : usize) (b : usize) : bool = b = 0 || a % b = 0
+
+let spec divides_implies (a : usize) (b : usize) : bool = b >= 1 ==> a % b = 0
+
+(* A chain: the last operand is under both guards before it. *)
+let spec chain (a : usize) (b : usize) (c : usize) : bool =
+  b >= 1 && c >= 1 && a % b = 0 && a % c = 0
+
+(* An overflow goal is guarded too. *)
+let spec room (a : u8) : bool = a < 255 && a + 1 > a
+
+(* A call's precondition is a goal under the guard. *)
+let half (n : u32) : u32
+  requires n >= 2
+= n / 2
+
+let spec halves (n : u32) : bool = n >= 2 && half n >= 1
+
+(* The guard is the left operand only: on the left, a goal is unguarded. *)
+let spec backwards (a : usize) (b : usize) : bool = a % b = 0 && b >= 1
+
+(*
+// CHECK-NOT: failed
+// CHECK: spec_short_circuit.pia:29:{{[0-9]+}}: failed: the divisor is not zero
+// CHECK-NOT: failed
+// CHECK: 1 failed, 0 skipped
+*)

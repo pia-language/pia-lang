@@ -1941,9 +1941,39 @@ class Encoder {
     return true;
   }
 
+  // Holds a guard on the path condition for one step.
+  struct GuardScope {
+    std::vector<Value> &pc;
+    bool pushed;
+    GuardScope(std::vector<Value> &pc, Value g) : pc(pc), pushed(bool(g)) {
+      if (pushed)
+        pc.push_back(g);
+    }
+    ~GuardScope() {
+      if (pushed)
+        pc.pop_back();
+    }
+  };
+
+  // The guard of an op in a spec function's body: see contractGuard.
+  Value specBodyGuard(Operation *op) {
+    if (op->getNumResults() != 1)
+      return Value();
+    auto f = op->getParentOfType<mlir::func::FuncOp>();
+    if (!f || !f->hasAttr(PiaDialect::getSpecAttrName()))
+      return Value();
+    return contractGuard(op);
+  }
+
   bool step(Operation *op) {
     using P = mlir::smt::BVCmpPredicate;
     bool spec = spec_.contains(op);
+
+    // A spec function's body is built as a contract is, with `&&`, `||`
+    // and `==>` as eager logic (IRGen's genLogicChain), so an op on the
+    // right of one is needed only under that operator's guard, as the
+    // short-circuit `scf.if` of ordinary code would give it (#973).
+    GuardScope guarded(pc_, !spec ? specBodyGuard(op) : Value());
 
     // `with f` (ADR 0063): f's definition is a fact for its calls from
     // here to the end of the scope, and for the calls met before.
