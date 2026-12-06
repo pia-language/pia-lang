@@ -8,7 +8,13 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
-// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Core.Order.Ops
@@ -16,10 +22,15 @@ import Pia.Core.Option.Optional
 import Pia.Core.Hash.Hash
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 import Pia.Mem.HashMap.HashMaps
 
 (* The sum of the values, saturating at a bound the invariant keeps. *)
-let total (m : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u32) (Pia.Mem.Alloc.bump u8)) : u64
+let total (r : region) (m : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) : u64
   requires Pia.Mem.HashMap.valid m
 = let t : mutable u64 = 0 in
   for e in all m invariant t <= 1000000 do
@@ -28,22 +39,22 @@ let total (m : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bum
   t
 
 (* Each entry's key is one the map holds, so it indexes the map. *)
-let agree (m : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u32) (Pia.Mem.Alloc.bump u8)) : bool
+let agree (r : region) (m : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) : bool
   requires Pia.Mem.HashMap.valid m
 = let ok : mutable bool = true in
   for e in m do
-    assert Pia.Mem.HashMap.stored m.keys m.tags e.key;
+    assert Pia.Mem.HashMap.stored m.keys.slot m.tags.slot e.key;
     ok <- ok && m.[e.key] = e.value
   done;
   ok
 
 (* A set's walk visits its elements. *)
-let count (s : borrowed Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8)) : usize
+let count (r : region) (s : borrowed Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r)) : usize
   requires Pia.Mem.HashMap.valid s
 = let n : mutable usize = 0 in
-  for x in s invariant n <= len s.keys do
-    assert Pia.Mem.HashMap.stored s.keys s.tags x;
-    n <- (if n < len s.keys then n + 1 else n)
+  for x in s invariant n <= len s.keys.slot do
+    assert Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x;
+    n <- (if n < len s.keys.slot then n + 1 else n)
   done;
   n
 

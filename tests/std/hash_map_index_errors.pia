@@ -9,7 +9,13 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
-// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
 // RUN: not piac --emit=mlir --iface-path=%t %s 2>&1 | FileCheck %s
 *)
 import Pia.Core.Order.Ops
@@ -17,16 +23,21 @@ import Pia.Core.Option.Optional
 import Pia.Core.Hash.Hash
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 import Pia.Mem.HashMap.HashMaps
 
-(* CHECK: hash_map_index_errors.pia:[[@LINE+3]]:3: error: an element of Pia.Mem.HashMap.flat_hash_set<u16, Pia.Mem.Alloc.bump<u16>, Pia.Mem.Alloc.bump<u8>> is read-only: writing it would change its hash, and so its slot; take it and insert the new one (ADR 0103)
+(* CHECK: hash_map_index_errors.pia:[[@LINE+3]]:3: error: an element of Pia.Mem.HashMap.flat_hash_set<u16, Pia.Mem.Heap.typed<u16>, Pia.Mem.Heap.typed<u8>> is read-only: writing it would change its hash, and so its slot; take it and insert the new one (ADR 0103)
 *)
-let rewrite (s : inout mutable Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8)) : unit
+let rewrite (r : region) (s : inout mutable Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r)) : unit
 = s.[7] <- 8
 
 (* CHECK: hash_map_index_errors.pia:[[@LINE+4]]:6: error: the key of 'm.[k] <- v' is passed to both 'index' and 'set'; bind it first, as in 'let k = ... in m.[k] <- v'
 *)
-let moving (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) (Pia.Mem.Alloc.bump u8)) : unit
+let moving (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r)) : unit
 = let k : mutable u16 = 7 in
   m.[k] <- 1
 
@@ -37,7 +48,7 @@ let through (r : Pia.Mem.Map.ref u8) : unit
 
 (* CHECK: hash_map_index_errors.pia:[[@LINE+4]]:35: error: the key of 'let e = entry m k ?' is passed to 'put_at' again when 'e' is written; bind it first, as in 'let k = ... in'
 *)
-let upsert (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) (Pia.Mem.Alloc.bump u8)) : result unit Pia.Mem.Alloc.oom
+let upsert (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r)) : result unit Pia.Mem.Alloc.oom
 = let k : mutable u16 = 7 in
   let e = Pia.Mem.HashMap.entry m k ? in
   e <- 1;
@@ -45,7 +56,7 @@ let upsert (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Allo
 
 (* CHECK: hash_map_index_errors.pia:[[@LINE+4]]:39: error: the key of 'let f, inserted = insert m k v ?' is passed to 'put_at' again when 'f' is written; bind it first, as in 'let k = ... in'
 *)
-let reinsert (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) (Pia.Mem.Alloc.bump u8)) : result unit Pia.Mem.Alloc.oom
+let reinsert (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r)) : result unit Pia.Mem.Alloc.oom
 = let j : mutable u16 = 7 in
   let f, _ = Pia.Mem.HashMap.insert m j 0 ? in
   f <- 1;
