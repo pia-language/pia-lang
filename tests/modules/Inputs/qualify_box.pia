@@ -1,0 +1,8 @@
+(* A shown generic type and a spec function over it, which
+   qualify_names.pia's other inputs import unqualified and by alias. *)
+module Demo.Qualify.Box : Boxes
+interface Boxes = sig
+  let box2 = let (k : type) => type { x : k }
+  let spec peek : (k : type) -> (b : box2 k) -> k
+end
+let spec peek (k : type) (b : box2 k) : k = b.x
