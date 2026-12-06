@@ -39,6 +39,8 @@ interface Pools = sig
     ensures s * z + z <= m
   (** The pool is well formed: its free list and `pos` agree. *)
   let spec ok : (t : type) -> (r : region) -> (p : pool t r) -> bool
+  (** The free list and `pos` are inverse permutations of the blocks. *)
+  let spec linked : (t : type) -> (r : region) -> (p : pool t r) -> bool
   (** Block `s` is lent out, by the pool's own arrays: `ok` says it agrees with `Blocks.live p.heap`. *)
   let spec taken : (t : type) -> (r : region) -> (p : pool t r) -> (s : u32) -> bool
   (** The protocol's heap says what the arrays say. *)
@@ -115,9 +117,14 @@ let lemma fits (s : usize) (c : usize) (z : usize) (m : usize) : unit
 let spec ok (t : type) (r : region) (p : pool t r) : bool =
   p.cap <= 1048576 && p.size >= 1 && p.size <= 4096 && room p.cap p.size (len p.mem)
   && len p.free = p.cap && len p.pos = p.cap && p.top <= p.cap
-  && (forall (j in 0 .. p.cap). p.free.[j] < p.cap && p.pos.[p.free.[j]] = j)
+  && linked p && agree p
+
+(* The free list and pos are inverse permutations of 0 .. cap. Opaque, so
+   that the quantifiers stay inside this module's proofs: users reason
+   with `live` alone, and their goals do not carry the pool's arrays. *)
+let spec linked (t : type) (r : region) (p : pool t r) : bool @opaque =
+  (forall (j in 0 .. p.cap). p.free.[j] < p.cap && p.pos.[p.free.[j]] = j)
   && (forall (s in 0 .. p.cap). p.pos.[s] < p.cap && p.free.[p.pos.[s]] = s)
-  && agree p
 
 (* The heap of the protocol says what the arrays say. Opaque, so that
    only the two lemmas below reason about the quantifier. *)
@@ -161,6 +168,7 @@ let reset (t : type) (r : region) (p : inout mutable pool t r) : unit
   requires room p.cap p.size (len p.mem)
   ensures ok p && p.cap = old p.cap && p.size = old p.size && p.id = old p.id
   ensures p.heap = Pia.Mem.Blocks.Blocks.none
+  with linked
 = let n = p.cap in
   for j in 0 .. n
     invariant p.cap = n && len p.free = n && len p.pos = n
@@ -178,6 +186,7 @@ let take (t : type) (r : region) (p : inout mutable pool t r) : result (lease t 
            | Ok b -> b.owner = p.id && len b.slot = p.size && b.i < p.cap
                      && Pia.Mem.Blocks.Blocks.live (old p.heap) b.i = false && p.heap = Pia.Mem.Blocks.Blocks.take (old p.heap) b.i
            | Err _ -> p.heap = old p.heap)
+  with linked
 = if p.top = 0 then Err OutOfMemory
   else
     (let j = p.top - 1 in
@@ -194,6 +203,7 @@ let give (t : type) (r : region) (@keeps p : inout mutable pool t r) (b : moved 
   requires ok p && b.owner = p.id && Pia.Mem.Blocks.Blocks.live p.heap b.i
   ensures ok p && p.cap = old p.cap && p.size = old p.size && p.id = old p.id
   ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i
+  with linked
 = match b with
   | { slot; i; _ } ->
     agreeing p i;
