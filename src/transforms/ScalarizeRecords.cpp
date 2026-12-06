@@ -550,6 +550,10 @@ uint64_t castLeafBytes(Type leaf) {
     return 16;
   if (auto it = mlir::dyn_cast<IntType>(e))
     return llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
+  if (auto ft = mlir::dyn_cast<mlir::FloatType>(e))
+    return ft.getWidth() / 8;
+  if (auto it = mlir::dyn_cast<mlir::IntegerType>(e))
+    return llvm::PowerOf2Ceil(std::max(1u, (it.getWidth() + 7) / 8));
   return 0;
 }
 
@@ -568,12 +572,15 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       return mlir::failure();
     llvm::SmallVector<Type> leafTypes;
     leaves(op.getType(), leafTypes);
-    // A spec-only field (ADR 0041) takes no bytes: its view is a buffer
-    // only the verifier sees, of unknown contents, which codegen erases.
+    // A spec-only field (ADR 0041) or a spec field (ADR 0058) takes no
+    // bytes: its view is a buffer only the verifier sees, of unknown
+    // contents, which codegen erases.
+    llvm::SmallVector<bool> spec;
+    leafSpec(op.getType(), false, spec);
     llvm::SmallVector<uint64_t> bytes;
-    for (Type t : leafTypes) {
-      uint64_t b = castLeafBytes(t);
-      if (b == 0 && !specOnlyLeaf(t))
+    for (auto [i, t] : llvm::enumerate(leafTypes)) {
+      uint64_t b = spec[i] ? 0 : castLeafBytes(t);
+      if (b == 0 && !spec[i] && !specOnlyLeaf(t))
         return mlir::failure();
       bytes.push_back(b);
     }
@@ -595,6 +602,8 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       auto view = make<ViewOp>(rw, op.getLoc(), leafTypes[j], addr,
                                shared ? shared : len);
       if (bytes[j] == 0) {
+        if (spec[j])
+          view->setAttr(PiaDialect::getSpecStateAttrName(), rw.getUnitAttr());
         views[j] = view;
         continue;
       }
@@ -632,10 +641,13 @@ struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
     if (!elementRecord(op.getSlice().getType()))
       return mlir::failure();
     mlir::ValueRange buffers = adaptor.getSlice();
+    llvm::SmallVector<bool> spec;
+    leafSpec(op.getSlice().getType(), false, spec);
     unsigned first = 0;
     uint64_t most = 0;
     for (unsigned i = 0; i < buffers.size(); ++i)
-      if (uint64_t b = castLeafBytes(buffers[i].getType()); b > most) {
+      if (uint64_t b = spec[i] ? 0 : castLeafBytes(buffers[i].getType());
+          b > most) {
         most = b;
         first = i;
       }

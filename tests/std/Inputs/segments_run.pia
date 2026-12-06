@@ -2,7 +2,8 @@
    pages (64 spans in its smallest tier), segments of 16 u64, grown to 40 segments (the directory doubles
    six times), every element written with its index times 3 and read
    back, the top 20 segments given back, the rest read again, and all of
-   it freed. 0 when every step holds, otherwise the number of the step
+   it freed; then nodes of a tree, records with a spec field, in
+   segments of 16. 0 when every step holds, otherwise the number of the step
    that did not. *)
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol
@@ -65,9 +66,53 @@ let segs (r : region) (h : moved H.heap r) : i32
       S.free g;
       if a <> 640 then 3 else if b <> 320 then 4 else 0
 
+(* A tree node as the red-black map keeps one (ADR 0116): a record with a
+   bool and a spec field, laid out as a buffer per field in each segment,
+   the spec field taking no bytes. *)
+let node = let (k : type) => type { key : k; left : u32; right : u32; red : bool; spec lo : k }
+
+let put_node (r : region) (g : inout mutable S.segs (node u64) r) (i : usize) (x : u64) : unit
+  requires S.ok g && i < S.cap g
+  ensures S.ok g && g.held = old g.held && g.bits = old g.bits
+  ensures (S.at g i).key = x && (S.at g i).lo = 3
+= S.put g i { key = x; left = 7; right = 9; red = true; lo = 3 }
+
+let rec grow_nodes (r : region) (g : inout mutable S.segs (node u64) r) (n : int{0..64}) : result unit Pia.Mem.Alloc.oom
+  requires S.ok g && g.held + n <= 4096
+  ensures S.ok g && g.bits = old g.bits && g.held <= old g.held + n
+  ensures (match result with | Ok () -> g.held = old g.held + n | Err _ -> true)
+  decreases n
+= if n = 0 then Ok () else (S.grow g?; grow_nodes g (n - 1))
+
+(* Nodes in five segments of 16: 0, or the step that failed, from 5. *)
+let nodes (r : region) (h : moved H.heap r) : i32
+  requires H.ok h
+= let m : mutable H.typed (node u64) = H.of_heap<node u64> h in
+  match S.make m 4 with
+  | Err _ -> 5
+  | Ok g0 ->
+    let g : mutable S.segs (node u64) r = g0 in
+    match grow_nodes g 5 with
+    | Err _ -> (S.free g; 6)
+    | Ok () ->
+      put_node g 5 77;
+      put_node g 79 78;
+      let a = S.get g 5 in
+      let b = S.get g 79 in
+      S.free g;
+      if a.key <> 77 || a.left <> 7 || a.right <> 9 || a.red = false then 7
+      else if b.key <> 78 then 8
+      else 0
+
 let main () : i32 =
   let s : mutable G.space = { maps = 0 } in
   let s2 : borrowed inout mutable G.space = s in
   match H.make s2 0 64 4 1 1 with
   | Err _ -> 10
-  | Ok h -> segs h
+  | Ok h ->
+    let a = segs h in
+    if a <> 0 then a
+    else
+      (match H.make s2 1 64 4 1 1 with
+       | Err _ -> 11
+       | Ok h2 -> nodes h2)

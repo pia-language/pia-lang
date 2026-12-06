@@ -1,4 +1,4 @@
-(* `cast b` lays a buffer of records of slices and integers over bytes,
+(* `cast b` lays a buffer of records of slices, integers and bools over bytes,
    such as a directory of leases (ADR 0116, step 1). Every element starts
    empty: its slice has no elements and its integers their default, so
    the buffer owns nothing and a lease can be stored in any element. The
@@ -42,6 +42,16 @@ let fresh (r : region) (s : borrowed inout mutable space r) : bool
 let bytes_of (r : region) (s : borrowed inout mutable space r) : usize
 = let d = directory s 2 in
   let b : [u8] = cast d in len b
+
+(* A tree node, as the red-black map keeps one: its `bool` takes a byte
+   and its spec field none, so a node of u64 keys is 17 bytes, and a lease
+   of nodes 4 slices (one per field code keeps) and `i`, 68. `size_of`
+   takes an applied type, its region left out. *)
+let node = let (k : type) => type { key : k; left : u32; right : u32; red : bool; spec lo : k }
+
+let sizes (x : u8) : bool
+  ensures result
+= size_of (node u64) = 17 && size_of (lease (node u64) r) = 68 && size_of (lease u64 r) = 20
 
 (* The whole-number goal fails on 30 bytes, a lease and a half.
    CHECK: cast_leases.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the slice is a whole number of 'lease

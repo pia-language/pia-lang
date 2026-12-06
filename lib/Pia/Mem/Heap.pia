@@ -394,7 +394,8 @@ let give (t : type) (r : region) (m : inout mutable typed t r) (b : moved Pia.Me
 
 (* n leases' bytes from the byte heap, cast to a directory: the cast
    fills every element, so each lease in it is empty (ADR 0116, step 1). A
-   lease is 20 bytes: its slice's address and length, and its number. *)
+   lease of plain elements is 20 bytes, its slice's address and length and
+   its number; of records, an address and length per field. *)
 let take_leases (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : result (Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) Pia.Mem.Alloc.oom
   requires ready m
   ensures ready m && owner m = old (owner m)
@@ -407,7 +408,7 @@ let take_leases (t : type) (r : region) (m : inout mutable typed t r) (n : usize
 = if n > 65536 then Err Pia.Mem.Alloc.OutOfMemory
   else
     (let k : int{0..65536} = n in
-     let z : usize = k * 20 in
+     let z : usize = k * size_of (Pia.Mem.Pool.lease t r) in
      match take m.bytes z with
      | Err e -> Err e
      | Ok b ->

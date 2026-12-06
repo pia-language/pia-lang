@@ -162,7 +162,8 @@ void rewrite(Node &root, const Imported &imp, Diagnostics &diags) {
     if (n.kind == N::Field) {
       if (auto d = dotted(n)) {
         *d = unalias(*d, imp);
-        if (imp.items.count(*d)) {
+        // A type, as the operand of `size_of (M.t a)`, names it too.
+        if (imp.items.count(*d) || imp.types.count(*d)) {
           n.kind = N::Name;
           n.text = *d;
           n.kids.clear();

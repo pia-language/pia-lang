@@ -159,6 +159,25 @@ struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
   }
 };
 
+// An erased buffer of slices, such as a spec field's in a directory of
+// leases of records (ADR 0116): erased addresses and erased lengths.
+struct ErasedLowering : mlir::OpConversionPattern<ErasedOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(ErasedOp op, OneToNOpAdaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!heldSlice(op.getType()))
+      return mlir::failure();
+    Type t = indexBuffer(op.getType());
+    llvm::SmallVector<Value> both{make<ErasedOp>(rw, op.getLoc(), t),
+                                  make<ErasedOp>(rw, op.getLoc(), t)};
+    llvm::SmallVector<llvm::SmallVector<Value>> results;
+    results.push_back(std::move(both));
+    rw.replaceOpWithMultiple(op, std::move(results));
+    return mlir::success();
+  }
+};
+
 // `cast b` to a buffer of slices, a field of a buffer of leases (ADR
 // 0116, step 1): n addresses, then n lengths, each filled with 0, so
 // every element is empty. The lengths' view shares the addresses' length
@@ -257,7 +276,8 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
   });
   mlir::RewritePatternSet patterns(ctx);
   patterns.add<LoadLowering, StoreLowering, LenLowering, SliceLowering,
-               EmptyLowering, ViewLowering, AddressLowering>(types, ctx);
+               EmptyLowering, ErasedLowering, ViewLowering, AddressLowering>(
+      types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);
