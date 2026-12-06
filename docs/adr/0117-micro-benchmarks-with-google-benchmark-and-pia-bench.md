@@ -86,7 +86,7 @@ A micro benchmark comparison on pia-lang.dev is a table per case with ns per ite
 | `walk` | a map of `n` keys | walk in key order, summing keys | |
 | `erase` | a map of `n` keys | erase every key, in insertion order | refill the map |
 
-Each map is made on its language's default allocator, as `bench/codegen/btree` does, and starts empty with no presizing. The whole-program `bench/codegen/btree` stays: it is the public comparison ADR 0075 describes, and the micro cases explain it. The red-black tree map ([ADR 0116](0116-red-black-tree-map-on-segmented-storage.md), PR #943) is the second user, with the same cases. ADR 0099's kernel list (matvec, RMSNorm, softmax, RoPE, exp, sin and cos, `Pia.Simd` dot, sort, inflate block, UTF-8 validate) moves to `bench/micro`, replacing the planned `bench/kernels/` C drivers.
+Each map is made on its language's default allocator, as `bench/codegen/btree` does, and starts empty with no presizing. The whole-program `bench/codegen/btree` stays: it is the public comparison ADR 0075 describes, and the micro cases explain it. The red-black tree map (ADR 0116, PR #943) is the second user, with the same cases. ADR 0099's kernel list (matvec, RMSNorm, softmax, RoPE, exp, sin and cos, `Pia.Simd` dot, sort, inflate block, UTF-8 validate) moves to `bench/micro`, replacing the planned `bench/kernels/` C drivers.
 
 ### 7. Steps
 
