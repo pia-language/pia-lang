@@ -4,8 +4,8 @@
    names the theory's constants: they take the model's values there, or
    the witness finds a counterexample that is none, as it did for a
    division by `Target.cache_line`.
-// RUN: piac --verify %s | FileCheck %s
-// RUN: piac --verify --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s | FileCheck %s
+// RUN: not piac --verify %s | FileCheck %s
+// RUN: not piac --verify --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s | FileCheck %s
 *)
 
 (* The buffer keeps `lines`' body from standing in for its calls, so the

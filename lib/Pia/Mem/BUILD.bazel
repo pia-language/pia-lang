@@ -23,6 +23,7 @@ exports_files([
     "BtreeRange.pia",
     "BtreeRebalance.pia",
     "BtreeSplit.pia",
+    "Capacity.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
     "Heap.pia",

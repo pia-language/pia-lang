@@ -198,6 +198,7 @@ lit_tests(
         "//lib/Pia/Mem:BtreeSplit.pia",
         "//lib/Pia/Mem:BtreeWalk.pia",
         "//lib/Pia/Mem:BtreeRange.pia",
+        "//lib/Pia/Mem:Capacity.pia",
         "//lib/Pia/Mem:HashMap.pia",
         "//lib/Pia/Mem:Heap.pia",
         "//lib/Pia/Mem:Map.pia",
