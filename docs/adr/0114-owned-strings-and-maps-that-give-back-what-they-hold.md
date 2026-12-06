@@ -141,3 +141,21 @@ Each step is a PR, with tests in `tests/std` and `tests/verify`, docs and skills
 - Strings are linear, so string-handling code says where each one ends. That is the price of no leaks without a garbage collector, and it is the same price leases already have.
 - Lookups by `str` against `string` keys need no allocation, as in C++ and Rust.
 - Three concepts join `Freeing`. Their instances for plain types are generated, so code over `u64` keys does not change, apart from the map taking freeing allocators.
+
+## Amendment, 2026-12-06: `Release t r` hands the lease back
+
+As built, section 2's concept takes the element alone, not the allocator:
+
+```ocaml
+let meta Release (t : type) (r : region) : concept = sig
+  let holding : (x : t) -> bool
+  let holder : (x : t) -> int
+  let held_at : (x : t) -> u32
+  let release : (x : moved t) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+end
+```
+
+- **Why.** `release (m : inout mutable a) (x : moved t)` needs, for `u64`, an instance generic over every allocator `a`, and blanket instances are not built ([#849](https://github.com/pia-language/pia-lang/issues/849), a later release). Handing the lease back to the container, which gives it to its own allocator, needs no instance per allocator, so the instances for plain types are ordinary functions. The concept lives in its own module, `Pia.Mem.Release`, not in `Pia.Mem.Pool`, so that importers of the pool do not need `Pia.Core.Option`: every integer, float and `bool` releases nothing (`None`).
+- **What it proves.** `holding`, `holder` and `held_at` are spec functions naming the block an element holds, so a container proves `give`'s precondition from its invariant: every element it holds that is `holding` has `holder x = owner m` and `held_at x` live in `blocks m`, each at a different block.
+- **What it does not cover yet.** An element holds at most one lease, which is enough for `Pia.Text.string` and for every map key and value count-words needs. A record holding two strings has no instance, so it cannot be put in a container at all: that is a compile error, not a leak, and nothing ships weaker than its name. Several leases per element come with `@derive(release)` (section 2), which returns them one at a time.
