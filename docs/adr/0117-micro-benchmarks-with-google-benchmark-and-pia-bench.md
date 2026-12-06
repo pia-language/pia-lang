@@ -88,7 +88,7 @@ Each map is made on its language's default allocator, as `bench/codegen/btree` d
 
 1. This ADR.
 2. `google_benchmark` 1.10.0 in `MODULE.bazel`; `bench/micro/driver.cc` and `defs.bzl`; `bench/micro/btree` with its Pia, C++ and Rust cases, its same-output test, and a README with the first numbers and build times; `tools/bench/micro_bench.py`, the `micro` suite in `records.py`, and `gates.toml` entries at the report and trend tiers. Bench tooling, not a release feature: it lands on main when it is green.
-3. A CI job beside the codegen benchmark that runs the instruction counts on every PR and the timings nightly, a checked-in baseline, and Pia's instructions per item moved to the gate tier at +5%.
+3. A CI job beside the codegen benchmark that runs the instruction counts on every PR and the timings nightly, a checked-in baseline (`bench/micro/baseline.json`, taken from CI's own run), and Pia's instructions per item moved to the gate tier at +5%. `gates.toml` gains `names`, a glob that limits a rule's tier to the names it matches (`*/pia/*`), so C++ and Rust stay report-only; the gate and the ratchet read `--micro`.
 4. `Pia.Sys.Clock`, and `Pia.Bench`: `keep`, `launder`, `clobber`, the clock reads, calibration, repetitions, aggregates, flags, JSON output, and the cachegrind client request; the proved-facts rule of section 3. Tests in `tests/std` and `tests/codegen` (the asm survives `-O3`; a pure call kept by `keep` is not deleted; `launder` blocks folding of a contract-pinned value), and the cross-check against `driver.cc` from section 2. Docs: `docs/library.md` row, a section of `docs/performance.md`, `docs/features.md` line, and the `pia-language` and `piac-build` skills.
 5. The red-black tree cases, then the kernels of ADR 0099 section 3.
 

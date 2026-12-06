@@ -497,8 +497,13 @@ jobs:
           programs=$(python3 -c 'import json
           for n, p in json.load(open("bench/codegen/problems.json")).items():
               for g in p["programs"]: print("bench/codegen/%s/%s_%s" % (n, n, g))')
+          # The micro benchmarks' programs (ADR 0117), one per language.
+          micro=$(for d in bench/micro/*/; do n=$(basename "$d")
+            for l in pia cpp rust; do
+              [ -e "bazel-bin/bench/micro/$n/${n}_$l" ] && echo "bench/micro/$n/${n}_$l"
+            done; done)
           tar -czf "${{ runner.temp }}/perf-inputs.tar.gz" -C bazel-bin --dereference \
-            tools/piac/piac $programs
+            tools/piac/piac $programs $micro
 
       - name: Upload the benchmarks' inputs
         if: steps.test.outcome == 'success'
@@ -700,6 +705,29 @@ jobs:
           path: codegen-bench.json
           if-no-files-found: ignore
 
+      # The micro benchmarks (ADR 0117): each case's instructions per
+      # operation under cachegrind, which the quality gate in "proof
+      # benchmark (Linux)" gates for Pia's cases. Pull requests count only;
+      # the nightly run also times each case, for the trend.
+      - name: Micro benchmarks
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          TIMES: ${{ github.event_name == 'schedule' && 'yes' || 'no' }}
+        run: |
+          command -v valgrind > /dev/null || sudo apt-get install -y -qq valgrind > /dev/null
+          set --
+          [ "$TIMES" = yes ] || set -- --no-time
+          python3 tools/bench/micro_bench.py --bazel-bin perf "$@" \
+            --out micro-bench.json --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the micro benchmarks
+        uses: actions/upload-artifact@v4
+        with:
+          name: micro-bench-linux
+          path: micro-bench.json
+          if-no-files-found: ignore
+
       # The compiler benchmark (ADR 0099, section 3): piac's own cost, per
       # phase, on stress inputs, with this piac (it has symbols, which
       # callgrind needs; the uploaded release piac is stripped). It reports;
@@ -838,6 +866,14 @@ jobs:
           name: compiler-bench-linux
           path: compiler
 
+      - name: Download the micro benchmarks
+        if: needs.linux.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: micro-bench-linux
+          path: micro
+
       - name: Quality gate
         if: needs.changes.outputs.bench == 'true' || needs.linux.result == 'success'
         env:
@@ -877,8 +913,13 @@ jobs:
           # the baselines last changed count too, as the ratchet reads them
           # (#873). Without them, every PR after an accepted regression fails
           # on it until the nightly ratchet.
-          since=$(git log -1 --format=%H -- tools/bench/baseline.json \
-            bench/codegen/baseline.json bench/compiler/baseline.json)
+          # The oldest of the baselines' last changes: a baseline added or
+          # moved later (a new suite's) must not hide the PRs that accepted
+          # a regression against an older one.
+          since=$(for f in tools/bench/baseline.json bench/codegen/baseline.json \
+              bench/compiler/baseline.json bench/micro/baseline.json; do
+            git log -1 --format='%ct %H' -- "$f"
+          done | sort -n | head -1 | cut -d' ' -f2)
           # Only their perf-accept lines are kept: the whole descriptions
           # are too long for one environment variable.
           if [ -n "$since" ]; then
@@ -899,6 +940,9 @@ jobs:
           fi
           if [ -f compiler/compiler-bench.json ]; then
             set -- "$@" --compiler compiler/compiler-bench.json
+          fi
+          if [ -f micro/micro-bench.json ]; then
+            set -- "$@" --micro micro/micro-bench.json
           fi
           if [ $# -eq 0 ]; then echo "gate: nothing measured"; exit 0; fi
           python3 tools/bench/gate.py "$@" --out gate.json --summary "$GITHUB_STEP_SUMMARY"
@@ -957,13 +1001,23 @@ jobs:
           name: compiler-bench-linux
           path: compiler
 
+      - name: Download the micro benchmarks
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: micro-bench-linux
+          path: micro
+
       - name: Ratchet the baselines
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          since=$(git log -1 --format=%H -- tools/bench/baseline.json \
-            bench/codegen/baseline.json bench/compiler/baseline.json)
+          # The oldest of the baselines' last changes, as the gate reads it.
+          since=$(for f in tools/bench/baseline.json bench/codegen/baseline.json \
+              bench/compiler/baseline.json bench/micro/baseline.json; do
+            git log -1 --format='%ct %H' -- "$f"
+          done | sort -n | head -1 | cut -d' ' -f2)
           : > accepts.txt
           for c in $(git log --format=%H "$since..HEAD"); do
             gh api "repos/$REPO/commits/$c/pulls" --jq '.[].body // ""' >> accepts.txt || true
@@ -975,6 +1029,7 @@ jobs:
           fi
           [ -f codegen/codegen-bench.json ] && set -- "$@" --codegen codegen/codegen-bench.json
           [ -f compiler/compiler-bench.json ] && set -- "$@" --compiler compiler/compiler-bench.json
+          [ -f micro/micro-bench.json ] && set -- "$@" --micro micro/micro-bench.json
           if [ $# -eq 0 ]; then echo "ratchet: nothing measured"; exit 0; fi
           python3 tools/bench/ratchet.py "$@" --accepts accepts.txt --write \
             --out ratchet.json --summary "$GITHUB_STEP_SUMMARY"

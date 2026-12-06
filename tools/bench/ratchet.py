@@ -57,7 +57,7 @@ def plan(now, base, gates, accepts):
     for ident, r in sorted(now.items()):
         b = base.get(ident)
         rule = rec.rule(gates, r["suite"], r["metric"])
-        if rule.get("tier") != "gate":
+        if r.get("tier", rule.get("tier")) != "gate":
             continue
         if b is None:
             if (r["suite"], r["name"]) in names:
@@ -125,6 +125,9 @@ def set_value(data, suite, name, metric, value):
         problem, program = name.split("/", 1)
         entry = data["problems"][problem]
         entry.get("programs", entry)[program][metric] = value
+    elif suite == "micro":
+        bench, key = name.split("/", 1)
+        data.setdefault("benchmarks", {}).setdefault(bench, {}).setdefault(key, {})[metric] = value
     elif name == "piac":
         data["piac"][metric] = value
     elif metric in COMPILER_COUNTS:
@@ -170,6 +173,7 @@ def main():
     ap.add_argument("--proof", action="append", default=[])
     ap.add_argument("--codegen", action="append", default=[])
     ap.add_argument("--compiler", action="append", default=[])
+    ap.add_argument("--micro", action="append", default=[])
     ap.add_argument("--gates", default=rec.GATES)
     ap.add_argument("--accepts", help="a file of merged PR descriptions to read "
                     "perf-accept lines from")
@@ -182,15 +186,15 @@ def main():
     if args.body:
         print(pr_body(json.load(open(args.body))))
         return 0
-    if not (args.proof or args.codegen or args.compiler):
-        ap.error("nothing to ratchet: give --proof, --codegen or --compiler")
+    if not (args.proof or args.codegen or args.compiler or args.micro):
+        ap.error("nothing to ratchet: give --proof, --codegen, --compiler or --micro")
 
     gates = rec.load_gates(args.gates)
     accepts = gate.accepted_by(open(args.accepts).read() if args.accepts else "")
     report = {"down": [], "up": [], "unaccepted": [], "held": [], "new": [],
               "files": []}
     for suite, paths in (("proof", args.proof), ("codegen", args.codegen),
-                         ("compiler", args.compiler)):
+                         ("compiler", args.compiler), ("micro", args.micro)):
         if not paths:
             continue
         path = gate.BASELINES[suite]
