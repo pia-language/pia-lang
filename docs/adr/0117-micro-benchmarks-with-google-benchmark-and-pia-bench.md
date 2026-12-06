@@ -2,7 +2,7 @@
 
 Date: 2026-12-06
 
-Status: Proposed
+Status: Accepted
 
 Builds on [ADR 0099](0099-continuous-performance-and-quality-gates.md) (counters gate, clocks trend, comparisons report; its section 3 asks for kernel micro benchmarks), [ADR 0075](0075-codegen-benchmarks-against-c-cpp-rust-zig.md) (codegen benchmarks against C, C++, Rust and Zig), [ADR 0065](0065-lowerings-written-in-pia.md) (lowerings), [ADR 0098](0098-optimising-from-proved-facts.md) (optimising from proved facts) and [ADR 0105](0105-ranges-walks-and-set-operators.md) (the walk protocol). Asked for by Dean on 2026-12-06, after the B+ tree investigation (#925, #926, #927, PR #930): "it would be useful for us to use something like Google Benchmark and maybe even have an implementation that's pure Pia."
 
