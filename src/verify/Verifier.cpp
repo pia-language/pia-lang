@@ -6022,7 +6022,8 @@ class Encoder {
         }
       } else {
         Value t = demand(actual, d);
-        if (!t) return Value();
+        if (!t)
+          return Value();
         // An argument the spec body computed, `k - 1`, is exact, and may
         // be outside the parameter's type; a parameter, a load or a
         // constant is not.
