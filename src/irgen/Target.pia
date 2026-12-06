@@ -37,15 +37,19 @@ let theory Target = sig
   let axiom line_pow2 ensures is_pow2 cache_line && cache_line >= 64
   let axiom vector_min ensures vector_bits >= 128
   (* The cache sizes size a buffer (ADR 0114): a whole number of lines up
-     to a quarter of L1, then pages up to L2, then eighths of L2. These
-     say each step is a whole number of the one before, so the sizes are
-     whole lines and grow with what is asked for. *)
+     to a quarter of L1, then pages up to L2, then eighths of L2. Each
+     step must be a whole number of the one before, so the sizes are whole
+     lines and grow with what is asked for. These say it with constant
+     divisors, which the solver decides cheaply in every query that names
+     a cache fact: a line is 64 or 128 bytes and a page 4, 16 or 64 KiB on
+     every arm64 and x86_64 part, so a quarter of L1 that is a whole 4 KiB,
+     and an L2 that is a whole 64 KiB, are whole lines and pages. *)
+  let axiom line_sizes ensures cache_line = 64 || cache_line = 128
+  let axiom page_sizes ensures page_size = 4096 || page_size = 16384 || page_size = 65536
   let axiom l1d_lines ensures
-    cache_line <= 4096 && l1d_bytes >= 16384 && l1d_bytes <= 1073741824
-    && (l1d_bytes / 4) % cache_line = 0
+    l1d_bytes >= 16384 && l1d_bytes <= 1073741824 && l1d_bytes % 16384 = 0
   let axiom l2_pages ensures
-    page_size <= 1073741824 && l2_bytes > l1d_bytes && l2_bytes <= 1073741824
-    && l2_bytes % page_size = 0 && l2_bytes % cache_line = 0
+    l2_bytes > l1d_bytes && l2_bytes <= 1073741824 && l2_bytes % 65536 = 0
   (* rmw_flags has no axiom: the targets differ, and no proof may depend
      on it. Codegen reads it to lower an atomic add's overflow check
      (ADR 0052, section 2). store_releases and load_acquires differ too:
