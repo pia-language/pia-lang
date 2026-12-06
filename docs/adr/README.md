@@ -129,3 +129,4 @@ Check each of these, and say in the ADR how it holds:
 | [0112](0112-core-tuples-and-multiple-results.md) | Core tuples and destructuring: several results as a tuple, and one pattern language that copies, consumes or refers (`let e, inserted = insert m k v ?`) | Accepted |
 | [0113](0113-count-the-clauses-z3-makes.md) | Proof cost also counts the clauses Z3 makes, so goals that bit-blast slowly are seen | Accepted |
 | [0115](0115-proofs-keyed-by-their-queries.md) | Bazel caches each module's proofs by their queries, not by the piac that encoded them | Accepted |
+| [0116](0116-red-black-tree-map-on-segmented-storage.md) | A red-black tree map and set on segmented storage, beside the B+ tree: entries never move, erase frees, segments double and never copy | Proposed |
