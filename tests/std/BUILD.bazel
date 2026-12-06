@@ -78,6 +78,7 @@ filegroup(
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:segments",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Mem:vec",
@@ -200,6 +201,7 @@ lit_tests(
         "//lib/Pia/Mem:Heap.pia",
         "//lib/Pia/Mem:Map.pia",
         "//lib/Pia/Mem:Pool.pia",
+        "//lib/Pia/Mem:Segments.pia",
         "//lib/Pia/Mem:Slab.pia",
         "//lib/Pia/Mem:SparseHash.pia",
         "//lib/Pia/Mem:Vec.pia",
@@ -1190,6 +1192,30 @@ sh_test(
     srcs = ["map_run_test.sh"],
     args = ["$(rootpath :mem_heap_run)"],
     data = [":mem_heap_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "segments_run",
+    src = "Inputs/segments_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:segments",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "segments_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :segments_run)"],
+    data = [":segments_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

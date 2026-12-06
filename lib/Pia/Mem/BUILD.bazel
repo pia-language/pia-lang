@@ -28,6 +28,7 @@ exports_files([
     "Heap.pia",
     "Map.pia",
     "Pool.pia",
+    "Segments.pia",
     "Slab.pia",
     "SparseHash.pia",
     "Vec.pia",
@@ -108,6 +109,24 @@ pia_library(
     deps = [
         ":alloc",
         ":blocks",
+        ":pool",
+        ":slab",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+# A growable array over equal segments that never move (ADR 0116), the
+# storage under the red-black tree map: tests/std/segments.pia checks its
+# goals, tests/std/segments_edges.pia imports it, and
+# tests/std:segments_run_test runs it.
+pia_library(
+    name = "segments",
+    src = "Segments.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
         ":pool",
         ":slab",
         "//lib/Pia/Sys:pages",

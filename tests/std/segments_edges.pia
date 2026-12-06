@@ -1,0 +1,65 @@
+(* Importers of Pia.Mem.Segments prove their own instances from its
+   interface (ADR 0043, ADR 0116): two segments of four elements, written
+   across the boundary between them; an element of the first segment
+   keeps its value while a third is added and the directory doubles, and
+   while the top segment is given back.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Segments.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Segments.Segmented as S
+
+(* Elements 3 and 4 are in different segments; element 1 survives a grow and a shrink. *)
+let across (r : region) (g : inout mutable S.segs u32 r) : result bool Pia.Mem.Alloc.oom
+  requires S.ok g && g.bits = 2 && g.held = 2
+  ensures S.ok g
+= S.put g 1 11;
+  S.put g 3 33;
+  S.put g 4 44;
+  let a = S.get g 3 in
+  let b = S.get g 4 in
+  S.grow g?;
+  S.put g 8 88;
+  S.shrink g;
+  let c = S.get g 1 in
+  assert (a = 33 && b = 44 && c = 11);
+  Ok (a = 33 && b = 44 && c = 11)
+
+(* Out of memory leaves the elements as they were. *)
+let grown (r : region) (g : inout mutable S.segs u32 r) : bool
+  requires S.ok g && g.bits = 2 && g.held = 1
+  ensures S.ok g
+= S.put g 2 7;
+  match S.grow g with
+  | Ok () -> S.get g 2 = 7
+  | Err _ -> S.get g 2 = 7
+
+(* A whole life: made empty, two segments, freed. *)
+let life (r : region) (a : moved Pia.Mem.Heap.typed u32 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready a
+= let g : mutable S.segs u32 r = S.make a 2? in
+  match S.grow g with
+  | Err e -> (S.free g; Err e)
+  | Ok () ->
+    match S.grow g with
+    | Err e -> (S.free g; Err e)
+    | Ok () ->
+      let t = across g in
+      S.free g;
+      t
+
+(* CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
