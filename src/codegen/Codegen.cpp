@@ -5778,6 +5778,25 @@ static std::vector<CEntry> takeCEntries(llvm::Module &m) {
   return out;
 }
 
+// How many integer and pointer arguments a call passes in registers on
+// the module's target: x86-64 System V has six, AArch64 eight.
+static unsigned intArgRegisters(const llvm::Module &m) {
+  llvm::Triple triple(m.getTargetTriple());
+  return triple.isAArch64() ? 8 : 6;
+}
+
+// Whether a call passes some of its integer or pointer arguments on the
+// stack. Only then does the call cost more than a jump: with every argument
+// in a register, LLVM makes the entry point a tail call, and inlining would
+// only add a second copy of the body (compiler/nested_if doubled).
+static bool spillsArguments(const llvm::CallBase &call, unsigned registers) {
+  unsigned ints = 0;
+  for (const llvm::Use &arg : call.args())
+    if (!arg->getType()->isFloatingPointTy() && !arg->getType()->isVectorTy())
+      ++ints;
+  return ints > registers;
+}
+
 // Inlines an `@abi(c)` function into its C entry point (#991), once the
 // pipeline has optimised it. The entry point passes each buffer as a
 // five-word descriptor, most of it unused, so with two buffers or more the
@@ -5786,12 +5805,14 @@ static std::vector<CEntry> takeCEntries(llvm::Module &m) {
 // into its one C caller, so each call from C paid a call, a frame and the
 // descriptors spilled to the stack. An `@abi(c)` interface says C is the
 // caller, so the entry point gets the body, as a C compiler would compile
-// it, at the cost of a second copy beside the link symbol's. Inlining
+// it, at the cost of a second copy beside the link symbol's, and only
+// where the call spills arguments (spillsArguments). Inlining
 // before the pipeline instead, as `alwaysinline` does, would take the body
 // before it is optimised: the `range` of each parameter would be lost, and
 // a private function the body calls would have two callers, and stay a
 // call in both.
 static void inlineCEntries(llvm::Module &m, llvm::ArrayRef<CEntry> entries) {
+  unsigned registers = intArgRegisters(m);
   for (const auto &[entry, name] : entries) {
     // None when LLVM inlined it already, as it does a private function.
     llvm::Function *body = m.getFunction(name);
@@ -5800,7 +5821,8 @@ static void inlineCEntries(llvm::Module &m, llvm::ArrayRef<CEntry> entries) {
     llvm::SmallVector<llvm::CallBase *> calls;
     for (llvm::Instruction &i : llvm::instructions(*entry))
       if (auto *call = llvm::dyn_cast<llvm::CallBase>(&i))
-        if (call->getCalledFunction() == body)
+        if (call->getCalledFunction() == body &&
+            spillsArguments(*call, registers))
           calls.push_back(call);
     for (llvm::CallBase *call : calls) {
       llvm::InlineFunctionInfo info;
