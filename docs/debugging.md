@@ -388,7 +388,7 @@ pia_binary(
 )
 ```
 
-Outside Bazel, link the library from a build of LLVM's MLIR, `cc -o smooth smooth.o -L<dir> -lmlir_async_runtime -Wl,-rpath,<dir>`. Releases do not ship it yet ([#895](https://github.com/pia-language/pia-lang/issues/895)).
+Outside Bazel, link the one each release ships in `lib/`, beside `piac` (`~/.local/pia/lib` after `pia-update`): `cc -o smooth smooth.o -L$PIA/lib -lmlir_async_runtime -Wl,-rpath,$PIA/lib`, where `$PIA` is the directory `piac` is in. It is `libmlir_async_runtime.so` on Linux and `libmlir_async_runtime.dylib` on macOS, with everything it needs linked in, and the rpath lets the program find it when it runs.
 
 ### In gdb
 
@@ -559,7 +559,7 @@ PIA_GPU_CAPTURE=glow.gputrace ./glow
 open glow.gputrace
 ```
 
-Metal records a trace only when `MTL_CAPTURE_ENABLED=1` is set before it starts, which the program sets for you when `PIA_GPU_CAPTURE` is set. In Xcode, select the dispatch and use **Debug** on the shader to pick a thread, by its position in the grid, which is the spread's index. Stepping through the kernel this way has not been tested yet ([#658](https://github.com/pia-language/pia-lang/issues/658)). A GPU program links only under Bazel for now, since releases do not ship the Metal runtime ([#895](https://github.com/pia-language/pia-lang/issues/895)).
+Metal records a trace only when `MTL_CAPTURE_ENABLED=1` is set before it starts, which the program sets for you when `PIA_GPU_CAPTURE` is set. In Xcode, select the dispatch and use **Debug** on the shader to pick a thread, by its position in the grid, which is the spread's index. Stepping through the kernel this way has not been tested yet ([#658](https://github.com/pia-language/pia-lang/issues/658)). Outside Bazel, a GPU program links with the Metal shim each macOS release ships in `lib/`, `libpia_metal_shim.a`, and the spread runtime beside it: `cc -o glow glow.o -L$PIA/lib -lpia_metal_shim -lmlir_async_runtime -Wl,-rpath,$PIA/lib -framework Metal -framework Foundation`. In Bazel, a `pia_binary` takes `//src/runtime/metal` as a C dependency.
 
 ## Coroutines
 
