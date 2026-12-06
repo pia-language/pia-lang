@@ -1,0 +1,30 @@
+(* A buffer of slices (ADR 0048) in a `result`'s `Ok` payload keeps what
+   is known of its elements, whether the `Ok` is built in an `if`, whose
+   other branch yields an `Err` with no such buffer (#957), or straight
+   from a cast, and a contract's `match result with | Ok d -> ...` reads
+   the elements' lengths through `d`. `wrong` claims a length nothing
+   says and fails.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear
+
+let branch (r : region) (w : borrowed(r) inout mutable [lease u64 r]) (k : bool) : result (lease (lease u64 r) r) bool
+  requires forall (j in 0 .. len w). len w.[j].slot = 0
+  ensures (match result with | Ok d -> forall (j in 0 .. len d.slot). len d.slot.[j].slot = 0 | Err _ -> true)
+= if k then Ok { slot = w; i = 0; owner = 0 } else Err false
+
+let cast_in_branch (r : region) (b : moved lease u8 r) (k : bool) : result (lease (lease u64 r) r) bool
+  requires len b.slot = 40
+  ensures (match result with | Ok d -> forall (j in 0 .. len d.slot). len d.slot.[j].slot = 0 | Err _ -> true)
+  ensures (match result with | Ok d -> len d.slot = 2 || len d.slot = 0 | Err _ -> true)
+= match b with
+  | { slot; i; _ } ->
+    let w : [lease u64 r] = cast slot in
+    if k then Ok { slot = w; i = i; owner = 0 } else Err false
+
+(* CHECK: if_payload_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+   CHECK-NOT: failed: *)
+let wrong (r : region) (w : borrowed(r) inout mutable [lease u64 r]) (k : bool) : result (lease (lease u64 r) r) bool
+  ensures (match result with | Ok d -> forall (j in 0 .. len d.slot). len d.slot.[j].slot = 0 | Err _ -> true)
+= if k then Ok { slot = w; i = 0; owner = 0 } else Err false

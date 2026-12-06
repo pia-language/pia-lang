@@ -86,6 +86,21 @@ interface Heaps = sig
     requires ready m && b.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b.i
     ensures ready m && owner m = old (owner m)
     ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) b.i
+  (** A directory of n leases of t, every one empty, from the same byte heap (ADR 0116): what a segmented container keeps its segments' leases in. *)
+  let take_leases : (t : type) -> (r : region) -> (m : inout mutable typed t r) -> (n : usize) -> result (Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) Pia.Mem.Alloc.oom
+    requires ready m
+    ensures ready m && owner m = old (owner m)
+    ensures (match result with | Ok b -> b.owner = owner m && len b.slot = n | Err _ -> true)
+    ensures (match result with | Ok b -> forall (j in 0 .. len b.slot). len b.slot.[j].slot = 0 | Err _ -> true)
+    ensures (match result with
+             | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
+             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+  (** Takes a directory back, once it holds no lease. *)
+  let give_leases : (t : type) -> (r : region) -> (m : inout mutable typed t r) -> (b : moved Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> unit
+    requires ready m && b.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b.i
+    requires forall (j in 0 .. len b.slot). len b.slot.[j].slot = 0
+    ensures ready m && owner m = old (owner m)
+    ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) b.i
   (** Ends the byte heap it lends from (`close h`). *)
   let close : (t : type) -> (r : region) -> (m : moved typed t r) -> unit
 end
@@ -377,6 +392,47 @@ let give (t : type) (r : region) (m : inout mutable typed t r) (b : moved Pia.Me
     let back : [u8] = cast slot in
     give m.bytes { slot = back; i = i; owner = m.bytes.id }
 
+(* n leases' bytes from the byte heap, cast to a directory: the cast
+   fills every element, so each lease in it is empty (ADR 0116, step 1). A
+   lease is 20 bytes: its slice's address and length, and its number. *)
+let take_leases (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : result (Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) Pia.Mem.Alloc.oom
+  requires ready m
+  ensures ready m && owner m = old (owner m)
+  ensures (match result with | Ok b -> b.owner = owner m && len b.slot = n | Err _ -> true)
+  ensures (match result with | Ok b -> forall (j in 0 .. len b.slot). len b.slot.[j].slot = 0 | Err _ -> true)
+  ensures (match result with
+           | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
+           | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+  with ready
+= if n > 65536 then Err Pia.Mem.Alloc.OutOfMemory
+  else
+    (let k : int{0..65536} = n in
+     let z : usize = k * 20 in
+     match take m.bytes z with
+     | Err e -> Err e
+     | Ok b ->
+       (match b with
+        | { slot; i; _ } ->
+          let s = slot.[0 .. z] in
+          let w : [Pia.Mem.Pool.lease t r] = cast s in
+          if len w = n then Ok { slot = w; i = i; owner = m.bytes.id }
+          else
+            (let back : [u8] = cast w in
+             give m.bytes { slot = back; i = i; owner = m.bytes.id };
+             Err Pia.Mem.Alloc.OutOfMemory)))
+
+(* A directory back to bytes, and to the byte heap. *)
+let give_leases (t : type) (r : region) (m : inout mutable typed t r) (b : moved Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) : unit
+  requires ready m && b.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b.i
+  requires forall (j in 0 .. len b.slot). len b.slot.[j].slot = 0
+  ensures ready m && owner m = old (owner m)
+  ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) b.i
+  with ready
+= match b with
+  | { slot; i; _ } ->
+    let back : [u8] = cast slot in
+    give m.bytes { slot = back; i = i; owner = m.bytes.id }
+
 (* Ends the byte heap. *)
 let close (t : type) (r : region) (m : moved typed t r) : unit
 = match m with
@@ -389,4 +445,7 @@ let checks (r : region) (m : inout mutable typed u64 r) : result usize Pia.Mem.A
 = let b = take m 4? in
   let k = len b.slot in
   give m b;
-  Ok k
+  let d = take_leases m 2? in
+  let e = len d.slot in
+  give_leases m d;
+  Ok (k + e)

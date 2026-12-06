@@ -15586,11 +15586,65 @@ class Gen {
   uint64_t elementBytes(Type t) {
     if (uint64_t n = plainBytes(t))
       return n;
+    if (uint64_t n = recordBytes(t))
+      return n;
     if (t && t == types_.boolType())
       return 1;
     if (auto it = mlir::dyn_cast_or_null<IntType>(t))
       return llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
     return 0;
+  }
+
+  // The bytes an element of a record of slices and integers takes in a
+  // buffer, such as a lease (ADR 0116, step 1): codegen lays a buffer of
+  // records out as one buffer per field, and a buffer of slices as their
+  // addresses, then their lengths, so an element takes the sum of its
+  // fields' sizes, a slice 16 bytes. 0 for any other record. A cast lays
+  // the fields' buffers out largest first, so each stays aligned
+  // (ScalarizeRecords' view lowering), and fills every element: an empty
+  // slice and the integers' defaults, so a buffer of leases from the heap
+  // starts owning nothing.
+  static uint64_t recordBytes(Type t) {
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt || rt.getFieldTypes().empty())
+      return 0;
+    uint64_t total = 0;
+    for (Type f : rt.getFieldTypes()) {
+      if (auto s = mlir::dyn_cast<SliceType>(f)) {
+        // A slice of plain elements, or of a type parameter's stand-in
+        // (a record with no fields), which each instance makes plain.
+        Type e = s.getElementType();
+        auto er = mlir::dyn_cast<RecordType>(e);
+        if (mlir::isa<SliceType>(e) || (er && !er.getFieldTypes().empty()))
+          return 0;
+        total += 16;
+        continue;
+      }
+      // A spec-only field, such as a lease's owner, takes no bytes.
+      if (mlir::isa<UnboundedIntType, RealType, SortType>(f))
+        continue;
+      auto it = mlir::dyn_cast<IntType>(f);
+      if (!it)
+        return 0;
+      total += llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
+    }
+    return total;
+  }
+
+  // The alignment a cast's bytes need for a buffer of records: its
+  // largest field's, a slice's address being a word.
+  static uint64_t recordAlign(Type t) {
+    uint64_t a = 1;
+    for (Type f : mlir::cast<RecordType>(t).getFieldTypes()) {
+      if (mlir::isa<UnboundedIntType, RealType, SortType>(f))
+        continue;
+      uint64_t bytes = 8;
+      if (auto it = mlir::dyn_cast<IntType>(f))
+        bytes =
+            llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
+      a = std::max<uint64_t>(a, std::min<uint64_t>(8, bytes));
+    }
+    return a;
   }
 
   // `size_of t` in code: the bytes an element of `t` takes in a buffer, a
@@ -15671,6 +15725,14 @@ class Gen {
       return fail(arg, "'cast' views a slice of integers, floats or bools, "
                        "such as '[u8]', found " +
                            typeName(b->type));
+    // A buffer of records of slices and integers is made from bytes and
+    // given back as bytes (ADR 0116, step 1): its size is not a power of
+    // two, so it is cast to and from '[u8]' only.
+    bool toRecord = recordBytes(sl.getElementType()) != 0;
+    bool fromRecord = recordBytes(bs.getElementType()) != 0;
+    if ((toRecord && from != 1) || (fromRecord && size != 1))
+      return fail(n, "a buffer of records is cast from bytes and back to "
+                     "bytes, '[u8]', as in 'let w : [lease u64] = cast b'");
     if (fill && !contract_ && !ghost_ && !writable(arg))
       return fail(arg,
                   "a cast to " + typeName(sl) +
@@ -15714,7 +15776,11 @@ class Gen {
     Value at = create<FromIndexOp>(
         l, usize, create<AddressOp>(l, b_.getIndexType(), b->value));
     auto op = create<ViewOp>(l, sl, at, toIndex(l, count));
-    op->setAttr("pia.align", b_.getI64IntegerAttr(size));
+    // A record's fields are laid out largest first, each aligned to its
+    // own size, at most a word.
+    op->setAttr("pia.align",
+                b_.getI64IntegerAttr(toRecord ? recordAlign(sl.getElementType())
+                                              : size));
     if (fill)
       op->setAttr("pia.fill", b_.getI64IntegerAttr(*fill));
     if (!contract_ && !ghost_) {

@@ -3561,7 +3561,7 @@ class Encoder {
                  llvm::DenseMap<Value, Value> &lengths,
                  llvm::DenseMap<Value, Value> &views,
                  llvm::SmallVectorImpl<Value> &out,
-                 const llvm::DenseMap<Value, Value> *inner = nullptr) {
+                 llvm::DenseMap<Value, Value> *inner = nullptr) {
     using P = mlir::smt::BVCmpPredicate;
     // Buffers are tracked in `arrays` and `lengths`, not as operand terms.
     for (auto [v, operand] : llvm::zip(in, op->getOperands()))
@@ -3631,8 +3631,13 @@ class Encoder {
         if (mlir::isa<ArrayType, SliceType>(leaf)) {
           arrays[r] = field(k);
           lengths[r] = field(k + 1);
+          // A payload's buffer of slices keeps its element lengths, in
+          // code and in a contract, which reads `d.slot.[j].slot` of a
+          // result's `Ok d` through them.
           if (holdsSlices(leaf) && &arrays == &arrays_)
             innerLengths_[r] = field(k + 2);
+          else if (holdsSlices(leaf) && inner)
+            (*inner)[r] = field(k + 2);
           k += holdsSlices(leaf) ? 3 : 2;
           out.push_back(bv(0));  // a placeholder: buffers are not terms
           continue;
@@ -3800,6 +3805,10 @@ class Encoder {
         assertTerm(orOf(eq(got, in[1]), eq(got, bv(0))));
         lengths[v.getResult()] = got;
       }
+      // A cast to a buffer of leases fills it: every element's slice is
+      // empty, so it owns nothing (ADR 0116, step 1).
+      if (holdsSlices(v.getType()) && v->hasAttr("pia.fill"))
+        innerLengths_[v.getResult()] = emptyLengths();
       out.push_back(bv(0));  // a placeholder: buffers are not terms
       return true;
     }
@@ -4013,6 +4022,12 @@ class Encoder {
       Value t = thenInner.lookup(buffer);
       if (t && t != lens) lens = ite(c, t, lens);
     }
+    // A buffer the then branch made, such as a cast's view or an `out`
+    // result, keeps its element lengths, which only that branch reaches,
+    // so the branch's yield still says its elements are empty.
+    for (auto &[buffer, t] : thenInner)
+      if (!innerBefore.count(buffer) && !innerLengths_.count(buffer))
+        innerLengths_[buffer] = t;
     for (unsigned i = 0; i < ifOp.getNumResults(); ++i) {
       Value r = ifOp.getResult(i);
       if (mlir::isa<ArrayType, SliceType>(r.getType())) {
@@ -4022,6 +4037,19 @@ class Encoder {
         auto [ta, tl] = i < thenBufs.size() ? thenBufs[i] : std::pair<Value, Value>{};
         auto [ea, el] = i < elseBufs.size() ? elseBufs[i] : std::pair<Value, Value>{};
         Type sort = sortOf(r.getType());
+        // A branch that yields a buffer it does not know, such as the
+        // payload leaves of an `Err` where the other branch builds an
+        // `Ok`, yields any buffer, but the other branch's stays known
+        // under its condition (#957).
+        auto anyBuffer = [&](Value &a, Value &l) {
+          a = declare(sort, "", false);
+          l = declare(bvType(), "", false);
+          assertTerm(inRange(l, indexRange()));
+        };
+        if (sort && ta && tl && !(ea && el))
+          anyBuffer(ea, el);
+        else if (sort && ea && el && !(ta && tl))
+          anyBuffer(ta, tl);
         if (ta && tl && ea && el) {
           arrays_[r] = ite(c, ta, ea);
           lengths_[r] = ite(c, tl, el);
@@ -4038,10 +4066,13 @@ class Encoder {
           Value en = i < elseBufs.size() && elseBufs[i].first
                          ? calleeInner(ifOp.elseYield().getOperand(i))
                          : Value();
-          innerLengths_[r] = tn && en ? ite(c, tn, en)
-                                      : declare(mlir::smt::ArrayType::get(
-                                                    ctx_, bvType(), bvType()),
-                                                "", false);
+          auto anyLens = [&] {
+            return declare(mlir::smt::ArrayType::get(ctx_, bvType(), bvType()),
+                           "", false);
+          };
+          innerLengths_[r] =
+              tn || en ? ite(c, tn ? tn : anyLens(), en ? en : anyLens())
+                       : anyLens();
         }
         chosen_.insert(r);
         env_[r] = bv(0);  // a placeholder: buffers are not terms

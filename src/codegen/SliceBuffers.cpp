@@ -159,6 +159,53 @@ struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
   }
 };
 
+// `cast b` to a buffer of slices, a field of a buffer of leases (ADR
+// 0116, step 1): n addresses, then n lengths, each filled with 0, so
+// every element is empty. The lengths' view shares the addresses' length
+// and sits 8 bytes per element further on.
+struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(ViewOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!heldSlice(op.getType()))
+      return mlir::failure();
+    Value addr = adaptor.getAddress().front();
+    Value len = adaptor.getLength().front();
+    Type t = SliceType::get(rw.getContext(), rw.getIndexType());
+    auto i64 = rw.getI64Type();
+    int64_t offset = 0;
+    if (auto o = op->getAttrOfType<mlir::IntegerAttr>("pia.offset"))
+      offset = o.getInt();
+    auto addrs = make<ViewOp>(rw, op.getLoc(), t, addr, len);
+    addrs->setAttrs(op->getAttrs());
+    addrs->setAttr("pia.fill", rw.getIntegerAttr(i64, 0));
+    Value n = make<LenOp>(rw, op.getLoc(), rw.getIndexType(), addrs);
+    auto lens = make<ViewOp>(rw, op.getLoc(), t, addr, n);
+    lens->setAttr("pia.offset", rw.getIntegerAttr(i64, offset + 8));
+    lens->setAttr("pia.fill", rw.getIntegerAttr(i64, 0));
+    llvm::SmallVector<llvm::SmallVector<Value>> results;
+    results.push_back({addrs.getResult(), lens.getResult()});
+    rw.replaceOpWithMultiple(op, std::move(results));
+    return mlir::success();
+  }
+};
+
+// The address of a buffer of slices is its addresses' buffer's.
+struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(AddressOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!heldSlice(op.getSlice().getType()))
+      return mlir::failure();
+    rw.replaceOp(op, make<AddressOp>(rw, op.getLoc(), rw.getIndexType(),
+                                     adaptor.getSlice()[0])
+                         .getResult());
+    return mlir::success();
+  }
+};
+
 bool usesSliceBuffers(mlir::ModuleOp module) {
   bool found = false;
   auto held = [](Type t) { return static_cast<bool>(heldSlice(t)); };
@@ -210,7 +257,7 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
   });
   mlir::RewritePatternSet patterns(ctx);
   patterns.add<LoadLowering, StoreLowering, LenLowering, SliceLowering,
-               EmptyLowering>(types, ctx);
+               EmptyLowering, ViewLowering, AddressLowering>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);
