@@ -2386,6 +2386,10 @@ class Encoder {
             arrays_[old.getResult()] = arr;
             if (Value len = lengths_.lookup(inner))
               lengths_[old.getResult()] = len;
+            // A buffer of slices reads its elements' lengths on entry
+            // too, or a load through `old` would find none (#971).
+            if (Value lens = entryInner_.lookup(inner))
+              innerLengths_[old.getResult()] = lens;
           }
         return true;
       }
@@ -3808,11 +3812,19 @@ class Encoder {
         if (!lens) lens = innerLengths_.lookup(root);
         if (!lens) return false;
         arrays[ld.getResult()] = create<mlir::smt::ArraySelectOp>(sort, arr, at);
-        lengths[ld.getResult()] =
-            create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
+        Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
+        lengths[ld.getResult()] = len;
         if (&arrays == &arrays_) {
           parent_[ld.getResult()] = {root, at};
           children_[root].push_back(ld.getResult());
+          // An element is a slice, whose length is never negative: the
+          // element lengths array does not say so itself (#962). Only on
+          // the walk, where `at` names no bound variable, and only for an
+          // element something reads. The lower bound alone is what a
+          // slice's bounds goal needs; the upper one cost 16% more on
+          // tests/verify/spec_buffers.pia for nothing.
+          if (!ld.getResult().use_empty())
+            assertTerm(cmp(mlir::smt::BVCmpPredicate::sge, len, bv(0)));
         }
         out.push_back(bv(0));  // a placeholder: buffers are not terms
         return true;
