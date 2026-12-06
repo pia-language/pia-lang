@@ -832,6 +832,7 @@ class Encoder {
   // The declarations of the datatypes the query uses (ADR 0047).
   std::string datatypeDecls() { return recDecls(); }
   bool usesTheories() const { return !theoryFuns_.empty(); }
+  bool quantifiesBuffers() const { return quantifiesBuffers_; }
 
   // The axioms a query gets (ADR 0036, "Build time"). With `all` unset,
   // the relevance closure: an axiom is added when every function of one of
@@ -3783,6 +3784,14 @@ class Encoder {
         return true;
       }
       Value x = create<mlir::smt::ArraySelectOp>(sort, arr, at);
+      // An axiom's buffer is any SMT array, but its model proved it only
+      // of buffers a program can hold, whose elements are in range: the
+      // axiom reads each element through its range, as a spec function's
+      // body does, so an array that holds one out of range satisfies it as
+      // the in-range buffer it reads as.
+      if (auto it = mlir::dyn_cast<IntType>(ld.getType());
+          it && axiomArrays_.contains(arr))
+        x = ite(inRange(x, it), x, bv(it.getLo()));
       if (auto it = mlir::dyn_cast<IntType>(ld.getType());
           it && clampLoads_ && quantifierDepth_ == clampDepth_ &&
           &arrays != &arrays_)
@@ -4151,7 +4160,9 @@ class Encoder {
     if (!mlir::isa<ArrayType, SliceType>(call.getOperand(i).getType()))
       return false;
     auto callee = calleeOf(call);
-    if (!callee || callee.isExternal()) return true;
+    if (!callee) return true;
+    // A theory's abstract function has no body, and reads its arguments.
+    if (callee.isExternal() && !isAbstract(callee)) return true;
     // An `unsafe` call may have written any buffer it was given (#55).
     if (call->hasAttr("pia.unsafe")) return true;
     auto mods = callee.getArgAttrOfType<mlir::StringAttr>(
@@ -4204,6 +4215,8 @@ class Encoder {
   // the invariant assumed before it already bounds what it reads, and the
   // extra facts made those goals cost more (Huffman.pia, +46%).
   bool clampLoads_ = false;
+  // The arrays an axiom's quantifier binds for its buffer parameters.
+  llvm::DenseSet<Value> axiomArrays_;
   int clampDepth_ = 0;
   llvm::SmallVector<Value> loadRanges_;
 
@@ -4947,7 +4960,16 @@ class Encoder {
     // A theory's abstract function is uninterpreted.
     if (isAbstract(callee) && call.getNumResults() == 1) {
       llvm::SmallVector<Value> args;
-      for (Value a : call.getOperands()) args.push_back(term(a));
+      for (Value a : call.getOperands()) {
+        if (holdsSlices(a.getType())) {
+          args.push_back(Value());
+        } else if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+          args.push_back(calleeArray(a));
+          args.push_back(lengths_.lookup(a));
+        } else {
+          args.push_back(term(a));
+        }
+      }
       Value app = abstractCall(callee, args);
       Value r = env_.lookup(call.getResult(0));
       if (app && r) assume(eq(r, app));
@@ -5793,6 +5815,36 @@ class Encoder {
   }
 
   // A spec call met while demanding a contract.
+  // The contents and the length that a buffer argument passes to a spec
+  // function, as its parameter takes them, or nulls.
+  std::pair<Value, Value> bufferArg(Value actual, Demand &d) {
+    // `old xs` passed to a spec function: xs as it was on entry, with its
+    // length, which a slice keeps (ADR 0044, `permutation xs (old xs)`).
+    if (auto o = actual.getDefiningOp<contract::OldOp>();
+        o && d.oldArrays && o.getValue() == rootBuffer(o.getValue())) {
+      Value inner = o.getValue();
+      Value arr = d.oldArrays->lookup(inner);
+      Value len = d.lengths.lookup(inner);
+      if (!len) len = lengths_.lookup(inner);
+      return {arr, len};
+    }
+    (void)demand(actual, d);  // a view records its offset and length
+    Value root = rootBuffer(actual);
+    Value arr = d.arrays.lookup(root);
+    Value len = d.lengths.lookup(actual);
+    if (!len) len = lengths_.lookup(actual);
+    if (!arr || !len) return {};
+    if (actual != root) {
+      Value off = d.views.lookup(actual);
+      if (!off) off = views_.lookup(actual);
+      // A view needs a fact about a fresh array, which a quantifier cannot
+      // hold, unless it starts at 0 and is its root.
+      if (!off || (quantifierDepth_ > 0 && !isZeroBV(off))) return {};
+      arr = viewArray(arr, off, len, /*reuse=*/true);
+    }
+    return {arr, len};
+  }
+
   Value demandSpecCall(mlir::func::CallOp call, unsigned k, Demand &d) {
     mlir::func::FuncOp callee = calleeOf(call);
     if (!callee || callee.isExternal())
@@ -5804,37 +5856,14 @@ class Encoder {
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value formal = entry.getArgument(i), actual = call.getOperand(i);
       if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
-        // `old xs` passed to a spec function: xs as it was on entry, with
-        // its length, which a slice keeps (ADR 0044, `permutation xs (old
-        // xs)`).
-        if (auto o = actual.getDefiningOp<contract::OldOp>();
-            o && d.oldArrays && o.getValue() == rootBuffer(o.getValue())) {
-          Value inner = o.getValue();
-          Value arr = d.oldArrays->lookup(inner);
-          Value len = d.lengths.lookup(inner);
-          if (!len) len = lengths_.lookup(inner);
-          if (!arr || !len) return Value();
-          args.arrays[formal] = arr;
-          args.lengths[formal] = len;
-          continue;
-        }
-        (void)demand(actual, d);  // a view records its offset and length
-        Value root = rootBuffer(actual);
-        Value arr = d.arrays.lookup(root);
-        Value len = d.lengths.lookup(actual);
-        if (!len) len = lengths_.lookup(actual);
+        auto [arr, len] = bufferArg(actual, d);
         if (!arr || !len) return Value();
-        if (actual != root) {
-          Value off = d.views.lookup(actual);
-          if (!off) off = views_.lookup(actual);
-          // A view needs a fact about a fresh array, which a quantifier
-          // cannot hold, unless it starts at 0 and is its root.
-          if (!off || (quantifierDepth_ > 0 && !isZeroBV(off)))
-            return Value();
-          arr = viewArray(arr, off, len, /*reuse=*/true);
-        }
         args.arrays[formal] = arr;
         args.lengths[formal] = len;
+        if (auto o = actual.getDefiningOp<contract::OldOp>();
+            o && d.oldArrays && o.getValue() == rootBuffer(o.getValue()))
+          continue;
+        Value root = rootBuffer(actual);
         if (holdsSlices(actual.getType())) {
           Value lens = d.inner.lookup(root);
           if (!lens) lens = innerLengths_.lookup(root);
@@ -5930,8 +5959,20 @@ class Encoder {
       if (a && b) result = eq(a, b);
     } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
                call && isAbstract(calleeOf(call))) {
+      // A buffer is its contents and its length, as the abstract
+      // function's domain has it.
       llvm::SmallVector<Value> args;
-      for (Value a : call.getOperands()) args.push_back(demand(a, d));
+      for (Value a : call.getOperands()) {
+        if (holdsSlices(a.getType())) {
+          args.push_back(Value());
+        } else if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+          auto [arr, len] = bufferArg(a, d);
+          args.push_back(arr);
+          args.push_back(len);
+        } else {
+          args.push_back(demand(a, d));
+        }
+      }
       result = abstractCall(calleeOf(call), args);
     } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
                call && !call->hasAttr("pia.unsafe") &&
@@ -6156,9 +6197,13 @@ class Encoder {
       if (Value t = fact(d); t && unknowns_ == before) named(t, 0);
       return;
     }
+    // A buffer parameter is two bound variables, its contents and its
+    // length, as a spec function takes it; a trigger names the buffer only
+    // as a theory function's argument, so it binds both.
     llvm::SmallVector<Type> sorts;
     llvm::SmallVector<std::string> names;
     for (mlir::BlockArgument a : entry.getArguments()) {
+      if (holdsSlices(a.getType())) return;
       Type so = sortOf(a.getType());
       if (!so) return;
       sorts.push_back(so);
@@ -6169,8 +6214,27 @@ class Encoder {
       for (char &ch : name)
         if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') ch = '_';
       names.push_back(name);
+      if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+        sorts.push_back(bvType());
+        names.push_back(name + "_len");
+        quantifiesBuffers_ = true;
+      }
     }
     llvm::SmallVector<llvm::StringRef> nameRefs(names.begin(), names.end());
+    // Binds the axiom's parameters to the quantifier's variables.
+    auto bind = [&](Demand &d, mlir::ValueRange vars) {
+      unsigned i = 0;
+      for (mlir::BlockArgument arg : entry.getArguments()) {
+        if (mlir::isa<ArrayType, SliceType>(arg.getType())) {
+          d.arrays[arg] = vars[i];
+          d.lengths[arg] = vars[i + 1];
+          axiomArrays_.insert(vars[i]);
+          i += 2;
+          continue;
+        }
+        d.values[arg] = vars[i++];
+      }
+    };
     for (size_t k = 0; k < triggers.triggers.size(); ++k) {
       const Trigger &trigger = triggers.triggers[k];
       bool failed = false;
@@ -6180,11 +6244,13 @@ class Encoder {
         b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
         ++quantifierDepth_;
         Demand d;
+        bind(d, vars);
         Value range = boolConst(true);
-        for (auto [arg, var] : llvm::zip(entry.getArguments(), vars)) {
-          d.values[arg] = var;
+        for (mlir::BlockArgument arg : entry.getArguments()) {
           if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
-            range = andOf(range, inRange(var, it));
+            range = andOf(range, inRange(d.values.lookup(arg), it));
+          if (mlir::isa<ArrayType, SliceType>(arg.getType()))
+            range = andOf(range, inRange(d.lengths.lookup(arg), indexRange()));
         }
         size_t mark = pendingDefs_.size();
         Value p = fact(d);
@@ -6212,8 +6278,7 @@ class Encoder {
         b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
         ++quantifierDepth_;
         Demand d;
-        for (auto [arg, var] : llvm::zip(entry.getArguments(), vars))
-          d.values[arg] = var;
+        bind(d, vars);
         size_t mark = pendingDefs_.size();
         for (Value t : trigger.terms) {
           Value v = demand(t, d);
@@ -6339,6 +6404,7 @@ class Encoder {
   std::set<std::string> sorts_;  // the theory sorts the query uses
   mlir::smt::AssertOp goalAssert_;
   std::vector<std::string> sentAxioms_;
+  bool quantifiesBuffers_ = false;  // an axiom sent binds a buffer
   std::vector<std::string> sentAssumes_;
   std::vector<std::string> sentContracts_; // callees whose ensures it assumed
   std::vector<std::string> untrackedContracts_; // those as definitions
@@ -6554,6 +6620,7 @@ Query buildQuery(
   q.witnesses = enc.witnesses();
   q.reached = enc.reachedTarget();
   q.theories = enc.usesTheories();
+  q.quantifiesBuffers = enc.quantifiesBuffers();
   q.truncated = enc.truncated();
   q.opaque = enc.opaqueHidden();
   q.axioms = enc.sentAxioms();
