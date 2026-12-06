@@ -253,3 +253,4 @@ nav:
       - adr/0116-red-black-tree-map-on-segmented-storage.md
       - adr/0117-micro-benchmarks-with-google-benchmark-and-pia-bench.md
       - adr/0118-versioning-and-a-roadmap-without-version-numbers.md
+      - adr/0119-coroutines-on-stacks-proved-big-enough.md

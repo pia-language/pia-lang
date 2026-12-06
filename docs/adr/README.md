@@ -42,7 +42,7 @@ Check each of these, and say in the ADR how it holds:
 | [0024](0024-published-proof-certificates.md) | Shared libraries publish interfaces and proof certificates; loaders check them | Accepted |
 | [0025](0025-sanitizers.md) | Sanitizers check the edges of the proof | Accepted |
 | [0026](0026-memory-manager.md) | A memory manager of explicit allocators, with no garbage collection | Accepted |
-| [0027](0027-coroutines-and-race-freedom.md) | Stackless coroutines, structured tasks, and race freedom proved from permissions | Accepted |
+| [0027](0027-coroutines-and-race-freedom.md) | Stackless coroutines, structured tasks, and race freedom proved from permissions | Accepted; amended by 0119: stackful coroutines on proved stacks beside the stackless ones |
 | [0028](0028-error-propagation-and-cleanup.md) | Errors propagate with `?` to a scope's handler; cleanup runs at scope end | Accepted |
 | [0029](0029-comments-as-syntax-and-literate-pia.md) | Comments are syntax: `\` line comments, doc comments, and literate `.pia.md` files | Accepted |
 | [0030](0030-published-object-layouts.md) | Optimised object layouts are published, and a changed layout fails to load until relinked | Accepted |
@@ -134,3 +134,4 @@ Check each of these, and say in the ADR how it holds:
 | [0116](0116-red-black-tree-map-on-segmented-storage.md) | A red-black tree map and set on segmented storage, beside the B+ tree: entries never move, erase frees, segments are added and never copied | Proposed |
 | [0117](0117-micro-benchmarks-with-google-benchmark-and-pia-bench.md) | Micro benchmarks time one operation: Google Benchmark drives every language through the C ABI, `Pia.Bench` is the same harness in Pia, and instructions per operation gate | Accepted |
 | [0118](0118-versioning-and-a-roadmap-without-version-numbers.md) | Semantic versioning (patches fix only), a roadmap of milestones without version numbers, and 1.0 as competitive with and complementary to C, C++ and Rust | Accepted |
+| [0119](0119-coroutines-on-stacks-proved-big-enough.md) | Coroutines and green threads run on stacks of their own, lent by a stack allocator and proved big enough; the runtime holds the slots they pass values through | Accepted |

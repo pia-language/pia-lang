@@ -19,6 +19,7 @@ cc_library(
         "//src/dialect",
         "//src/sema",
         "//src/transforms",
+        "//tools/pia-solve:signature",
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:ArithDialect",
         "@llvm-project//mlir:FuncDialect",

@@ -28,6 +28,7 @@ cc_binary(
         "//src/meta",
         "//src/migrate",
         "//src/syntax",
+        "//tools/pia-solve:signature",
         "//src/verify",
         "//src/version",
         "@llvm-project//llvm:Core",

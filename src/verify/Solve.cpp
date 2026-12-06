@@ -216,11 +216,15 @@ std::vector<unsigned> sliceOf(const z3::expr_vector &assertions,
 }
 
 // The proof cache's key for a query: everything that decides whether Z3
-// proves it within the limit.
-std::string goalHash(const std::string &query, unsigned long long rlimit) {
+// proves it within the limit. The solver signature covers the strategy
+// ladder, slicing and the rest of this file, which the Z3 version alone
+// does not (ADR 0115).
+std::string goalHash(const std::string &query, unsigned long long rlimit,
+                     const std::string &signature) {
   llvm::SHA256 h;
-  h.update("pia-proof-cache v1\n");
+  h.update("pia-proof-cache v2\n");
   h.update(Z3_get_full_version());
+  h.update("\nsolver " + signature);
   h.update("\nrlimit " + std::to_string(rlimit) + "\n");
   h.update(query);
   std::array<uint8_t, 32> digest = h.final();
@@ -643,7 +647,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   // Keyed by the whole query, so a goal proved either way is cached.
   std::string key;
   if (!options.cacheDir.empty()) {
-    key = goalHash(keyed(*job.script, job.strategy), options.rlimit);
+    key = goalHash(keyed(*job.script, job.strategy), options.rlimit,
+                   options.signature);
     SolverCost cost;
     std::vector<std::string> core;
     if (cacheLookup(options.cacheDir, key, cost, &core)) {
@@ -822,7 +827,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     out.fallback = true;
     std::string fkey;
     if (!options.cacheDir.empty()) {
-      fkey = goalHash(keyed(*job.fallbackScript, job.strategy), options.rlimit);
+      fkey = goalHash(keyed(*job.fallbackScript, job.strategy), options.rlimit,
+                      options.signature);
       SolverCost cost;
       std::vector<std::string> core;
       if (cacheLookup(options.cacheDir, fkey, cost, &core)) {
@@ -966,7 +972,8 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
   // without the search, and one Z3 proved goes to Z3's own lookup.
   std::string key;
   if (!options.cacheDir.empty() && !options.presburgerCheck) {
-    key = goalHash(keyed(*job.script, job.strategy), options.rlimit);
+    key = goalHash(keyed(*job.script, job.strategy), options.rlimit,
+                   options.signature);
     SolverCost cost;
     bool byFpl = false;
     if (cacheLookup(options.cacheDir, key, cost, nullptr, &byFpl)) {
