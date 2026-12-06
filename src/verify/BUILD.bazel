@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 
 # Verifier v0 (milestone M5): obligations, interval checks, an encoding in
@@ -12,6 +13,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":presburger",
+        ":solve",
         ":strategy",
         ":triggers",
         "//src/dialect",
@@ -24,6 +26,25 @@ cc_library(
         "@llvm-project//mlir:SCFDialect",
         "@llvm-project//mlir:SMTDialect",
         "@llvm-project//mlir:TargetSMTLIB",
+        "@z3//:z3_static",
+    ],
+)
+
+# The solving half of the verifier (ADR 0115): a goal's queries as SMT-LIB
+# text in, a verdict out, by the Presburger stage and Z3. It depends on no
+# part of the front end, which solve_deps_test checks, so pia-solve can run
+# it on goal files that piac encoded.
+cc_library(
+    name = "solve",
+    srcs = ["Solve.cpp"],
+    hdrs = ["Solve.h"],
+    copts = PIA_MLIR_COPTS,
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":presburger",
+        ":strategy",
+        "@llvm-project//llvm:Support",
         "@z3//:z3_static",
     ],
 )
@@ -76,4 +97,20 @@ cc_library(
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:SMTDialect",
     ],
+)
+
+# The solving library depends on no part of the front end (ADR 0115,
+# decision 2): pia-solve's binary, and so the solver signature, must not
+# change when the compiler around it does.
+genquery(
+    name = "solve_deps",
+    expression = "deps(//src/verify:solve)",
+    scope = [":solve"],
+)
+
+sh_test(
+    name = "solve_deps_test",
+    srcs = ["solve_deps_test.sh"],
+    args = ["$(location :solve_deps)"],
+    data = [":solve_deps"],
 )

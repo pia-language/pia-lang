@@ -1,0 +1,1011 @@
+#include "verify/Solve.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "verify/Strategy.h"
+#include "llvm/ADT/APInt.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/SHA256.h"
+#include "llvm/Support/raw_ostream.h"
+
+namespace pia::verify::solve {
+
+std::string signedDecimal(const std::string &unsignedDecimal, unsigned width) {
+  llvm::APInt v(width, unsignedDecimal, 10);
+  return llvm::toString(v, 10, /*Signed=*/true);
+}
+
+// The theory axioms an assertion stands for: `Lip.residual_lip#2` is
+// Lip.residual_lip with its second trigger.
+std::string axiomOf(llvm::StringRef label) {
+  return label.split('#').first.str();
+}
+
+// The solver for a query with axioms: its assertions again, each axiom
+// tracked by a literal named after it, so that an unsat core names the
+// axioms the proof used. Null when the parsed assertions do not line up
+// with the query's (then the query is solved untracked).
+std::string scriptOf(const std::string &smtlib);
+
+std::unique_ptr<z3::solver> tracked(z3::context &ctx, z3::solver &parsed,
+                                    const Query &q, const z3::params &p,
+                                    bool premises) {
+  (void)parsed;
+  std::map<unsigned, std::string> labels = q.axiomAsserts;
+  if (premises)
+    labels.insert(q.premiseAsserts.begin(), q.premiseAsserts.end());
+  if (labels.empty() || q.plain.empty())
+    return nullptr;
+  z3::solver reread(ctx);
+  try {
+    reread.from_string(scriptOf(q.plain).c_str());
+  } catch (const z3::exception &) {
+    return nullptr;
+  }
+  z3::expr_vector as = reread.assertions();
+  if (as.size() != q.asserts)
+    return nullptr;
+  auto s = std::make_unique<z3::solver>(ctx);
+  s->set(p);
+  for (unsigned i = 0; i < as.size(); ++i) {
+    auto it = labels.find(i);
+    if (it == labels.end())
+      s->add(as[i]);
+    else
+      s->add(as[i], ctx.bool_const(("axiom!" + it->second).c_str()));
+  }
+  return s;
+}
+
+// The distinct axioms an unsat core names, in a stable order.
+std::vector<std::string> coreAxioms(z3::solver &s) {
+  std::set<std::string> names;
+  z3::expr_vector core = s.unsat_core();
+  for (unsigned i = 0; i < core.size(); ++i) {
+    std::string text = core[i].to_string();
+    llvm::StringRef n(text);
+    n.consume_front("|");
+    n.consume_back("|");
+    if (n.consume_front("axiom!"))
+      names.insert(axiomOf(n));
+  }
+  return {names.begin(), names.end()};
+}
+
+// A model's value for a counterexample. A recursive value (ADR 0047) is
+// its constructor and the payload's fields in order, `Node {_, 7, _}`,
+// where `_` is a buffer, whose contents the model does not list.
+std::string recValue(const z3::expr &e) {
+  if (e.is_app()) {
+    std::string name = e.decl().name().str();
+    if (llvm::StringRef(name).starts_with(kRecPrefix)) {
+      if (e.num_args() == 0 && name.find("!val!") != std::string::npos)
+        return "_";
+      if (e.get_sort().is_datatype()) {
+        std::string out = name.substr(name.rfind('.') + 1);
+        if (e.num_args() == 0)
+          return out;
+        out += " {";
+        for (unsigned i = 0; i < e.num_args(); ++i)
+          out += (i ? ", " : "") + recValue(e.arg(i));
+        return out + "}";
+      }
+    }
+    if (e.is_numeral() && e.get_sort().is_bv()) {
+      // Two's complement at the query's width.
+      unsigned w = e.get_sort().bv_size();
+      llvm::APInt v(w, e.get_decimal_string(0), 10);
+      return llvm::toString(v, 10, /*Signed=*/true);
+    }
+  }
+  return e.to_string();
+}
+
+// What is hashed for the proof cache: the query, and the strategy when
+// there is one, as the `check-sat-using` that asks for it.
+std::string keyed(const std::string &script, const std::string &strategy) {
+  if (strategy.empty())
+    return script;
+  return script + "(check-sat-using " + strategy + ")\n";
+}
+
+// The declarations and assertions of a query; the solver is asked for the
+// result separately.
+std::string scriptOf(const std::string &smtlib) {
+  std::string script;
+  size_t pos = 0;
+  while (pos < smtlib.size()) {
+    size_t end = smtlib.find('\n', pos);
+    if (end == std::string::npos)
+      end = smtlib.size();
+    llvm::StringRef line(smtlib.data() + pos, end - pos);
+    if (!line.contains("(check-sat)") && !line.contains("(reset)"))
+      script.append(line.begin(), line.end()).push_back('\n');
+    pos = end + 1;
+  }
+  return script;
+}
+
+// The ids of the uninterpreted constants and functions `e` mentions.
+std::vector<unsigned> symbolsOf(const z3::expr &e) {
+  std::vector<unsigned> out;
+  std::unordered_set<unsigned> seen;
+  std::vector<z3::expr> work{e};
+  while (!work.empty()) {
+    z3::expr x = work.back();
+    work.pop_back();
+    if (!seen.insert(x.id()).second)
+      continue;
+    if (x.is_app()) {
+      z3::func_decl d = x.decl();
+      if (d.decl_kind() == Z3_OP_UNINTERPRETED)
+        out.push_back(d.id());
+      for (unsigned i = 0; i < x.num_args(); ++i)
+        work.push_back(x.arg(i));
+    } else if (x.is_quantifier() || x.is_lambda()) {
+      work.push_back(x.body());
+    }
+  }
+  return out;
+}
+
+// Goal slicing: the assertions the goal can depend on. The encoder asserts
+// the goal's negation last. Kept are that assertion and, transitively, every
+// assertion that shares a symbol with one already kept. Dropping the rest
+// only weakens the hypotheses, so an unsat slice proves the goal.
+// `dropsDecl`, when given, is set when some symbol occurs only in dropped
+// assertions: the slice leaves out a whole declaration, not just facts
+// about symbols the goal can reach.
+std::vector<unsigned> sliceOf(const z3::expr_vector &assertions,
+                              bool *dropsDecl = nullptr) {
+  if (dropsDecl)
+    *dropsDecl = false;
+  unsigned n = assertions.size();
+  std::vector<unsigned> all(n);
+  for (unsigned i = 0; i < n; ++i)
+    all[i] = i;
+  if (n < 2)
+    return all;
+  std::vector<std::vector<unsigned>> symbols(n);
+  std::unordered_map<unsigned, std::vector<unsigned>> users;
+  for (unsigned i = 0; i < n; ++i) {
+    symbols[i] = symbolsOf(assertions[i]);
+    for (unsigned s : symbols[i])
+      users[s].push_back(i);
+  }
+  std::vector<bool> kept(n, false);
+  std::unordered_set<unsigned> done;
+  std::vector<unsigned> work{n - 1};
+  kept[n - 1] = true;
+  while (!work.empty()) {
+    unsigned a = work.back();
+    work.pop_back();
+    for (unsigned s : symbols[a]) {
+      if (!done.insert(s).second)
+        continue;
+      for (unsigned b : users[s])
+        if (!kept[b]) {
+          kept[b] = true;
+          work.push_back(b);
+        }
+    }
+  }
+  std::vector<unsigned> out;
+  for (unsigned i = 0; i < n; ++i)
+    if (kept[i])
+      out.push_back(i);
+  if (dropsDecl)
+    for (const auto &entry : users)
+      if (!done.count(entry.first)) {
+        *dropsDecl = true;
+        break;
+      }
+  return out;
+}
+
+// The proof cache's key for a query: everything that decides whether Z3
+// proves it within the limit.
+std::string goalHash(const std::string &query, unsigned long long rlimit) {
+  llvm::SHA256 h;
+  h.update("pia-proof-cache v1\n");
+  h.update(Z3_get_full_version());
+  h.update("\nrlimit " + std::to_string(rlimit) + "\n");
+  h.update(query);
+  std::array<uint8_t, 32> digest = h.final();
+  return llvm::toHex(digest, /*LowerCase=*/true);
+}
+
+std::string cachePath(const std::string &cacheDir, const std::string &key) {
+  llvm::SmallString<256> path(cacheDir);
+  llvm::sys::path::append(path, key.substr(0, 2), key);
+  return std::string(path);
+}
+
+// An entry is `proved <cost>`, and for a goal proved with theory axioms a
+// second line `axioms <name>,...`: the unsat core (ADR 0036).
+bool cacheLookup(const std::string &cacheDir, const std::string &key,
+                 SolverCost &cost, std::vector<std::string> *core,
+                 bool *presburger) {
+  auto buf = llvm::MemoryBuffer::getFile(cachePath(cacheDir, key));
+  if (!buf)
+    return false;
+  llvm::StringRef text = (*buf)->getBuffer().trim();
+  if (!text.consume_front("proved "))
+    return false;
+  auto [first, rest] = text.split('\n');
+  // "proved <cost> <clauses>"; an entry written before ADR 0113 has no
+  // clause count, and reads as none.
+  auto [rlimit, clauses] = first.trim().split(' ');
+  cost = SolverCost();
+  if (rlimit.getAsInteger(10, cost.rlimit))
+    return false;
+  if (!clauses.empty() && clauses.trim().getAsInteger(10, cost.clauses))
+    return false;
+  // A goal the Presburger stage proved says so on its own line.
+  bool byFpl = rest.consume_front("by presburger");
+  rest = rest.ltrim();
+  if (presburger)
+    *presburger = byFpl;
+  if (core && rest.consume_front("axioms ")) {
+    llvm::SmallVector<llvm::StringRef> names;
+    rest.trim().split(names, ',', -1, false);
+    for (llvm::StringRef n : names)
+      core->push_back(n.str());
+  }
+  return true;
+}
+
+// Written to a unique file and renamed into place, so concurrent builds
+// sharing a cache never see a partial entry.
+void cacheStore(const std::string &cacheDir, const std::string &key,
+                SolverCost cost, const std::vector<std::string> *core,
+                bool presburger) {
+  std::string path = cachePath(cacheDir, key);
+  if (llvm::sys::fs::create_directories(llvm::sys::path::parent_path(path)))
+    return;
+  llvm::SmallString<256> tmp;
+  int fd;
+  if (llvm::sys::fs::createUniqueFile(path + ".%%%%%%%%.tmp", fd, tmp))
+    return;
+  {
+    llvm::raw_fd_ostream os(fd, /*shouldClose=*/true);
+    os << "proved " << cost.rlimit << " " << cost.clauses << "\n";
+    if (presburger)
+      os << "by presburger\n";
+    if (core && !core->empty()) {
+      os << "axioms ";
+      for (size_t i = 0; i < core->size(); ++i)
+        os << (i ? "," : "") << (*core)[i];
+      os << "\n";
+    }
+  }
+  if (llvm::sys::fs::rename(tmp, path))
+    llvm::sys::fs::remove(tmp);
+}
+
+// Z3's resource count so far in the solver's context.
+unsigned long long rlimitCount(z3::solver &solver) {
+  z3::stats st = solver.statistics();
+  for (unsigned i = 0; i < st.size(); ++i)
+    if (st.key(i) == "rlimit count")
+      return st.is_uint(i)
+                 ? st.uint_value(i)
+                 : static_cast<unsigned long long>(st.double_value(i));
+  return 0;
+}
+
+// Z3's resource count and clause count so far in the solver's context
+// (ADR 0113). The SMT core counts its clauses as "mk clause", and the SAT
+// solver that the bit-vector tactic hands a quantifier-free query to
+// counts them by their size.
+SolverCost solverCost(z3::solver &solver) {
+  SolverCost c;
+  z3::stats st = solver.statistics();
+  for (unsigned i = 0; i < st.size(); ++i) {
+    std::string key = st.key(i);
+    unsigned long long v =
+        st.is_uint(i) ? st.uint_value(i)
+                      : static_cast<unsigned long long>(st.double_value(i));
+    if (key == "rlimit count")
+      c.rlimit = v;
+    else if (key == "mk clause" || key == "sat mk clause 2ary" ||
+             key == "sat mk clause 3ary" || key == "sat mk clause nary")
+      c.clauses += v;
+  }
+  return c;
+}
+
+// The budget of the abstract attempt in `solve`: enough for the linear
+// reasoning it is for, and small beside the exact query it may save.
+constexpr unsigned long long kAbstractRlimit = 500000;
+
+// The budget of the int-blasting attempt in `solve` (ADR 0066). The
+// quantifier-free nonlinear goals of the benchmark take at most ~600k; 5M
+// leaves comfortable headroom while bounding how long a stalled goal can
+// spend before falling through to the bit-blaster (which also gives
+// counterexamples).
+constexpr unsigned long long kIntBlastRlimit = 5000000;
+
+// The wall-clock budget of the tracked solve that finds which axioms a
+// proof used (ADR 0036), kTrackedTimeoutMs in Solve.h. It only refines a
+// report, so giving up costs nothing but precision: the goal then lists every
+// axiom it was given. The rlimit cannot bound it, since Z3 can grow its memory
+// for minutes while barely counting resources:
+// tests/verify/size_classes.pia:105 took 203 s and 9.7 GB tracked on Z3 5.4.1,
+// against 2.7 s for the whole file untracked, and swapped the 7 GB macOS runner
+// for 24 minutes.
+
+bool isSexprSpace(char c) {
+  return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+}
+
+// The end of the s-expression that starts at `at` in `s`.
+size_t sexprEnd(const std::string &s, size_t at) {
+  while (at < s.size() && isSexprSpace(s[at]))
+    ++at;
+  if (at >= s.size())
+    return at;
+  if (s[at] != '(') {
+    while (at < s.size() && !isSexprSpace(s[at]) && s[at] != ')')
+      ++at;
+    return at;
+  }
+  int depth = 0;
+  for (; at < s.size(); ++at) {
+    if (s[at] == '(')
+      ++depth;
+    if (s[at] == ')' && --depth == 0)
+      return at + 1;
+  }
+  return at;
+}
+
+// Whether the operand of `script` that starts at `at` is a literal
+// (`#x...`, `#b...` or `(_ bvN w)`).
+bool literalAt(const std::string &script, size_t at) {
+  while (at < script.size() && isSexprSpace(script[at]))
+    ++at;
+  if (at >= script.size())
+    return false;
+  return script[at] == '#' || script.compare(at, 4, "(_ b") == 0;
+}
+
+// Whether `script` has a `bvsdiv` or `bvsrem` whose divisor is not a
+// literal.
+bool dividesByVariable(const std::string &script) {
+  for (const char *op : {"(bvsdiv ", "(bvsrem "}) {
+    std::string f(op);
+    for (size_t at = script.find(f); at != std::string::npos;
+         at = script.find(f, at + 1))
+      if (!literalAt(script, sexprEnd(script, at + f.size())))
+        return true;
+  }
+  return false;
+}
+
+// Whether the s-expression at `at` in `script` evaluates to a constant
+// bit-vector, using `constLets` for previously bound constant lets.
+// Recognises literals and pure BV ops over constants, so a linear product
+// such as `(max u32 + 1) * n` is not misclassified as nonlinear.
+bool isConstBVTerm(const std::string &script, size_t at,
+                   const std::unordered_set<std::string> &constLets) {
+  while (at < script.size() && isSexprSpace(script[at]))
+    ++at;
+  if (at >= script.size())
+    return false;
+  if (script[at] == '#' || script.compare(at, 4, "(_ b") == 0)
+    return true;
+  if (script[at] != '(') {
+    size_t end = sexprEnd(script, at);
+    return constLets.count(script.substr(at, end - at)) != 0;
+  }
+  size_t opStart = at + 1;
+  while (opStart < script.size() && isSexprSpace(script[opStart]))
+    ++opStart;
+  size_t opEnd = opStart;
+  while (opEnd < script.size() && !isSexprSpace(script[opEnd]) &&
+         script[opEnd] != ')' && script[opEnd] != '(')
+    ++opEnd;
+  llvm::StringRef op(script.data() + opStart, opEnd - opStart);
+  if (op != "bvneg" && op != "bvadd" && op != "bvsub" && op != "bvmul" &&
+      op != "bvsdiv" && op != "bvsrem" && op != "bvsmod" && op != "bvand" &&
+      op != "bvor" && op != "bvxor" && op != "bvshl" && op != "bvashr")
+    return false;
+  size_t end = sexprEnd(script, at);
+  size_t cur = opEnd;
+  bool anyArg = false;
+  while (cur < end) {
+    while (cur < end && isSexprSpace(script[cur]))
+      ++cur;
+    if (cur >= end || script[cur] == ')')
+      break;
+    if (!isConstBVTerm(script, cur, constLets))
+      return false;
+    anyArg = true;
+    cur = sexprEnd(script, cur);
+  }
+  return anyArg;
+}
+
+// Whether `script` is nonlinear: it multiplies two terms neither of which
+// is a constant, or divides by a term that is not one. Those are the goals
+// a bit-blasted multiplier or divider makes slow (ADR 0066).
+bool multipliesVariables(const std::string &script) {
+  std::unordered_set<std::string> constLets;
+  for (size_t i = 0; i < script.size(); ++i) {
+    if (script[i] != '(')
+      continue;
+    if (script.compare(i, 7, "(let ((") == 0) {
+      size_t nameStart = i + 7;
+      size_t nameEnd = sexprEnd(script, nameStart);
+      std::string name = script.substr(nameStart, nameEnd - nameStart);
+      if (isConstBVTerm(script, nameEnd, constLets))
+        constLets.insert(std::move(name));
+      else
+        constLets.erase(name);
+      continue;
+    }
+    if (script.compare(i, 8, "(bvsdiv ") == 0 ||
+        script.compare(i, 8, "(bvsrem ") == 0) {
+      size_t second = sexprEnd(script, i + 8);
+      if (!isConstBVTerm(script, second, constLets))
+        return true;
+      continue;
+    }
+    if (script.compare(i, 7, "(bvmul ") == 0) {
+      size_t first = i + 7;
+      if (isConstBVTerm(script, first, constLets))
+        continue;
+      if (!isConstBVTerm(script, sexprEnd(script, first), constLets))
+        return true;
+    }
+  }
+  return false;
+}
+
+// Whether `script` is eligible for Z3's int-blasting solver (ADR 0066).
+// Quantified queries leave int-blasting incomplete and stall on quantified
+// definitions, so only quantifier-free nonlinear queries take this path,
+// and quantifier-free goals over floats' real values that convert integers.
+bool canIntBlast(const std::string &script) {
+  if (script.find("(forall") != std::string::npos ||
+      script.find("(exists") != std::string::npos ||
+      script.find("(lambda") != std::string::npos)
+    return false;
+  // A goal that compares the real value of an integer with reals, as a
+  // float error bound does with `real i` for a loop's index (ADR 0038),
+  // goes through bv2int, which bit-blasting decides only by blasting the
+  // integer, and int-blasting in milliseconds. Quantified goals of this
+  // kind are left to the bit-blaster: int-blasting them crashed piac when
+  // a sub-slice was passed to Pia.Float.Error.sum
+  // (tests/std/float_error_use.pia, `row_total`). Other goals over reals,
+  // such as Pia.Time's ratios, keep the solver they had.
+  //
+  // A goal with no reals at all that converts to `int`, as a spec over
+  // unbounded integers does (Pia.Math's f64 root, whose square needs 106
+  // bits), has the same trouble: `int r = 4 * int s + 1` on a u64 did not
+  // finish in two minutes under bit-blasting and is immediate int-blasted.
+  // Quantified ones stay with the bit-blaster here too: int-blasting
+  // tests/verify/spec_locals.pia's made it 14 times slower.
+  //
+  // A goal that uses the value of a power of two built by `from_bits`
+  // (the verifier's pia_pow2_ steps) is left to the bit-blaster: those
+  // facts read the exponent field bit by bit, int-blasting turns each bit
+  // into a division and a remainder, and it spent 33 s of its budget on
+  // Pia.Float.Exp's pow2neg, which the bit-blaster proves in 0.2 s (#650).
+  if (script.find("pia_pow2_") != std::string::npos)
+    return false;
+  bool converts = script.find("(bv2int ") != std::string::npos;
+  if (converts && (script.find(".to_real") != std::string::npos ||
+                   script.find("Real") == std::string::npos))
+    return true;
+  return multipliesVariables(script);
+}
+
+// `script` with signed division, remainder and multiplication as the
+// uninterpreted functions `pia.sdiv`, `pia.srem` and `pia.mul` over its
+// `width`-bit integers, or empty when it does not divide.
+std::string abstractArithmetic(const std::string &script, unsigned width) {
+  static const std::pair<const char *, const char *> ops[] = {
+      {"(bvsdiv ", "(pia.sdiv "},
+      {"(bvsrem ", "(pia.srem "},
+      {"(bvmul ", "(pia.mul "}};
+  // Only a query that divides by a value that is not a constant: there the
+  // divider dominates, while Z3 simplifies a division by a constant, and a
+  // query that only multiplies is usually decided as fast exactly.
+  if (!dividesByVariable(script))
+    return "";
+  std::string out = script;
+  bool any = false;
+  for (auto [from, to] : ops) {
+    std::string f(from), t(to);
+    for (size_t at = out.find(f); at != std::string::npos;
+         at = out.find(f, at + t.size())) {
+      out.replace(at, f.size(), t);
+      any = true;
+    }
+  }
+  if (!any)
+    return "";
+  std::string bv = "(_ BitVec " + std::to_string(width) + ")";
+  std::string decls;
+  for (const char *name : {"pia.sdiv", "pia.srem", "pia.mul"})
+    decls += std::string("(declare-fun ") + name + " (" + bv + " " + bv + ") " +
+             bv + ")\n";
+  return decls + out;
+}
+
+// Decides one goal in a Z3 context of its own, so jobs can run on any
+// thread. The rlimit makes the result independent of which thread, and of
+// how busy the machine is.
+void solveInContext(const Goal &job, const Options &options, Verdict &out,
+                    Stats &js) {
+  if (!job.encoded) {
+    out.proved = false;
+    out.method = "the goal could not be encoded";
+    return;
+  }
+  const Query &q = *job.query;
+  z3::context ctx;
+  z3::params p(ctx);
+  p.set("timeout", options.timeoutMs);
+  if (options.rlimit)
+    p.set("rlimit", options.rlimit);
+  std::optional<z3::solver> made;
+  try {
+    made.emplace(solverFor(ctx, job.strategy));
+  } catch (const std::exception &e) {
+    out.proved = false;
+    out.method = std::string("the solver strategy is invalid: ") + e.what();
+    return;
+  }
+  z3::solver &full = *made;
+  full.set(p);
+  // What a finished query spent, added to the goal's totals.
+  auto charge = [&](SolverCost spent) {
+    js.cost += spent.rlimit;
+    js.clauses += spent.clauses;
+    return spent;
+  };
+  // A proof's counts, reported with reportCost.
+  auto report = [&](SolverCost spent) {
+    if (!options.reportCost)
+      return;
+    out.cost = spent.rlimit;
+    out.clauses = spent.clauses;
+  };
+  try {
+    full.from_string(job.script->c_str());
+  } catch (const z3::exception &e) {
+    out.proved = false;
+    out.method = std::string("the solver rejected the query: ") + e.msg();
+    return;
+  }
+  z3::solver sliced = solverFor(ctx, job.strategy);
+  sliced.set(p);
+  z3::solver *first = &full;
+  // A query with theory axioms is solved with each axiom tracked, so the
+  // proof's unsat core says which axioms it used (ADR 0036). Only those
+  // queries: every other one is solved exactly as before.
+  // The query is solved as it is first, since tracking slows the search
+  // for a counterexample; only a proof is solved again, tracked, for its
+  // core. That second run is the cost of knowing which axioms a goal used.
+  auto used = [&](z3::solver &solved, const Query &query) {
+    if (!options.trackAxioms) {
+      std::set<std::string> all(query.axioms.begin(), query.axioms.end());
+      all.insert(query.assumes.begin(), query.assumes.end());
+      return std::vector<std::string>(all.begin(), all.end());
+    }
+    if (std::unique_ptr<z3::solver> t = tracked(ctx, solved, query, p)) {
+      z3::params tp(ctx);
+      tp.set("timeout", std::min(options.timeoutMs, kTrackedTimeoutMs));
+      t->set(tp);
+      SolverCost before = solverCost(*t);
+      z3::check_result r = t->check();
+      // Only a finished solve counts: what one that ran out of time spent
+      // depends on the machine, and cost must not (ADR 0032).
+      if (r == z3::unsat) {
+        charge(solverCost(*t) - before);
+        return coreAxioms(*t);
+      }
+    }
+    std::set<std::string> all(query.axioms.begin(), query.axioms.end());
+    all.insert(query.assumes.begin(), query.assumes.end());
+    return std::vector<std::string>(all.begin(), all.end());
+  };
+  if (q.axioms.empty() &&
+      (options.slice == Options::Slice::On ||
+       (options.slice == Options::Slice::Auto && job.autoSlice))) {
+    z3::expr_vector as = full.assertions();
+    bool dropsDecl = false;
+    std::vector<unsigned> keep = sliceOf(as, &dropsDecl);
+    bool use =
+        options.slice == Options::Slice::On || (job.autoSlice && dropsDecl);
+    if (use && keep.size() < as.size()) {
+      for (unsigned i : keep)
+        sliced.add(as[i]);
+      first = &sliced;
+      js.sliced = true;
+    }
+  }
+  // Keyed by the whole query, so a goal proved either way is cached.
+  std::string key;
+  if (!options.cacheDir.empty()) {
+    key = goalHash(keyed(*job.script, job.strategy), options.rlimit);
+    SolverCost cost;
+    std::vector<std::string> core;
+    if (cacheLookup(options.cacheDir, key, cost, &core)) {
+      js.cached = true;
+      out.proved = true;
+      out.method = "smt";
+      report(cost);
+      out.axiomsUsed = core;
+      return;
+    }
+  }
+  js.solved = true;
+  z3::check_result result = z3::unknown;
+  // With a model, the goal is first tried in the model's witness copy of
+  // its function (ADR 0036). There everything is concrete, so the solver
+  // decides it quickly, and a counterexample there is one to the axioms
+  // too, since the model meets them: the goal fails without the queries
+  // over the axioms, whose quantifiers can keep a solver looking for a
+  // model for a long time. If the witness holds, the axioms decide.
+  const Query *answer = &q;
+  z3::solver witness = solverFor(ctx, job.strategy);
+  z3::solver *last = &full;
+  unsigned width = job.width;
+  if (job.witness) {
+    witness.set(p);
+    try {
+      witness.from_string(job.witnessScript->c_str());
+      SolverCost before = solverCost(witness);
+      z3::check_result w = witness.check();
+      charge(solverCost(witness) - before);
+      // A witness query that stopped unfolding at the fuel is not
+      // complete: its model may give a recursive spec function a value
+      // its definition does not, so it is not a counterexample (#188).
+      if (w == z3::sat && !job.witness->truncated) {
+        answer = job.witness;
+        last = &witness;
+        result = z3::sat;
+        width = job.witnessWidth;
+        out.answer = Answer::Witness;
+      }
+    } catch (const z3::exception &) {
+    }
+  }
+  // Division and multiplication are first replaced by uninterpreted
+  // functions, which bit-blast to nothing: a goal that follows from the
+  // division facts and the rest of the query alone (a quotient fits its
+  // type, a remainder is below the divisor) is proved without encoding a
+  // divider or a multiplier, which is costly, and whose cost Z3 does not
+  // reproduce exactly from one run to the next. Any function is a model of
+  // an uninterpreted one, the real ones included, so unsat here is a
+  // proof. Anything else is decided by the exact query below, which also
+  // gives every counterexample. The attempt has a small budget of its own.
+  if (last != &witness && q.axioms.empty() && q.assumes.empty() &&
+      first == &full) {
+    std::string abstracted = abstractArithmetic(*job.script, width);
+    // In a context of its own, so the exact query's terms, and with them
+    // its search, are the same whether or not this ran first.
+    if (!abstracted.empty())
+      try {
+        z3::context actx;
+        z3::solver abs = solverFor(actx, job.strategy);
+        z3::params ap(actx);
+        ap.set("timeout", options.timeoutMs);
+        ap.set("rlimit",
+               static_cast<unsigned>(options.rlimit
+                                         ? std::min<unsigned long long>(
+                                               options.rlimit, kAbstractRlimit)
+                                         : kAbstractRlimit));
+        abs.set(ap);
+        abs.from_string(abstracted.c_str());
+        SolverCost before = solverCost(abs);
+        z3::check_result r = abs.check();
+        SolverCost spent = charge(solverCost(abs) - before);
+        if (r == z3::unsat) {
+          out.proved = true;
+          out.method = "smt";
+          report(spent);
+          if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
+            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed);
+          return;
+        }
+      } catch (const z3::exception &) {
+      }
+  }
+  // A quantifier-free nonlinear goal is next given to Z3's int-blasting
+  // solver (ADR 0066). Bit-blasting a 68- or 132-bit multiplier is what
+  // times out on goals such as `a <= b ==> a * c <= b * c`, while the same
+  // goal over integers is decided by nonlinear integer arithmetic in
+  // milliseconds. The translation is exact, both ways, so unsat is a proof.
+  // On sat or unknown the bit-blaster below decides as before, and gives the
+  // counterexample. Goals with a strategy of their own, theory axioms,
+  // assumptions or quantifiers are left to the bit-blaster.
+  if (last != &witness && options.intBlast && job.strategy.empty() &&
+      q.axioms.empty() && q.assumes.empty() && first == &full &&
+      canIntBlast(*job.script))
+    try {
+      // In a context of its own, as for the abstract attempt above.
+      z3::context ictx;
+      // Ground applications of uninterpreted functions, such as opaque spec
+      // functions (ADR 0063), stall int-blasting, so Ackermann's reduction
+      // first replaces them with constants and the facts that equal
+      // arguments give equal results.
+      z3::solver blast =
+          (z3::tactic(ictx, "ackermannize_bv") & z3::tactic(ictx, "smt"))
+              .mk_solver();
+      z3::params ip(ictx);
+      ip.set("timeout", options.timeoutMs);
+      ip.set("rlimit", static_cast<unsigned>(
+                           options.rlimit ? std::min<unsigned long long>(
+                                                options.rlimit, kIntBlastRlimit)
+                                          : kIntBlastRlimit));
+      // 2 is int-blasting; the `smt` tactic is needed, since the default
+      // solver for bit-vectors runs the bit-blasting tactic first.
+      ip.set("smt.bv.solver", 2u);
+      blast.set(ip);
+      blast.from_string(job.script->c_str());
+      SolverCost before = solverCost(blast);
+      z3::check_result r = blast.check();
+      SolverCost spent = charge(solverCost(blast) - before);
+      if (r == z3::unsat) {
+        js.intBlasted = true;
+        out.proved = true;
+        out.method = "smt";
+        report(spent);
+        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
+          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed);
+        return;
+      }
+    } catch (const z3::exception &) {
+    }
+  if (last != &witness)
+    try {
+      SolverCost before = solverCost(*first);
+      result = first->check();
+      SolverCost now = solverCost(*first);
+      SolverCost spent = charge(now - before);
+      if (result == z3::unsat) {
+        out.proved = true;
+        out.method = "smt";
+        report(spent);
+        if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
+          out.axiomsUsed = used(full, q);
+        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
+          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed);
+        return;
+      }
+      if (first != &full) {
+        // The slice may have dropped an assumption the proof needs, such as
+        // a contradictory path condition: decide the whole query.
+        js.unsliced = true;
+        before = solverCost(full);
+        result = full.check();
+        spent = charge(solverCost(full) - before);
+        if (result == z3::unsat) {
+          out.proved = true;
+          out.method = "smt";
+          report(spent);
+          if (!q.assumes.empty())
+            out.axiomsUsed = used(full, q);
+          if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
+            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed);
+          return;
+        }
+      }
+    } catch (const z3::exception &e) {
+      out.proved = false;
+      out.method = std::string("the solver failed: ") + e.msg();
+      return;
+    }
+  // Not proved with the axioms the relevance closure chose: solve again
+  // with every axiom of the theories the goal mentions, and take the
+  // counterexample from that run, so a missing axiom never makes one up
+  // (ADR 0036, "Fallback on failure").
+  z3::solver fallback = solverFor(ctx, job.strategy);
+  if (job.fallback && last != &witness) {
+    out.fallback = true;
+    std::string fkey;
+    if (!options.cacheDir.empty()) {
+      fkey = goalHash(keyed(*job.fallbackScript, job.strategy), options.rlimit);
+      SolverCost cost;
+      std::vector<std::string> core;
+      if (cacheLookup(options.cacheDir, fkey, cost, &core)) {
+        js.cached = true;
+        out.proved = true;
+        out.method = "smt";
+        report(cost);
+        out.axiomsUsed = core;
+        return;
+      }
+    }
+    fallback.set(p);
+    try {
+      fallback.from_string(job.fallbackScript->c_str());
+      SolverCost before = solverCost(fallback);
+      result = fallback.check();
+      SolverCost spent = charge(solverCost(fallback) - before);
+      if (result == z3::unsat) {
+        out.proved = true;
+        out.method = "smt";
+        report(spent);
+        out.axiomsUsed = used(fallback, *job.fallback);
+        if (!fkey.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
+          cacheStore(options.cacheDir, fkey, spent, &out.axiomsUsed);
+        return;
+      }
+    } catch (const z3::exception &e) {
+      out.proved = false;
+      out.method = std::string("the solver failed: ") + e.msg();
+      return;
+    }
+    answer = job.fallback;
+    last = &fallback;
+    out.answer = Answer::Fallback;
+  }
+  // The caller says why, from the answer's query: fuel, an opaque
+  // function (#188, ADR 0063).
+  out.undecided = true;
+  if (result == z3::unknown) {
+    out.proved = false;
+    out.method = "the solver gave up: " + last->reason_unknown();
+    return;
+  }
+  out.proved = false;
+  out.method = "counterexample";
+  // Reading the model back is the one call into Z3 a goal makes outside a
+  // handler of its own. PIA_SOLVER_FAULT=model makes Z3 raise an error
+  // here, so tests/verify/solver_failure.pia can show that piac reports it
+  // as a failed goal rather than ending.
+  static const bool injectFault = [] {
+    const char *fault = std::getenv("PIA_SOLVER_FAULT");
+    return fault && llvm::StringRef(fault) == "model";
+  }();
+  if (injectFault) {
+    // A Boolean is not a numeral: Z3 rejects it with an error of its own.
+    Z3_get_numeral_decimal_string(ctx, ctx.bool_val(true), 0);
+    ctx.check_error();
+  }
+  z3::model m = last->get_model();
+  auto value = [&](const Symbol &d) -> std::string {
+    const char *name = d.exported.c_str();
+    if (d.sort == Sort::Uninterpreted) {
+      // A value of a theory's sort: Z3 names the model's elements, such as
+      // `Lip.layer!val!0`; two names that differ are different values.
+      for (unsigned i = 0; i < m.num_consts(); ++i)
+        if (m.get_const_decl(i).name().str() == d.exported)
+          return recValue(m.get_const_interp(m.get_const_decl(i)));
+      return "any";
+    }
+    if (d.sort == Sort::F32 || d.sort == Sort::F64) {
+      // A float is its bits (Encoder::floatSemantics): read back as one.
+      bool f32 = d.sort == Sort::F32;
+      z3::expr v = m.eval(ctx.bv_const(name, f32 ? 32 : 64),
+                          /*model_completion=*/true);
+      uint64_t bits = 0;
+      if (!v.is_numeral_u64(bits))
+        return v.to_string();
+      // The caller prints it as a float, which needs the front end's
+      // formatting.
+      return std::to_string(bits);
+    }
+    z3::expr c = d.sort == Sort::Bool   ? ctx.bool_const(name)
+                 : d.sort == Sort::Int  ? ctx.int_const(name)
+                 : d.sort == Sort::Real ? ctx.real_const(name)
+                                        : ctx.bv_const(name, width);
+    z3::expr v = m.eval(c, /*model_completion=*/true);
+    if (d.sort == Sort::Bool)
+      return v.is_true() ? "true" : "false";
+    if (d.sort == Sort::Int)
+      return v.get_decimal_string(0);
+    if (d.sort == Sort::Real) {
+      // A rational as n/d; an irrational root of a nonlinear model as a
+      // decimal approximation.
+      if (v.is_numeral())
+        return Z3_get_numeral_string(ctx, v);
+      if (v.is_algebraic())
+        return "~" + v.get_decimal_string(6);
+      return v.to_string();
+    }
+    return signedDecimal(v.get_decimal_string(0), width);
+  };
+  for (const Symbol &d : answer->symbols)
+    out.values.push_back(value(d));
+}
+
+// Z3 reports an internal error, such as an assertion of its own that
+// fails (#371), as an exception, and so do the calls that read a
+// counterexample back from its model. One that escaped a solver thread
+// would end piac with no report, so the goal fails with Z3's message.
+void solve(const Goal &job, const Options &options, Verdict &out, Stats &js) {
+  try {
+    solveInContext(job, options, out, js);
+  } catch (const z3::exception &e) {
+    out.proved = false;
+    out.method = std::string("the solver failed: ") + e.msg();
+    out.values.clear();
+  }
+}
+
+// What a goal FPL proved may rest on: any `assume` its query asserts. FPL
+// reads no quantified axiom.
+std::vector<std::string> fplPremises(const Query &q) {
+  std::set<std::string> assumed(q.assumes.begin(), q.assumes.end());
+  return std::vector<std::string>(assumed.begin(), assumed.end());
+}
+
+// The Presburger stage, then Z3 (ADR 0020). With --presburger-check, Z3
+// solves a goal FPL proved as well, and a counterexample from Z3 fails it:
+// the two decision procedures must agree.
+void solveStaged(const Goal &job, const Options &options, Verdict &out,
+                 Stats &js) {
+  const Query &q = *job.query;
+  // A goal whose query asserts an `assume` goes to Z3, whose unsat core
+  // says whether the proof rests on it (ADR 0098): FPL would have to
+  // report every `assume` it was given.
+  if (!q.assumes.empty() && options.trackAxioms) {
+    solve(job, options, out, js);
+    return;
+  }
+  // The proof cache first: a goal FPL proved before is proved again
+  // without the search, and one Z3 proved goes to Z3's own lookup.
+  std::string key;
+  if (!options.cacheDir.empty() && !options.presburgerCheck) {
+    key = goalHash(keyed(*job.script, job.strategy), options.rlimit);
+    SolverCost cost;
+    bool byFpl = false;
+    if (cacheLookup(options.cacheDir, key, cost, nullptr, &byFpl)) {
+      if (!byFpl) {
+        solve(job, options, out, js);
+        return;
+      }
+      js.cached = true;
+      out.proved = true;
+      out.method = "presburger";
+      out.cost = 0;
+      out.axiomsUsed = fplPremises(q);
+      return;
+    }
+  }
+  bool proved = q.fpl.kind == presburger::Result::Kind::Proved;
+  if (!proved && q.fplProblem)
+    proved = presburger::solve(*q.fplProblem).kind ==
+             presburger::Result::Kind::Proved;
+  if (!proved) {
+    solve(job, options, out, js);
+    return;
+  }
+  js.presburger = true;
+  if (options.presburgerCheck) {
+    solve(job, options, out, js);
+    if (!out.proved && out.method == "counterexample") {
+      out.method = "Presburger proved it, but Z3 found a counterexample";
+      return;
+    }
+  }
+  out.proved = true;
+  out.method = "presburger";
+  out.cost = 0;
+  out.values.clear();
+  out.axiomsUsed = fplPremises(q);
+  if (!key.empty())
+    cacheStore(options.cacheDir, key, SolverCost(), nullptr,
+               /*presburger=*/true);
+}
+
+} // namespace pia::verify::solve

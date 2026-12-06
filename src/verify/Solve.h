@@ -1,0 +1,175 @@
+// The solving half of the verifier (ADR 0115): given a goal's queries as
+// SMT-LIB text, decide it with the Presburger stage and Z3, and say how.
+//
+// This library reads no MLIR the front end makes and depends on no part of
+// it (//src/verify:solve_deps_test checks that), so the same code can run
+// in piac, which encodes and solves in one process, and in pia-solve, which
+// decides goal files that piac encoded (ADR 0115, decision 2). Everything a
+// verdict depends on is in a Goal or in Options.
+
+#ifndef PIA_VERIFY_SOLVE_H
+#define PIA_VERIFY_SOLVE_H
+
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "verify/Presburger.h"
+#include "z3++.h"
+#include "llvm/ADT/StringRef.h"
+
+namespace pia::verify::solve {
+
+// What the encoder prefixes the names of recursive values' datatypes and
+// buffers with (ADR 0047); a counterexample prints them by constructor.
+constexpr llvm::StringLiteral kRecPrefix = "rec.";
+
+// The wall-clock budget of the tracked solve that finds which axioms a
+// proof used (ADR 0036). See Solve.cpp.
+constexpr unsigned kTrackedTimeoutMs = 10000;
+
+struct Options {
+  unsigned timeoutMs = 10000; // per query, wall clock
+  unsigned rlimit = 0;
+  bool reportCost = false;
+  enum class Slice { Auto, On, Off };
+  Slice slice = Slice::Auto;
+  std::string cacheDir; // the proof cache (ADR 0032), or empty
+  bool trackAxioms = true;
+  bool intBlast = true;
+  bool presburgerCheck = false;
+};
+
+// The sort of a symbol a counterexample reports.
+enum class Sort { BitVector, Bool, Int, Real, Uninterpreted, F32, F64 };
+
+// A symbol of a query whose value a counterexample reports, by the name
+// the query declares it with.
+struct Symbol {
+  std::string exported;
+  Sort sort;
+};
+
+// One query of a goal: everything solving reads besides its text.
+struct Query {
+  // The query with no assertion names, for tracking unsat cores; empty
+  // when nothing is tracked.
+  std::string plain;
+  // The symbols a counterexample reports, in the order it reports them.
+  std::vector<Symbol> symbols;
+  bool truncated = false;           // an unfolding stopped at the fuel
+  std::vector<std::string> axioms;  // the axioms it was given
+  std::vector<std::string> assumes; // the `assume`s it asserts
+  // A generic's proof over sorts (ADR 0043): which axioms it used is not
+  // reported, and the query is solved once.
+  bool genericProof = false;
+  // The axiom and premise assertions, by their index among the query's
+  // assertions, and how many assertions there are: for unsat cores.
+  std::map<unsigned, std::string> axiomAsserts;
+  std::map<unsigned, std::string> premiseAsserts;
+  unsigned asserts = 0;
+  // The Presburger stage (ADR 0020): its translation of the query, or,
+  // when the translation already decided it, the verdict.
+  std::shared_ptr<const presburger::Problem> fplProblem;
+  presburger::Result fpl;
+};
+
+// A goal to decide: its query, and the fallback and witness queries the
+// encoder made for it, with the declarations and assertions of each.
+// Nothing here is owned: the encoder (or a goal file's reader) keeps the
+// queries alive while the goal is solved.
+struct Goal {
+  bool encoded = false; // false: the goal could not be encoded
+  const Query *query = nullptr;
+  const std::string *script = nullptr;
+  unsigned width = 0;
+  bool autoSlice = false; // in a function with a buffer of records
+  // With theories: the query with every axiom of the theories it uses,
+  // solved when the relevance closure's query is not proved (ADR 0036).
+  const Query *fallback = nullptr;
+  const std::string *fallbackScript = nullptr;
+  // The goal in a model's witness copy of its function: a counterexample
+  // there is a real one, since the model meets the axioms.
+  const Query *witness = nullptr;
+  const std::string *witnessScript = nullptr;
+  unsigned witnessWidth = 0;
+  // `@solver(...)`: the Z3 strategy, or empty for Z3's default.
+  std::string strategy;
+};
+
+// Which query a failed goal's counterexample comes from.
+enum class Answer { Goal, Fallback, Witness };
+
+struct Verdict {
+  bool proved = false;
+  // "presburger" or "smt" when proved, else why not: "counterexample",
+  // "the solver gave up: ...", "the solver failed: ...".
+  std::string method;
+  unsigned long long cost = 0, clauses = 0; // with Options::reportCost
+  std::vector<std::string> axiomsUsed;
+  bool fallback = false; // solved again with every axiom
+  Answer answer = Answer::Goal;
+  // Every query was tried and none proved the goal: it has a
+  // counterexample, or the solver gave up.
+  bool undecided = false;
+  // A counterexample's values, one for each of the answer's symbols. A
+  // float is its bits, as a decimal number, when the model gives them.
+  std::vector<std::string> values;
+};
+
+// What deciding one goal did, summed over the goals by the caller.
+struct Stats {
+  bool solved = false, cached = false, sliced = false, unsliced = false;
+  bool intBlasted = false;
+  bool presburger = false; // FPL proved it (ADR 0020)
+  unsigned long long cost = 0;
+  unsigned long long clauses = 0; // ADR 0113
+};
+
+// Decides a goal with Z3 (and the proof cache).
+void solve(const Goal &goal, const Options &options, Verdict &out,
+           Stats &stats);
+// The Presburger stage, then solve().
+void solveStaged(const Goal &goal, const Options &options, Verdict &out,
+                 Stats &stats);
+
+// Z3's two deterministic counts of a solve (ADR 0113).
+struct SolverCost {
+  unsigned long long rlimit = 0, clauses = 0;
+  SolverCost operator-(const SolverCost &o) const {
+    return {rlimit - o.rlimit, clauses - o.clauses};
+  }
+};
+SolverCost solverCost(z3::solver &solver);
+unsigned long long rlimitCount(z3::solver &solver);
+
+// The declarations and assertions of a query, without `(check-sat)`.
+std::string scriptOf(const std::string &smtlib);
+// What is hashed for the proof cache: the script and its strategy.
+std::string keyed(const std::string &script, const std::string &strategy);
+
+// The proof cache (ADR 0032).
+std::string goalHash(const std::string &query, unsigned long long rlimit);
+std::string cachePath(const std::string &cacheDir, const std::string &key);
+bool cacheLookup(const std::string &cacheDir, const std::string &key,
+                 SolverCost &cost, std::vector<std::string> *core = nullptr,
+                 bool *presburger = nullptr);
+void cacheStore(const std::string &cacheDir, const std::string &key,
+                SolverCost cost, const std::vector<std::string> *core = nullptr,
+                bool presburger = false);
+
+// The solver for `q` with each axiom (and, with `premises`, each premise)
+// tracked, for an unsat core; null when it cannot be built.
+std::unique_ptr<z3::solver> tracked(z3::context &ctx, z3::solver &parsed,
+                                    const Query &q, const z3::params &p,
+                                    bool premises = false);
+// The distinct axioms an unsat core names, in a stable order.
+std::vector<std::string> coreAxioms(z3::solver &s);
+
+// Whether `script` is eligible for Z3's int-blasting solver (ADR 0066).
+bool canIntBlast(const std::string &script);
+
+} // namespace pia::verify::solve
+
+#endif // PIA_VERIFY_SOLVE_H
