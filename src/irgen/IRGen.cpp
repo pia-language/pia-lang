@@ -7314,6 +7314,11 @@ class Gen {
         if (j == i || !holdsBuffer(operands[j].getType()) ||
             lent(sig.params[i], sig.params[j]))
           continue;
+        // Codegen erases a spec parameter and its argument (ADR 0058), so
+        // spec state shares no storage with a buffer code passes; a spec
+        // snapshot of a buffer is a value, not a view of it (#976).
+        if (sig.params[i].spec != sig.params[j].spec)
+          continue;
         // Each pair once, when both may be written.
         if (j < i && mayWriteThrough(sig.params[j]))
           continue;
