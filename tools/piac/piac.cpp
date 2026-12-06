@@ -104,6 +104,11 @@
 //                                   version and the solver's (ADR 0073)
 //   piac --solver-signature         print the SHA-256 of the pia-solve built
 //                                   with this piac (ADR 0115)
+//   piac --emit=goals -o DIR f.pia  --verify, but write each SMT goal to
+//                                   DIR as a goal file named by its SHA-256
+//                                   instead of solving it (ADR 0115)
+//   piac --solve -o DIR GOALS...    decide goal files as pia-solve does,
+//                                   writing a .verdict for each to DIR
 //   piac migrate [--from=V] [--check] file...
 //                                   rewrite old forms to new ones and list
 //                                   what needs a person, then prove each
@@ -179,6 +184,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
 #include "pia-solve/Signature.h"
+#include "verify/GoalFile.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/LLVMContext.h"
@@ -220,6 +226,10 @@ int usage() {
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
+         "       piac --emit=goals -o <dir> <file.pia>, with --verify's "
+         "options\n"
+         "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] -o <dir> "
+         "<file.goal | dir>...\n"
          "       piac migrate [--from=<version>] [--check] <file>...\n"
          "       piac --emit=interface -o <dir> <file.pia>\n"
          "       piac --emit=lean [-o <Statements.lean>] <file.pia>\n"
@@ -1654,6 +1664,18 @@ int main(int argc, char **argv) {
       std::cout << pia::solver::signature() << "\n";
       return 0;
     }
+  // Goal files, decided by the solving code pia-solve is built from, with
+  // the signature of the pia-solve built with this piac.
+  for (int i = 1; i < argc; ++i)
+    if (std::string_view(argv[i]) == "--solve") {
+      std::vector<std::string> args;
+      for (int j = 1; j < argc; ++j)
+        if (j != i)
+          args.push_back(argv[j]);
+      int status = pia::verify::solve::solveCommand("piac", args,
+                                                    pia::solver::signature());
+      return status == 2 && args.size() < 3 ? usage() : status;
+    }
 #endif
 #ifndef PIA_NO_MLIR
   for (int i = 1; i < argc; ++i)
@@ -1715,7 +1737,7 @@ int main(int argc, char **argv) {
         arg == "--emit=core" || arg == "--emit=llvm" || arg == "--emit=asm" ||
         arg == "--emit=obj" || arg == "--emit=bc" ||
         arg == "--emit=interface" || arg == "--emit=msl" ||
-        arg == "--emit=spirv" || arg == "--emit=lean")
+        arg == "--emit=spirv" || arg == "--emit=lean" || arg == "--emit=goals")
       mode = arg;
     else if (arg.rfind("--lean-receipt=", 0) == 0) {
       if (arg.size() == 15)
@@ -1926,6 +1948,17 @@ int main(int argc, char **argv) {
   pia::piac::stats::Writer statsWriter;
   if (!statsPath.empty())
     pia::piac::stats::enable(statsPath);
+  // `--emit=goals` is --verify that writes each SMT goal to the output
+  // directory instead of solving it (ADR 0115).
+  std::string goalsDir;
+  if (mode == "--emit=goals") {
+    if (output.empty())
+      return usage();
+    goalsDir = output;
+    output.clear();
+    mode = "--verify";
+    verify = true;
+  }
   if (verify && mode.empty()) mode = "--verify";
   if (verify && mode != "--verify" && mode != "--emit=mlir") return usage();
   if (mode.empty() || file.empty()) return usage();
@@ -2300,6 +2333,16 @@ int main(int argc, char **argv) {
                   << pia::verify::solverVersion() << "\n";
         options.cacheDir.clear();
       }
+      // Goal files are what is cached, by their names (ADR 0115), so the
+      // proof cache is not read: a goal it held would have no file.
+      if (!goalsDir.empty()) {
+        if (std::error_code ec = llvm::sys::fs::create_directories(goalsDir)) {
+          std::cerr << "piac: " << goalsDir << ": " << ec.message() << "\n";
+          return 2;
+        }
+        options.goalsDir = goalsDir;
+        options.cacheDir.clear();
+      }
       options.intBlast = intBlast;
       options.presburger = presburger;
       options.presburgerCheck = presburgerCheck;
@@ -2504,7 +2547,13 @@ int main(int argc, char **argv) {
         // A skipped goal is not proved, so it fails verification too unless
         // --allow-unproved accepts it, as it does for codegen.
         size_t allowed = 0;
-        size_t unproved = unaccepted(outcomes, allowUnproved, allowed).size();
+        // With --emit=goals, a goal written to its file is pia-solve's to
+        // decide, not unproved.
+        std::vector<pia::verify::Outcome> undecided;
+        for (const pia::verify::Outcome &o : outcomes)
+          if (o.goalFile.empty())
+            undecided.push_back(o);
+        size_t unproved = unaccepted(undecided, allowUnproved, allowed).size();
         if (!failed && unproved > 0)
           std::cerr << "piac: error: " << obligations(unproved)
                     << " not proved; accept specific ones with "

@@ -59,3 +59,28 @@ sh_test(
         "//tools/piac",
     ],
 )
+
+# Goal files and verdicts (ADR 0115, step 3): the same goal files on 1 and
+# 4 threads, the same verdicts from pia-solve and piac --solve, and
+# verdicts that agree with piac --verify.
+sh_test(
+    name = "goal_files_test",
+    size = "small",
+    srcs = ["goal_files_test.sh"],
+    args = [
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-solve)",
+        "$(rootpath //tests/verify:bits.pia)",
+        "$(rootpath //tests/verify:loops.pia)",
+        "$(rootpath //tests/verify:soft_failure.pia)",
+        "$(rootpath //tests/verify:theory_closure.pia)",
+    ],
+    data = [
+        ":pia-solve",
+        "//tests/verify:bits.pia",
+        "//tests/verify:loops.pia",
+        "//tests/verify:soft_failure.pia",
+        "//tests/verify:theory_closure.pia",
+        "//tools/piac",
+    ],
+)

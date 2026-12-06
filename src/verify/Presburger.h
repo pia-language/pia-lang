@@ -74,6 +74,11 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block,
                                        const Limits &limits = {});
 Result solve(const Problem &problem);
 
+// A problem as text and back (ADR 0115), for goal files. deserialize()
+// returns null for text serialize() did not write.
+std::string serialize(const Problem &problem);
+std::shared_ptr<const Problem> deserialize(llvm::StringRef text);
+
 } // namespace pia::verify::presburger
 
 #endif // PIA_VERIFY_PRESBURGER_H

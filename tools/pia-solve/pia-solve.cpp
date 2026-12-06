@@ -8,8 +8,10 @@
 //
 //   pia-solve --signature   the SHA-256 of this binary, measured now
 //   pia-solve --version     the solver signature and Z3's version
-//
-// Deciding goal files comes with `piac --emit=goals` (ADR 0115, step 3).
+//   pia-solve [--jobs=N] [--solver-timeout=MS] -o <dir> <goals>...
+//                           decide each goal file `piac --emit=goals`
+//                           wrote (a `.goal` file or a directory of them),
+//                           writing `<name>.verdict` to <dir>
 
 #include <array>
 #include <cstdio>
@@ -17,6 +19,9 @@
 #include <string>
 #include <string_view>
 
+#include <vector>
+
+#include "verify/GoalFile.h"
 #include "z3++.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
@@ -44,23 +49,29 @@ std::string measure(const char *argv0) {
 int usage() {
   std::cerr << "usage: pia-solve --signature\n"
                "       pia-solve --version\n"
-               "Deciding goal files comes with `piac --emit=goals` "
-               "(ADR 0115, step 3).\n";
+               "       pia-solve [--jobs=<n>] [--solver-timeout=<ms>] -o <dir> "
+               "<file.goal | dir>...\n";
   return 2;
 }
 
 } // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 2)
+  if (argc < 2)
     return usage();
   std::string_view arg = argv[1];
-  if (arg != "--signature" && arg != "--version")
-    return usage();
+  bool query = argc == 2 && (arg == "--signature" || arg == "--version");
   std::string signature = measure(argv[0]);
   if (signature.empty()) {
     std::cerr << "pia-solve: cannot read its own executable\n";
     return 1;
+  }
+  if (!query) {
+    // Its verdicts carry the signature it measured, which is the one piac
+    // was built with when this binary is the one piac's build made.
+    std::vector<std::string> args(argv + 1, argv + argc);
+    int status = pia::verify::solve::solveCommand("pia-solve", args, signature);
+    return status == 2 && args.size() < 3 ? usage() : status;
   }
   if (arg == "--signature") {
     std::cout << signature << "\n";
