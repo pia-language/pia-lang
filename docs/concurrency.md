@@ -1,6 +1,6 @@
 # Coroutines, tasks and race freedom
 
-Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)). Nothing here is implemented yet. Code blocks show designed syntax.
+Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)); section 1 proposed anew 2026-12-06 ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)): coroutines on stacks of their own, proved big enough, instead of stackless frames. Nothing here is implemented yet. Code blocks show designed syntax.
 
 [ADR 0014](adr/0014-concurrency-model.md) made Pia concurrent by default, with `spread` loops, collectives, task graphs and futures. It settled one question about safety: tiles are `moved` to workers, so they cannot race. This page designs the rest:
 
@@ -17,7 +17,7 @@ Each choice has a recommendation. The alternatives are below in each section.
 
 | # | Question | Recommendation |
 | --- | --- | --- |
-| 1 | Stackless coroutines or stackful green threads? | **Stackless**: compiler-built state machines with frames of known size. "Green threads" are tasks on a scheduler written in Pia |
+| 1 | Stackless coroutines or stackful green threads? | **Stackful, with proved stacks** ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)): each coroutine and task runs on a stack of its own, lent by a stack allocator and sized by a proved `stack` bound. The runtime holds the slots values pass through. "Green threads" are tasks on a scheduler written in Pia |
 | 2 | Structured or detached tasks? | **Structured**: a task handle is `@linear` and must be joined inside the `scope` that spawned it |
 | 3 | How is suspension visible? | **`@suspends` effect**, inferred inside a module and written in exported interfaces. Two keywords: `wait` and `yield` |
 | 4 | How is race freedom proved? | **Permissions first**: ownership and borrows in the type checker, disjointness by Presburger (FPL) and Z3, and the **model checker** only for what types cannot express (the primitives themselves, protocols, deadlock) |
@@ -26,7 +26,7 @@ Each choice has a recommendation. The alternatives are below in each section.
 | 7 | How are deadlocks in channel communication (CSP) found? | **A deadlock goal for every scope**: a forest-shaped channel topology is proved by a lemma, protocols inferred per channel end are checked for compatibility and matched against proved patterns (pipeline, worker pool, request and reply), and the model checker searches the rest for any set of tasks blocked forever |
 | 8 | What does an unproved race or deadlock do? | **Compile error**, with the accesses or blocked tasks and a witness. `--allow-unproved=race:...` or `deadlock:...` accepts it, records it in the certificate as trusted, and recommends a TSan build |
 
-## 1. Coroutines: stackless
+## 1. Coroutines on stacks of their own
 
 A **coroutine** is a function that can suspend and later resume. A **task** is a coroutine that a scheduler runs. Pia's "green threads" are tasks: many of them run on a few OS worker threads.
 
@@ -38,21 +38,22 @@ There are two ways to build them:
 | Memory per task | the frame: a size known at compile time | a stack: guessed, grown, or segmented |
 | Calling a suspending function | only from another suspending one ("function colouring") | from anywhere |
 | Foreign code on the stack | never across a suspension | possible, and unsafe if foreign code keeps pointers into the stack |
-| For the verifier | every suspension point is a visible state; the frame is a value with a type | suspension hides inside any call; stack size is a proof goal Pia cannot discharge in general |
 
-**Recommendation: stackless.** It suits a language whose compiler must prove things:
+This page first chose stackless coroutines, because a stack's size was "a proof goal Pia cannot discharge in general". [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md) discharges it, so Pia's coroutines are stackful, and the size is not guessed, grown or segmented: it is proved.
 
-- **No stack-size guess.** A stackful task needs a stack big enough for its deepest call chain. Proving that bound is hard once there are function values, recursion or foreign calls, and an overflowed green-thread stack is exactly the kind of run-time failure Pia exists to remove. A stackless frame's size is computed by the compiler. A suspending function cannot recurse through a suspension except by `spawn`ing, which allocates the child frame explicitly.
-- **Suspension points are states.** The model checker (section 4) explores tasks as state machines whose transitions are the code between two suspension points. Stackless lowering produces exactly that machine. Module-state contracts ([ADR 0006](adr/0006-contracts-and-module-state.md)) and the protocol checker ([ADR 0014](adr/0014-concurrency-model.md)) read the same states.
-- **Borrows across suspension are checkable.** A frame that holds a borrow across `wait` is a value holding a borrow, and the ordinary borrow rules apply to it.
-- **Foreign code stays outside.** No foreign frame is ever suspended, so foreign code never sees a stack move or a thread change under it.
-- **Lowering exists.** LLVM's coroutine intrinsics (`llvm.coro.*`, switched-resume lowering) build the frame and elide its allocation when the coroutine does not outlive its caller. MLIR's `async` dialect lowers to them already.
+- **A stack is a lease from a stack allocator.** `Pia.Coro.stacks` is a freeing allocator ([ADR 0100](adr/0100-freeing-allocators.md)) over the default page heap. A coroutine's handle owns its stack as a `@linear` lease and gives it back when the coroutine finishes or is cancelled. Inside the stack, each call takes a frame from the top and its return gives it back. The stack never moves, so a borrow into a frame stays valid across a suspension.
+- **Its size is a proved bound.** `costs stack <= e` ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) bounds a function's deepest point in bytes, over spec constants `frame f`. Without recursion it is inferred; a recursive function states it over its `decreases` measure, as `height t * frame visit`. `make` and `spawn` evaluate the bound with the coroutine's arguments and take a block of that size, so a small generator gets a small block from a slab span and a deep recursion gets a stack sized for its input.
+- **The frame sizes are checked in the object.** piac reads each function's frame size from LLVM's code generator, walks the object's call graph (inlined code counts in the frame it was inlined into), and evaluates every proved bound with the measured frames. Signals run on a per-worker alternate stack, so they are never charged to a coroutine.
+- **The runtime holds the slots.** Values pass between stacks only through slots held by the runtime, outside every stack, as blocks of a pool that refines the same `Blocks` theory as the allocators. `resume g v` moves `v` in, `yield y x` moves `x` out, and each slot holds a value exactly once. The only references that cross stacks are loans with a proved end: a task borrowing from the scope that spawned it (which joins it), and a coroutine yielding a loan of its own memory, which ends at the next `resume`.
+- **The switch is a Pia function lowered per target** through `@lower`: it saves and loads the callee-saved registers and the stack pointer, about twenty instructions on x86_64 and on arm64, listed as a trusted lowering until it is proved against an ISA model.
+- **Foreign code runs on the worker's own stack.** A foreign call switches to the OS thread's stack and back, unless its extern states a trusted `@stack(n)`. No foreign frame is on a stack at a suspension.
+- **No colouring barrier.** A suspension can happen in any callee. `@suspends` is still inferred inside a module and written in exported interfaces, because the race proof and importers need to know where a function may suspend.
 
-The cost is colouring: a function that suspends can only be called by one that also suspends, or handed to a scheduler. Pia makes the colour cheap instead of hiding it (below). It also stays honest: the colour is a fact the verifier and importers need anyway.
+A coroutine whose stack bound is not proved is a compile error. `--allow-unproved=stack:<function>` accepts it, with a fixed stack behind a guard page, as a trust item.
 
 ### Syntax
 
-Two keywords, both single imperative words: `wait` suspends until a task or operation completes, and `yield` suspends a generator with a value. Everything else is library code.
+Two keywords, both single imperative words: `wait` suspends until a task or operation completes, and `yield y x` hands `x` to the yielder `y` and suspends. Everything else is library code.
 
 ```ocaml
 import Pia.Task { scope, spawn, join }
@@ -73,10 +74,21 @@ let read_exact (c : borrowed inout conn) (dst : borrowed out mutable [u8; n]) : 
   done;
   Ok ()
 
-(* A generator: yields each row, suspends between them. *)
-let rows (img : borrowed in [u8; w * h]) : gen<[u8; w]> =
-  for y in 0..h do yield img.[y * w .. (y + 1) * w] done
+(* A generator on its own stack: yields each key of a tree in order. The
+   recursion states its stack bound over its measure; make evaluates it for
+   t and takes a stack of that size. *)
+let rec visit (t : borrowed in tree) (y : borrowed inout yielder u32) : unit
+  costs stack <= height t * frame visit
+  decreases t
+= match t with
+  | Leaf -> ()
+  | Node (l, k, r) -> visit l y; yield y k; visit r y
+
+let keys (t : borrowed in tree) : result (coro u32 unit) oom =
+  Pia.Coro.make (let (y) => visit t y)
 ```
+
+`resume g` returns `Yielded k` or `Done ()`. The yield happens two calls deep in `visit`, which a stackless coroutine could not do without making `visit` itself a coroutine.
 
 ### Tasks are structured
 
@@ -127,7 +139,9 @@ The scheduler lives in `Pia.Task`, written in Pia over the core ([ADR 0023](adr/
 - **Queues**: a work-stealing deque per worker (Chase-Lev), written in Pia over `atomic<T>` and proved by the model checker (section 4).
 - **I/O**: `Pia.Io` wraps `kqueue`/`kevent` on macOS (epoll or io_uring on a later Linux port). A task that waits on a descriptor parks until `kevent` reports it ready.
 - **Timers**: a timer wheel driven by the same `kevent` call.
-- **Frames**: a task frame's size is known, and it comes from the allocator the scope was given. Allocators are explicit `@linear` values, so a scope takes one, as any allocating function does ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
+- **Stacks**: a task's stack is sized by its proved `stack` bound and lent by the stack allocator, from the default heap unless the scope is given another. Allocators are explicit `@linear` values ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
+- **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `sendable`; `spawn_local` keeps one on its worker. The deques' release and acquire order everything on a moved stack.
+- **Progress**: every segment between suspensions terminates, because every loop and recursion is proved to, and the run queues are first in, first out, so a runnable task is never starved. Bounds on a segment's length are opt-in `costs` clauses.
 - **Deterministic mode**: `Pia.Task.run_deterministic seed f` runs every task on one thread in an order chosen by `seed`. It is for tests, for replaying a counterexample trace from the model checker, and for the doc examples.
 
 `spread` and the collectives move onto the same scheduler. A `spread` loop is a `scope` that spawns one task per chunk, and a collective is a synchronisation operation among those tasks. There is one runtime, not a worker pool beside a task scheduler. Device placement ([ADR 0015](adr/0015-device-placement.md)) adds device queues: a GPU kernel is a task whose completion is a Metal event, and the buffers it uses are `moved` to it. Apple Silicon's unified memory means no copy, but ownership still moves, so the CPU cannot touch a buffer the GPU is writing.
@@ -399,10 +413,11 @@ The loader checks nothing new at run time. The concurrency facts are part of the
 
 | System | What Pia takes |
 | --- | --- |
-| Rust (`Send`, `Sync`, `Mutex<T>`, `thread::scope`, `async`) | ownership-based race freedom; locks that own data; scoped tasks; stackless coroutines |
-| C++20 coroutines, LLVM `llvm.coro.*` | the stackless lowering and frame elision |
+| Rust (`Send`, `Sync`, `Mutex<T>`, `thread::scope`, `async`) | ownership-based race freedom; locks that own data; scoped tasks |
+| Boost.Context, `ucontext`, Lua | a stack switch of a few instructions that saves the callee-saved registers |
+| AbsInt StackAnalyzer, `-fstack-usage`, Bound-T | stack bounds from frames and the call graph; Pia's proofs add what they lack, recursion measures and bounds on function references |
 | Trio, Kotlin, Swift structured concurrency | tasks joined inside the scope that started them |
-| Go, Erlang, Java virtual threads | the case for stackful green threads, and why Pia does not take it |
+| Go, Erlang, Java virtual threads | stackful green threads without colouring; Go's system stack for cgo calls. Pia proves the stack's size instead of growing or copying it |
 | Pony (reference capabilities) | race freedom from capabilities checked by the type system |
 | Chalice, VeriFast, Iris and RustBelt | lock invariants; the theory for proving primitives built from atomics |
 | Linux lockdep, Fuchsia lock levels | static lock ordering |
@@ -421,7 +436,7 @@ The order follows what the flagship demo needs, then general programs:
 
 1. **Race checks in the type checker**: `sendable` and `shareable`, task boundaries, module-level state. `spread` over `moved` tiles needs only this.
 2. **Disjointness goals** for concurrent slices and footprints, through FPL then Z3, with counterexamples.
-3. **Coroutine lowering**: `wait`, `yield`, `@suspends` inference, frames of known size, lowering to `llvm.coro.*`.
+3. **Coroutines on proved stacks** ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)): the `stack` counter, frame sizes checked in the object, the switch per target, the stack allocator and the runtime's slots, `wait`, `yield` and `@suspends` inference.
 4. **`Pia.Task`**: `scope`, `spawn`, `join`, the work-stealing scheduler, the deterministic mode, and moving `spread` onto it.
 5. **`Pia.Io`**: kqueue, timers, `offload` and `@blocking`.
 6. **`Pia.Sync` and `Pia.Chan`**: primitives as trusted wrappers first, with lock invariants, lock levels and `@acquires`.
