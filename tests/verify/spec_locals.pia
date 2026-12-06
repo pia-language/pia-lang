@@ -70,6 +70,20 @@ let last (a : u8) (b : u8) : u8
   assert (log.[0] = a);
   a
 
+(* A snapshot passed for a spec parameter is a value, which codegen erases
+   with the parameter, so it shares no storage with the buffer it copies
+   (#976). *)
+let bump (a : inout [u8; 4]) (spec was : [u8; 4]) : unit
+  requires a.[0] = was.[0] && was.[0] < 255
+  ensures a.[0] = was.[0] + 1
+= a.[0] <- a.[0] + 1
+
+let bump_snapshot (a : inout [u8; 4]) : unit
+  requires a.[0] < 255
+  ensures a.[0] = old (a.[0]) + 1
+= let spec was : [u8; 4] = a in
+  bump a was
+
 (* Expected report, in order.
 // CHECK: spec_locals.pia:16:5: proved: the loop invariant holds on entry [smt]
 // CHECK: spec_locals.pia:18:16: proved: the index is within bounds [presburger]
@@ -107,5 +121,11 @@ let last (a : u8) (b : u8) : u8
 // CHECK: spec_locals.pia:70:3: failed: the assertion holds
 // CHECK-NEXT: counterexample: a = {{-?[0-9]+}}, b = {{-?[0-9]+}}
 // CHECK: spec_locals.pia:66:3: proved: the postcondition holds [presburger]
-// CHECK: 34 proved, 1 failed, 0 skipped
+// CHECK: spec_locals.pia:79:12: proved: the index is within bounds [intervals]
+// CHECK: spec_locals.pia:79:18: proved: '+' does not overflow u8 [presburger]
+// CHECK: spec_locals.pia:79:3: proved: the index is within bounds [intervals]
+// CHECK: spec_locals.pia:78:3: proved: the postcondition holds [smt]
+// CHECK: spec_locals.pia:85:3: proved: the precondition of 'bump' holds [presburger]
+// CHECK: spec_locals.pia:83:3: proved: the postcondition holds [presburger]
+// CHECK: 40 proved, 1 failed, 0 skipped
 *)
