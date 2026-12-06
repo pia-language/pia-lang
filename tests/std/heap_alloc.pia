@@ -20,7 +20,7 @@
 (* The interface keeps take's and give's contracts.
 // IFACE: let take : (r : region) -> (h : inout mutable heap r) -> (n : usize) -> result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
 // IFACE: ensures (match result with | Ok b -> b.owner = h.id && len b.slot >= n | Err _ -> true)
-// IFACE: let give : (r : region) -> (h : inout mutable heap r) -> (b : moved mutable Pia.Mem.Pool.lease u8 r) -> unit
+// IFACE: let give : (r : region) -> (@keeps h : inout mutable heap r) -> (b : moved mutable Pia.Mem.Pool.lease u8 r) -> unit
 // IFACE: let typed = let (t : type) (r : region) => type { bytes : heap r }
 // IFACE: let take : (t : type) -> (r : region) -> (m : inout mutable typed t r) -> (n : usize) -> result (Pia.Mem.Pool.lease t r) Pia.Mem.Alloc.oom requires ready m
 *)

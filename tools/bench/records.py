@@ -19,6 +19,7 @@ tools/bench/goal.py treat every suite alike:
 
 prints the records as JSON Lines.
 """
+import fnmatch
 import json
 import os
 import subprocess
@@ -61,12 +62,23 @@ def split_id(ident):
     return parts[0], "/".join(parts[1:-1]), parts[-1]
 
 
+def tier_of(gates, suite, name, metric):
+    """A metric's tier for one name: a rule with `names` (a glob, such as
+    `*/pia/*`) gives its tier only to the names that match, and the rest
+    are report tier, so a suite can gate Pia's numbers and only report the
+    other languages' (ADR 0117)."""
+    r = rule(gates, suite, metric)
+    if "names" in r and not fnmatch.fnmatch(name, r["names"]):
+        return "report"
+    return r.get("tier", "report")
+
+
 def record(gates, suite, name, metric, value, host, commit):
     unit = UNITS.get(metric) or ("instructions" if metric.endswith("_instructions")
                                  else "ms" if metric.endswith("_ms") else "count")
     return {"suite": suite, "name": name, "metric": metric, "value": value,
             "unit": unit,
-            "tier": rule(gates, suite, metric).get("tier", "report"),
+            "tier": tier_of(gates, suite, name, metric),
             "host": host, "commit": commit}
 
 

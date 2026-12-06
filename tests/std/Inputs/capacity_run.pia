@@ -1,0 +1,20 @@
+(* Runs Pia.Mem.Capacity's capacity_for on the target it is built for,
+   linked by pia_binary: 0 when each size class gives the size it should,
+   by this target's line, page and caches, and otherwise the number of
+   the first wrong one. *)
+import Pia.Mem.Capacity.Capacities as C
+
+let checks (x : u8) : i32
+= let line = Target.cache_line in
+  let quarter = Target.l1d_bytes / 4 in
+  if C.capacity_for 0 <> line then 1
+  else if C.capacity_for 1 <> line then 2
+  else if C.capacity_for line <> line then 3
+  else if C.capacity_for (line + 1) <> 2 * line then 4
+  else if C.capacity_for quarter <> quarter then 5
+  else if C.capacity_for (quarter + 1) <> quarter + Target.page_size then 6
+  else if C.capacity_for Target.l2_bytes <> Target.l2_bytes then 7
+  else if C.capacity_for (Target.l2_bytes + 1) <> Target.l2_bytes + Target.l2_bytes / 8 then 8
+  else 0
+
+let main () : i32 = checks 0
