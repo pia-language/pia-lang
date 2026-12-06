@@ -23,6 +23,7 @@ exports_files([
     "BtreeRange.pia",
     "BtreeRebalance.pia",
     "BtreeSplit.pia",
+    "Capacity.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
     "Heap.pia",
@@ -84,6 +85,16 @@ pia_library(
         ":alloc",
         ":blocks",
     ],
+)
+
+# How big a buffer to take for n bytes, by the target's cache line, page
+# and caches (ADR 0114, section 1): tests/std/capacity.pia checks its
+# goals and proves code over it, and :capacity_run checks its sizes on
+# each target.
+pia_library(
+    name = "capacity",
+    src = "Capacity.pia",
+    target_compatible_with = PIA_TARGETS,
 )
 
 # What a container needs of an element to give back what it holds

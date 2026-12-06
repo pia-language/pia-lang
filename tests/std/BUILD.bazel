@@ -77,6 +77,7 @@ filegroup(
         "//lib/Pia/Mem:hash_map",
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:capacity",
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:slab",
@@ -197,6 +198,7 @@ lit_tests(
         "//lib/Pia/Mem:BtreeSplit.pia",
         "//lib/Pia/Mem:BtreeWalk.pia",
         "//lib/Pia/Mem:BtreeRange.pia",
+        "//lib/Pia/Mem:Capacity.pia",
         "//lib/Pia/Mem:HashMap.pia",
         "//lib/Pia/Mem:Heap.pia",
         "//lib/Pia/Mem:Map.pia",
@@ -652,6 +654,21 @@ sh_test(
     srcs = ["ascii_run_test.sh"],
     args = ["$(rootpath :ascii_run)"],
     data = [":ascii_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "capacity_run",
+    src = "Inputs/capacity_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Mem:capacity"],
+)
+
+sh_test(
+    name = "capacity_run_test",
+    srcs = ["capacity_run_test.sh"],
+    args = ["$(rootpath :capacity_run)"],
+    data = [":capacity_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

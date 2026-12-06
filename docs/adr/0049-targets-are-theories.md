@@ -86,8 +86,12 @@ Each target is a model of the theory, with each spec given its value:
 | `page_size` | 16384 | 4096 |
 | `cache_line` | 128 | 64 |
 | `vector_bits` | 128 (NEON) | 256 (AVX2 at `x86-64-v3`) |
+| `l1d_bytes` | 131072 (an M1 performance core) | 32768 (Haswell, the oldest `x86-64-v3` part) |
+| `l2_bytes` | 12582912 (the M1 performance cluster's shared L2) | 262144 (Haswell, per core) |
 
 `piac` proves that each model meets the axioms, as for any model ([ADR 0036](0036-library-theories.md)), so the theory is consistent by construction.
+
+**Amendment (2026-12-06, ADR 0114): the cache sizes.** `Pia.Target` also names `l1d_bytes`, one core's level 1 data cache, and `l2_bytes`, the level 2 cache one core sees, each on the target's smallest part, so a size chosen by them fits every machine the target runs on. Four axioms say what sizing needs of them, with constant divisors, which the solver decides cheaply in every query that names a cache fact: a line is 64 or 128 bytes (`line_sizes`) and a page 4, 16 or 64 KiB (`page_sizes`), as on every arm64 and x86_64 part; L1 data is between 16 KiB and 1 GiB and a whole 16 KiB (`l1d_lines`), so a quarter of it is whole lines; and L2 is above L1, at most 1 GiB, and a whole 64 KiB (`l2_pages`), so it is whole pages and lines. A first version stated the last two with the line and page as divisors, which made every query over the theory carry a remainder by a symbol and cost `tests/verify/target.pia` 17 times as much. [`Pia.Mem.Capacity`](../../lib/Pia/Mem/Capacity.pia) sizes buffers by them ([ADR 0114](0114-owned-strings-and-maps-that-give-back-what-they-hold.md), section 1). The full theory, as compiled into `piac`, is in [docs/theories.md](../theories.md).
 
 Code that needs a target's own value says so with `@target`:
 
