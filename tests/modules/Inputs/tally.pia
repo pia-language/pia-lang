@@ -1,0 +1,20 @@
+(* A spec function whose body calls its module's theory, over a buffer
+   (#964): importers inline `total`, so `Tally.count` in it must name
+   Lib.Tally's theory. *)
+module Lib.Tally : Tallies
+
+interface Tallies = sig
+  let theory Tally
+  let spec total : (l : [u8]) -> int{0..64}
+end
+
+let theory Tally = sig
+  let spec count : (l : [u8]) -> int{0..64}
+  let axiom count_small (l : [u8]) ensures count l <= 32
+end
+
+let model ones : Tally = struct
+  let spec count (l : [u8]) : int{0..64} = 1
+end
+
+let spec total (l : [u8]) : int{0..64} = Tally.count l

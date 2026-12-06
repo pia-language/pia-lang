@@ -1,0 +1,23 @@
+(* An imported spec function whose body calls a theory of its module
+   (#964). Lib.Tally's `total` is `Tally.count l`; the importer inlines it,
+   so the theory's name in it is the module's, `Lib.Tally.Tally.count`, and
+   the axiom over the buffer `l` applies here.
+// RUN: piac --emit=interface -o %t %S/Inputs/tally.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Lib.Tally.Tallies as T
+
+let lemma small (l : [u8]) : unit
+  ensures T.total l <= 32
+= ()
+
+(* The axiom says no more, so this fails. *)
+let lemma smaller (l : [u8]) : unit
+  ensures T.total l <= 31
+= ()
+
+(*
+// CHECK: theory_in_spec.pia:[[@LINE-10]]:3: proved: the postcondition holds
+// CHECK: theory_in_spec.pia:[[@LINE-6]]:3: failed: the postcondition holds
+// CHECK: 1 proved, 1 failed
+*)
