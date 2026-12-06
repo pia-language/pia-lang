@@ -1,8 +1,9 @@
 (* What spec state refuses (ADR 0058): code reading a spec local, as a
    value, as an argument or in a condition; a code buffer passed for a
    spec parameter the callee writes; a spec local that is not a fixed
-   array or has no type; `let spec` where everything is spec already; and
-   assigning a whole spec array.
+   array or has no type; `let spec` where everything is spec already;
+   assigning a whole spec array; and code reading a spec parameter, even
+   one whose type mentions a region.
 // RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
 *)
 
@@ -56,3 +57,10 @@ let whole (a : [u8; 4]) : unit
 *)
 let untyped (x : u8) : u8
 = let spec s = x in x
+
+(* A spec parameter whose type mentions a region stays spec (#968). *)
+let cell = let (r : region) => type { vals : borrowed(r) [u64]; n : u64 }
+
+(* CHECK: spec_local_errors.pia:[[@LINE+2]]:59: error: 'a' is spec state
+*)
+let held (r : region) (spec a : cell r) (b : u64) : u64 = a.n + b
