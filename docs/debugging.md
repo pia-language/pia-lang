@@ -53,6 +53,8 @@ In Bazel, `pia_binary(name = "shapes", src = "shapes.pia")` does both.
 
 On macOS, run `dsymutil shapes` to collect the debug info into `shapes.dSYM`, which lldb finds beside the binary. In Bazel, `bazel build -c dbg` passes `-g -O0` to `pia_library`, `pia_link` and `pia_object`, as it does `-g` for C and C++. `-g` never changes the code: at `-O3` the instructions are the same with and without it.
 
+A generic function from an imported module is compiled into the importer, once for each set of type arguments, as `Pia.Mem.Vec.push<u32>`. Its lines are those of the module that wrote it: a breakpoint on a line of `Vec.pia` stops in every instance, and the debugger steps through the generic's own source, also where it was inlined. The interface artifact records where each exported definition was written, as an `@source` line (`docs/abi.md`), with the path piac was given when it made the interface. A relative path is found from the directory the importer was compiled in, which in Bazel is the workspace root for both.
+
 ## gdb
 
 Start it with `gdb ./shapes`.

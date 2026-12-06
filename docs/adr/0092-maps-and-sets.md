@@ -179,3 +179,13 @@ The flat sparse tables are `Pia.Mem.SparseHash` (`lib/Pia/Mem/SparseHash.pia`), 
 - **Blocks proved live and apart.** `laid` says each nonempty group's block fits its count and no two blocks share a slot, and `owned` that each is live in the slab's heap (the theory `Pia.Mem.Blocks`), so a take never hands out a block a group holds. Popcounts are split by halves (`p8` to `p64`, opaque), which took a rank lemma from 45 seconds to under one.
 - **The set is the map with one unused byte per slot**, because piac cannot yet build buffers of `unit` (#828). When it can, the set becomes the map with `unit` values (Dean's choice on a card, 2026-12-03).
 - **Indexing** (ADR 0103, #825) works as in the dense table: `index`, `value`, `read` and `set`, with a ref's `at` the logical slot. `at_key` names the full slot holding x, and `only_slot` shows that slot is unique, so a fact about the slot carries over to the map at the caller.
+
+## Amendment (2026-12-05): the sparse tables own their slab (#664)
+
+Containers take their allocators once, at construction, and never per call (Dean, 2026-12-03, [ADR 0100](0100-freeing-allocators.md), amended), so the slab of the previous amendment stops being a parameter of every call. The map is now `flat_sparse_hash_map k v ka va wa ua ca r` and the set `flat_sparse_hash_set k ka va wa ua ca r`, after BtreeMap's precedent:
+
+- **Five `Freeing` allocators, one per element type**, moved in by `with_capacity`: keys (`ka`), values (`va`), `u64` words for the groups' bitmaps and the slab's span masks (`wa`), `u32` words for block ids and the slab's books (`ua`), and bytes for the slab's memory and classes (`ca`). By default each is a `Pia.Mem.Heap` `typed`.
+- **The map owns a table of leases**: keys, values, bitmaps, ids and the slab's empty slice, and a linear box holding the slab built over leases of its own, with a tag (block id and owner) for each lease so it can be given back. `owns m` says every lease is live in its allocator; `lent m` that the slab lends every nonempty group's block.
+- **Growth rebuilds into fresh leases.** More buckets, or a full slab (an insert whose group cannot get a block), builds a new table, and a slab of twice the spans for the latter, moves every entry across, and gives every lease of the old table back; a failure gives the new table back and leaves the old one as it was. `free` gives every lease back and ends the allocators.
+- **A compiler change made it expressible**: a call may pass a lease's slice together with the slab of the record that owns it, since a linear record's slices and a nested record's slab are apart (IRGen's alias check, `tests/irgen/owned_records_apart.pia`).
+- Old calls with a slab argument are rewritten by the migration rule `sparse-takes-no-slab`.

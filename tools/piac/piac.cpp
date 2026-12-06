@@ -2047,7 +2047,8 @@ int main(int argc, char **argv) {
     if (!diags.hasErrors() && emitInterface) {
       for (const pia::syntax::InterfaceArtifact &a :
            pia::syntax::interfaceArtifacts(*tree, source, literate, diags,
-                                           &embedOptions, &trustedExports)) {
+                                           &embedOptions, &trustedExports,
+                                           file)) {
         std::string path = output + "/" + a.fileName();
         std::ofstream out(path, std::ios::binary);
         out << a.text;
@@ -2105,10 +2106,10 @@ int main(int argc, char **argv) {
 #ifndef PIA_NO_MLIR
     for (const pia::syntax::InterfaceArtifact &a : provided)
       cg.providedWitnesses.push_back(
-          pia::codegen::witnessSymbol(a.module, a.name, a.text));
+          pia::codegen::witnessSymbol(a.module, a.name, a.identity()));
     for (const pia::syntax::InterfaceArtifact &a : imported)
       cg.requiredWitnesses.push_back(
-          pia::codegen::witnessSymbol(a.module, a.name, a.text));
+          pia::codegen::witnessSymbol(a.module, a.name, a.identity()));
     if (codegen) {
       pia::cert::Certificate cert;
       if (!tree->kids.empty() &&
@@ -2120,10 +2121,10 @@ int main(int argc, char **argv) {
       cert.solvers.push_back({"z3", pia::verify::solverVersion()});
       for (const pia::syntax::InterfaceArtifact &a : provided)
         cert.provides.push_back(
-            {a.module + "." + a.name, pia::cert::interfaceHash(a.text)});
+            {a.module + "." + a.name, pia::cert::interfaceHash(a.identity())});
       for (const pia::syntax::InterfaceArtifact &a : imported)
         cert.requires_.push_back(
-            {a.module + "." + a.name, pia::cert::interfaceHash(a.text)});
+            {a.module + "." + a.name, pia::cert::interfaceHash(a.identity())});
       cg.certificate = pia::cert::encode(cert);
     }
 #endif

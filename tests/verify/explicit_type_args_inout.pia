@@ -1,0 +1,25 @@
+(* A call with explicit type arguments, `put<k> g`, writes back its
+   `inout` argument like the same call with them deduced: inside one
+   branch of an `if`, the `if` carries `g` out, so the value after it is
+   the one the branch wrote (#922).
+// RUN: piac --verify %s | FileCheck %s
+*)
+let put (k : type) (a : type) (g : inout mutable a) : unit = ()
+
+let pick (k : type) (a : type) (g : inout mutable a) (ok : bool) : unit
+= if ok then put<k> g else ()
+
+let set (k : type) (g : inout mutable u8) : unit
+  ensures g = 7
+= g <- 7
+
+(*
+// CHECK: explicit_type_args_inout.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let choose (g : inout mutable u8) (ok : bool) : unit
+  ensures ok ==> g = 7
+= if ok then set<u16> g else ()
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)

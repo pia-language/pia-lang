@@ -3,6 +3,9 @@
 #include "syntax/Tolerance.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <fstream>
 #include <functional>
@@ -10,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <utility>
 
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
@@ -588,8 +592,100 @@ uint32_t bodyStart(const Node &item) {
 // `end`, on one line. On one line, nothing marks where the contracts end
 // and the body begins, so `ensures r <==> p = f x = y` would read the body
 // into the clause (#259): a function's body, from `body`, is parenthesised.
-std::string canonicalItem(const std::vector<Token> &tokens, uint32_t start,
-                          uint32_t end, uint32_t body = 0) {
+// `@source "file" "o:l:c ..."` before an exported definition in an artifact:
+// each of its tokens by its offset `o` from where the definition begins, with
+// the line and column it was written at in `file`. Importers place the
+// definition at the import, and its code where it was written, so a debugger
+// steps through a generic in its own file (#928). Positions are not part of
+// the interface: InterfaceArtifact::identity leaves the line out.
+std::string
+sourcePositions(std::string_view file,
+                const std::vector<std::pair<size_t, SourceLoc>> &positions) {
+  if (file.empty() || positions.empty())
+    return "";
+  std::string out = "@source \"";
+  for (char c : file) {
+    if (c == '"' || c == '\\')
+      out += '\\';
+    out += c;
+  }
+  out += "\" \"";
+  for (size_t i = 0; i < positions.size(); ++i) {
+    const auto &[offset, loc] = positions[i];
+    if (i)
+      out += ' ';
+    out += std::to_string(offset) + ":" + std::to_string(loc.line) + ":" +
+           std::to_string(loc.column);
+  }
+  return out + "\"\n";
+}
+
+// The file and positions of an `@source` item, as sourcePositions writes
+// them, sorted by offset; no positions when it does not read as one.
+struct Positions {
+  std::string file;
+  std::vector<std::array<uint32_t, 3>> at; // offset, line, column
+};
+
+std::string unquote(std::string_view s) {
+  std::string out;
+  if (s.size() < 2)
+    return out;
+  for (size_t i = 1; i + 1 < s.size(); ++i) {
+    if (s[i] == '\\' && i + 2 < s.size())
+      ++i;
+    out += s[i];
+  }
+  return out;
+}
+
+Positions readPositions(const Node &attr) {
+  Positions p;
+  if (attr.kids.size() != 2)
+    return p;
+  p.file = unquote(attr.kids[0]->text);
+  std::istringstream in(unquote(attr.kids[1]->text));
+  std::string entry;
+  while (in >> entry) {
+    std::array<uint32_t, 3> e{};
+    if (std::sscanf(entry.c_str(), "%u:%u:%u", &e[0], &e[1], &e[2]) != 3)
+      return {};
+    p.at.push_back(e);
+  }
+  std::sort(p.at.begin(), p.at.end());
+  return p;
+}
+
+// Places an imported definition at the import `at`, as relocate does, with
+// each node's origin where `positions` says its token was written. `base` is
+// where the definition begins in its artifact, which its nodes' offsets
+// still count from.
+void relocate(Node &root, SourceLoc at, uint32_t base,
+              const Positions &positions) {
+  if (positions.at.empty())
+    return relocate(root, at);
+  preorder(root, [&](Node &n) {
+    uint32_t origin = 0;
+    if (n.loc.offset >= base) {
+      std::array<uint32_t, 3> key{n.loc.offset - base, UINT32_MAX, UINT32_MAX};
+      auto it = std::upper_bound(positions.at.begin(), positions.at.end(), key);
+      if (it != positions.at.begin()) {
+        --it;
+        origin = addSourceOrigin({positions.file, (*it)[1], (*it)[2]});
+      }
+    }
+    n.loc = at;
+    n.loc.origin = origin;
+    return true;
+  });
+}
+
+// Each token's offset in the text, with where it was written, goes in
+// `positions` when it is given.
+std::string
+canonicalItem(const std::vector<Token> &tokens, uint32_t start, uint32_t end,
+              uint32_t body = 0,
+              std::vector<std::pair<size_t, SourceLoc>> *positions = nullptr) {
   // The body's `=`: the last one before the body begins.
   uint32_t eq = 0;
   bool found = false;
@@ -634,6 +730,8 @@ std::string canonicalItem(const std::vector<Token> &tokens, uint32_t start,
       out += "\n  ";
     else if (prev && prev->loc.offset + prev->text.size() != t.loc.offset)
       out += " ";
+    if (positions)
+      positions->push_back({out.size(), t.loc});
     out += t.text;
     if (t.kind == K::Sig || t.kind == K::Struct)
       ++blockDepth;
@@ -890,7 +988,8 @@ std::string inheritedClauses(const std::vector<Token> &tokens,
 std::vector<InterfaceArtifact>
 interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds,
-                   const std::map<std::string, std::string> *trusted) {
+                   const std::map<std::string, std::string> *trusted,
+                   std::string_view file) {
   std::vector<InterfaceArtifact> out;
   const Node *header = nullptr;
   for (const NodePtr &item : program.kids)
@@ -1236,8 +1335,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       uint32_t end = i + 1 < program.kids.size()
                          ? program.kids[i + 1]->loc.offset
                          : static_cast<uint32_t>(source.size());
-      std::string text =
-          canonicalItem(tokens, def.loc.offset, end, bodyStart(def));
+      std::vector<std::pair<size_t, SourceLoc>> positions;
+      std::string text = canonicalItem(tokens, def.loc.offset, end,
+                                       bodyStart(def), &positions);
       if (auto h = inherits.find(i); h != inherits.end()) {
         // Before any `with`, else before the body's `=`, which
         // canonicalItem starts a line with.
@@ -1249,12 +1349,18 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
             at = before.size() - 1;
             break;
           }
-        if (at != std::string::npos)
-          text.insert(at, inheritedClauses(tokens, program, h->second));
+        if (at != std::string::npos) {
+          std::string clauses = inheritedClauses(tokens, program, h->second);
+          text.insert(at, clauses);
+          for (auto &[offset, loc] : positions)
+            if (offset >= at)
+              offset += clauses.size();
+        }
         exported.push_back(withInherited->kids[i].get());
       } else {
         exported.push_back(&def);
       }
+      a.text += sourcePositions(file, positions);
       a.text += text;
     }
     // An ordinary function an exported metaprogram calls runs compiled in
@@ -1336,6 +1442,20 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       }
     }
     out.push_back(std::move(a));
+  }
+  return out;
+}
+
+std::string InterfaceArtifact::identity() const {
+  std::string out;
+  size_t line = 0;
+  while (line < text.size()) {
+    size_t next = text.find('\n', line);
+    next = next == std::string::npos ? text.size() : next + 1;
+    std::string_view l(text.data() + line, next - line);
+    if (l.substr(0, 8) != "@source ")
+      out += l;
+    line = next;
   }
   return out;
 }
@@ -1534,6 +1654,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         metaCalls.insert(n);
     std::vector<NodePtr> &compiledHere = comptimeDefinitions()[module];
     compiledHere.clear();
+    Positions positions; // from an `@source` item, for the next definition
     for (size_t i = 2; i < artifact->kids.size(); ++i) {
       const Node &def = *artifact->kids[i];
       if (def.kind == N::Comment) continue;
@@ -1555,6 +1676,12 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         compiledHere.push_back(std::move(copy));
         continue;
       }
+      if (def.kind == N::FileAttr && def.text == "source") {
+        positions = readPositions(def);
+        continue;
+      }
+      // An `@source` item is for the definition right after it.
+      Positions here = std::exchange(positions, {});
       if (def.kind == N::Theory && theoriesListed.count(def.text)) {
         std::string qualified = module + "." + def.text;
         if (!imported.insert(qualified + " = theory").second)
@@ -1634,7 +1761,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       qualify(*copy, module, typesAndConcepts, params, params);
       if (metaprogramItem(*copy) && !metaCalls.empty())
         qualifyCalls(*copy, module, metaCalls, params, false);
-      relocate(*copy, at);
+      relocate(*copy, at, def.loc.offset, here);
       out.push_back(std::move(copy));
     }
     imp.modules.insert(module);

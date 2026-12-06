@@ -468,9 +468,11 @@ private:
       return true;
     // `@test item` marks an item for test mode (ADR 0093), and `@comptime
     // item` in an interface artifact one that compile-time calls compile
-    // (ADR 0097). Other attributes at column 1 continue the item above, as
+    // (ADR 0097), as `@source` there places the definition after it (#928).
+    // Other attributes at column 1 continue the item above, as
     // `@allow(...)` may.
-    if (kind == TokenKind::Attr && (text == "@test" || text == "@comptime"))
+    if (kind == TokenKind::Attr &&
+        (text == "@test" || text == "@comptime" || text == "@source"))
       return true;
     if (!cells_)
       return false;

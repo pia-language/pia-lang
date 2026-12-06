@@ -222,19 +222,12 @@ lit_tests(
     # inflate.pia, json_write.pia, safetensors.pia and tokenizer.pia left
     # when they began reading their modules' goal reports (#507).
     sizes = {
-        # It proves Pia.Mem.BtreeMap's records again at its own instance
-        # (ADR 0043) and went past medium's 300 s on the macOS runner.
-        "btree_map_edges.pia": "enormous",
         "json_derive_array.pia": "large",
         "json_derive_variant.pia": "large",
         "json_shape_derive.pia": "large",
         "json_shape_records.pia": "large",
         "json_shape_tagged.pia": "large",
         "json_shape_variants.pia": "large",
-        # It proves Pia.Mem.SparseHash's records again at its own
-        # instance (ADR 0043): 769 goals, 263 s for 663 of them on the
-        # Linux CI runner but past large's 900 s on the macOS one.
-        "sparse_hash_edges.pia": "enormous",
         "time_civil.pia": "large",
     },
     tools = ["//tools/piac"],
@@ -997,10 +990,13 @@ pia_binary(
         "//lib/Pia/Core:order",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
     ],
 )
 

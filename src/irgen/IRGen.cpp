@@ -506,8 +506,16 @@ class Gen {
 #endif
   }
 
-  Location loc(const Node &n) {
-    return mlir::FileLineColLoc::get(file_, n.loc.line, n.loc.column);
+  Location loc(const Node &n) { return loc(n.loc); }
+
+  // A definition an import brought in with its body is at the import, but
+  // its code is where it was written, in its own file, so a debugger steps
+  // through it there (#928).
+  Location loc(const syntax::SourceLoc &l) {
+    if (const syntax::SourceOrigin *o = syntax::sourceOrigin(l.origin))
+      return mlir::FileLineColLoc::get(b_.getStringAttr(o->file), o->line,
+                                       o->column);
+    return mlir::FileLineColLoc::get(file_, l.line, l.column);
   }
 
   R fail(const Node &n, std::string message) {
@@ -987,8 +995,12 @@ class Gen {
   void collectCall(const Node &n,
                    std::map<std::string, std::vector<size_t>> &byCallee,
                    std::set<std::string> &out, Pending &pending) {
-    if (n.kids[0]->kind == NodeKind::Name) {
-      const std::string &callee = n.kids[0]->text;
+    // `f<u8> x` threads the same arguments as `f x` (#922).
+    const Node *fn = n.kids[0].get();
+    if (fn->kind == NodeKind::Instantiate && !fn->kids.empty())
+      fn = fn->kids[0].get();
+    if (fn->kind == NodeKind::Name) {
+      const std::string &callee = fn->text;
       auto it = byCallee.find(callee);
       if (it == byCallee.end())
         it = byCallee.emplace(callee, threadedArgs(callee)).first;
@@ -1617,13 +1629,11 @@ class Gen {
       const sema::Param &p = sig.params[i];
       // The verifier names counterexample values after the parameters, and
       // with `piac -g` the debugger shows them (`debugName`).
-      entry->getArgument(i).setLoc(
-          mlir::FileLineColLoc::get(file_, p.loc.line, p.loc.column));
+      entry->getArgument(i).setLoc(loc(p.loc));
       debugName(entry->getArgument(i), p.name, p.type);
       if (!mlir::isa<mlir::NameLoc>(entry->getArgument(i).getLoc()))
-        entry->getArgument(i).setLoc(mlir::NameLoc::get(
-            b_.getStringAttr(p.name),
-            mlir::FileLineColLoc::get(file_, p.loc.line, p.loc.column)));
+        entry->getArgument(i).setLoc(
+            mlir::NameLoc::get(b_.getStringAttr(p.name), loc(p.loc)));
       checkFresh(p.name, p.loc);
       BindingPtr b = bind(p.name, entry->getArgument(i), p.type,
                           sema::hasModifier(p.modifiers, "mutable"));
@@ -3947,7 +3957,7 @@ class Gen {
       r = throughRef(rhs, *r);
       if (!r)
         return std::nullopt;
-      R l = genExpr(lhs, litType(r->type));
+      R l = genExpr(lhs, exactBeside(lhs, litType(r->type)));
       if (!l) return std::nullopt;
       return std::make_pair(*l, *r);
     }
@@ -3978,7 +3988,37 @@ class Gen {
       if (const sema::FuncSig *sig = recordOpSig(op, rt))
         if (sig->params.size() == 2)
           want = sig->params[1].type;
-    return want;
+    return exactBeside(rhs, want);
+  }
+
+  // The type a literal beside a value of type `t` takes. In a contract,
+  // whose arithmetic is exact, an integer literal that does not fit `t` is
+  // an `int`, so `2^128 * result` and `result * result <= 65025` with a u8
+  // `result` mean what they say (#934); the other side then joins `int`.
+  // A literal that fits keeps `t`, so ordinary contracts keep their
+  // encoding.
+  Type exactBeside(const Node &lit, Type t) {
+    if (!contract_ || !mlir::isa_and_nonnull<IntType>(t))
+      return t;
+    bool neg = lit.kind == NodeKind::Neg && lit.kids.size() == 1;
+    const Node &k = neg ? *lit.kids[0] : lit;
+    if (k.kind != NodeKind::IntLit || floatSuffix(k.text))
+      return t;
+    auto v = sema::parseIntLiteral(k.text);
+    if (v) {
+      if (!v->suffix.empty())
+        return t;
+      llvm::APInt x = neg ? -v->value : v->value;
+      if (mlir::cast<IntType>(t).contains(x))
+        return t;
+      return UnboundedIntType::get(&ctx_);
+    }
+    // Too large for a 128-bit literal: decimal digits are read exactly as
+    // an `int` (see genExprOf); anything else stays an error.
+    for (char c : k.text)
+      if (!syntax::isDigitSeparator(c) && (c < '0' || c > '9'))
+        return t;
+    return UnboundedIntType::get(&ctx_);
   }
 
   // The name of the function an operator on a record calls: `eq_<t>` for
@@ -7164,10 +7204,12 @@ class Gen {
                        fieldSource(fb->getOperand(0)));
   }
 
-  // Whether two buffers are read through paths of fields from one value
-  // that part at fields owning their slices, as `m.kp.seps.slot` and
-  // `m.up.kids.slot` part at `kp` and `up`. Each owner holds its slices
-  // alone, as a lease does its block, so the two are apart.
+  // Whether two buffers, or records holding buffers, are read through
+  // paths of fields from one value that part at fields owning their
+  // slices, as `m.kp.seps.slot` and `m.up.kids.slot` part at `kp` and
+  // `up`, or `m.t.keys.slot` and the slab `m.t.sb.sp` at `keys` and `sb`.
+  // Each owner holds its slices alone, as a lease does its block, so the
+  // two are apart.
   bool apartOwned(Value a, Value b) {
     auto path = [](Value v, std::vector<FieldOp> &out) {
       while (auto f = v.getDefiningOp<FieldOp>()) {
@@ -7183,7 +7225,8 @@ class Gen {
     for (size_t i = 0; i < pa.size() && i < pb.size(); ++i) {
       if (pa[i].getField() == pb[i].getField())
         continue;
-      return ownsSlices(pa[i].getType()) && ownsSlices(pb[i].getType());
+      return ownsSlicesWithin(pa[i].getType()) &&
+             ownsSlicesWithin(pb[i].getType());
     }
     return false;
   }
@@ -7279,6 +7322,10 @@ class Gen {
                            sig.name + "'";
         Value bx = bufferOf(operands[i]), by = bufferOf(operands[j]);
         if (bx && by && (distinctFields(bx, by) || apartOwned(bx, by)))
+          continue;
+        // A record of buffers, such as a slab, kept in one owner, and a
+        // buffer kept in another.
+        if (apartOwned(operands[i], operands[j]))
           continue;
         if (!bx || !by || !sameStorage(bx, by)) {
           const std::vector<BindingPtr> &a = storageAt(i), &b = storageAt(j);
@@ -14752,6 +14799,30 @@ class Gen {
     return false;
   }
 
+  // Whether a record owns slices, as ownsSlices says, or is linear or has
+  // a drop and holds slices in a record of its own, such as a slab built
+  // from leases: being linear, it holds them alone (apartOwned).
+  bool ownsSlicesWithin(Type t) {
+    if (ownsSlices(t))
+      return true;
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt || !(isLinear(t) || hasDrop(t)))
+      return false;
+    return llvm::any_of(rt.getFieldTypes(),
+                        [&](Type f) { return holdsSlices(f); });
+  }
+
+  // Whether a value of type t holds a slice, in itself or in a field.
+  static bool holdsSlices(Type t, unsigned depth = 0) {
+    if (mlir::isa<SliceType>(t))
+      return true;
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt || depth > 8)
+      return false;
+    return llvm::any_of(rt.getFieldTypes(),
+                        [&](Type f) { return holdsSlices(f, depth + 1); });
+  }
+
   bool isLinear(Type t) {
     if (!t || (linear_.empty() && linearGenerics_.empty())) return false;
     if (linear_.count(t.getAsOpaquePointer())) return true;
@@ -15099,7 +15170,7 @@ class Gen {
     uint64_t count = 1;
     for (int64_t e : tl.extents)
       count *= static_cast<uint64_t>(e);
-    Location l = mlir::FileLineColLoc::get(file_, p.loc.line, p.loc.column);
+    Location l = loc(p.loc);
     Type ft = rt.getFieldTypes()[tl.fieldIndex];
     Value buf = create<FieldOp>(l, ft, b->value, b_.getStringAttr(tl.field));
     Value n = create<FromIndexOp>(l, types_.usize(),
@@ -16473,19 +16544,33 @@ class Gen {
 
   // After an `if`: a local moved on either branch is moved, or maybe
   // moved, after it. `moved_` holds the else branch's moves.
+  // A linear local moved whole on one branch and destructured on the
+  // other, with every linear part moved out, is consumed on both.
   void mergeMoves(const std::map<BindingPtr, Move> &thenMoves) {
+    std::map<BindingPtr, Move> elseMoves = std::move(moved_);
+    auto partsGone = [&](const BindingPtr &b,
+                         const std::map<BindingPtr, Move> &moves) {
+      if (!isLinear(b->type))
+        return false;
+      moved_ = moves;
+      bool gone = partsConsumed(b, b->type, {});
+      moved_.clear();
+      return gone;
+    };
     std::map<BindingPtr, Move> out;
     for (auto &[b, m] : thenMoves) {
-      auto e = moved_.find(b);
+      auto e = elseMoves.find(b);
       Move merged = m;
-      merged.maybe = m.maybe || e == moved_.end() || e->second.maybe;
-      merged.emptied = m.emptied && (e == moved_.end() || e->second.emptied);
+      merged.maybe = m.maybe || e == elseMoves.end() || e->second.maybe;
+      if (e == elseMoves.end() && !m.maybe && partsGone(b, elseMoves))
+        merged.maybe = false;
+      merged.emptied = m.emptied && (e == elseMoves.end() || e->second.emptied);
       out[b] = merged;
     }
-    for (auto &[b, m] : moved_)
+    for (auto &[b, m] : elseMoves)
       if (!thenMoves.count(b)) {
         Move merged = m;
-        merged.maybe = true;
+        merged.maybe = m.maybe || !partsGone(b, thenMoves);
         out[b] = merged;
       }
     moved_ = std::move(out);

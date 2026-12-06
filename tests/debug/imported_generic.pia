@@ -1,0 +1,33 @@
+(* `piac -g` places a generic from an imported module in the module's own
+   file (#928): its subprogram, and every line of its body, are those of
+   Inputs/twice.pia, not the line of the import here. The RUN lines are at
+   the end, so the lines checked do not move. *)
+module DebugImported : Picks
+
+import DebugTwice.Twice
+
+interface Picks @abi(c) = sig
+  let first : (xs : [u32]) -> u32
+    requires len xs > 0
+end
+
+let first (xs : [u32]) : u32
+= DebugTwice.pick xs 0
+
+(*
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/twice.pia
+// RUN: piac --emit=llvm --no-lint -g -O0 --iface-path=%t %s | FileCheck %s
+// CHECK: define internal {{.*}} @"DebugTwice.pick<u32>"({{.*}} !dbg [[PICK:![0-9]+]]
+// CHECK: [[TWICE:![0-9]+]] = !DIFile(filename: "{{.*}}Inputs/twice.pia"
+// CHECK: [[PICK]] = distinct !DISubprogram(name: "DebugTwice.pick<u32>", {{.*}}file: [[TWICE]], line: 10,
+// CHECK: !DILocation(line: 11, column: {{[0-9]+}}, scope: [[PICK]])
+// CHECK: !DILocation(line: 12, column: 11, scope: [[PICK]])
+
+// Inlined at -O2, the generic's lines are still its own, at the call here.
+// RUN: piac --emit=llvm --no-lint -g -O2 --iface-path=%t %s | FileCheck --check-prefix=OPT %s
+// OPT: [[TWICE:![0-9]+]] = !DIFile(filename: "{{.*}}Inputs/twice.pia"
+// OPT: [[PICK:![0-9]+]] = distinct !DISubprogram(name: "DebugTwice.pick<u32>", {{.*}}file: [[TWICE]], line: 10,
+// OPT: [[CALL:![0-9]+]] = distinct !DILocation(line: 15, column: 3,
+// OPT: !DILocation(line: 12, column: 11, scope: [[PICK]], inlinedAt: [[CALL]])
+*)
