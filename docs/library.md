@@ -212,8 +212,8 @@ let hashes (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : re
   let d = Pia.Mem.HashMap.erase m 10 in
   assert d && Pia.Mem.HashMap.size m = 1 && Pia.Mem.HashMap.contains m 10 = false && Pia.Mem.HashMap.contains m 20;
   m.[20] <- 5;
-  (let r = m.[20] in
-   r <- r + 1);
+  let r = m.[20] in
+  r <- r + 1;
   assert m.[20] = 6;
   let e = Pia.Mem.HashMap.entry m 30? in
   (if e.found then e <- e / 2 else e <- 3);
