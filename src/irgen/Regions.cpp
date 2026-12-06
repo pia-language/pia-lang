@@ -407,6 +407,10 @@ class Eraser {
     };
     for (NodePtr &p : params.kids) {
       if (p->kind != NodeKind::Param || p->kids.empty()) continue;
+      // A spec parameter is erased, so it holds no loan and lends none;
+      // its flag must stay "spec", or code could read it (ADR 0058).
+      if (p->flags == "spec")
+        continue;
       std::vector<std::string> m = mentions[p->text];
       markLenders(*p->kids[0], m);
       // `@keeps` stays in front of the regions (ADR 0103).
