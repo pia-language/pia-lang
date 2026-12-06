@@ -37,7 +37,7 @@ let key (i : int{0..20000000}) : u32
    std::map and Rust's BTreeMap do with malloc. The map starts with room
    for one entry and grows. n inserts of key i with value i, n hits (the
    sum of the values found), n misses (the number found, 0), a walk in key
-   order from first by next (the keys seen and their sum), and n / 2
+   order with `for e in m` (the keys seen and their sum), and n / 2
    erases (every even i), then the size left, and the map is freed. res
    gets the six numbers; the result is 0, or 1 when memory ran out. *)
 (* A map whose arrays come from heaps over mapped pages, one heap per
@@ -93,14 +93,9 @@ let bt_run (n : int{0..10000000}) (res : borrowed inout mutable [u64]) : i32
     done;
     let seen : mutable u64 = 0 in
     let sum : mutable u64 = 0 in
-    let cur : mutable Pia.Core.Option.option u32 = Pia.Mem.BtreeMap.first m in
-    for i in 0 .. n do
-      match cur with
-      | None -> ()
-      | Some x ->
-        seen <- seen +| 1;
-        sum <- sum +| x;
-        cur <- Pia.Mem.BtreeMap.next m x
+    for e in m do
+      seen <- seen +| 1;
+      sum <- sum +| e.key
     done;
     let erased : mutable u64 = 0 in
     for i in 0 .. n

@@ -4,6 +4,8 @@ Date: 2026-11-28
 
 Status: Proposed
 
+Amended by [ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md) (Dean, 2026-12-06): this is now the milestone **C++ interoperability**, with no version number. Its gates are the milestone's definition of done, and its demo no longer gates a release. Where this ADR names a release, read the milestone.
+
 ## Context
 
 The [roadmap](../roadmap.md) (Dean, 2026-11-27, agreed 2026-11-28; 0.4.0 and 0.5.0 swapped the same day) makes 0.4.0 the release where Pia binds to any C++ interface, and shows that Pia's features are a superset of what a C++ interface can express. It comes before the solver so that a self-hosted front end can call MLIR, LLVM and Z3 early.

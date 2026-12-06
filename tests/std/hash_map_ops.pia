@@ -7,7 +7,14 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
-// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Core.Order.Ops
@@ -15,25 +22,31 @@ import Pia.Core.Option.Optional
 import Pia.Core.Hash.Hash
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 import Pia.Mem.HashMap.HashMaps
 
 (* The sum of b's values over the keys both maps have. *)
-let shared (r : region) (a : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16 r) (Pia.Mem.Alloc.bump u32 r) (Pia.Mem.Alloc.bump u8 r) r) (b : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16 r) (Pia.Mem.Alloc.bump u32 r) (Pia.Mem.Alloc.bump u8 r) r) : u64
+let shared (r : region) (a : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (b : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : u64
   requires Pia.Mem.HashMap.valid a && Pia.Mem.HashMap.valid b
 = let t : mutable u64 = 0 in
   for e in a & b invariant t <= 4294967295 do
-    assert Pia.Mem.HashMap.stored a.keys a.tags e.key;
-    assert Pia.Mem.HashMap.paired b.keys b.vals b.tags e.key e.value;
+    assert Pia.Mem.HashMap.stored a.keys.slot a.tags.slot e.key;
+    assert Pia.Mem.HashMap.paired b.keys.slot b.vals.slot b.tags.slot e.key e.value;
     t <- (if t < 4294967295 - 65535 && e.value < 65535 then t + e.value else t)
   done;
   t
 
 (* Every key of either map, in m. *)
-let union (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16 r) (Pia.Mem.Alloc.bump u32 r) (Pia.Mem.Alloc.bump u8 r) r) (a : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16 r) (Pia.Mem.Alloc.bump u32 r) (Pia.Mem.Alloc.bump u8 r) r) (b : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16 r) (Pia.Mem.Alloc.bump u32 r) (Pia.Mem.Alloc.bump u8 r) r) : result unit Pia.Mem.Alloc.oom
+let union (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (a : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (b : borrowed Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : result unit Pia.Mem.Alloc.oom
   requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.valid a && Pia.Mem.HashMap.valid b
-  requires Pia.Mem.HashMap.stored a.keys a.tags 1 && Pia.Mem.HashMap.stored b.keys b.tags 2
+  requires Pia.Mem.HashMap.stored a.keys.slot a.tags.slot 1 && Pia.Mem.HashMap.stored b.keys.slot b.tags.slot 2
 = Pia.Mem.HashMap.extend m (a | b)?;
-  assert Pia.Mem.HashMap.stored m.keys m.tags 1 && Pia.Mem.HashMap.stored m.keys m.tags 2;
+  assert Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 1 && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 2;
   Ok ()
 
 (*

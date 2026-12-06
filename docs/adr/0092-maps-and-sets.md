@@ -4,6 +4,8 @@ Date: 2026-11-30
 
 Status: Proposed
 
+Note ([ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md), 2026-12-06): the release this ADR calls 0.1.1 is 0.2.0, and a step outside 0.2.0's [cut](../roadmap.md#020-the-cut) goes to the next minor release. Where it names a later release, read the [roadmap](../roadmap.md)'s milestones.
+
 Builds on [ADR 0040](0040-cpp23-standard-library-in-pia.md) (the C++23 library in Pia, phase 2), [ADR 0026](0026-memory-manager.md) and [ADR 0041](0041-allocator-semantics-as-a-theory.md) (explicit, fallible allocators), [ADR 0034](0034-concepts-and-overload-resolution.md) and [ADR 0043](0043-generic-definitions-proved-once.md) (concepts, and generics proved once), [ADR 0035](0035-substitution-failure-and-total-constraints.md) (type-level metaprograms) and [ADR 0080](0080-release-0-1-0-gates.md) (libraries ship in a release, tracked by label).
 
 ## Context
@@ -189,3 +191,13 @@ Containers take their allocators once, at construction, and never per call (Dean
 - **Growth rebuilds into fresh leases.** More buckets, or a full slab (an insert whose group cannot get a block), builds a new table, and a slab of twice the spans for the latter, moves every entry across, and gives every lease of the old table back; a failure gives the new table back and leaves the old one as it was. `free` gives every lease back and ends the allocators.
 - **A compiler change made it expressible**: a call may pass a lease's slice together with the slab of the record that owns it, since a linear record's slices and a nested record's slab are apart (IRGen's alias check, `tests/irgen/owned_records_apart.pia`).
 - Old calls with a slab argument are rewritten by the migration rule `sparse-takes-no-slab`.
+
+## Amendment (2026-12-06): the dense tables free (ADR 0100, step 7)
+
+The dense tables move from `Pia.Mem.Alloc.Allocator`, which never frees, to `Pia.Mem.Pool.Freeing`, after BtreeMap's precedent (#835). `flat_hash_map k v ka va ga r` and `flat_hash_set k ka ga r` keep their parameters:
+
+- **Allocators taken once, by move**, in `with_capacity`, `from_entries`, `from_keys` and `copy`, and never passed per call. By default each is a `Pia.Mem.Heap` `typed`. A failed construction gives back what it took and closes them.
+- **The keys, values and tags are leases** (`Pia.Mem.Pool.lease`), read through `.slot`, so the model and its kernels are unchanged: `stored m.keys.slot m.tags.slot x`.
+- **Growth gives the old table back.** `rebuild` takes three new leases and refills them; on success it gives the old ones back, and when the refill runs off the new table's end, the new ones. A failed take gives back the leases already taken. `free` gives every lease back and closes the allocators.
+- **The invariant says the leases are held.** `valid` adds `held`: the allocators are `ready`, and each lease is live in its allocator and owned by it, so `free`'s gives meet `give`'s precondition. `held` is opaque and over the allocators and the leases' numbers and owners alone, which only making, growing and freeing change, so the table's goals carry it as one fact and never reason about the allocators' theory.
+- What the keys and values themselves hold is not given back yet: element release is a later step.

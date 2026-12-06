@@ -4,6 +4,8 @@ Date: 2026-11-30
 
 Status: Accepted (Dean, 2026-12-01, with section 6 added at his request). Steps 1 to 3 built (#678, #684); step 4 goes with #658.
 
+Note ([ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md), 2026-12-06): the release this ADR calls 0.1.1 is 0.2.0, and a step outside 0.2.0's [cut](../roadmap.md#020-the-cut) goes to the next minor release. Where it names a later release, read the [roadmap](../roadmap.md)'s milestones.
+
 Builds on [ADR 0013](0013-auto-vectorisation.md) (vectorisation through LLVM), [ADR 0023](0023-minimal-core-self-hosted-stdlib.md) (`assume` and `@trusted` code), [ADR 0024](0024-published-proof-certificates.md) (certificates), [ADR 0036](0036-library-theories.md) (theories and their axioms), [ADR 0061](0061-lean-proved-facts.md) (Lean proofs) and [ADR 0065](0065-lowerings-written-in-pia.md) (lowerings, proved since #630). Part 3 of the optimisation plan (https://claude.ai/artifact/HzrvYvzrSfMhyoFnxv1RCz), tracked by #686. This ADR is #678. #679 to #685 build on it.
 
 ## Context

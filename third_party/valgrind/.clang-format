@@ -1,0 +1,3 @@
+# Vendored from Valgrind 3.22.0 as is (ADR 0117): not reformatted.
+DisableFormat: true
+SortIncludes: Never

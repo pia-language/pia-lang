@@ -8,7 +8,14 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
-// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Core.Order.Ops
@@ -16,12 +23,18 @@ import Pia.Core.Option.Optional
 import Pia.Core.Hash.Hash
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 import Pia.Mem.HashMap.HashMaps
 
 (* A key put in is there to take, once, and gone after. *)
-let moves (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) (Pia.Mem.Alloc.bump u8)) : u8
-  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys m.tags 7
-  ensures Pia.Mem.HashMap.stored m.keys m.tags 7 = false
+let moves (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r)) : u8
+  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7
+  ensures Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7 = false
 = let y = Pia.Mem.HashMap.take m 7 in
   (match Pia.Mem.HashMap.consume m 7 with
    | Some _ -> abort ()
@@ -29,9 +42,9 @@ let moves (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc
 
 (* move hands the value to anything that meets Assignable, here an option
    cell, and says whether the key was there. *)
-let hands (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) (Pia.Mem.Alloc.bump u8)) : u8
-  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys m.tags 7
-  ensures Pia.Mem.HashMap.stored m.keys m.tags 7 = false
+let hands (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r)) : u8
+  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7
+  ensures Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7 = false
 = let cell : mutable Pia.Core.Option.option u8 = None in
   let got = Pia.Mem.HashMap.move m 7 cell in
   assert got;
@@ -40,57 +53,63 @@ let hands (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc
    | None -> 0)
 
 (* A lease writes in place, and update writes the value with the key
-   proved present. The write through the lease makes the map's buffers of
-   values, u32 here, forget what was known of them (#824); the keys and
-   tags are of other types, so the map stays valid. *)
-let writes (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u32) (Pia.Mem.Alloc.bump u8)) : u32
+   proved present. The write through the lease makes every buffer of the
+   values' type, i32 here, forget what was known of it (#824); the keys,
+   the tags and the heaps' own books (u8, u32 and u64) are of other types,
+   and values_written says values that hold nothing, as every i32, keep
+   the map's entries owned by its allocator, so the map stays valid. *)
+let writes (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 i32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed i32 r) (Pia.Mem.Heap.typed u8 r)) : i32
   requires Pia.Mem.HashMap.valid m
 = (match Pia.Mem.HashMap.find m 7 with
    | Some w -> w.[0] <- 1
    | None -> ());
+  Pia.Mem.HashMap.values_written<u16, i32> m.keys.slot (old m.vals.slot) m.vals.slot m.tags.slot m.galloc m.tags.i;
   if Pia.Mem.HashMap.contains m 7 then
     (Pia.Mem.HashMap.update m 7 { val = 9 };
-     assert Pia.Mem.HashMap.paired m.keys m.vals m.tags 7 9 && Pia.Mem.HashMap.stored m.keys m.tags 7;
+     assert Pia.Mem.HashMap.paired m.keys.slot m.vals.slot m.tags.slot 7 9 && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7;
      9)
   else 0
 
 (* A key cannot be written in place, since it hashes to its slot: update
    with a new key inserts it and takes the old one, and when the
    allocation fails, every key stays as it was. *)
-let rekeys (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) (Pia.Mem.Alloc.bump u8)) : result unit Pia.Mem.Alloc.oom
-  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys m.tags 7 && Pia.Mem.HashMap.stored m.keys m.tags 8 = false
+let rekeys (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7 && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 8 = false
   ensures (match result with
-           | Ok -> Pia.Mem.HashMap.stored m.keys m.tags 8 && Pia.Mem.HashMap.stored m.keys m.tags 7 = false
-           | Err _ -> Pia.Mem.HashMap.stored m.keys m.tags 7 && Pia.Mem.HashMap.stored m.keys m.tags 8 = false)
+           | Ok -> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 8 && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7 = false
+           | Err _ -> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7 && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 8 = false)
 = Pia.Mem.HashMap.update m 7 { key = 8; val = 3 }
 
 (* A set's element changes the same way. *)
-let rekeys_set (s : inout mutable Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8)) : result unit Pia.Mem.Alloc.oom
-  requires Pia.Mem.HashMap.valid s && Pia.Mem.HashMap.stored s.keys s.tags 7 && Pia.Mem.HashMap.stored s.keys s.tags 8 = false
+let rekeys_set (r : region) (s : inout mutable Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.HashMap.valid s && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot 7 && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot 8 = false
   ensures (match result with
-           | Ok -> Pia.Mem.HashMap.stored s.keys s.tags 8 && Pia.Mem.HashMap.stored s.keys s.tags 7 = false
-           | Err _ -> Pia.Mem.HashMap.stored s.keys s.tags 7)
+           | Ok -> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot 8 && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot 7 = false
+           | Err _ -> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot 7)
 = Pia.Mem.HashMap.update s 7 8
 
 (* Whole maps: swap exchanges two maps' buffers and counts, and copy makes
-   a new one from other allocators, with the same keys and values. *)
-let whole (r : region) (a : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc.bump u16 r) (Pia.Mem.Alloc.bump u8 r) (Pia.Mem.Alloc.bump u8 r) r) (b : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc.bump u16 r) (Pia.Mem.Alloc.bump u8 r) (Pia.Mem.Alloc.bump u8 r) r) (km : Pia.Mem.Alloc.bump u16 r) (vm : Pia.Mem.Alloc.bump u8 r) (gm : Pia.Mem.Alloc.bump u8 r) : result unit Pia.Mem.Alloc.oom
+   a new one from other allocators, taken by move, with the same keys and
+   values; the copy is freed. *)
+let whole (r : region) (a : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r) r) (b : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r) r) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
   requires Pia.Mem.HashMap.valid a && Pia.Mem.HashMap.valid b
-  requires Pia.Mem.HashMap.stored b.keys b.tags 7
+  requires Pia.Mem.HashMap.stored b.keys.slot b.tags.slot 7
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready gm
 = let n = b.len in
   Pia.Mem.HashMap.swap a b;
-  assert Pia.Mem.HashMap.stored a.keys a.tags 7 && a.len = n;
+  assert Pia.Mem.HashMap.stored a.keys.slot a.tags.slot 7 && a.len = n;
   let c = Pia.Mem.HashMap.copy a km vm gm? in
-  assert Pia.Mem.HashMap.stored c.keys c.tags 7 && c.len = n;
+  assert Pia.Mem.HashMap.stored c.keys.slot c.tags.slot 7 && c.len = n;
+  Pia.Mem.HashMap.free c;
   Ok ()
 
 (* Indexing (ADR 0103): `m.[k]` reads the value, `m.[k] <- v` writes it
    in place with no second search, and `let r = m.[k]` lends a ref, which
    reads through to the value and `r <- v` writes. Each requires the key,
    and each write says what the map holds after it. *)
-let indexes (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) (Pia.Mem.Alloc.bump u8)) : u8
-  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys m.tags 7
-  ensures Pia.Mem.HashMap.paired m.keys m.vals m.tags 7 result
+let indexes (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r)) : u8
+  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7
+  ensures Pia.Mem.HashMap.paired m.keys.slot m.vals.slot m.tags.slot 7 result
 = m.[7] <- 3;
   assert m.[7] = 3;
   let r = m.[7] in
@@ -101,8 +120,8 @@ let indexes (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.All
 
 (* A set's element is read-only: `s.[x]` is the stored element the same
    as x. *)
-let elements (s : borrowed Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8)) : u16
-  requires Pia.Mem.HashMap.valid s && Pia.Mem.HashMap.stored s.keys s.tags 7
+let elements (r : region) (s : borrowed Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r)) : u16
+  requires Pia.Mem.HashMap.valid s && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot 7
 = s.[7] / 2
 
 (* `entry m k ?` upserts in one probe: it finds k's slot, or makes room
@@ -110,7 +129,7 @@ let elements (s : borrowed Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Alloc.bump
    it is found, `e` reads through to the value, and `e <- v` writes it,
    or inserts k with v, and cannot fail. Afterwards `m.[k]` needs no
    proof of its own that the key is there. *)
-let counts (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u32) (Pia.Mem.Alloc.bump u8)) (w : u16) : result u32 Pia.Mem.Alloc.oom
+let counts (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) (w : u16) : result u32 Pia.Mem.Alloc.oom
   requires Pia.Mem.HashMap.valid m
   ensures Pia.Mem.HashMap.valid m
 = let e = Pia.Mem.HashMap.entry m w ? in

@@ -8,7 +8,8 @@ against their baselines and tools/bench/gates.toml, in one place.
         --out gate.json --summary "$GITHUB_STEP_SUMMARY"
 
 The baselines default to the checked-in ones (tools/bench/baseline.json,
-bench/codegen/baseline.json, bench/compiler/baseline.json). For each metric whose tier is `gate`, a value
+bench/codegen/baseline.json, bench/compiler/baseline.json,
+bench/micro/baseline.json). For each metric whose tier is `gate`, a value
 more than its threshold above the baseline fails, and so does a suite's
 total past `total_threshold`. A failure is accepted, not fixed, by a line in
 the PR description, read from $PR_BODY or --pr-body:
@@ -42,7 +43,8 @@ import records as rec  # noqa: E402
 ROOT = rec.ROOT
 BASELINES = {"proof": os.path.join(ROOT, "tools/bench/baseline.json"),
              "codegen": os.path.join(ROOT, "bench/codegen/baseline.json"),
-             "compiler": os.path.join(ROOT, "bench/compiler/baseline.json")}
+             "compiler": os.path.join(ROOT, "bench/compiler/baseline.json"),
+             "micro": os.path.join(ROOT, "bench/micro/baseline.json")}
 ACCEPT = re.compile(r"^\s*perf-accept:\s*(\S+)\s+(\S.*)$", re.M)
 
 
@@ -70,7 +72,8 @@ def compare(now, base, gates, accepts):
     for ident, r in sorted(rec.by_id(now).items()):
         b = base_ids.get(ident)
         rl = rec.rule(gates, r["suite"], r["metric"])
-        row = {"id": ident, "tier": rl.get("tier", "report"), "now": r["value"],
+        # The record's own tier: a rule with `names` gates only those names.
+        row = {"id": ident, "tier": r.get("tier", rl.get("tier", "report")), "now": r["value"],
                "base": b["value"] if b else None}
         if b is None or not b["value"]:
             row["status"] = "new"
@@ -158,7 +161,10 @@ def main():
                     help="a codegen_bench.py --out file")
     ap.add_argument("--compiler", action="append", default=[],
                     help="a compiler_bench.py --out file")
+    ap.add_argument("--micro", action="append", default=[],
+                    help="a micro_bench.py --out file")
     ap.add_argument("--proof-baseline", default=BASELINES["proof"])
+    ap.add_argument("--micro-baseline", default=BASELINES["micro"])
     ap.add_argument("--compiler-baseline", default=BASELINES["compiler"])
     ap.add_argument("--codegen-baseline", default=BASELINES["codegen"])
     ap.add_argument("--gates", default=rec.GATES)
@@ -166,8 +172,8 @@ def main():
     ap.add_argument("--out", help="write gate.json here")
     ap.add_argument("--summary", help="append a Markdown summary here")
     args = ap.parse_args()
-    if not args.proof and not args.codegen and not args.compiler:
-        ap.error("nothing to gate: give --proof, --codegen or --compiler")
+    if not args.proof and not args.codegen and not args.compiler and not args.micro:
+        ap.error("nothing to gate: give --proof, --codegen, --compiler or --micro")
 
     gates = rec.load_gates(args.gates)
     accepts = accepted_by(args.pr_body if args.pr_body is not None
@@ -175,7 +181,8 @@ def main():
     now, base, nondeterministic = [], [], []
     for suite, paths, base_path in (("proof", args.proof, args.proof_baseline),
                                     ("codegen", args.codegen, args.codegen_baseline),
-                                    ("compiler", args.compiler, args.compiler_baseline)):
+                                    ("compiler", args.compiler, args.compiler_baseline),
+                                    ("micro", args.micro, args.micro_baseline)):
         if not paths:
             continue
         for p in paths:

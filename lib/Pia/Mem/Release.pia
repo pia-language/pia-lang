@@ -1,0 +1,171 @@
+(* Pia.Mem.Release: what a container needs of an element to give back
+   what it holds (ADR 0114, section 2, as amended).
+
+   - `Release t r`: `release x` ends x and hands back the byte lease it
+     held, if any, as an `option`. The container gives it to its own
+     allocator, so an element type needs no instance per allocator.
+   - `holding x`, `holder x` and `held_at x` are spec functions naming the
+     lease x holds, its allocator and its block. A container's invariant
+     says every element it holds is holding a live block of its allocator,
+     each a different one, so the give is proved.
+   - Every integer, float and `bool` holds nothing: `release` is `None`,
+     so a container of them pays nothing.
+
+   An element holds at most one lease, enough for `Pia.Text.string`; a
+   type holding several has no instance yet, so it cannot be put in a
+   container, rather than leak there. *)
+module Pia.Mem.Release : Releases
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+
+interface Releases = sig
+  (** An element that a container gives back when it erases or frees it: `release x` ends x and hands back the byte lease it held, if any, for the container to give to the allocator it came from. `holding x` says whether x holds one, and `holder x` and `held_at x` name its allocator and block. *)
+  let meta Release : concept
+  (** A `u8` holds nothing. *)
+  let spec holding : (x : u8) -> bool
+  let spec holder : (x : u8) -> int
+  let spec held_at : (x : u8) -> u32
+  let release : (r : region) -> (x : moved u8) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `u16` holds nothing. *)
+  let spec holding : (x : u16) -> bool
+  let spec holder : (x : u16) -> int
+  let spec held_at : (x : u16) -> u32
+  let release : (r : region) -> (x : moved u16) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `u32` holds nothing. *)
+  let spec holding : (x : u32) -> bool
+  let spec holder : (x : u32) -> int
+  let spec held_at : (x : u32) -> u32
+  let release : (r : region) -> (x : moved u32) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `u64` holds nothing. *)
+  let spec holding : (x : u64) -> bool
+  let spec holder : (x : u64) -> int
+  let spec held_at : (x : u64) -> u32
+  let release : (r : region) -> (x : moved u64) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `i8` holds nothing. *)
+  let spec holding : (x : i8) -> bool
+  let spec holder : (x : i8) -> int
+  let spec held_at : (x : i8) -> u32
+  let release : (r : region) -> (x : moved i8) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `i16` holds nothing. *)
+  let spec holding : (x : i16) -> bool
+  let spec holder : (x : i16) -> int
+  let spec held_at : (x : i16) -> u32
+  let release : (r : region) -> (x : moved i16) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `i32` holds nothing. *)
+  let spec holding : (x : i32) -> bool
+  let spec holder : (x : i32) -> int
+  let spec held_at : (x : i32) -> u32
+  let release : (r : region) -> (x : moved i32) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `i64` holds nothing. *)
+  let spec holding : (x : i64) -> bool
+  let spec holder : (x : i64) -> int
+  let spec held_at : (x : i64) -> u32
+  let release : (r : region) -> (x : moved i64) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `bool` holds nothing. *)
+  let spec holding : (x : bool) -> bool
+  let spec holder : (x : bool) -> int
+  let spec held_at : (x : bool) -> u32
+  let release : (r : region) -> (x : moved bool) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `f32` holds nothing. *)
+  let spec holding : (x : f32) -> bool
+  let spec holder : (x : f32) -> int
+  let spec held_at : (x : f32) -> u32
+  let release : (r : region) -> (x : moved f32) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+  (** A `f64` holds nothing. *)
+  let spec holding : (x : f64) -> bool
+  let spec holder : (x : f64) -> int
+  let spec held_at : (x : f64) -> u32
+  let release : (r : region) -> (x : moved f64) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+end
+
+(* The lease, not the allocator, crosses the call: an instance generic
+   over every allocator would be a blanket instance, which is not built
+   (#849). *)
+let meta Release (t : type) (r : region) : concept = sig
+  let holding : (x : t) -> bool
+  let holder : (x : t) -> int
+  let held_at : (x : t) -> u32
+  let release : (x : moved t) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+end
+
+let spec holding (x : u8) : bool = false
+let spec holder (x : u8) : int = 0
+let spec held_at (x : u8) : u32 = 0
+let release (r : region) (x : moved u8) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : u16) : bool = false
+let spec holder (x : u16) : int = 0
+let spec held_at (x : u16) : u32 = 0
+let release (r : region) (x : moved u16) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : u32) : bool = false
+let spec holder (x : u32) : int = 0
+let spec held_at (x : u32) : u32 = 0
+let release (r : region) (x : moved u32) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : u64) : bool = false
+let spec holder (x : u64) : int = 0
+let spec held_at (x : u64) : u32 = 0
+let release (r : region) (x : moved u64) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : i8) : bool = false
+let spec holder (x : i8) : int = 0
+let spec held_at (x : i8) : u32 = 0
+let release (r : region) (x : moved i8) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : i16) : bool = false
+let spec holder (x : i16) : int = 0
+let spec held_at (x : i16) : u32 = 0
+let release (r : region) (x : moved i16) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : i32) : bool = false
+let spec holder (x : i32) : int = 0
+let spec held_at (x : i32) : u32 = 0
+let release (r : region) (x : moved i32) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : i64) : bool = false
+let spec holder (x : i64) : int = 0
+let spec held_at (x : i64) : u32 = 0
+let release (r : region) (x : moved i64) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : bool) : bool = false
+let spec holder (x : bool) : int = 0
+let spec held_at (x : bool) : u32 = 0
+let release (r : region) (x : moved bool) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : f32) : bool = false
+let spec holder (x : f32) : int = 0
+let spec held_at (x : f32) : u32 = 0
+let release (r : region) (x : moved f32) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None
+
+let spec holding (x : f64) : bool = false
+let spec holder (x : f64) : int = 0
+let spec held_at (x : f64) : u32 = 0
+let release (r : region) (x : moved f64) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= None

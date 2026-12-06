@@ -1,14 +1,27 @@
 (* Pia.Mem.HashMap (ADR 0092, step 4): the linear-probing kernels are
    proved once for every hashed key type, and flat_hash_map and
    flat_hash_set, records over a type parameter, at the u32 and u64
-   instances the module makes (ADR 0043). A kernel's calls of generic
+   instances the module makes over the default heap's typed allocators
+   (ADR 0043). A kernel's calls of generic
    lemmas are instances of the lemmas' proofs, so they are not proved
    again at each instance (tests/verify/generic_lemma_calls.pia).
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/hash_map.goals
-// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
 *)
 
 (*
 // CHECK-NOT: failed
-// CHECK: 1905 proved, 0 failed, 0 skipped
+// CHECK: 2678 proved, 0 failed, 0 skipped
 *)
