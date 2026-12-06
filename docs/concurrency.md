@@ -1,6 +1,6 @@
 # Coroutines, tasks and race freedom
 
-Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)). Nothing here is implemented yet. Code blocks show designed syntax.
+Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)); section 1 amended 2026-12-06 ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), Accepted 2026-12-07): stackful coroutines and green threads on stacks proved big enough, beside the stackless ones. Nothing here is implemented yet. Code blocks show designed syntax.
 
 [ADR 0014](adr/0014-concurrency-model.md) made Pia concurrent by default, with `spread` loops, collectives, task graphs and futures. It settled one question about safety: tiles are `moved` to workers, so they cannot race. This page designs the rest:
 
@@ -17,7 +17,7 @@ Each choice has a recommendation. The alternatives are below in each section.
 
 | # | Question | Recommendation |
 | --- | --- | --- |
-| 1 | Stackless coroutines or stackful green threads? | **Stackless**: compiler-built state machines with frames of known size. "Green threads" are tasks on a scheduler written in Pia |
+| 1 | Stackless coroutines or stackful green threads? | **Both** ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)): stackless frames of known size for generators and `@suspends` functions, and stacks of their own, lent by a stack allocator and sized by a proved `stack` bound, for green threads and coroutines that suspend deep in callees. The runtime holds the slots values pass between stacks through. Green threads are tasks on a scheduler written in Pia |
 | 2 | Structured or detached tasks? | **Structured**: a task handle is `@linear` and must be joined inside the `scope` that spawned it |
 | 3 | How is suspension visible? | **`@suspends` effect**, inferred inside a module and written in exported interfaces. Two keywords: `wait` and `yield` |
 | 4 | How is race freedom proved? | **Permissions first**: ownership and borrows in the type checker, disjointness by Presburger (FPL) and Z3, and the **model checker** only for what types cannot express (the primitives themselves, protocols, deadlock) |
@@ -26,7 +26,7 @@ Each choice has a recommendation. The alternatives are below in each section.
 | 7 | How are deadlocks in channel communication (CSP) found? | **A deadlock goal for every scope**: a forest-shaped channel topology is proved by a lemma, protocols inferred per channel end are checked for compatibility and matched against proved patterns (pipeline, worker pool, request and reply), and the model checker searches the rest for any set of tasks blocked forever |
 | 8 | What does an unproved race or deadlock do? | **Compile error**, with the accesses or blocked tasks and a witness. `--allow-unproved=race:...` or `deadlock:...` accepts it, records it in the certificate as trusted, and recommends a TSan build |
 
-## 1. Coroutines: stackless
+## 1. Coroutines on stacks of their own
 
 A **coroutine** is a function that can suspend and later resume. A **task** is a coroutine that a scheduler runs. Pia's "green threads" are tasks: many of them run on a few OS worker threads.
 
@@ -38,21 +38,22 @@ There are two ways to build them:
 | Memory per task | the frame: a size known at compile time | a stack: guessed, grown, or segmented |
 | Calling a suspending function | only from another suspending one ("function colouring") | from anywhere |
 | Foreign code on the stack | never across a suspension | possible, and unsafe if foreign code keeps pointers into the stack |
-| For the verifier | every suspension point is a visible state; the frame is a value with a type | suspension hides inside any call; stack size is a proof goal Pia cannot discharge in general |
 
-**Recommendation: stackless.** It suits a language whose compiler must prove things:
+This page first chose stackless coroutines only, because a stack's size was "a proof goal Pia cannot discharge in general". [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md) discharges it, and Pia has both kinds. Stackless frames, lowered through `llvm.coro.*` with a size known at compile time, serve generators and `@suspends` functions whose suspensions are all in their own body. Stackful coroutines and green threads serve code that suspends deep in its callees, and their stacks are not guessed, grown or segmented: their size is proved.
 
-- **No stack-size guess.** A stackful task needs a stack big enough for its deepest call chain. Proving that bound is hard once there are function values, recursion or foreign calls, and an overflowed green-thread stack is exactly the kind of run-time failure Pia exists to remove. A stackless frame's size is computed by the compiler. A suspending function cannot recurse through a suspension except by `spawn`ing, which allocates the child frame explicitly.
-- **Suspension points are states.** The model checker (section 4) explores tasks as state machines whose transitions are the code between two suspension points. Stackless lowering produces exactly that machine. Module-state contracts ([ADR 0006](adr/0006-contracts-and-module-state.md)) and the protocol checker ([ADR 0014](adr/0014-concurrency-model.md)) read the same states.
-- **Borrows across suspension are checkable.** A frame that holds a borrow across `wait` is a value holding a borrow, and the ordinary borrow rules apply to it.
-- **Foreign code stays outside.** No foreign frame is ever suspended, so foreign code never sees a stack move or a thread change under it.
-- **Lowering exists.** LLVM's coroutine intrinsics (`llvm.coro.*`, switched-resume lowering) build the frame and elide its allocation when the coroutine does not outlive its caller. MLIR's `async` dialect lowers to them already.
+- **A stack is a lease from a stack allocator.** `Pia.Coro.stacks` is a freeing allocator ([ADR 0100](adr/0100-freeing-allocators.md)) over the default page heap. A coroutine's handle owns its stack as a `@linear` lease and gives it back when the coroutine finishes or is cancelled. Inside the stack, each call takes a frame from the top and its return gives it back. The stack never moves, so a borrow into a frame stays valid across a suspension.
+- **Its size is a proved bound.** `costs stack <= e` ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) bounds a function's deepest point in bytes, over spec constants `frame f`. Without recursion it is inferred; a recursive function states it over its `decreases` measure, as `height t * frame visit`. `make` and `spawn` evaluate the bound with the coroutine's arguments and take a block of that size, so a small generator gets a small block from a slab span and a deep recursion gets a stack sized for its input.
+- **The frame sizes are checked in the object.** piac reads each function's frame size from LLVM's code generator, walks the object's call graph (inlined code counts in the frame it was inlined into), and evaluates every proved bound with the measured frames. Signals run on a per-worker alternate stack, so they are never charged to a coroutine.
+- **The runtime holds the slots.** Values pass between stacks only through slots held by the runtime, outside every stack, as blocks of a pool that refines the same `Blocks` theory as the allocators. `resume g v` moves `v` in, `yield y x` moves `x` out, and each slot holds a value exactly once. The only references that cross stacks are loans with a proved end: a task borrowing from the scope that spawned it (which joins it), and a coroutine yielding a loan of its own memory, which ends at the next `resume`.
+- **The switch is a Pia function lowered per target** through `@lower`: it saves and loads the callee-saved registers and the stack pointer, about twenty instructions on x86_64 and on arm64, listed as a trusted lowering until it is proved against an ISA model.
+- **Foreign code runs on the worker's own stack.** A foreign call switches to the OS thread's stack and back, unless its extern states a trusted `@stack(n)`. No foreign frame is on a stack at a suspension.
+- **A capability marks a deep suspension.** A function that may switch stacks takes a `yielder t` (a coroutine's) or a `fibre` (a green thread's), or passes one it was given. It is an ordinary function with no rewrite, so a suspension in any callee costs only an argument. `@suspends` keeps marking stackless functions, and a green thread may `wait` on one.
 
-The cost is colouring: a function that suspends can only be called by one that also suspends, or handed to a scheduler. Pia makes the colour cheap instead of hiding it (below). It also stays honest: the colour is a fact the verifier and importers need anyway.
+A stackful coroutine whose stack bound is not proved is a compile error. `--allow-unproved=stack:<function>` accepts it, with a fixed stack behind a guard page, as a trust item.
 
 ### Syntax
 
-Two keywords, both single imperative words: `wait` suspends until a task or operation completes, and `yield` suspends a generator with a value. Everything else is library code.
+Two keywords, both single imperative words: `wait` suspends until a task or operation completes, and `yield` suspends a generator with a value: `yield x` in a stackless generator's own body, or `yield y x` to hand `x` to a stackful coroutine's yielder `y` from any depth. Everything else is library code.
 
 ```ocaml
 import Pia.Task { scope, spawn, join }
@@ -73,10 +74,260 @@ let read_exact (c : borrowed inout conn) (dst : borrowed out mutable [u8; n]) : 
   done;
   Ok ()
 
-(* A generator: yields each row, suspends between them. *)
+(* A stackless generator: yields each row, suspends between them. *)
 let rows (img : borrowed in [u8; w * h]) : gen<[u8; w]> =
   for y in 0..h do yield img.[y * w .. (y + 1) * w] done
+
+(* A stackful generator, on its own stack: yields each key of a tree in order. The
+   recursion states its stack bound over its measure; make evaluates it for
+   t and takes a stack of that size. *)
+let rec visit (t : borrowed in tree) (y : borrowed inout yielder u32) : unit
+  costs stack <= height t * frame visit
+  decreases t
+= match t with
+  | Leaf -> ()
+  | Node (l, k, r) -> visit l y; yield y k; visit r y
+
+let keys (t : borrowed in tree) : result (coro u32 unit) oom =
+  Pia.Coro.make (let (y) => visit t y)
 ```
+
+`resume g` returns `Yielded k` or `Done ()`. The yield happens two calls deep in `visit`, which a stackless coroutine could not do without making `visit` itself a coroutine. The `rows` generator above stays stackless, since its only `yield` is in its own body.
+
+### Worked example: a streaming parser that backtracks
+
+Dean (2026-12-07): "The canonical reason for mixing stackful and stackless coroutines is parsing with backtracking and resumption." This example parses statements that arrive over a socket in chunks of any size, in a grammar that needs backtracking. It uses each kind of coroutine where the other would be wrong.
+
+The grammar is a parsing expression grammar. `/` is ordered choice: try the left alternative, and if it fails, go back and try the right one.
+
+```text
+program := stmt*
+stmt    := assign / call          (both start with an identifier)
+assign  := ident '=' expr ';'
+call    := ident '(' args? ')' ';'
+args    := expr (',' expr)*
+expr    := term (('+' / '-') term)*
+term    := number / ident / '(' expr ')'
+```
+
+`stmt` cannot decide between `assign` and `call` until it has read past the identifier, which may be any length and may be split across two network reads. If `assign` fails at `(`, the parser must go back to the start of the identifier and try `call`. `expr` nests through `(`, so the parser recurses as deeply as the input nests.
+
+**Four pieces, and which kind each one is:**
+
+| Piece | Kind | Why |
+| --- | --- | --- |
+| The connection handler | green thread (stackful, a `fibre`) | it parks on the socket's reads, which are senders (ADR 0106), and runs one per connection |
+| The parser | stackful coroutine (`Pia.Coro.make`) | it runs out of input deep inside `expr`'s recursion, and must suspend there and resume there with the next chunk |
+| The lexer | stackless generator (`gen token`) | it suspends only in its own loop, its frame is a few words, and backtracking throws one away and starts a fresh one at a mark |
+| The input | a rope of chunks with marks (ADR 0114) | it keeps the bytes from the oldest live mark on, and nothing older |
+
+```ocaml
+import Pia.Coro { yielder, make, resume, Yielded, Done }
+import Pia.Task { fibre }
+import Pia.Io   { conn, read }
+import Pia.Text { rope, mark, reset, commit }
+
+let feed  = type | More of moved rope_chunk | Eof     (* driver to parser *)
+let event = type | Need | Stmt of moved stmt          (* parser to driver *)
+
+(* Stackless. Tokens from position `at` of the input seen so far. When a
+   token runs past the end of what has arrived, it yields Short and keeps
+   the partial token in its frame; stepping it again after more input
+   arrives carries on from there. *)
+let lex (inp : borrowed in rope) (at : pos) : gen lexed = ...
+
+(* The parser's state: the input, the lexer's frame, and the depth limit. *)
+let parser = type { inp : rope; lexer : gen lexed; max_depth : u32 } @linear
+
+(* The next token. If the lexer is short of bytes, the whole parse suspends
+   here, however deep in expr it is, and the driver resumes it with more. *)
+let next (p : borrowed inout parser) (y : borrowed inout yielder event feed) : result token syntax
+= loop
+    match step p.lexer with                    (* resume the stackless lexer *)
+    | Token t -> return (Ok t)
+    | Short ->
+      match yield y Need with                  (* switch to the driver's stack *)
+      | More c -> append p.inp c               (* the lexer's frame carries on *)
+      | Eof -> close p.inp
+
+(* Ordered choice with backtracking. A mark is @linear: it keeps the input
+   from its position, and must be committed or reset on every path. *)
+let stmt (p : borrowed inout parser) (y : borrowed inout yielder event feed) : result stmt syntax
+= let m = mark p.inp (position p.lexer) in
+  match assign p y 0 with
+  | Ok a -> commit p.inp m; Ok (Assign a)
+  | Err _ ->
+    p.lexer <- lex p.inp (reset p.inp m);      (* drop the lexer frame, start one at the mark *)
+    match call p y 0 with
+    | Ok c -> Ok (Call c)
+    | Err e -> Err e
+
+(* Recursion bounded by the depth limit, so the parser's stack is too. *)
+let rec expr (p : borrowed inout parser) (y : borrowed inout yielder event feed) (d : u32) : result expr syntax
+  requires d <= p.max_depth
+  costs stack <= (p.max_depth - d + 1) * (frame expr + frame term)
+  decreases p.max_depth - d
+= ...   (* a '(' at depth max_depth is Err TooDeep, never a deeper call *)
+
+(* The parse: committed statements go out one at a time. *)
+let program (p : moved parser) (y : borrowed inout yielder event feed) : result unit syntax
+= while not (at_end p) do
+    let s = stmt p y ? in
+    yield y (Stmt s)
+  done;
+  Ok ()
+
+(* The connection handler: a green thread. It parks on the socket, and
+   resumes the parser with each chunk. *)
+let serve (c : moved conn) (f : borrowed inout fibre) (h : borrowed inout handler) : result unit failure
+= let p = new_parser 64 ? in                   (* at most 64 levels of nesting *)
+  let g = make (let (y) => program p y) ? in   (* a stack sized for 64 levels *)
+  let mutable next_feed = Eof in               (* the first resume's value is ignored *)
+  loop
+    match resume g next_feed with
+    | Yielded Need -> next_feed <- (match wait f (read c) ? with | Some chunk -> More chunk | None -> Eof)
+    | Yielded (Stmt s) -> run h s; next_feed <- Eof
+    | Done r -> return r
+```
+
+**How it runs.** The handler resumes the parser. The parser calls `stmt`, `assign`, `expr`, `term`, and `next` asks the lexer for a token. The lexer runs out of bytes in the middle of an identifier and yields `Short`. `next` yields `Need`, which switches from the parser's stack back to the handler's, with every frame of the recursion left where it is. The handler parks its green thread on the socket. When bytes arrive, the scheduler wakes the handler, which resumes the parser with `More chunk`. `next` appends the chunk and steps the lexer, which finishes the identifier it had started. If `assign` then fails at `(`, `stmt` resets to its mark: the rope still holds the identifier's bytes, so a new lexer frame starts at the mark and `call` reads the same identifier again.
+
+**Why both kinds are needed:**
+
+- **The parser must be stackful.** Stackless, every parsing function would be a `@suspends` state machine, so every level of `expr` would be a heap frame and every call an await. The recursion would be written as code that drives coroutines, not as a parser.
+- **The lexer should be stackless.** Backtracking needs the lexer's state at an earlier position. A stackless lexer's state is a small frame that is a function of the input and a position, so going back means dropping one frame and starting another at the mark. A stack cannot be copied or rewound, because frames hold addresses into it, so a stackful lexer would need its own stack to be thrown away and a new one made at every reset.
+- **Backtracking is data, not continuations.** Pia's continuations are one-shot: a stack resumes once from where it stopped. Backtracking goes through marks, which are values the proof can see, and that is what makes it provable.
+
+**What is proved:**
+
+- **The parser's stack** is bounded by its depth limit: `make` evaluates `(64 + 1) * (frame expr + frame term)` plus `stmt`'s and `next`'s frames, and takes a stack of that size. Input nested deeper than 64 is `Err TooDeep`, never an overflow.
+- **Every mark ends.** Marks are `@linear`, so each one is committed or reset on every path, including through `?`. The rope keeps only the bytes from the oldest live mark on, so after each committed statement it gives back every chunk before it. With a lookahead limit, `mark` requires the bytes held to stay under it, and the memory per connection is bounded.
+- **Chunking does not change the parse.** The lexer's specification is over all the bytes received so far, and a lemma says that stepping it across `append` gives the same tokens as lexing the joined bytes. So the statements are the same however the network splits the input.
+- **Resetting restores the lexer exactly.** A lexer frame started at a position is determined by the input and that position, so `reset` gives the same tokens the first try saw.
+- **No speculative output escapes.** A statement is yielded only after its choice commits. A failed `assign` yields nothing.
+- **Handoffs are exactly once.** Chunks are `moved` into the parser through its in-slot, and statements `moved` out through its out-slot (ADR 0119, section 4). The yielder is pinned to the parser's stack, so no other stack can make it yield.
+- **The handler makes progress.** Each segment between suspensions terminates, so the scheduler runs every connection's handler in turn.
+
+### Worked example: a game engine whose epochs resolve fibres against one canonical state
+
+Dean (2026-12-07): "Another is a game engine with epochs and each epoch has fibres all representing multiplayer actions that get resolved against a canonical game state." Each epoch, a tick of the simulation, runs one fibre per player action. The fibres read the canonical state of that epoch, which nobody may change while they run. Each produces intents. When every fibre has finished its part of the epoch, a resolver applies the intents in a fixed order and makes the next epoch's state.
+
+**The pieces, and which kind each one is:**
+
+| Piece | Kind | Why |
+| --- | --- | --- |
+| A player's action | green thread (stackful, a `fibre`) | action scripts are straight-line code that waits deep in helpers: `walk_to` waits for the next epoch inside its loop, `attack` waits on an animation, and a script may wait on that player's network input |
+| Small per-entity effects (a cooldown, an easing curve, a particle burst) | stackless generators | thousands of them, each a few words of frame, stepped once per epoch, suspending only in their own loop |
+| The canonical state | a value shared read-only for the epoch | every fibre borrows it `fixed`, so no fibre writes it and they cannot race |
+| Intents | values moved into each fibre's slot | each fibre writes only its own, so the order the fibres ran in cannot change what they wrote |
+| The resolver | ordinary code, or a `spread` over disjoint regions | applies the epoch's intents in a canonical order, then the loans of the old state end |
+
+```ocaml
+import Pia.Task { fibre, scope, spawn, join }
+
+let intent = type | Move of player * cell | Take of player * item | Hit of player * player * u32
+
+(* One epoch: spawn an action fibre per player's command, give each a
+   read-only borrow of the state, join them, and resolve. *)
+let epoch (s : borrowed inout world) (cmds : borrowed in [command]) : unit
+= let intents = scope (let (sc) =>
+      let ts = map cmds (let (c) => spawn sc (let (f) => act (fixed s) c f)) in
+      map ts join)                              (* one-epoch actions end here *)
+  in
+  resolve s (sort_by canonical intents)         (* the only write to the state *)
+
+(* A player's action: ordinary code that suspends anywhere. *)
+let act (s : borrowed fixed world) (c : command) (f : borrowed inout fibre) : [intent]
+= match c with
+  | Goto (p, target) -> [Move (p, step_towards s p target)]
+  | Grab (p, i) -> if reachable s p i then [Take (p, i)] else []
+  | Duel (p, q) ->
+    let swing = wait f (animation p Swing) in   (* parks this fibre only *)
+    [Hit (p, q, damage s p q swing)]
+
+(* Applies intents in canonical order. Two players taking one item: the
+   first in order takes it, and the second's intent is void. *)
+let resolve (s : borrowed inout world) (xs : borrowed in [intent]) : unit
+  requires sorted canonical xs
+  ensures conserved (old s) s                   (* no item made or lost *)
+  ensures forall (p in players s). hp s p <= max_hp
+= ...
+```
+
+**Actions that last several epochs.** A `walk_to` that takes ten epochs is a fibre in the game's outer scope, not the epoch's. It waits for the next epoch inside its loop, and hands each epoch's intents through its slot before it parks, so the resolver sees them with the rest. At the boundary its borrow of the old state must end, because the resolver is about to write that state. ADR 0103 says a write to the lender ends its loans, so the fibre cannot keep a reference into the old state across the boundary: it is resumed with a fresh borrow of the new one and re-reads where it is. The proof makes stale reads of last epoch's world a compile error, not a desync.
+
+**What is proved:**
+
+- **No races, without locks.** Every fibre borrows the state `fixed` and writes only its own intents, so the race proof (section 3) settles every pair of accesses by permissions alone. Fibres run in parallel on every worker.
+- **The result is independent of scheduling.** Intents are moved out of disjoint slots and sorted by a canonical key before resolution, so the next state is a function of the old state and the commands. Every client in a lockstep game computes the same state, and a replay gives the same game. The deterministic scheduler mode tests it, and the proof does not depend on it.
+- **The resolver keeps the game's invariants.** `resolve`'s contract states them: items are conserved, health stays in range, two intents for one item give it to the first. They are proved once, for every order of intents.
+- **No stale state.** A fibre that spans epochs cannot hold a borrow of the old state across the boundary.
+- **Each epoch ends.** Every segment of a fibre terminates, and the epoch's scope joins or parks every fibre at the boundary, so the barrier is always reached. A frame budget is an opt-in `costs` bound on each action's segment.
+- **Small stacks.** Each action's stack is sized by its proved bound, so ten thousand actions cost ten thousand small blocks, not ten thousand 64 KiB stacks.
+
+**Rollback netcode is the limit.** A stack cannot be copied, so a fibre suspended across an epoch cannot be snapshotted and re-run from an earlier epoch when a late input arrives. A rollback game keeps an action's state across epochs as data in the canonical state (`walking: target, 7 epochs left`), and its fibres end at every boundary. The epoch's `scope` can require that (`scope_within_epoch`), so rollback safety is proved, not a convention. This is the same lesson as the parser's marks: what must be rewound is data, never a stack.
+
+### Worked example: a genetic algorithm over a mesh of machines, searching for proved optimisations
+
+Dean (2026-12-07): "Genetic algorithms over a distributed pool of workers over the network with generational migration and resampling. Think about supercompilation and using multiple machines in a mesh for distributed genetic algorithms for random exploration of potential optimisations."
+
+**What is being searched.** An individual is a recipe for optimising a Pia program: a supercompilation configuration (how far to unfold calls and drive them on known values, where to generalise, when the whistle blows), a `@schedule` transform script (tile sizes, unrolling, vector width, fusion; ADR 0065), and a sequence of proved rewrites. Its fitness is what the optimised program costs on a corpus of benchmarks. A random search over such recipes finds optimisations nobody wrote by hand, and the danger of random search is that it also finds wrong ones. Here it cannot: **every candidate is proved to refine the original program before it is measured** (the refinement goal of ADR 0065, as `f'lowered` is proved today). The search is random; what it keeps is correct.
+
+**The island model.** Each machine in the mesh runs an island: a population that evolves on its own. Every few generations an island sends copies of its best individuals to its neighbours and takes in theirs. Migration spreads good recipes without making the islands converge too early. Resampling re-measures individuals whose fitness is too close to call, because wall-clock times are noisy.
+
+| Piece | Kind | Why |
+| --- | --- | --- |
+| An island's generation loop | green thread | it waits on evaluations, on migration links and on timers |
+| Evaluating one candidate | green thread per candidate | build, prove, run the corpus, measure: each step waits on a subprocess, a proof or a remote worker, deep inside helpers |
+| Mutation and crossover | stackless generators | each yields children from a seeded random stream, suspending only in its own loop; thousands are cheap |
+| A migration link to a neighbour | green thread per link | sends emigrants and receives immigrants over the network, as senders on io_uring or kqueue (ADR 0050) |
+| Resampling | green thread | re-measures the individuals whose confidence intervals straddle the selection cut |
+
+```ocaml
+import Pia.Task { fibre, scope, spawn, join }
+import Pia.Chan { offer, drain }
+
+(* One generation on one island. Generations are epochs, as in the game
+   engine: candidates are evaluated against a population that nothing
+   writes until every evaluation has finished. *)
+let generation (isl : borrowed inout island) (f : borrowed inout fibre) : unit
+= let children = take isl.pop_size (breed (fixed isl.pop) isl.seed) in   (* stackless *)
+  let scored = scope (let (sc) =>
+      let ts = map children (let (c) => spawn sc (let (g) => evaluate c isl.corpus g)) in
+      map ts join) in
+  let immigrants = drain isl.inbox in             (* whatever has arrived; never waits *)
+  isl.pop <- select isl.pop_size (merge isl.pop scored immigrants);
+  resample isl f;
+  if isl.gen % isl.migrate_every = 0 then
+    for n in isl.neighbours do offer n.link (best isl.migrants isl.pop) done;   (* never blocks *)
+  isl.gen <- isl.gen + 1
+
+(* A candidate is measured only once it is proved. An unprovable recipe is
+   unfit, never run. *)
+let evaluate (c : moved recipe) (corpus : borrowed fixed corpus) (g : borrowed inout fibre) : scored
+= match wait g (prove_refines c) with           (* piac, offloaded: @blocking *)
+  | Err _ -> unfit c
+  | Ok prog ->
+    let counts = wait g (run_counted prog corpus) in    (* instructions: deterministic *)
+    let times  = wait g (run_timed prog corpus 5) in    (* wall clock: noisy, 5 samples *)
+    score c counts times
+```
+
+**What is proved:**
+
+- **Every survivor is correct.** `select` only ever sees individuals whose program was proved to refine the original. A recipe that miscompiles cannot win, because it is never measured.
+- **Elitism holds.** `select` keeps the best `k` by measured fitness, so an island's best fitness never gets worse from one generation to the next. It is in `select`'s contract.
+- **Memory is bounded.** Populations have a fixed size, genomes a bounded length, and each link's channel a fixed capacity, so an island's memory does not grow with the run.
+- **The mesh cannot deadlock.** A mesh is not a forest, so the forest lemma (section 5) does not apply. But no island ever waits on a neighbour: `offer` drops a migrant when the link is full, and `drain` takes what has arrived without waiting. The protocol checker matches that pattern, so the deadlock goal is proved for any mesh shape. A neighbour that dies only stops sending.
+- **Migration is exactly once per copy.** A migrant is serialised into the link and moved out on the other side. The sender keeps its own copy in its population.
+- **Evaluations do not race.** Each candidate's fibre reads the corpus `fixed` and writes only its own score. Builds and runs are separate processes.
+- **Stacks are small.** Each evaluation fibre's stack is sized by its bound, so an island can evaluate thousands of candidates at once.
+
+**Fitness follows ADR 0099: counters decide, clocks break ties.** Instruction counts and proof costs are deterministic, so they need no resampling. Wall-clock times are noisy, so they are sampled and compared by confidence interval, and `resample` re-measures only the individuals near the cut. A recipe never wins on a clock alone.
+
+**Reproducibility.** Each island's random stream is seeded by island and generation, so one island replays exactly. Asynchronous migration depends on network timing, so a whole run is reproducible from its seeds plus its migration log, which records each immigrant and the generation it joined. A synchronous mode, where every island migrates at the same generation boundary, is reproducible from the seeds alone, at the cost of the slowest island setting the pace.
+
+**Optimise on principle.** A recipe found by search must help every program it applies to, not one benchmark. So fitness is measured on a training corpus and a recipe is kept only if it also improves a held-out corpus. What the search finally produces is not a binary but a proved, general rewrite or schedule, proposed as its own pull request with its measurements and build times beside them.
 
 ### Tasks are structured
 
@@ -127,7 +378,9 @@ The scheduler lives in `Pia.Task`, written in Pia over the core ([ADR 0023](adr/
 - **Queues**: a work-stealing deque per worker (Chase-Lev), written in Pia over `atomic<T>` and proved by the model checker (section 4).
 - **I/O**: `Pia.Io` wraps `kqueue`/`kevent` on macOS (epoll or io_uring on a later Linux port). A task that waits on a descriptor parks until `kevent` reports it ready.
 - **Timers**: a timer wheel driven by the same `kevent` call.
-- **Frames**: a task frame's size is known, and it comes from the allocator the scope was given. Allocators are explicit `@linear` values, so a scope takes one, as any allocating function does ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
+- **Stacks**: a task's stack is sized by its proved `stack` bound and lent by the stack allocator, from the default heap unless the scope is given another. Allocators are explicit `@linear` values ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
+- **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `sendable`; `spawn_local` keeps one on its worker. The deques' release and acquire order everything on a moved stack.
+- **Progress**: every segment between suspensions terminates, because every loop and recursion is proved to, and the run queues are first in, first out, so a runnable task is never starved. Bounds on a segment's length are opt-in `costs` clauses.
 - **Deterministic mode**: `Pia.Task.run_deterministic seed f` runs every task on one thread in an order chosen by `seed`. It is for tests, for replaying a counterexample trace from the model checker, and for the doc examples.
 
 `spread` and the collectives move onto the same scheduler. A `spread` loop is a `scope` that spawns one task per chunk, and a collective is a synchronisation operation among those tasks. There is one runtime, not a worker pool beside a task scheduler. Device placement ([ADR 0015](adr/0015-device-placement.md)) adds device queues: a GPU kernel is a task whose completion is a Metal event, and the buffers it uses are `moved` to it. Apple Silicon's unified memory means no copy, but ownership still moves, so the CPU cannot touch a buffer the GPU is writing.
@@ -399,10 +652,11 @@ The loader checks nothing new at run time. The concurrency facts are part of the
 
 | System | What Pia takes |
 | --- | --- |
-| Rust (`Send`, `Sync`, `Mutex<T>`, `thread::scope`, `async`) | ownership-based race freedom; locks that own data; scoped tasks; stackless coroutines |
-| C++20 coroutines, LLVM `llvm.coro.*` | the stackless lowering and frame elision |
+| Rust (`Send`, `Sync`, `Mutex<T>`, `thread::scope`, `async`) | ownership-based race freedom; locks that own data; scoped tasks |
+| Boost.Context, `ucontext`, Lua | a stack switch of a few instructions that saves the callee-saved registers |
+| AbsInt StackAnalyzer, `-fstack-usage`, Bound-T | stack bounds from frames and the call graph; Pia's proofs add what they lack, recursion measures and bounds on function references |
 | Trio, Kotlin, Swift structured concurrency | tasks joined inside the scope that started them |
-| Go, Erlang, Java virtual threads | the case for stackful green threads, and why Pia does not take it |
+| Go, Erlang, Java virtual threads | stackful green threads without colouring; Go's system stack for cgo calls. Pia proves the stack's size instead of growing or copying it |
 | Pony (reference capabilities) | race freedom from capabilities checked by the type system |
 | Chalice, VeriFast, Iris and RustBelt | lock invariants; the theory for proving primitives built from atomics |
 | Linux lockdep, Fuchsia lock levels | static lock ordering |
@@ -421,7 +675,7 @@ The order follows what the flagship demo needs, then general programs:
 
 1. **Race checks in the type checker**: `sendable` and `shareable`, task boundaries, module-level state. `spread` over `moved` tiles needs only this.
 2. **Disjointness goals** for concurrent slices and footprints, through FPL then Z3, with counterexamples.
-3. **Coroutine lowering**: `wait`, `yield`, `@suspends` inference, frames of known size, lowering to `llvm.coro.*`.
+3. **Coroutines on proved stacks** ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)): the `stack` counter, frame sizes checked in the object, the switch per target, the stack allocator and the runtime's slots, `wait`, `yield` and `@suspends` inference.
 4. **`Pia.Task`**: `scope`, `spawn`, `join`, the work-stealing scheduler, the deterministic mode, and moving `spread` onto it.
 5. **`Pia.Io`**: kqueue, timers, `offload` and `@blocking`.
 6. **`Pia.Sync` and `Pia.Chan`**: primitives as trusted wrappers first, with lock invariants, lock levels and `@acquires`.
