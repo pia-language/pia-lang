@@ -25,7 +25,7 @@
 
 (*
 // HUFF-NOT: failed
-// HUFF: 840 proved, 0 failed, 0 skipped
+// HUFF: 864 proved, 0 failed, 0 skipped
 // SPEC-NOT: failed
 // SPEC: 46 proved, 0 failed, 0 skipped
 // REF-NOT: failed
