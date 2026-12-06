@@ -159,7 +159,6 @@ let overwrite (xs : inout [box u16]) (b : moved box u16) : unit
 // CHECK: vec_boxes.pia:102:5: proved: the loop invariant holds on entry [generic]
 // CHECK: vec_boxes.pia:103:5: proved: the loop invariant holds on entry [generic]
 // CHECK: vec_boxes.pia:104:16: proved: the index is within bounds [generic]
-// CHECK: vec_boxes.pia:104:16: proved: the slice is within bounds [generic]
 // CHECK: vec_boxes.pia:104:16: proved: the index is within bounds [generic]
 // CHECK: vec_boxes.pia:104:6: proved: the index is within bounds [generic]
 // CHECK: vec_boxes.pia:104:6: proved: the element written over owns nothing [generic]
@@ -185,7 +184,6 @@ let overwrite (xs : inout [box u16]) (b : moved box u16) : unit
 // CHECK: vec_boxes.pia:115:7: proved: the precondition of 'get_at<u16>' holds [presburger]
 // CHECK: vec_boxes.pia:111:3: proved: the postcondition holds [smt]
 // CHECK: vec_boxes.pia:121:13: proved: the index is within bounds [presburger]
-// CHECK: vec_boxes.pia:121:13: proved: the slice is within bounds [presburger]
 // CHECK: vec_boxes.pia:121:13: proved: the index is within bounds [presburger]
 // CHECK: vec_boxes.pia:121:3: proved: the index is within bounds [presburger]
 // CHECK: vec_boxes.pia:121:3: proved: the element written over owns nothing [presburger]
@@ -205,5 +203,5 @@ let overwrite (xs : inout [box u16]) (b : moved box u16) : unit
 // CHECK: vec_boxes.pia:18:1: proved: 'alloc<u16>' is an instance of the generic proof of 'alloc' [generic]
 // CHECK: vec_boxes.pia:33:1: proved: 'full<u16>' is an instance of the generic proof of 'full' [generic]
 // CHECK: vec_boxes.pia:18:1: proved: 'alloc<box<u16>>' is an instance of the generic proof of 'alloc' [generic]
-// CHECK: 72 proved, 3 failed, 0 skipped
+// CHECK: 70 proved, 3 failed, 0 skipped
 *)

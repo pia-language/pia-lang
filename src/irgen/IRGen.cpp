@@ -2052,16 +2052,24 @@ class Gen {
     struct ElementScope {
       std::map<const Node *, mlir::Operation *> &moved;
       std::map<const Node *, syntax::SourceLoc> &copied;
+      std::map<const Node *, BindingPtr> &roots;
       std::map<const Node *, mlir::Operation *> savedMoved;
       std::map<const Node *, syntax::SourceLoc> savedCopied;
+      std::map<const Node *, BindingPtr> savedRoots;
       ~ElementScope() {
         moved = std::move(savedMoved);
         copied = std::move(savedCopied);
+        roots = std::move(savedRoots);
       }
-    } elementScope{movedOut_, copiedOut_, std::move(movedOut_),
-                   std::move(copiedOut_)};
+    } elementScope{movedOut_,
+                   copiedOut_,
+                   elementRoots_,
+                   std::move(movedOut_),
+                   std::move(copiedOut_),
+                   std::move(elementRoots_)};
     movedOut_.clear();
     copiedOut_.clear();
+    elementRoots_.clear();
     loopDepth_ = 0;
     frames_.clear();
     frames_.emplace_back();
@@ -7677,8 +7685,14 @@ class Gen {
       std::vector<size_t> through = threaded(sig);
       for (size_t k = 0; k < through.size(); ++k) {
         const sema::Param &p = sig.params[through[k]];
-        if (!p.regions.empty() && rebind[k].b)
-          addLenders(rebind[k].b->lenders, regionLenders(sig, p.regions, args));
+        // Not the record itself: its own field, written back into it, is
+        // lent from it only through that field's regions (#972).
+        if (!p.regions.empty() && rebind[k].b) {
+          Lenders from = regionLenders(sig, p.regions, args);
+          llvm::erase_if(from,
+                         [&](const BindingPtr &x) { return x == rebind[k].b; });
+          addLenders(rebind[k].b->lenders, from);
+        }
         if (p.lender.empty() || !rebind[k].b) continue;
         size_t i = 0;
         while (sig.params[i].name != p.lender) ++i;
@@ -13778,7 +13792,11 @@ class Gen {
   Value emptied(Location l, Value v, Type t) {
     if (mlir::isa<SliceType>(t)) {
       Value zero = create<mlir::arith::ConstantIndexOp>(l, 0);
-      return create<SliceOp>(l, t, v, zero, zero);
+      // An empty view at 0 is within any slice, whose length is never
+      // negative: no goal (#961).
+      auto empty = create<SliceOp>(l, t, v, zero, zero);
+      empty->setAttr("pia.emptied", b_.getUnitAttr());
+      return empty;
     }
     auto rt = mlir::dyn_cast<RecordType>(t);
     if (!rt || types_.isVariant(rt) || !holdsSlice(t))
@@ -13801,6 +13819,10 @@ class Gen {
   // emptying store and what fed it.
   void keepElement(const Node &n) {
     copiedOut_.erase(&n);
+    if (auto r = elementRoots_.find(&n); r != elementRoots_.end()) {
+      addLenders(lent_[&n], {r->second});
+      elementRoots_.erase(r);
+    }
     auto m = movedOut_.find(&n);
     if (m == movedOut_.end())
       return;
@@ -16124,7 +16146,14 @@ class Gen {
       if (root->kind == NodeKind::Name && root->flags.empty())
         if (BindingPtr b = lookup(root->text)) {
           Lenders l = b->lenders;
-          addLenders(l, {b});
+          // Read as a value, the element is moved out (ADR 0048, section
+          // 6): the buffer keeps an empty slot, so what the element holds
+          // is lent only from the buffer's regions, not from the buffer
+          // (#961). A borrow of it, `keepElement`, lends the buffer too.
+          if (movedOut_.count(&n))
+            elementRoots_[&n] = b;
+          else
+            addLenders(l, {b});
           lent_[&n] = std::move(l);
           lentTypes_.insert(r.type.getAsOpaquePointer());
           return;
@@ -20320,6 +20349,9 @@ class Gen {
   // of a writable buffer, with the store that empties the one left behind,
   // or copied out of one that cannot be written (ADR 0048, section 6).
   std::map<const Node *, mlir::Operation *> movedOut_;
+  // The buffer each element in `movedOut_` was read from, which it is lent
+  // from if the read turns out to be a borrow.
+  std::map<const Node *, BindingPtr> elementRoots_;
   std::map<const Node *, syntax::SourceLoc> copiedOut_;
   unsigned loopDepth_ = 0;
   // What each expression generated so far is borrowed from (#70).
