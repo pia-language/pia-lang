@@ -1,0 +1,122 @@
+(* A recursive spec function's body is encoded in both branches, so its
+   unfolding meets calls outside their parameters' types: `s (k - 1)` at
+   k = 0. Facts about those calls were never proved, and two of them can
+   contradict each other, which proves any goal (#958): `cap (0 - 1) = -2`
+   beside `0 <= cap (0 - 1)`. Each lemma below proves `false` unless the
+   unfolding keeps such facts to the calls a proof covered.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+(* The callee's postcondition calls another spec function on the
+   parameter itself. *)
+let spec cap (k : int{0..320}) : u32 = k * 2
+
+let spec s (k : int{0..320}) : u32
+  ensures result <= cap k
+  decreases k
+= if k = 0 then 0 else s (k - 1)
+
+let lemma wrong_post (k : int{0..320}) : unit
+  ensures false
+= assert s 0 = 0
+
+(* The out-of-range call reached through a spec function that passes its
+   parameter on unchanged, to one with a postcondition. *)
+let spec capped (k : int{0..320}) : u32
+  ensures result <= 640
+= k * 2
+
+let spec pass (k : int{0..320}) : u32 = capped k
+
+let spec down (k : int{0..320}) : u32
+  decreases k
+= if k = 0 then 0 else pass (k - 1)
+
+let lemma wrong_through (k : int{0..320}) : unit
+  ensures false
+= assert down 0 = 0
+
+(* The same, with no postcondition, and arithmetic on the way. *)
+let spec plus (k : int{0..320}) : u32 = cap k + 1
+
+let spec down_plus (k : int{0..320}) : u32
+  decreases k
+= if k = 0 then 0 else plus (k - 1)
+
+let lemma wrong_plus (k : int{0..320}) : unit
+  ensures false
+= assert down_plus 0 = 0
+
+(* A postcondition that calls a pass-through spec function. *)
+let spec s_plus (k : int{0..320}) : u32
+  ensures result <= plus k
+  decreases k
+= if k = 0 then 0 else s_plus (k - 1)
+
+let lemma wrong_post_plus (k : int{0..320}) : unit
+  ensures false
+= assert s_plus 0 = 0
+
+(* A precondition alone does not keep the call in range: `k <= 320`
+   holds of k = -1. *)
+let spec cap_req (k : int{0..320}) : u32
+  requires k <= 320
+= k * 2
+
+let spec pass_req (k : int{0..320}) : u32
+  requires k <= 320
+= cap_req k
+
+let spec down_req (k : int{0..320}) : u32
+  decreases k
+= if k = 0 then 0 else pass_req (k - 1)
+
+let lemma wrong_req (k : int{0..320}) : unit
+  ensures false
+= assert down_req 0 = 0
+
+(* What the unfoldings do say still proves. *)
+let lemma right (k : int{1..320}) : unit
+  ensures down k = cap (k - 1) && down_req k = cap_req (k - 1)
+  ensures s 0 = 0 && s_plus 0 = 0
+= ()
+
+(* Expected report, in order.
+// CHECK: spec_out_of_range.pia:12:42: proved: '*' does not overflow u32 [intervals]
+// CHECK: spec_out_of_range.pia:17:29: proved: '-' does not overflow int{0..320} [presburger]
+// CHECK: spec_out_of_range.pia:17:24: proved: the measure of 's' decreases [presburger]
+// CHECK: spec_out_of_range.pia:15:3: proved: the postcondition holds [presburger]
+// CHECK: spec_out_of_range.pia:21:3: proved: the assertion holds [presburger]
+// CHECK: spec_out_of_range.pia:20:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: k = {{-?[0-9]+}}
+// CHECK:   hint: a recursive spec function was unfolded only as far as its @fuel allows, so this goal may hold; raise @fuel on the function or the lemma, or prove the fact by induction in a lemma
+// CHECK: spec_out_of_range.pia:27:5: proved: '*' does not overflow u32 [intervals]
+// CHECK: spec_out_of_range.pia:26:3: proved: the postcondition holds [presburger]
+// CHECK: spec_out_of_range.pia:33:32: proved: '-' does not overflow int{0..320} [presburger]
+// CHECK: spec_out_of_range.pia:37:3: proved: the assertion holds [presburger]
+// CHECK: spec_out_of_range.pia:36:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: k = {{-?[0-9]+}}
+// CHECK: spec_out_of_range.pia:40:47: proved: '+' does not overflow u32 [presburger]
+// CHECK: spec_out_of_range.pia:44:32: proved: '-' does not overflow int{0..320} [presburger]
+// CHECK: spec_out_of_range.pia:48:3: proved: the assertion holds [presburger]
+// CHECK: spec_out_of_range.pia:47:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: k = {{-?[0-9]+}}
+// CHECK: spec_out_of_range.pia:54:34: proved: '-' does not overflow int{0..320} [presburger]
+// CHECK: spec_out_of_range.pia:54:24: proved: the measure of 's_plus' decreases [presburger]
+// CHECK: spec_out_of_range.pia:52:3: proved: the postcondition holds [presburger]
+// CHECK: spec_out_of_range.pia:58:3: proved: the assertion holds [presburger]
+// CHECK: spec_out_of_range.pia:57:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: k = {{-?[0-9]+}}
+// CHECK:   hint: a recursive spec function was unfolded only as far as its @fuel allows, so this goal may hold; raise @fuel on the function or the lemma, or prove the fact by induction in a lemma
+// CHECK: spec_out_of_range.pia:64:5: proved: '*' does not overflow u32 [intervals]
+// CHECK: spec_out_of_range.pia:68:3: proved: the precondition of 'cap_req' holds [presburger]
+// CHECK: spec_out_of_range.pia:72:36: proved: '-' does not overflow int{0..320} [presburger]
+// CHECK: spec_out_of_range.pia:72:24: proved: the precondition of 'pass_req' holds [presburger]
+// CHECK: spec_out_of_range.pia:76:3: proved: the assertion holds [presburger]
+// CHECK: spec_out_of_range.pia:75:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: k = {{-?[0-9]+}}
+// CHECK: spec_out_of_range.pia:80:48: proved: the precondition of 'cap_req' holds [presburger]
+// CHECK: spec_out_of_range.pia:80:3: proved: the postcondition holds [smt]
+// CHECK: spec_out_of_range.pia:81:3: proved: the postcondition holds [presburger]
+// CHECK: 24 proved, 5 failed, 0 skipped
+*)
