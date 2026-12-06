@@ -162,6 +162,7 @@ pia_library(
         ":heap",
         ":map",
         ":pool",
+        ":release",
         ":slab",
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",

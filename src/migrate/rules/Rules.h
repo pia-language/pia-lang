@@ -30,6 +30,10 @@ Rule recordPatternRest();
 // takes its allocators once, at construction.
 Rule sparseTakesNoSlab();
 
+// ADR 0114, amended: Pia.Mem.HashMap's keys and values meet
+// Pia.Mem.Release.Release, so its importers import Pia.Mem.Release.
+Rule hashMapTakesRelease();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H

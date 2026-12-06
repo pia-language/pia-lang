@@ -10,6 +10,7 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
@@ -24,6 +25,7 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Map.Maps
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
@@ -54,12 +56,14 @@ let hands (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (
    proved present. The write through the lease makes every buffer of the
    values' type, i32 here, forget what was known of it (#824); the keys,
    the tags and the heaps' own books (u8, u32 and u64) are of other types,
-   so the map stays valid. *)
+   and values_written says values that hold nothing, as every i32, keep
+   the map's entries owned by its allocator, so the map stays valid. *)
 let writes (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 i32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed i32 r) (Pia.Mem.Heap.typed u8 r)) : i32
   requires Pia.Mem.HashMap.valid m
 = (match Pia.Mem.HashMap.find m 7 with
    | Some w -> w.[0] <- 1
    | None -> ());
+  Pia.Mem.HashMap.values_written<u16, i32> m.keys.slot (old m.vals.slot) m.vals.slot m.tags.slot m.galloc m.tags.i;
   if Pia.Mem.HashMap.contains m 7 then
     (Pia.Mem.HashMap.update m 7 { val = 9 };
      assert Pia.Mem.HashMap.paired m.keys.slot m.vals.slot m.tags.slot 7 9 && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7;
