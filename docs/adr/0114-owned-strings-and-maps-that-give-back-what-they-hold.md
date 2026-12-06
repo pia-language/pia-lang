@@ -2,7 +2,7 @@
 
 Date: 2026-12-05
 
-Status: Proposed
+Status: Accepted (Dean, 2026-12-06, on his decision dashboard). Erase and drop are promised in the 0.1.1 maps.
 
 Builds on [ADR 0100](0100-freeing-allocators.md) (the `Freeing` concept, `Pia.Mem.Heap` and linear leases: its section 7 and 2026-12-04 amendment, on PR #835), [ADR 0092](0092-maps-and-sets.md) and [ADR 0103](0103-loans-end-at-writes-unless-kept.md) (the maps and their access), [ADR 0040](0040-cpp23-standard-library-in-pia.md) (`str` and `string`) and [ADR 0072](0072-drops-run-in-constant-stack.md) (drops). Serves the count-words showcase ([ADR 0105](0105-ranges-walks-and-set-operators.md)).
 
