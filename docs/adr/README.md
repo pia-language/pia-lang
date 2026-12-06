@@ -7,6 +7,7 @@ Each file records one decision: its context, the decision, and its consequences.
 Check each of these, and say in the ADR how it holds:
 
 - **Strongest guarantee by default.** The default is the strongest guarantee Pia can prove ([ADR 0004](0004-strongest-guarantee-by-default.md)). Every relaxation is named, explicit and opt-in.
+- **No version numbers in plans.** Name the milestone ([roadmap](../roadmap.md)), "the next minor release" or "a later release", never a version, except the release being cut now ([ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md)). A step that adds a feature, syntax, flag or library function never goes into a patch release.
 - **Deferred steps.** List every step the ADR defers to a later release, and for each one, what ships without it. If that leaves a core abstraction weaker than its name (an allocator that never frees, a container that cannot erase, a check that is trusted), the deferral is Dean's decision, asked on its own decision card, never settled in the ADR.
 - **No workarounds in public APIs.** No parameter, type or function exists only to stand in for a concept that is missing. Build the concept or ask. A container takes its allocator once, at construction.
 - **Benchmarks do like-for-like work.** A benchmark the ADR promises frees what it allocates, does not presize, starts empty, matches the other language's work step for step, and reports build times ([build-times.md](../build-times.md)).
@@ -94,12 +95,12 @@ Check each of these, and say in the ADR how it holds:
 | [0077](0077-definitions-inherit-interface-contracts.md) | A definition that states no contract takes the contract of the interface that lists it, so a module writes each contract once | Accepted |
 | [0078](0078-pia-lib-ops-with-proved-substitutions.md) | Library functions lower to `pia_lib.call`, a Pia-owned op whose meaning is its Pia body; a late pass expands it or substitutes an upstream op through a rule proved against the body | Proposed |
 | [0079](0079-pia-module-format.md) | Pia IR: a versioned op schema Pia controls, in lock-step with piac, encoding every op piac uses, with deprecations and migrations, not MLIR bytecode | Proposed |
-| [0080](0080-release-0-1-0-gates.md) | Releases ship their libraries in .0 and finish their demo in patches; tracking labels; the gates for 0.1.0 | Proposed |
-| [0081](0081-release-0-2-0-gates.md) | Release 0.2.0: an embeddable REPL and proved networking (HTTP/2, TLS through BoringSSL, gRPC) | Proposed |
-| [0082](0082-release-0-3-0-gates.md) | Release 0.3.0: a SQL DSL and a proved embedded database | Proposed |
-| [0083](0083-release-0-4-0-gates.md) | Release 0.4.0: an FFI to C++ and a proof that Pia subsumes C++ interfaces | Proposed |
-| [0084](0084-release-0-5-0-gates.md) | Release 0.5.0: a SAT and SMT solver written in Pia, beside Z3 | Proposed |
-| [0085](0085-release-1-0-gates.md) | Release 1.0: a Pia front end in Pia over Pia IR | Proposed |
+| [0080](0080-release-0-1-0-gates.md) | Releases ship their libraries in .0 and finish their demo in patches; tracking labels; the gates for 0.1.0 (sections 1 and 2 superseded by 0118) | Proposed |
+| [0081](0081-release-0-2-0-gates.md) | Milestone, embedding and networking (was release 0.2.0): an embeddable REPL and proved networking (HTTP/2, TLS through BoringSSL, gRPC) | Proposed |
+| [0082](0082-release-0-3-0-gates.md) | Milestone, data (was release 0.3.0): a SQL DSL and a proved embedded database | Proposed |
+| [0083](0083-release-0-4-0-gates.md) | Milestone, C++ interoperability (was release 0.4.0): an FFI to C++ and a proof that Pia subsumes C++ interfaces | Proposed |
+| [0084](0084-release-0-5-0-gates.md) | Milestone, a solver in Pia (was release 0.5.0): a SAT and SMT solver written in Pia, beside Z3 | Proposed |
+| [0085](0085-release-1-0-gates.md) | Milestone, Pia in Pia (was release 1.0, which 0118 redefines): a Pia front end in Pia over Pia IR | Proposed |
 | [0086](0086-spread-collectives.md) | Collectives in a `spread`: `all_reduce` and `halo_exchange`, proved to match by uniform control flow, run as phases on the async runtime | Proposed |
 | [0087](0087-simd-vectors-as-a-library-type.md) | SIMD vectors are a library type, `simd t k` in `Pia.Simd`, lowered to MLIR `vector` values | Proposed |
 | [0088](0088-theories-cross-module-boundaries.md) | Theories cross module boundaries: exported declarations, modelled or trusted status, and generated instances built in the importer | Proposed |
@@ -130,3 +131,5 @@ Check each of these, and say in the ADR how it holds:
 | [0113](0113-count-the-clauses-z3-makes.md) | Proof cost also counts the clauses Z3 makes, so goals that bit-blast slowly are seen | Accepted |
 | [0114](0114-owned-strings-and-maps-that-give-back-what-they-hold.md) | Owned strings, and maps that give back what they hold: erase releases a key and its value, and freeing a map releases every one | Accepted |
 | [0115](0115-proofs-keyed-by-their-queries.md) | Bazel caches each module's proofs by their queries, not by the piac that encoded them | Accepted |
+| [0117](0117-micro-benchmarks-with-google-benchmark-and-pia-bench.md) | Micro benchmarks time one operation: Google Benchmark drives every language through the C ABI, `Pia.Bench` is the same harness in Pia, and instructions per operation gate | Accepted |
+| [0118](0118-versioning-and-a-roadmap-without-version-numbers.md) | Semantic versioning (patches fix only), a roadmap of milestones without version numbers, and 1.0 as competitive with and complementary to C, C++ and Rust | Accepted |

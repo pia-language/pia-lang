@@ -35,7 +35,7 @@ Pia is an experimental language under active development. The compiler proves an
 
 ## Roadmap
 
-The releases to 1.0, each defined by a demo, are on the [roadmap](roadmap.md). The milestones below were the work towards 0.1.0.
+The milestones ahead, each defined by a demo, and the bar for 1.0 are on the [roadmap](roadmap.md), with how versions are numbered. The milestones below were the work towards 0.1.0.
 
 The plan is a sequence of milestones, each a GitHub issue, building towards the flagship demo: stream delineation and sediment transport over a terrain heightmap, proved correct and running across the CPU and GPU ([ADR 0016](adr/0016-stream-delineation-flagship-demo.md)).
 
