@@ -1,0 +1,40 @@
+(* An array literal passed to a function whose result holds a pool's
+   lease (#953). The pool's free list and `pos` are inverse permutations,
+   a pair of quantifiers that `ok` used to state in the open, so every
+   importer's goal carried them; meeting the literal's element facts, the
+   assertion below took 19 s. They are now inside the opaque `linked`, so
+   importers reason with `live` alone and it takes milliseconds. The run
+   caps each goal at 2 s, so the cost cannot come back unnoticed.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --verify --no-lint --solver-timeout=2000 --iface-path=%t %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+
+let tab = let (r : region) => type { keys : Pia.Mem.Pool.lease u16 r; n : usize }
+
+let spec has (ks : [u16]) (x : u16) : bool @opaque = len ks >= 0
+
+let build (r : region) (p : inout mutable Pia.Mem.Pool.pool u16 r) (xs : [u16]) : result (tab r) Pia.Mem.Alloc.oom
+  requires Pia.Mem.Pool.ok p
+  ensures Pia.Mem.Pool.ok p && p.id = old p.id
+  ensures (match result with | Ok t -> (forall (i in 0 .. len xs). has t.keys.slot xs.[i]) && t.keys.owner = p.id && Pia.Mem.Blocks.Blocks.live p.heap t.keys.i | Err _ -> true)
+  with has
+= match Pia.Mem.Pool.take p with
+  | Err e -> Err e
+  | Ok l -> Ok { keys = l; n = 0 }
+
+let use (r : region) (p : inout mutable Pia.Mem.Pool.pool u16 r) : bool
+  requires Pia.Mem.Pool.ok p
+= let xs : [u16; 3] = [4; 9; 4] in
+  match build p xs with
+  | Err _ -> false
+  | Ok t ->
+    assert has t.keys.slot xs.[0];
+    match t with
+    | { keys; _ } -> (Pia.Mem.Pool.give p keys; true)

@@ -102,6 +102,10 @@ struct Binding {
   bool writable = false;
   // A `with_arena`'s arena, which lends its own memory (#70).
   bool arena = false;
+  // A local array with storage of its own in the function's frame: a
+  // slice of it is lent from it, so the slice cannot outlive the frame
+  // (#960).
+  bool frame = false;
   // The hidden scrutinee of a record `match` that took apart a value
   // owning its slices, such as a lease: the arm owns the fields, so a
   // slice read from it is lent from what the value was lent from.
@@ -649,6 +653,12 @@ class Gen {
           Value lo = create<mlir::arith::ConstantIndexOp>(l, 0);
           Value hi = create<mlir::arith::ConstantIndexOp>(
               l, static_cast<int64_t>(a.getLength()));
+          // A slice of a local array's own storage points into this
+          // frame, so it is lent from the array (#960).
+          if (BindingPtr b = frameArray(at)) {
+            addLenders(lent_[&at], {b});
+            lentTypes_.insert(target.getAsOpaquePointer());
+          }
           return TV{create<SliceOp>(l, sl, v.value, lo, hi), target};
         }
     // Every integer is an `int` (ADR 0036): the conversion is exact.
@@ -2042,16 +2052,24 @@ class Gen {
     struct ElementScope {
       std::map<const Node *, mlir::Operation *> &moved;
       std::map<const Node *, syntax::SourceLoc> &copied;
+      std::map<const Node *, BindingPtr> &roots;
       std::map<const Node *, mlir::Operation *> savedMoved;
       std::map<const Node *, syntax::SourceLoc> savedCopied;
+      std::map<const Node *, BindingPtr> savedRoots;
       ~ElementScope() {
         moved = std::move(savedMoved);
         copied = std::move(savedCopied);
+        roots = std::move(savedRoots);
       }
-    } elementScope{movedOut_, copiedOut_, std::move(movedOut_),
-                   std::move(copiedOut_)};
+    } elementScope{movedOut_,
+                   copiedOut_,
+                   elementRoots_,
+                   std::move(movedOut_),
+                   std::move(copiedOut_),
+                   std::move(elementRoots_)};
     movedOut_.clear();
     copiedOut_.clear();
+    elementRoots_.clear();
     loopDepth_ = 0;
     frames_.clear();
     frames_.emplace_back();
@@ -2188,6 +2206,28 @@ class Gen {
     spread_.reset();
     if (!body) return;
     if (!isSpec && !ghost_) {
+      // A slice of a local array's storage stored in what the caller
+      // passed would point into this frame once it returns (#960).
+      for (const sema::Param &p : sig.params) {
+        if (!sema::hasModifier(p.modifiers, "inout") &&
+            !sema::hasModifier(p.modifiers, "out"))
+          continue;
+        BindingPtr b = lookup(p.name);
+        if (!b)
+          continue;
+        for (const BindingPtr &l : b->lenders) {
+          if (!l->frame || l == b)
+            continue;
+          fail(bodyNode, "'" + name + "' stores in '" + b->name +
+                             "' a value borrowed from '" + l->name +
+                             "', which ends with '" + name + "'; '" + b->name +
+                             (p.regions.empty()
+                                  ? "' outlives it"
+                                  : "' may hold only loans from its region '" +
+                                        p.regions[0] + "'"));
+          return;
+        }
+      }
       for (size_t i : threaded(sig)) {
         BindingPtr b = lookup(sig.params[i].name);
         if (!b)
@@ -7314,6 +7354,11 @@ class Gen {
         if (j == i || !holdsBuffer(operands[j].getType()) ||
             lent(sig.params[i], sig.params[j]))
           continue;
+        // Codegen erases a spec parameter and its argument (ADR 0058), so
+        // spec state shares no storage with a buffer code passes; a spec
+        // snapshot of a buffer is a value, not a view of it (#976).
+        if (sig.params[i].spec != sig.params[j].spec)
+          continue;
         // Each pair once, when both may be written.
         if (j < i && mayWriteThrough(sig.params[j]))
           continue;
@@ -7640,8 +7685,14 @@ class Gen {
       std::vector<size_t> through = threaded(sig);
       for (size_t k = 0; k < through.size(); ++k) {
         const sema::Param &p = sig.params[through[k]];
-        if (!p.regions.empty() && rebind[k].b)
-          addLenders(rebind[k].b->lenders, regionLenders(sig, p.regions, args));
+        // Not the record itself: its own field, written back into it, is
+        // lent from it only through that field's regions (#972).
+        if (!p.regions.empty() && rebind[k].b) {
+          Lenders from = regionLenders(sig, p.regions, args);
+          llvm::erase_if(from,
+                         [&](const BindingPtr &x) { return x == rebind[k].b; });
+          addLenders(rebind[k].b->lenders, from);
+        }
         if (p.lender.empty() || !rebind[k].b) continue;
         size_t i = 0;
         while (sig.params[i].name != p.lender) ++i;
@@ -9426,6 +9477,16 @@ class Gen {
         }
         early[i] = genExpr(*args[i], allSpec ? spec : Type());
         if (!early[i]) return std::nullopt;
+        // Made before a candidate is chosen, a linear name reads as
+        // consumed, so a later argument could not borrow it (`has c c.n`,
+        // #951). Where no candidate moves it, it is only borrowed; where
+        // one does, the winner's call moves it again (moveArgument).
+        bool movedHere = llvm::any_of(set, [&](const sema::FuncSig *cand) {
+          return i >= cand->params.size() ||
+                 sema::hasModifier(cand->params[i].modifiers, "moved");
+        });
+        if (!movedHere)
+          unconsume(*args[i]);
       }
     }
     if (lemmas) {
@@ -13731,7 +13792,11 @@ class Gen {
   Value emptied(Location l, Value v, Type t) {
     if (mlir::isa<SliceType>(t)) {
       Value zero = create<mlir::arith::ConstantIndexOp>(l, 0);
-      return create<SliceOp>(l, t, v, zero, zero);
+      // An empty view at 0 is within any slice, whose length is never
+      // negative: no goal (#961).
+      auto empty = create<SliceOp>(l, t, v, zero, zero);
+      empty->setAttr("pia.emptied", b_.getUnitAttr());
+      return empty;
     }
     auto rt = mlir::dyn_cast<RecordType>(t);
     if (!rt || types_.isVariant(rt) || !holdsSlice(t))
@@ -13754,6 +13819,10 @@ class Gen {
   // emptying store and what fed it.
   void keepElement(const Node &n) {
     copiedOut_.erase(&n);
+    if (auto r = elementRoots_.find(&n); r != elementRoots_.end()) {
+      addLenders(lent_[&n], {r->second});
+      elementRoots_.erase(r);
+    }
     auto m = movedOut_.find(&n);
     if (m == movedOut_.end())
       return;
@@ -14333,6 +14402,8 @@ class Gen {
         R c = coerce(*v, elem, valueNode);
         if (!c) return c;
         fillElement(create<StoreOp>(loc(n), c->value, buf->value, *idx), elem);
+        if (rb)
+          addLenders(rb->lenders, frameLenders(valueNode));
         if (rb && !wroteThrough(obj, rb, buf->value, elem))
           return std::nullopt;
         if (rb)
@@ -14390,6 +14461,7 @@ class Gen {
       R c = coerce(*v, elem, valueNode);
       if (!c) return c;
       fillElement(create<StoreOp>(loc(n), c->value, b->value, *idx), elem);
+      addLenders(b->lenders, frameLenders(valueNode));
       if (!wroteThrough(obj, b, b->value, elem))
         return std::nullopt;
       forgetBorrowers(loc(n), b, elem);
@@ -16132,6 +16204,25 @@ class Gen {
     return {};
   }
 
+  // The local array whose own storage `n` names, if it does: a slice of
+  // it points into the function's frame (#960).
+  BindingPtr frameArray(const Node &n) {
+    if (contract_ || ghost_ || n.kind != NodeKind::Name || !n.flags.empty())
+      return nullptr;
+    BindingPtr b = lookup(n.text);
+    return b && b->frame ? b : nullptr;
+  }
+
+  // The local arrays whose own storage `n`'s value points into. An
+  // element written with it holds a loan of this frame (#960).
+  Lenders frameLenders(const Node &n) {
+    Lenders out;
+    for (const BindingPtr &l : lendersOf(n))
+      if (l->frame)
+        out.push_back(l);
+    return out;
+  }
+
   // Whether `n`'s value is a buffer borrowed as writable.
   bool writable(const Node &n) {
     if (writable_.count(&n)) return true;
@@ -16216,7 +16307,14 @@ class Gen {
       if (root->kind == NodeKind::Name && root->flags.empty())
         if (BindingPtr b = lookup(root->text)) {
           Lenders l = b->lenders;
-          addLenders(l, {b});
+          // Read as a value, the element is moved out (ADR 0048, section
+          // 6): the buffer keeps an empty slot, so what the element holds
+          // is lent only from the buffer's regions, not from the buffer
+          // (#961). A borrow of it, `keepElement`, lends the buffer too.
+          if (movedOut_.count(&n))
+            elementRoots_[&n] = b;
+          else
+            addLenders(l, {b});
           lent_[&n] = std::move(l);
           lentTypes_.insert(r.type.getAsOpaquePointer());
           return;
@@ -16225,6 +16323,11 @@ class Gen {
     if (!contract_ && !ghost_ && n.kind == NodeKind::Field &&
         n.kids[0]->kind == NodeKind::Index && writable_.count(n.kids[0].get()))
       writable_.insert(&n);
+    // A slice of a local array's own storage is lent from the array
+    // (#960), so its type may borrow.
+    if (n.kind == NodeKind::Index && n.kids[1]->kind == NodeKind::Range &&
+        frameArray(*n.kids[0]))
+      lentTypes_.insert(r.type.getAsOpaquePointer());
     if (contract_ || ghost_ || lent_.count(&n) || !mayBorrow(r.type)) return;
     Lenders l;
     bool w = false;
@@ -16267,6 +16370,8 @@ class Gen {
         if (n.kids[1]->kind == NodeKind::Range) {
           l = lendersOf(*n.kids[0]);
           w = writable(*n.kids[0]);
+          if (BindingPtr b = frameArray(*n.kids[0]))
+            addLenders(l, {b});
         }
         break;
       case NodeKind::Sequence:
@@ -16391,7 +16496,15 @@ class Gen {
         return;
       }
       if (k.kind == NodeKind::Defer && !holdsCopyOfAt(k)) later = true;
-      for (size_t i = 0; i < k.kids.size(); ++i) {
+      // When `at` is in a cleanup, what that cleanup follows has run by
+      // then, wherever its source is: `defer close c; let v = peek c in
+      // len v` moves `c` after `v`'s last use (#952).
+      size_t first = 0;
+      if (k.kind == NodeKind::Cleanup)
+        for (size_t i = 1; i < k.kids.size(); ++i)
+          if (holdsAt(*k.kids[i]))
+            first = i;
+      for (size_t i = first; i < k.kids.size(); ++i) {
         bool cleanup = k.kind == NodeKind::Cleanup && i > 0 &&
                        !holdsAt(*k.kids[i]);
         find(*k.kids[i], later || cleanup);
@@ -20230,7 +20343,10 @@ class Gen {
     // A local array has storage of its own, written when `mutable`. A
     // function's result that holds it is copied out to its caller
     // (codegen's arrayResultsToBuffers), so it may be returned.
-    if (ownStorage) b->writable = sema::hasModifier(modifiers, "mutable");
+    if (ownStorage) {
+      b->writable = sema::hasModifier(modifiers, "mutable");
+      b->frame = true;
+    }
     // A `with_arena`'s arena lends its own memory: it is borrowed from
     // itself, so neither it nor anything allocated in it outlives the
     // `let` (#70).
@@ -20259,6 +20375,22 @@ class Gen {
     }
     b->scope = bodyNode;  // with its drop, which uses it last
     R body = genExpr(*bodyNode, expected);
+    // The array itself, where a slice is expected: the caller views its
+    // storage, which ends with this frame (#960). An array result is
+    // copied out instead.
+    if (body && b->frame && mlir::isa_and_nonnull<SliceType>(expected) &&
+        mlir::isa<ArrayType>(body->type)) {
+      const Node *last = bodyNode;
+      while (last->kind == NodeKind::Sequence ||
+             last->kind == NodeKind::Cleanup)
+        last = last->kind == NodeKind::Sequence ? last->kids.back().get()
+                                                : last->kids[0].get();
+      if (frameArray(*last) == b) {
+        Lenders l = lendersOf(*bodyNode);
+        addLenders(l, {b});
+        lent_[bodyNode] = std::move(l);
+      }
+    }
     if (drop && !frames_.empty()) frames_.back().defers.pop_back();
     if (body && !consumed(b, n.loc)) body = std::nullopt;
     if (body && !borrowsEnd(b, n, *bodyNode)) body = std::nullopt;
@@ -20378,6 +20510,9 @@ class Gen {
   // of a writable buffer, with the store that empties the one left behind,
   // or copied out of one that cannot be written (ADR 0048, section 6).
   std::map<const Node *, mlir::Operation *> movedOut_;
+  // The buffer each element in `movedOut_` was read from, which it is lent
+  // from if the read turns out to be a borrow.
+  std::map<const Node *, BindingPtr> elementRoots_;
   std::map<const Node *, syntax::SourceLoc> copiedOut_;
   unsigned loopDepth_ = 0;
   // What each expression generated so far is borrowed from (#70).

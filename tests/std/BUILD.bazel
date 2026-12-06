@@ -1268,6 +1268,31 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Issue #945: making and closing heaps past the address space, which fits
+# only if close unmaps what make mapped.
+pia_binary(
+    name = "heap_unmap_run",
+    src = "Inputs/heap_unmap_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "heap_unmap_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :heap_unmap_run)"],
+    data = [":heap_unmap_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # The run test's module, called from C with buffers of tensor records,
 # which a Pia function cannot make locally yet.
 pia_library(

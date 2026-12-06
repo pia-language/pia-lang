@@ -320,6 +320,7 @@ interface HashMaps = sig
   let with_capacity : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (km : moved ka) -> (vm : moved va) -> (gm : moved ga) -> (n : usize) -> result (flat_hash_map k v ka va ga r) Pia.Mem.Alloc.oom
   (** Ends the map's allocators, which it took by move. *)
   let close_map_allocators : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (a : moved ka) -> (c : moved va) -> (g : moved ga) -> unit
+    requires ready a && ready c && ready g
   (** Gives the map's three leases back to its allocators, and ends them. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : moved flat_hash_map k v ka va ga r) -> unit
     requires valid m
@@ -411,6 +412,10 @@ interface HashMaps = sig
     ensures result = len m.keys.slot - c
   (** Walks of the set operators over maps, by key (ADR 0105, section 4), numbered as the sets' are. Where both maps have a key, `a & b` and `a | b` give b's value. *)
   let spec pick : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : flat_hash_map k v ka va ga r) -> (b : flat_hash_map k v ka va ga r) -> (op : u8) -> (c : usize) -> bool
+  (** Whether slot i of the walk is one it stops at: one call, so a walk's loop goals carry its result alone. *)
+  let hit : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : borrowed flat_hash_map k v ka va ga r) -> (b : borrowed flat_hash_map k v ka va ga r) -> (op : u8) -> (i : usize) -> bool
+    requires valid a && valid b && op <= 3 && i < len a.keys.slot + len b.keys.slot
+    ensures result = pick a b op i
   let spec cursor : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : flat_hash_map k v ka va ga r) -> (b : flat_hash_map k v ka va ga r) -> (op : u8) -> (c : usize) -> bool
   let seek : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : borrowed flat_hash_map k v ka va ga r) -> (b : borrowed flat_hash_map k v ka va ga r) -> (op : u8) -> (c : usize) -> usize
     requires valid a && valid b && op <= 3 && c <= len a.keys.slot + len b.keys.slot
@@ -431,6 +436,7 @@ interface HashMaps = sig
   let advance : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : borrowed flat_hash_map k v ka va ga r) -> (b : borrowed flat_hash_map k v ka va ga r) -> (op : u8) -> (c : usize) -> usize
     requires valid a && valid b && op <= 3 && cursor a b op c && c < len a.keys.slot + len b.keys.slot
     ensures cursor a b op result && c < result && result <= len a.keys.slot + len b.keys.slot
+    ensures len a.keys.slot + len b.keys.slot - result < len a.keys.slot + len b.keys.slot - c
   let left : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : borrowed flat_hash_map k v ka va ga r) -> (b : borrowed flat_hash_map k v ka va ga r) -> (op : u8) -> (c : usize) -> usize
     requires valid a && valid b && op <= 3 && cursor a b op c
     ensures result = len a.keys.slot + len b.keys.slot - c
@@ -524,6 +530,7 @@ interface HashMaps = sig
   let with_capacity : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (km : moved ka) -> (gm : moved ga) -> (n : usize) -> result (flat_hash_set k ka ga r) Pia.Mem.Alloc.oom
   (** Ends the set's allocators, which it took by move. *)
   let close_set_allocators : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (a : moved ka) -> (g : moved ga) -> unit
+    requires ready a && ready g
   (** Gives the set's two leases back to its allocators, and ends them. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : moved flat_hash_set k ka ga r) -> unit
     requires valid s
@@ -581,6 +588,10 @@ interface HashMaps = sig
     ensures result = len s.keys.slot - c
   (** Walks of the set operators (ADR 0105, section 4): `for x in a & b` calls these with op 0 for `&`, 1 for `-`, 2 for `|` and 3 for `^`, over a's slots and then b's. *)
   let spec pick : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : flat_hash_set k ka ga r) -> (b : flat_hash_set k ka ga r) -> (op : u8) -> (c : usize) -> bool
+  (** Whether slot i of the walk is one it stops at: one call, so a walk's loop goals carry its result alone. *)
+  let hit : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : borrowed flat_hash_set k ka ga r) -> (b : borrowed flat_hash_set k ka ga r) -> (op : u8) -> (i : usize) -> bool
+    requires valid a && valid b && op <= 3 && i < len a.keys.slot + len b.keys.slot
+    ensures result = pick a b op i
   let spec cursor : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : flat_hash_set k ka ga r) -> (b : flat_hash_set k ka ga r) -> (op : u8) -> (c : usize) -> bool
   let seek : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : borrowed flat_hash_set k ka ga r) -> (b : borrowed flat_hash_set k ka ga r) -> (op : u8) -> (c : usize) -> usize
     requires valid a && valid b && op <= 3 && c <= len a.keys.slot + len b.keys.slot
@@ -600,6 +611,7 @@ interface HashMaps = sig
   let advance : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : borrowed flat_hash_set k ka ga r) -> (b : borrowed flat_hash_set k ka ga r) -> (op : u8) -> (c : usize) -> usize
     requires valid a && valid b && op <= 3 && cursor a b op c && c < len a.keys.slot + len b.keys.slot
     ensures cursor a b op result && c < result && result <= len a.keys.slot + len b.keys.slot
+    ensures len a.keys.slot + len b.keys.slot - result < len a.keys.slot + len b.keys.slot - c
   let left : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (a : borrowed flat_hash_set k ka ga r) -> (b : borrowed flat_hash_set k ka ga r) -> (op : u8) -> (c : usize) -> usize
     requires valid a && valid b && op <= 3 && cursor a b op c
     ensures result = len a.keys.slot + len b.keys.slot - c
@@ -1765,6 +1777,7 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
 
 (* Ends the map's allocators, which it took by move. *)
 let close_map_allocators (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (a : moved ka) (c : moved va) (g : moved ga) : unit
+  requires ready a && ready c && ready g
 = close a; close c; close g
 
 (* Gives the map's three leases back to its allocators, and ends them. *)
@@ -2122,24 +2135,26 @@ let spec cursor (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release 
     c <= len a.keys.slot + len b.keys.slot && (c = len a.keys.slot + len b.keys.slot || pick a b op c)
   else false
 
+(* Whether the walk stops at slot i. *)
+let hit (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (a : borrowed flat_hash_map k v ka va ga r) (b : borrowed flat_hash_map k v ka va ga r) (op : u8) (i : usize) : bool
+  requires valid a && valid b && op <= 3 && i < len a.keys.slot + len b.keys.slot
+  ensures result = pick a b op i
+= if i < len a.keys.slot then
+    a.tags.slot.[i] <> 0 && (if op = 0 then contains b a.keys.slot.[i] else if op = 2 then true else contains b a.keys.slot.[i] = false)
+  else
+    (let j = i - len a.keys.slot in
+     b.tags.slot.[j] <> 0 && op >= 2 && contains a b.keys.slot.[j] = false)
+
 let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (a : borrowed flat_hash_map k v ka va ga r) (b : borrowed flat_hash_map k v ka va ga r) (op : u8) (c : usize) : usize
   requires valid a && valid b && op <= 3 && c <= len a.keys.slot + len b.keys.slot
   ensures cursor a b op result && c <= result && result <= len a.keys.slot + len b.keys.slot
 = let n = len a.keys.slot + len b.keys.slot in
   let i : mutable usize = c in
-  let found : mutable bool = false in
-  while i < n && found = false
+  while i < n && hit a b op i = false
     invariant c <= i && i <= n
-    invariant found ==> i < n && pick a b op i
-    decreases n - i + (if found then 0 else 1)
+    decreases n - i
   do
-    if i < len a.keys.slot then
-      (if a.tags.slot.[i] <> 0 && (if op = 0 then contains b a.keys.slot.[i] else if op = 2 then true else contains b a.keys.slot.[i] = false)
-       then found <- true else i <- i + 1)
-    else
-      (let j = i - len a.keys.slot in
-       if b.tags.slot.[j] <> 0 && op >= 2 && contains a b.keys.slot.[j] = false
-       then found <- true else i <- i + 1)
+    i <- i + 1
   done;
   i
 
@@ -2175,6 +2190,10 @@ let item (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
 let advance (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (a : borrowed flat_hash_map k v ka va ga r) (b : borrowed flat_hash_map k v ka va ga r) (op : u8) (c : usize) : usize
   requires valid a && valid b && op <= 3 && cursor a b op c && c < len a.keys.slot + len b.keys.slot
   ensures cursor a b op result && c < result && result <= len a.keys.slot + len b.keys.slot
+  (* What a `for` over the walk must prove of `left`, stated in its terms:
+     derived here once, it saves each walk's measure goal from deriving it
+     at 132 bits through the maps' invariants (#954: 10 s to 0.1 s). *)
+  ensures len a.keys.slot + len b.keys.slot - result < len a.keys.slot + len b.keys.slot - c
 = seek a b op (c + 1)
 
 let left (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (a : borrowed flat_hash_map k v ka va ga r) (b : borrowed flat_hash_map k v ka va ga r) (op : u8) (c : usize) : usize
@@ -2779,6 +2798,7 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
 
 (* Ends the set's allocators, which it took by move. *)
 let close_set_allocators (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (a : moved ka) (g : moved ga) : unit
+  requires ready a && ready g
 = close a; close g
 
 (* Gives the set's two leases back to its allocators, and ends them. *)
@@ -3092,24 +3112,26 @@ let spec cursor (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release 
     c <= len a.keys.slot + len b.keys.slot && (c = len a.keys.slot + len b.keys.slot || pick a b op c)
   else false
 
+(* Whether the walk stops at slot i. *)
+let hit (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (a : borrowed flat_hash_set k ka ga r) (b : borrowed flat_hash_set k ka ga r) (op : u8) (i : usize) : bool
+  requires valid a && valid b && op <= 3 && i < len a.keys.slot + len b.keys.slot
+  ensures result = pick a b op i
+= if i < len a.keys.slot then
+    a.tags.slot.[i] <> 0 && (if op = 0 then contains b a.keys.slot.[i] else if op = 2 then true else contains b a.keys.slot.[i] = false)
+  else
+    (let j = i - len a.keys.slot in
+     b.tags.slot.[j] <> 0 && op >= 2 && contains a b.keys.slot.[j] = false)
+
 let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (a : borrowed flat_hash_set k ka ga r) (b : borrowed flat_hash_set k ka ga r) (op : u8) (c : usize) : usize
   requires valid a && valid b && op <= 3 && c <= len a.keys.slot + len b.keys.slot
   ensures cursor a b op result && c <= result && result <= len a.keys.slot + len b.keys.slot
 = let n = len a.keys.slot + len b.keys.slot in
   let i : mutable usize = c in
-  let found : mutable bool = false in
-  while i < n && found = false
+  while i < n && hit a b op i = false
     invariant c <= i && i <= n
-    invariant found ==> i < n && pick a b op i
-    decreases n - i + (if found then 0 else 1)
+    decreases n - i
   do
-    if i < len a.keys.slot then
-      (if a.tags.slot.[i] <> 0 && (if op = 0 then contains b a.keys.slot.[i] else if op = 2 then true else contains b a.keys.slot.[i] = false)
-       then found <- true else i <- i + 1)
-    else
-      (let j = i - len a.keys.slot in
-       if b.tags.slot.[j] <> 0 && op >= 2 && contains a b.keys.slot.[j] = false
-       then found <- true else i <- i + 1)
+    i <- i + 1
   done;
   i
 
@@ -3139,6 +3161,10 @@ let item (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (k
 let advance (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (a : borrowed flat_hash_set k ka ga r) (b : borrowed flat_hash_set k ka ga r) (op : u8) (c : usize) : usize
   requires valid a && valid b && op <= 3 && cursor a b op c && c < len a.keys.slot + len b.keys.slot
   ensures cursor a b op result && c < result && result <= len a.keys.slot + len b.keys.slot
+  (* What a `for` over the walk must prove of `left`, stated in its terms:
+     derived here once, it saves each walk's measure goal from deriving it
+     at 132 bits through the maps' invariants (#954: 10 s to 0.1 s). *)
+  ensures len a.keys.slot + len b.keys.slot - result < len a.keys.slot + len b.keys.slot - c
 = seek a b op (c + 1)
 
 let left (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (a : borrowed flat_hash_set k ka ga r) (b : borrowed flat_hash_set k ka ga r) (op : u8) (c : usize) : usize

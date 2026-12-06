@@ -1,8 +1,9 @@
 (* `take` requires its key (ADR 0103), so taking the same key twice, with
    no insert between, is a failed precondition: a compile error. With the
-   heaps' Blocks theory in context the solver finds no counterexample and
-   runs on, so the run caps it at 2 seconds and the goal fails as given up
-   (a perf issue, reported).
+   heaps' arrays in context the solver finds no counterexample and runs
+   on, so the run caps it at 2 seconds and the goal fails as given up
+   (#1006: every allocator array is an argument of the map's specs, and
+   array extensionality swamps the search for a model).
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia

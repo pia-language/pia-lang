@@ -94,6 +94,7 @@
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/SubtargetFeature.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/IPO/ThinLTOBitcodeWriter.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -4992,6 +4993,13 @@ std::string hostCpu() {
   return name.str();
 }
 
+std::string hostFeatures() {
+  llvm::SubtargetFeatures features;
+  for (const auto &f : llvm::sys::getHostCPUFeatures())
+    features.AddFeature(f.getKey(), f.getValue());
+  return features.getString();
+}
+
 // What MLIR's async lowering loses of a spread when it outlines the body
 // into `parallel_compute_fn`: the function it is in, and for the debugger,
 // the names of the index and of the values the body reads from that
@@ -5425,8 +5433,8 @@ std::unique_ptr<llvm::TargetMachine> targetMachine(const Options &options,
     return nullptr;
   }
   std::unique_ptr<llvm::TargetMachine> tm(target->createTargetMachine(
-      triple, options.cpu, "", llvm::TargetOptions(), llvm::Reloc::PIC_,
-      std::nullopt, level));
+      triple, options.cpu, options.features, llvm::TargetOptions(),
+      llvm::Reloc::PIC_, std::nullopt, level));
   if (!tm) {
     error = "cannot create a target machine for " + options.triple;
     return nullptr;

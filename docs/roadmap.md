@@ -44,7 +44,10 @@ In the cut:
 - **Maps and sets** ([ADR 0092](adr/0092-maps-and-sets.md)): flat sorted maps, B+ tree maps (the ordered default), flat and sparse hash maps, each with `insert` returning the entry and whether it was new, `entry`, indexing, walks and set operators, and erasing or freeing a map gives back the keys and values it owns ([ADR 0114](adr/0114-owned-strings-and-maps-that-give-back-what-they-hold.md)). Their benchmarks against `std::map`, `std::unordered_map` and Rust's maps do like-for-like work.
 - **Compile-time calls**: a metaprogram calls proved library code ([ADR 0097](adr/0097-metaprograms-call-proved-library-code.md)).
 - **`piac -g`**: DWARF line tables, variables and Pia types, for gdb and lldb ([debugging](debugging.md)).
-- The fixes the heap and the B+ tree need to match C++ and Rust, and releases that ship the `spread` runtime.
+- **Optimising from proved facts** ([ADR 0098](adr/0098-optimising-from-proved-facts.md)): independence facts for loops outside the affine fragment and per-access alias scopes from proved disjoint index ranges, so more proved loops vectorise.
+- **Cost bounds on containers** ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)): bounds on `vec` and the maps and sets, and a cache for compiled code.
+- **A theory's laws run against a trusted or foreign model** ([ADR 0093](adr/0093-theory-case-spaces-covering-arrays-and-sampling.md)).
+- The fixes the heap and the B+ tree need to match C++ and Rust, releases that ship the `spread` runtime, and the build and CI work open against this release (proof caching across compiler changes, proof benchmark shards, `clang-tidy`, piac's flag table).
 
 Everything else waits for the next minor release. Issues in the cut carry the `release: 0.2.0` label.
 

@@ -41,6 +41,14 @@ inline constexpr const char *kLinuxX86Cpu = "x86-64-v3";
 // The target's oldest supported CPU when LLVM cannot tell.
 std::string hostCpu();
 
+// The features of the CPU piac is running on, as `-mattr` takes them
+// ("+avx2,-avx512f,..."), to go with hostCpu: a CPU name says what that
+// model can do, not what this machine lets code use. A hypervisor can hide
+// AVX-512 from a guest whose CPU LLVM still names "znver4" or
+// "sapphirerapids", and code built for the name alone dies there with
+// SIGILL (#947). Empty when LLVM cannot tell.
+std::string hostFeatures();
+
 // The CPU a build for `triple` gets when `--target` names it and `--cpu`
 // does not: the oldest CPU Pia supports on that target (`apple-m1` on
 // arm64 Apple, `generic` on other AArch64, `x86-64-v3` on x86_64),
@@ -56,6 +64,10 @@ struct Options {
   std::string triple = kAppleSiliconTriple;
   std::string cpu = kAppleSiliconCpu;
 #endif
+  // Target features on top of the CPU's, as `-mattr` takes them. Set to
+  // hostFeatures() when the build is for the host, so features the machine
+  // hides are turned off (#947); empty for a named CPU.
+  std::string features;
   // LLVM's full -O3 pipeline, vectorisers included, by default (Dean,
   // 2026-11-30): Pia is held to C's speed.
   unsigned optLevel = 3;

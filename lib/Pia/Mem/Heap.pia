@@ -14,9 +14,11 @@
    - `take h n` hands out a lease of at least n bytes; `give` takes it
      back. A freed block of whole 16 KiB pages is released to the system
      first (Pia.Sys.Pages.release), so a large map that shrinks gives its
-     memory back while the address space stays reserved.
+     memory back while the heap's address space stays reserved.
    - `make` maps each tier's memory and the slabs' books, committed as they
-     are touched, so a heap costs nothing until it is used.
+     are touched, so a heap costs nothing until it is used, and `close`
+     unmaps them, so making and freeing heaps runs in bounded address
+     space.
 
    Bytes become typed memory with `cast` (ADR 0100, section 8). Nothing
    here is `unsafe`, and nothing calls malloc. *)
@@ -54,13 +56,17 @@ interface Heaps = sig
     requires ok h && b.owner = h.id && Pia.Mem.Blocks.Blocks.live h.heap b.i
     ensures ok h && h.id = old h.id
     ensures h.heap = Pia.Mem.Blocks.Blocks.give (old h.heap) b.i
-  (** Ends the heap, giving each tier's whole pages back to the system; the address space stays reserved. *)
+  (** Ends the heap and unmaps its memory: every tier that lends no block is unmapped, memory and books. A tier that still lends a block gives its pages back and stays mapped, so the lease's slice is still memory. *)
   let close : (r : region) -> (h : moved heap r) -> unit
+    requires ok h
   (** A heap over mapped bytes, with n0 to n3 spans in its tiers: at most
       n0 * 512 B of blocks to 512 B, n1 * 32 KiB to 32 KiB, n2 * 2 MiB to
       2 MiB and n3 * 128 MiB to 128 MiB. *)
   let make : (r : region) -> (s : borrowed inout mutable Pia.Sys.Pages.space r) -> (id : int) -> (n0 : int{1..2097152}) -> (n1 : int{1..2097152}) -> (n2 : int{1..2097152}) -> (n3 : int{1..2097152}) -> result (heap r) Pia.Mem.Alloc.oom
     ensures (match result with | Ok h -> ok h && h.id = id && h.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+  (** k elements of e bytes each are a whole number of elements, for every size e. *)
+  let lemma whole : (k : int{0..16777216}) -> (e : int{1..65536}) -> unit
+    ensures (k * e) % e = 0
   (** Elements of t from a byte heap, the `Pia.Mem.Pool.Freeing` instance containers use: `take m n` asks the heap for n * size_of t bytes and casts them to n elements, filled with t's default when not every bit pattern is a t; `give` casts them back to bytes and gives them to the heap. *)
   let typed = let (t : type) (r : region) => type { bytes : heap r }
   (** The byte heap is well formed. *)
@@ -103,6 +109,7 @@ interface Heaps = sig
     ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) b.i
   (** Ends the byte heap it lends from (`close h`). *)
   let close : (t : type) -> (r : region) -> (m : moved typed t r) -> unit
+    requires ready m
 end
 
 let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; heap : Pia.Mem.Blocks.Blocks.heap; id : int }  @linear
@@ -281,19 +288,50 @@ let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.M
 let release_tier (b : inout mutable [u8]) : unit
 = if len b % 16384 = 0 then Pia.Sys.Pages.release b
 
-(* Ends the heap: every tier's pages go back to the system. Its leases are
-   @linear, so each was given back before the heap could be moved here. *)
+(* munmap(2). Only end_tier calls it, on the memory and books of a slab
+   that lends no block, taken out of a heap that close was given, so no
+   lease and no slab still views them. *)
+let munmap (b : inout mutable [u8]) (n : usize) : i32
+  requires n = len b
+  ensures len b = old (len b)
+= extern "munmap"
+
+let unmap (b : inout mutable [u8]) : unit
+= let _ = munmap b (len b) in ()
+
+(* Ends one tier. With no block of it live, no lease views its memory, so
+   the memory and the six arrays of books are unmapped. Otherwise a lease
+   still views it, the program's bug, and the pages go back to the system
+   but stay mapped, so the lease's slice is still memory. *)
+let end_tier (r : region) (p : moved Pia.Mem.Slab.slab u8 r) (vacant : bool) : unit
+  requires vacant ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
+= match p with
+  | { mem; bits; cls; pos; lst; tops; cnt; _ } ->
+    let m : mutable [u8] = mem in
+    if vacant then
+      (let w : mutable [u8] = cast bits in
+       let c : mutable [u8] = cls in
+       let o : mutable [u8] = cast pos in
+       let l : mutable [u8] = cast lst in
+       let t : mutable [u8] = cast tops in
+       let n : mutable [u8] = cast cnt in
+       unmap m; unmap w; unmap c; unmap o; unmap l; unmap t; unmap n)
+    else release_tier m
+
+(* Ends the heap. Its leases are @linear and go back only to it, so a tier
+   with no live block has none out: its mappings go back to the system,
+   and making and freeing heaps runs in bounded address space. *)
 let close (r : region) (h : moved heap r) : unit
 = match h with
   | { s0; s1; s2; s3; _ } ->
-    let m0 : mutable [u8] = s0.mem in
-    let m1 : mutable [u8] = s1.mem in
-    let m2 : mutable [u8] = s2.mem in
-    let m3 : mutable [u8] = s3.mem in
-    release_tier m0;
-    release_tier m1;
-    release_tier m2;
-    release_tier m3
+    let v0 = Pia.Mem.Slab.vacant s0 in
+    let v1 = Pia.Mem.Slab.vacant s1 in
+    let v2 = Pia.Mem.Slab.vacant s2 in
+    let v3 = Pia.Mem.Slab.vacant s3 in
+    end_tier s0 v0;
+    end_tier s1 v1;
+    end_tier s2 v2;
+    end_tier s3 v3
 
 (* n mapped u64s, or OutOfMemory. *)
 let words (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (n : usize) : result (borrowed(r) out mutable [u64]) Pia.Mem.Alloc.oom
@@ -352,6 +390,13 @@ let spec blocks (t : type) (r : region) (m : typed t r) : Pia.Mem.Blocks.Blocks.
 
 let spec owner (t : type) (r : region) (m : typed t r) : int = m.bytes.id
 
+(* k elements of e bytes each are a whole number of elements: proved once
+   for every size, so a cast at an instance whose element size is not a
+   power of two (a record, such as a tree node) needs no remainder by that
+   size (#1011). *)
+let lemma whole (k : int{0..16777216}) (e : int{1..65536}) : unit
+= ()
+
 (* n * size_of t bytes from the byte heap, cast to n elements of t. A cast
    whose bytes are not aligned for t gives no elements; heap blocks are
    aligned to their unit, at least 8 bytes, so that does not happen, but
@@ -368,6 +413,7 @@ let take (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : res
   else
     (let k : int{0..16777216} = n in
      let z : usize = k * size_of t in
+     whole k (size_of t);
      match take m.bytes z with
      | Err e -> Err e
      | Ok b ->
@@ -409,6 +455,7 @@ let take_leases (t : type) (r : region) (m : inout mutable typed t r) (n : usize
   else
     (let k : int{0..65536} = n in
      let z : usize = k * size_of (Pia.Mem.Pool.lease t r) in
+     whole k (size_of (Pia.Mem.Pool.lease t r));
      match take m.bytes z with
      | Err e -> Err e
      | Ok b ->
@@ -436,6 +483,8 @@ let give_leases (t : type) (r : region) (m : inout mutable typed t r) (b : moved
 
 (* Ends the byte heap. *)
 let close (t : type) (r : region) (m : moved typed t r) : unit
+  requires ready m
+  with ready
 = match m with
   | { bytes } -> close bytes
 
