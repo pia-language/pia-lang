@@ -4517,7 +4517,8 @@ class Encoder {
     ++statementGuards_;
     env_[forOp.getInductionVar()] = i;
     for (Value arg : forOp.getRegionIterArgs())
-      if (auto v = havoc(arg.getType())) env_[arg] = *v;
+      if (auto v = havoc(arg.getType()))
+        env_[arg] = *v;
     for (Value arg : forOp.getRegionIterArgs())
       if (isBuffer(arg))
         freshBuffer(arg);
@@ -4700,7 +4701,8 @@ class Encoder {
             d.inner[arg] = l;
           continue;
         }
-        if (v) d.values[arg] = v;
+        if (v)
+          d.values[arg] = v;
       }
       // `old` inside reads the memory on entry, as it does outside.
       d.oldArrays = entryArrays_;
@@ -4710,9 +4712,12 @@ class Encoder {
     // A buffer passed on from `from` to `to` (the condition's arguments to
     // the body's, or to the loop's results) is the same memory.
     auto passOn = [&](Value to, Value from) {
-      if (Value a = arrays_.lookup(from)) arrays_[to] = a;
-      if (Value l = lengths_.lookup(from)) lengths_[to] = l;
-      if (Value l = innerLengths_.lookup(from)) innerLengths_[to] = l;
+      if (Value a = arrays_.lookup(from))
+        arrays_[to] = a;
+      if (Value l = lengths_.lookup(from))
+        lengths_[to] = l;
+      if (Value l = innerLengths_.lookup(from))
+        innerLengths_[to] = l;
     };
 
     for (auto inv : invariants) {

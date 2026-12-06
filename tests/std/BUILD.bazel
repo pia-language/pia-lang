@@ -969,8 +969,14 @@ pia_binary(
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
         "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
     ],
 )
 

@@ -269,6 +269,11 @@ use_repo(rust, "rust_toolchains")
 
 register_toolchains("@rust_toolchains//:all", dev_dependency = True)
 
+# Google Benchmark (Apache 2.0) drives the micro benchmarks in bench/micro
+# (ADR 0117), for every language's cases through the C ABI. Only the
+# benchmarks use it.
+bazel_dep(name = "google_benchmark", version = "1.10.0", dev_dependency = True)
+
 bazel_dep(name = "rules_zig", version = "0.17.0", dev_dependency = True)
 
 zig = use_extension("@rules_zig//zig:extensions.bzl", "zig", dev_dependency = True)

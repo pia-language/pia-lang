@@ -13,7 +13,8 @@ let untyped (b : [u8]) : usize = let w = cast b in len w
 *)
 let ranged (b : [u8]) : usize = let w : [int{0..9}] = cast b in len w
 
-(* CHECK: cast_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'cast' views a slice of integers, floats or bools, such as '[u8]', found
+(* A buffer of records is cast only to and from bytes (ADR 0116).
+// CHECK: cast_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a buffer of records is cast from bytes and back to bytes, '[u8]'
 *)
 let pair = type { a : u8; b : u8 }
 let words (b : [pair]) : usize = let w : [u64] = cast b in len w

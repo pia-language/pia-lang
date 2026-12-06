@@ -71,6 +71,18 @@ A Zig clean build starts from empty caches, so it also builds Zig's runtime libr
 
 The three small problems build in under a second in Pia, a few tenths of a second more than in C. base64 takes a minute. Its 207 goals include the loop invariants that put every write of the encoder and decoder in bounds, and 40 of its 66 seconds were spent encoding those goals on one thread, which a rebuild paid again. The table predates encoding on `--jobs` threads: on the same machine base64 now verifies in 22 seconds rather than 50, 7.6 of them encoding (ADR 0032, amendment of 2026-12-02).
 
+## Micro benchmarks
+
+A micro benchmark ([performance](performance.md#one-operation-at-a-time), [ADR 0117](adr/0117-micro-benchmarks-with-google-benchmark-and-pia-bench.md)) times one operation, such as an insert into a map, in each language. Every language links the same Google Benchmark driver, so this table gives the build times of each language's cases alone. For Pia, that includes proving the library modules they import. Measured on a 4-core Intel Xeon at 2.30 GHz with `tools/bench/build_times.py --runs 1`, a `piac` from main (0.1.0+996), clang 18.1.3 and rustc 1.97, in seconds:
+
+| Benchmark | Cases | Clean build | Front end | Encoding | Proving | Code generation | Rebuild | Flags |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| btree | Pia | 667.30 | 13.52 | 73.87 | 555.65 | 24.32 | 111.66 | `piac -O3 --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3` |
+| btree | C++ | 0.82 | | | | | 0.82 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c` |
+| btree | Rust | 0.71 | | | | | 0.71 | `rustc --edition=2021 --crate-type=staticlib -Copt-level=3 -Cdebuginfo=0 -Ctarget-cpu=x86-64-v3` |
+
+`btree`'s Pia cases import the same 21 library modules as the codegen benchmark of the same name, and proving those modules is most of the clean build. `btree.pia` itself builds in 20 s, or 16 s with its proofs cached. [bench/micro/btree/README.md](https://github.com/pia-language/pia-lang/blob/main/bench/micro/btree/README.md) has each case's time and instructions per operation at 1,000, 65,536 and 1,048,576 keys.
+
 ## Demos
 
 **Machine and compilers:** as above, with `-O2 -DNDEBUG` for the demos' C harnesses, as `bazel build -c opt` compiles them. One build of each, in seconds.
@@ -97,4 +109,4 @@ On Dean's Apple M3, `stories` builds clean in 437 s and rebuilds in 180 s; [llm-
 
 ## Keeping this page current
 
-When a demo or a codegen benchmark is added, it gets a line in `tools/bench/build_times.json` and a row here. Any page or post that compares Pia's run time with another language's gives the build times too, for Pia and for each other compiler, with the compiler's version and flags and the machine.
+When a demo, a codegen benchmark or a micro benchmark is added, it gets a line in `tools/bench/build_times.json` and a row here. Any page or post that compares Pia's run time with another language's gives the build times too, for Pia and for each other compiler, with the compiler's version and flags and the machine.
