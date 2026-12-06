@@ -253,6 +253,9 @@ struct Goal {
   // then, 1 for else) the goal `false` stands at. Proving it shows the arm
   // cannot run. It is never assumed, reported or counted.
   int probeArm = -1;
+  // In a spec function's body, under the guard of a `&&`, `||` or `==>`
+  // (#973): if it fails, the function is asked again with the guards.
+  bool guarded = false;
 };
 
 std::string opSpelling(Operation *op) {
@@ -798,6 +801,7 @@ class Encoder {
   bool truncated() const { return truncated_; }
   const std::set<std::string> &opaqueHidden() const { return opaqueHidden_; }
   void setVacuity(bool v) { vacuity_ = v; }
+  void setGuards(bool g) { guards_ = g; }
   void setProbes(bool v) { probes_ = v; }
   // Narrowing the trusted class (ADR 0098, #758): the facts a query takes
   // from the function's own proof, each earlier goal, each loop invariant
@@ -834,6 +838,7 @@ class Encoder {
   // The declarations of the datatypes the query uses (ADR 0047).
   std::string datatypeDecls() { return recDecls(); }
   bool usesTheories() const { return !theoryFuns_.empty(); }
+  bool quantifiesBuffers() const { return quantifiesBuffers_; }
 
   // The axioms a query gets (ADR 0036, "Build time"). With `all` unset,
   // the relevance closure: an axiom is added when every function of one of
@@ -1284,7 +1289,8 @@ class Encoder {
     if (which == "and") return create<mlir::smt::BVAndOp>(t, a, c);
     if (which == "or") return create<mlir::smt::BVOrOp>(t, a, c);
     if (which == "xor") return create<mlir::smt::BVXOrOp>(t, a, c);
-    if (which == "shl") return create<mlir::smt::BVShlOp>(t, a, c);
+    if (which == "shl")
+      return create<mlir::smt::BVShlOp>(t, a, c);
     if (which == "ashr") return create<mlir::smt::BVAShrOp>(t, a, c);
     Value neg = create<mlir::smt::BVNegOp>(t, c);  // "sub"
     return create<mlir::smt::BVAddOp>(t, a, neg);
@@ -1384,15 +1390,72 @@ class Encoder {
     return apply("/", {r, toReal(intConst(APInt(bits, den, 10)))}, realType());
   }
 
-  // A signed bit-vector as the Int it stands for: Z3's bv2int reads it
-  // unsigned, so 2^w is taken off a negative value.
+  // A signed bit-vector as the Int it stands for. A product of two
+  // non-constant terms is taken apart into the product of their Ints
+  // wherever they are small enough that the bit-vector cannot wrap (#1004).
+  // The machine operands of a goal always are, since the encoding is wider
+  // than any product of two of them (encodingWidth), but through bv2int the
+  // solver has to find that out itself: for a signed product it splits on
+  // both signs and reasons about a product modulo 2^w, which timed out
+  // where the same goal on unsigned operands took 33 ms. Taking it apart is
+  // exact either way, since outside the bound the term converts as before.
+  // Only products: taking sums apart too gave the bit-blaster more `Int`
+  // terms to relate to their bit-vectors, and a Pia.Time goal that took
+  // 5 ms timed out.
   Value bvToInt(Value x) {
+    llvm::DenseMap<Value, Value> done;
+    return bvToInt(x, kIntPushDepth, done);
+  }
+
+  // How many products deep bvToInt takes a term apart.
+  static constexpr unsigned kIntPushDepth = 4;
+
+  Value bvToInt(Value x, unsigned depth, llvm::DenseMap<Value, Value> &done) {
+    if (Value seen = done.lookup(x))
+      return seen;
+    Value whole = wrappedToInt(x);
+    if (depth > 0)
+      if (auto m = x.getDefiningOp<mlir::smt::BVMulOp>())
+        whole = productToInt(m, whole, depth - 1, done);
+    done[x] = whole;
+    return whole;
+  }
+
+  // Z3's bv2int reads a bit-vector unsigned, so 2^w is taken off a negative
+  // value.
+  Value wrappedToInt(Value x) {
     using P = mlir::smt::BVCmpPredicate;
     Value u = apply("bv2int", {x}, intType());
     Value neg = cmp(P::slt, x, bv(0));
     Value two = intConst(APInt::getOneBitSet(width_ + 2, width_));
     Value zero = intConst(APInt(64, 0));
     return create<mlir::smt::IntSubOp>(intType(), u, ite(neg, two, zero));
+  }
+
+  // -2^bits <= v < 2^bits.
+  Value within(Value v, unsigned bits) {
+    using P = mlir::smt::BVCmpPredicate;
+    APInt top = APInt::getOneBitSet(width_, bits);
+    return andOf(cmp(P::sle, bv(-top), v), cmp(P::slt, v, bv(top)));
+  }
+
+  // The Int of `m`, a product, given `whole`, its Int through bv2int. With
+  // both factors within 2^((w-2)/2), the product is within 2^(w-2) and does
+  // not wrap, so it is the product of the factors' Ints. A product by a
+  // constant is linear, which the solvers decide well through bv2int, so it
+  // is left as it is.
+  Value productToInt(mlir::smt::BVMulOp m, Value whole, unsigned depth,
+                     llvm::DenseMap<Value, Value> &done) {
+    Value a = m.getLhs(), c = m.getRhs();
+    if (width_ < 8 || a.getDefiningOp<mlir::smt::BVConstantOp>() ||
+        c.getDefiningOp<mlir::smt::BVConstantOp>())
+      return whole;
+    unsigned half = (width_ - 2) / 2;
+    Value guard = andOf(within(a, half), within(c, half));
+    Value exact = create<mlir::smt::IntMulOp>(
+        intType(),
+        mlir::ValueRange{bvToInt(a, depth, done), bvToInt(c, depth, done)});
+    return ite(guard, exact, whole);
   }
 
   Value exactArith(Operation *op, Value a, Value c, bool real) {
@@ -1634,6 +1697,7 @@ class Encoder {
       Goal g{kind, op, std::move(claim)};
       g.byIntervals = byIntervals;
       g.probeArm = probeArm;
+      g.guarded = guardDepth_ > 0;
       goals_.push_back(std::move(g));
       if (!probe)
         assume(assumeAs_ ? assumeAs_ : term);
@@ -1942,9 +2006,44 @@ class Encoder {
     return true;
   }
 
+  // Holds a spec body's guard (specBodyGuard) for one step: on the path
+  // condition when the query is the guarded one, and counted either way, so
+  // the goals it raises are marked as having one.
+  struct GuardScope {
+    Encoder &e;
+    bool held, pushed;
+    GuardScope(Encoder &e, Value g)
+        : e(e), held(bool(g)), pushed(held && e.guards_) {
+      e.guardDepth_ += held;
+      if (pushed)
+        e.pc_.push_back(g);
+    }
+    ~GuardScope() {
+      e.guardDepth_ -= held;
+      if (pushed)
+        e.pc_.pop_back();
+    }
+  };
+
+  // The guard of an op in a spec function's body: see contractGuard.
+  Value specBodyGuard(Operation *op) {
+    if (op->getNumResults() != 1)
+      return Value();
+    auto f = op->getParentOfType<mlir::func::FuncOp>();
+    if (!f || !f->hasAttr(PiaDialect::getSpecAttrName()))
+      return Value();
+    return contractGuard(op, guards_);
+  }
+
   bool step(Operation *op) {
     using P = mlir::smt::BVCmpPredicate;
     bool spec = spec_.contains(op);
+
+    // A spec function's body is built as a contract is, with `&&`, `||`
+    // and `==>` as eager logic (IRGen's genLogicChain), so an op on the
+    // right of one is needed only under that operator's guard, as the
+    // short-circuit `scf.if` of ordinary code would give it (#973).
+    GuardScope guarded(*this, !spec ? specBodyGuard(op) : Value());
 
     // `with f` (ADR 0063): f's definition is a fact for its calls from
     // here to the end of the scope, and for the calls met before.
@@ -2320,7 +2419,10 @@ class Encoder {
                indexByIntervals(ld.getBuffer(), ld.getIndex()),
                {{"index", idx}, {"length", len}});
       }
-      if (auto sl = mlir::dyn_cast<SliceOp>(op)) {
+      // The empty view IRGen leaves in an element moved out of a buffer
+      // (`pia.emptied`, ADR 0048 section 6) is within any slice.
+      if (auto sl = mlir::dyn_cast<SliceOp>(op);
+          sl && !sl->hasAttr("pia.emptied")) {
         Value lo = term(sl.getLo()), hi = term(sl.getHi());
         Value len = lengths_.lookup(sl.getBuffer());
         if (lo && hi && len)
@@ -2344,6 +2446,10 @@ class Encoder {
             arrays_[old.getResult()] = arr;
             if (Value len = lengths_.lookup(inner))
               lengths_[old.getResult()] = len;
+            // A buffer of slices reads its elements' lengths on entry
+            // too, or a load through `old` would find none (#971).
+            if (Value lens = entryInner_.lookup(inner))
+              innerLengths_[old.getResult()] = lens;
           }
         return true;
       }
@@ -3766,11 +3872,19 @@ class Encoder {
         if (!lens) lens = innerLengths_.lookup(root);
         if (!lens) return false;
         arrays[ld.getResult()] = create<mlir::smt::ArraySelectOp>(sort, arr, at);
-        lengths[ld.getResult()] =
-            create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
+        Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
+        lengths[ld.getResult()] = len;
         if (&arrays == &arrays_) {
           parent_[ld.getResult()] = {root, at};
           children_[root].push_back(ld.getResult());
+          // An element is a slice, whose length is never negative: the
+          // element lengths array does not say so itself (#962). Only on
+          // the walk, where `at` names no bound variable, and only for an
+          // element something reads. The lower bound alone is what a
+          // slice's bounds goal needs; the upper one cost 16% more on
+          // tests/verify/spec_buffers.pia for nothing.
+          if (!ld.getResult().use_empty())
+            assertTerm(cmp(mlir::smt::BVCmpPredicate::sge, len, bv(0)));
         }
         out.push_back(bv(0));  // a placeholder: buffers are not terms
         return true;
@@ -3785,6 +3899,14 @@ class Encoder {
         return true;
       }
       Value x = create<mlir::smt::ArraySelectOp>(sort, arr, at);
+      // An axiom's buffer is any SMT array, but its model proved it only
+      // of buffers a program can hold, whose elements are in range: the
+      // axiom reads each element through its range, as a spec function's
+      // body does, so an array that holds one out of range satisfies it as
+      // the in-range buffer it reads as.
+      if (auto it = mlir::dyn_cast<IntType>(ld.getType());
+          it && axiomArrays_.contains(arr))
+        x = ite(inRange(x, it), x, bv(it.getLo()));
       if (auto it = mlir::dyn_cast<IntType>(ld.getType());
           it && clampLoads_ && quantifierDepth_ == clampDepth_ &&
           &arrays != &arrays_)
@@ -4153,7 +4275,11 @@ class Encoder {
     if (!mlir::isa<ArrayType, SliceType>(call.getOperand(i).getType()))
       return false;
     auto callee = calleeOf(call);
-    if (!callee || callee.isExternal()) return true;
+    if (!callee)
+      return true;
+    // A theory's abstract function has no body, and reads its arguments.
+    if (callee.isExternal() && !isAbstract(callee))
+      return true;
     // An `unsafe` call may have written any buffer it was given (#55).
     if (call->hasAttr("pia.unsafe")) return true;
     auto mods = callee.getArgAttrOfType<mlir::StringAttr>(
@@ -4206,6 +4332,8 @@ class Encoder {
   // the invariant assumed before it already bounds what it reads, and the
   // extra facts made those goals cost more (Huffman.pia, +46%).
   bool clampLoads_ = false;
+  // The arrays an axiom's quantifier binds for its buffer parameters.
+  llvm::DenseSet<Value> axiomArrays_;
   int clampDepth_ = 0;
   llvm::SmallVector<Value> loadRanges_;
 
@@ -4769,7 +4897,9 @@ class Encoder {
   // only where a holds; `a && f x` likewise, and `a || f x` where a does
   // not. The walk follows single uses only, and stops at a guard it cannot
   // encode yet, which only leaves the goal stronger (#282).
-  Value contractGuard(Operation *op) {
+  // With `build` false it only says whether there is one: any non-null
+  // value, with no term made for it.
+  Value contractGuard(Operation *op, bool build = true) {
     Value acc;
     for (Operation *cur = op; cur->getNumResults() == 1;) {
       Value v = cur->getResult(0);
@@ -4790,6 +4920,8 @@ class Encoder {
             }
         Value left = env_.lookup(l);
         if (!left) break;
+        if (!build)
+          return left;
         Value g = isOr != negated ? notOf(left) : left;
         acc = acc ? andOf(acc, g) : g;
       }
@@ -4949,7 +5081,16 @@ class Encoder {
     // A theory's abstract function is uninterpreted.
     if (isAbstract(callee) && call.getNumResults() == 1) {
       llvm::SmallVector<Value> args;
-      for (Value a : call.getOperands()) args.push_back(term(a));
+      for (Value a : call.getOperands()) {
+        if (holdsSlices(a.getType())) {
+          args.push_back(Value());
+        } else if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+          args.push_back(calleeArray(a));
+          args.push_back(lengths_.lookup(a));
+        } else {
+          args.push_back(term(a));
+        }
+      }
       Value app = abstractCall(callee, args);
       Value r = env_.lookup(call.getResult(0));
       if (app && r) assume(eq(r, app));
@@ -5801,6 +5942,41 @@ class Encoder {
   }
 
   // A spec call met while demanding a contract.
+  // The contents and the length that a buffer argument passes to a spec
+  // function, as its parameter takes them, or nulls.
+  std::pair<Value, Value> bufferArg(Value actual, Demand &d) {
+    // `old xs` passed to a spec function: xs as it was on entry, with its
+    // length, which a slice keeps (ADR 0044, `permutation xs (old xs)`).
+    if (auto o = actual.getDefiningOp<contract::OldOp>();
+        o && d.oldArrays && o.getValue() == rootBuffer(o.getValue())) {
+      Value inner = o.getValue();
+      Value arr = d.oldArrays->lookup(inner);
+      Value len = d.lengths.lookup(inner);
+      if (!len)
+        len = lengths_.lookup(inner);
+      return {arr, len};
+    }
+    (void)demand(actual, d); // a view records its offset and length
+    Value root = rootBuffer(actual);
+    Value arr = d.arrays.lookup(root);
+    Value len = d.lengths.lookup(actual);
+    if (!len)
+      len = lengths_.lookup(actual);
+    if (!arr || !len)
+      return {};
+    if (actual != root) {
+      Value off = d.views.lookup(actual);
+      if (!off)
+        off = views_.lookup(actual);
+      // A view needs a fact about a fresh array, which a quantifier cannot
+      // hold, unless it starts at 0 and is its root.
+      if (!off || (quantifierDepth_ > 0 && !isZeroBV(off)))
+        return {};
+      arr = viewArray(arr, off, len, /*reuse=*/true);
+    }
+    return {arr, len};
+  }
+
   Value demandSpecCall(mlir::func::CallOp call, unsigned k, Demand &d) {
     mlir::func::FuncOp callee = calleeOf(call);
     if (!callee || callee.isExternal())
@@ -5812,37 +5988,15 @@ class Encoder {
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value formal = entry.getArgument(i), actual = call.getOperand(i);
       if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
-        // `old xs` passed to a spec function: xs as it was on entry, with
-        // its length, which a slice keeps (ADR 0044, `permutation xs (old
-        // xs)`).
-        if (auto o = actual.getDefiningOp<contract::OldOp>();
-            o && d.oldArrays && o.getValue() == rootBuffer(o.getValue())) {
-          Value inner = o.getValue();
-          Value arr = d.oldArrays->lookup(inner);
-          Value len = d.lengths.lookup(inner);
-          if (!len) len = lengths_.lookup(inner);
-          if (!arr || !len) return Value();
-          args.arrays[formal] = arr;
-          args.lengths[formal] = len;
-          continue;
-        }
-        (void)demand(actual, d);  // a view records its offset and length
-        Value root = rootBuffer(actual);
-        Value arr = d.arrays.lookup(root);
-        Value len = d.lengths.lookup(actual);
-        if (!len) len = lengths_.lookup(actual);
-        if (!arr || !len) return Value();
-        if (actual != root) {
-          Value off = d.views.lookup(actual);
-          if (!off) off = views_.lookup(actual);
-          // A view needs a fact about a fresh array, which a quantifier
-          // cannot hold, unless it starts at 0 and is its root.
-          if (!off || (quantifierDepth_ > 0 && !isZeroBV(off)))
-            return Value();
-          arr = viewArray(arr, off, len, /*reuse=*/true);
-        }
+        auto [arr, len] = bufferArg(actual, d);
+        if (!arr || !len)
+          return Value();
         args.arrays[formal] = arr;
         args.lengths[formal] = len;
+        if (auto o = actual.getDefiningOp<contract::OldOp>();
+            o && d.oldArrays && o.getValue() == rootBuffer(o.getValue()))
+          continue;
+        Value root = rootBuffer(actual);
         if (holdsSlices(actual.getType())) {
           Value lens = d.inner.lookup(root);
           if (!lens) lens = innerLengths_.lookup(root);
@@ -5938,8 +6092,20 @@ class Encoder {
       if (a && b) result = eq(a, b);
     } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
                call && isAbstract(calleeOf(call))) {
+      // A buffer is its contents and its length, as the abstract
+      // function's domain has it.
       llvm::SmallVector<Value> args;
-      for (Value a : call.getOperands()) args.push_back(demand(a, d));
+      for (Value a : call.getOperands()) {
+        if (holdsSlices(a.getType())) {
+          args.push_back(Value());
+        } else if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+          auto [arr, len] = bufferArg(a, d);
+          args.push_back(arr);
+          args.push_back(len);
+        } else {
+          args.push_back(demand(a, d));
+        }
+      }
       result = abstractCall(calleeOf(call), args);
     } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
                call && !call->hasAttr("pia.unsafe") &&
@@ -6164,9 +6330,14 @@ class Encoder {
       if (Value t = fact(d); t && unknowns_ == before) named(t, 0);
       return;
     }
+    // A buffer parameter is two bound variables, its contents and its
+    // length, as a spec function takes it; a trigger names the buffer only
+    // as a theory function's argument, so it binds both.
     llvm::SmallVector<Type> sorts;
     llvm::SmallVector<std::string> names;
     for (mlir::BlockArgument a : entry.getArguments()) {
+      if (holdsSlices(a.getType()))
+        return;
       Type so = sortOf(a.getType());
       if (!so) return;
       sorts.push_back(so);
@@ -6177,8 +6348,27 @@ class Encoder {
       for (char &ch : name)
         if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') ch = '_';
       names.push_back(name);
+      if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+        sorts.push_back(bvType());
+        names.push_back(name + "_len");
+        quantifiesBuffers_ = true;
+      }
     }
     llvm::SmallVector<llvm::StringRef> nameRefs(names.begin(), names.end());
+    // Binds the axiom's parameters to the quantifier's variables.
+    auto bind = [&](Demand &d, mlir::ValueRange vars) {
+      unsigned i = 0;
+      for (mlir::BlockArgument arg : entry.getArguments()) {
+        if (mlir::isa<ArrayType, SliceType>(arg.getType())) {
+          d.arrays[arg] = vars[i];
+          d.lengths[arg] = vars[i + 1];
+          axiomArrays_.insert(vars[i]);
+          i += 2;
+          continue;
+        }
+        d.values[arg] = vars[i++];
+      }
+    };
     for (size_t k = 0; k < triggers.triggers.size(); ++k) {
       const Trigger &trigger = triggers.triggers[k];
       bool failed = false;
@@ -6188,11 +6378,13 @@ class Encoder {
         b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
         ++quantifierDepth_;
         Demand d;
+        bind(d, vars);
         Value range = boolConst(true);
-        for (auto [arg, var] : llvm::zip(entry.getArguments(), vars)) {
-          d.values[arg] = var;
+        for (mlir::BlockArgument arg : entry.getArguments()) {
           if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
-            range = andOf(range, inRange(var, it));
+            range = andOf(range, inRange(d.values.lookup(arg), it));
+          if (mlir::isa<ArrayType, SliceType>(arg.getType()))
+            range = andOf(range, inRange(d.lengths.lookup(arg), indexRange()));
         }
         size_t mark = pendingDefs_.size();
         Value p = fact(d);
@@ -6220,8 +6412,7 @@ class Encoder {
         b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
         ++quantifierDepth_;
         Demand d;
-        for (auto [arg, var] : llvm::zip(entry.getArguments(), vars))
-          d.values[arg] = var;
+        bind(d, vars);
         size_t mark = pendingDefs_.size();
         for (Value t : trigger.terms) {
           Value v = demand(t, d);
@@ -6298,6 +6489,15 @@ class Encoder {
   llvm::DenseMap<Value, Value> views_;  // a slice's offset in its root buffer
   llvm::DenseSet<Value> chosen_;  // buffers an `if` chose between branches
   std::vector<Value> pc_;
+  // A spec function's body is built as a contract is, with `&&`, `||` and
+  // `==>` as eager logic, so an op on the right of one is needed only under
+  // its guard (#973). Its goals are asked first without that guard, as
+  // they always were, and only a function where one of them fails is asked
+  // again with every guard on the path condition (verifyModule): the
+  // guards bring their left operands into the query, which can make a goal
+  // that never needed them much costlier.
+  bool guards_ = false;
+  unsigned guardDepth_ = 0; // how many guards the current op is under
   std::vector<Decl> decls_, witnesses_;
   int counter_ = 0;
   int nextName_ = 0;
@@ -6347,6 +6547,7 @@ class Encoder {
   std::set<std::string> sorts_;  // the theory sorts the query uses
   mlir::smt::AssertOp goalAssert_;
   std::vector<std::string> sentAxioms_;
+  bool quantifiesBuffers_ = false; // an axiom sent binds a buffer
   std::vector<std::string> sentAssumes_;
   std::vector<std::string> sentContracts_; // callees whose ensures it assumed
   std::vector<std::string> untrackedContracts_; // those as definitions
@@ -6527,7 +6728,7 @@ Query buildQuery(
     std::vector<Goal> &goals, bool allAxioms = false, bool vacuity = false,
     bool presburgerStage = false,
     const std::function<bool(const std::string &)> &known = nullptr,
-    bool trackPremises = false) {
+    bool trackPremises = false, bool guards = false) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -6544,6 +6745,7 @@ Query buildQuery(
   b.setInsertionPointToEnd(block);
   Encoder enc(module, fn, width, target, b, goals);
   enc.setVacuity(vacuity);
+  enc.setGuards(guards);
   enc.setTrackPremises(trackPremises);
   // Every query of a function raises the same goals, probes included, so
   // a goal's index means the same in each (#685).
@@ -6562,6 +6764,7 @@ Query buildQuery(
   q.witnesses = enc.witnesses();
   q.reached = enc.reachedTarget();
   q.theories = enc.usesTheories();
+  q.quantifiesBuffers = enc.quantifiesBuffers();
   q.truncated = enc.truncated();
   q.opaque = enc.opaqueHidden();
   q.axioms = enc.sentAxioms();
@@ -7872,6 +8075,16 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   std::map<Operation *, std::vector<Goal>> witnessGoals;
   // The SMT goals listed but not yet encoded, each with its job.
   std::vector<PendingJob> pending;
+  // A spec function's SMT goals, asked again with its guards if one under a
+  // guard fails (#973; Encoder::guards_).
+  struct SpecGoal {
+    size_t outcome;
+    mlir::func::FuncOp fn;
+    size_t goal;
+    unsigned width;
+    bool guarded;
+  };
+  std::vector<SpecGoal> specGoals;
   // Encodes the pending goals' queries in parallel, then, in the order
   // they were listed, does what the encoding used to do inline: the
   // outcomes' axioms and premises, --dump-smt and the vacuity list. So
@@ -8290,6 +8503,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         job.strategy = strategyOf(fn);
         jobs.push_back(std::move(job));
         pending.push_back(p);
+        if (fn->hasAttr(PiaDialect::getSpecAttrName()))
+          specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
       }
       opOf.push_back(g.op);
       outcomes.push_back(std::move(out));
@@ -8308,6 +8523,60 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   st.encodeMs = msSince(start);
   auto solving = std::chrono::steady_clock::now();
   st.threads = std::max(threads, solveAll(jobs, outcomes, options, st));
+  // A spec function where a goal under a guard failed: that goal, and every
+  // later one, which assumed it without the guard, is asked again with the
+  // guards (#973). The earlier goals stand, since they assumed only goals
+  // proved without the guards, which hold with them too.
+  {
+    std::map<Operation *, size_t> firstFailed;
+    for (const SpecGoal &sg : specGoals)
+      if (sg.guarded && outcomes[sg.outcome].status == Status::Failed) {
+        auto [it, fresh] = firstFailed.try_emplace(sg.fn, sg.goal);
+        if (!fresh)
+          it->second = std::min(it->second, sg.goal);
+      }
+    std::vector<Job> again;
+    for (const SpecGoal &sg : specGoals) {
+      auto first = firstFailed.find(sg.fn);
+      if (first == firstFailed.end() || sg.goal < first->second)
+        continue;
+      std::vector<Goal> unused;
+      Job job{sg.outcome,
+              buildQuery(module, sg.fn, sg.width, static_cast<int>(sg.goal),
+                         unused, /*allAxioms=*/false, /*vacuity=*/false,
+                         /*presburgerStage=*/false, nullptr,
+                         /*trackPremises=*/false, /*guards=*/true),
+              sg.width, ""};
+      job.script = scriptOf(job.query.smtlib);
+      job.autoSlice = sg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
+      job.strategy = strategyOf(sg.fn);
+      std::vector<Goal> unused2;
+      Query all = buildQuery(module, sg.fn, sg.width, static_cast<int>(sg.goal),
+                             unused2,
+                             /*allAxioms=*/true, /*vacuity=*/false,
+                             /*presburgerStage=*/false, nullptr,
+                             /*trackPremises=*/false, /*guards=*/true);
+      if (all.axioms.size() > job.query.axioms.size()) {
+        job.fallbackScript = scriptOf(all.smtlib);
+        job.fallback = std::move(all);
+      }
+      Outcome &out = outcomes[sg.outcome];
+      Outcome fresh;
+      fresh.kind = out.kind;
+      fresh.where = out.where;
+      fresh.function = out.function;
+      fresh.claim = out.claim;
+      fresh.generic = out.generic;
+      fresh.axioms = job.query.axioms;
+      fresh.premises = job.query.assumes;
+      for (const std::string &c : job.query.contracts)
+        fresh.premises.push_back("contract " + c);
+      out = std::move(fresh);
+      again.push_back(std::move(job));
+    }
+    if (!again.empty())
+      solveAll(again, outcomes, options, st);
+  }
   st.solveMs = msSince(solving);
   for (const Outcome &o : outcomes) {
     bool smt = o.method != "intervals" && o.method != "presburger" &&

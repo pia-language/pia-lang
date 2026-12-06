@@ -1,0 +1,10 @@
+(* Exports names it imported unqualified, `{ box2, peek }`: its interface
+   artifact writes them through their module (#977). *)
+module Demo.Qualify.Plain : Plains
+import Demo.Qualify.Box.Boxes { box2, peek }
+interface Plains = sig
+  let spec get : (k : type) -> (b : box2 k) -> k
+  let spec twice : (k : type) -> (b : box2 k) -> (k, k)
+end
+let spec get (k : type) (b : box2 k) : k = b.x
+let spec twice (k : type) (b : box2 k) : (k, k) = (peek b, get b)

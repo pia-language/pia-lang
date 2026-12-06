@@ -77,7 +77,7 @@ A front end written in Pia is not part of the bar. It stays a milestone.
 
 ### 6. The cut for 0.2.0
 
-The release planned as 0.1.1 is 0.2.0. Its cut point is the list on the [roadmap](../roadmap.md#020-the-cut), which Dean set on a decision card; everything else that was labelled `release: 0.1.1` or `release: 0.1.2` moves to `release: next`.
+The release planned as 0.1.1 is 0.2.0. Its cut point is the list on the [roadmap](../roadmap.md#020-the-cut), which Dean set on a decision card (2026-12-06): every issue that was open under `release: 0.1.1` is in the cut. Everything labelled `release: 0.1.2` moves to `release: next`, and so does `Pia.Bench` (ADR 0117), by a second card.
 
 ## Consequences
 

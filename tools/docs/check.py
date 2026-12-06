@@ -74,6 +74,10 @@ VERIFY_EXEMPT = {
     # An IRGen regression (#922): a call with explicit type arguments,
     # `f<u8> g`, carries its `inout` argument out of a branch.
     "explicit_type_args_inout.pia",
+    # IRGen regressions (#951, #952): an overloaded call borrows a linear
+    # argument rather than consuming it, and a deferred move is checked
+    # where it runs, at the scope's end.
+    "borrow_overload_defer.pia",
     # An IRGen regression: functions that take a function, overloaded on
     # the record type of a value argument, are told apart.
     "hof_overload.pia",

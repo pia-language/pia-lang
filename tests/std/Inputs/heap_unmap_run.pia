@@ -1,0 +1,33 @@
+(* Runs Pia.Mem.Heap's close, linked by pia_binary (issue #945): it makes
+   4,500 heaps one after another, each reserving 32 GiB for its largest
+   tier, takes a block from each and gives it back, and closes it. 4,500
+   of them reserve about 144 TiB in all, more than a process's 128 TiB of
+   address space, so they all fit only if close unmaps what make mapped.
+   Before the fix every make after about the 4,000th returned
+   OutOfMemory. 0 when every heap was made and used, otherwise 1. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages as G
+import Pia.Mem.Heap.Heaps as H
+
+(* One heap, made, used and closed: 1 when it was made and lent a block. *)
+let once (r : region) (s : borrowed inout mutable G.space r) : int{0..1}
+= match H.make s 0 1 1 1 256 with
+  | Err _ -> 0
+  | Ok h0 ->
+    let h : mutable H.heap = h0 in
+    match H.take h 24 with
+    | Err _ -> (H.close h; 0)
+    | Ok b -> (H.give h b; H.close h; 1)
+
+let main () : i32 =
+  let s : mutable G.space = { maps = 0 } in
+  let made : mutable int{0..4500} = 0 in
+  for i in 0 .. 4500
+    invariant made <= i
+  do
+    made <- made + once s
+  done;
+  if made = 4500 then 0 else 1

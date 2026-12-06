@@ -196,7 +196,8 @@ void rewrite(Node &root, const Imported &imp, Diagnostics &diags) {
 void qualify(Node &root, const std::string &module,
              const std::set<std::string> &members,
              const std::set<std::string> &rootParams,
-             const std::set<std::string> &rootTypeParams = {}) {
+             const std::set<std::string> &rootTypeParams = {},
+             const std::set<std::string> &theories = {}) {
   // Its own stack (#642). Each entry carries the names bound around it;
   // `scopes` keeps the sets a theory or model adds alive.
   struct Item {
@@ -245,6 +246,12 @@ void qualify(Node &root, const std::string &module,
       params = &scopes.emplace_back(std::move(inner));
     } else {
       if (n.kind == N::Name && n.flags.empty() && members.count(n.text) &&
+          !params->count(n.text))
+        n.text = module + "." + n.text;
+      // An exported theory's function in an inlined body, `T.g x`, is the
+      // module's, `M.T.g`, as it is in contracts (#964).
+      // The parser reads `T.g` as a field of the name `T`.
+      if (n.kind == N::Name && n.flags.empty() && theories.count(n.text) &&
           !params->count(n.text))
         n.text = module + "." + n.text;
       // An exported theory's sort, `T.s`, is the module's too, as
@@ -685,7 +692,8 @@ void relocate(Node &root, SourceLoc at, uint32_t base,
 std::string
 canonicalItem(const std::vector<Token> &tokens, uint32_t start, uint32_t end,
               uint32_t body = 0,
-              std::vector<std::pair<size_t, SourceLoc>> *positions = nullptr) {
+              std::vector<std::pair<size_t, SourceLoc>> *positions = nullptr,
+              const std::map<uint32_t, std::string> &replacements = {}) {
   // The body's `=`: the last one before the body begins.
   uint32_t eq = 0;
   bool found = false;
@@ -732,13 +740,113 @@ canonicalItem(const std::vector<Token> &tokens, uint32_t start, uint32_t end,
       out += " ";
     if (positions)
       positions->push_back({out.size(), t.loc});
-    out += t.text;
+    auto rep = replacements.find(t.loc.offset);
+    out += rep != replacements.end() ? rep->second : t.text;
     if (t.kind == K::Sig || t.kind == K::Struct)
       ++blockDepth;
     sawSep = false;
     prev = &t;
   }
   return out + "\n";
+}
+
+// The names this file's imports bring in, written as importers can read
+// them (#977): an artifact is read where this file's `import M.I { f }`
+// and `import M.I as X` mean nothing, so `f` is written `M.f` and `X.g`
+// is written `M.g`. Keyed by each token's offset, as canonical takes them.
+// No binding shadows an imported name (ADR 0022), so a name is the import
+// unless it is a field, `r.f`, or a label, `{ f : t }`.
+struct ImportNames {
+  std::map<std::string, std::string> unqualified; // `f` -> `M.f`
+  std::map<std::string, std::string> aliases;     // `X` -> `M`
+};
+
+ImportNames importNames(const Node &program) {
+  ImportNames names;
+  for (const NodePtr &item : program.kids) {
+    if (item->kind != N::Import)
+      continue;
+    size_t dot = item->text.rfind('.');
+    if (dot == std::string::npos)
+      continue;
+    std::string module = item->text.substr(0, dot);
+    for (const NodePtr &k : item->kids) {
+      if (k->kind != N::Name)
+        continue;
+      if (k->flags == "as")
+        names.aliases[k->text] = module;
+      else
+        names.unqualified[k->text] = module + "." + k->text;
+    }
+  }
+  return names;
+}
+
+std::map<uint32_t, std::string>
+qualifiedImports(const ImportNames &names, const std::vector<Token> &tokens) {
+  const auto &[unqualified, aliases] = names;
+  std::map<uint32_t, std::string> out;
+  if (unqualified.empty() && aliases.empty())
+    return out;
+  // The nearest token before (step -1) or after (step 1) `tokens[i]`.
+  auto neighbour = [&](size_t i, int step) -> const Token * {
+    for (size_t j = i + step; j < tokens.size(); j += step) {
+      if (tokens[j].kind == K::Eof)
+        return nullptr;
+      if (tokens[j].kind != K::Sep)
+        return &tokens[j];
+    }
+    return nullptr;
+  };
+  for (size_t i = 0; i < tokens.size(); ++i) {
+    const Token &t = tokens[i];
+    if (t.kind != K::Ident)
+      continue;
+    const Token *prev = i ? neighbour(i, -1) : nullptr;
+    if (prev && (prev->kind == K::Dot || prev->kind == K::QDot))
+      continue;
+    const Token *next = neighbour(i, 1);
+    std::string name(t.text);
+    if (next && next->kind == K::Dot) {
+      if (auto a = aliases.find(name); a != aliases.end())
+        out[t.loc.offset] = a->second;
+      continue;
+    }
+    if (next && next->kind == K::Colon)
+      continue;
+    if (auto u = unqualified.find(name); u != unqualified.end())
+      out[t.loc.offset] = u->second;
+  }
+  return out;
+}
+
+// `n` with every name written as qualifiedImports writes it, and each
+// dotted name as one Name, so that a definition and what its qualified
+// text parses back to compare the same (#259, #977).
+void qualifyNames(Node &n, const ImportNames &names) {
+  auto full = [&](const std::string &d) {
+    if (auto u = names.unqualified.find(d); u != names.unqualified.end())
+      return u->second;
+    for (const auto &[alias, module] : names.aliases)
+      if (d.size() > alias.size() && d.compare(0, alias.size(), alias) == 0 &&
+          d[alias.size()] == '.')
+        return module + d.substr(alias.size());
+    return d;
+  };
+  preorder(n, [&](Node &m) {
+    if (m.kind == N::TypeName || (m.kind == N::Name && m.flags.empty())) {
+      m.text = full(m.text);
+      return true;
+    }
+    if (m.kind == N::Field)
+      if (auto d = dotted(m)) {
+        m.kind = N::Name;
+        m.text = full(*d);
+        m.kids.clear();
+        return false;
+      }
+    return true;
+  });
 }
 
 }  // namespace
@@ -997,6 +1105,14 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
   LexOptions lex;
   lex.literate = literate;
   std::vector<Token> tokens = tokenize(source, diags, lex);
+  const ImportNames importedNames = importNames(program);
+  const std::map<uint32_t, std::string> qualified =
+      qualifiedImports(importedNames, tokens);
+  // The text a token is written as in the artifact.
+  auto written = [&](const Token &t) {
+    auto q = qualified.find(t.loc.offset);
+    return q != qualified.end() ? q->second : std::string(t.text);
+  };
   // A spec function exported with a definition that states no contract
   // carries the one it takes from its interface (ADR 0077, #591), so that
   // importers see what the module proved. Resolving the program reports
@@ -1039,7 +1155,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     // Explicitly exported `@embed` bindings record exact byte length and
     // SHA-256 content hash in `.piai`; private `@embed` bindings stay out of
     // `.piai` and are never read here (ADR 0070, section 5).
-    std::map<uint32_t, std::string> embedReplacements;
+    std::map<uint32_t, std::string> embedReplacements = qualified;
     for (const NodePtr &k : item->kids) {
       if (k->kind != N::SigVal)
         continue;
@@ -1126,7 +1242,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         last = i;
       }
       embedReplacements[tokens[last].loc.offset] =
-          std::string(tokens[last].text) + " @trusted";
+          written(tokens[last]) + " @trusted";
     }
     // An exported theory goes into the artifact with its declaration, and
     // its entry gets the status importers trust it by (ADR 0088).
@@ -1255,7 +1371,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           continue; // deriveTolerances has said why
         const Token &last = tokens[j - 1];
         embedReplacements[last.loc.offset] =
-            std::string(last.text) + " within " + *bound;
+            written(last) + " within " + *bound;
       }
     }
     InterfaceArtifact a;
@@ -1318,7 +1434,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                           "'" +
                           u + "', which the interface '" + item->text +
                           "' does not list");
-      a.text += canonical(tokens, start);
+      a.text += canonical(tokens, start, qualified);
     }
     std::vector<const Node *> exported;
     for (size_t i = 0; i < program.kids.size(); ++i) {
@@ -1337,15 +1453,15 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                          : static_cast<uint32_t>(source.size());
       std::vector<std::pair<size_t, SourceLoc>> positions;
       std::string text = canonicalItem(tokens, def.loc.offset, end,
-                                       bodyStart(def), &positions);
+                                       bodyStart(def), &positions, qualified);
       if (auto h = inherits.find(i); h != inherits.end()) {
         // Before any `with`, else before the body's `=`, which
         // canonicalItem starts a line with.
         size_t at = text.find("\n=");
         for (const NodePtr &c : def.kids[2]->kids)
           if (c->kind == N::Reveal) {
-            std::string before =
-                canonicalItem(tokens, def.loc.offset, firstOffset(*c));
+            std::string before = canonicalItem(
+                tokens, def.loc.offset, firstOffset(*c), 0, nullptr, qualified);
             at = before.size() - 1;
             break;
           }
@@ -1406,8 +1522,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       uint32_t end = i + 1 < program.kids.size()
                          ? program.kids[i + 1]->loc.offset
                          : static_cast<uint32_t>(source.size());
-      a.text += "@comptime " +
-                canonicalItem(tokens, def.loc.offset, end, bodyStart(def));
+      a.text +=
+          "@comptime " + canonicalItem(tokens, def.loc.offset, end,
+                                       bodyStart(def), nullptr, qualified);
     }
     // Each exported definition must read back as it was written: importers
     // instantiate and run what they parse, and a body read into a contract
@@ -1435,7 +1552,14 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
             copy = b.get();
             break;
           }
-        if (!copy || !sameShape(*def, *copy))
+        bool same = copy && sameShape(*def, *copy);
+        if (copy && !same && !qualified.empty()) {
+          NodePtr ours = clone(*def), theirs = clone(*copy);
+          qualifyNames(*ours, importedNames);
+          qualifyNames(*theirs, importedNames);
+          same = sameShape(*ours, *theirs);
+        }
+        if (!same)
           diags.error(def->loc, "'" + def->text + "' would read back from "
                                 "the interface '" + item->text + "' as a "
                                 "different definition (#259)");
@@ -1568,6 +1692,10 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         typesAndConcepts.insert(k->text);
       if (inlinedSig(*k)) inlined.insert(k->text);
     }
+    std::set<std::string> exportedTheories;
+    for (const NodePtr &k : iface->kids)
+      if (k->kind == N::SigTheory)
+        exportedTheories.insert(k->text);
     // Exported theories, by name, and whether a model proved them.
     std::map<std::string, bool> theoriesListed;
     for (const NodePtr &k : iface->kids) {
@@ -1758,7 +1886,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       std::set<std::string> params;
       for (const NodePtr &p : copy->kids[0]->kids)
         if (p->kind == N::Param) params.insert(p->text);
-      qualify(*copy, module, typesAndConcepts, params, params);
+      qualify(*copy, module, typesAndConcepts, params, params,
+              exportedTheories);
       if (metaprogramItem(*copy) && !metaCalls.empty())
         qualifyCalls(*copy, module, metaCalls, params, false);
       relocate(*copy, at, def.loc.offset, here);

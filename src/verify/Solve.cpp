@@ -518,6 +518,67 @@ bool canIntBlast(const std::string &script) {
   return multipliesVariables(script);
 }
 
+// `script` with each shift left by a literal amount written as the product
+// by its power of two, which is the same bits. Int-blasting reads a product
+// as one, but a shift as a term of its own, so an equation that relates
+// `c << 26` to `67108864 * c`, such as a postcondition assumed for the next
+// one, sent it searching until its budget ran out (#1005). Only the
+// int-blasting attempt reads it: the bit-blaster does better with the shift,
+// and encoding every such shift as a product made Pia.Compress.Huffman's
+// `get16`, `lo | (hi << 8)`, cost 14% more to prove.
+std::string shiftsAsProducts(const std::string &script) {
+  static const std::string shl = "(bvshl ";
+  std::string out;
+  size_t from = 0;
+  for (size_t at = script.find(shl); at != std::string::npos;
+       at = script.find(shl, at + 1)) {
+    size_t lhsEnd = sexprEnd(script, at + shl.size());
+    size_t amountAt = lhsEnd;
+    while (amountAt < script.size() && isSexprSpace(script[amountAt]))
+      ++amountAt;
+    size_t amountEnd = sexprEnd(script, amountAt);
+    if (amountEnd >= script.size() || script[amountEnd] != ')' ||
+        amountEnd - amountAt < 3 || script[amountAt] != '#')
+      continue;
+    char base = script[amountAt + 1];
+    if (base != 'x' && base != 'b')
+      continue;
+    unsigned digitBits = base == 'x' ? 4 : 1;
+    std::string digits = script.substr(amountAt + 2, amountEnd - amountAt - 2);
+    size_t width = digits.size() * digitBits;
+    size_t first = digits.find_first_not_of('0');
+    // The amount, or `width` for any amount past it.
+    size_t amount = 0;
+    if (first != std::string::npos) {
+      std::string significant = digits.substr(first);
+      if (significant.size() * digitBits > 20)
+        amount = width;
+      else
+        amount = std::min<size_t>(
+            width, std::stoul(significant, nullptr, digitBits == 4 ? 16 : 2));
+    }
+    // The power of two in the amount's own width, so of the operand's.
+    std::string factor(digits.size(), '0');
+    if (amount < width) {
+      size_t digit = digits.size() - 1 - amount / digitBits;
+      factor[digit] = "0123456789abcdef"[1u << (amount % digitBits)];
+    }
+    out.append(script, from, at - from);
+    out += "(bvmul #";
+    out += base;
+    out += factor;
+    out += shiftsAsProducts(
+        script.substr(at + shl.size() - 1, lhsEnd - (at + shl.size() - 1)));
+    out += ")";
+    from = amountEnd + 1;
+    at = amountEnd;
+  }
+  if (from == 0)
+    return script;
+  out.append(script, from, std::string::npos);
+  return out;
+}
+
 // `script` with signed division, remainder and multiplication as the
 // uninterpreted functions `pia.sdiv`, `pia.srem` and `pia.mul` over its
 // `width`-bit integers, or empty when it does not divide.
@@ -567,6 +628,15 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   p.set("timeout", options.timeoutMs);
   if (options.rlimit)
     p.set("rlimit", options.rlimit);
+  // An axiom over a buffer quantifies over arrays, where Z3's search for
+  // a model, with its automatic configuration, can run for minutes on a
+  // goal that does not hold. Without them, a goal the axioms' instances do
+  // not prove fails at once; the proofs are the same.
+  if (q.quantifiesBuffers ||
+      (job.fallback && job.fallback->quantifiesBuffers)) {
+    p.set("auto_config", false);
+    p.set("smt.mbqi", false);
+  }
   std::optional<z3::solver> made;
   try {
     made.emplace(solverFor(ctx, job.strategy));
@@ -763,8 +833,12 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
       // 2 is int-blasting; the `smt` tactic is needed, since the default
       // solver for bit-vectors runs the bit-blasting tactic first.
       ip.set("smt.bv.solver", 2u);
+      if (q.quantifiesBuffers) {
+        ip.set("auto_config", false);
+        ip.set("smt.mbqi", false);
+      }
       blast.set(ip);
-      blast.from_string(job.script->c_str());
+      blast.from_string(shiftsAsProducts(*job.script).c_str());
       SolverCost before = solverCost(blast);
       z3::check_result r = blast.check();
       SolverCost spent = charge(solverCost(blast) - before);

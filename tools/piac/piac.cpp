@@ -1983,9 +1983,10 @@ int main(int argc, char **argv) {
   // A named target without a CPU gets that target's oldest supported CPU,
   // never the host's, which another architecture's backend would not know
   // (#882).
-  if (!namedTarget && !namedCpu)
+  if (!namedTarget && !namedCpu) {
     cg.cpu = pia::codegen::hostCpu();
-  else if (namedTarget && !namedCpu)
+    cg.features = pia::codegen::hostFeatures();
+  } else if (namedTarget && !namedCpu)
     cg.cpu = pia::codegen::defaultCpu(cg.triple);
   pia::gpu::setTargetHasMetal(cg.triple.find("apple") != std::string::npos);
   pia::gpu::setKernelDebugInfo(cg.debugInfo);

@@ -190,6 +190,19 @@ interface Slabs = sig
   let lemma empty : (t : type) -> (r : region) -> (p : slab t r) -> unit
     requires shape p && p.used = 0 && p.idle = 0
     ensures core p
+  (** Every span in use idle or with all its blocks free: no block is taken. *)
+  let lemma none_taken : (t : type) -> (r : region) -> (p : slab t r) -> unit
+    requires shape p
+    requires forall (z in 0 .. p.used). p.cls.[z] >= 7 || p.bits.[z] = full p.cls.[z]
+    ensures forall (x : u32). taken p x = false
+  (** No block taken, so none live. *)
+  let lemma none_live : (t : type) -> (r : region) -> (p : slab t r) -> unit
+    requires agree p && (forall (x : u32). taken p x = false)
+    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false
+  (** No block is taken: every span in use is idle or has all its blocks free. One pass over the spans in use, for an allocator that gives its memory back only when nothing it lent is live. *)
+  let vacant : (t : type) -> (r : region) -> (p : slab t r) -> bool
+    requires ok p
+    ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
   let reset : (t : type) -> (r : region) -> (p : inout mutable slab t r) -> unit
     requires p.n <= 8388608 && len p.bits = p.n && len p.cls = p.n && len p.pos = p.n && len p.tops = 7 && len p.cnt = 7
     requires (if p.n <= 8388608 then p.n * 64 <= len p.mem && len p.lst = p.n * 8 else false)
@@ -631,6 +644,34 @@ let lemma empty (t : type) (r : region) (p : slab t r) : unit
   with listed, placed_in, masks
 = ()
 
+(* Every span in use is idle or has all its blocks free, so no block is
+   taken. *)
+let lemma none_taken (t : type) (r : region) (p : slab t r) : unit
+  requires shape p
+  requires forall (z in 0 .. p.used). p.cls.[z] >= 7 || p.bits.[z] = full p.cls.[z]
+  ensures forall (x : u32). taken p x = false
+  with taken
+= full_bits 0; full_bits 1; full_bits 2; full_bits 3; full_bits 4; full_bits 5; full_bits 6
+
+(* No block live, from agreement and no block taken. *)
+let lemma none_live (t : type) (r : region) (p : slab t r) : unit
+  requires agree p && (forall (x : u32). taken p x = false)
+  ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false
+  with agree
+= ()
+
+let vacant (t : type) (r : region) (p : slab t r) : bool
+  requires ok p
+  ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
+= let all : mutable bool = true in
+  for y in 0 .. p.used
+    invariant all ==> (forall (z in 0 .. y). p.cls.[z] >= 7 || p.bits.[z] = full p.cls.[z])
+  do
+    let c = p.cls.[y] in
+    if c < 7 then (if p.bits.[y] <> mask c then all <- false else ()) else ()
+  done;
+  if all then (none_taken p; none_live p; true) else false
+
 (* Every span unused, so every block free: the slab's state before its
    first take, from buffers of the right lengths. *)
 let reset (t : type) (r : region) (p : inout mutable slab t r) : unit
@@ -676,6 +717,6 @@ let checks (m : borrowed mutable [u8]) (bits : borrowed mutable [u64]) (cls : bo
      give p b;
      give p a;
      match take p 3 with
-     | Ok cc -> (give p cc; Ok x)
+     | Ok cc -> (give p cc; let e = vacant p in assert (e ==> Pia.Mem.Blocks.Blocks.live p.heap 0 = false); Ok x)
      | Err e -> Err e)
   | Err e -> (give p a; Err e)

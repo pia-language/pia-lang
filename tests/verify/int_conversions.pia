@@ -1,0 +1,60 @@
+(* Machine integers converted to `int` (#1004, #1005). A product of
+   machine integers converts as the product of its operands' `int`s
+   wherever the bit-vector cannot wrap, so a signed product proves like an
+   unsigned one. Before, `signed_product` timed out
+   while `unsigned_product` took 33 ms, and in `carry` the `int` goals timed
+   out behind the same facts over machine integers, though they proved when
+   written first.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+
+(*
+// CHECK: int_conversions.pia:[[@LINE+3]]:{{[0-9]+}}: proved: the postcondition holds
+*)
+let signed_product (a : i32) (b : i32) : i64
+  ensures int result = int a * int b
+= a * b
+
+(*
+// CHECK: int_conversions.pia:[[@LINE+3]]:{{[0-9]+}}: proved: the postcondition holds
+*)
+let unsigned_product (a : u32) (b : u32) : u64
+  ensures int result = int a * int b
+= a * b
+
+(* A sum and a product by a constant of a signed value.
+// CHECK: int_conversions.pia:[[@LINE+4]]:{{[0-9]+}}: proved: the postcondition holds
+*)
+let scale (a : i64) : i64
+  requires -1099511627776 <= a && a <= 1099511627776
+  ensures int result = 1000 * int a - 7
+= 1000 * a - 7
+
+(* A carry step of a radix-2^26 field element, as in curve25519's ref10.
+   The machine-integer postconditions come first and are assumed for the
+   `int` ones after them.
+// CHECK: int_conversions.pia:[[@LINE+8]]:{{[0-9]+}}: proved: the postcondition holds
+// CHECK: int_conversions.pia:[[@LINE+8]]:{{[0-9]+}}: proved: the postcondition holds
+// CHECK: int_conversions.pia:[[@LINE+8]]:{{[0-9]+}}: proved: the postcondition holds
+// CHECK: int_conversions.pia:[[@LINE+8]]:{{[0-9]+}}: proved: the postcondition holds
+*)
+let carry (x : i64) (y : i64) : (r : i64, c : i64, z : i64)
+  requires -4611686018427387904 <= x && x <= 4611686018427387903
+  requires -4611686018427387904 <= y && y <= 4611686018427387903
+  ensures r + 67108864 * c = x
+  ensures z = y + c
+  ensures int r + 67108864 * int c = int x
+  ensures int z = int y + int c
+= let c : i64 = (x + (1 << 25)) >> 26 in
+  (x - (c << 26), c, y + c)
+
+(* Outside the guard the conversion is the bit-vector's: a product that
+   would wrap is still caught.
+// CHECK: int_conversions.pia:[[@LINE+3]]:{{[0-9]+}}: failed: '*' does not overflow i32
+*)
+let overflows (a : i32) (b : i32) : i32
+= a * b
+
+(*
+// CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
+*)
