@@ -13,10 +13,10 @@
      as zeros or as they were, so `b`'s elements are unknown after, and
      a slice into them is still memory, never a fault.
 
-   Nothing is unmapped: moving a slice does not end its caller's use of
-   it, so a slice that outlived munmap would fault. That waits for a
-   @linear mapping. The heap over these pages, Pia.Mem.Heap, keeps one
-   reservation for the life of the process. *)
+   Nothing here unmaps: moving a slice does not end its caller's use of
+   it, so a slice that outlived munmap would fault. The heap over these
+   pages, Pia.Mem.Heap, unmaps a tier in `close` only when no lease of it
+   is live (issue #945). *)
 module Pia.Sys.Pages : Pages
 
 import Pia.Sys.Posix.Posix
