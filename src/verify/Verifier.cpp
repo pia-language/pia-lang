@@ -252,6 +252,9 @@ struct Goal {
   // then, 1 for else) the goal `false` stands at. Proving it shows the arm
   // cannot run. It is never assumed, reported or counted.
   int probeArm = -1;
+  // In a spec function's body, under the guard of a `&&`, `||` or `==>`
+  // (#973): if it fails, the function is asked again with the guards.
+  bool guarded = false;
 };
 
 std::string opSpelling(Operation *op) {
@@ -797,6 +800,7 @@ class Encoder {
   bool truncated() const { return truncated_; }
   const std::set<std::string> &opaqueHidden() const { return opaqueHidden_; }
   void setVacuity(bool v) { vacuity_ = v; }
+  void setGuards(bool g) { guards_ = g; }
   void setProbes(bool v) { probes_ = v; }
   // Narrowing the trusted class (ADR 0098, #758): the facts a query takes
   // from the function's own proof, each earlier goal, each loop invariant
@@ -1633,6 +1637,7 @@ class Encoder {
       Goal g{kind, op, std::move(claim)};
       g.byIntervals = byIntervals;
       g.probeArm = probeArm;
+      g.guarded = guardDepth_ > 0;
       goals_.push_back(std::move(g));
       if (!probe)
         assume(assumeAs_ ? assumeAs_ : term);
@@ -1941,17 +1946,22 @@ class Encoder {
     return true;
   }
 
-  // Holds a guard on the path condition for one step.
+  // Holds a spec body's guard (specBodyGuard) for one step: on the path
+  // condition when the query is the guarded one, and counted either way, so
+  // the goals it raises are marked as having one.
   struct GuardScope {
-    std::vector<Value> &pc;
-    bool pushed;
-    GuardScope(std::vector<Value> &pc, Value g) : pc(pc), pushed(bool(g)) {
+    Encoder &e;
+    bool held, pushed;
+    GuardScope(Encoder &e, Value g)
+        : e(e), held(bool(g)), pushed(held && e.guards_) {
+      e.guardDepth_ += held;
       if (pushed)
-        pc.push_back(g);
+        e.pc_.push_back(g);
     }
     ~GuardScope() {
+      e.guardDepth_ -= held;
       if (pushed)
-        pc.pop_back();
+        e.pc_.pop_back();
     }
   };
 
@@ -1962,7 +1972,7 @@ class Encoder {
     auto f = op->getParentOfType<mlir::func::FuncOp>();
     if (!f || !f->hasAttr(PiaDialect::getSpecAttrName()))
       return Value();
-    return contractGuard(op);
+    return contractGuard(op, guards_);
   }
 
   bool step(Operation *op) {
@@ -1973,7 +1983,7 @@ class Encoder {
     // and `==>` as eager logic (IRGen's genLogicChain), so an op on the
     // right of one is needed only under that operator's guard, as the
     // short-circuit `scf.if` of ordinary code would give it (#973).
-    GuardScope guarded(pc_, !spec ? specBodyGuard(op) : Value());
+    GuardScope guarded(*this, !spec ? specBodyGuard(op) : Value());
 
     // `with f` (ADR 0063): f's definition is a fact for its calls from
     // here to the end of the scope, and for the calls met before.
@@ -4798,7 +4808,9 @@ class Encoder {
   // only where a holds; `a && f x` likewise, and `a || f x` where a does
   // not. The walk follows single uses only, and stops at a guard it cannot
   // encode yet, which only leaves the goal stronger (#282).
-  Value contractGuard(Operation *op) {
+  // With `build` false it only says whether there is one: any non-null
+  // value, with no term made for it.
+  Value contractGuard(Operation *op, bool build = true) {
     Value acc;
     for (Operation *cur = op; cur->getNumResults() == 1;) {
       Value v = cur->getResult(0);
@@ -4819,6 +4831,8 @@ class Encoder {
             }
         Value left = env_.lookup(l);
         if (!left) break;
+        if (!build)
+          return left;
         Value g = isOr != negated ? notOf(left) : left;
         acc = acc ? andOf(acc, g) : g;
       }
@@ -6327,6 +6341,15 @@ class Encoder {
   llvm::DenseMap<Value, Value> views_;  // a slice's offset in its root buffer
   llvm::DenseSet<Value> chosen_;  // buffers an `if` chose between branches
   std::vector<Value> pc_;
+  // A spec function's body is built as a contract is, with `&&`, `||` and
+  // `==>` as eager logic, so an op on the right of one is needed only under
+  // its guard (#973). Its goals are asked first without that guard, as
+  // they always were, and only a function where one of them fails is asked
+  // again with every guard on the path condition (verifyModule): the
+  // guards bring their left operands into the query, which can make a goal
+  // that never needed them much costlier.
+  bool guards_ = false;
+  unsigned guardDepth_ = 0; // how many guards the current op is under
   std::vector<Decl> decls_, witnesses_;
   int counter_ = 0;
   int nextName_ = 0;
@@ -6556,7 +6579,7 @@ Query buildQuery(
     std::vector<Goal> &goals, bool allAxioms = false, bool vacuity = false,
     bool presburgerStage = false,
     const std::function<bool(const std::string &)> &known = nullptr,
-    bool trackPremises = false) {
+    bool trackPremises = false, bool guards = false) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -6573,6 +6596,7 @@ Query buildQuery(
   b.setInsertionPointToEnd(block);
   Encoder enc(module, fn, width, target, b, goals);
   enc.setVacuity(vacuity);
+  enc.setGuards(guards);
   enc.setTrackPremises(trackPremises);
   // Every query of a function raises the same goals, probes included, so
   // a goal's index means the same in each (#685).
@@ -7870,6 +7894,16 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   std::map<Operation *, std::vector<Goal>> witnessGoals;
   // The SMT goals listed but not yet encoded, each with its job.
   std::vector<PendingJob> pending;
+  // A spec function's SMT goals, asked again with its guards if one under a
+  // guard fails (#973; Encoder::guards_).
+  struct SpecGoal {
+    size_t outcome;
+    mlir::func::FuncOp fn;
+    size_t goal;
+    unsigned width;
+    bool guarded;
+  };
+  std::vector<SpecGoal> specGoals;
   // Encodes the pending goals' queries in parallel, then, in the order
   // they were listed, does what the encoding used to do inline: the
   // outcomes' axioms and premises, --dump-smt and the vacuity list. So
@@ -8288,6 +8322,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         job.strategy = strategyOf(fn);
         jobs.push_back(std::move(job));
         pending.push_back(p);
+        if (fn->hasAttr(PiaDialect::getSpecAttrName()))
+          specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
       }
       opOf.push_back(g.op);
       outcomes.push_back(std::move(out));
@@ -8306,6 +8342,60 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   st.encodeMs = msSince(start);
   auto solving = std::chrono::steady_clock::now();
   st.threads = std::max(threads, solveAll(jobs, outcomes, options, st));
+  // A spec function where a goal under a guard failed: that goal, and every
+  // later one, which assumed it without the guard, is asked again with the
+  // guards (#973). The earlier goals stand, since they assumed only goals
+  // proved without the guards, which hold with them too.
+  {
+    std::map<Operation *, size_t> firstFailed;
+    for (const SpecGoal &sg : specGoals)
+      if (sg.guarded && outcomes[sg.outcome].status == Status::Failed) {
+        auto [it, fresh] = firstFailed.try_emplace(sg.fn, sg.goal);
+        if (!fresh)
+          it->second = std::min(it->second, sg.goal);
+      }
+    std::vector<Job> again;
+    for (const SpecGoal &sg : specGoals) {
+      auto first = firstFailed.find(sg.fn);
+      if (first == firstFailed.end() || sg.goal < first->second)
+        continue;
+      std::vector<Goal> unused;
+      Job job{sg.outcome,
+              buildQuery(module, sg.fn, sg.width, static_cast<int>(sg.goal),
+                         unused, /*allAxioms=*/false, /*vacuity=*/false,
+                         /*presburgerStage=*/false, nullptr,
+                         /*trackPremises=*/false, /*guards=*/true),
+              sg.width, ""};
+      job.script = scriptOf(job.query.smtlib);
+      job.autoSlice = sg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
+      job.strategy = strategyOf(sg.fn);
+      std::vector<Goal> unused2;
+      Query all = buildQuery(module, sg.fn, sg.width, static_cast<int>(sg.goal),
+                             unused2,
+                             /*allAxioms=*/true, /*vacuity=*/false,
+                             /*presburgerStage=*/false, nullptr,
+                             /*trackPremises=*/false, /*guards=*/true);
+      if (all.axioms.size() > job.query.axioms.size()) {
+        job.fallbackScript = scriptOf(all.smtlib);
+        job.fallback = std::move(all);
+      }
+      Outcome &out = outcomes[sg.outcome];
+      Outcome fresh;
+      fresh.kind = out.kind;
+      fresh.where = out.where;
+      fresh.function = out.function;
+      fresh.claim = out.claim;
+      fresh.generic = out.generic;
+      fresh.axioms = job.query.axioms;
+      fresh.premises = job.query.assumes;
+      for (const std::string &c : job.query.contracts)
+        fresh.premises.push_back("contract " + c);
+      out = std::move(fresh);
+      again.push_back(std::move(job));
+    }
+    if (!again.empty())
+      solveAll(again, outcomes, options, st);
+  }
   st.solveMs = msSince(solving);
   for (const Outcome &o : outcomes) {
     bool smt = o.method != "intervals" && o.method != "presburger" &&
