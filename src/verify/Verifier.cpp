@@ -6059,9 +6059,9 @@ class Encoder {
     //
     // A callee whose facts cannot contradict each other at any argument
     // needs neither: one with no recursion, no postcondition and only
-    // boolean results, whose only fact is a definition by a term. Its parameters
-    // stay computed for the calls inside it, which are kept by these same
-    // rules, but out of its guard. Holding the hundred fields of a map's
+    // boolean results, whose only fact is a definition by a term. Its
+    // parameters stay computed for the calls inside it, which are kept by these
+    // same rules, but out of its guard. Holding the hundred fields of a map's
     // `valid` instead took SparseHash's goals past the solver's limit.
     if (!through.empty()) {
       bool guarded = !args.computed.empty() ||
