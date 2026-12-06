@@ -78,6 +78,7 @@ filegroup(
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Mem:vec",

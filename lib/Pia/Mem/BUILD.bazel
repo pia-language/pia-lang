@@ -28,6 +28,7 @@ exports_files([
     "Heap.pia",
     "Map.pia",
     "Pool.pia",
+    "Release.pia",
     "Slab.pia",
     "SparseHash.pia",
     "Vec.pia",
@@ -82,6 +83,22 @@ pia_library(
     deps = [
         ":alloc",
         ":blocks",
+    ],
+)
+
+# What a container needs of an element to give back what it holds
+# (ADR 0114): tests/std/release.pia proves generic code over it and over
+# Freeing, at u64 and at an element holding a lease.
+pia_library(
+    name = "release",
+    src = "Release.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
     ],
 )
 
