@@ -448,6 +448,29 @@ interface BtreeMaps = sig
   (** y is the least key the map has, or none when it is empty. *)
   let spec firsts : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (y : Pia.Core.Option.option k) -> bool
     requires valid m
+  (** A walk's place in the map: a slot holding a key, or the end. *)
+  let spec cursor : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (c : usize) -> bool
+    requires valid m
+  (** How far a walk at c is from its end: one more than the keys above c's. *)
+  let spec left : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (c : usize) -> usize
+    requires valid m && cursor m c
+  (** Where `for e in m` begins: the least key's slot, or the end. *)
+  let begin : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> usize
+    requires valid m
+    ensures cursor m result
+  (** Whether a walk at c has an entry left to visit. *)
+  let more : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (c : usize) -> bool
+    requires valid m && cursor m c
+    ensures result <==> c < len m.kp.keys.slot
+  (** The entry at c: a key the map holds, with its value. *)
+  let item : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (c : usize) -> Pia.Mem.Map.entry k v
+    requires valid m && cursor m c && c < len m.kp.keys.slot
+    ensures holds m result.key && holds_value m result.key result.value
+  (** The slot of the next key in order after c's, or the end; it looks in c's leaf first, so a walk goes down from the root only between leaves. *)
+  let advance : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (c : usize) -> usize
+    requires valid m && cursor m c && c < len m.kp.keys.slot
+    ensures cursor m result
+    ensures left m result < left m c
   (** The least key of the map, if it has any. C++: std::map::begin. *)
   let first : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> Pia.Core.Option.option k
     requires valid m
@@ -1695,6 +1718,58 @@ let first (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
   let s = Pia.Mem.BtreeWalk.pool_first m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.vals.slot m.st.slot in
   if s < len m.kp.keys.slot then (Pia.Mem.BtreeWalk.first_has m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot s; Some m.kp.keys.slot.[s])
   else (Pia.Mem.BtreeWalk.empty_has m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot; None)
+
+(* A walk's place in the map: a slot holding a key, or the end. *)
+let spec cursor (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (c : usize) : bool
+  requires valid m
+= if c = len m.kp.keys.slot then true
+  else if c < len m.kp.keys.slot && c / 8 < len m.bp.llive.slot && c / 8 < len m.zp.cnt.slot then (m.bp.llive.slot.[c / 8] && c % 8 < m.zp.cnt.slot.[c / 8])
+  else false
+
+(* How far a walk at c is from its end: one more than the keys above c's.
+   What each step shrinks. *)
+let spec left (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (c : usize) : usize
+  requires valid m && cursor m c
+= if c < len m.kp.keys.slot && len m.zp.cnt.slot <= 4294967295 then
+    (if len m.kp.keys.slot = 8 * len m.zp.cnt.slot && len m.bp.llive.slot = len m.zp.cnt.slot then 1 + Pia.Mem.BtreeWalk.count_above m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot m.kp.keys.slot.[c] (len m.kp.keys.slot) else 0)
+  else 0
+
+(* Where `for e in m` begins: the least key's slot, or the end. *)
+let begin (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) : usize
+  requires valid m
+  ensures cursor m result
+  with valid, shaped
+= Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  Pia.Mem.BtreeWalk.pool_first m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.vals.slot m.st.slot
+
+(* Whether a walk at c has an entry left to visit. *)
+let more (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (c : usize) : bool
+  requires valid m && cursor m c
+  ensures result <==> c < len m.kp.keys.slot
+= c < len m.kp.keys.slot
+
+(* The entry at c: a key the map holds, with its value. *)
+let item (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (c : usize) : Pia.Mem.Map.entry k v
+  requires valid m && cursor m c && c < len m.kp.keys.slot
+  ensures holds m result.key && holds_value m result.key result.value
+  with valid, shaped, holds, holds_value
+= let x = m.kp.keys.slot.[c] in
+  Pia.Mem.Btree.has_at m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot c x;
+  Pia.Mem.BtreeInsert.maps_at m.kp.keys.slot m.vals.slot m.zp.cnt.slot m.bp.llive.slot c x m.vals.slot.[c];
+  { key = x; value = m.vals.slot.[c] }
+
+(* The slot of the next key in order after c's, or the end. It looks in
+   c's leaf first, so a walk goes down from the root only between leaves. *)
+let advance (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (c : usize) : usize
+  requires valid m && cursor m c && c < len m.kp.keys.slot
+  ensures cursor m result
+  ensures left m result < left m c
+  with valid, shaped
+= Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  let x = m.kp.keys.slot.[c] in
+  let s = Pia.Mem.BtreeWalk.pool_next_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.vals.slot m.st.slot (c / 8) x in
+  (if s < len m.kp.keys.slot then Pia.Mem.BtreeWalk.fewer m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot x s (len m.kp.keys.slot) else ());
+  s
 
 (* y is the greatest key the map has, or none when it is empty. *)
 let spec lasts (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (y : Pia.Core.Option.option k) : bool

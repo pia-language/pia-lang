@@ -48,11 +48,11 @@ In ADR 0092's table this is the ordered, segmented cell: `segmented_map` and `se
 
 The nodes live in `segs t a r`, a pool of elements of `t` in a new module `Pia.Mem.Segments`, which the other segmented variants of #665 reuse.
 
-- **Segments double, and never move.** Segment j holds `s0 * 2^j` elements, for a power of two `s0` (section 5), so element i is in segment `j = log2(i / s0 + 1)` at offset `i + s0 - s0 * 2^j`, a count of leading zeros and two subtractions. A pool of u32 ids needs at most 32 segments. Growing takes one new segment from the allocator and copies nothing; an element keeps its id, and so its address, for its whole life.
-- **The directory is a buffer of leases**, one per segment, at most 32 long, with an empty slice where no segment is held (ADR 0048's rule: a segment can be stored only where the directory is empty, so none is lost).
-- **Erase frees.** Each segment keeps a free list of its elements and a count of its live ones. Free gives an element back to its segment's list; take hands out a free element of the lowest segment that has one, so live elements gather in the low segments. A segment whose last live element is freed goes back to the allocator, unless it is the only segment held, so a map that grows to a million entries and shrinks to ten holds about what ten need, and gives the rest back to the heap, which gives whole pages back to the system.
+- **Segments are equal, and never move.** Every segment holds `2^b` elements, for a `b` fixed when the pool is made (section 5), so element i is at offset `i & (2^b - 1)` of segment `i >> b`: a shift and a mask, which the prover handles as two opaque functions with three lemmas, so no quantified goal reasons about bits. Growing takes one new segment from the allocator and copies no element; an element keeps its id, and so its address, for its whole life.
+- **The directory is a buffer of leases**, one per segment, with an empty slice where no segment is held (ADR 0048's rule: a segment can be stored only where the directory is empty, so none is lost). When it is full it doubles: the leases move to a directory twice as long, and the old one goes back to the heap. That moves a handful of handles, one per segment, never an element.
+- **Erase frees.** The map keeps a free list of nodes and a count of live nodes per segment. Free gives a node back to the list; take hands out the free node of the lowest segment that has one, so live nodes gather in the low segments and the high ones empty first. The highest segment, once it holds no live node, goes back to the allocator, and so on down, so a map that grows to a million entries and shrinks to ten gives back every segment above its live nodes, and the heap gives whole pages back to the system. A segment below the highest that empties stays held until those above it go, as in a slab allocator's spans; it is the first reused.
 - **The model** is the set of live ids and a spec-only `at p i : t` over them. Take, free, read and write are stated over that model, so the map's proofs never see segments, only ids. The segment arithmetic is proved once, in this module, against the model. This is the layering the proof-memory rule asks for: the lower layer proved against its theory once, the upper layer reasoning only through it.
-- **One allocator per element type, taken once.** `segs` holds its `Freeing` allocator, moved in at construction, and the directory's storage comes from that allocator's heap (step 1). No call takes an allocator.
+- **One allocator per element type, taken once.** `segs` holds its `Pia.Mem.Heap.typed` allocator, moved in at construction, and the directory comes from the same heap (`take_leases`, step 1). No call takes an allocator.
 
 ### 3. The tree, and what is proved
 
@@ -74,7 +74,7 @@ A spot from `rb_map` names a node, and a node holds its entry until that entry i
 
 ### 5. The segment size is measured, not guessed
 
-`s0`, the first segment's size, sets how much a small map holds before it grows and how many segments a large one needs. It is chosen by measurement, per the rule that layout constants are data-driven: the benchmark of step 4 runs at 10^3 to 10^7 entries for `s0` of 16 to 1024 elements, and the smallest `s0` within 2% of the best run time at every size is the default. The choice and its numbers go in the benchmark README.
+`2^b`, the segment size, sets how much a small map holds before it grows and how many segments a large one needs. It is chosen by measurement, per the rule that layout constants are data-driven: the benchmark of step 4 runs at 10^3 to 10^7 entries for segments of 16 to 4096 elements, and the smallest within 2% of the best run time at every size is the default. The choice and its numbers go in the benchmark README.
 
 ### 6. Benchmarks
 

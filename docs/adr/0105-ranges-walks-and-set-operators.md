@@ -4,6 +4,8 @@ Date: 2026-12-02
 
 Status: Accepted (Dean, 2026-12-02)
 
+Note ([ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md), 2026-12-06): the release this ADR calls 0.1.1 is 0.2.0, and a step outside 0.2.0's [cut](../roadmap.md#020-the-cut) goes to the next minor release. Where it names a later release, read the [roadmap](../roadmap.md)'s milestones.
+
 Builds on [ADR 0008](0008-operators-via-metaprograms.md) (operators are metaprograms), [ADR 0040](0040-cpp23-standard-library-in-pia.md) (node containers expose cursors), [ADR 0092](0092-maps-and-sets.md) (maps and sets) and [ADR 0103](0103-loans-end-at-writes-unless-kept.md) (a write to a lender ends its loans; `m.[k]`, `find`, `entry` and the `ref` proxy).
 
 ## Context

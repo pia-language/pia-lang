@@ -4,6 +4,8 @@ Date: 2026-11-30
 
 Status: Proposed. Dean answered both questions on 2026-11-30, recorded at the end.
 
+Note ([ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md), 2026-12-06): the release this ADR calls 0.1.1 is 0.2.0, and a step outside 0.2.0's [cut](../roadmap.md#020-the-cut) goes to the next minor release. Where it names a later release, read the [roadmap](../roadmap.md)'s milestones.
+
 Builds on [ADR 0007](0007-metaprogramming-fixed-point-expansion.md) (metaprograms, expanded to a fixed point), [ADR 0035](0035-substitution-failure-and-total-constraints.md) (total metaprograms), [ADR 0026](0026-memory-manager.md) and [ADR 0041](0041-allocator-semantics-as-a-theory.md) (explicit, fallible allocators), [ADR 0031](0031-verified-repl-and-live-environment.md) (the REPL, which already runs compiled cells through ORC), [ADR 0062](0062-cost-bounds-in-contracts.md) (cost bounds) and [ADR 0092](0092-maps-and-sets.md) (maps and sets).
 
 ## Context

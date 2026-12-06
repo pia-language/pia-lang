@@ -877,7 +877,7 @@ let leaf_find (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize])
   Pia.Mem.Btree.leaf_of keys cnt lpar llo llop lhi lhop llive l;
   Pia.Mem.Btree.leaf_parts keys cnt llo llop lhi lhop l;
   let ks = keys.[l * 8 .. l * 8 + 8] in
-  let i = Pia.Mem.Map.find ks cnt.[l] x in
+  let i = Pia.Mem.Btree.node_find ks cnt.[l] x in
   (if i = cnt.[l] then (
     assert (forall (j in 0 .. cnt.[l]). Pia.Mem.Map.equiv keys.[l * 8 + j] x = false);
     Pia.Mem.Btree.alone keys cnt lpar llo llop lhi lhop llive l x)

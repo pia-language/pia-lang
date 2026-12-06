@@ -152,6 +152,6 @@ None of these touches the per-token rate enough to show at the 3% gate.
 
 ## The forward pass on Pia.Linalg
 
-For 0.1.1 (issue #672), `forward` is written with the ops of `Pia.Linalg.Float` (`matvec`, `rmsnorm`, `swiglu`, `accumulate`, `rope`, `store_column` and `attention`) in place of the wrappers `Pia.Llm.Llama` kept around each kernel. Each op calls the same proved kernel as before, so the code each token runs is the same, and the 3% gate is measured again on the M3 with `tools/llm/bench_stories.sh`.
+Since 0.1.0 (issue #672), `forward` is written with the ops of `Pia.Linalg.Float` (`matvec`, `rmsnorm`, `swiglu`, `accumulate`, `rope`, `store_column` and `attention`) in place of the wrappers `Pia.Llm.Llama` kept around each kernel. Each op calls the same proved kernel as before, so the code each token runs is the same, and the 3% gate is measured again on the M3 with `tools/llm/bench_stories.sh`.
 
 Every pull request now also counts the engine's instructions on Linux. `bench/codegen/llama` generates 256 tokens greedily on a model of stories260K's shape whose weights are made in memory, with the Pia engine and with `run.c`'s forward pass, which must print the same tokens. It is built with the codegen benchmark's flags, `-O3` without `-ffast-math`, so `run.c`'s sums are not vectorised there, as they are in the gate's build; read the count as Pia's own trend from change to change, not as the gate's ratio. [How the compiler is measured](performance.md) lists it with the other checks.
