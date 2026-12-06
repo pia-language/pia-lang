@@ -25,7 +25,7 @@
 
 (*
 // HUFF-NOT: failed
-// HUFF: 840 proved, 0 failed, 0 skipped
+// HUFF: 864 proved, 0 failed, 0 skipped
 // SPEC-NOT: failed
 // SPEC: 46 proved, 0 failed, 0 skipped
 // REF-NOT: failed
@@ -41,6 +41,7 @@
 (*
 // HI:      {{^}}module Pia.Compress.Huffman{{$}}
 // HI-NEXT: {{^}}interface Huffman = sig{{$}}
+// HI-NEXT: {{^}}  let theory Canon @modelled{{$}}
 // HI-NEXT: {{^}}  let fill = type | Complete | Incomplete | Oversubscribed{{$}}
 // HI-NEXT: {{^}}  let decoded = type { sym : u16; pos : usize }{{$}}
 // HI-NEXT: {{^}}  let spec weight : (l : u8) -> int{0..32768}{{$}}

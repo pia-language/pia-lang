@@ -1,0 +1,14 @@
+(* An axiom may take a buffer of values (ADR 0036, "Axioms over
+   buffers"), but not a buffer of buffers: the solver would need each
+   element's length too.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+@trusted
+
+let theory T = sig
+  let spec rows : (m : [[u8]]) -> u32
+
+  (* CHECK: theory_buffer_errors.pia:[[@LINE+2]]:3: error: an axiom's buffer parameters hold values, not buffers
+  *)
+  let axiom rows_small (m : [[u8]]) ensures rows m <= 100
+end
