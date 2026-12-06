@@ -21,7 +21,7 @@ So the design separates two things that the request bundles:
 - **Measurement**: what compiler ran, as a hash of its bytes. This is public data, not a secret, and anyone can recompute it from a copy.
 - **Attestation**: someone with a private key that is *not* in the compiler (the Pia project's release key, a company's CI key, a developer's hardware token) signs a statement naming the measurement. Trust comes from who holds the key and how they built, never from the compiler holding a secret.
 
-Signatures are Ed25519 (RFC 8032): deterministic, so signing a reproducible statement gives the same bytes every time, 64-byte signatures, 32-byte public keys, and fast enough to check at link and load time.
+Signatures are post-quantum (Dean, 2026-12-05; [ADR 0111](adr/0111-signed-provenance-for-modules.md) section 10). Working keys (release, library, producer, builder, rebuilder) sign with **ML-DSA-65** (FIPS 204) paired with **Ed25519**: 1,984-byte public keys, 3,373-byte signatures, about 0.1 ms to check. The offline root stays **Ed25519** on two hardware tokens until post-quantum tokens ship (Dean, 2026-12-05), and then rotates to **SLH-DSA-SHA2-256s** (FIPS 205), which rests only on the hash function, paired with **ML-DSA-87**: 2,656-byte public key, 34,419-byte signatures, used a few times a year. Until then the root is the one key a quantum adversary could break; every certificate it signs is logged in `security/roots/`, and the rotation closes that list (ADR 0111 section 10.5). A paired signature verifies only when both parts do, so a forger must break both schemes (Dean chose pairing, 2026-12-05). Signatures need not be byte-reproducible; the statements they cover are.
 
 An HMAC still fits where the checker and the maker are the same party and the key never leaves it:
 
@@ -36,7 +36,7 @@ A second proposal (Dean, 2026-12-03): embed the SHA-256 of the compiler as a sym
 
 The intent is right and the design keeps it: the module's signature should be tied to the exact compiler binary, and a changed binary should not be able to produce a signature that passes as the genuine one. The mechanism as stated does not achieve it, for three reasons:
 
-1. **The seed is public.** The SHA-256 of a released binary is, by design, something anyone can compute: it is how a user checks their download. A private key derived from it (Ed25519 takes a 32-byte seed) is therefore a private key everyone has. Anyone can run `sha256sum piac`, derive the same key, and sign any interface they like, without running piac at all. The verifier cannot tell those signatures from genuine ones.
+1. **The seed is public.** The SHA-256 of a released binary is, by design, something anyone can compute: it is how a user checks their download. A private key derived from it (Ed25519 and ML-DSA both take a 32-byte seed) is therefore a private key everyone has. Anyone can run `sha256sum piac`, derive the same key, and sign any interface they like, without running piac at all. The verifier cannot tell those signatures from genuine ones.
 2. **A tampered compiler keeps the seed.** A modified piac does not have to use its own hash: it can carry the genuine binary's hash as a constant and derive the genuine key. The symbol says what the binary claims to be, not what it is.
 3. **A binary cannot contain its own hash.** Writing the hash into the file changes the file, so the embedded value is always the hash of some other bytes (the binary before the symbol was patched in). That can be defined, but it makes point 2 easier, not harder: the value is a constant like any other.
 
@@ -131,11 +131,14 @@ builder ci github.com/pia-language/pia-lang/.github/workflows/ci.yml
 A signature is over the statement's bytes framed with their kind, so a signature on a module statement can never be replayed as a release statement (the pre-authentication encoding of in-toto's DSSE, Apache 2.0):
 
 ```text
-signed bytes = "PIASIG1" || len(kind) || kind || len(statement) || statement
-signature    = Ed25519(private key, signed bytes)
+signed bytes = "PIASIG2" || len(alg) || alg || len(kind) || kind || len(statement) || statement
+alg          = "mldsa65+ed25519" | "ed25519" (the root until rotation) | "slhdsa-sha2-256s+mldsa87" (the root after)
+signature    = ML-DSA-65.Sign(sk1, signed bytes, ctx = "pia") || Ed25519.Sign(sk2, signed bytes)
 ```
 
-`len` is a little-endian 64-bit length. An **envelope** holds the statement and one or more signatures, each with its key id (the SHA-256 of the public key) and the signer's role (`producer`, `builder`, `rebuilder`, `release`). Several parties sign the same statement independently, and adding a signature never changes the statement.
+`len` is a little-endian 64-bit length. The algorithm id is inside the signed bytes and a public key names its algorithm, so nobody can strip one half of a paired signature and pass the rest off as a weaker one. An **envelope** holds the statement and one or more signatures, each with its algorithm, its key id (the SHA-256 of the algorithm id and the public key) and the signer's role (`producer`, `builder`, `rebuilder`, `release`). Several parties sign the same statement independently, and adding a signature never changes the statement. Each signature adds about 3.4 KB.
+
+The **chain** that ties a module to a released piac (the release statement, its release signature, and the root's certificate of the release key: about 5.5 KB with the Ed25519 root, about 40 KB after rotation) is the same for every module one release built, so an envelope names it by hash instead of carrying it. It ships once: in `piac.release`, once per library package as `<package>.piachain`, and once per linked image in the signature section.
 
 ## Where signatures live
 
@@ -147,10 +150,10 @@ signature    = Ed25519(private key, signed bytes)
 
 | Key | Holder | Signs | Custody |
 | --- | --- | --- | --- |
-| **Pia root** | Dean | Release keys, and revocations of release keys | Offline. Ed25519 on two hardware tokens (YubiKey or similar), one kept away from the other. Used a few times a year. Its public key is compiled into piac, pia-cert and the runtime, and published on the site |
+| **Pia root** | Dean | Release keys, and revocations of release keys | Offline. Ed25519 on two hardware tokens (YubiKey or similar), one kept away from the other, until post-quantum tokens ship; then rotated to SLH-DSA-SHA2-256s with ML-DSA-87 on two new tokens (ADR 0111 section 10.5, Dean 2026-12-05). Used a few times a year. Its public key is compiled into piac, pia-cert and the runtime, and published on the site |
 | **Pia release key** | CI, in a protected GitHub environment that only the release workflow on a `v*` tag can use | Release statements | One per minor series (0.2.x), certified by the root for that series only, so a leak is bounded to one series and the root revokes it |
 | **Library key** | The release workflow of a library repository, when libraries release on their own | Module statements for that library's releases | Certified by the root for one module prefix (`Pia.Http.*`), so it cannot vouch for any other library |
-| **Producer key** | Whoever publishes a library: a developer's hardware token or a company's CI | Module statements for what they publish | Theirs. Pia only names the formats: an Ed25519 key file, a PKCS#11 URI, or the macOS keychain |
+| **Producer key** | Whoever publishes a library: a developer's hardware token or a company's CI | Module statements for what they publish | Theirs. Pia only names the formats: a key file, a PKCS#11 URI where the token offers ML-DSA, or the macOS keychain |
 | **Rebuilder key** | An independent party that rebuilds and compares | Module and release statements they reproduced | Theirs |
 | **Cache MAC key** | An organisation's builders | HMACs over its proof and build cache entries | Theirs, never shipped |
 
@@ -168,12 +171,14 @@ allow_dev = false           # refuse modules built by an unreleased piac
 
 [[signer]]
 name = "Acme CI"
-key = "ed25519:3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29"
+key_file = "keys/acme-ci.piapub"   # mldsa65+ed25519 public key, 1,984 bytes
+key_id = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29"
 modules = ["Acme.*"]        # this key may vouch only for these modules
 
 [[rebuilder]]
 name = "Independent rebuild"
-key = "ed25519:..."
+key_file = "keys/rebuilder.piapub"
+key_id = "..."
 
 [rebuilds]
 quorum = 0                  # how many rebuilder signatures each module needs
@@ -254,9 +259,11 @@ So the signatures answer "is this the compiler the Pia project built from this c
 
 ## Cryptography
 
-- **Ed25519 and SHA-256/SHA-512** for signatures and hashes; **HMAC-SHA-256** for the cache MACs.
-- **Implementation**: HACL\* (`hacl-packages`, Apache 2.0 or MIT), whose C code is generated from proofs in F\* of memory safety, functional correctness against the RFC, and secret-independent timing. It matches Pia's stance that a trusted component should be proved where possible. Nothing GPL. HACL\* lives in the compiler and its tools; BoringSSL stays a library dependency, used only where networking needs it and only on platforms that support it (Dean, 2026-12-03).
-- **Later**: `Pia.Crypto`, Ed25519 and SHA-2 written and proved in Pia against their specifications, as the GIF and inflate codecs are (ADR 0054), with HACL\* as the reference it is tested against. Once it proves equal on the RFC test vectors and property tests, the runtime's check can use it.
+- **ML-DSA-65 with Ed25519** for working keys, **SLH-DSA-SHA2-256s with ML-DSA-87** for the root, **SHA-256** for hashes and **HMAC-SHA-256** for the cache MACs. SHA-256 stays: its collision resistance is NIST's category 2, and quantum search gives no practical speed-up on collisions.
+- **ML-DSA**: [mldsa-native](https://github.com/pq-code-package/mldsa-native) (Apache 2.0, ISC or MIT; in AWS-LC and liboqs). CBMC proves its C free of undefined behaviour, and HOL Light proves its AArch64 and x86-64 assembly correct and free of secret-dependent timing. HACL\* has no post-quantum signatures.
+- **SLH-DSA**: [slhdsa-c](https://github.com/pq-code-package/slhdsa-c) (same licences), needed from the root rotation on, pinned, used only to verify the root, and checked against NIST's ACVP vectors. It is not proved, so it is a trusted dependency in `--trust-report` until `Pia.Crypto.SlhDsa`, written and proved in Pia, replaces it. With paired signatures a bug in it alone cannot admit a forged root signature.
+- **Ed25519, SHA-2, HMAC**: HACL\* (`hacl-packages`, Apache 2.0 or MIT), whose C code is generated from proofs in F\* of memory safety, functional correctness against the RFC, and secret-independent timing. It matches Pia's stance that a trusted component should be proved where possible. Nothing GPL. HACL\* lives in the compiler and its tools; BoringSSL stays a library dependency, used only where networking needs it and only on platforms that support it (Dean, 2026-12-03).
+- **Later**: `Pia.Crypto`, starting with SLH-DSA verification, then Ed25519, ML-DSA and SHA-2, written and proved in Pia against their specifications, as the GIF and inflate codecs are (ADR 0054), with HACL\* as the reference it is tested against. Once it proves equal on the RFC test vectors and property tests, the runtime's check can use it.
 
 ## Prior art
 

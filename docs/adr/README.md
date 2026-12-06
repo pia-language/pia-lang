@@ -128,5 +128,6 @@ Check each of these, and say in the ADR how it holds:
 | [0111](0111-signed-provenance-for-modules.md) | Modules carry signed provenance: who vouches for them, which measured compiler built them, and who rebuilt them | Accepted |
 | [0112](0112-core-tuples-and-multiple-results.md) | Core tuples and destructuring: several results as a tuple, and one pattern language that copies, consumes or refers (`let e, inserted = insert m k v ?`) | Accepted |
 | [0113](0113-count-the-clauses-z3-makes.md) | Proof cost also counts the clauses Z3 makes, so goals that bit-blast slowly are seen | Accepted |
+| [0114](0114-owned-strings-and-maps-that-give-back-what-they-hold.md) | Owned strings, and maps that give back what they hold: erase releases a key and its value, and freeing a map releases every one | Accepted |
 | [0115](0115-proofs-keyed-by-their-queries.md) | Bazel caches each module's proofs by their queries, not by the piac that encoded them | Accepted |
 | [0117](0117-micro-benchmarks-with-google-benchmark-and-pia-bench.md) | Micro benchmarks time one operation: Google Benchmark drives every language through the C ABI, `Pia.Bench` is the same harness in Pia, and instructions per operation gate | Accepted |
