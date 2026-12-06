@@ -14,11 +14,16 @@ let box = let (r : region) => type { h : bin r; d : lease (lease u64 r) r } @lin
 let give (r : region) (h : inout mutable bin r) (b : moved lease u64 r) : unit
 = match b with | { slot; i } -> h.n <- i
 
-(* Moving an element out empties it with a `[0 .. 0]` slice of it,
-   which is within bounds because its length is not negative. *)
+(* #962's reproduction: moving an element out proves. The empty view it
+   leaves has no bounds goal since #999; the slice below does. *)
 let take (r : region) (g : inout mutable box r) : unit
   requires len g.d.slot > 0
 = give g.h g.d.slot.[0]
+
+(* An empty slice of an element is within bounds. *)
+let empty (xs : borrowed [[u16]]) : usize
+  requires len xs > 0
+= len (xs.[0].[0 .. 0])
 
 let inner = type { ys : [u32]; i : u32 }
 
@@ -39,13 +44,14 @@ let wrong (xs : inout mutable [inner]) : unit
 
 (* Expected report, in order.
 // CHECK: slice_buffer_lengths.pia:21:12: proved: the index is within bounds [presburger]
-// CHECK: slice_buffer_lengths.pia:21:12: proved: the slice is within bounds [presburger]
 // CHECK: slice_buffer_lengths.pia:21:12: proved: the index is within bounds [presburger]
-// CHECK: slice_buffer_lengths.pia:30:3: proved: the assertion holds [presburger]
-// CHECK: slice_buffer_lengths.pia:31:3: proved: the assertion holds [presburger]
-// CHECK: slice_buffer_lengths.pia:32:3: proved: the assertion holds [presburger]
-// CHECK: slice_buffer_lengths.pia:29:3: proved: the postcondition holds [presburger]
-// CHECK: slice_buffer_lengths.pia:38:3: failed: the assertion holds
+// CHECK: slice_buffer_lengths.pia:26:8: proved: the index is within bounds [presburger]
+// CHECK: slice_buffer_lengths.pia:26:8: proved: the slice is within bounds [presburger]
+// CHECK: slice_buffer_lengths.pia:35:3: proved: the assertion holds [presburger]
+// CHECK: slice_buffer_lengths.pia:36:3: proved: the assertion holds [presburger]
+// CHECK: slice_buffer_lengths.pia:37:3: proved: the assertion holds [presburger]
+// CHECK: slice_buffer_lengths.pia:34:3: proved: the postcondition holds [presburger]
+// CHECK: slice_buffer_lengths.pia:43:3: failed: the assertion holds
 // CHECK-NEXT: counterexample: lens xs.ys = {{-?[0-9]+}}, len xs.ys = {{-?[0-9]+}}
-// CHECK: 7 proved, 1 failed, 0 skipped
+// CHECK: 8 proved, 1 failed, 0 skipped
 *)

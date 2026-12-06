@@ -2319,7 +2319,10 @@ class Encoder {
                indexByIntervals(ld.getBuffer(), ld.getIndex()),
                {{"index", idx}, {"length", len}});
       }
-      if (auto sl = mlir::dyn_cast<SliceOp>(op)) {
+      // The empty view IRGen leaves in an element moved out of a buffer
+      // (`pia.emptied`, ADR 0048 section 6) is within any slice.
+      if (auto sl = mlir::dyn_cast<SliceOp>(op);
+          sl && !sl->hasAttr("pia.emptied")) {
         Value lo = term(sl.getLo()), hi = term(sl.getHi());
         Value len = lengths_.lookup(sl.getBuffer());
         if (lo && hi && len)

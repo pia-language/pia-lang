@@ -41,6 +41,7 @@ hostEngine(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
   codegen::Options cg;
   cg.triple = llvm::sys::getProcessTriple();
   cg.cpu = llvm::sys::getHostCPUName().str();
+  cg.features = codegen::hostFeatures();
   cg.embeds = std::move(embeds);
   std::string translateError;
   // The options hold function_refs, which only point at their callables,
@@ -90,6 +91,7 @@ std::string codeKey(mlir::ModuleOp module,
   h.update("\nllvm " LLVM_VERSION_STRING "\n");
   h.update(llvm::sys::getProcessTriple() + "\n");
   h.update(llvm::sys::getHostCPUName().str() + "\n");
+  h.update(codegen::hostFeatures() + "\n");
   std::string text;
   llvm::raw_string_ostream os(text);
   module.print(os);
@@ -177,6 +179,7 @@ compileObject(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds) {
   codegen::Options cg;
   cg.triple = llvm::sys::getProcessTriple();
   cg.cpu = llvm::sys::getHostCPUName().str();
+  cg.features = codegen::hostFeatures();
   cg.embeds = std::move(embeds);
   llvm::LLVMContext ctx;
   std::string translateError;

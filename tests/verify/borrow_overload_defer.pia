@@ -1,0 +1,34 @@
+(* Borrows through an overloaded call and past a deferred move.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let cell = type { n : u32 } @linear
+
+let has (c : borrowed cell) (x : u32) : bool
+= x < c.n
+
+let has (c : borrowed cell) (x : u8) (y : u8) : bool
+= x < y
+
+(* Both overloads borrow `c`, so a later argument may read it (#951). *)
+let twice (c : borrowed cell) : bool
+= has c c.n
+
+let box = let (r : region) => type { buf : borrowed(r) [u32] } @linear
+
+let peek (r : region) (c : borrowed box r) : borrowed(c) [u32]
+= c.buf
+
+let close (r : region) (c : moved box r) : unit
+= match c with | { buf } -> ()
+
+(* The deferred `close c` runs at the end of the scope, after the last
+   use of the borrow `v` (#952). *)
+let use (r : region) (c : moved box r) : usize
+= defer close c;
+  let v = peek c in
+  len v
+
+(* Expected report.
+// CHECK: 0 failed, 0 skipped
+*)
