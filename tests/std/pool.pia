@@ -8,5 +8,5 @@
 
 (*
 // POOL-NOT: failed
-// POOL: 79 proved, 0 failed, 0 skipped
+// POOL: 80 proved, 0 failed, 0 skipped
 *)
