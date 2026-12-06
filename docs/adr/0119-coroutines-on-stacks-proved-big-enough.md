@@ -153,6 +153,31 @@ ADR 0027's tasks gain a second kind: a green thread is a task on a stack of its 
 - **Deadlock.** ADR 0027's goals for locks and channels are unchanged. Resuming a running coroutine is ruled out by section 4.
 - **`spread`** (ADRs 0060, 0086) moves onto the same scheduler when `Pia.Task` lands, as ADR 0027 planned: a chunk is a task, and a chunk waiting at a collective parks instead of blocking a thread.
 
+### 7a. Thundering herds and starvation
+
+Dean (2026-12-07): "How do we manage thundering herds and starvation of tasks in the queues?" Termination of every segment (section 7) rules out a task that never gives the worker back, but not a herd, a task that is never picked, or a task whose waits all complete at once and so never suspends. Each is designed out, and each design is a fact the proof states.
+
+**Herds: every wake is paid for by something released.**
+
+- **Waking hands over, it does not invite.** Every primitive that tasks wait on (a lock, a channel end, a semaphore, a sender's completion) keeps its waiters in a first-in, first-out queue and wakes only as many as it can satisfy, handing each one the unit it was woken for: the lock, the message, the permit. A woken task never wakes to find another took it, so it never re-contends. The `Wake` theory says it: the waiters woken by a release are at most the units released, and the first of them are woken in arrival order.
+- **Broadcasts are batches.** Where a condition really is true for everyone (a barrier, an epoch boundary, a scope's cancellation), the waiters are made runnable as one batch, spread over the workers' queues in one pass, not one wake and one thread each.
+- **Idle workers are woken one at a time.** A worker with nothing to do first searches (steals) and then parks. A new task wakes a parked worker only when no worker is searching, and at most one at a time, as Go's spinning threads and Tokio's searching count do. The count of searching workers is an atomic whose protocol (at most one wake per new task, and no lost wake-ups: a task made runnable while every worker parks is always seen by one) is checked by the model checker under RC11 (ADR 0052).
+- **I/O readiness is per worker.** Each worker has its own io_uring ring on Linux, and kqueue on macOS; a listening socket is opened once per worker with `SO_REUSEPORT`, so a new connection wakes one worker, not every worker blocked in `accept`. Where one descriptor must be shared, epoll's `EPOLLEXCLUSIVE` wakes one.
+- **Timers that fire together are a batch** from one tick of the timer wheel.
+
+**Starvation: every runnable task runs within a bound the proof states.**
+
+- **Local queues are first in, first out.** A worker takes from the head of its own queue, and a thief steals from the head too, the oldest first. Stealing only ever makes a task run sooner.
+- **The fast path for message passing is capped.** A task woken by the task now running goes in a one-task slot that runs next, which keeps a request and its reply on one core. A worker takes at most 3 tasks in a row from that slot before it goes back to its queue's head, so two tasks passing a message back and forth cannot starve the rest (Tokio caps its slot the same way).
+- **The shared queue is polled on a schedule.** Tasks woken from outside the workers (a timer, a completion on another thread, a spawn from a non-worker) go to a shared injection queue, and every worker takes from it once in every 61 tasks it runs, and whenever its own queue is empty, as Go's scheduler does. So a task in the injection queue cannot be starved by busy local queues.
+- **A task whose waits complete at once still yields.** A task reading a socket that always has data never suspends, so termination of its segments does not help the others. Each task has a budget of 128 completed waits; when it is spent, the next `wait` suspends the task and puts it at the back of its queue, even if what it waits for is ready (Tokio's cooperative budget). With a `costs` bound on the work between its waits, that bounds how long a task can hold a worker.
+- **Locks hand over in order.** A released lock goes to the longest waiter, so no task can be overtaken forever. Letting a running task barge in ahead of the queue is faster under contention and is an opt-in (`mutex_barging`), with the bound on overtaking it gives stated in its contract, as Go's mutex switches to hand-off after a waiter has waited 1 ms.
+- **No priorities by default.** Everything is first in, first out, so nothing can starve behind a higher priority. Priorities, when a program needs them, are an opt-in scheduler with ageing, whose contract states the longest a low-priority task can wait.
+
+**What the `Fair` theory proves.** A task made runnable on a worker with `p` tasks ahead of it runs within `p + 3 * (p + 1) + ceil(p / 61) + 1` of that worker's segments, or sooner if it is stolen: its queue position, the slot's cap for each task ahead of it, and the injection polls among them. A task in the injection queue at position `q` runs within `61 * (q + 1)` segments of every worker. Both are about segments; with the cooperative budget and an opt-in `costs` bound per segment they become bounds on time.
+
+**Overload is backpressure, not an unbounded queue.** Every task has a stack from the heap, so `spawn` is fallible: when memory runs out it returns `Err OutOfMemory` to the code that tried, which can shed load. A scope can also cap how many tasks it holds (`scope_bounded n`), and then `spawn` waits for a slot, which pushes back on whoever is producing work. Channels are always bounded (ADR 0027).
+
 ### 8. What is proved, and what is trusted
 
 | Property | How |
@@ -164,6 +189,8 @@ ADR 0027's tasks gain a second kind: a green thread is a task on a stack of its 
 | No self-resume, no resume of a finished coroutine | borrow of the handle during `resume`; `Done` consumes the handle |
 | No race on migrated stacks | `sendable` at each suspension; acquire/release in the queues, checked under RC11 (ADR 0052) |
 | Every runnable task runs | segment termination plus the `Fair` theory of the queues |
+| No thundering herd | wake-one hand-off by every primitive (`Wake` theory), batched broadcasts, one searching worker, per-worker I/O and `SO_REUSEPORT`; the wake protocol model-checked under RC11 |
+| A runnable task runs within a stated number of segments | FIFO queues, the capped message slot, injection polls every 61 tasks, the cooperative budget (section 7a) |
 | Latency of a segment | opt-in `costs` bounds |
 
 Trusted, and listed in the trust report: the switch's lowering per target (section 5), until it is proved against an ISA model; the frame sizes LLVM's code generator reports (cross-checked in tests against the stack adjustment in each function's prologue); `@stack(n)` on externs; the kernel's `mmap`, `sigaltstack` and `sigaction`, as for any Pia program.
@@ -204,7 +231,7 @@ The stackless coroutines of ADR 0027 (#77) are built as that ADR planned, indepe
 3. **`Pia.Coro.switch`** with its `@lower` for both targets, the register battery, CFI, and the sanitizer hooks.
 4. **`Pia.Coro.stacks`**, the stack allocator as a `Freeing` instance over the default heap, and the slot pool.
 5. **`Pia.Coro`**: `coro`, `yielder`, `make`, `resume`, `yield y x`, `cancel`, a green thread `wait`ing on a stackless frame, loans that end at `resume`, the foreign-call switch to the system stack. A generator over a tree, a lending generator, and the errors (self-resume, a dangling yielded loan, an unbounded callee) as tests.
-6. **`Pia.Task` running both kinds** (#78): workers, the deques under RC11, `spawn` of a `@suspends` function or of one that takes a `fibre`, `spawn_local`, `sendable` at suspensions, `wait` on senders, kqueue and io_uring, `offload`, `sigaltstack`, and the `Fair` theory.
+6. **`Pia.Task` running both kinds** (#78): workers, the wake-one primitives and the searching-worker protocol, the capped slot, the injection queue and the cooperative budget (section 7a), the deques under RC11, `spawn` of a `@suspends` function or of one that takes a `fibre`, `spawn_local`, `sendable` at suspensions, `wait` on senders, kqueue and io_uring, `offload`, `sigaltstack`, and the `Fair` theory.
 7. **Debugging**: `pia fibres` for gdb and lldb, and the coroutine section of debugging.md with real sessions (#77's acceptance item).
 8. **`spread` on `Pia.Task`**, with collectives that park.
 9. **Benchmarks**, like for like, with build times: a switch, a spawn and a generator over a tree, against Go's goroutines, Boost.Context and Rust's async on Tokio, and a ping-pong server against Go's `net/http` and Tokio, each starting empty and freeing what it takes.
