@@ -2343,6 +2343,10 @@ class Encoder {
             arrays_[old.getResult()] = arr;
             if (Value len = lengths_.lookup(inner))
               lengths_[old.getResult()] = len;
+            // A buffer of slices reads its elements' lengths on entry
+            // too, or a load through `old` would find none (#971).
+            if (Value lens = entryInner_.lookup(inner))
+              innerLengths_[old.getResult()] = lens;
           }
         return true;
       }
@@ -3765,11 +3769,15 @@ class Encoder {
         if (!lens) lens = innerLengths_.lookup(root);
         if (!lens) return false;
         arrays[ld.getResult()] = create<mlir::smt::ArraySelectOp>(sort, arr, at);
-        lengths[ld.getResult()] =
-            create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
+        Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
+        lengths[ld.getResult()] = len;
         if (&arrays == &arrays_) {
           parent_[ld.getResult()] = {root, at};
           children_[root].push_back(ld.getResult());
+          // An element is a slice, whose length is an index like any
+          // slice's: the element lengths array does not say so itself
+          // (#962). Only on the walk, where `at` names no bound variable.
+          assertTerm(inRange(len, indexRange()));
         }
         out.push_back(bv(0));  // a placeholder: buffers are not terms
         return true;
