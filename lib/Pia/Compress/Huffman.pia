@@ -24,6 +24,7 @@ module Pia.Compress.Huffman : Huffman
 import Pia.Image.Bits.Bits as B
 
 interface Huffman = sig
+  let theory Canon
   let fill = type | Complete | Incomplete | Oversubscribed
   let decoded = type { sym : u16; pos : usize }
   let spec weight : (l : u8) -> int{0..32768}
@@ -96,22 +97,73 @@ let spec weight (l : u8) : int{0..32768} =
 let spec kcap (k : int{0..320}) : u32 =
   (let c : int{0..32768} = 32768 in let kk : int{0..320} = k in kk * c)
 
-(** The Kraft sum of the first k lengths, in units of 2^-15. *)
-let spec kraft (l : [u8]) (k : int{0..320}) : u32 @opaque
-  requires k <= len l
-  ensures result <= kcap k
-  decreases k
-= if k = 0 then 0 else (let k' : int{0..319} = k - 1 in kraft l k' + weight l.[k'])
+(** The canonical code of RFC 1951 3.2.2 rests on two sums over the
+    lengths, which the theory Canon states one length at a time: `count l
+    k b`, how many of the first k lengths are b (step 1), and `sum l k`,
+    their Kraft sum in units of 2^-15. Everything above it, first_code,
+    offs, room and the tables, is proved from these axioms alone, so no
+    goal unfolds a sum over the lengths (ADR 0036; CLAUDE.md, "a proof
+    that runs out of memory calls for a theory"). The model `sums` gives
+    the recursive definitions and proves each axiom of them once. *)
+let theory Canon = sig
+  let spec count : (l : [u8]) -> (k : int{0..320}) -> (b : int{1..15}) -> int{0..320}
+  let spec sum : (l : [u8]) -> (k : int{0..320}) -> u32
 
-(** The canonical code of RFC 1951 3.2.2, which build's tables hold and
-    decode reads (ADR 0054, step 5): how many of the first k lengths are
-    bits long, step 1. *)
-let spec len_count (l : [u8]) (k : int{0..320}) (bits : int{1..15}) : int{0..320} @opaque
+  \ No lengths, none of any length.
+  let axiom count_none (l : [u8]) (b : int{1..15}) ensures count l 0 b = 0
+  \ Length k adds one to its own count.
+  let axiom count_next (l : [u8]) (k : int{0..320}) (k1 : int{0..320}) (b : int{1..15}) @trigger(count l k1 b, count l k b)
+    requires k1 = k + 1 && k < len l
+    ensures count l k1 b = count l k b + (if l.[k] = b then 1 else 0)
+  \ At most one per length.
+  let axiom count_le (l : [u8]) (k : int{0..320}) (b : int{1..15})
+    requires k <= len l
+    ensures count l k b <= k
+  \ No lengths take none of the code space.
+  let axiom sum_none (l : [u8]) ensures sum l 0 = 0
+  \ Length k takes its weight: 2^(15 - l), none for 0, all for over 15.
+  let axiom sum_next (l : [u8]) (k : int{0..320}) (k1 : int{0..320}) @trigger(sum l k1, sum l k)
+    requires k1 = k + 1 && k < len l
+    ensures sum l k1 = sum l k + weight l.[k]
+  \ Each length takes at most all of it.
+  let axiom sum_le (l : [u8]) (k : int{0..320})
+    requires k <= len l
+    ensures sum l k <= kcap k
+end
+
+(* The model's sums, by recursion on the lengths. *)
+let spec count_of (l : [u8]) (k : int{0..320}) (b : int{1..15}) : int{0..320} @fuel(1)
   requires k <= len l
   ensures result <= k
   decreases k
 = if k = 0 then 0
-  else (let k' : int{0..319} = k - 1 in len_count l k' bits + (if l.[k'] = bits then 1 else 0))
+  else (let k' : int{0..319} = k - 1 in count_of l k' b + (if l.[k'] = b then 1 else 0))
+
+let spec sum_of (l : [u8]) (k : int{0..320}) : u32 @fuel(1)
+  requires k <= len l
+  ensures result <= kcap k
+  decreases k
+= if k = 0 then 0 else (let k' : int{0..319} = k - 1 in sum_of l k' + weight l.[k'])
+
+let model sums : Canon = struct
+  let spec count (l : [u8]) (k : int{0..320}) (b : int{1..15}) : int{0..320}
+  = if k <= len l then count_of l k b else 0
+  let spec sum (l : [u8]) (k : int{0..320}) : u32
+  = if k <= len l then sum_of l k else 0
+end
+
+(** The Kraft sum of the first k lengths, in units of 2^-15. *)
+let spec kraft (l : [u8]) (k : int{0..320}) : u32 @opaque
+  requires k <= len l
+  ensures result <= kcap k
+= Canon.sum l k
+
+(** How many of the first k lengths are bits long: step 1 of the
+    canonical code, which build's tables hold and decode reads (ADR 0054,
+    step 5). *)
+let spec len_count (l : [u8]) (k : int{0..320}) (bits : int{1..15}) : int{0..320} @opaque
+  requires k <= len l
+= Canon.count l k bits
 
 (** The first code of length bits, step 2: next_code. *)
 let spec first_code (l : [u8]) (n : int{0..320}) (bits : int{1..15}) : u32
@@ -186,6 +238,24 @@ let lemma lc_succ (l : [u8]) (k : int{0..319}) (i : int{1..15}) : unit
   requires k < len l
   ensures len_count l (k + 1) i = len_count l k i + (if l.[k] = i then 1 else 0)
   with len_count
+= ()
+
+(* Both steps at every length, for build's loops. *)
+let lemma lc_none (l : [u8]) : unit
+  ensures forall (c in 1 .. 16). len_count l 0 c = 0
+  with len_count
+= ()
+
+let lemma lc_all (l : [u8]) (k : int{0..319}) : unit
+  requires k < len l
+  ensures forall (c in 1 .. 16). len_count l (k + 1) c = len_count l k c + (if l.[k] = c then 1 else 0)
+  with len_count
+= ()
+
+(* kraft with no lengths. *)
+let lemma kraft_zero (l : [u8]) : unit
+  ensures kraft l 0 = 0
+  with kraft
 = ()
 
 (* first_code's step: the codes of length b, shifted up one bit. *)
@@ -407,13 +477,14 @@ let lemma tab_facts (t : [u8]) (l : [u8]) (n : int{0..320}) : unit
 (** Fills table t with the canonical code of the n lengths in l, and says
     whether the code is complete. *)
 let build (l : [u8]) (n : int{0..320}) (t : borrowed inout mutable [u8]) : fill
-  with kraft, len_count
 = for j in 0 .. 704
     invariant len t = 704 && (forall (i in 0 .. j). t.[i] = 0)
   do t.[j] <- 0 done;
   (* The counts, and the Kraft sum. *)
   let sum : mutable u32 = 0 in
   let k : mutable int{0..320} = 0 in
+  kraft_zero l;
+  lc_none l;
   while k < n
     invariant k <= n && sum = kraft l k && sum <= kcap k
     invariant len t = 704 && (forall (c in 1 .. 16). u16at t (2 * c) = len_count l k c)
@@ -424,6 +495,8 @@ let build (l : [u8]) (n : int{0..320}) (t : borrowed inout mutable [u8]) : fill
        let c = get16 t (2 * len') in
        if c < 65535 then put16 t (2 * len') (c + 1) else ())
      else ());
+    kraft_next l k;
+    lc_all l k;
     sum <- sum + weight_of len';
     k <- k + 1
   done;
@@ -440,12 +513,14 @@ let build (l : [u8]) (n : int{0..320}) (t : borrowed inout mutable [u8]) : fill
     off <- off +| get16 t (2 * l')
   done;
   offs_order l n;
+  lc_none l;
   for sy in 0 .. n
     invariant len t = 704 && (forall (c in 1 .. 16). u16at t (2 * c) = len_count l n c)
     invariant forall (c in 1 .. 16). u16at t (672 + 2 * c) = offs l n c + len_count l sy c
     invariant forall (c in 1 .. 16). len_count l sy c <= len_count l n c
     invariant forall (c in 1 .. 16) (r in 0 .. len_count l sy c). sym_ok t l n c (offs l n c + r) r
   do
+    lc_all l sy;
     let len' = l.[sy] in
     if len' > 0 && len' <= 15 then (
       let l' : usize = len' in
