@@ -11,9 +11,10 @@
 # smooth.pia, the spread docs/debugging.md debugs, stops in one
 # iteration on a worker thread, reads the index and the slices there, and
 # finds the program's thread waiting in the function the spread is in; it
-# links with the spread runtime, the second argument (BUILD.bazel).
+# links with the spread runtime, the second argument
+# (src/runtime/async/BUILD.bazel).
 #
-#   tests/debug/debugger_test.sh <piac> <libmlir_async_runtime.so>
+#   tests/debug/debugger_test.sh <piac> <libmlir_async_runtime.{so,dylib}>
 set -eu
 # Absolute, since the script works in a directory of its own.
 piac=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")

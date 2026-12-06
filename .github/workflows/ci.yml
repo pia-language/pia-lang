@@ -207,7 +207,21 @@ jobs:
       - name: Step through Pia in lldb
         if: steps.test.outcome == 'success'
         timeout-minutes: 5
-        run: tests/debug/debugger_test.sh bazel-bin/tools/piac/piac bazel-bin/tests/debug/libmlir_async_runtime.so
+        run: tests/debug/debugger_test.sh bazel-bin/tools/piac/piac bazel-bin/src/runtime/async/libmlir_async_runtime.dylib
+
+      # What a release ships links without Bazel (#895): a spread with the
+      # spread runtime, and a spread on the GPU with the Metal shim, laid
+      # out as the tarball is (package-macos runs it on the tarball too).
+      - name: Link with what a release ships
+        if: steps.test.outcome == 'success'
+        timeout-minutes: 5
+        run: |
+          stage="${{ runner.temp }}/pia-release-layout"
+          rm -rf "$stage"
+          mkdir -p "$stage/lib"
+          cp -L bazel-bin/tools/piac/piac "$stage/"
+          cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.dylib bazel-bin/src/runtime/metal/libpia_metal_shim.a "$stage/lib/"
+          tests/release/link_test.sh "$stage"
 
       # Build time is a benchmark (ADR 0032). Linux gates every change (the
       # bench job below); once a night the bench-macos job proves the corpus
@@ -326,6 +340,10 @@ jobs:
           debug="${{ runner.temp }}/pia-macos-arm64-debug"
           rm -rf "$debug"
           mkdir -p "$debug"
+          # What a program piac compiled links with (#895), without LTO,
+          # so that the archive holds machine code rather than bitcode.
+          bazel build --config=ci --config=release \
+            //src/runtime/async:libmlir_async_runtime.dylib //src/runtime/metal:pia_metal_shim
           for tool in piac pia pia-lsp; do
             objects="${{ runner.temp }}/lto-$tool"
             rm -rf "$objects"
@@ -335,12 +353,26 @@ jobs:
             dsymutil "bazel-bin/tools/$tool/$tool" -o "$debug/$tool.dSYM"
           done
 
+      # tests/release/link_test.sh compiles a spread placed on the GPU,
+      # which needs the Metal compiler, a separate component in Xcode 26.
+      - name: Metal toolchain
+        run: |
+          if ! xcrun -sdk macosx metal --version > /dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain || true
+          fi
+
       - name: Package binaries
         run: |
           stage="${{ runner.temp }}/pia-macos-arm64"
           rm -rf "$stage"
           mkdir -p "$stage"
           cp -L bazel-bin/tools/pia/pia bazel-bin/tools/piac/piac bazel-bin/tools/pia-lsp/pia-lsp "$stage/"
+          # lib/ holds what a program piac compiled links with (#895).
+          mkdir -p "$stage/lib"
+          cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.dylib bazel-bin/src/runtime/metal/libpia_metal_shim.a "$stage/lib/"
+          chmod 644 "$stage/lib/libmlir_async_runtime.dylib" "$stage/lib/libpia_metal_shim.a"
+          strip -x "$stage/lib/libmlir_async_runtime.dylib"
+          codesign --force --sign - "$stage/lib/libmlir_async_runtime.dylib"
           chmod 755 "$stage/pia" "$stage/piac" "$stage/pia-lsp"
           strip -x "$stage/pia" "$stage/piac" "$stage/pia-lsp"
           codesign --force --sign - "$stage/pia" "$stage/piac" "$stage/pia-lsp"
@@ -349,7 +381,8 @@ jobs:
           "$stage/piac" --version | grep -q '^piac [0-9]'
           "$stage/piac" --verify "${{ runner.temp }}/smoke.pia"
           printf 'let sum (a : u8) (b : u8) : u16 = a + b\nsum 1 2\n' | "$stage/pia" repl
-          COPYFILE_DISABLE=1 tar -czf "${{ runner.temp }}/pia-macos-arm64.tar.gz" -C "$stage" pia piac pia-lsp
+          tests/release/link_test.sh "$stage"
+          COPYFILE_DISABLE=1 tar -czf "${{ runner.temp }}/pia-macos-arm64.tar.gz" -C "$stage" pia piac pia-lsp lib
           COPYFILE_DISABLE=1 tar -czf "${{ runner.temp }}/pia-macos-arm64-debug.tar.gz" -C "${{ runner.temp }}/pia-macos-arm64-debug" .
           ls -lh "$stage" "${{ runner.temp }}"/pia-macos-arm64*.tar.gz
 
@@ -528,7 +561,21 @@ jobs:
             sudo timeout 120 apt-get install -y -qq -o DPkg::Lock::Timeout=60 gdb > /dev/null
           fi
           echo "running tests/debug/debugger_test.sh"
-          tests/debug/debugger_test.sh bazel-bin/tools/piac/piac bazel-bin/tests/debug/libmlir_async_runtime.so
+          tests/debug/debugger_test.sh bazel-bin/tools/piac/piac bazel-bin/src/runtime/async/libmlir_async_runtime.so
+
+      # What a release ships links without Bazel (#895): a spread with the
+      # spread runtime, laid out as the tarball is (Package binaries runs
+      # it on the tarball's own contents too).
+      - name: Link with what a release ships
+        if: steps.test.outcome == 'success'
+        timeout-minutes: 5
+        run: |
+          stage="${{ runner.temp }}/pia-release-layout"
+          rm -rf "$stage"
+          mkdir -p "$stage/lib"
+          cp -L bazel-bin/tools/piac/piac "$stage/"
+          cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.so "$stage/lib/"
+          tests/release/link_test.sh "$stage"
 
       # The library and examples stay migrated (ADR 0073, section 5): a
       # migration rule's pending rewrite fails here, and its suggestions
@@ -571,7 +618,7 @@ jobs:
         if: steps.build.outcome == 'success'
         run: |
           env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME bazel cquery --config=ci \
-            --notool_deps 'deps(//tools/piac + //tools/pia + //tools/pia-lsp)' --output=label \
+            --notool_deps 'deps(//tools/piac + //tools/pia + //tools/pia-lsp + //src/runtime/async:libmlir_async_runtime.so)' --output=label \
             | python3 tools/release/licence_audit.py
 
       - name: Package binaries
@@ -583,6 +630,10 @@ jobs:
           debug="${{ runner.temp }}/pia-linux-x86_64-debug"
           rm -rf "$debug"
           mkdir -p "$debug"
+          # lib/ holds what a program piac compiled links with (#895).
+          mkdir -p "$stage/lib"
+          cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.so "$stage/lib/"
+          chmod 644 "$stage/lib/libmlir_async_runtime.so"
           for tool in pia piac pia-lsp; do
             cp -L "bazel-bin/tools/$tool/$tool" "$stage/"
             chmod 755 "$stage/$tool"
@@ -596,7 +647,8 @@ jobs:
           "$stage/piac" --version | grep -q '^piac [0-9]'
           "$stage/piac" --verify "${{ runner.temp }}/smoke.pia"
           printf 'let sum (a : u8) (b : u8) : u16 = a + b\nsum 1 2\n' | "$stage/pia" repl
-          tar -czf "${{ runner.temp }}/pia-linux-x86_64.tar.gz" -C "$stage" pia piac pia-lsp
+          tests/release/link_test.sh "$stage"
+          tar -czf "${{ runner.temp }}/pia-linux-x86_64.tar.gz" -C "$stage" pia piac pia-lsp lib
           tar -czf "${{ runner.temp }}/pia-linux-x86_64-debug.tar.gz" -C "$debug" .
           ls -lh "$stage" "$debug" "${{ runner.temp }}"/pia-linux-x86_64*.tar.gz
 

@@ -8,7 +8,9 @@
 #   pia-update --quiet    print nothing unless something changed or failed
 #   pia-update --force    reinstall even if it looks current
 #
-# Binaries go to $PIA_PREFIX (default ~/.local/pia) and are linked from
+# Binaries go to $PIA_PREFIX (default ~/.local/pia), and the libraries a
+# program piac compiled links with (the spread runtime, the Metal shim) to
+# $PIA_PREFIX/lib; the binaries are linked from
 # $PIA_BIN (default ~/.local/bin), which must be on PATH: the Claude Code
 # plugin runs `pia mcp` and `pia-lsp` from PATH. Each binary is removed and
 # then moved in, never copied over: overwriting a signed macOS binary in place
@@ -31,7 +33,7 @@ for arg in "$@"; do
     --check) mode=check ;;
     --quiet) quiet=1 ;;
     --force) force=1 ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "pia-update: unknown argument $arg" >&2; exit 2 ;;
   esac
 done
@@ -88,5 +90,16 @@ for b in pia piac pia-lsp; do
   ln -sf "$prefix/$b" "$bin/$b"
   installed="$installed $b"
 done
+# The libraries programs link with (#895), each moved in like a binary,
+# since a program running from the old one keeps its own copy mapped.
+if [ -d "$tmp/x/lib" ]; then
+  mkdir -p "$prefix/lib"
+  for l in "$tmp/x/lib"/*; do
+    [ -f "$l" ] || continue
+    rm -f "$prefix/lib/${l##*/}"
+    mv "$l" "$prefix/lib/"
+  done
+  installed="$installed lib"
+fi
 echo "$want" > "$prefix/.pia-update"
 echo "pia-update: installed$installed from the latest build of $repo into $prefix"

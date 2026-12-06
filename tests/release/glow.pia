@@ -1,0 +1,20 @@
+(* A spread placed on the GPU, docs/debugging.md's glow.pia, which
+   link_test.sh links with a release's Metal shim and runs: it exits 0
+   once the kernel has run. *)
+let glow (xs : [u32]) (ys : out mutable [u32]) : i32
+  requires len ys = len xs
+=
+  match (spread i in 0 .. len xs @place(gpu) do
+    let x = xs.[i] in
+    let half = x / 2 in
+    ys.[i] <- half + (if x > 100 then 50 else 0)
+  done) with
+  | Ok -> 0
+  | Err e -> 1
+
+let main () : i32 =
+  let xs : [u32; 4] = [40; 80; 120; 160] in
+  let ys : mutable [u32; 4] = [0; 0; 0; 0] in
+  if glow xs.[0 .. 4] ys.[0 .. 4] <> 0 then 1
+  else if ys.[2] = 110 then 0
+  else 2
