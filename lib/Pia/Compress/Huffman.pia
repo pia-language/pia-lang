@@ -369,11 +369,18 @@ let spec tab_from (t : [u8]) (l : [u8]) (n : int{0..320}) (bits : int{1..16}) : 
 
 (* RFC 1951's example in 3.2.2: lengths (2, 1, 3, 3) give the codes 10, 0,
    110 and 111. *)
-let lemma rfc_example (l : [u8]) : unit @fuel(5) @allow(deep_fuel)
+let lemma rfc_example (l : [u8]) : unit
   requires len l = 4 && l.[0] = 2 && l.[1] = 1 && l.[2] = 3 && l.[3] = 3
   ensures code_of l 4 0 = 2 && code_of l 4 1 = 0 && code_of l 4 2 = 6 && code_of l 4 3 = 7
-  with len_count
-= ()
+= (* Step 1, one length at a time: the counts after each of the four. *)
+  lc_zero l 1; lc_zero l 2; lc_zero l 3;
+  lc_succ l 0 1; lc_succ l 0 2; lc_succ l 0 3;
+  lc_succ l 1 1; lc_succ l 1 2; lc_succ l 1 3;
+  lc_succ l 2 1; lc_succ l 2 2; lc_succ l 2 3;
+  lc_succ l 3 1; lc_succ l 3 2; lc_succ l 3 3;
+  (* Step 2: next_code for lengths 2 and 3. *)
+  fc_next l 4 1;
+  fc_next l 4 2
 
 (* weight, in code. *)
 let weight_of (l : u8) : int{0..32768}
@@ -455,17 +462,6 @@ let lemma lc_le (l : [u8]) (a : int{0..320}) (c : int{0..320}) (b : int{1..15}) 
   with len_count
 = if c > a then (let c' : int{0..319} = c - 1 in lc_le l a c' b) else ()
 
-(* tab_from from its facts at every length. *)
-let lemma tab_intro (t : [u8]) (l : [u8]) (n : int{0..320}) (b : int{1..16}) : unit
-  requires len t = 704 && n <= len l
-  requires forall (c in 1 .. 16). u16at t (2 * c) = len_count l n c
-  requires forall (c in 1 .. 16). offs l n c + len_count l n c <= 320
-  requires forall (c in 1 .. 16) (r in 0 .. len_count l n c). sym_ok t l n c (offs l n c + r) r
-  ensures tab_from t l n b
-  decreases 16 - b
-  with tab_from
-= if b < 16 then (let b1 : int{1..16} = b + 1 in tab_intro t l n b1) else ()
-
 (* Every length's symbols fit in the table. *)
 let lemma tab_facts (t : [u8]) (l : [u8]) (n : int{0..320}) : unit
   requires len t = 704 && n <= len l
@@ -473,6 +469,292 @@ let lemma tab_facts (t : [u8]) (l : [u8]) (n : int{0..320}) : unit
 = for c in 1 .. 16
     invariant forall (e in 1 .. c). offs l n e + len_count l n e <= 320
   do offs_fit l n c done
+
+(* The last loop of build keeps three facts about the table, each an
+   opaque predicate, so its goals carry three atoms and no quantifier
+   (CLAUDE.md: a costly proof calls for layering). The lemmas below are
+   the only places that see inside them, each for one step. *)
+
+(* The counts region: each length's count. *)
+let spec counts_ok (t : [u8]) (l : [u8]) (n : int{0..320}) : bool @opaque
+  requires len t = 704 && n <= len l
+= forall (c in 1 .. 16). u16at t (2 * c) = len_count l n c
+
+(* The next free slot of each length, once the first k symbols are
+   placed. *)
+let spec next_ok (t : [u8]) (l : [u8]) (n : int{0..320}) (k : int{0..320}) : bool @opaque
+  requires len t = 704 && n <= len l && k <= len l
+= forall (c in 1 .. 16). u16at t (672 + 2 * c) = offs l n c + len_count l k c
+
+(* The symbol at place i of the table, opaque so that a fact about
+   place i matches by i, not by the bytes it is made of. *)
+let spec slot (t : [u8]) (i : int{0..319}) : u16 @opaque
+  requires len t = 704
+= u16at t (32 + 2 * i)
+
+(* sym_ok, through slot. *)
+let spec sym_at (t : [u8]) (l : [u8]) (n : int{0..320}) (bits : int{1..15}) (i : int{0..319}) (r : int{0..320}) : bool
+  requires len t = 704 && n <= len l
+= let sy : u16 = slot t i in
+  if sy >= n then false else l.[sy] = bits && len_count l sy bits = r
+
+(* The first m symbols of length c are in their places. *)
+let spec run_ok (t : [u8]) (l : [u8]) (n : int{0..320}) (c : int{1..15}) (m : int{0..320}) : bool @opaque
+  requires len t = 704 && n <= len l
+= m <= len_count l n c && offs l n c + len_count l n c <= 320 &&
+    (forall (r in 0 .. m). sym_at t l n c (offs l n c + r) r)
+
+(* The first k symbols are in their places. *)
+let spec placed_ok (t : [u8]) (l : [u8]) (n : int{0..320}) (k : int{0..320}) : bool @opaque
+  requires len t = 704 && n <= len l && k <= len l
+= forall (c in 1 .. 16). run_ok t l n c (len_count l k c)
+
+(* What a write of bytes w and w + 1 keeps, one region of the table at
+   a time, so the steps below see u16s, not bytes. *)
+let lemma frame_counts (t0 : [u8]) (t1 : [u8]) (w : usize) : unit
+  requires len t0 = 704 && len t1 = 704 && 32 <= w && w < 703
+  requires forall (j in 0 .. len t1). j <> w && j <> w + 1 ==> t1.[j] = t0.[j]
+  ensures forall (c in 1 .. 16). u16at t1 (2 * c) = u16at t0 (2 * c)
+= ()
+
+let lemma frame_next (t0 : [u8]) (t1 : [u8]) (w : usize) (x : int{0..15}) : unit
+  requires len t0 = 704 && len t1 = 704 && w < 703
+  requires w < 672 || w = 672 + 2 * x
+  requires forall (j in 0 .. len t1). j <> w && j <> w + 1 ==> t1.[j] = t0.[j]
+  ensures forall (c in 1 .. 16). c <> x || w < 672 ==> u16at t1 (672 + 2 * c) = u16at t0 (672 + 2 * c)
+= ()
+
+let lemma frame_syms (t0 : [u8]) (t1 : [u8]) (w : usize) (o : int{0..320}) : unit
+  requires len t0 = 704 && len t1 = 704 && w < 703
+  requires 672 <= w || w = 32 + 2 * o
+  requires forall (j in 0 .. len t1). j <> w && j <> w + 1 ==> t1.[j] = t0.[j]
+  ensures forall (i in 0 .. 320). i <> o || 672 <= w ==> slot t1 i = slot t0 i
+  with slot
+= ()
+
+(* The symbol a write put at place o. *)
+let lemma slot_put (t : [u8]) (o : int{0..319}) (v : u16) : unit
+  requires len t = 704 && u16at t (32 + 2 * o) = v
+  ensures slot t o = v
+  with slot
+= ()
+
+(* A write past the counts keeps them. *)
+let lemma counts_keep (t0 : [u8]) (t1 : [u8]) (l : [u8]) (n : int{0..320}) : unit
+  requires len t0 = 704 && len t1 = 704 && n <= len l
+  requires forall (c in 1 .. 16). u16at t1 (2 * c) = u16at t0 (2 * c)
+  requires counts_ok t0 l n
+  ensures counts_ok t1 l n
+  with counts_ok
+= ()
+
+(* A write below the offsets keeps them. *)
+let lemma next_keep (t0 : [u8]) (t1 : [u8]) (l : [u8]) (n : int{0..320}) (k : int{0..320}) : unit
+  requires len t0 = 704 && len t1 = 704 && n <= len l && k <= len l
+  requires forall (c in 1 .. 16). u16at t1 (672 + 2 * c) = u16at t0 (672 + 2 * c)
+  requires next_ok t0 l n k
+  ensures next_ok t1 l n k
+  with next_ok
+= ()
+
+(* Length c's next slot. *)
+let lemma next_at (t : [u8]) (l : [u8]) (n : int{0..320}) (k : int{0..320}) (c : int{1..15}) : unit
+  requires len t = 704 && n <= len l && k <= len l
+  requires next_ok t l n k
+  ensures u16at t (672 + 2 * c) = offs l n c + len_count l k c
+  with next_ok
+= ()
+
+(* Symbol sy's length, x, has room for it: its slot is below
+   offs l n x + len_count l n x, so in the table. *)
+let lemma slot_fit (l : [u8]) (n : int{0..320}) (sy : int{0..319}) (x : int{1..15}) : unit
+  requires n <= len l && sy < n && l.[sy] = x
+  ensures offs l n x + len_count l sy x < offs l n x + len_count l n x
+  ensures offs l n x + len_count l n x <= n
+= lc_succ l sy x;
+  let s1 : int{1..320} = sy + 1 in
+  lc_le l s1 n x;
+  offs_fit l n x
+
+(* More symbols, no fewer of each length: lc_le at every length. *)
+let lemma lc_le_all (l : [u8]) (a : int{0..320}) (c : int{0..320}) : unit
+  requires a <= c && c <= len l
+  ensures forall (b in 1 .. 16). len_count l a b <= len_count l c b
+= for b in 1 .. 16
+    invariant forall (e in 1 .. b). len_count l a e <= len_count l c e
+  do lc_le l a c b done
+
+(* The slot of symbol sy, of length x, is in no length's placed run. *)
+let lemma slot_free (l : [u8]) (n : int{0..320}) (sy : int{0..319}) (x : int{1..15}) : unit
+  requires n <= len l && sy < n && l.[sy] = x
+  ensures forall (c in 1 .. 16). offs l n x + len_count l sy x < offs l n c || offs l n c + len_count l sy c <= offs l n x + len_count l sy x
+= slot_fit l n sy x;
+  lc_le_all l sy n;
+  offs_order l n
+
+(* A run ends within the symbols. *)
+let lemma run_bound (t : [u8]) (l : [u8]) (n : int{0..320}) (c : int{1..15}) (m : int{0..320}) : unit
+  requires len t = 704 && n <= len l
+  requires run_ok t l n c m
+  ensures offs l n c + m <= 320
+  with run_ok
+= ()
+
+(* A write to place o, outside length c's run, keeps the run. *)
+let lemma run_frame (t0 : [u8]) (t1 : [u8]) (l : [u8]) (n : int{0..320}) (c : int{1..15}) (m : int{0..320}) (o : int{0..320}) : unit
+  requires len t0 = 704 && len t1 = 704 && n <= len l
+  requires forall (i in 0 .. 320). i <> o ==> slot t1 i = slot t0 i
+  requires o < offs l n c || offs l n c + m <= o
+  requires run_ok t0 l n c m
+  ensures run_ok t1 l n c m
+  with run_ok
+= ()
+
+(* A write to place o, in no length's run, keeps the placed symbols;
+   o = 320 is a write outside the symbols. *)
+let lemma placed_frame (t0 : [u8]) (t1 : [u8]) (l : [u8]) (n : int{0..320}) (k : int{0..320}) (o : int{0..320}) : unit
+  requires len t0 = 704 && len t1 = 704 && n <= len l && k <= len l
+  requires forall (i in 0 .. 320). i <> o ==> slot t1 i = slot t0 i
+  requires o = 320 || (forall (c in 1 .. 16). o < offs l n c || offs l n c + len_count l k c <= o)
+  requires placed_ok t0 l n k
+  ensures placed_ok t1 l n k
+  with placed_ok
+= for c in 1 .. 16
+    invariant forall (e in 1 .. c). run_ok t1 l n e (len_count l k e)
+  do
+    run_bound t0 l n c (len_count l k c);
+    run_frame t0 t1 l n c (len_count l k c) o
+  done
+
+(* One more symbol of length c, at its place. *)
+let lemma run_grow (t : [u8]) (l : [u8]) (n : int{0..320}) (c : int{1..15}) (m : int{0..319}) : unit
+  requires len t = 704 && n <= len l && m < len_count l n c
+  requires run_ok t l n c m && sym_at t l n c (offs l n c + m) m
+  ensures run_ok t l n c (m + 1)
+  with run_ok
+= ()
+
+(* Symbol sy, of length x, at its slot o: one more placed. *)
+let lemma placed_add (t : [u8]) (l : [u8]) (n : int{0..320}) (sy : int{0..319}) (x : int{1..15}) (o : int{0..319}) : unit
+  requires len t = 704 && n <= len l && sy < n && l.[sy] = x
+  requires o = offs l n x + len_count l sy x
+  requires slot t o = sy
+  requires placed_ok t l n sy
+  ensures placed_ok t l n (sy + 1)
+  with placed_ok
+= lc_all l sy;
+  slot_fit l n sy x;
+  run_grow t l n x (len_count l sy x)
+
+(* Moving length x's next slot past symbol sy. *)
+let lemma next_step (t0 : [u8]) (t1 : [u8]) (l : [u8]) (n : int{0..320}) (sy : int{0..319}) (x : int{1..15}) : unit
+  requires len t0 = 704 && len t1 = 704 && n <= len l && sy < n && l.[sy] = x
+  requires forall (c in 1 .. 16). c <> x ==> u16at t1 (672 + 2 * c) = u16at t0 (672 + 2 * c)
+  requires u16at t1 (672 + 2 * x) = u16at t0 (672 + 2 * x) + 1
+  requires next_ok t0 l n sy
+  ensures next_ok t1 l n (sy + 1)
+  with next_ok
+= lc_all l sy
+
+(* A symbol with no code: nothing to place. *)
+let lemma next_skip (t : [u8]) (l : [u8]) (n : int{0..320}) (sy : int{0..319}) : unit
+  requires len t = 704 && n <= len l && sy < n && (l.[sy] = 0 || l.[sy] > 15)
+  requires next_ok t l n sy
+  ensures next_ok t l n (sy + 1)
+  with next_ok
+= lc_all l sy
+
+let lemma placed_skip (t : [u8]) (l : [u8]) (n : int{0..320}) (sy : int{0..319}) : unit
+  requires len t = 704 && n <= len l && sy < n && (l.[sy] = 0 || l.[sy] > 15)
+  requires placed_ok t l n sy
+  ensures placed_ok t l n (sy + 1)
+  with placed_ok
+= lc_all l sy
+
+(* Before the loop: the counts, and each length's first slot. *)
+let lemma place_start (t : [u8]) (l : [u8]) (n : int{0..320}) : unit
+  requires len t = 704 && n <= len l
+  requires forall (c in 1 .. 16). u16at t (2 * c) = len_count l n c
+  requires forall (c in 1 .. 16). u16at t (672 + 2 * c) = offs l n c
+  ensures counts_ok t l n && next_ok t l n 0 && placed_ok t l n 0
+  with counts_ok, next_ok, placed_ok, run_ok
+= lc_none l;
+  tab_facts t l n
+
+(* Length c's symbols in order, as tab_from says them. *)
+let spec syms_ok (t : [u8]) (l : [u8]) (n : int{0..320}) (c : int{1..15}) : bool @opaque
+  requires len t = 704 && n <= len l
+= if offs l n c + len_count l n c > 320 then false
+  else (forall (r in 0 .. len_count l n c). sym_ok t l n c (offs l n c + r) r)
+
+(* A whole run of length c's symbols is syms_ok. *)
+let lemma run_syms (t : [u8]) (l : [u8]) (n : int{0..320}) (c : int{1..15}) : unit
+  requires len t = 704 && n <= len l
+  requires run_ok t l n c (len_count l n c)
+  ensures syms_ok t l n c
+  with run_ok, slot, syms_ok
+= ()
+
+(* tab_from from the counts and each length's run. *)
+let lemma tab_runs (t : [u8]) (l : [u8]) (n : int{0..320}) (b : int{1..16}) : unit
+  requires len t = 704 && n <= len l
+  requires counts_ok t l n
+  requires forall (c in 1 .. 16). syms_ok t l n c
+  ensures tab_from t l n b
+  decreases 16 - b
+  with tab_from, counts_ok, syms_ok
+= if b < 16 then (let b1 : int{1..16} = b + 1 in tab_runs t l n b1) else ()
+
+(* After it: the table. *)
+let lemma place_done (t : [u8]) (l : [u8]) (n : int{0..320}) : unit
+  requires len t = 704 && n <= len l
+  requires counts_ok t l n && placed_ok t l n n
+  ensures tab_from t l n 1
+  with placed_ok
+= for c in 1 .. 16
+    invariant forall (e in 1 .. c). syms_ok t l n e
+  do run_syms t l n c done;
+  tab_runs t l n 1
+
+(* Writes symbol sy to its slot o. *)
+let put_sym (t : borrowed inout mutable [u8]) (l : [u8]) (n : int{0..320}) (sy : int{0..319}) (x : int{1..15}) (o : u16) : unit
+  requires len t = 704 && n <= len l && sy < n && l.[sy] = x
+  requires o = offs l n x + len_count l sy x
+  requires counts_ok t l n && next_ok t l n sy && placed_ok t l n sy
+  ensures len t = 704 && counts_ok t l n && next_ok t l n sy && placed_ok t l n (sy + 1)
+  ensures u16at t (672 + 2 * x) = old (u16at t (672 + 2 * x))
+= slot_fit l n sy x;
+  let oo : int{0..319} = o in
+  let sv : u16 = sy in
+  let w : usize = 32 + 2 * oo in
+  put16 t w sv;
+  frame_counts (old t) t w;
+  frame_next (old t) t w x;
+  frame_syms (old t) t w oo;
+  slot_put t oo sv;
+  counts_keep (old t) t l n;
+  next_keep (old t) t l n sy;
+  slot_free l n sy x;
+  placed_frame (old t) t l n sy oo;
+  placed_add t l n sy x oo
+
+(* Moves length x's next slot on from o. *)
+let put_next (t : borrowed inout mutable [u8]) (l : [u8]) (n : int{0..320}) (sy : int{0..319}) (x : int{1..15}) (o : u16) : unit
+  requires len t = 704 && n <= len l && sy < n && l.[sy] = x
+  requires o = offs l n x + len_count l sy x
+  requires counts_ok t l n && next_ok t l n sy && placed_ok t l n (sy + 1)
+  requires u16at t (672 + 2 * x) = o
+  ensures len t = 704 && counts_ok t l n && next_ok t l n (sy + 1) && placed_ok t l n (sy + 1)
+= slot_fit l n sy x;
+  let l' : usize = x in
+  let w : usize = 672 + 2 * l' in
+  put16 t w (o + 1);
+  frame_counts (old t) t w;
+  frame_next (old t) t w x;
+  frame_syms (old t) t w 320;
+  counts_keep (old t) t l n;
+  placed_frame (old t) t l n (sy + 1) 320;
+  next_step (old t) t l n sy x
 
 (** Fills table t with the canonical code of the n lengths in l, and says
     whether the code is complete. *)
@@ -512,30 +794,20 @@ let build (l : [u8]) (n : int{0..320}) (t : borrowed inout mutable [u8]) : fill
     put16 t (672 + 2 * l') off;
     off <- off +| get16 t (2 * l')
   done;
-  offs_order l n;
-  lc_none l;
+  place_start t l n;
   for sy in 0 .. n
-    invariant len t = 704 && (forall (c in 1 .. 16). u16at t (2 * c) = len_count l n c)
-    invariant forall (c in 1 .. 16). u16at t (672 + 2 * c) = offs l n c + len_count l sy c
-    invariant forall (c in 1 .. 16). len_count l sy c <= len_count l n c
-    invariant forall (c in 1 .. 16) (r in 0 .. len_count l sy c). sym_ok t l n c (offs l n c + r) r
+    invariant len t = 704 && counts_ok t l n && next_ok t l n sy && placed_ok t l n sy
   do
-    lc_all l sy;
     let len' = l.[sy] in
     if len' > 0 && len' <= 15 then (
       let l' : usize = len' in
       let o = get16 t (672 + 2 * l') in
-      lc_le l (sy + 1) n len';
-      offs_fit l n len';
-      if o < 320 then (
-        let sv : u16 = sy in
-        put16 t (32 + 2 * o) sv;
-        put16 t (672 + 2 * l') (o + 1))
-      else ())
-    else ()
+      next_at t l n sy len';
+      put_sym t l n sy len' o;
+      put_next t l n sy len' o)
+    else (next_skip t l n sy; placed_skip t l n sy)
   done;
-  tab_facts t l n;
-  tab_intro t l n 1;
+  place_done t l n;
   if sum = 32768 then Complete else if sum > 32768 then Oversubscribed else Incomplete
 
 (* What tab_from and room say of length b, for decode, which keeps them
