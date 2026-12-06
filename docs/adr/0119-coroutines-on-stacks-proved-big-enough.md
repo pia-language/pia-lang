@@ -236,6 +236,8 @@ The stackless coroutines of ADR 0027 (#77) are built as that ADR planned, indepe
 8. **`spread` on `Pia.Task`**, with collectives that park.
 9. **Benchmarks**, like for like, with build times: a switch, a spawn and a generator over a tree, against Go's goroutines, Boost.Context and Rust's async on Tokio, and a ping-pong server against Go's `net/http` and Tokio, each starting empty and freeing what it takes.
 
+10. **A pattern catalogue** (Dean, 2026-12-07): `docs/coroutine-patterns.md` and a section of the `pia-language` skill, one page per pattern with its shape, a proved example in `tests/verify`, what the proof guarantees and when to reach for another pattern. It starts with leader and followers, explicit wake-up and hand-off, mixing stackful and stackless coroutines (the parser of docs/concurrency.md), pipelines and fan-out with bounded channels, scatter and gather, worker pools, request and reply, generators and lending generators, epochs over a shared state (the game engine), islands with migration that never waits (the genetic algorithm), supervision and cancellation of a scope, timeouts and deadlines, rate limiting, and backpressure. Each pattern that ADR 0027's deadlock stage 2 matches carries its pattern lemma, so using the pattern is also how the proof goes through. Patterns land with the steps that make them runnable.
+
 Nothing is deferred that leaves a name weaker than it says. Proved stacks without a guard page are not a hollow default: the proof is the guarantee and a guard is extra hardening. Steps 1 and 2 must land together, since a bound unchecked against the object would be a trusted proof.
 
 ## Consequences
