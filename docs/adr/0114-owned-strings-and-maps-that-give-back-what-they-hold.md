@@ -17,7 +17,7 @@ Today none of that holds:
 
 - **No container gives back what its elements hold.** The hash maps copy keys and values in and out by value (`ks.[p]`), which is sound only for types that own nothing. A key that holds a lease would be duplicated on every read and never given back on erase. Nothing stops it today except that no such key type exists.
 - **`string` does not exist.** ADR 0040 decided that `str` is `[u8]` refined to UTF-8 and that `string` is a `vec u8` with the same invariant in `Pia.Text`. Neither `Pia.Text` nor `string` is built.
-- **The maps take three allocators that never free.** ADR 0100, step 7, moves every container onto one `Freeing` allocator taken at construction. For the B+ tree that is PR #835; for the hash maps it is not started. This ADR does it for the dense hash map and set, since giving back an element's memory needs an allocator that frees.
+- **The maps take three allocators that never free.** ADR 0100, step 7, moves every container onto `Freeing` allocators taken by move at construction, one heap per element type (its section 9). For the B+ tree that was PR #835; for the hash maps it is not started. This ADR does it for the dense hash map and set, since giving back an element's memory needs an allocator that frees.
 - **A `vec` owns its heap.** Since the 2026-12-04 amendment a container takes its allocator by move and closes it when freed. A vec per key, each with its own heap, would cost a heap per word, so a map's keys cannot each be a vec.
 
 ## Decision
@@ -49,7 +49,7 @@ let string = let (r : region) => type
 - **Appending fills spare room, and never moves bytes.** `append a s w` writes `w` into the room left in `s`'s buffer (inline or held) when it fits, and keeps it valid UTF-8. When `w` does not fit, the string is not reallocated and copied. Joining it to `w` makes a node of a concatenation tree instead, the type that Dean asked for to carry text that need not be contiguous, such as text read from network buffers. That type, its balance, the point at which a node is better than an append (from the cost model above), `flatten`, which copies a tree once into one `string`, and substring search over it, are their own ADR. Search is the hard case Dean named: a match inside one piece can lend a `str` slice of it, but a match across two pieces has no contiguous bytes to lend, so search returns a span of the tree, which can be walked or flattened, rather than a slice. This one fixes only that `string` never grows by copying.
 - **Giving it back.** `free a s` gives a held buffer back to `a`, and requires that `a` is the allocator it came from (`s.bytes.owner = owner a`), as `give` does. An inline string gives back nothing, and `free` compiles to nothing for it. A string is `@linear` either way, so one that is neither freed nor moved into something that will free it is a compile error, not a leak. That is the strongest guarantee, and it costs nothing at run time.
 - **Comparing and hashing** go by content: `Eq` and `Hash` instances over `view s`, with the same hash as the `str` (section 3), so the two forms of the same text are equal.
-- **Why a lease and not a vec.** A string does not hold an allocator, so it is a part of whatever holds the allocator: a map's keys all come from the map's one allocator, as its tables do. That is how ADR 0100's `lease` already works, and why `string` is linear like it.
+- **Why a lease and not a vec.** A string does not hold an allocator, so it is a part of whatever holds the allocator: a map's key strings all come from the map's byte allocator, as its tag table does. That is how ADR 0100's `lease` already works, and why `string` is linear like it.
 
 ### 2. `Release a t`: what a container calls to give back what an element holds
 
@@ -86,9 +86,9 @@ end
 - `string` is `Keyed string str`.
 - `find`, `has`, `.[ ]`, `erase`, `take`, `consume`, `entry` and `update` take `(x : borrowed b)`. `insert m w v` with `w : borrowed b` copies `w` into a key from the map's allocator **only on a miss**, through a third concept, `Make a k b` (`make : (m : inout mutable a) -> (w : borrowed b) -> result k oom`, law `view (make w) = w`). One probe, as `entry` is (ADR 0103, section 4). `insert m x v` with an owned `x : moved k` stays.
 
-### 4. The maps hold one allocator and give back every element
+### 4. The maps hold their allocators and give back every element
 
-The dense `flat_hash_map` and `flat_hash_set` move onto one allocator, `a` with `Freeing a u8 r`, taken by move at construction, as ADR 0100, step 7, says. Their key, value and tag tables are leases from it, cast to their element types, so `with_capacity`'s three allocators become one. Then:
+The dense `flat_hash_map` and `flat_hash_set` move from the never-freeing `Allocator` concept to `Freeing`, as ADR 0100, step 7, says and as the B+ tree did in #835: one heap per element type (ADR 0100, section 9), for the key table (`Freeing ka k r`), the value table (`Freeing va v r`) and the tag table (`Freeing ga u8 r`), each taken by move at construction and never passed again. The byte heap `ga` is also the allocator `Release` gives element bytes back to, so a map of `string` keys copies its words into the same heap as its tags. One byte heap cast to every table waits for `cast` to cover records (ADR 0100, section 8). Then:
 
 | Operation | What it gives back |
 | --- | --- |
@@ -119,7 +119,7 @@ The showcase reads its input in chunks, splits it into words, lowercases each wo
   - **Concatenation trees** (Dean, 2026-12-05: "Growable text/strings are a performance minefield. I'm more keen to think about the concept of concatenation trees of strings that can be flattened."). Without them, a `string` appends only into the room its buffer has left, and joining two strings that do not fit is `copy` into a new one. That is everything count-words and map keys need, and nothing named `string` claims more. The trees are their own ADR, next after this one.
   - **The cache facts on targets other than arm64 macOS and x86_64 Linux** come with those targets.
   - **The sparse hash map and the B+ tree** on these rules (section 5), in their own threads and PRs, for 0.1.1 as well.
-- **No workarounds in public APIs.** One allocator per map, taken at construction. A string takes the allocator it comes from to be made and freed, as a lease does, because it is a part of the container that holds that allocator, not a container. Lookups take the key's borrowed form through a concept, not a stand-in parameter.
+- **No workarounds in public APIs.** A map takes its allocators once, at construction, one heap per element type as ADR 0100 says, and never per call. A string takes the allocator it comes from to be made and freed, as a lease does, because it is a part of the container that holds that allocator, not a container. Lookups take the key's borrowed form through a concept, not a stand-in parameter.
 - **Benchmarks do like-for-like work.** Section 6: empty, not presized, every word copied in, everything freed, build times reported.
 
 ## Implementation order
@@ -128,7 +128,7 @@ Each step is a PR, with tests in `tests/std` and `tests/verify`, docs and skills
 
 1. **`Release`, `Keyed` and `Make`** in `Pia.Mem.Pool`, with the compiler's instances for types that hold nothing, `@derive(release)` for records and variants, and the lint that names an element type with no `Release` instance.
 2. **`Pia.Target`'s cache facts** (`l1d_bytes`, `l2_bytes`) and `capacity_for`, then **`Pia.Text.string`** with its inline and held forms: `copy`, `append`, `free`, `view`, `Eq`, `Hash`, `Keyed string str`, `Make`, and `tests/std/text_string.pia`.
-3. **The dense hash map and set on one `Freeing` allocator**, releasing as section 4 says, with the invariant proved and `free`'s "no block live" ensured, and a migration rule from three allocators to one.
+3. **The dense hash map and set on `Freeing` allocators**, releasing as section 4 says, with the invariant proved and `free`'s "no block live" ensured, and a migration rule from `Allocator` to `Freeing` allocators.
 4. **Borrowed lookups and insert by a borrowed key** (section 3).
 5. **Count-words** with bigrams, its proofs, and the benchmark with build times.
 6. The sparse hash map and the B+ tree, in their threads (section 5).
@@ -138,4 +138,4 @@ Each step is a PR, with tests in `tests/std` and `tests/verify`, docs and skills
 - A map of strings, or of anything that owns memory, provably gives all of it back, and the cost for maps of plain values is zero.
 - Strings are linear, so string-handling code says where each one ends. That is the price of no leaks without a garbage collector, and it is the same price leases already have.
 - Lookups by `str` against `string` keys need no allocation, as in C++ and Rust.
-- Three concepts join `Freeing`. Their instances for plain types are generated, so code over `u64` keys does not change, apart from the map taking one allocator.
+- Three concepts join `Freeing`. Their instances for plain types are generated, so code over `u64` keys does not change, apart from the map taking freeing allocators.
