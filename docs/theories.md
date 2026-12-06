@@ -822,6 +822,41 @@ let vector_width (x : u8) : usize
 
 [tests/codegen/target_values.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/target_values.pia) checks the values each target compiles to.
 
+## Counting over a buffer
+
+An axiom can take a buffer, so a theory can name facts about a buffer's contents without its clients seeing how they are computed. `Pia.Compress.Huffman` proves its canonical code this way: `Canon.count l k b` is how many of the first `k` code lengths in `l` equal `b`, and `Canon.sum` is their Kraft sum. The axioms say what one more element does, so a loop over `l` reasons one step at a time, and no query unfolds a recursive definition. A buffer in an axiom is its elements and its length to the solver; a read past the length is 0, so an axiom cannot say more than its model, which reads the same way.
+
+```ocaml
+let spec tally (l : [u8]) (k : int{0..320}) (b : int{1..15}) : int{0..320} @fuel(1)
+  requires k <= len l
+  ensures result <= k
+  decreases k
+= if k = 0 then 0
+  else (let k' : int{0..319} = k - 1 in tally l k' b + (if l.[k'] = b then 1 else 0))
+
+let theory Hist = sig
+  let spec count : (l : [u8]) -> (k : int{0..320}) -> (b : int{1..15}) -> int{0..320}
+  let axiom count_zero (l : [u8]) (b : int{1..15}) ensures count l 0 b = 0
+  let axiom count_step (l : [u8]) (k : int{0..320}) (k1 : int{0..320}) (b : int{1..15})
+    @trigger(count l k1 b, count l k b)
+    requires k1 = k + 1 && k < len l
+    ensures count l k1 b = count l k b + (if l.[k] = b then 1 else 0)
+end
+
+let model hist : Hist = struct
+  let spec count (l : [u8]) (k : int{0..320}) (b : int{1..15}) : int{0..320}
+  = if k <= len l then tally l k b else 0
+end
+
+let lemma at_most (l : [u8]) (k : int{0..320}) (b : int{1..15}) : unit
+  requires k <= len l
+  ensures Hist.count l k b <= k
+  decreases k
+= if k > 0 then (let k' : int{0..319} = k - 1 in at_most l k' b) else ()
+```
+
+`count_step` takes `k1` beside `k`, rather than `k + 1`, because a trigger cannot hold arithmetic, and both are `int{0..320}`, the type the callers pass, since a conversion in the call would hide the term from the trigger. A buffer of buffers cannot be an axiom's parameter: the solver would need each element's length too. A query whose axioms quantify over buffers runs without Z3's model-based quantifier instantiation, which searches arrays for a long time before giving up, so a false goal fails at once, as "the solver gave up", with no counterexample ([theory_buffers.pia](../tests/verify/theory_buffers.pia)).
+
 ## Theories across modules
 
 A library exports a theory by listing it in an interface, `let theory T` ([ADR 0088](adr/0088-theories-cross-module-boundaries.md)). The interface artifact carries the theory's declaration, its sorts, abstract functions and axioms, but not its model, which stays sealed in the library. The declaration is part of the interface's hash, so a changed axiom makes importers prove again. `piac --emit=interface` records the theory's status beside it: `@modelled` when the module has a model that proves every axiom, or `@trusted` when it has none.
@@ -859,7 +894,7 @@ let lemma small (r : G.Gauge.reading) : unit
 = ()
 ```
 
-A modelled theory needs nothing more: its axioms are facts a model proved, and the importer's `--trust-report` lists none of them. A trusted theory needs `import M.I trusting`. Without it the import is an error that names the axioms, and with it they are trusted items in the importer's report. A theory that names a type of its module must have that type listed by the interface too, as an exported generic must. An interface's contracts can name the theory's items, `T.f x`, which importers see as `M.T.f x`: `Pia.Float.Exp`'s `exp` states its error against `RealExp.rexp`, and a caller proves from that and `RealExp`'s axioms ([float_exp_use.pia](../tests/std/float_exp_use.pia)). [tests/modules/theories.pia](../tests/modules/theories.pia) has both kinds, and [theory_trust_errors.pia](../tests/modules/theory_trust_errors.pia) and [theory_export_errors.pia](../tests/modules/theory_export_errors.pia) the mistakes.
+A modelled theory needs nothing more: its axioms are facts a model proved, and the importer's `--trust-report` lists none of them. A trusted theory needs `import M.I trusting`. Without it the import is an error that names the axioms, and with it they are trusted items in the importer's report. A theory that names a type of its module must have that type listed by the interface too, as an exported generic must. An interface's contracts, and the bodies of the spec functions it exports, can name the theory's items, `T.f x`, which importers see as `M.T.f x` ([theory_in_spec.pia](../tests/modules/theory_in_spec.pia)): `Pia.Float.Exp`'s `exp` states its error against `RealExp.rexp`, and a caller proves from that and `RealExp`'s axioms ([float_exp_use.pia](../tests/std/float_exp_use.pia)). [tests/modules/theories.pia](../tests/modules/theories.pia) has both kinds, and [theory_trust_errors.pia](../tests/modules/theory_trust_errors.pia) and [theory_export_errors.pia](../tests/modules/theory_export_errors.pia) the mistakes.
 
 A theory built by a metaprogram crosses modules as the exported metaprogram (`let meta gen : list`), which each importer applies with `let theory T = M.gen args` (ADR 0088, section 3). The importer gets both the theory and its model and proves the model's obligations itself, so nothing is trusted. The generated instance is named canonically after the metaprogram and its arguments, `M.gen<args>`, wherever it is built, so two modules that build the same instance share its sorts, abstract functions and SMT symbols and their proofs combine. A generic type can attach a theory-building metaprogram with `with`, as in `let pack = let (t : type) (k : usize) => type { lanes : [t; k] } with lane_theory t k`: each concrete instance of the type builds the corresponding `M.lane_theory<t, k>` instance once per module, and functions generic over the type can refer to `M.lane_theory<t, k>.vec` and `M.lane_theory<t, k>.at` for their instance's `t` and `k` ([tests/modules/theory_instances.pia](../tests/modules/theory_instances.pia)).
 

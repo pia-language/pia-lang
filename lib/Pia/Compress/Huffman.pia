@@ -834,13 +834,43 @@ let spec none_at (s : [u8]) (pos : usize) (l : [u8]) (n : int{0..320}) : bool @o
 = if pos > B.nbits s || n > len l then false
   else (forall (b in 1 .. 16). miss s pos l n b)
 
-(* none_at from its definition, where h holds: the one place decode
-   needs it revealed. *)
+(* No code shorter than k is at pos. Opaque, so decode's loop carries
+   one atom and steps it with miss_next, rather than a quantifier that
+   every iteration's query must instantiate. *)
+let spec none_below (s : [u8]) (pos : usize) (l : [u8]) (n : int{0..320}) (k : int{1..16}) : bool @opaque
+= if pos > B.nbits s || n > len l then false
+  else (forall (b in 1 .. k). miss s pos l n b)
+
+let lemma miss_none (h : bool) (s : [u8]) (pos : usize) (l : [u8]) (n : int{0..320}) : unit
+  requires pos <= B.nbits s
+  requires h ==> n <= len l
+  ensures h ==> none_below s pos l n 1
+  with none_below
+= ()
+
+(* One more length that names no code. *)
+let lemma miss_next (h : bool) (s : [u8]) (pos : usize) (l : [u8]) (n : int{0..320}) (k : int{1..15}) : unit
+  requires pos <= B.nbits s
+  requires h ==> n <= len l && none_below s pos l n k && miss s pos l n k
+  ensures h ==> none_below s pos l n (k + 1)
+  with none_below
+= ()
+
+(* Where the input ends before length k, no longer code is there either. *)
+let lemma miss_past (h : bool) (s : [u8]) (pos : usize) (l : [u8]) (n : int{0..320}) (k : int{1..16}) : unit
+  requires pos <= B.nbits s
+  requires h ==> n <= len l && none_below s pos l n k && B.nbits s - pos < k
+  ensures h ==> none_below s pos l n 16
+  with none_below
+= ()
+
+(* none_at from none_below, where h holds: the one place decode needs
+   them revealed. *)
 let lemma none_when (h : bool) (s : [u8]) (pos : usize) (l : [u8]) (n : int{0..320}) : unit
   requires pos <= B.nbits s
-  requires h ==> n <= len l && (forall (b in 1 .. 16). miss s pos l n b)
+  requires h ==> n <= len l && none_below s pos l n 16
   ensures h ==> n <= len l && none_at s pos l n
-  with none_at
+  with none_at, none_below
 = ()
 
 (** The symbol whose code starts at bit pos of s, read a bit at a time, or
@@ -854,6 +884,7 @@ let decode (s : [u8]) (pos : usize) (t : [u8]) (n : int{0..320}) (spec l : [u8])
   let len' : mutable u8 = 1 in
   let st : mutable int{0..3} = 0 in
   let sym : mutable u16 = 0 in
+  miss_none h s pos l n;
   while st = 0
     invariant 1 <= len' && len' <= 16 && pos <= p && p - pos <= len' && p <= nb
     invariant st = 0 ==> p - pos + 1 = len'
@@ -864,7 +895,7 @@ let decode (s : [u8]) (pos : usize) (t : [u8]) (n : int{0..320}) (spec l : [u8])
     invariant h && st = 0 && len' <= 15 ==> code = 2 * hbits s pos (len' - 1)
     invariant h && st = 0 && len' <= 15 ==> first = first_code l n len' && index = offs l n len'
     invariant h && st = 1 ==> l.[sym] = p - pos && code_of l n sym = hbits s pos (p - pos)
-    invariant h && st <> 1 ==> (forall (b in 1 .. len'). miss s pos l n b)
+    invariant h && st <> 1 ==> none_below s pos l n len'
     invariant h && st = 2 ==> p = nb && p - pos + 1 = len'
     invariant h && st = 3 ==> len' = 16
     decreases 17 - len' + (if st = 0 then 1 else 0)
@@ -887,13 +918,15 @@ let decode (s : [u8]) (pos : usize) (t : [u8]) (n : int{0..320}) (spec l : [u8])
           if v < n then (sym <- v; st <- 1) else st <- 3)
         else st <- 3)
       else (
+        miss_next h s pos l n len';
         index <- (if index + count > 65535 then 65535 else index + count);
         let f2 : u32 = first + count in
         first <- (if f2 > 32767 then 65535 else f2 << 1);
         code <- (if code > 32767 then 65535 else code << 1);
         len' <- len' + 1))
   done;
-  if st = 1 then Ok { sym = sym; pos = p } else (none_when h s pos l n; Err p)
+  if st = 1 then Ok { sym = sym; pos = p }
+  else (if st = 2 then miss_past h s pos l n len' else (); none_when h s pos l n; Err p)
 
 (* The canonical code is prefix-free. hbits splits at any length a: the
    first a bits, shifted up, then the rest. *)

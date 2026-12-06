@@ -17,7 +17,7 @@ let lemma smaller (l : [u8]) : unit
 = ()
 
 (*
-// CHECK: theory_in_spec.pia:[[@LINE-10]]:3: proved: the postcondition holds
-// CHECK: theory_in_spec.pia:[[@LINE-6]]:3: failed: the postcondition holds
+// CHECK: theory_in_spec.pia:11:3: proved: the postcondition holds
+// CHECK: theory_in_spec.pia:16:3: failed: the postcondition holds
 // CHECK: 1 proved, 1 failed
 *)
