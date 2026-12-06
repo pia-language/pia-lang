@@ -114,6 +114,7 @@ A growing catalogue of theories (numerics, geometry, network protocols, storage,
 Every issue carries labels:
 
 - **Release**: `release: 0.2.0` for the cut of the release being made, `release: next` for the next minor release or milestone, and `release: later` for work that is wanted but not scheduled.
+- **Theme**: `theme: memory and containers`, one per milestone (`theme: embedding and networking`, `theme: data`, `theme: c++ interop`, `theme: solver in pia`, `theme: pia in pia`), and `theme: 1.0 bar` for what the 1.0 bar needs. A theme says what the work is for, never when.
 - **Priority**: `P0` blocks the tag of the release it is labelled for (every compiler bug is `P0`), `P1` blocks its milestone's demo, `P2` should land in it, `P3` could slip without harm, and `P4` is nice to have.
 - **Area**: `area: verifier`, `irgen`, `frontend`, `codegen`, `library`, `repl`, `gpu` or `bench`, and `infra`, `performance`, `code health`, `documentation` or `demos`, where one fits.
 

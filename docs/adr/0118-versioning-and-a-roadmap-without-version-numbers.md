@@ -44,6 +44,8 @@ Every issue carries one release label:
 | `release: next` | Planned for the next minor release after the one being cut, or the next milestone. |
 | `release: later` | Wanted, not yet scheduled. |
 
+An issue may also carry one **theme** label, which says what it is for and never when: `theme: memory and containers` (the 0.2.0 cut), one per milestone (`theme: embedding and networking`, `theme: data`, `theme: c++ interop`, `theme: solver in pia`, `theme: pia in pia`), and `theme: 1.0 bar` for work the [1.0 bar](#5-the-bar-for-10) needs (Dean, 2026-12-06: "I want the theme labels too").
+
 The priorities of ADR 0080 section 2 keep their names with one change: `P0` blocks the tag of the release the issue is labelled for, and `P1` blocks its milestone's demo. Compiler bugs are always `P0` (CLAUDE.md). The area labels are unchanged.
 
 When a release is cut, its label is created from the cut list, issues from `next` that are in the cut move to it, and the rest of the cut-list issues that were not finished move to `next` with a comment.
@@ -87,6 +89,6 @@ The release planned as 0.1.1 is 0.2.0. Its cut point is the list on the [roadmap
 ## Steps
 
 1. This ADR, the roadmap without version numbers, the versioning policy in CLAUDE.md and on the site, and the 0.1.1 mentions on the public pages changed to 0.2.0 (one PR).
-2. Relabel the issues: `release: 0.1.1` to `release: 0.2.0` or `release: next` by the cut, `release: 0.1.2` to `next`, the old `release: 0.2.0` to `next` (P0 to P2) or `later` (P3, P4), `release: 0.4.0` and `release: post-1.0` to `later`, and delete the retired labels.
+2. Relabel the issues: `release: 0.1.1` to `release: 0.2.0` or `release: next` by the cut, `release: 0.1.2` to `next`, the old `release: 0.2.0` to `next` (P0 to P2) or `later` (P3, P4), `release: 0.4.0` and `release: post-1.0` to `later`; add the theme labels. The retired labels stay on closed issues, for history, and are not used again.
 3. Retitle the 0.1.1 dashboard and its sync task to 0.2.0.
 4. Cut 0.2.0 when its list is done, with `docs/releases/0.2.0.md`.
