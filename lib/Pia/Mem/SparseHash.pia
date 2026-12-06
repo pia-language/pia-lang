@@ -691,6 +691,7 @@ interface SparseHashes = sig
     ensures sp.heap = Pia.Mem.Blocks.Blocks.give (old sp.heap) d
   (** Ends the map's allocators, which it took by move. *)
   let close_allocators : (k : type) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (a : moved ka) -> (b : moved va) -> (w : moved wa) -> (u : moved ua) -> (c : moved ca) -> unit
+    requires ready a && ready b && ready w && ready u && ready c
   (** The map's model: it has a key the same as x. *)
   let spec holds : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> bool
     requires valid m
@@ -2401,6 +2402,7 @@ let unlend (r : region) (sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borro
 
 (* Ends the map's allocators, which it took by move. *)
 let close_allocators (k : type) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (a : moved ka) (b : moved va) (w : moved wa) (u : moved ua) (c : moved ca) : unit
+  requires ready a && ready b && ready w && ready u && ready c
 = close a; close b; close w; close u; close c
 
 
