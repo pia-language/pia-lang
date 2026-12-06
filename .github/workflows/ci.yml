@@ -913,8 +913,13 @@ jobs:
           # the baselines last changed count too, as the ratchet reads them
           # (#873). Without them, every PR after an accepted regression fails
           # on it until the nightly ratchet.
-          since=$(git log -1 --format=%H -- tools/bench/baseline.json \
-            bench/codegen/baseline.json bench/compiler/baseline.json bench/micro/baseline.json)
+          # The oldest of the baselines' last changes: a baseline added or
+          # moved later (a new suite's) must not hide the PRs that accepted
+          # a regression against an older one.
+          since=$(for f in tools/bench/baseline.json bench/codegen/baseline.json \
+              bench/compiler/baseline.json bench/micro/baseline.json; do
+            git log -1 --format='%ct %H' -- "$f"
+          done | sort -n | head -1 | cut -d' ' -f2)
           # Only their perf-accept lines are kept: the whole descriptions
           # are too long for one environment variable.
           if [ -n "$since" ]; then
@@ -1008,8 +1013,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          since=$(git log -1 --format=%H -- tools/bench/baseline.json \
-            bench/codegen/baseline.json bench/compiler/baseline.json bench/micro/baseline.json)
+          # The oldest of the baselines' last changes, as the gate reads it.
+          since=$(for f in tools/bench/baseline.json bench/codegen/baseline.json \
+              bench/compiler/baseline.json bench/micro/baseline.json; do
+            git log -1 --format='%ct %H' -- "$f"
+          done | sort -n | head -1 | cut -d' ' -f2)
           : > accepts.txt
           for c in $(git log --format=%H "$since..HEAD"); do
             gh api "repos/$REPO/commits/$c/pulls" --jq '.[].body // ""' >> accepts.txt || true
