@@ -1,6 +1,6 @@
 # Coroutines, tasks and race freedom
 
-Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)); section 1 proposed anew 2026-12-06 ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)): coroutines on stacks of their own, proved big enough, instead of stackless frames. Nothing here is implemented yet. Code blocks show designed syntax.
+Status: accepted design, 2026-11-21 ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)); section 1 amended 2026-12-06 ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), Proposed): stackful coroutines and green threads on stacks proved big enough, beside the stackless ones. Nothing here is implemented yet. Code blocks show designed syntax.
 
 [ADR 0014](adr/0014-concurrency-model.md) made Pia concurrent by default, with `spread` loops, collectives, task graphs and futures. It settled one question about safety: tiles are `moved` to workers, so they cannot race. This page designs the rest:
 
@@ -17,7 +17,7 @@ Each choice has a recommendation. The alternatives are below in each section.
 
 | # | Question | Recommendation |
 | --- | --- | --- |
-| 1 | Stackless coroutines or stackful green threads? | **Stackful, with proved stacks** ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)): each coroutine and task runs on a stack of its own, lent by a stack allocator and sized by a proved `stack` bound. The runtime holds the slots values pass through. "Green threads" are tasks on a scheduler written in Pia |
+| 1 | Stackless coroutines or stackful green threads? | **Both** ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)): stackless frames of known size for generators and `@suspends` functions, and stacks of their own, lent by a stack allocator and sized by a proved `stack` bound, for green threads and coroutines that suspend deep in callees. The runtime holds the slots values pass between stacks through. Green threads are tasks on a scheduler written in Pia |
 | 2 | Structured or detached tasks? | **Structured**: a task handle is `@linear` and must be joined inside the `scope` that spawned it |
 | 3 | How is suspension visible? | **`@suspends` effect**, inferred inside a module and written in exported interfaces. Two keywords: `wait` and `yield` |
 | 4 | How is race freedom proved? | **Permissions first**: ownership and borrows in the type checker, disjointness by Presburger (FPL) and Z3, and the **model checker** only for what types cannot express (the primitives themselves, protocols, deadlock) |
@@ -39,7 +39,7 @@ There are two ways to build them:
 | Calling a suspending function | only from another suspending one ("function colouring") | from anywhere |
 | Foreign code on the stack | never across a suspension | possible, and unsafe if foreign code keeps pointers into the stack |
 
-This page first chose stackless coroutines, because a stack's size was "a proof goal Pia cannot discharge in general". [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md) discharges it, so Pia's coroutines are stackful, and the size is not guessed, grown or segmented: it is proved.
+This page first chose stackless coroutines only, because a stack's size was "a proof goal Pia cannot discharge in general". [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md) discharges it, and Pia has both kinds. Stackless frames, lowered through `llvm.coro.*` with a size known at compile time, serve generators and `@suspends` functions whose suspensions are all in their own body. Stackful coroutines and green threads serve code that suspends deep in its callees, and their stacks are not guessed, grown or segmented: their size is proved.
 
 - **A stack is a lease from a stack allocator.** `Pia.Coro.stacks` is a freeing allocator ([ADR 0100](adr/0100-freeing-allocators.md)) over the default page heap. A coroutine's handle owns its stack as a `@linear` lease and gives it back when the coroutine finishes or is cancelled. Inside the stack, each call takes a frame from the top and its return gives it back. The stack never moves, so a borrow into a frame stays valid across a suspension.
 - **Its size is a proved bound.** `costs stack <= e` ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) bounds a function's deepest point in bytes, over spec constants `frame f`. Without recursion it is inferred; a recursive function states it over its `decreases` measure, as `height t * frame visit`. `make` and `spawn` evaluate the bound with the coroutine's arguments and take a block of that size, so a small generator gets a small block from a slab span and a deep recursion gets a stack sized for its input.
@@ -47,13 +47,13 @@ This page first chose stackless coroutines, because a stack's size was "a proof 
 - **The runtime holds the slots.** Values pass between stacks only through slots held by the runtime, outside every stack, as blocks of a pool that refines the same `Blocks` theory as the allocators. `resume g v` moves `v` in, `yield y x` moves `x` out, and each slot holds a value exactly once. The only references that cross stacks are loans with a proved end: a task borrowing from the scope that spawned it (which joins it), and a coroutine yielding a loan of its own memory, which ends at the next `resume`.
 - **The switch is a Pia function lowered per target** through `@lower`: it saves and loads the callee-saved registers and the stack pointer, about twenty instructions on x86_64 and on arm64, listed as a trusted lowering until it is proved against an ISA model.
 - **Foreign code runs on the worker's own stack.** A foreign call switches to the OS thread's stack and back, unless its extern states a trusted `@stack(n)`. No foreign frame is on a stack at a suspension.
-- **No colouring barrier.** A suspension can happen in any callee. `@suspends` is still inferred inside a module and written in exported interfaces, because the race proof and importers need to know where a function may suspend.
+- **A capability marks a deep suspension.** A function that may switch stacks takes a `yielder t` (a coroutine's) or a `fibre` (a green thread's), or passes one it was given. It is an ordinary function with no rewrite, so a suspension in any callee costs only an argument. `@suspends` keeps marking stackless functions, and a green thread may `wait` on one.
 
-A coroutine whose stack bound is not proved is a compile error. `--allow-unproved=stack:<function>` accepts it, with a fixed stack behind a guard page, as a trust item.
+A stackful coroutine whose stack bound is not proved is a compile error. `--allow-unproved=stack:<function>` accepts it, with a fixed stack behind a guard page, as a trust item.
 
 ### Syntax
 
-Two keywords, both single imperative words: `wait` suspends until a task or operation completes, and `yield y x` hands `x` to the yielder `y` and suspends. Everything else is library code.
+Two keywords, both single imperative words: `wait` suspends until a task or operation completes, and `yield` suspends a generator with a value: `yield x` in a stackless generator's own body, or `yield y x` to hand `x` to a stackful coroutine's yielder `y` from any depth. Everything else is library code.
 
 ```ocaml
 import Pia.Task { scope, spawn, join }
@@ -74,7 +74,11 @@ let read_exact (c : borrowed inout conn) (dst : borrowed out mutable [u8; n]) : 
   done;
   Ok ()
 
-(* A generator on its own stack: yields each key of a tree in order. The
+(* A stackless generator: yields each row, suspends between them. *)
+let rows (img : borrowed in [u8; w * h]) : gen<[u8; w]> =
+  for y in 0..h do yield img.[y * w .. (y + 1) * w] done
+
+(* A stackful generator, on its own stack: yields each key of a tree in order. The
    recursion states its stack bound over its measure; make evaluates it for
    t and takes a stack of that size. *)
 let rec visit (t : borrowed in tree) (y : borrowed inout yielder u32) : unit
@@ -88,7 +92,7 @@ let keys (t : borrowed in tree) : result (coro u32 unit) oom =
   Pia.Coro.make (let (y) => visit t y)
 ```
 
-`resume g` returns `Yielded k` or `Done ()`. The yield happens two calls deep in `visit`, which a stackless coroutine could not do without making `visit` itself a coroutine.
+`resume g` returns `Yielded k` or `Done ()`. The yield happens two calls deep in `visit`, which a stackless coroutine could not do without making `visit` itself a coroutine. The `rows` generator above stays stackless, since its only `yield` is in its own body.
 
 ### Tasks are structured
 

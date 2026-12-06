@@ -2,9 +2,9 @@
 
 Date: 2026-12-06
 
-Status: Proposed
+Status: Proposed. Dean chose, on a decision card (2026-12-06), to keep stackless coroutines beside the stackful ones (section 1a).
 
-Supersedes the coroutine half of [ADR 0027](0027-coroutines-and-race-freedom.md) (its first bullet: stackless coroutines lowered through `llvm.coro.*`). The rest of ADR 0027 stands: `wait` and `yield`, the `@suspends` effect, structured `scope`/`spawn`/`join`, `Pia.Task`, locks that own their data, lock levels, channels, the race proof and the deadlock goals.
+Amends [ADR 0027](0027-coroutines-and-race-freedom.md): its stackless coroutines stay, and stackful ones are added beside them, which its first bullet rejected. Dean chose both on a decision card (2026-12-06). The rest of ADR 0027 stands: `wait` and `yield`, the `@suspends` effect, structured `scope`/`spawn`/`join`, `Pia.Task`, locks that own their data, lock levels, channels, the race proof and the deadlock goals.
 
 Builds on [ADR 0100](0100-freeing-allocators.md) (leases, the `Blocks` theory, the `Freeing` concept and the page heap), [ADR 0062](0062-cost-bounds-in-contracts.md) (cost bounds), [ADR 0072](0072-drops-run-in-constant-stack.md) (a drop has a fixed stack bound), [ADR 0042](0042-lifetimes-liveness-and-escape-analysis.md) and [ADR 0103](0103-loans-end-at-writes-unless-kept.md) (loans), [ADR 0065](0065-lowerings-written-in-pia.md) (`@lower`), [ADR 0049](0049-targets-are-theories.md) (targets are theories), [ADR 0052](0052-atomics.md) (atomics), and [ADR 0050](0050-senders-and-receivers.md) and [ADR 0106](0106-senders-and-receivers.md) (senders and receivers). The readable design is in [docs/concurrency.md](../concurrency.md#1-coroutines-on-stacks-of-their-own).
 
@@ -19,6 +19,8 @@ ADR 0027 (2026-11-21) chose stackless coroutines and rejected stackful ones for 
 - **Every loop and every recursion is proved to terminate.** A `while` needs a `decreases` measure and `let rec` needs one too. A function's deepest call chain is therefore finite, and its depth is a function of the measures.
 
 Stackful coroutines are what Go, Erlang, Lua and Java's virtual threads have: a suspension can happen in any callee, so there is no function colouring and no rewrite of the call graph into state machines. Their cost, everywhere else, is that the stack is guessed (a fixed size), grown (Go copies it, which needs every pointer into it to be found), or segmented (split stacks, which thrash at a boundary). Pia can do what none of those can: compute the size from a proof.
+
+Dean was asked whether one stackful design should replace stackless coroutines, and chose to keep both (2026-12-06): stackless frames where they suffice, and stacks where a suspension must happen deep in callees.
 
 ### Prior art
 
@@ -41,7 +43,22 @@ A coroutine, and a green thread (a task, ADR 0027), runs on a stack that is not 
 
 So the objection of ADR 0027 is answered by what it asked for: the size is a proved goal. A coroutine whose bound cannot be proved does not compile (section 9 names the opt-in).
 
-A stackless frame is the case where every suspension is in the coroutine's own body: its stack bound is its own frame plus the switch's save area, and it gets a block of about that size. There is one lowering, the switch of section 5, and no `llvm.coro.*`.
+### 1a. Two kinds of coroutine, one allocator theory
+
+Dean chose to keep both kinds (2026-12-06):
+
+| | Stackless (ADR 0027) | Stackful (this ADR) |
+| --- | --- | --- |
+| For | generators and `@suspends` functions whose suspensions are all `wait` and `yield` in their own body | green threads, and coroutines that suspend deep in their callees |
+| Lowering | a state machine through `llvm.coro.*`, with a frame of known size | ordinary code, and the switch of section 5 |
+| Memory | the frame, a lease from a `pool` of frames, or elided into the caller's frame when it does not outlive it | a stack of the proved size, a lease from `Pia.Coro.stacks` |
+| How suspension shows | the `@suspends` effect, which colours callers | a capability parameter: `yielder t` for a coroutine, `fibre` for a task |
+| Made by | calling the function; `spawn s f` when `f` is `@suspends` | `Pia.Coro.make f`; `spawn s f` when `f` takes a `fibre` |
+
+- **The capability is the mark of a stackful suspension.** A function that may switch stacks takes `borrowed inout yielder t` or `borrowed inout fibre`, or calls one that does with one it was given. It is compiled as an ordinary function, with no rewrite, and can be called from any function that holds the capability, so a suspension two calls deep costs nothing more than passing an argument. The race proof and importers see every possible suspension point as a call that passes the capability, so no new effect is needed. `@suspends` keeps its meaning from ADR 0027 and marks stackless functions only.
+- **They compose.** A green thread may `wait` on a stackless `@suspends` function: the frame is driven from the task's stack, and when the frame suspends on I/O, the task parks its whole stack. A stackless coroutine cannot hold a `fibre` or `yielder`, since it has no stack of its own to switch.
+- **Both refine `Blocks`.** A stackless frame is a lease from a pool and a stack is a lease from the stack allocator, so the same theory proves that neither is freed while live or handed out twice. Section 4's slots carry values between stacks; a stackless generator keeps its yielded value in its frame, as ADR 0027 designed.
+- **Which to use** follows from the code: a generator over a flat range is stackless, a tree walk that yields from its recursion is stackful, and a server's connection handler that reads through a parser several calls deep is a green thread.
 
 ### 2. The `stack` counter: a cost bound on the deepest point, not a sum
 
@@ -106,7 +123,7 @@ A foreign function's stack use is not something Pia can prove. By default, a for
 
 ### 7. Green threads: tasks on stacks, on a scheduler written in Pia
 
-ADR 0027's tasks are now coroutines on stacks of their own, so a `wait` may happen in any callee, and `@suspends` is still inferred inside a module and written in exported interfaces (it is a fact the race proof and importers need, not a barrier: an ordinary function that calls a suspending one is suspending too, by inference). `Pia.Task` keeps its design:
+ADR 0027's tasks gain a second kind: a green thread is a task on a stack of its own, and a function given its `fibre` may park it from any depth. Tasks made from `@suspends` functions stay stackless frames. `Pia.Task` keeps its design and runs both:
 
 - **Workers and queues.** One OS thread per performance core, each with a work-stealing deque written over `atomic<T>` (ADR 0052) and proved by the model checker under RC11. A task parked on one worker and resumed on another is ordered by the queue: the release that publishes it and the acquire that takes it are the happens-before edge for everything on its stack.
 - **Migration needs `sendable`.** A task may move between workers only at a suspension, and only if everything live across that suspension is `sendable`. Each suspending call is a suspension point of its caller too, so the check is local to each function. A task whose live values are not `sendable` is started with `spawn_local`, which keeps it on one worker.
@@ -141,7 +158,7 @@ The debugger support that #77 asks for follows: a `pia fibres` command for gdb a
 
 ### 10. Syntax
 
-Nothing new in the grammar. `wait` and `yield` are ADR 0027's keywords; `yield` takes the yielder it hands to, `yield y x`. `costs stack` is ADR 0062's clause with a new counter name, which like `iterations` is a name only after `costs` and `spent`. `@stack(n)` is a new attribute on externs. `Pia.Coro` and `Pia.Task` are library modules.
+Nothing new in the grammar. `wait` and `yield` are ADR 0027's keywords. In a stackless generator `yield x` suspends its frame as ADR 0027 designed; with a yielder, `yield y x` hands `x` to it and switches stacks. `yielder` and `fibre` are library types. `costs stack` is ADR 0062's clause with a new counter name, which like `iterations` is a name only after `costs` and `spent`. `@stack(n)` is a new attribute on externs. `Pia.Coro` and `Pia.Task` are library modules.
 
 ```ocaml
 import Pia.Coro { coro, yielder, make, resume, Yielded, Done }
@@ -160,12 +177,14 @@ let keys (t : borrowed in tree) : result (coro u32 unit) oom =
 
 ## Steps
 
+The stackless coroutines of ADR 0027 (#77) are built as that ADR planned, independently of these steps.
+
 1. **The `stack` counter** in the verifier: `frame f` constants, peak semantics, inferred bounds for call graphs without recursion, `costs stack` on recursion with `Pia.Coro.Stack`'s lemmas, bounds through function references and concept requirements, drops' `S(t)`, `@stack(n)` on externs. Tests in `tests/verify/stack_bounds.pia`.
 2. **The object check** (section 3): frame sizes from the code generator, the call graph of the object with inlining, dynamic frames, the per-target margin in `Pia.Target`, evaluated bounds in the certificate. Steps 1 and 2 land together: a bound with no check against the object is not a proof.
 3. **`Pia.Coro.switch`** with its `@lower` for both targets, the register battery, CFI, and the sanitizer hooks.
 4. **`Pia.Coro.stacks`**, the stack allocator as a `Freeing` instance over the default heap, and the slot pool.
-5. **`Pia.Coro`**: `coro`, `make`, `resume`, `yield`, `cancel`, loans that end at `resume`, the foreign-call switch to the system stack. A generator over a tree, a lending generator, and the errors (self-resume, a dangling yielded loan, an unbounded callee) as tests.
-6. **`Pia.Task` on stacks** (#78): workers, the deques under RC11, `spawn`, `spawn_local`, `sendable` at suspensions, `wait` on senders, kqueue and io_uring, `offload`, `sigaltstack`, and the `Fair` theory.
+5. **`Pia.Coro`**: `coro`, `yielder`, `make`, `resume`, `yield y x`, `cancel`, a green thread `wait`ing on a stackless frame, loans that end at `resume`, the foreign-call switch to the system stack. A generator over a tree, a lending generator, and the errors (self-resume, a dangling yielded loan, an unbounded callee) as tests.
+6. **`Pia.Task` running both kinds** (#78): workers, the deques under RC11, `spawn` of a `@suspends` function or of one that takes a `fibre`, `spawn_local`, `sendable` at suspensions, `wait` on senders, kqueue and io_uring, `offload`, `sigaltstack`, and the `Fair` theory.
 7. **Debugging**: `pia fibres` for gdb and lldb, and the coroutine section of debugging.md with real sessions (#77's acceptance item).
 8. **`spread` on `Pia.Task`**, with collectives that park.
 9. **Benchmarks**, like for like, with build times: a switch, a spawn and a generator over a tree, against Go's goroutines, Boost.Context and Rust's async on Tokio, and a ping-pong server against Go's `net/http` and Tokio, each starting empty and freeing what it takes.
@@ -174,11 +193,11 @@ Nothing is deferred that leaves a name weaker than it says. Proved stacks withou
 
 ## Consequences
 
-- One coroutine model, with no function colouring barrier: a suspension can happen in any callee, and `@suspends` stays as an inferred fact for the race proof and interfaces.
-- A coroutine costs what its proof says, rounded to a heap size class, so a small generator is as cheap in memory as a stackless frame, and a deep one is sized for its input instead of guessed.
+- Two kinds of coroutine, chosen by what the code does: stackless frames where every suspension is in the function's own body, and stacks where suspensions are deep. Deep suspension needs no colouring, only a capability passed down.
+- A coroutine costs what its proof says, rounded to a heap size class, so a small stackful coroutine costs little more than a stackless frame, and a deep one is sized for its input instead of guessed.
 - Recursive code that runs on a coroutine needs a stack bound over its measure. Most code writes nothing, since bounds are inferred without recursion.
 - A function reference without a stack bound cannot be called on a coroutine stack. Library arrows that are called from tasks gain bounds.
-- Every coroutine takes and gives back one block of the heap, O(1). LLVM's coroutine elision, which put a frame that does not outlive its caller in the caller's frame, has no counterpart: a stack is never rooted in its caller's.
+- Every stackful coroutine takes and gives back one block of the heap, O(1); a stack is never rooted in its caller's. Stackless frames keep LLVM's elision into the caller's frame.
 - Foreign calls from coroutines pay two switches unless their extern states `@stack(n)`.
 - The code generator's frame sizes join the build's checks; a change in LLVM that grows a frame past a proved bound fails the build instead of a run.
-- ADR 0027's first bullet is superseded; docs/concurrency.md section 1 and issue #77 change to match once this is accepted.
+- ADR 0027's first bullet is amended: stackless coroutines stay (#77), and stackful ones are new issues filed once this is accepted. docs/concurrency.md section 1 describes both.

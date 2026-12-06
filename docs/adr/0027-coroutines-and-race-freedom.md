@@ -2,7 +2,7 @@
 
 Date: 2026-11-21
 
-Status: Accepted (2026-11-21, with deadlock freedom for channel communication added at Dean's request). Its first bullet, stackless coroutines, is superseded by [ADR 0119](0119-coroutines-on-stacks-proved-big-enough.md) (Proposed 2026-12-06): coroutines on stacks of their own, proved big enough.
+Status: Accepted (2026-11-21, with deadlock freedom for channel communication added at Dean's request). Its first bullet is amended by [ADR 0119](0119-coroutines-on-stacks-proved-big-enough.md) (Proposed 2026-12-06): stackless coroutines stay, and stackful coroutines and green threads on stacks proved big enough join them.
 
 ## Context
 

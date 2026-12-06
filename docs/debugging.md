@@ -563,7 +563,7 @@ Metal records a trace only when `MTL_CAPTURE_ENABLED=1` is set before it starts,
 
 ## Coroutines
 
-Coroutines (`wait`, `yield` and tasks, [ADR 0027](adr/0027-coroutines-and-race-freedom.md)) are designed but not built yet ([#77](https://github.com/pia-language/pia-lang/issues/77)). They run on stacks of their own ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)), so a suspended coroutine has a real stack: a `pia fibres` command for gdb and lldb will list the suspended coroutines and tasks from the runtime's table, and `bt` on one walks its frames from its saved registers to its entry, with its locals and the place it waits.
+Coroutines (`wait`, `yield` and tasks, [ADR 0027](adr/0027-coroutines-and-race-freedom.md)) are designed but not built yet ([#77](https://github.com/pia-language/pia-lang/issues/77)). Stackful coroutines and green threads run on stacks of their own ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)), so a suspended one has a real stack: a `pia fibres` command for gdb and lldb will list the suspended coroutines and tasks from the runtime's table, and `bt` on one walks its frames from its saved registers to its entry, with its locals and the place it waits. A suspended stackless frame shows its locals and the place it waits, and its chain of awaits stands in for a stack.
 
 ## The proved facts in the binary
 
