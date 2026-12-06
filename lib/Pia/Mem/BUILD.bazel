@@ -131,7 +131,8 @@ pia_library(
 )
 
 # The unordered maps and sets, flat_hash_map and flat_hash_set, and the
-# linear-probing kernels under them: tests/std/hash_map.pia checks its
+# linear-probing kernels under them, on freeing allocators (their
+# instances on the default heap): tests/std/hash_map.pia checks its
 # goals; tests/std/hash_map_edges.pia and :hash_map_run test it through
 # its interface.
 pia_library(
@@ -140,10 +141,15 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":alloc",
+        ":blocks",
+        ":heap",
         ":map",
+        ":pool",
+        ":slab",
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
     ],
 )
 

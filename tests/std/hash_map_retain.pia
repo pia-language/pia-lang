@@ -7,7 +7,13 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
-// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Core.Order.Ops
@@ -15,22 +21,27 @@ import Pia.Core.Option.Optional
 import Pia.Core.Hash.Hash
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 import Pia.Mem.HashMap.HashMaps
 
 (* Drops the odd keys: 4 stays, 5 goes, and nothing else comes. *)
-let evens (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u32) (Pia.Mem.Alloc.bump u8)) : unit
-  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys m.tags 4 && Pia.Mem.HashMap.stored m.keys m.tags 5
+let evens (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) : unit
+  requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 4 && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 5
 = Pia.Mem.HashMap.retain m (let (x : u16) => x % 2 = 0);
   assert Pia.Mem.HashMap.valid m;
-  assert Pia.Mem.HashMap.stored m.keys m.tags 4;
-  assert Pia.Mem.HashMap.stored m.keys m.tags 5 = false
+  assert Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 4;
+  assert Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 5 = false
 
 (* The union of two sets: every key of either. *)
-let union (r : region) (a : inout mutable Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Alloc.bump u16 r) (Pia.Mem.Alloc.bump u8 r) r) (b : borrowed Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Alloc.bump u16 r) (Pia.Mem.Alloc.bump u8 r) r) : result unit Pia.Mem.Alloc.oom
+let union (r : region) (a : inout mutable Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r) (b : borrowed Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r) : result unit Pia.Mem.Alloc.oom
   requires Pia.Mem.HashMap.valid a && Pia.Mem.HashMap.valid b
-  requires Pia.Mem.HashMap.stored a.keys a.tags 1 && Pia.Mem.HashMap.stored b.keys b.tags 2
+  requires Pia.Mem.HashMap.stored a.keys.slot a.tags.slot 1 && Pia.Mem.HashMap.stored b.keys.slot b.tags.slot 2
 = Pia.Mem.HashMap.extend a b?;
-  assert Pia.Mem.HashMap.stored a.keys a.tags 1 && Pia.Mem.HashMap.stored a.keys a.tags 2;
+  assert Pia.Mem.HashMap.stored a.keys.slot a.tags.slot 1 && Pia.Mem.HashMap.stored a.keys.slot a.tags.slot 2;
   Ok ()
 
 (*
