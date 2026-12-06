@@ -1879,11 +1879,8 @@ class Encoder {
     if (!mlir::isa<IntType>(op->getOperand(0).getType()) ||
         !mlir::isa<IntType>(op->getOperand(1).getType()))
       return std::nullopt;
-    return exactRange(op, valueRange(op->getOperand(0)),
-                      valueRange(op->getOperand(1)));
-  }
-  static std::optional<Interval> exactRange(Operation *op, const Interval &a,
-                                            const Interval &c) {
+    Interval a = valueRange(op->getOperand(0));
+    Interval c = valueRange(op->getOperand(1));
     if (mlir::isa<AddOp>(op))
       return Interval{a.first + c.first, a.second + c.second};
     if (mlir::isa<SubOp>(op))
@@ -4219,8 +4216,12 @@ class Encoder {
     // A spec call's parameters whose arguments are computed, so may be
     // outside the parameter's type (argsInRange).
     llvm::DenseSet<Value> computed;
-    // Those parameters held to their types (demandSpecCall), one term each.
-    llvm::DenseMap<Value, Value> held;
+    // Those parameters held to a type (demandSpecCall), one term each.
+    llvm::DenseMap<std::pair<Value, Type>, Value> held;
+    // Computed parameters passed on to a call whose own facts cannot
+    // contradict (demandSpecCall): kept out of its guard, but passed on as
+    // computed to the calls inside it.
+    llvm::DenseSet<Value> loose;
   };
 
   // --- loops -------------------------------------------------------------
@@ -5699,7 +5700,7 @@ class Encoder {
     Value ok = boolConst(true);
     for (mlir::BlockArgument a : entry.getArguments())
       if (auto it = mlir::dyn_cast<IntType>(a.getType()))
-        if (args.computed.contains(a))
+        if (args.computed.contains(a) && !args.loose.contains(a))
           if (Value v = args.values.lookup(a)) ok = andOf(ok, inRange(v, it));
     return ok;
   }
@@ -6033,8 +6034,7 @@ class Encoder {
           root = o.getOperand();
         Operation *def = root.getDefiningOp();
         if (def && !mlir::isa<LoadOp>(def) &&
-            !def->hasTrait<mlir::OpTrait::ConstantLike>() &&
-            !argInType(actual, formal, d))
+            !def->hasTrait<mlir::OpTrait::ConstantLike>())
           args.computed.insert(formal);
         if (!def && d.computed.contains(root))
           if (auto it = mlir::dyn_cast<IntType>(formal.getType()))
@@ -6056,15 +6056,25 @@ class Encoder {
     // another call. Its facts stay unguarded equations, which the solver
     // substitutes away; a guard on each would not let it, and the queries
     // grow tenfold (json_shape_route_run.pia).
+    //
+    // A callee whose facts cannot contradict each other at any argument
+    // needs neither: one with no recursion, no postcondition and only
+    // boolean results, whose only fact is a definition by a term. Its parameters
+    // stay computed for the calls inside it, which are kept by these same
+    // rules, but out of its guard. Holding the hundred fields of a map's
+    // `valid` instead took SparseHash's goals past the solver's limit.
     if (!through.empty()) {
       bool guarded = !args.computed.empty() ||
                      !entry.getOps<contract::RequiresOp>().empty();
+      bool consistent = !guarded && cannotContradict(callee);
       for (const Through &p : through) {
-        if (guarded) {
+        if (guarded || consistent) {
           args.computed.insert(p.formal);
+          if (consistent)
+            args.loose.insert(p.formal);
           continue;
         }
-        Value &h = d.held[p.param];
+        Value &h = d.held[{p.param, p.type}];
         if (!h) {
           Value t = args.values.lookup(p.formal);
           h = ite(inRange(t, p.type), t, bv(p.type.getLo()));
@@ -6075,56 +6085,23 @@ class Encoder {
     return specCall(callee, k, args);
   }
 
-  // Whether a computed argument is in its parameter's type wherever the
-  // parameters of the call being unfolded are in theirs: `n / 10` for a
-  // u32 `n` is (#958).
-  bool argInType(Value actual, Value formal, const Demand &d) {
-    auto ft = mlir::dyn_cast<IntType>(formal.getType());
-    if (!ft)
+  // Whether a spec function's facts at any arguments, its definition and
+  // its result's range, hold together: it is not recursive, so its
+  // definition is a term; its results are booleans, with no range the
+  // term might leave; and it has no postcondition.
+  static bool cannotContradict(mlir::func::FuncOp f) {
+    if (measureOf(f) || f->hasAttr("pia.recursive_group"))
       return false;
-    std::optional<Interval> r = specArgRange(actual, d);
-    return r && within(*r, ft);
-  }
-
-  // The values a spec function's argument can take where the parameters
-  // of the call being unfolded are in their types: from those types,
-  // constants and loads, and exact arithmetic between them. A computed
-  // value's own type says nothing here, as a spec body's terms are exact
-  // (argsInRange), and nor does a parameter whose argument was computed.
-  // None where it is not known.
-  std::optional<Interval> specArgRange(Value v, const Demand &d,
-                                       unsigned depth = 0) {
-    auto it = mlir::dyn_cast<IntType>(v.getType());
-    if (!it || depth > 8)
-      return std::nullopt;
-    Operation *op = v.getDefiningOp();
-    if (!op)
-      return d.computed.contains(v) ? std::nullopt
-                                    : std::optional<Interval>(rangeOf(it));
-    if (mlir::isa<LoadOp>(op))
-      return rangeOf(it);
-    if (auto k = mlir::dyn_cast<ConstantOp>(op)) {
-      APInt x = k.getValue().sextOrTrunc(192);
-      return Interval{x, x};
-    }
-    if (auto o = mlir::dyn_cast<contract::OldOp>(op))
-      return specArgRange(o.getOperand(), d, depth + 1);
-    // A spec function's call is its application, whose result range is a
-    // fact wherever it is met (specCall).
-    if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
-      return isSpecFunction(calleeOf(call)) && !call->hasAttr("pia.unsafe")
-                 ? std::optional<Interval>(rangeOf(it))
-                 : std::nullopt;
-    if (auto c = mlir::dyn_cast<ConvertOp>(op))
-      return c.isWidening() ? specArgRange(c.getInput(), d, depth + 1)
-                            : std::nullopt;
-    if (op->getNumOperands() != 2)
-      return std::nullopt;
-    auto a = specArgRange(op->getOperand(0), d, depth + 1);
-    auto c = a ? specArgRange(op->getOperand(1), d, depth + 1) : std::nullopt;
-    if (!c)
-      return std::nullopt;
-    return exactRange(op, *a, *c);
+    if (!f.getBody().front().getOps<contract::EnsuresOp>().empty())
+      return false;
+    if (!llvm::all_of(f.getFunctionType().getResults(),
+                      [](Type t) { return t.isInteger(1); }))
+      return false;
+    bool self = false;
+    f.walk([&](mlir::func::CallOp c) {
+      self = self || c.getCallee() == f.getSymName();
+    });
+    return !self;
   }
 
   // --- demand encoding ---------------------------------------------------
