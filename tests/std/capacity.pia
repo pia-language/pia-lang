@@ -1,0 +1,47 @@
+(* Pia.Mem.Capacity (ADR 0114, section 1): how big a buffer to take for
+   n bytes, by the target's cache line, page and caches. Its interface
+   exports the sizes as functions with their contracts, and the lemmas
+   that say they grow with what is asked for; an importer proves its own
+   sizes from them.
+// RUN: FileCheck --check-prefix=LIB %s < %S/../../lib/Pia/Mem/capacity.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Capacity.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.Capacity.Capacities.piai
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+// RUN: piac --verify --iface-path=%t --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s | FileCheck %s
+*)
+
+(* The module's own goals: every one is proved, with no warning.
+// LIB-NOT: warning
+// LIB-NOT: failed
+// LIB: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+
+(*
+// IFACE:      {{^}}module Pia.Mem.Capacity{{$}}
+// IFACE-NEXT: {{^}}interface Capacities = sig{{$}}
+// IFACE:      {{^}}  let capacity_for : (n : usize) -> usize requires n <= 140737488355328 ensures result >= n && result >= Target.cache_line && multiple result Target.cache_line ensures result = sized Target.cache_line Target.page_size Target.l1d_bytes Target.l2_bytes n{{$}}
+// IFACE-NEXT: {{^}}  let lemma capacity_grows : (a : usize) -> (b : usize) -> unit requires a <= b && b <= 140737488355328 ensures capacity_for a <= capacity_for b{{$}}
+// IFACE-NEXT: {{^}}end{{$}}
+*)
+
+import Pia.Mem.Capacity.Capacities as C
+
+(* A buffer for n bytes holds them, and is a whole number of lines. *)
+let buffer_for (n : usize) : usize @allow(range_requires)
+  requires n <= 1000000
+  ensures result >= n && result % Target.cache_line = 0
+= let c = C.capacity_for n in
+  C.multiple_is c Target.cache_line;
+  c
+
+(* Taking room for more bytes never takes a smaller buffer, so a string
+   that grows never moves to a smaller one. *)
+let lemma more_is_bigger (a : usize) (b : usize) : unit
+  requires a <= b && b <= 1000000
+  ensures C.capacity_for a <= C.capacity_for b
+= C.capacity_grows a b
+
+(* Every goal is proved, on both targets.
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

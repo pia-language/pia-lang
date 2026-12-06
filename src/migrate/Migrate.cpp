@@ -25,9 +25,10 @@ unsigned long commits(std::string_view version) {
 
 const std::vector<Rule> &rules() {
   static const std::vector<Rule> all = [] {
-    std::vector<Rule> r = {typeMakesDistinct(), boxStates(),
-                           keepsLoans(),        insertGivesSpot(),
-                           recordPatternRest(), sparseTakesNoSlab()};
+    std::vector<Rule> r = {typeMakesDistinct(),  boxStates(),
+                           keepsLoans(),         insertGivesSpot(),
+                           recordPatternRest(),  sparseTakesNoSlab(),
+                           hashMapTakesRelease()};
     std::stable_sort(r.begin(), r.end(), [](const Rule &a, const Rule &b) {
       return commits(a.introduced) < commits(b.introduced);
     });

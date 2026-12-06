@@ -50,7 +50,7 @@ interface Heaps = sig
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old h.heap) b.i = false && h.heap = Pia.Mem.Blocks.Blocks.take (old h.heap) b.i
              | Err _ -> h.heap = old h.heap)
   (** Takes a block back. *)
-  let give : (r : region) -> (h : inout mutable heap r) -> (b : moved mutable Pia.Mem.Pool.lease u8 r) -> unit
+  let give : (r : region) -> (@keeps h : inout mutable heap r) -> (b : moved mutable Pia.Mem.Pool.lease u8 r) -> unit
     requires ok h && b.owner = h.id && Pia.Mem.Blocks.Blocks.live h.heap b.i
     ensures ok h && h.id = old h.id
     ensures h.heap = Pia.Mem.Blocks.Blocks.give (old h.heap) b.i
@@ -82,7 +82,7 @@ interface Heaps = sig
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
              | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
   (** Takes a lease of elements back. *)
-  let give : (t : type) -> (r : region) -> (m : inout mutable typed t r) -> (b : moved Pia.Mem.Pool.lease t r) -> unit
+  let give : (t : type) -> (r : region) -> (@keeps m : inout mutable typed t r) -> (b : moved Pia.Mem.Pool.lease t r) -> unit
     requires ready m && b.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b.i
     ensures ready m && owner m = old (owner m)
     ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) b.i
@@ -239,7 +239,7 @@ let take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.P
           took_at h (old h) b.i;
           Ok b))
 
-let give (r : region) (h : inout mutable heap r) (b : moved mutable Pia.Mem.Pool.lease u8 r) : unit
+let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.Mem.Pool.lease u8 r) : unit
 = let x = b.i in
   agreeing h x;
   let t = x >> 30 in
@@ -367,7 +367,7 @@ let take (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : res
              Err Pia.Mem.Alloc.OutOfMemory)))
 
 (* The elements, cast back to bytes, to the byte heap. *)
-let give (t : type) (r : region) (m : inout mutable typed t r) (b : moved Pia.Mem.Pool.lease t r) : unit
+let give (t : type) (r : region) (@keeps m : inout mutable typed t r) (b : moved Pia.Mem.Pool.lease t r) : unit
   requires ready m && b.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b.i
   ensures ready m && owner m = old (owner m)
   ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) b.i

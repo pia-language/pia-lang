@@ -19,6 +19,7 @@ Wall times are still recorded, and compared only between runs on the same kind o
 | `proof benchmark (Linux)` | Z3's resource count, the clauses it made ([ADR 0113](adr/0113-count-the-clauses-z3-makes.md)) and the wall times for every file in the proof corpus, in three shards, when the change can move them | a file's cost or clauses grow by more than 10%, the corpus's total by more than 2%, or one thread and many disagree. The shards report and one quality gate decides, so a pull request can accept a regression it means, with a `perf-accept:` line in its description that names the metric and says why |
 | codegen benchmark | instructions and wall time for each benchmark program in Pia, C, C++, Rust and Zig, and for two demos: the [Llama engine](llm.md) generating 256 tokens on a model of stories260K's shape, beside `run.c`'s forward pass, and [stream delineation](streams.pia.md) on the SRTM crop in `examples/streams/testdata` | a program prints the wrong answer (the instruction counts are reported, not gated, until the first set of problems is ported) |
 | compiler benchmark | instructions per compiler phase under callgrind, IR counts and peak memory, on stress inputs | a phase's instructions grow by more than 5%, an IR count by more than 10%, or peak memory by more than 20%, unless a `perf-accept:` line accepts it |
+| micro benchmarks | instructions per operation for each case of `bench/micro` in Pia, C++ and Rust, counted under cachegrind around the timed operations alone ([below](#one-operation-at-a-time)); nightly, time per operation too | a Pia case's instructions per operation grow by more than 5%, unless a `perf-accept:` line accepts it. C++ and Rust are reported, not gated |
 | `git clang-format` | the format of the C++ lines the change touched | a changed line is not formatted |
 | docs, skills, codemap, migrations | that every keyword, flag and feature is taught, every example proves, and every breaking change ships a migration | any of them is missing |
 
@@ -44,12 +45,20 @@ The baselines ratchet. Each night, CI's `baseline ratchet` job compares main's n
 
 A benchmark can also be a target. `tools/bench/goal.py` measures one metric, such as a codegen benchmark's instructions or a proved file's solver cost, against a target, and checks that nothing was cheated to reach it: no proof got weaker, every program prints the same answer, no other benchmark got worse, and the compiler change does not name the benchmark, because a speed-up has to help every program of that shape. An agent session given that check as its goal climbs toward the target one measured change at a time, and logs every try, kept or not, in `bench/goals/`.
 
+## One operation at a time
+
+A whole-program benchmark gives one number for everything it does. A micro benchmark times one operation, such as an insert into a map, a lookup that hits, or one step of a walk, at a few sizes, so a change to a container or a kernel shows what it did to that operation ([ADR 0117](adr/0117-micro-benchmarks-with-google-benchmark-and-pia-bench.md)).
+
+Each case is a C function, `mb_<case>(n, iters)`, written in Pia, C++ or Rust. It builds what it needs, such as a map of `n` keys, then does its operations `iters` times between `micro_resume` and `micro_pause`, and returns a value made from all of them. [Google Benchmark](https://github.com/google/benchmark) drives every language's cases with the same program, `bench/micro/driver.cc`: it owns the clock, picks the iteration count, repeats runs and writes Google Benchmark's JSON, so the only difference between the languages is the work being timed. Every benchmark has a test that each case returns the same value in every language, at a small size, so every language does the same work.
+
+`bench/micro/btree` measures `Pia.Mem.BtreeMap` against `std::map` and Rust's `BTreeMap` at 1,000, 65,536 and 1,048,576 keys, with insert, lookup hits and misses, the walk and erase as separate cases. [Its README](https://github.com/pia-language/pia-lang/blob/main/bench/micro/btree/README.md) has the numbers, and [build times](build-times.md#micro-benchmarks) has how long each language's cases take to build.
+
 ## Designed, not built yet
 
 ADR 0099 adds, in steps:
 
 - **Heavier compiler inputs.** Metaprogram-heavy stress inputs, and inputs of thousands of statements once encoding each goal costs less than it does today.
-- **Micro and end-to-end benchmarks.** Library kernels (matrix-vector products, softmax, RMSNorm, `exp`, sort, inflate) counted alone and against plain C loops, and the small llama2.c model counted end to end on Linux.
+- **Micro and end-to-end benchmarks.** Library kernels (matrix-vector products, softmax, RMSNorm, `exp`, sort, inflate) as micro benchmark cases, and the small llama2.c model counted end to end on Linux. `Pia.Bench`, the micro benchmark harness written in Pia, comes in 0.2.0 (ADR 0117, step 4).
 - **Correctness signals.** clang-tidy and the clang static analyzer on changed lines; the compiler's tests under AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer; fuzzing of everything piac reads from outside (source, module interfaces, proof certificates, the language server's messages); generated programs compiled by Pia and C and compared; and verifier mutation testing, which breaks proved code on purpose and expects a goal to fail.
 - **History and trends.** Every run on main is recorded, and a sustained change in a wall time opens an issue.
 - **Build times in every comparison.** Every table comparing Pia with another language shows how long each program takes to prove, compile and link, beside how fast it runs.

@@ -94,7 +94,7 @@ interface Slabs = sig
     ensures p.lst.[(p.tops.[c] - 1) * 8 + c] < p.used && p.cls.[p.lst.[(p.tops.[c] - 1) * 8 + c]] = c
             && p.bits.[p.lst.[(p.tops.[c] - 1) * 8 + c]] <> 0
             && p.pos.[p.lst.[(p.tops.[c] - 1) * 8 + c]] = (p.tops.[c] - 1) * 8 + c
-  let refill : (t : type) -> (r : region) -> (p : inout mutable slab t r) -> (s : usize) -> (nb : u64) -> unit
+  let refill : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (s : usize) -> (nb : u64) -> unit
     requires core p && s < p.used && p.cls.[s] < 7 && nb <> 0 && (nb & ~(full p.cls.[s])) = 0
     ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used && p.idle = old p.idle && p.bits.[s] = nb
     ensures listed p
@@ -118,7 +118,7 @@ interface Slabs = sig
     ensures masks p
     ensures p.bits.[s] = old (p.bits.[s] & (p.bits.[s] - 1))
     ensures forall (y in 0 .. p.used). p.cls.[y] = old p.cls.[y] && (y = s || p.bits.[y] = old p.bits.[y])
-  let retire : (t : type) -> (r : region) -> (p : inout mutable slab t r) -> (s : usize) -> unit
+  let retire : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (s : usize) -> unit
     requires core p && s < p.used && p.cls.[s] < 7 && p.bits.[s] = full p.cls.[s] && p.idle < p.n
     ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used
     ensures listed p
@@ -178,12 +178,12 @@ interface Slabs = sig
     ensures base a + size a <= base b || base b + size b <= base a
   let lemma split : (i : u32) -> unit
     ensures span i = i >> 9 && blk i = (i >> 3) & 63 && cl i = i & 7
-  let give : (t : type) -> (r : region) -> (p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> unit
+  let give : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> unit
     requires ok p && b.owner = p.id && Pia.Mem.Blocks.Blocks.live p.heap b.i
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i
   (** Gives back the lease of block b.i & m, for an allocator that numbers its blocks with tags in the bits m clears, as Pia.Mem.Heap does its tiers. *)
-  let give_masked : (t : type) -> (r : region) -> (p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> (m : u32) -> unit
+  let give_masked : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> (m : u32) -> unit
     requires ok p && Pia.Mem.Blocks.Blocks.live p.heap (b.i & m)
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) (b.i & m)
@@ -353,7 +353,7 @@ let lemma at_top (t : type) (r : region) (p : slab t r) (c : u8) : unit
 
 (* Span s gets the free mask nb; if it was full it moves to the top of
    its class's free part. *)
-let refill (t : type) (r : region) (p : inout mutable slab t r) (s : usize) (nb : u64) : unit
+let refill (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usize) (nb : u64) : unit
   requires core p && s < p.used && p.cls.[s] < 7 && nb <> 0 && (nb & ~(full p.cls.[s])) = 0
   ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used && p.idle = old p.idle && p.bits.[s] = nb
   ensures listed p
@@ -419,7 +419,7 @@ let clear (t : type) (r : region) (p : inout mutable slab t r) (c : int{0..6}) (
    arrays move up the classes as they double runs out of spans. Two swaps
    take it out of the list: with the last span with a free block, then
    with the last span. *)
-let retire (t : type) (r : region) (p : inout mutable slab t r) (s : usize) : unit
+let retire (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usize) : unit
   requires core p && s < p.used && p.cls.[s] < 7 && p.bits.[s] = full p.cls.[s] && p.idle < p.n
   ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used
   ensures listed p
@@ -592,7 +592,7 @@ let lemma split (i : u32) : unit
   with span, blk, cl
 = ()
 
-let give_masked (t : type) (r : region) (p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) (m : u32) : unit
+let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) (m : u32) : unit
   requires ok p && Pia.Mem.Blocks.Blocks.live p.heap (b.i & m)
   ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
   ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) (b.i & m)
@@ -618,7 +618,7 @@ let give_masked (t : type) (r : region) (p : inout mutable slab t r) (b : moved 
     assert (forall (x : u32). taken p x = (x <> i && taken (old p) x));
     gave p (old p) i
 
-let give (t : type) (r : region) (p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) : unit
+let give (t : type) (r : region) (@keeps p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) : unit
   requires ok p && b.owner = p.id && Pia.Mem.Blocks.Blocks.live p.heap b.i
   ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
   ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i

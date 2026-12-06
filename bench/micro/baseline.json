@@ -1,0 +1,97 @@
+{
+  "benchmarks": {
+    "btree": {
+      "erase/cpp/1000": {
+        "instructions_per_item": 345.961
+      },
+      "erase/cpp/65536": {
+        "instructions_per_item": 402.315
+      },
+      "erase/pia/1000": {
+        "instructions_per_item": 356.007
+      },
+      "erase/pia/65536": {
+        "instructions_per_item": 472.815
+      },
+      "erase/rust/1000": {
+        "instructions_per_item": 339.551
+      },
+      "erase/rust/65536": {
+        "instructions_per_item": 443.225
+      },
+      "insert/cpp/1000": {
+        "instructions_per_item": 443.34
+      },
+      "insert/cpp/65536": {
+        "instructions_per_item": 530.735
+      },
+      "insert/pia/1000": {
+        "instructions_per_item": 1277.626
+      },
+      "insert/pia/65536": {
+        "instructions_per_item": 812.92
+      },
+      "insert/rust/1000": {
+        "instructions_per_item": 357.755
+      },
+      "insert/rust/65536": {
+        "instructions_per_item": 463.324
+      },
+      "lookup_hit/cpp/1000": {
+        "instructions_per_item": 127.011
+      },
+      "lookup_hit/cpp/65536": {
+        "instructions_per_item": 195.597
+      },
+      "lookup_hit/pia/1000": {
+        "instructions_per_item": 205.622
+      },
+      "lookup_hit/pia/65536": {
+        "instructions_per_item": 309.223
+      },
+      "lookup_hit/rust/1000": {
+        "instructions_per_item": 171.76
+      },
+      "lookup_hit/rust/65536": {
+        "instructions_per_item": 280.028
+      },
+      "lookup_miss/cpp/1000": {
+        "instructions_per_item": 132.423
+      },
+      "lookup_miss/cpp/65536": {
+        "instructions_per_item": 199.031
+      },
+      "lookup_miss/pia/1000": {
+        "instructions_per_item": 206.663
+      },
+      "lookup_miss/pia/65536": {
+        "instructions_per_item": 310.618
+      },
+      "lookup_miss/rust/1000": {
+        "instructions_per_item": 185.9
+      },
+      "lookup_miss/rust/65536": {
+        "instructions_per_item": 292.136
+      },
+      "walk/cpp/1000": {
+        "instructions_per_item": 21.462
+      },
+      "walk/cpp/65536": {
+        "instructions_per_item": 21.503
+      },
+      "walk/pia/1000": {
+        "instructions_per_item": 145.617
+      },
+      "walk/pia/65536": {
+        "instructions_per_item": 165.377
+      },
+      "walk/rust/1000": {
+        "instructions_per_item": 21.857
+      },
+      "walk/rust/65536": {
+        "instructions_per_item": 21.789
+      }
+    }
+  },
+  "host": "AMD EPYC 9V74 80-Core Processor"
+}

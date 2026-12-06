@@ -117,6 +117,13 @@
       "rust": "bench/codegen/btree/btree.rs"
     }
   },
+  "micro": {
+    "btree": {
+      "pia": "bench/micro/btree/btree.pia",
+      "cpp": "bench/micro/btree/btree.cpp",
+      "rust": "bench/micro/btree/btree.rs"
+    }
+  },
   "target_modules": {
     "Pia.Sys.Posix": {
       "linux": "lib/Pia/Sys/Gen/x86_64_linux.pia",

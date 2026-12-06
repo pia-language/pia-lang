@@ -5463,11 +5463,17 @@ class Encoder {
   }
 
   // The model of `callee`'s theory that this `@target` function is
-  // compiled for, or "" outside one.
+  // compiled for, or "" outside one. A model's witness copy of a lemma or
+  // spec function (ADR 0036) stands in that model too: the contracts of
+  // the ordinary functions it calls still name the theory's constants,
+  // and a counterexample there must give them the model's values, or it
+  // is no counterexample to the program (#974).
   std::string targetModelOf(mlir::func::FuncOp callee) {
     if (!fn_)
       return "";
     auto target = fn_->getAttrOfType<mlir::StringAttr>("pia.target");
+    if (!target)
+      target = fn_->getAttrOfType<mlir::StringAttr>("pia.model");
     auto modelled = callee->getAttrOfType<mlir::StringAttr>("pia.modelled");
     if (!target || !modelled || target != modelled)
       return "";

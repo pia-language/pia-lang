@@ -1,0 +1,17 @@
+# Valgrind's client request headers, from Valgrind 3.22.0 (ADR 0117,
+# section 4): `cachegrind.h` (CACHEGRIND_START_INSTRUMENTATION and
+# CACHEGRIND_STOP_INSTRUMENTATION) and the `valgrind.h` it includes. Each
+# file states that a BSD-style licence applies to it alone; the rest of
+# Valgrind is GPL and is only run as a tool, never linked or vendored.
+# bench/micro/driver.cc includes them as <valgrind/cachegrind.h>.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "client_requests",
+    hdrs = [
+        "cachegrind.h",
+        "valgrind.h",
+    ],
+    include_prefix = "valgrind",
+    visibility = ["//bench:__subpackages__"],
+)

@@ -160,3 +160,22 @@ tier = "trend"
 
 [compiler.total_ms]
 tier = "trend"
+
+# Micro benchmarks (ADR 0117): per operation, in Pia, C++ and Rust. Pia's
+# instructions per operation gate at +5%, as ADR 0099 gates kernels; C++ and
+# Rust are the reference line and only report (`names`). The counts do not
+# jitter, so they ratchet at 1%.
+[micro.instructions_per_item]
+tier = "gate"
+threshold = 0.05
+ratchet = 0.01
+names = "*/pia/*"
+
+[micro.real_ns_per_item]
+tier = "trend"
+
+[micro.cpu_ns_per_item]
+tier = "trend"
+
+[micro.cv]
+tier = "report"

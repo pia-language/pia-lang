@@ -24,6 +24,10 @@ so that each number is one command on one stated machine:
   unit (`pia_link`), then the C compiler compiles the C harness and links.
 * other languages: each codegen benchmark's C, C++, Rust and Zig programs,
   compiled with bench/codegen/flags.bzl's flags, to an executable.
+* micro benchmarks (ADR 0117): each language's cases, built as bench/micro's
+  drivers link them, with the same flags: Pia's modules as above, C++ to an
+  object, Rust to a static library. The driver, Google Benchmark and its
+  link are the same for every language, so they are left out.
 
 Each command runs --runs times and the median is kept. Modules are built one
 at a time, each proved with --jobs solver threads; `serial` is the sum, the
@@ -366,6 +370,38 @@ def build_codegen(args, name, problem, config, work):
     return entry
 
 
+def build_micro(args, name, bench, config, work):
+    """The build times of one micro benchmark's cases (ADR 0117, section 5)."""
+    entry = {"programs": {}}
+    modules, deps = closure([bench["pia"]], config)
+    rows = build_pia(args, config, modules, deps, work, name)
+    t = totals(rows)
+    entry["programs"]["pia"] = {
+        "prove_s": t["prove_s"],
+        "front_end_s": t["front_end_s"],
+        "encode_s": t["encode_s"],
+        "codegen_s": t["codegen_s"],
+        "cold_s": t["serial_cold_s"],
+        "warm_s": t["serial_warm_s"],
+        "flags": "piac -O3 %s" % " ".join(PIAC_TARGET),
+    }
+    if "cpp" in bench:
+        extra = ["-std=c++20", "-c"]
+        cmd = [args.cxx] + C_OPTS + extra + ["-o", os.path.join(work, name + "_cpp.o"),
+                                             os.path.join(ROOT, bench["cpp"])]
+        entry["programs"]["cpp"] = {"cold_s": median_of(args.runs, lambda: timed(cmd)),
+                                    "flags": " ".join([os.path.basename(args.cxx)] + C_OPTS + extra)}
+    if "rust" in bench and args.rustc:
+        extra = ["--edition=2021", "--crate-type=staticlib"]
+        cmd = [args.rustc] + extra + RUST_OPTS + [
+            "-o", os.path.join(work, "lib" + name + "_rust.a"), os.path.join(ROOT, bench["rust"])]
+        entry["programs"]["rust"] = {"cold_s": median_of(args.runs, lambda: timed(cmd)),
+                                     "flags": " ".join(["rustc"] + extra + RUST_OPTS)}
+    for program, row in entry["programs"].items():
+        print("%s %s: %s" % (name, program, row), file=sys.stderr)
+    return entry
+
+
 def version(cmd):
     try:
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -429,6 +465,18 @@ def summary(report):
                     fmt(row.get("prove_s")), fmt(row.get("codegen_s")), fmt(row.get("link_s")),
                     fmt(row.get("warm_s", row["cold_s"])), fmt(row.get("run_s")), row["flags"]))
         lines.append("")
+    if report.get("micro"):
+        lines += ["| Micro benchmark | Cases | Clean build | Front end | Encoding | Proving "
+                  "| Code generation | Rebuild | Flags |",
+                  "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
+        for name, e in report["micro"].items():
+            for program, row in e["programs"].items():
+                lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | `%s` |" % (
+                    name, program, fmt(row["cold_s"]), fmt(row.get("front_end_s")),
+                    fmt(row.get("encode_s")), fmt(row.get("prove_s")),
+                    fmt(row.get("codegen_s")), fmt(row.get("warm_s", row["cold_s"])),
+                    row["flags"]))
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -454,6 +502,7 @@ def main():
                         help="build only this demo or problem (repeatable)")
     parser.add_argument("--no-demos", action="store_true")
     parser.add_argument("--no-codegen", action="store_true")
+    parser.add_argument("--no-micro", action="store_true")
     parser.add_argument("--lean-receipts",
                         help="a directory holding the .receipt files of tools/bench/"
                         "build_times.json's lean_receipts, from bazel build")
@@ -476,7 +525,7 @@ def main():
                   "cxx": version([args.cxx, "--version"]),
                   "rustc": version([args.rustc, "--version"]) if args.rustc else None,
                   "zig": ("zig " + version([args.zig, "version"])) if args.zig else None},
-        "demos": {}, "codegen": {},
+        "demos": {}, "codegen": {}, "micro": {},
     }
     failed = False
     with tempfile.TemporaryDirectory() as tmp:
@@ -509,6 +558,18 @@ def main():
                 os.makedirs(work)
                 try:
                     report["codegen"][name] = build_codegen(args, name, problem, config, work)
+                except RuntimeError as e:
+                    print("%s: %s" % (name, e), file=sys.stderr)
+                    failed = True
+                save(args, report)
+        if not args.no_micro:
+            for name, bench in config.get("micro", {}).items():
+                if args.only and name not in args.only:
+                    continue
+                work = os.path.join(tmp, "micro_" + name)
+                os.makedirs(work)
+                try:
+                    report["micro"][name] = build_micro(args, name, bench, config, work)
                 except RuntimeError as e:
                     print("%s: %s" % (name, e), file=sys.stderr)
                     failed = True
