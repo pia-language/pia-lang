@@ -249,3 +249,4 @@ nav:
       - adr/0112-core-tuples-and-multiple-results.md
       - adr/0113-count-the-clauses-z3-makes.md
       - adr/0115-proofs-keyed-by-their-queries.md
+      - adr/0116-micro-benchmarks-with-google-benchmark-and-pia-bench.md
