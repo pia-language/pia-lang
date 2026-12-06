@@ -53,9 +53,9 @@ interface Erases = sig
   let lemma one_pre : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (z : u32) -> (s : bool) -> unit
   let lemma one_up : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (z : u32) -> unit
   (** Erase z, which has at most one child: snip it, push it on the free list, mend the black heights. *)
-  let erase_one : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (z : u32) -> unit
+  let erase_one : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (z : u32) -> (h : u32) -> unit
   (** Erase z, which has two children: its successor y takes its place, keeping y's entry; z is pushed on the free list. *)
-  let erase_two : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (z : u32) -> unit
+  let erase_two : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (z : u32) -> (h : u32) -> unit
   (** An erase's count: one fewer, and there was one to take. *)
   let lemma cnt_er_upto : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (z : u32) -> (m : u32) -> unit
   let lemma cnt_er : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (z : u32) -> unit
@@ -68,7 +68,26 @@ interface Erases = sig
   let lemma not_held : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (x : k) -> unit
   (** After erasing the node holding x. *)
   let lemma er_post : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (z : u32) -> (x : k) -> unit
-  (** Erase x: if a key equivalent to it is held, cut its node out of the tree and push it on the free list, restoring the black heights, and return true; else change nothing and return false. Every other node keeps its entry, so spots stay valid. *)
+  let spec nbooks : (k : type) -> (v : type) -> (r : region) -> (t : Pia.Mem.RbTree.tree k v r) -> bool
+  let lemma segc_er : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (s : usize) -> unit
+  let lemma ter_one : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (bb : int{1..16}) -> (h : usize) -> (z : u32) -> (s : usize) -> unit
+  let lemma ter_upto : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (bb : int{1..16}) -> (h : usize) -> (z : u32) -> (m : usize) -> unit
+  let lemma tal_er : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (bb : int{1..16}) -> (h : usize) -> (z : u32) -> unit
+  let lemma hd_er : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{1..16}) -> (h : usize) -> (z : u32) -> (S : u32) -> (s : usize) -> unit
+  let lemma low_er : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{1..16}) -> (h : usize) -> (z : u32) -> (S : u32) -> (low : u32) -> (m : u32) -> unit
+  let book : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (spec a : Pia.Mem.RbTree.shape k v) -> (z : u32) -> unit
+  let lemma cnt_zero : (k : type) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (m : u32) -> (n : u32) -> unit
+  let lemma cut_eq : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> unit
+  let lemma top_seg : (top : u32) -> (bb : int{1..16}) -> (h : usize) -> unit
+    requires h >= 1 && h <= 65536
+    requires ((h - 1) << bb) + 2 <= top && top <= h << bb
+    ensures (top - 1) >> bb = h - 1
+    ensures ((top - 1) >> bb) << bb = (h - 1) << bb
+  let lemma low_cut : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (bb : int{1..16}) -> (h : usize) -> (low : u32) -> (m : u32) -> unit
+  let trim_one : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> unit
+  let give_back : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> unit
+  let lemma keep_lv : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (x : k) -> (z : u32) -> unit
+  (** Erase x: if a key equivalent to it is held, cut its node out of the tree and push it on the free list of its segment, restoring the black heights, give back every empty segment above the live nodes, and return true; else change nothing and return false. Every other node keeps its entry, so spots stay valid. *)
   let erase : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (x : k) -> bool
 end
 
@@ -178,7 +197,7 @@ let two_snip (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : 
   requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
   requires z < t.top
   requires (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).live && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).left <> 0 && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).right <> 0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures y < old t.top && y <> z && z < old t.top
   ensures (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } y).live
   ensures Pia.Mem.RbRename.rn_pre<k, v> { view = t.view; top = t.top; root = t.root } z y (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } y).key (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } y).val q s
@@ -231,12 +250,13 @@ let lemma one_up (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.R
 
 (* Erase z, which has at most one child: snip it, push it on the free
    list, mend the black heights. *)
-let erase_one (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (z : u32) : unit
-  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<k, v> { view = t.view; top = t.top; root = t.root } t.free
+let erase_one (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (z : u32) (h : u32) : unit
+  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
   requires z < t.top
   requires (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).live && ((Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).left = 0 || (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).right = 0)
-  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<k, v> { view = t.view; top = t.top; root = t.root } t.free
-  ensures t.free = z && t.top = old t.top && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
+  ensures t.top = old t.top && t.len = old t.len && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits
+  ensures Pia.Mem.RbSnip.pushed<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).left = h
   ensures Pia.Mem.RbRename.erased<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z
 = one_up<k, v> { view = t.view; top = t.top; root = t.root } z;
   Pia.Mem.RbTree.is_at t z;
@@ -245,31 +265,28 @@ let erase_one (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t :
   let p = cz.up in
   let s = if p <> 0 then (Pia.Mem.RbTree.is_at t p; (Pia.Mem.Segments.get t.g p).right = z) else false in
   one_pre<k, v> { view = t.view; top = t.top; root = t.root } z s;
-  let h = t.free in
   let q = if cz.red = false && c = 0 then p else 0 in
   Pia.Mem.RbSnip.cut t z c p s h;
   Pia.Mem.RbSnip.snip_ok<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z c p s h;
   Pia.Mem.RbRename.er_snip<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z;
   let spec w1 : [Pia.Mem.RbTree.node k v; 4294967296] = Pia.Mem.RbRename.snap t.view in
   let r1 = t.root in
-  t.free <- z;
   Pia.Mem.RbFix.erase_fix t q s;
   Pia.Mem.RbRename.er_fix<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = w1; top = t.top; root = r1 } { view = t.view; top = t.top; root = t.root } z;
   Pia.Mem.RbSnip.pushed_sd<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = w1; top = t.top; root = r1 } { view = t.view; top = t.top; root = t.root } z;
-  Pia.Mem.RbSnip.fl_push<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z h;
   uniq_entries<k, v> { view = w1; top = t.top; root = r1 } { view = t.view; top = t.top; root = t.root }
 
 (* Erase z, which has two children: its successor y takes its place,
    keeping y's entry; z is pushed on the free list. *)
-let erase_two (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (z : u32) : unit
-  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<k, v> { view = t.view; top = t.top; root = t.root } t.free
+let erase_two (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (z : u32) (h : u32) : unit
+  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
   requires z < t.top
   requires (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).live && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).left <> 0 && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).right <> 0
-  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<k, v> { view = t.view; top = t.top; root = t.root } t.free
-  ensures t.free = z && t.top = old t.top && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
+  ensures t.top = old t.top && t.len = old t.len && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits
+  ensures Pia.Mem.RbSnip.pushed<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).left = h
   ensures Pia.Mem.RbRename.erased<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z
-= let h = t.free in
-  Pia.Mem.RbTree.each<k, v> { view = t.view; top = t.top; root = t.root } 0;
+= Pia.Mem.RbTree.each<k, v> { view = t.view; top = t.top; root = t.root } 0;
   let y, q, s = two_snip t z in
   let spec w1 : [Pia.Mem.RbTree.node k v; 4294967296] = Pia.Mem.RbRename.snap t.view in
   let r1 = t.root in
@@ -281,11 +298,9 @@ let erase_two (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t :
   Pia.Mem.RbRename.er_two<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = w1; top = t.top; root = r1 } { view = t.view; top = t.top; root = t.root } z y;
   let spec w2 : [Pia.Mem.RbTree.node k v; 4294967296] = Pia.Mem.RbRename.snap t.view in
   let r2 = t.root in
-  t.free <- z;
   Pia.Mem.RbFix.erase_fix t (if q = z then y else q) s;
   Pia.Mem.RbRename.er_fix<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = w2; top = t.top; root = r2 } { view = t.view; top = t.top; root = t.root } z;
   Pia.Mem.RbSnip.pushed_sd<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = w2; top = t.top; root = r2 } { view = t.view; top = t.top; root = t.root } z;
-  Pia.Mem.RbSnip.fl_push<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z h;
   uniq_entries<k, v> { view = w2; top = t.top; root = r2 } { view = t.view; top = t.top; root = t.root }
 
 (* An erase's count: one fewer, and there was one to take. *)
@@ -312,8 +327,6 @@ let lemma len_er (k : type) (v : type) (l0 : usize) (a : Pia.Mem.RbTree.shape k 
 = cnt_er a b z
 
 let lemma len_dec2 (l0 : usize) (l1 : usize) (c0 : int) (c1 : int) : unit
-  requires l0 = c0 && c1 = c0 - 1 && l0 >= 1 && l1 = l0 - 1
-  ensures l1 = c1
 = ()
 
 (* Nothing held is equivalent to a key not held. *)
@@ -337,21 +350,269 @@ let lemma er_post (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.
 = Pia.Mem.RbRename.holds_er a b z x;
   Pia.Mem.RbInsert.holds_at a z x
 
+(* ---- Giving the erased node back to its segment, and empty segments
+   back to the heap. ---- *)
+
+(* The books as insert keeps them, but the last segment may be empty. *)
+let spec nbooks (k : type) (v : type) (r : region) (t : Pia.Mem.RbTree.tree k v r) : bool =
+  if Pia.Mem.RbTree.ids<k, v> { view = t.view; top = t.top; root = t.root } then (if t.g.held <= 65536 then (if t.g.held >= 1 then
+    t.g.bits >= 1 && ((t.g.held - 1) << t.g.bits) + 2 <= t.top && t.top <= t.g.held << t.g.bits
+    && Pia.Mem.RbLink.fl<k, v> { view = t.view; top = t.top; root = t.root } t.g.bits && Pia.Mem.RbInsert.tal<k, v> { view = t.view; top = t.top; root = t.root } t.g.bits t.g.held 0 0 && Pia.Mem.RbInsert.lowok<k, v> { view = t.view; top = t.top; root = t.root } t.g.bits t.g.held t.low
+  else false) else false) else false
+
+(* An erase of z takes one from its segment's live count. *)
+let lemma segc_er (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (s : usize) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbRename.erased a b z
+  requires s < 65536 && (s << bb) <= a.top
+  ensures Pia.Mem.RbInsert.segc b bb s = Pia.Mem.RbInsert.segc a bb s - (if Pia.Mem.Segments.seg bb z = s then 1 else 0)
+  ensures Pia.Mem.RbInsert.segc b bb s >= 0
+= Pia.Mem.RbRename.er_at a b z 0;
+  Pia.Mem.RbInsert.seg_bounds bb s;
+  Pia.Mem.RbInsert.seg_in bb s z;
+  Pia.Mem.RbInsert.segc_is a bb s;
+  Pia.Mem.RbInsert.segc_is b bb s;
+  cnt_er_upto a b z (s << bb);
+  cnt_er_upto a b z (Pia.Mem.RbInsert.ends a ((s + 1) << bb))
+
+(* After an erase that pushed z, segment s's books count its live nodes,
+   and one more at z's segment. *)
+let lemma ter_one (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (bb : int{1..16}) (h : usize) (z : u32) (s : usize) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbInsert.tal a bb h 0 0 && Pia.Mem.RbLink.fl a bb
+  requires Pia.Mem.RbRename.erased a b z && Pia.Mem.RbSnip.pushed a b z
+  requires s < h
+  ensures Pia.Mem.RbInsert.tk b bb s (if s = Pia.Mem.Segments.seg bb z then 1 else 0)
+= Pia.Mem.RbInsert.tal_at a bb h 0 0 s;
+  Pia.Mem.RbLink.bk_is bb s;
+  Pia.Mem.RbLink.off0 bb;
+  Pia.Mem.RbLink.bk_dead a bb (Pia.Mem.RbLink.bk bb s);
+  Pia.Mem.RbRename.er_at a b z 0;
+  Pia.Mem.RbSnip.pushed_at a b z (Pia.Mem.RbLink.bk bb s);
+  segc_er a b bb z s;
+  Pia.Mem.RbInsert.mk_tk b bb s (if s = Pia.Mem.Segments.seg bb z then 1 else 0)
+
+let lemma ter_upto (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (bb : int{1..16}) (h : usize) (z : u32) (m : usize) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbInsert.tal a bb h 0 0 && Pia.Mem.RbLink.fl a bb
+  requires Pia.Mem.RbRename.erased a b z && Pia.Mem.RbSnip.pushed a b z
+  requires m <= h
+  ensures forall (s in 0 .. m). Pia.Mem.RbInsert.tk b bb s (if s = Pia.Mem.Segments.seg bb z then 1 else 0)
+  decreases m
+= if m = 0 then () else (ter_upto a b bb h z (m - 1); ter_one a b bb h z (m - 1))
+
+let lemma tal_er (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (bb : int{1..16}) (h : usize) (z : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbInsert.tal a bb h 0 0 && Pia.Mem.RbLink.fl a bb
+  requires Pia.Mem.RbRename.erased a b z && Pia.Mem.RbSnip.pushed a b z
+  ensures Pia.Mem.RbInsert.tal b bb h (Pia.Mem.Segments.seg bb z) 1
+= Pia.Mem.RbInsert.tal_h a bb h 0 0;
+  ter_upto a b bb h z h;
+  Pia.Mem.RbInsert.mk_tal b bb h (Pia.Mem.Segments.seg bb z) 1
+
+(* After the push, the books of a segment other than z's keep the head
+   of its list. *)
+let lemma hd_er (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{1..16}) (h : usize) (z : u32) (S : u32) (s : usize) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c && Pia.Mem.RbInsert.tal a bb h 0 0 && Pia.Mem.RbLink.fl a bb && Pia.Mem.RbSnip.pushed a b z
+  requires a.top = b.top && c.top = b.top && S < c.top
+  requires forall (i in 0 .. c.top). i <> S ==> Pia.Mem.RbTree.nd c i = Pia.Mem.RbTree.nd b i
+  requires Pia.Mem.Segments.seg bb z < 65536
+  requires S = Pia.Mem.RbLink.bk bb (Pia.Mem.Segments.seg bb z)
+  requires s < h && s <> Pia.Mem.Segments.seg bb z
+  ensures Pia.Mem.RbLink.head c bb s = Pia.Mem.RbLink.head a bb s
+= Pia.Mem.RbInsert.tal_at a bb h 0 0 s;
+  Pia.Mem.RbLink.bk_is bb s;
+  Pia.Mem.RbLink.bk_is bb (Pia.Mem.Segments.seg bb z);
+  Pia.Mem.RbLink.off0 bb;
+  Pia.Mem.RbLink.bk_dead a bb (Pia.Mem.RbLink.bk bb s);
+  Pia.Mem.RbSnip.pushed_at a b z (Pia.Mem.RbLink.bk bb s);
+  Pia.Mem.RbInsert.nd_same b c c.top S (Pia.Mem.RbLink.bk bb s)
+
+let lemma low_er (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{1..16}) (h : usize) (z : u32) (S : u32) (low : u32) (m : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c && Pia.Mem.RbInsert.tal a bb h 0 0 && Pia.Mem.RbLink.fl a bb && Pia.Mem.RbSnip.pushed a b z
+  requires a.top = b.top && c.top = b.top && S < c.top
+  requires forall (i in 0 .. c.top). i <> S ==> Pia.Mem.RbTree.nd c i = Pia.Mem.RbTree.nd b i
+  requires Pia.Mem.Segments.seg bb z < 65536
+  requires S = Pia.Mem.RbLink.bk bb (Pia.Mem.Segments.seg bb z)
+  requires Pia.Mem.RbInsert.lowok a bb h low
+  requires m <= low && m <= Pia.Mem.Segments.seg bb z
+  ensures forall (s in 0 .. m). Pia.Mem.RbLink.head c bb s = 0
+  decreases m
+= if m = 0 then ()
+  else (low_er a b c bb h z S low (m - 1);
+        Pia.Mem.RbInsert.low_at a bb h low;
+        hd_er a b c bb h z S (m - 1))
+
+(* Push erased z on its segment's free list: the segment's books link z
+   and count one fewer, and low comes down to z's segment. a is the tree
+   before the erase. *)
+let book (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (spec a : Pia.Mem.RbTree.shape k v) (z : u32) : unit
+  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
+  requires Pia.Mem.RbTree.ids a && a.top = t.top
+  requires t.g.bits >= 1 && t.g.held >= 1 && t.g.held <= 65536 && t.top <= t.g.held << t.g.bits
+  requires Pia.Mem.RbLink.fl a t.g.bits && Pia.Mem.RbInsert.tal a t.g.bits t.g.held 0 0 && Pia.Mem.RbInsert.lowok a t.g.bits t.g.held t.low
+  requires Pia.Mem.RbRename.erased<k, v> a { view = t.view; top = t.top; root = t.root } z && Pia.Mem.RbSnip.pushed<k, v> a { view = t.view; top = t.top; root = t.root } z
+  requires z < t.top
+  requires (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).left = Pia.Mem.RbLink.head a t.g.bits (Pia.Mem.Segments.seg t.g.bits z)
+  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
+  ensures t.top = old t.top && t.root = old t.root && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
+  ensures Pia.Mem.RbLink.fl<k, v> { view = t.view; top = t.top; root = t.root } t.g.bits && Pia.Mem.RbInsert.tal<k, v> { view = t.view; top = t.top; root = t.root } t.g.bits t.g.held 0 0 && Pia.Mem.RbInsert.lowok<k, v> { view = t.view; top = t.top; root = t.root } t.g.bits t.g.held t.low
+  ensures Pia.Mem.RbInsert.lv<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root }
+  ensures Pia.Mem.RbInsert.cnt<k, v> { view = t.view; top = t.top; root = t.root } t.top = Pia.Mem.RbInsert.cnt<k, v> { view = old (t.view); top = old t.top; root = old t.root } (old t.top)
+= let bb : int{1..16} = t.g.bits in
+  let h = t.g.held in
+  Pia.Mem.RbRename.er_at<k, v> a { view = t.view; top = t.top; root = t.root } z 0;
+  Pia.Mem.RbLink.seg_lt bb h z;
+  let s32 : u32 = z >> bb in
+  Pia.Mem.Segments.pos bb z;
+  assert (s32 = Pia.Mem.Segments.seg bb z);
+  Pia.Mem.RbInsert.tal_at a bb h 0 0 s32;
+  let S : u32 = (s32 << bb) + 1 in
+  assert (S = Pia.Mem.RbLink.bk bb s32);
+  Pia.Mem.RbLink.bk_is bb s32;
+  Pia.Mem.RbLink.off0 bb;
+  Pia.Mem.RbLink.bk_dead a bb S;
+  Pia.Mem.RbSnip.pushed_at<k, v> a { view = t.view; top = t.top; root = t.root } z S;
+  tal_er<k, v> a { view = t.view; top = t.top; root = t.root } bb h z;
+  Pia.Mem.RbInsert.tal_at<k, v> { view = t.view; top = t.top; root = t.root } bb h s32 1 s32;
+  segc_er<k, v> a { view = t.view; top = t.top; root = t.root } bb z s32;
+  Pia.Mem.RbTree.is_at t S;
+  Pia.Mem.RbTree.nd_is<k, v> { view = t.view; top = t.top; root = t.root } S;
+  Pia.Mem.RbInsert.bump_at t S z false;
+  Pia.Mem.RbInsert.tal_wr<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } bb h s32 1 S false;
+  Pia.Mem.RbInsert.tal_zero<k, v> { view = t.view; top = t.top; root = t.root } bb h s32 0;
+  Pia.Mem.RbSnip.mk_pprem<k, v> a { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } bb z S;
+  Pia.Mem.RbSnip.fl_push<k, v> a { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } bb z S;
+  let lo0 = t.low in
+  (if s32 < lo0 then t.low <- s32 else ());
+  low_er<k, v> a { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } bb h z S lo0 t.low;
+  Pia.Mem.RbInsert.mk_low<k, v> { view = t.view; top = t.top; root = t.root } bb h t.low
+
+(* Ids from m to n hold no live node when the count does not grow. *)
+let lemma cnt_zero (k : type) (v : type) (t : Pia.Mem.RbTree.shape k v) (m : u32) (n : u32) : unit
+  requires Pia.Mem.RbTree.ids t && m <= n && n <= t.top
+  requires Pia.Mem.RbInsert.cnt t n = Pia.Mem.RbInsert.cnt t m
+  ensures forall (i in 0 .. t.top). i >= m && i < n ==> (Pia.Mem.RbTree.nd t i).live = false
+  decreases n
+= Pia.Mem.RbInsert.cnt_step t n;
+  if n = m then ()
+  else (Pia.Mem.RbInsert.cnt_le t m (n - 1); cnt_zero t m (n - 1))
+
+(* Below a lower top, a shape with the same view has the same nodes. *)
+let lemma cut_eq (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && b.view = a.view && b.top <= a.top
+  ensures forall (j in 0 .. b.top). Pia.Mem.RbTree.nd b j = Pia.Mem.RbTree.nd a j
+  with Pia.Mem.RbTree.nd
+= ()
+
+(* The top and the held segments: the top's segment is the last. *)
+let lemma top_seg (top : u32) (bb : int{1..16}) (h : usize) : unit
+= ()
+
+(* Heads below low are still nil after the cut. *)
+let lemma low_cut (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (bb : int{1..16}) (h : usize) (low : u32) (m : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbInsert.tal a bb h 0 0 && Pia.Mem.RbInsert.lowok a bb h low
+  requires h >= 1 && b.top = (h - 1) << bb
+  requires forall (j in 0 .. b.top). Pia.Mem.RbTree.nd b j = Pia.Mem.RbTree.nd a j
+  requires m <= low && m + 1 <= h - 1
+  ensures forall (s in 0 .. m). Pia.Mem.RbLink.head b bb s = 0
+  decreases m
+= if m = 0 then ()
+  else (low_cut a b bb h low (m - 1);
+        Pia.Mem.RbInsert.low_at a bb h low;
+        Pia.Mem.RbInsert.tal_at a bb h 0 0 (m - 1);
+        Pia.Mem.RbInsert.seg_bounds bb (m - 1);
+        Pia.Mem.RbInsert.shl_mono bb m (h - 1))
+
+(* Give the highest segment back: it holds no live node. *)
+let trim_one (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) : unit
+  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root } && nbooks t
+  requires t.g.held >= 2
+  requires if Pia.Mem.RbLink.bk t.g.bits (t.g.held - 1) < t.top then (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } (Pia.Mem.RbLink.bk t.g.bits (t.g.held - 1))).right = 0 else false
+  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root } && nbooks t
+  ensures t.g.held = old t.g.held - 1 && t.g.bits = old t.g.bits && t.len = old t.len && t.root = old t.root && t.top < old t.top
+  ensures Pia.Mem.RbInsert.lv<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root }
+  with Pia.Mem.RbTree.held
+= let bb : int{1..16} = t.g.bits in
+  let h = t.g.held in
+  top_seg t.top bb h;
+  let B : u32 = ((t.top - 1) >> bb) << bb in
+  Pia.Mem.RbInsert.tal_at<k, v> { view = t.view; top = t.top; root = t.root } bb h 0 0 (h - 1);
+  Pia.Mem.RbInsert.seg_bounds bb (h - 1);
+  Pia.Mem.RbInsert.segc_is<k, v> { view = t.view; top = t.top; root = t.root } bb (h - 1);
+  cnt_zero<k, v> { view = t.view; top = t.top; root = t.root } B t.top;
+  assert (t.root < B);
+  cut_eq<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = B; root = t.root };
+  Pia.Mem.RbInsert.mk_lv<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = B; root = t.root };
+  Pia.Mem.RbLink.fl_trim<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = B; root = t.root } bb (h - 1);
+  Pia.Mem.RbInsert.tal_cut<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = B; root = t.root } bb h 0 0 (h - 1);
+  Pia.Mem.RbInsert.lv_ok<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = B; root = t.root };
+  Pia.Mem.RbInsert.lv_uniq<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = B; root = t.root };
+  Pia.Mem.RbInsert.low_at<k, v> { view = t.view; top = t.top; root = t.root } bb h t.low;
+  let hb : u32 = B >> bb in
+  (if t.low + 1 >= hb then t.low <- hb - 1 else ());
+  low_cut<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = B; root = t.root } bb h (old t.low) t.low;
+  Pia.Mem.RbInsert.mk_low<k, v> { view = t.view; top = B; root = t.root } bb (h - 1) t.low;
+  Pia.Mem.RbInsert.one_shl bb;
+  Pia.Mem.RbInsert.seg_bounds bb (h - 2);
+  t.top <- B;
+  Pia.Mem.Segments.shrink t.g
+
+(* Give back every empty segment above the live nodes, highest first,
+   keeping at least one. *)
+let give_back (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) : unit
+  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root } && nbooks t
+  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbInsert.books t
+  ensures Pia.Mem.RbInsert.lv<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } && t.len = old t.len && t.g.bits = old t.g.bits && t.root = old t.root && t.top <= old t.top && t.g.held <= old t.g.held
+  decreases t.g.held
+= if t.g.held < 2 then
+    (Pia.Mem.RbInsert.mk_lv<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root };
+     Pia.Mem.RbInsert.mk_top<k, v> { view = t.view; top = t.top; root = t.root } t.g.bits t.g.held)
+  else
+    (let bb : int{1..16} = t.g.bits in
+     let h = t.g.held in
+     top_seg t.top bb h;
+     Pia.Mem.RbInsert.tal_at<k, v> { view = t.view; top = t.top; root = t.root } bb h 0 0 (h - 1);
+     let S : u32 = (((t.top - 1) >> bb) << bb) + 1 in
+     assert (S = Pia.Mem.RbLink.bk bb (h - 1));
+     Pia.Mem.RbTree.is_at t S;
+     Pia.Mem.RbTree.nd_is<k, v> { view = t.view; top = t.top; root = t.root } S;
+     if (Pia.Mem.Segments.get t.g S).right = 0 then
+       (trim_one t;
+        let spec w1 : [Pia.Mem.RbTree.node k v; 4294967296] = Pia.Mem.RbRename.snap t.view in
+        let r1 = t.root in
+        let tp1 = t.top in
+        give_back t;
+        Pia.Mem.RbInsert.lv_trans<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = w1; top = tp1; root = r1 } { view = t.view; top = t.top; root = t.root })
+     else
+       (Pia.Mem.RbInsert.mk_lv<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root };
+        Pia.Mem.RbInsert.mk_top<k, v> { view = t.view; top = t.top; root = t.root } bb h))
+
+(* What a later lv keeps of an erase: every other live node, and z dead
+   or given back. *)
+let lemma keep_lv (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (x : k) (z : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c && a.top = b.top && Pia.Mem.RbInsert.lv b c
+  requires forall (i in 0 .. a.top). (Pia.Mem.RbTree.nd a i).live && Pia.Mem.Map.equiv (Pia.Mem.RbTree.nd a i).key x = false ==> (Pia.Mem.RbTree.nd b i).live && (Pia.Mem.RbTree.nd b i).key = (Pia.Mem.RbTree.nd a i).key && (Pia.Mem.RbTree.nd b i).val = (Pia.Mem.RbTree.nd a i).val
+  requires z < b.top
+  requires (Pia.Mem.RbTree.nd b z).live = false
+  ensures forall (i in 0 .. a.top). (Pia.Mem.RbTree.nd a i).live && Pia.Mem.Map.equiv (Pia.Mem.RbTree.nd a i).key x = false ==> (if i < c.top then (Pia.Mem.RbTree.nd c i).live && (Pia.Mem.RbTree.nd c i).key = (Pia.Mem.RbTree.nd a i).key && (Pia.Mem.RbTree.nd c i).val = (Pia.Mem.RbTree.nd a i).val else false)
+  ensures if z < c.top then (Pia.Mem.RbTree.nd c z).live = false else true
+  with Pia.Mem.RbInsert.lv
+= ()
+
+
 (* Erase x: if a key equivalent to it is held, cut its node out of the
-   tree and push it on the free list, restoring the black heights, and
-   return true; else change nothing and return false. Every other node
-   keeps its entry, so spots stay valid. *)
+   tree, restoring the black heights, push it on its segment's free list,
+   give back every empty segment above the live nodes, and return true;
+   else change nothing and return false. Every other node keeps its id and
+   entry, so spots stay valid. *)
 let erase (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (x : k) : bool
-  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<k, v> { view = t.view; top = t.top; root = t.root } t.free && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
+  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbInsert.books<k, v> t && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbInsert.counted t
-  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<k, v> { view = t.view; top = t.top; root = t.root } t.free && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
+  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbInsert.books<k, v> t && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbInsert.counted t
-  ensures t.top = old t.top
+  ensures t.top <= old t.top && t.g.bits = old t.g.bits && t.g.held <= old t.g.held
   ensures result = Pia.Mem.RbTree.holds<k, v> { view = old (t.view); top = old t.top; root = old t.root } x
   ensures forall (w : k). Pia.Mem.RbTree.holds<k, v> { view = t.view; top = t.top; root = t.root } w = (Pia.Mem.RbTree.holds<k, v> { view = old (t.view); top = old t.top; root = old t.root } w && Pia.Mem.Map.equiv x w = false)
-  ensures forall (i in 0 .. old t.top). (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).live && Pia.Mem.Map.equiv (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).key x = false ==> (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } i).live && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } i).key = (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).key && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } i).val = (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).val
-  ensures result ==> t.free < t.top && (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } t.free).live && Pia.Mem.Map.equiv (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } t.free).key x && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } t.free).live = false
-  ensures result ==> (forall (i in 0 .. old t.top). (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).live && Pia.Mem.Map.equiv (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).key x ==> i = t.free)
+  ensures forall (i in 0 .. old t.top). (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).live && Pia.Mem.Map.equiv (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).key x = false ==> (if i < t.top then (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } i).live && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } i).key = (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).key && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } i).val = (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).val else false)
+  ensures result ==> (if t.freed < old t.top then (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } t.freed).live && Pia.Mem.Map.equiv (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } t.freed).key x && (if t.freed < t.top then (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } t.freed).live = false else true) else false)
+  ensures result ==> (forall (i in 0 .. old t.top). (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).live && Pia.Mem.Map.equiv (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } i).key x ==> i = t.freed)
   ensures t.len = (if result then old t.len - 1 else old t.len)
 = let z = Pia.Mem.RbTree.find t x in
   if z = 0 then
@@ -359,13 +620,40 @@ let erase (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : ino
      false)
   else
     (Pia.Mem.RbTree.is_at t z;
+     let bb : int{1..16} = t.g.bits in
+     let h = t.g.held in
+     Pia.Mem.RbLink.seg_lt bb h z;
+     let s32 : u32 = z >> bb in
+     Pia.Mem.Segments.pos bb z;
+     assert (s32 = Pia.Mem.Segments.seg bb z);
+     Pia.Mem.RbInsert.tal_at<k, v> { view = t.view; top = t.top; root = t.root } bb h 0 0 s32;
+     let S : u32 = (s32 << bb) + 1 in
+     assert (S = Pia.Mem.RbLink.bk bb s32);
+     Pia.Mem.RbTree.is_at t S;
+     Pia.Mem.RbTree.nd_is<k, v> { view = t.view; top = t.top; root = t.root } S;
+     let h0 = (Pia.Mem.Segments.get t.g S).left in
+     assert (h0 = Pia.Mem.RbLink.head<k, v> { view = t.view; top = t.top; root = t.root } bb s32);
      let cz = Pia.Mem.Segments.get t.g z in
-     (if cz.left = 0 || cz.right = 0 then erase_one t z else erase_two t z);
+     (if cz.left = 0 || cz.right = 0 then erase_one t z h0 else erase_two t z h0);
      er_post<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z x;
      len_er<k, v> (old t.len) { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z;
+     let spec w1 : [Pia.Mem.RbTree.node k v; 4294967296] = Pia.Mem.RbRename.snap t.view in
+     let r1 = t.root in
+     let tp1 = t.top in
+     book t { view = old (t.view); top = old t.top; root = old t.root } z;
+     let spec w2 : [Pia.Mem.RbTree.node k v; 4294967296] = Pia.Mem.RbRename.snap t.view in
+     let r2 = t.root in
+     let tp2 = t.top in
+     give_back t;
+     Pia.Mem.RbInsert.lv_trans<k, v> { view = w1; top = tp1; root = r1 } { view = w2; top = tp2; root = r2 } { view = t.view; top = t.top; root = t.root };
+     keep_lv<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = w1; top = tp1; root = r1 } { view = t.view; top = t.top; root = t.root } x z;
+     Pia.Mem.RbInsert.lv_holds<k, v> { view = w1; top = tp1; root = r1 } { view = t.view; top = t.top; root = t.root };
+     Pia.Mem.RbInsert.lv_cnt_top<k, v> { view = w1; top = tp1; root = r1 } { view = t.view; top = t.top; root = t.root };
+     t.freed <- z;
      assert (t.len = old t.len);
      let l0 = t.len in
      t.len <- l0 - 1;
      len_dec2 l0 t.len (Pia.Mem.RbInsert.cnt<k, v> { view = old (t.view); top = old t.top; root = old t.root } (old t.top)) (Pia.Mem.RbInsert.cnt<k, v> { view = t.view; top = t.top; root = t.root } t.top);
      assert (Pia.Mem.RbInsert.counted t);
      true)
+

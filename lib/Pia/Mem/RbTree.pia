@@ -34,14 +34,14 @@ import Pia.Mem.Map.Maps
 import Pia.Mem.Segments.Segmented
 
 interface RbTrees = sig
-  (** A node as the segments hold it: its entry, its children and parent (0 is nil) and its colour. A free node is on the free list through `left`. *)
+  (** A node as the segments hold it: its entry, its children and parent (0 is nil) and its colour. A free node is on its segment's free list through `left`; a segment's books, at its offset 1, hold the list's head in `left` and the segment's live count in `right`. *)
   let cell = let (k : type) (v : type) => type { key : k; val : v; left : u32; right : u32; up : u32; red : bool }
   (** A node as the proofs see it: its cell's fields, its key range (lo to hi, open at an end when lop or hip), its black height and whether it is live. Only spec state holds one, so its black height is an unbounded int and raising it is never an overflow. *)
   let node = let (k : type) (v : type) => type { key : k; val : v; left : u32; right : u32; up : u32; red : bool; lo : k; lop : bool; hi : k; hip : bool; bh : int; live : bool }
   (** Cell c is node n's stored part. *)
   let spec fits : (k : type) -> (v : type) -> (c : cell k v) -> (n : node k v) -> bool
-  (** Ids 1 .. top - 1 have been used; free heads the free list; len live nodes; view is, in spec state, every node (coupled says it is what the segments hold). *)
-  let tree = let (k : type) (v : type) (r : region) => type { g : Pia.Mem.Segments.segs (cell k v) r; root : u32; top : u32; free : u32; len : usize; spec view : [node k v; 4294967296] } @linear
+  (** Ids 1 .. top - 1 have been used; no segment below low has a free node; len live nodes; freed, in spec state, is the node the last erase freed; view is, in spec state, every node (coupled says it is what the segments hold). *)
+  let tree = let (k : type) (v : type) (r : region) => type { g : Pia.Mem.Segments.segs (cell k v) r; root : u32; top : u32; low : u32; len : usize; spec freed : u32; spec view : [node k v; 4294967296] } @linear
   (** What the proofs see of a tree: its nodes, as a spec array the code keeps equal to the segments (coupled), its top and its root. A shape is a plain value, so a proof can hold the tree as it was and as it is. *)
   let shape = let (k : type) (v : type) => type { spec view : [node k v; 4294967296]; spec top : u32; spec root : u32 }
   (** Some id is used, and the root is one of them. *)
@@ -50,7 +50,7 @@ interface RbTrees = sig
   let spec nd : (k : type) -> (v : type) -> (t : shape k v) -> (i : u32) -> node k v @opaque
   (** The segments hold the tree's nodes: ids 0 .. top - 1 are inside them and each is the node the view says. *)
   let spec held : (k : type) -> (v : type) -> (r : region) -> (g : Pia.Mem.Segments.segs (cell k v) r) -> (w : [node k v; 4294967296]) -> (top : u32) -> bool @opaque
-  (** The tree's segments hold its view, and its root and free list are ids. *)
+  (** The tree's segments hold its view, and its root and low are below top. *)
   let spec coupled : (k : type) -> (v : type) -> (r : region) -> (t : tree k v r) -> bool
   (** Reading node i from the segments reads the view. *)
   let lemma is_at : (k : type) -> (v : type) -> (r : region) -> (t : tree k v r) -> (i : u32) -> unit
@@ -140,7 +140,9 @@ interface RbTrees = sig
 end
 
 (* A node as the segments hold it: its entry, its children and parent (0
-   is nil) and its colour. A free node is on the free list through `left`. *)
+   is nil) and its colour. A free node is on its segment's free list
+   through `left`; a segment's books, at its offset 1, hold the list's
+   head in `left` and the segment's live count in `right`. *)
 let cell = let (k : type) (v : type) => type { key : k; val : v; left : u32; right : u32; up : u32; red : bool }
 
 (* A node as the proofs see it: its cell's fields, its key range (lo to
@@ -153,10 +155,11 @@ let node = let (k : type) (v : type) => type { key : k; val : v; left : u32; rig
 let spec fits (k : type) (v : type) (c : cell k v) (n : node k v) : bool =
   c.key = n.key && c.val = n.val && c.left = n.left && c.right = n.right && c.up = n.up && c.red = n.red
 
-(* Ids 1 .. top - 1 have been used; free heads the free list; len live
-   nodes; view is, in spec state, every node (coupled says it is what the
-   segments hold). *)
-let tree = let (k : type) (v : type) (r : region) => type { g : Pia.Mem.Segments.segs (cell k v) r; root : u32; top : u32; free : u32; len : usize; spec view : [node k v; 4294967296] } @linear
+(* Ids 1 .. top - 1 have been used; no segment below low has a free node
+   (a hint, so a take scans from there); len live nodes; freed, in spec
+   state, is the node the last erase freed; view is, in spec state, every
+   node (coupled says it is what the segments hold). *)
+let tree = let (k : type) (v : type) (r : region) => type { g : Pia.Mem.Segments.segs (cell k v) r; root : u32; top : u32; low : u32; len : usize; spec freed : u32; spec view : [node k v; 4294967296] } @linear
 
 (* What the proofs see of a tree: its nodes, as a spec array the code keeps
    equal to the segments (coupled), its top and its root. A shape is a plain
@@ -180,14 +183,14 @@ let spec held (k : type) (v : type) (r : region) (g : Pia.Mem.Segments.segs (cel
     (if top <= Pia.Mem.Segments.cap g then top >= 1 && (forall (i in 0 .. top). fits (Pia.Mem.Segments.at g i) w.[i]) else false)
   else false
 
-(* The tree's segments hold its view, and its root and free list are ids. *)
+(* The tree's segments hold its view, and its root and low are below top. *)
 let spec coupled (k : type) (v : type) (r : region) (t : tree k v r) : bool =
-  held t.g t.view t.top && t.root < t.top && t.free < t.top
+  held t.g t.view t.top && t.root < t.top && t.low < t.top
 
 (* Reading node i from the segments reads the view. *)
 let lemma is_at (k : type) (v : type) (r : region) (t : tree k v r) (i : u32) : unit
   requires coupled t && i < t.top
-  ensures Pia.Mem.Segments.ok t.g && t.top <= Pia.Mem.Segments.cap t.g && t.top >= 1 && t.root < t.top && t.free < t.top
+  ensures Pia.Mem.Segments.ok t.g && t.top <= Pia.Mem.Segments.cap t.g && t.top >= 1 && t.root < t.top && t.low < t.top
   ensures fits (Pia.Mem.Segments.at t.g i) (nd<k, v> { view = t.view; top = t.top; root = t.root } i)
   ensures fits (Pia.Mem.Segments.at t.g i) t.view.[i]
   with held, nd

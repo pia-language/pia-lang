@@ -594,7 +594,7 @@ let lemma rd_ok (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.Rb
 let rotate_dk (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (o : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (spec hr : int) (spec hc : int) (spec P : u32) (spec D : bool) (spec P2 : u32) (spec D2 : bool) : unit
   requires Pia.Mem.RbTree.coupled t
   requires rot_ready_dk<k, v> { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc P D P2 D2
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures Pia.Mem.RbRotate.rot<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc
 = rd_pre<k, v> { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc P D P2 D2;
   Pia.Mem.RbTree.is_at t o;

@@ -957,7 +957,7 @@ let relab_put (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTr
   requires relabd<k, v> { view = w1; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root } mL mR yk
   requires sl ==> mR.[u] = false
   requires sr ==> mL.[u] = false
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures relabd<k, v> { view = w1; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root } mL mR yk
   ensures mL.[u] = (old (mL.[u]) || sl) && mR.[u] = (old (mR.[u]) || sr)
   ensures forall (i in 0 .. 4294967296). i <> u ==> mL.[i] = old (mL.[i]) && mR.[i] = old (mR.[i])
@@ -982,13 +982,13 @@ let walk_l (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : in
   requires wl_inv<k, v> { view = w1; top = t.top; root = t.root } z mL u0
   requires relabd<k, v> { view = w1; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root } mL mR yk
   requires forall (i in 0 .. 4294967296). mR.[i] = false
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures wl_inv<k, v> { view = w1; top = t.top; root = t.root } z mL 0
   ensures forall (i in 0 .. 4294967296). mR.[i] = false
   ensures relabd<k, v> { view = w1; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root } mL mR yk
 = let u : mutable u32 = u0 in
   while u <> 0
-    invariant Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.free = old t.free && t.len = old t.len
+    invariant Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
     invariant wl_inv<k, v> { view = w1; top = t.top; root = t.root } z mL u
     invariant relabd<k, v> { view = w1; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root } mL mR yk
     invariant forall (i in 0 .. 4294967296). mR.[i] = false
@@ -1010,14 +1010,14 @@ let walk_r (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : in
   requires wr_inv<k, v> { view = w1; top = t.top; root = t.root } z mR u0 z
   requires relabd<k, v> { view = w1; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root } mL mR yk
   requires ml_ok<k, v> { view = w1; top = t.top; root = t.root } z mL
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures wr_inv<k, v> { view = w1; top = t.top; root = t.root } z mR 0 result
   ensures ml_ok<k, v> { view = w1; top = t.top; root = t.root } z mL
   ensures relabd<k, v> { view = w1; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root } mL mR yk
 = let u : mutable u32 = u0 in
   let wb : mutable u32 = z in
   while u <> 0
-    invariant Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.free = old t.free && t.len = old t.len
+    invariant Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
     invariant wr_inv<k, v> { view = w1; top = t.top; root = t.root } z mR u wb
     invariant relabd<k, v> { view = w1; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root } mL mR yk
     invariant ml_ok<k, v> { view = w1; top = t.top; root = t.root } z mL
@@ -1054,7 +1054,7 @@ let ren_finish (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t 
   requires relabd<k, v> { view = w1; top = t.top; root = t.root } { view = t.view; top = t.top; root = t.root } mL mR yk
   requires ml_ok<k, v> { view = w1; top = t.top; root = t.root } z mL
   requires mr_ok<k, v> { view = w1; top = t.top; root = t.root } z mR
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures renamed<k, v> { view = w1; top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z y yk yv h mL mR
 = rn_facts<k, v> { view = w1; top = t.top; root = t.root } z y yk yv P D;
   Pia.Mem.RbTree.nd_is<k, v> { view = w1; top = t.top; root = t.root } z;
@@ -1112,7 +1112,7 @@ let rename (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : in
   requires rn_pre<k, v> { view = t.view; top = t.top; root = t.root } z y yk yv P D
   requires forall (i in 0 .. 4294967296). mL.[i] = false
   requires forall (i in 0 .. 4294967296). mR.[i] = false
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures ml_ok<k, v> { view = old (t.view); top = old t.top; root = old t.root } z mL
   ensures mr_ok<k, v> { view = old (t.view); top = old t.top; root = old t.root } z mR
   ensures if (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } z).right = 0 then result = z

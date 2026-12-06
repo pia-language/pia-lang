@@ -179,8 +179,9 @@ pia_library(
 # black short (rb_deficit), the cases of the erase's fix-up (rb_cases) and
 # their code (rb_fix), snipping a node with at most one child (rb_snip),
 # the successor taking a node's place (rb_rename), and erase (rb_erase).
-# tests/std/rb_*.pia check their goals; tests/std/rb_tree_edges.pia proves
-# their instances through their interfaces.
+# tests/std/rb_*.pia check their goals; tests/std/rb_tree_edges.pia,
+# rb_tree_erase_edges.pia and rb_tree_cycle_edges.pia prove their
+# instances through their interfaces.
 pia_library(
     name = "rb_tree",
     src = "RbTree.pia",

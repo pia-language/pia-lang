@@ -1,8 +1,8 @@
 (* Importers of the Pia.Mem.Rb* modules prove their own instances from
-   the interfaces alone (ADR 0043, ADR 0116): find, link, fixup, insert and
-   erase on a tree of u64 keys and values, and an insert, erase and insert
-   again of one key, whose second insert takes the node the erase freed.
-   insert, insert_new and room are proved here, at their instances.
+   the interfaces alone (ADR 0043, ADR 0116): find, link, fixup and insert
+   on a tree of u64 keys and values. insert, insert_new and the takes are
+   proved here, at their instances; rb_tree_erase_edges.pia proves erase
+   and rb_tree_cycle_edges.pia an insert, erase and insert again.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
@@ -29,7 +29,7 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 1246 proved, 0 failed, 0 skipped
+// CHECK: 1020 proved, 0 failed, 0 skipped
 *)
 
 import Pia.Core.Order.Ops
@@ -55,38 +55,6 @@ import Pia.Mem.RbErase.Erases
 
 (* ---- Instances. ---- *)
 
-let checks_erase (r : region) (t : inout mutable Pia.Mem.RbTree.tree u64 u64 r) (x : u64) : bool
-  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<u64, u64> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<u64, u64> { view = t.view; top = t.top; root = t.root } t.free && Pia.Mem.RbLink.uniq<u64, u64> { view = t.view; top = t.top; root = t.root }
-  requires Pia.Mem.RbInsert.counted t
-  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<u64, u64> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<u64, u64> { view = t.view; top = t.top; root = t.root } t.free && Pia.Mem.RbLink.uniq<u64, u64> { view = t.view; top = t.top; root = t.root }
-  ensures Pia.Mem.RbInsert.counted t
-  ensures result = Pia.Mem.RbTree.holds<u64, u64> { view = old (t.view); top = old t.top; root = old t.root } x
-  ensures forall (w : u64). Pia.Mem.RbTree.holds<u64, u64> { view = t.view; top = t.top; root = t.root } w = (Pia.Mem.RbTree.holds<u64, u64> { view = old (t.view); top = old t.top; root = old t.root } w && Pia.Mem.Map.equiv x w = false)
-  ensures t.len = (if result then old t.len - 1 else old t.len)
-= Pia.Mem.RbErase.erase t x
-
-(* Insert x, erase it, insert it again: the second insert takes the node
-   the erase freed. *)
-let checks_cycle (r : region) (t : inout mutable Pia.Mem.RbTree.tree u64 u64 r) (x : u64) (y : u64) : bool
-  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<u64, u64> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<u64, u64> { view = t.view; top = t.top; root = t.root } t.free && Pia.Mem.RbLink.uniq<u64, u64> { view = t.view; top = t.top; root = t.root }
-  requires Pia.Mem.RbInsert.counted t
-  requires t.len < 18446744073709551615
-  requires Pia.Mem.RbTree.holds<u64, u64> { view = t.view; top = t.top; root = t.root } x = false
-  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<u64, u64> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<u64, u64> { view = t.view; top = t.top; root = t.root } t.free && Pia.Mem.RbLink.uniq<u64, u64> { view = t.view; top = t.top; root = t.root }
-  ensures Pia.Mem.RbInsert.counted t
-= match Pia.Mem.RbInsert.insert t x y with
-  | Err _ -> false
-  | Ok (e, ins) ->
-    (Pia.Mem.RbTree.each<u64, u64> { view = t.view; top = t.top; root = t.root } 0;
-     Pia.Mem.RbInsert.holds_at<u64, u64> { view = t.view; top = t.top; root = t.root } e x;
-     assert (e <> 0);
-     let erased1 = Pia.Mem.RbErase.erase t x in
-     assert (erased1);
-     assert (t.free = e);
-     match Pia.Mem.RbInsert.insert t x y with
-     | Err _ -> (assert false; false)
-     | Ok (e2, ins2) -> (assert (ins2); assert (e2 = e); true))
-
 let checks (r : region) (t : borrowed Pia.Mem.RbTree.tree u64 u64 r) (x : u64) : u32
   requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<u64, u64> { view = t.view; top = t.top; root = t.root }
 = Pia.Mem.RbTree.find t x
@@ -107,14 +75,18 @@ let checks_fixup (r : region) (t : inout mutable Pia.Mem.RbTree.tree u64 u64 r) 
 = Pia.Mem.RbInsert.fixup t x
 
 let checks_insert (r : region) (t : inout mutable Pia.Mem.RbTree.tree u64 u64 r) (x : u64) (y : u64) : result (u32, bool) Pia.Mem.Alloc.oom
-  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<u64, u64> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<u64, u64> { view = t.view; top = t.top; root = t.root } t.free && Pia.Mem.RbLink.uniq<u64, u64> { view = t.view; top = t.top; root = t.root }
+  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<u64, u64> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbInsert.books t && Pia.Mem.RbLink.uniq<u64, u64> { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbInsert.counted t
   requires t.len < 18446744073709551615
-  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<u64, u64> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.fl<u64, u64> { view = t.view; top = t.top; root = t.root } t.free && Pia.Mem.RbLink.uniq<u64, u64> { view = t.view; top = t.top; root = t.root }
+  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<u64, u64> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbInsert.books t && Pia.Mem.RbLink.uniq<u64, u64> { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbInsert.counted t
   ensures (match result with
     | Ok (e, ins) -> ins = (Pia.Mem.RbTree.holds<u64, u64> { view = old (t.view); top = old t.top; root = old t.root } x = false)
         && Pia.Mem.RbInsert.placed<u64, u64> { view = t.view; top = t.top; root = t.root } e x y ins
         && (forall (z : u64). Pia.Mem.RbTree.holds<u64, u64> { view = t.view; top = t.top; root = t.root } z = (Pia.Mem.RbTree.holds<u64, u64> { view = old (t.view); top = old t.top; root = old t.root } z || Pia.Mem.Map.equiv x z))
     | Err _ -> forall (z : u64). Pia.Mem.RbTree.holds<u64, u64> { view = t.view; top = t.top; root = t.root } z = Pia.Mem.RbTree.holds<u64, u64> { view = old (t.view); top = old t.top; root = old t.root } z)
-= Pia.Mem.RbInsert.insert t x y
+= let res = Pia.Mem.RbInsert.insert t x y in
+  Pia.Mem.RbInsert.ipost_err<u64, u64> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } t.g.bits (old t.g.held) t.g.held (old t.len) t.len x y res;
+  match res with
+  | Ok (e, ins) -> (Pia.Mem.RbInsert.ipost_ok<u64, u64> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } t.g.bits (old t.g.held) t.g.held (old t.len) t.len x y e ins; Ok (e, ins))
+  | Err o -> Err o

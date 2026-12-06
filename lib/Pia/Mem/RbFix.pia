@@ -61,7 +61,7 @@ end
 let recolour2 (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (P : u32) (w : u32) : unit
   requires Pia.Mem.RbTree.coupled t
   requires P < t.top && w < t.top && P <> w
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures Pia.Mem.RbCases.recol2<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } P w
 = Pia.Mem.RbTree.is_at t P;
   Pia.Mem.RbTree.is_at t w;
@@ -75,7 +75,7 @@ let recolour2 (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTr
 let blacken_at (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (c : u32) : unit
   requires Pia.Mem.RbTree.coupled t
   requires c < t.top
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures Pia.Mem.RbRotate.paint<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } c false
   ensures Pia.Mem.RbRotate.entries<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbLink.same_dead<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } 0
@@ -112,7 +112,7 @@ let fix_paint (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t :
   requires r0 < t.top
   requires Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
@@ -134,7 +134,7 @@ let fix_c1 (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : in
   requires r0 < t.top
   requires Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures Pia.Mem.RbDeficit.dbl<k, v> { view = t.view; top = t.top; root = t.root } P D && P < t.top
   ensures (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } P).red
   ensures Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } P) D < t.top
@@ -169,7 +169,7 @@ let fix_c2 (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : in
   requires r0 < t.top
   requires Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures if pr || g = 0 then Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root }
     else Pia.Mem.RbDeficit.dbl<k, v> { view = t.view; top = t.top; root = t.root } g s && g < t.top && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } g).bh = (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } P).bh + 1
   ensures Pia.Mem.RbRotate.capped<k, v> { view = t.view; top = t.top; root = t.root } 0 h
@@ -198,7 +198,7 @@ let fix_c3 (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : in
   requires r0 < t.top
   requires Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures Pia.Mem.RbDeficit.dbl<k, v> { view = t.view; top = t.top; root = t.root } P D && P < t.top
   ensures Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } P) D < t.top
   ensures Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } P) D = 0 || (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } P) D)).red = false
@@ -233,7 +233,7 @@ let fix_c4 (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : in
   requires r0 < t.top
   requires Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
@@ -263,7 +263,7 @@ let fix_black (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t :
   requires r0 < t.top
   requires Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures more ==> Pia.Mem.RbDeficit.dbl<k, v> { view = t.view; top = t.top; root = t.root } q s && q <> 0
   ensures more ==> q < t.top
   ensures more ==> (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } q).bh = (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } P).bh + 1
@@ -308,7 +308,7 @@ let fix_red_sib (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t
   requires r0 < t.top
   requires Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
@@ -326,7 +326,7 @@ let fix_step (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : 
   requires r0 < t.top
   requires Pia.Mem.RbRotate.entries<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root }
   requires Pia.Mem.RbLink.same_dead<k, v> { view = w0; top = t.top; root = r0 } { view = t.view; top = t.top; root = t.root } 0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures more ==> Pia.Mem.RbDeficit.dbl<k, v> { view = t.view; top = t.top; root = t.root } q s && q <> 0
   ensures more ==> q < t.top
   ensures if more then (if q < t.top then (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } q).bh = (Pia.Mem.RbTree.nd<k, v> { view = old (t.view); top = old t.top; root = old t.root } P).bh + 1 else false) else true
@@ -362,7 +362,7 @@ let fix_step (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : 
 let erase_fix (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (P0 : u32) (D0 : bool) : unit
   requires Pia.Mem.RbTree.coupled t
   requires Pia.Mem.RbDeficit.dbl<k, v> { view = t.view; top = t.top; root = t.root } P0 D0
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbRotate.entries<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root }
   ensures Pia.Mem.RbLink.same_dead<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } 0
@@ -375,7 +375,7 @@ let erase_fix (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t :
   Pia.Mem.RbLink.sd_refl<k, v> { view = t.view; top = t.top; root = t.root };
   (if P0 = 0 then Pia.Mem.RbDeficit.dbl_ok<k, v> { view = t.view; top = t.top; root = t.root } D0 else ());
   while go
-    invariant Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+    invariant Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
     invariant t.top >= 1 && old t.root < t.top
     invariant Pia.Mem.RbRotate.entries<k, v> { view = old (t.view); top = t.top; root = old t.root } { view = t.view; top = t.top; root = t.root }
     invariant Pia.Mem.RbLink.same_dead<k, v> { view = old (t.view); top = t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } 0

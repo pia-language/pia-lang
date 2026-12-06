@@ -1502,7 +1502,7 @@ let put2 (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tr
   requires i < t.top
   requires Pia.Mem.RbTree.fits e w
   ensures Pia.Mem.RbTree.coupled t && t.top = old t.top
-  ensures t.root = old t.root && t.free = old t.free && t.len = old t.len
+  ensures t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures t.view.[i] = w
   ensures forall (j : u32). j <> i ==> t.view.[j] = old (t.view.[j])
   with Pia.Mem.RbTree.held
@@ -1526,7 +1526,7 @@ let recolour (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTre
   requires Pia.Mem.RbTree.coupled t
   requires p < t.top && u < t.top && g < t.top
   requires p <> u && p <> g && u <> g
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures recol<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } p u g
 = Pia.Mem.RbTree.is_at t p;
   Pia.Mem.RbTree.is_at t u;
@@ -1575,7 +1575,7 @@ let lemma mk_rot (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.M
 let rotate (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (o : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (spec hr : int) (spec hc : int) : unit
   requires Pia.Mem.RbTree.coupled t
   requires rot_ready<k, v> { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc
-  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.free = old t.free && t.len = old t.len
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
   ensures rot<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc
 = rot_pre<k, v> { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc;
   Pia.Mem.RbTree.is_at t o;
