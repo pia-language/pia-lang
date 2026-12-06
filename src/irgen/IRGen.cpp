@@ -3328,12 +3328,21 @@ class Gen {
   void checkAxioms() {
     for (auto f : module_.getOps<mlir::func::FuncOp>()) {
       if (!f->hasAttr(PiaDialect::getAxiomAttrName())) continue;
-      for (mlir::Type t : f.getFunctionType().getInputs())
-        if (mlir::isa<ArrayType, SliceType>(t)) {
+      // A buffer parameter is quantified as its contents and its length;
+      // a buffer of slices would need its elements' lengths too.
+      for (mlir::Type t : f.getFunctionType().getInputs()) {
+        mlir::Type e;
+        if (auto a = mlir::dyn_cast<ArrayType>(t))
+          e = a.getElementType();
+        if (auto sl = mlir::dyn_cast<SliceType>(t))
+          e = sl.getElementType();
+        if (e && mlir::isa<ArrayType, SliceType>(e)) {
           diags_.error(sourceLoc(f.getLoc()),
-                       "an axiom's parameters are values, not buffers");
+                       "an axiom's buffer parameters hold values, not "
+                       "buffers");
           return;
         }
+      }
       verify::AxiomTriggers t = verify::axiomTriggers(module_, f);
       if (t.triggers.empty() && !t.error.empty())
         diags_.error(sourceLoc(f.getLoc()), "the axiom '" +

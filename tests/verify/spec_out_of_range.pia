@@ -1,0 +1,21 @@
+(* Unfolding a recursive spec function also encodes the branch it does
+   not take, `s (k - 1)` at k = 0. Its postcondition calls `cap k` with k
+   = -1, outside cap's type: cap's definition there is not claimed, or it
+   would contradict the range of cap's result and prove anything (#958).
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let spec cap (k : int{0..320}) : u32 = k * 2
+
+let spec s (k : int{0..320}) : u32
+  ensures result <= cap k
+  decreases k
+= if k = 0 then 0 else s (k - 1)
+
+let lemma wrong (k : int{0..320}) : unit
+  ensures false
+= assert s 0 = 0
+
+(*
+// CHECK: spec_out_of_range.pia:15:3: failed: the postcondition holds
+// CHECK: 5 proved, 1 failed, 0 skipped
+*)

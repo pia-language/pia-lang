@@ -494,6 +494,8 @@ let lemma block_bound (a : Lip.layer) (b : Lip.layer) : unit
 
 **Spec-only.** A theory's sorts and functions are spec-only, like `int` and `real`. Code cannot compute with them, but it can hold a sort's value in a spec-only parameter, local or field, which is how an allocator tracks `Alloc.heap` (ADR 0041). Codegen erases the theory along with every contract and spec-only value that uses it. A sort has only `=` and `<>`.
 
+**Buffers.** An axiom's parameter may be a buffer of values, `(l : [u8])`, which it quantifies as an array and a length. A call of a theory function passes a buffer the same way, so `Canon.count l k b` names `l`'s contents and length, and the call does not write `l`. A read of the parameter past its length is 0, in the axiom and the model alike, so an axiom cannot claim more of an out-of-range element than the model proves. A query whose axioms quantify over buffers turns off Z3's `auto_config` and model-based quantifier instantiation: with them, a false goal over arrays searched for minutes; without, it fails at once as "the solver gave up" ([theories.md](theories.md#counting-over-a-buffer), tests/verify/theory_buffers.pia). A buffer of buffers is an error, `an axiom's buffer parameters hold values, not buffers`.
+
 **Models.** A model gives each sort of a theory a type and each abstract function a definition:
 
 ```ocaml

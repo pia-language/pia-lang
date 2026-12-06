@@ -67,6 +67,10 @@ struct Query {
   // A generic's proof over sorts (ADR 0043): which axioms it used is not
   // reported, and the query is solved once.
   bool genericProof = false;
+  // An axiom binds a buffer: model-based instantiation, which looks for a
+  // model of a quantifier over arrays, is off, so a goal that does not
+  // follow from the axioms' instances fails within its time.
+  bool quantifiesBuffers = false;
   // The axiom and premise assertions, by their index among the query's
   // assertions, and how many assertions there are: for unsat cores.
   std::map<unsigned, std::string> axiomAsserts;

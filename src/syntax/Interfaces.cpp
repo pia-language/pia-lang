@@ -196,7 +196,8 @@ void rewrite(Node &root, const Imported &imp, Diagnostics &diags) {
 void qualify(Node &root, const std::string &module,
              const std::set<std::string> &members,
              const std::set<std::string> &rootParams,
-             const std::set<std::string> &rootTypeParams = {}) {
+             const std::set<std::string> &rootTypeParams = {},
+             const std::set<std::string> &theories = {}) {
   // Its own stack (#642). Each entry carries the names bound around it;
   // `scopes` keeps the sets a theory or model adds alive.
   struct Item {
@@ -245,6 +246,12 @@ void qualify(Node &root, const std::string &module,
       params = &scopes.emplace_back(std::move(inner));
     } else {
       if (n.kind == N::Name && n.flags.empty() && members.count(n.text) &&
+          !params->count(n.text))
+        n.text = module + "." + n.text;
+      // An exported theory's function in an inlined body, `T.g x`, is the
+      // module's, `M.T.g`, as it is in contracts (#964).
+      // The parser reads `T.g` as a field of the name `T`.
+      if (n.kind == N::Name && n.flags.empty() && theories.count(n.text) &&
           !params->count(n.text))
         n.text = module + "." + n.text;
       // An exported theory's sort, `T.s`, is the module's too, as
@@ -1568,6 +1575,10 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         typesAndConcepts.insert(k->text);
       if (inlinedSig(*k)) inlined.insert(k->text);
     }
+    std::set<std::string> exportedTheories;
+    for (const NodePtr &k : iface->kids)
+      if (k->kind == N::SigTheory)
+        exportedTheories.insert(k->text);
     // Exported theories, by name, and whether a model proved them.
     std::map<std::string, bool> theoriesListed;
     for (const NodePtr &k : iface->kids) {
@@ -1758,7 +1769,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       std::set<std::string> params;
       for (const NodePtr &p : copy->kids[0]->kids)
         if (p->kind == N::Param) params.insert(p->text);
-      qualify(*copy, module, typesAndConcepts, params, params);
+      qualify(*copy, module, typesAndConcepts, params, params,
+              exportedTheories);
       if (metaprogramItem(*copy) && !metaCalls.empty())
         qualifyCalls(*copy, module, metaCalls, params, false);
       relocate(*copy, at, def.loc.offset, here);

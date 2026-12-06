@@ -1,0 +1,61 @@
+(* A theory's axioms may take buffers (ADR 0036, "Axioms over buffers").
+   Hist counts the bytes equal to b in the first k of l; its model is a
+   recursive spec function, so the axioms are proved, and clients reason
+   through the axioms alone. A buffer parameter is an array and a length
+   in the solver; a read past the length reads 0, so an axiom cannot say
+   more than its model does. A query that quantifies over buffers turns
+   model-based quantifier instantiation off, so a false goal fails fast
+   rather than searching.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let spec tally (l : [u8]) (k : int{0..320}) (b : int{1..15}) : int{0..320} @fuel(1)
+  requires k <= len l
+  ensures result <= k
+  decreases k
+= if k = 0 then 0
+  else (let k' : int{0..319} = k - 1 in tally l k' b + (if l.[k'] = b then 1 else 0))
+
+let theory Hist = sig
+  let spec count : (l : [u8]) -> (k : int{0..320}) -> (b : int{1..15}) -> int{0..320}
+  let axiom count_zero (l : [u8]) (b : int{1..15}) ensures count l 0 b = 0
+  let axiom count_step (l : [u8]) (k : int{0..320}) (k1 : int{0..320}) (b : int{1..15})
+    @trigger(count l k1 b, count l k b)
+    requires k1 = k + 1 && k < len l
+    ensures count l k1 b = count l k b + (if l.[k] = b then 1 else 0)
+end
+
+let model hist : Hist = struct
+  let spec count (l : [u8]) (k : int{0..320}) (b : int{1..15}) : int{0..320}
+  = if k <= len l then tally l k b else 0
+end
+
+(* Induction over k, each step through count_step. *)
+let lemma at_most (l : [u8]) (k : int{0..320}) (b : int{1..15}) : unit
+  requires k <= len l
+  ensures Hist.count l k b <= k
+  decreases k
+= if k > 0 then (let k' : int{0..319} = k - 1 in at_most l k' b) else ()
+
+(* The axioms pin the count of a known buffer, one step at a time: each
+   step names the terms count_step's trigger needs. *)
+let lemma two (l : [u8]) : unit
+  requires len l = 3 && l.[0] = 1 && l.[1] = 2 && l.[2] = 1
+  ensures Hist.count l 3 1 = 2
+= assert Hist.count l 0 1 = 0;
+  assert Hist.count l 1 1 = 1;
+  assert Hist.count l 2 1 = 1
+
+(* False: a buffer of k bytes all equal to b counts k. *)
+let lemma below (l : [u8]) (k : int{0..320}) (b : int{1..15}) : unit
+  requires k <= len l
+  ensures Hist.count l k b <= k - 1
+= ()
+
+(*
+// CHECK-DAG: proved: the model 'hist' meets the axiom 'Hist.count_zero'
+// CHECK-DAG: proved: the model 'hist' meets the axiom 'Hist.count_step'
+// CHECK-DAG: theory_buffers.pia:35:3: proved: the postcondition holds
+// CHECK-DAG: theory_buffers.pia:43:3: proved: the postcondition holds
+// CHECK-DAG: theory_buffers.pia:51:3: failed: the postcondition holds
+// CHECK: 1 failed
+*)

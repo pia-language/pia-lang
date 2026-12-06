@@ -567,6 +567,15 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   p.set("timeout", options.timeoutMs);
   if (options.rlimit)
     p.set("rlimit", options.rlimit);
+  // An axiom over a buffer quantifies over arrays, where Z3's search for
+  // a model, with its automatic configuration, can run for minutes on a
+  // goal that does not hold. Without them, a goal the axioms' instances do
+  // not prove fails at once; the proofs are the same.
+  if (q.quantifiesBuffers ||
+      (job.fallback && job.fallback->quantifiesBuffers)) {
+    p.set("auto_config", false);
+    p.set("smt.mbqi", false);
+  }
   std::optional<z3::solver> made;
   try {
     made.emplace(solverFor(ctx, job.strategy));
@@ -763,6 +772,10 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
       // 2 is int-blasting; the `smt` tactic is needed, since the default
       // solver for bit-vectors runs the bit-blasting tactic first.
       ip.set("smt.bv.solver", 2u);
+      if (q.quantifiesBuffers) {
+        ip.set("auto_config", false);
+        ip.set("smt.mbqi", false);
+      }
       blast.set(ip);
       blast.from_string(job.script->c_str());
       SolverCost before = solverCost(blast);
