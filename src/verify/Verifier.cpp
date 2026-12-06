@@ -27,6 +27,7 @@
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Iterators.h"
 #include "mlir/Target/SMTLIB/ExportSMTLIB.h"
+#include "pia-solve/Signature.h"
 #include "sema/Sema.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Presburger.h"
@@ -6722,6 +6723,7 @@ solve::Options solveOptions(const Options &options) {
   so.trackAxioms = options.trackAxioms;
   so.intBlast = options.intBlast;
   so.presburgerCheck = options.presburgerCheck;
+  so.signature = std::string(pia::solver::signature());
   return so;
 }
 
@@ -6852,7 +6854,8 @@ void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
       if (options.cacheDir.empty() || options.presburgerCheck)
         return false;
       std::string key =
-          goalHash(keyed(scriptOf(smtlib), job.strategy), options.rlimit);
+          goalHash(keyed(scriptOf(smtlib), job.strategy), options.rlimit,
+                   std::string(pia::solver::signature()));
       return llvm::sys::fs::exists(cachePath(options.cacheDir, key));
     };
     job.query =
@@ -7330,7 +7333,8 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
       std::string text = "narrowed premises\n" + q.smtlib;
       for (auto &[i, label] : q.premiseAsserts)
         text += std::to_string(i) + " " + label + "\n";
-      key = goalHash(text, options.rlimit);
+      key =
+          goalHash(text, options.rlimit, std::string(pia::solver::signature()));
     }
     if (!key.empty() && cacheLookup(options.cacheDir, key, cachedCost, &core)) {
       // Found: `core` is what the solve below gave.
