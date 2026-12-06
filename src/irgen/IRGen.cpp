@@ -9431,6 +9431,16 @@ class Gen {
         }
         early[i] = genExpr(*args[i], allSpec ? spec : Type());
         if (!early[i]) return std::nullopt;
+        // Made before a candidate is chosen, a linear name reads as
+        // consumed, so a later argument could not borrow it (`has c c.n`,
+        // #951). Where no candidate moves it, it is only borrowed; where
+        // one does, the winner's call moves it again (moveArgument).
+        bool movedHere = llvm::any_of(set, [&](const sema::FuncSig *cand) {
+          return i >= cand->params.size() ||
+                 sema::hasModifier(cand->params[i].modifiers, "moved");
+        });
+        if (!movedHere)
+          unconsume(*args[i]);
       }
     }
     if (lemmas) {
@@ -16235,7 +16245,15 @@ class Gen {
         return;
       }
       if (k.kind == NodeKind::Defer && !holdsCopyOfAt(k)) later = true;
-      for (size_t i = 0; i < k.kids.size(); ++i) {
+      // When `at` is in a cleanup, what that cleanup follows has run by
+      // then, wherever its source is: `defer close c; let v = peek c in
+      // len v` moves `c` after `v`'s last use (#952).
+      size_t first = 0;
+      if (k.kind == NodeKind::Cleanup)
+        for (size_t i = 1; i < k.kids.size(); ++i)
+          if (holdsAt(*k.kids[i]))
+            first = i;
+      for (size_t i = first; i < k.kids.size(); ++i) {
         bool cleanup = k.kind == NodeKind::Cleanup && i > 0 &&
                        !holdsAt(*k.kids[i]);
         find(*k.kids[i], later || cleanup);
