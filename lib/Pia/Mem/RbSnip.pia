@@ -1,0 +1,703 @@
+(* Pia.Mem.RbSnip: snipping a node with at most one child
+   (RB-TRANSPLANT, ADR 0116, section 3).
+
+   - `snipped a b y c p s hy`: b is a with node y, dead and linking hy,
+     replaced at side s of its parent p by its only child c (or nil).
+     `snip_ok` proves b well formed but for one deficit, at side s of y's
+     parent (`dbl`), with unique keys, and `pushed` says y went on the
+     its segment's free list (`fl_push`).
+   - `cut` writes the snip to the segments. *)
+
+module Pia.Mem.RbSnip : Snips
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Map.Maps
+import Pia.Mem.Segments.Segmented
+import Pia.Mem.RbTree.RbTrees
+import Pia.Mem.RbLink.Links
+import Pia.Mem.RbRotate.Rotations
+import Pia.Mem.RbInsert.Inserts
+import Pia.Mem.RbDeficit.Deficits
+import Pia.Mem.RbCases.Cases
+import Pia.Mem.RbFix.Fixes
+
+interface Snips = sig
+  (** Node o, dead, linking h. *)
+  let spec gone : (k : type) -> (v : type) -> (o : Pia.Mem.RbTree.node k v) -> (h : u32) -> Pia.Mem.RbTree.node k v
+  (** Node o in w's place: parent p, w's range, black. *)
+  let spec takeover : (k : type) -> (v : type) -> (o : Pia.Mem.RbTree.node k v) -> (w : Pia.Mem.RbTree.node k v) -> (p : u32) -> Pia.Mem.RbTree.node k v
+  (** b is a with node y, which has at most one child c, cut out: c (if any) takes y's place, range and parent p (y's side s there), black; y is dead and links hy. *)
+  let spec snipped : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> bool @opaque
+  let lemma unsnip : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
+  let lemma mk_snipped : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
+  (** What a snip starts from: y live with at most one child c, its parent p with y on side s. *)
+  let spec snip_pre : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> bool
+  (** The deficit a snip leaves: none if y was red or c takes its black. *)
+  let spec sP : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> u32
+  (** An ok tree's node has two different children, unless nil. *)
+  let lemma two_kids_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (j : u32) -> unit
+  let lemma sfacts : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> unit
+  (** b's live nodes are a's but y, with their keys and values. *)
+  let lemma skeys : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
+  (** A side with no live key of a, and the same ends, has none of b. *)
+  let lemma clear_sub : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (m : Pia.Mem.RbTree.node k v) -> (e : bool) -> (o : Pia.Mem.RbTree.node k v) -> (f : bool) -> unit
+  (** Side e of m is sides A and B of a, joined at kz. *)
+  let spec joins : (k : type) -> (v : type) -> (m : Pia.Mem.RbTree.node k v) -> (e : bool) -> (A : Pia.Mem.RbTree.node k v) -> (ea : bool) -> (B : Pia.Mem.RbTree.node k v) -> (eb : bool) -> (kz : k) -> bool
+  let lemma join_side : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (m : Pia.Mem.RbTree.node k v) -> (e : bool) -> (A : Pia.Mem.RbTree.node k v) -> (ea : bool) -> (B : Pia.Mem.RbTree.node k v) -> (eb : bool) -> (kz : k) -> (z : k) -> unit
+  (** A side apart from both halves of a joined side, and not empty, is apart from it. *)
+  let lemma join_before : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (m : Pia.Mem.RbTree.node k v) -> (e : bool) -> (A : Pia.Mem.RbTree.node k v) -> (ea : bool) -> (B : Pia.Mem.RbTree.node k v) -> (eb : bool) -> (kz : k) -> (o : Pia.Mem.RbTree.node k v) -> (f : bool) -> unit
+  (** b's live nodes are a's, but y, with the same keys. *)
+  let spec subk : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> bool @opaque
+  let lemma subk_at : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (i : u32) -> unit
+  let lemma mk_subk : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> unit
+  (** No live key of a but y's is equivalent to y's. *)
+  let lemma noeq_y : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (y : u32) -> unit
+  (** A side joined from two of a's clear sides at y's key has no live key of b, whose live keys are a's but y's. *)
+  let lemma join_clear : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (m : Pia.Mem.RbTree.node k v) -> (e : bool) -> (A : Pia.Mem.RbTree.node k v) -> (ea : bool) -> (B : Pia.Mem.RbTree.node k v) -> (eb : bool) -> unit
+  (** The side a snip joins: c's side toward y, or p's side s if c is nil; it is y's sides (or y's nil side and c's side toward y) joined. *)
+  let spec merged : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (j : u32) -> (d : bool) -> bool
+  let lemma snip_node : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> (j : u32) -> unit
+  let lemma snip_nodes : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> (n : u32) -> unit
+  (** A root with no children holds the only live key: cut, nothing is live. *)
+  let lemma snip_empty : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
+  let lemma snip_root : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
+  (** Slot (j, d) of b is the one a snip joins, or kept from a. *)
+  let lemma snip_keep : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> (j : u32) -> (d : bool) -> unit
+  (** The joined slot is apart from every kept nil slot. *)
+  let lemma snip_apart_m : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> (j : u32) -> (d : bool) -> (j2 : u32) -> (d2 : bool) -> unit
+  let lemma snip_apart : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> (j1 : u32) -> (d1 : bool) -> (j2 : u32) -> (d2 : bool) -> unit
+  let lemma snip_row : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> (j1 : u32) -> (n : u32) -> unit
+  let lemma snip_rowl : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> (j1 : u32) -> unit
+  let lemma snip_rows : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> (n : u32) -> unit
+  let lemma snip_slots : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
+  (** b's dead nodes are a's and z, which was live and is not 0; a's dead nodes keep their links. *)
+  let spec pushed : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (z : u32) -> bool @opaque
+  let lemma pushed_at : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (z : u32) -> (i : u32) -> unit
+  let lemma mk_pushed : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (z : u32) -> unit
+  let lemma psd_one : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (z : u32) -> (i : u32) -> unit
+  let lemma psd_upto : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (z : u32) -> (n : u32) -> unit
+  (** A fix-up after a push keeps it. *)
+  let lemma pushed_sd : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (z : u32) -> unit
+  (** Pushing z on its segment's list: what it needs, and the lists after. *)
+  let spec pprem : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> bool @opaque
+  let lemma mk_pprem : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> unit
+  let lemma pp_at : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> (i : u32) -> unit
+  let lemma lk_push : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> (i : u32) -> unit
+  let lemma lk_push_upto : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> (m : u32) -> unit
+  let lemma inj_push : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> (i : u32) -> (j : u32) -> unit
+  let lemma inj_push_row : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> (i : u32) -> (m : u32) -> unit
+  let lemma inj_push_rows : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> (m : u32) -> unit
+  let lemma lk_pushed : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> unit
+  let lemma inj_pushed : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> unit
+  let lemma fl_push : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (c : Pia.Mem.RbTree.shape k v) -> (bb : int{0..16}) -> (z : u32) -> (S : u32) -> unit
+  (** b's live keys are some of a's: no two equivalent. *)
+  let lemma uniq_sub : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> unit
+  (** What a snip gives: the tree, sound but for the deficit it leaves, y pushed, every other entry kept. *)
+  let lemma snip_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
+  (** Cut y, which has at most one child c, out of the tree: c (or nil) takes its place in p's slot s (or the root); y is dead and links hy. *)
+  let cut : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
+end
+
+(* ---- Snipping a node with at most one child (RB-TRANSPLANT). ---- *)
+
+(* Node o, dead, linking h. *)
+let spec gone (k : type) (v : type) (o : Pia.Mem.RbTree.node k v) (h : u32) : Pia.Mem.RbTree.node k v =
+  { key = o.key; val = o.val; left = h; right = o.right; up = o.up; red = o.red; lo = o.lo; lop = o.lop; hi = o.hi; hip = o.hip; bh = o.bh; live = false }
+
+(* Node o in w's place: parent p, w's range, black. *)
+let spec takeover (k : type) (v : type) (o : Pia.Mem.RbTree.node k v) (w : Pia.Mem.RbTree.node k v) (p : u32) : Pia.Mem.RbTree.node k v =
+  { key = o.key; val = o.val; left = o.left; right = o.right; up = p; red = false; lo = w.lo; lop = w.lop; hi = w.hi; hip = w.hip; bh = o.bh; live = o.live }
+
+(* b is a with node y, which has at most one child c, cut out: c (if any)
+   takes y's place, range and parent p (y's side s there), black; y is dead
+   and links hy. *)
+let spec snipped (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : bool @opaque
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b
+= if a.top = b.top then (if y < a.top then (if c < a.top then (if p < a.top then
+    y <> 0 && p = (Pia.Mem.RbTree.nd a y).up && (p <> 0 ==> Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a p) s = y)
+    && ((Pia.Mem.RbTree.nd a y).left = 0 || (Pia.Mem.RbTree.nd a y).right = 0)
+    && c = (if (Pia.Mem.RbTree.nd a y).left = 0 then (Pia.Mem.RbTree.nd a y).right else (Pia.Mem.RbTree.nd a y).left)
+    && Pia.Mem.RbTree.nd b y = gone (Pia.Mem.RbTree.nd a y) hy
+    && (p <> 0 ==> Pia.Mem.RbTree.nd b p = Pia.Mem.RbRotate.rekid (Pia.Mem.RbTree.nd a p) y c)
+    && b.root = (if p = 0 then c else a.root)
+    && (c <> 0 ==> Pia.Mem.RbTree.nd b c = takeover (Pia.Mem.RbTree.nd a c) (Pia.Mem.RbTree.nd a y) p)
+    && (forall (i in 0 .. a.top). i <> y && (i <> p || p = 0) && (i <> c || c = 0) ==> Pia.Mem.RbTree.nd b i = Pia.Mem.RbTree.nd a i)
+  else false) else false) else false) else false
+
+let lemma unsnip (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  ensures a.top = b.top && y < a.top && c < a.top && p < a.top
+  ensures y <> 0 && p = (Pia.Mem.RbTree.nd a y).up && (p <> 0 ==> Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a p) s = y)
+  ensures (Pia.Mem.RbTree.nd a y).left = 0 || (Pia.Mem.RbTree.nd a y).right = 0
+  ensures c = (if (Pia.Mem.RbTree.nd a y).left = 0 then (Pia.Mem.RbTree.nd a y).right else (Pia.Mem.RbTree.nd a y).left)
+  ensures Pia.Mem.RbTree.nd b y = gone (Pia.Mem.RbTree.nd a y) hy
+  ensures p <> 0 ==> Pia.Mem.RbTree.nd b p = Pia.Mem.RbRotate.rekid (Pia.Mem.RbTree.nd a p) y c
+  ensures b.root = (if p = 0 then c else a.root)
+  ensures c <> 0 ==> Pia.Mem.RbTree.nd b c = takeover (Pia.Mem.RbTree.nd a c) (Pia.Mem.RbTree.nd a y) p
+  ensures forall (i in 0 .. a.top). i <> y && (i <> p || p = 0) && (i <> c || c = 0) ==> Pia.Mem.RbTree.nd b i = Pia.Mem.RbTree.nd a i
+  with snipped
+= ()
+
+let lemma mk_snipped (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b
+  requires a.top = b.top && y < a.top && c < a.top && p < a.top
+  requires y <> 0 && p = a.view.[y].up && (p <> 0 ==> Pia.Mem.RbTree.kid a.view.[p] s = y)
+  requires a.view.[y].left = 0 || a.view.[y].right = 0
+  requires c = (if a.view.[y].left = 0 then a.view.[y].right else a.view.[y].left)
+  requires b.view.[y] = gone a.view.[y] hy
+  requires p <> 0 ==> b.view.[p] = Pia.Mem.RbRotate.rekid a.view.[p] y c
+  requires b.root = (if p = 0 then c else a.root)
+  requires c <> 0 ==> b.view.[c] = takeover a.view.[c] a.view.[y] p
+  requires forall (i in 0 .. a.top). i <> y && (i <> p || p = 0) && (i <> c || c = 0) ==> b.view.[i] = a.view.[i]
+  ensures snipped a b y c p s hy
+  with snipped, Pia.Mem.RbTree.nd
+= ()
+
+(* What a snip starts from: y live with at most one child c, its parent p
+   with y on side s. *)
+let spec snip_pre (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) : bool =
+  if Pia.Mem.RbTree.ok a then (if y < a.top then
+    Pia.Mem.RbLink.uniq a && (Pia.Mem.RbTree.nd a y).live && ((Pia.Mem.RbTree.nd a y).left = 0 || (Pia.Mem.RbTree.nd a y).right = 0)
+    && c = (if (Pia.Mem.RbTree.nd a y).left = 0 then (Pia.Mem.RbTree.nd a y).right else (Pia.Mem.RbTree.nd a y).left)
+    && p = (Pia.Mem.RbTree.nd a y).up && (p <> 0 ==> (if p < a.top then Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a p) s = y else false))
+  else false) else false
+
+(* The deficit a snip leaves: none if y was red or c takes its black. *)
+let spec sP (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) : u32
+  requires Pia.Mem.RbTree.ids a && y < a.top
+= if (Pia.Mem.RbTree.nd a y).red = false && c = 0 then p else 0
+
+(* An ok tree's node has two different children, unless nil. *)
+let lemma two_kids_ok (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (j : u32) : unit
+  requires Pia.Mem.RbTree.ok t && j < t.top
+  requires (Pia.Mem.RbTree.nd t j).live
+  ensures Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) false = 0 || Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) false <> Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) true
+= Pia.Mem.RbRotate.ok_split t;
+  Pia.Mem.RbRotate.two_kids t j
+
+let lemma sfacts (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) : unit
+  requires snip_pre a y c p s
+  ensures Pia.Mem.RbTree.ids a && y < a.top && c < a.top && p < a.top
+  ensures y <> 0 && y <> p && y <> c && (c <> 0 ==> c <> p)
+  ensures (Pia.Mem.RbTree.nd a y).bh = 0 && (Pia.Mem.RbTree.nd a y).live && Pia.Mem.RbTree.inr (Pia.Mem.RbTree.nd a y) (Pia.Mem.RbTree.nd a y).key
+  ensures (Pia.Mem.RbTree.nd a y).left = 0 ==> Pia.Mem.RbLink.clear a (Pia.Mem.RbTree.nd a y) false
+  ensures (Pia.Mem.RbTree.nd a y).right = 0 ==> Pia.Mem.RbLink.clear a (Pia.Mem.RbTree.nd a y) true
+  ensures c <> 0 ==> (Pia.Mem.RbTree.nd a c).live && (Pia.Mem.RbTree.nd a c).up = y && (Pia.Mem.RbTree.nd a c).red && (Pia.Mem.RbTree.nd a y).red = false
+  ensures c <> 0 ==> (Pia.Mem.RbTree.nd a c).left = 0 && (Pia.Mem.RbTree.nd a c).right = 0 && (Pia.Mem.RbTree.nd a c).bh = 0 && Pia.Mem.RbTree.inr (Pia.Mem.RbTree.nd a c) (Pia.Mem.RbTree.nd a c).key
+  ensures c <> 0 ==> Pia.Mem.RbTree.halves (Pia.Mem.RbTree.nd a y) ((Pia.Mem.RbTree.nd a y).right = c) (Pia.Mem.RbTree.nd a c) && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a y) ((Pia.Mem.RbTree.nd a y).right = c) = c
+  ensures c <> 0 ==> Pia.Mem.RbLink.clear a (Pia.Mem.RbTree.nd a c) false && Pia.Mem.RbLink.clear a (Pia.Mem.RbTree.nd a c) true
+  ensures c = 0 ==> (Pia.Mem.RbTree.nd a y).left = 0 && (Pia.Mem.RbTree.nd a y).right = 0
+  ensures p = 0 ==> y = a.root
+  ensures p <> 0 ==> (Pia.Mem.RbTree.nd a p).live && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a p) s = y && Pia.Mem.RbTree.halves (Pia.Mem.RbTree.nd a p) s (Pia.Mem.RbTree.nd a y) && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a p) (s = false) <> y && y <> a.root
+  ensures p <> 0 ==> (Pia.Mem.RbTree.nd a p).bh = Pia.Mem.RbTree.bhc a y && Pia.Mem.RbTree.inr (Pia.Mem.RbTree.nd a p) (Pia.Mem.RbTree.nd a p).key
+  ensures a.root <> 0 ==> (Pia.Mem.RbTree.nd a a.root).red = false && (Pia.Mem.RbTree.nd a a.root).up = 0
+  ensures (Pia.Mem.RbTree.nd a 0).live = false
+= Pia.Mem.RbTree.each a y; Pia.Mem.RbTree.parts a y;
+  Pia.Mem.RbLink.kid_ne a y false; Pia.Mem.RbLink.kid_ne a y true;
+  (if (Pia.Mem.RbTree.nd a y).left = 0 then Pia.Mem.RbTree.nil_side a y false else Pia.Mem.RbTree.child a y false);
+  (if (Pia.Mem.RbTree.nd a y).right = 0 then Pia.Mem.RbTree.nil_side a y true else Pia.Mem.RbTree.child a y true);
+  (if c <> 0 then
+     (Pia.Mem.RbTree.each a c; Pia.Mem.RbTree.parts a c; Pia.Mem.RbTree.red_kid a y ((Pia.Mem.RbTree.nd a y).right = c);
+      (if (Pia.Mem.RbTree.nd a c).left <> 0 then (Pia.Mem.RbTree.child a c false; Pia.Mem.RbTree.each a (Pia.Mem.RbTree.nd a c).left; Pia.Mem.RbTree.parts a (Pia.Mem.RbTree.nd a c).left; Pia.Mem.RbTree.red_kid a c false) else Pia.Mem.RbTree.nil_side a c false);
+      (if (Pia.Mem.RbTree.nd a c).right <> 0 then (Pia.Mem.RbTree.child a c true; Pia.Mem.RbTree.each a (Pia.Mem.RbTree.nd a c).right; Pia.Mem.RbTree.parts a (Pia.Mem.RbTree.nd a c).right; Pia.Mem.RbTree.red_kid a c true) else Pia.Mem.RbTree.nil_side a c true))
+   else ());
+  Pia.Mem.RbTree.ups_at a y; Pia.Mem.RbTree.up_is a y;
+  (if p <> 0 then (Pia.Mem.RbTree.each a p; Pia.Mem.RbTree.parts a p; Pia.Mem.RbTree.child a p s; two_kids_ok a p) else ())
+
+(* b's live nodes are a's but y, with their keys and values. *)
+let lemma skeys (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  ensures a.top = b.top
+  ensures forall (i in 0 .. b.top). (Pia.Mem.RbTree.nd b i).live ==> i <> y && (Pia.Mem.RbTree.nd a i).live && (Pia.Mem.RbTree.nd b i).key = (Pia.Mem.RbTree.nd a i).key && (Pia.Mem.RbTree.nd b i).val = (Pia.Mem.RbTree.nd a i).val
+  ensures forall (i in 0 .. a.top). (Pia.Mem.RbTree.nd a i).live && i <> y ==> (Pia.Mem.RbTree.nd b i).live && (Pia.Mem.RbTree.nd b i).key = (Pia.Mem.RbTree.nd a i).key && (Pia.Mem.RbTree.nd b i).val = (Pia.Mem.RbTree.nd a i).val
+  ensures (Pia.Mem.RbTree.nd b y).live = false
+  ensures subk a b y
+= unsnip a b y c p s hy;
+  sfacts a y c p s;
+  mk_subk a b y
+
+(* A side with no live key of a, and the same ends, has none of b. *)
+let lemma clear_sub (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (m : Pia.Mem.RbTree.node k v) (e : bool) (o : Pia.Mem.RbTree.node k v) (f : bool) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && a.top = b.top
+  requires forall (i in 0 .. b.top). (Pia.Mem.RbTree.nd b i).live ==> (Pia.Mem.RbTree.nd a i).live && (Pia.Mem.RbTree.nd b i).key = (Pia.Mem.RbTree.nd a i).key
+  requires Pia.Mem.RbLink.clear a m e && Pia.Mem.RbRotate.same_iv m e o f
+  ensures Pia.Mem.RbLink.clear b o f
+= ()
+
+(* Side e of m is sides A and B of a, joined at kz. *)
+let spec joins (k : type) (v : type) (m : Pia.Mem.RbTree.node k v) (e : bool) (A : Pia.Mem.RbTree.node k v) (ea : bool) (B : Pia.Mem.RbTree.node k v) (eb : bool) (kz : k) : bool =
+  Pia.Mem.RbTree.lov m e = Pia.Mem.RbTree.lov A ea && Pia.Mem.RbTree.loo m e = Pia.Mem.RbTree.loo A ea && Pia.Mem.RbTree.hiv m e = Pia.Mem.RbTree.hiv B eb && Pia.Mem.RbTree.hio m e = Pia.Mem.RbTree.hio B eb
+  && Pia.Mem.RbTree.hiv A ea = kz && Pia.Mem.RbTree.hio A ea = false && Pia.Mem.RbTree.lov B eb = kz && Pia.Mem.RbTree.loo B eb = false
+
+let lemma join_side (k : type where Pia.Core.Order.Ord k) (v : type) (m : Pia.Mem.RbTree.node k v) (e : bool) (A : Pia.Mem.RbTree.node k v) (ea : bool) (B : Pia.Mem.RbTree.node k v) (eb : bool) (kz : k) (z : k) : unit
+  requires joins m e A ea B eb kz
+  requires Pia.Mem.RbTree.side m e z
+  ensures Pia.Mem.RbTree.side A ea z || Pia.Mem.RbTree.side B eb z || Pia.Mem.Map.equiv z kz
+= ()
+
+(* A side apart from both halves of a joined side, and not empty, is apart
+   from it. *)
+let lemma join_before (k : type where Pia.Core.Order.Ord k) (v : type) (m : Pia.Mem.RbTree.node k v) (e : bool) (A : Pia.Mem.RbTree.node k v) (ea : bool) (B : Pia.Mem.RbTree.node k v) (eb : bool) (kz : k) (o : Pia.Mem.RbTree.node k v) (f : bool) : unit
+  requires joins m e A ea B eb kz
+  requires Pia.Mem.RbTree.before A ea o f || Pia.Mem.RbTree.before o f A ea
+  requires Pia.Mem.RbTree.before B eb o f || Pia.Mem.RbTree.before o f B eb
+  requires Pia.Mem.RbTree.loo o f || Pia.Mem.RbTree.hio o f || less (Pia.Mem.RbTree.lov o f) (Pia.Mem.RbTree.hiv o f)
+  ensures Pia.Mem.RbTree.before m e o f || Pia.Mem.RbTree.before o f m e
+= if Pia.Mem.RbTree.before A ea o f && Pia.Mem.RbTree.before o f B eb then
+    (if less (Pia.Mem.RbTree.lov o f) (Pia.Mem.RbTree.hiv o f) then
+       (if less (Pia.Mem.RbTree.lov o f) kz then () else (if less kz (Pia.Mem.RbTree.hiv o f) then () else ()))
+     else ())
+  else ()
+
+(* b's live nodes are a's, but y, with the same keys. *)
+let spec subk (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) : bool @opaque
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && a.top = b.top
+= forall (i in 0 .. b.top). (Pia.Mem.RbTree.nd b i).live ==> i <> y && (Pia.Mem.RbTree.nd a i).live && (Pia.Mem.RbTree.nd b i).key = (Pia.Mem.RbTree.nd a i).key
+
+let lemma subk_at (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (i : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && a.top = b.top && i < b.top
+  requires subk a b y
+  ensures (Pia.Mem.RbTree.nd b i).live ==> i <> y && (Pia.Mem.RbTree.nd a i).live && (Pia.Mem.RbTree.nd b i).key = (Pia.Mem.RbTree.nd a i).key
+  with subk
+= ()
+
+let lemma mk_subk (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && a.top = b.top
+  requires forall (i in 0 .. b.top). (Pia.Mem.RbTree.nd b i).live ==> i <> y && (Pia.Mem.RbTree.nd a i).live && (Pia.Mem.RbTree.nd b i).key = (Pia.Mem.RbTree.nd a i).key
+  ensures subk a b y
+  with subk
+= ()
+
+(* No live key of a but y's is equivalent to y's. *)
+let lemma noeq_y (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (y : u32) : unit
+  requires Pia.Mem.RbTree.ids a && y < a.top
+  requires Pia.Mem.RbLink.uniq a && (Pia.Mem.RbTree.nd a y).live
+  ensures forall (i in 0 .. a.top). (Pia.Mem.RbTree.nd a i).live && i <> y ==> Pia.Mem.Map.equiv (Pia.Mem.RbTree.nd a i).key (Pia.Mem.RbTree.nd a y).key = false
+  with Pia.Mem.RbLink.uniq, Pia.Mem.RbLink.uq
+= ()
+
+(* A side joined from two of a's clear sides at y's key has no live key
+   of b, whose live keys are a's but y's. *)
+let lemma join_clear (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (m : Pia.Mem.RbTree.node k v) (e : bool) (A : Pia.Mem.RbTree.node k v) (ea : bool) (B : Pia.Mem.RbTree.node k v) (eb : bool) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && a.top = b.top && y < a.top
+  requires Pia.Mem.RbLink.uniq a && (Pia.Mem.RbTree.nd a y).live
+  requires subk a b y
+  requires Pia.Mem.RbLink.clear a A ea && Pia.Mem.RbLink.clear a B eb
+  requires joins m e A ea B eb (Pia.Mem.RbTree.nd a y).key
+  ensures Pia.Mem.RbLink.clear b m e
+  with subk
+= noeq_y a y
+
+(* The side a snip joins: c's side toward y, or p's side s if c is nil;
+   it is y's sides (or y's nil side and c's side toward y) joined. *)
+let spec merged (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (j : u32) (d : bool) : bool
+  requires Pia.Mem.RbTree.ids a && y < a.top
+= if c = 0 then p <> 0 && j = p && d = s else j = c && d = ((Pia.Mem.RbTree.nd a y).left = c)
+
+let lemma snip_node (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) (j : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  requires j < a.top
+  ensures j < b.top && Pia.Mem.RbDeficit.node_dk b j (sP a y c p) s && Pia.Mem.RbTree.red_but b j 0 && Pia.Mem.RbTree.up_ok b j
+= unsnip a b y c p s hy;
+  sfacts a y c p s;
+  skeys a b y c p s hy;
+  Pia.Mem.RbTree.each a j;
+  Pia.Mem.RbRotate.red_but_is b j 0;
+  Pia.Mem.RbTree.up_is b j;
+  Pia.Mem.RbTree.ups_at a j; Pia.Mem.RbTree.up_is a j;
+  if j = 0 then (Pia.Mem.RbDeficit.dk_dead b j (sP a y c p) s; Pia.Mem.RbRotate.red_ok_is b j)
+  else if j = y then (Pia.Mem.RbDeficit.dk_dead b j (sP a y c p) s)
+  else if j = c then
+    (if (Pia.Mem.RbTree.nd a y).left = c then
+       (join_clear a b y (Pia.Mem.RbTree.nd b c) true (Pia.Mem.RbTree.nd a c) true (Pia.Mem.RbTree.nd a y) true;
+        clear_sub a b (Pia.Mem.RbTree.nd a c) false (Pia.Mem.RbTree.nd b c) false)
+     else
+       (join_clear a b y (Pia.Mem.RbTree.nd b c) false (Pia.Mem.RbTree.nd a y) false (Pia.Mem.RbTree.nd a c) false;
+        clear_sub a b (Pia.Mem.RbTree.nd a c) true (Pia.Mem.RbTree.nd b c) true);
+     Pia.Mem.RbLink.mk_slot b c false; Pia.Mem.RbLink.mk_slot b c true;
+     Pia.Mem.RbDeficit.mk_dk b c (sP a y c p) s)
+  else if j = p then
+    (Pia.Mem.RbTree.each a p; Pia.Mem.RbTree.parts a p; Pia.Mem.RbLink.kid_ne a p false; Pia.Mem.RbLink.kid_ne a p true; two_kids_ok a p;
+     Pia.Mem.RbRotate.red_ok_is a p; Pia.Mem.RbRotate.red_but_is a p 0;
+     (if c <> 0 then Pia.Mem.RbLink.mk_slot b p s
+      else (join_clear a b y (Pia.Mem.RbTree.nd b p) s (Pia.Mem.RbTree.nd a y) false (Pia.Mem.RbTree.nd a y) true; Pia.Mem.RbLink.mk_slot b p s));
+     (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a p) (s = false) = 0 then
+        (Pia.Mem.RbTree.nil_side a p (s = false); clear_sub a b (Pia.Mem.RbTree.nd a p) (s = false) (Pia.Mem.RbTree.nd b p) (s = false))
+      else Pia.Mem.RbTree.child a p (s = false));
+     Pia.Mem.RbLink.mk_slot b p (s = false);
+     Pia.Mem.RbDeficit.mk_dk b p (sP a y c p) s)
+  else
+    (if (Pia.Mem.RbTree.nd a j).live then
+       (Pia.Mem.RbTree.parts a j;
+        (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a j) false = 0 then (Pia.Mem.RbTree.nil_side a j false; clear_sub a b (Pia.Mem.RbTree.nd a j) false (Pia.Mem.RbTree.nd a j) false) else Pia.Mem.RbTree.child a j false);
+        (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a j) true = 0 then (Pia.Mem.RbTree.nil_side a j true; clear_sub a b (Pia.Mem.RbTree.nd a j) true (Pia.Mem.RbTree.nd a j) true) else Pia.Mem.RbTree.child a j true);
+        (if (Pia.Mem.RbTree.nd a j).up <> 0 then (Pia.Mem.RbTree.each a (Pia.Mem.RbTree.nd a j).up; Pia.Mem.RbTree.parts a (Pia.Mem.RbTree.nd a j).up; two_kids_ok a (Pia.Mem.RbTree.nd a j).up) else ());
+        Pia.Mem.RbLink.frame a b j)
+     else Pia.Mem.RbLink.dead_ok b j;
+     Pia.Mem.RbDeficit.dk_ok b j (sP a y c p) s;
+     Pia.Mem.RbRotate.red_ok_is b j)
+
+let lemma snip_nodes (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) (n : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  requires n <= a.top
+  ensures forall (j in 0 .. n). Pia.Mem.RbDeficit.node_dk b j (sP a y c p) s && Pia.Mem.RbTree.red_but b j 0 && Pia.Mem.RbTree.up_ok b j
+  decreases n
+= if n = 0 then () else (snip_nodes a b y c p s hy (n - 1); snip_node a b y c p s hy (n - 1))
+
+(* A root with no children holds the only live key: cut, nothing is live. *)
+let lemma snip_empty (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  requires p = 0 && c = 0
+  ensures forall (i in 0 .. b.top). (Pia.Mem.RbTree.nd b i).live = false
+  with subk
+= unsnip a b y c p s hy;
+  sfacts a y c p s;
+  skeys a b y c p s hy;
+  noeq_y a y
+
+let lemma snip_root (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  ensures Pia.Mem.RbTree.root_lax b && (b.root <> 0 ==> (Pia.Mem.RbTree.nd b b.root).red = false)
+= unsnip a b y c p s hy;
+  sfacts a y c p s;
+  if p = 0 then (if c = 0 then snip_empty a b y c p s hy else ())
+  else
+    (if a.root = 0 then () else ())
+
+(* Slot (j, d) of b is the one a snip joins, or kept from a. *)
+let lemma snip_keep (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) (j : u32) (d : bool) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  requires j < b.top
+  requires merged a y c p s j d = false
+  ensures (Pia.Mem.RbTree.nd b j).live && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd b j) d = 0 ==> (Pia.Mem.RbTree.nd a j).live && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a j) d = 0 && Pia.Mem.RbRotate.same_iv (Pia.Mem.RbTree.nd b j) d (Pia.Mem.RbTree.nd a j) d
+= unsnip a b y c p s hy;
+  sfacts a y c p s
+
+(* The joined slot is apart from every kept nil slot. *)
+let lemma snip_apart_m (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) (j : u32) (d : bool) (j2 : u32) (d2 : bool) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  requires j < b.top && j2 < b.top
+  requires merged a y c p s j d
+  requires merged a y c p s j2 d2 = false
+  ensures Pia.Mem.RbTree.apart b j d j2 d2
+= unsnip a b y c p s hy;
+  sfacts a y c p s;
+  snip_keep a b y c p s hy j2 d2;
+  Pia.Mem.RbLink.apart_is b j d j2 d2;
+  if (Pia.Mem.RbTree.nd b j2).live && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd b j2) d2 = 0 then
+    (Pia.Mem.RbTree.each a j2; Pia.Mem.RbTree.parts a j2;
+     if c = 0 then
+       (Pia.Mem.RbLink.apart_at a y false j2 d2; Pia.Mem.RbLink.apart_is a y false j2 d2;
+        Pia.Mem.RbLink.apart_at a y true j2 d2; Pia.Mem.RbLink.apart_is a y true j2 d2;
+        join_before (Pia.Mem.RbTree.nd b j) d (Pia.Mem.RbTree.nd a y) false (Pia.Mem.RbTree.nd a y) true (Pia.Mem.RbTree.nd a y).key (Pia.Mem.RbTree.nd a j2) d2)
+     else if (Pia.Mem.RbTree.nd a y).left = c then
+       (Pia.Mem.RbLink.apart_at a c true j2 d2; Pia.Mem.RbLink.apart_is a c true j2 d2;
+        Pia.Mem.RbLink.apart_at a y true j2 d2; Pia.Mem.RbLink.apart_is a y true j2 d2;
+        join_before (Pia.Mem.RbTree.nd b j) d (Pia.Mem.RbTree.nd a c) true (Pia.Mem.RbTree.nd a y) true (Pia.Mem.RbTree.nd a y).key (Pia.Mem.RbTree.nd a j2) d2)
+     else
+       (Pia.Mem.RbLink.apart_at a y false j2 d2; Pia.Mem.RbLink.apart_is a y false j2 d2;
+        Pia.Mem.RbLink.apart_at a c false j2 d2; Pia.Mem.RbLink.apart_is a c false j2 d2;
+        join_before (Pia.Mem.RbTree.nd b j) d (Pia.Mem.RbTree.nd a y) false (Pia.Mem.RbTree.nd a c) false (Pia.Mem.RbTree.nd a y).key (Pia.Mem.RbTree.nd a j2) d2))
+  else ()
+
+let lemma snip_apart (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) (j1 : u32) (d1 : bool) (j2 : u32) (d2 : bool) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  requires j1 < b.top && j2 < b.top
+  ensures Pia.Mem.RbTree.apart b j1 d1 j2 d2
+= unsnip a b y c p s hy;
+  sfacts a y c p s;
+  if merged a y c p s j1 d1 then
+    (if merged a y c p s j2 d2 then Pia.Mem.RbLink.apart_is b j1 d1 j2 d2
+     else snip_apart_m a b y c p s hy j1 d1 j2 d2)
+  else if merged a y c p s j2 d2 then
+    (snip_apart_m a b y c p s hy j2 d2 j1 d1; Pia.Mem.RbLink.apart_is b j1 d1 j2 d2; Pia.Mem.RbLink.apart_is b j2 d2 j1 d1)
+  else
+    (snip_keep a b y c p s hy j1 d1; snip_keep a b y c p s hy j2 d2;
+     Pia.Mem.RbRotate.carry a b j1 d1 j2 d2 j1 d1 j2 d2)
+
+let lemma snip_row (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) (j1 : u32) (n : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  requires j1 < b.top && n <= b.top
+  ensures forall (j2 in 0 .. n). Pia.Mem.RbTree.apart b j1 false j2 false && Pia.Mem.RbTree.apart b j1 false j2 true && Pia.Mem.RbTree.apart b j1 true j2 false && Pia.Mem.RbTree.apart b j1 true j2 true
+  decreases n
+= if n = 0 then ()
+  else
+    (snip_row a b y c p s hy j1 (n - 1);
+     snip_apart a b y c p s hy j1 false (n - 1) false;
+     snip_apart a b y c p s hy j1 false (n - 1) true;
+     snip_apart a b y c p s hy j1 true (n - 1) false;
+     snip_apart a b y c p s hy j1 true (n - 1) true)
+
+let lemma snip_rowl (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) (j1 : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  requires j1 < b.top
+  ensures Pia.Mem.RbTree.row b j1
+  with Pia.Mem.RbTree.row
+= snip_row a b y c p s hy j1 b.top
+
+let lemma snip_rows (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) (n : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  requires n <= b.top
+  ensures forall (j1 in 0 .. n). Pia.Mem.RbTree.row b j1
+  decreases n
+= if n = 0 then () else (snip_rows a b y c p s hy (n - 1); snip_rowl a b y c p s hy (n - 1))
+
+let lemma snip_slots (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  ensures Pia.Mem.RbTree.slots_apart b
+  with Pia.Mem.RbTree.slots_apart
+= unsnip a b y c p s hy;
+  snip_rows a b y c p s hy b.top
+
+(* b's dead nodes are a's and z, which was live and is not 0; a's dead
+   nodes keep their links. *)
+let spec pushed (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (z : u32) : bool @opaque
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b
+= if a.top = b.top then (if z < a.top then
+    z <> 0 && (Pia.Mem.RbTree.nd a z).live && (Pia.Mem.RbTree.nd b z).live = false
+    && (forall (i in 0 .. b.top). i <> z && i <> 0 ==> (Pia.Mem.RbTree.nd b i).live = (Pia.Mem.RbTree.nd a i).live)
+    && (forall (i in 0 .. b.top). i <> z && i <> 0 && (Pia.Mem.RbTree.nd b i).live = false ==> (Pia.Mem.RbTree.nd b i).left = (Pia.Mem.RbTree.nd a i).left && (Pia.Mem.RbTree.nd b i).right = (Pia.Mem.RbTree.nd a i).right)
+  else false) else false
+
+let lemma pushed_at (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (z : u32) (i : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && pushed a b z && i < b.top
+  ensures a.top = b.top && z < a.top && z <> 0 && (Pia.Mem.RbTree.nd a z).live && (Pia.Mem.RbTree.nd b z).live = false
+  ensures i <> z && i <> 0 ==> (Pia.Mem.RbTree.nd b i).live = (Pia.Mem.RbTree.nd a i).live
+  ensures i <> z && i <> 0 && (Pia.Mem.RbTree.nd b i).live = false ==> (Pia.Mem.RbTree.nd b i).left = (Pia.Mem.RbTree.nd a i).left && (Pia.Mem.RbTree.nd b i).right = (Pia.Mem.RbTree.nd a i).right
+  with pushed
+= ()
+
+let lemma mk_pushed (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (z : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && a.top = b.top && z < a.top
+  requires z <> 0 && (Pia.Mem.RbTree.nd a z).live && (Pia.Mem.RbTree.nd b z).live = false
+  requires forall (i in 0 .. b.top). i <> z && i <> 0 ==> (Pia.Mem.RbTree.nd b i).live = (Pia.Mem.RbTree.nd a i).live
+  requires forall (i in 0 .. b.top). i <> z && i <> 0 && (Pia.Mem.RbTree.nd b i).live = false ==> (Pia.Mem.RbTree.nd b i).left = (Pia.Mem.RbTree.nd a i).left && (Pia.Mem.RbTree.nd b i).right = (Pia.Mem.RbTree.nd a i).right
+  ensures pushed a b z
+  with pushed
+= ()
+
+let lemma psd_one (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (z : u32) (i : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pushed a b z && Pia.Mem.RbLink.same_dead b c 0 && c.top = b.top
+  requires i < c.top
+  ensures (i <> z && i <> 0 ==> (Pia.Mem.RbTree.nd c i).live = (Pia.Mem.RbTree.nd a i).live) && (i <> z && i <> 0 && (Pia.Mem.RbTree.nd c i).live = false ==> (Pia.Mem.RbTree.nd c i).left = (Pia.Mem.RbTree.nd a i).left && (Pia.Mem.RbTree.nd c i).right = (Pia.Mem.RbTree.nd a i).right)
+= pushed_at a b z i;
+  if i <> 0 then Pia.Mem.RbLink.sd_at b c 0 i else ()
+
+let lemma psd_upto (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (z : u32) (n : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pushed a b z && Pia.Mem.RbLink.same_dead b c 0 && c.top = b.top
+  requires n <= c.top
+  ensures forall (i in 0 .. n). (i <> z && i <> 0 ==> (Pia.Mem.RbTree.nd c i).live = (Pia.Mem.RbTree.nd a i).live) && (i <> z && i <> 0 && (Pia.Mem.RbTree.nd c i).live = false ==> (Pia.Mem.RbTree.nd c i).left = (Pia.Mem.RbTree.nd a i).left && (Pia.Mem.RbTree.nd c i).right = (Pia.Mem.RbTree.nd a i).right)
+  decreases n
+= if n = 0 then () else (psd_upto a b c z (n - 1); psd_one a b c z (n - 1))
+
+(* A fix-up after a push keeps it. *)
+let lemma pushed_sd (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (z : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires z < b.top
+  requires pushed a b z && Pia.Mem.RbLink.same_dead b c 0 && c.top = b.top
+  ensures pushed a c z && (Pia.Mem.RbTree.nd c z).left = (Pia.Mem.RbTree.nd b z).left
+= pushed_at a b z 0;
+  Pia.Mem.RbLink.sd_at b c 0 z;
+  psd_upto a b c z c.top;
+  mk_pushed a c z
+
+(* What pushing z on its segment's list needs: a's lists hold; b is a
+   with z dead, linking what z's segment's books S linked; c is b with S
+   linking z. *)
+let spec pprem (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) : bool @opaque
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+= if z < a.top then (if S < a.top then (if b.top = a.top then (if c.top = a.top then
+    Pia.Mem.RbLink.fl a bb && pushed a b z
+    && Pia.Mem.Segments.off bb S = 1 && Pia.Mem.Segments.seg bb S = Pia.Mem.Segments.seg bb z
+    && (Pia.Mem.RbTree.nd b z).left = (Pia.Mem.RbTree.nd a S).left
+    && (Pia.Mem.RbTree.nd c S).live = false && (Pia.Mem.RbTree.nd c S).left = z
+    && (forall (i in 0 .. c.top). i <> S ==> Pia.Mem.RbTree.nd c i = Pia.Mem.RbTree.nd b i)
+  else false) else false) else false) else false
+
+let lemma mk_pprem (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires z < a.top && S < a.top && b.top = a.top && c.top = a.top
+  requires Pia.Mem.RbLink.fl a bb && pushed a b z
+  requires Pia.Mem.Segments.off bb S = 1 && Pia.Mem.Segments.seg bb S = Pia.Mem.Segments.seg bb z
+  requires (Pia.Mem.RbTree.nd b z).left = (Pia.Mem.RbTree.nd a S).left
+  requires (Pia.Mem.RbTree.nd c S).live = false && (Pia.Mem.RbTree.nd c S).left = z
+  requires forall (i in 0 .. c.top). i <> S ==> Pia.Mem.RbTree.nd c i = Pia.Mem.RbTree.nd b i
+  ensures pprem a b c bb z S
+  with pprem
+= ()
+
+let lemma pp_at (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) (i : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pprem a b c bb z S
+  requires i < c.top
+  ensures a.top = b.top && c.top = b.top && z < a.top && S < a.top && z <> 0 && z <> S && S <> 0
+  ensures Pia.Mem.RbLink.fl_lk a bb && Pia.Mem.RbLink.fl_inj a
+  ensures Pia.Mem.Segments.off bb S = 1 && Pia.Mem.Segments.seg bb S = Pia.Mem.Segments.seg bb z && Pia.Mem.Segments.off bb z <> 1
+  ensures (Pia.Mem.RbTree.nd a z).live && (Pia.Mem.RbTree.nd b z).live = false && (Pia.Mem.RbTree.nd a S).live = false
+  ensures (Pia.Mem.RbTree.nd c z).live = false && (Pia.Mem.RbTree.nd c z).left = (Pia.Mem.RbTree.nd a S).left && (Pia.Mem.RbTree.nd c S).live = false && (Pia.Mem.RbTree.nd c S).left = z
+  ensures i <> S ==> Pia.Mem.RbTree.nd c i = Pia.Mem.RbTree.nd b i
+  ensures i <> z && i <> 0 ==> (Pia.Mem.RbTree.nd b i).live = (Pia.Mem.RbTree.nd a i).live
+  ensures i <> z && i <> 0 && (Pia.Mem.RbTree.nd b i).live = false ==> (Pia.Mem.RbTree.nd b i).left = (Pia.Mem.RbTree.nd a i).left && (Pia.Mem.RbTree.nd b i).right = (Pia.Mem.RbTree.nd a i).right
+  with pprem
+= pushed_at a b z i;
+  Pia.Mem.RbLink.off0 bb;
+  Pia.Mem.RbLink.bk_dead a bb S;
+  if Pia.Mem.Segments.off bb z = 1 then Pia.Mem.RbLink.bk_dead a bb z else ()
+
+let lemma lk_push (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) (i : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pprem a b c bb z S
+  requires i < c.top
+  ensures Pia.Mem.RbLink.lkp c bb i
+  with Pia.Mem.RbLink.lkp
+= pp_at a b c bb z S i;
+  pp_at a b c bb z S z;
+  Pia.Mem.RbLink.off0 bb;
+  if i = S then ()
+  else if i = z then
+    (Pia.Mem.RbLink.lk_at a bb S;
+     if (Pia.Mem.RbTree.nd a S).left <> 0 then (if (Pia.Mem.RbTree.nd a S).left < a.top then pp_at a b c bb z S (Pia.Mem.RbTree.nd a S).left else ()) else ())
+  else if (Pia.Mem.RbTree.nd c i).live = false && i <> 0 then
+    (Pia.Mem.RbLink.lk_at a bb i;
+     if (Pia.Mem.RbTree.nd a i).left <> 0 then (if (Pia.Mem.RbTree.nd a i).left < a.top then pp_at a b c bb z S (Pia.Mem.RbTree.nd a i).left else ()) else ())
+  else (if Pia.Mem.Segments.off bb i = 1 then (if i <> 0 then Pia.Mem.RbLink.bk_dead a bb i else ()) else ())
+
+let lemma lk_push_upto (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) (m : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pprem a b c bb z S
+  requires m <= c.top
+  ensures forall (i in 0 .. m). Pia.Mem.RbLink.lkp c bb i
+  decreases m
+= if m = 0 then () else (lk_push_upto a b c bb z S (m - 1); lk_push a b c bb z S (m - 1))
+
+let lemma inj_push (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) (i : u32) (j : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pprem a b c bb z S
+  requires i < c.top && j < c.top
+  ensures Pia.Mem.RbLink.dj2 c i j
+  with Pia.Mem.RbLink.dj2
+= pp_at a b c bb z S i; pp_at a b c bb z S j; pp_at a b c bb z S z;
+  if (Pia.Mem.RbTree.nd c i).live = false && (Pia.Mem.RbTree.nd c j).live = false && i <> 0 && j <> 0 && i <> j then
+    (if i = S then (if j = z then Pia.Mem.RbLink.lk_at a bb S else Pia.Mem.RbLink.lk_at a bb j)
+     else if i = z then (if j = S then Pia.Mem.RbLink.lk_at a bb S else (if (Pia.Mem.RbTree.nd a S).left <> 0 then Pia.Mem.RbLink.inj_at a S j else ()))
+     else (if j = S then Pia.Mem.RbLink.lk_at a bb i
+           else if j = z then (if (Pia.Mem.RbTree.nd a i).left <> 0 then Pia.Mem.RbLink.inj_at a i S else ())
+           else (if (Pia.Mem.RbTree.nd a i).left <> 0 then Pia.Mem.RbLink.inj_at a i j else ())))
+  else ()
+
+let lemma inj_push_row (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) (i : u32) (m : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pprem a b c bb z S
+  requires i < c.top && m <= c.top
+  ensures forall (j in 0 .. m). Pia.Mem.RbLink.dj2 c i j
+  decreases m
+= if m = 0 then () else (inj_push_row a b c bb z S i (m - 1); inj_push a b c bb z S i (m - 1))
+
+let lemma inj_push_rows (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) (m : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pprem a b c bb z S
+  requires m <= c.top
+  ensures forall (i in 0 .. m) (j in 0 .. c.top). Pia.Mem.RbLink.dj2 c i j
+  decreases m
+= if m = 0 then () else (inj_push_rows a b c bb z S (m - 1); inj_push_row a b c bb z S (m - 1) c.top)
+
+let lemma lk_pushed (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pprem a b c bb z S
+  ensures Pia.Mem.RbLink.fl_lk c bb
+= lk_push_upto a b c bb z S c.top;
+  Pia.Mem.RbLink.lkp_all c bb
+
+let lemma inj_pushed (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pprem a b c bb z S
+  ensures Pia.Mem.RbLink.fl_inj c
+= inj_push_rows a b c bb z S c.top;
+  Pia.Mem.RbLink.mk_inj c
+
+(* Pushing z on its segment's list: the lists hold again. *)
+let lemma fl_push (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (z : u32) (S : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbTree.ids c
+  requires pprem a b c bb z S
+  ensures Pia.Mem.RbLink.fl c bb
+= lk_pushed a b c bb z S;
+  inj_pushed a b c bb z S
+
+(* b's live keys are some of a's: no two equivalent. *)
+let lemma uniq_sub (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) : unit
+  requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && a.top = b.top
+  requires Pia.Mem.RbLink.uniq a && subk a b y
+  ensures Pia.Mem.RbLink.uniq b
+  with Pia.Mem.RbLink.uniq, Pia.Mem.RbLink.uq, subk
+= ()
+
+(* What a snip gives: the tree, sound but for the deficit it leaves, y
+   pushed, every other entry kept. *)
+let lemma snip_ok (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : unit
+  requires snip_pre a y c p s && Pia.Mem.RbTree.ids b
+  requires snipped a b y c p s hy
+  ensures Pia.Mem.RbDeficit.dbl b (sP a y c p) s && Pia.Mem.RbLink.uniq b && pushed a b y && (Pia.Mem.RbTree.nd b y).left = hy && b.top = a.top
+  ensures y <> 0 && y < a.top && (Pia.Mem.RbTree.nd a y).live && (Pia.Mem.RbTree.nd b y).live = false
+  ensures subk a b y
+  ensures forall (i in 0 .. a.top). (Pia.Mem.RbTree.nd a i).live && i <> y ==> (Pia.Mem.RbTree.nd b i).live && (Pia.Mem.RbTree.nd b i).key = (Pia.Mem.RbTree.nd a i).key && (Pia.Mem.RbTree.nd b i).val = (Pia.Mem.RbTree.nd a i).val
+  with pushed
+= unsnip a b y c p s hy;
+  sfacts a y c p s;
+  skeys a b y c p s hy;
+  uniq_sub a b y;
+  snip_nodes a b y c p s hy b.top;
+  Pia.Mem.RbDeficit.mk_nodes_dk b (sP a y c p) s;
+  Pia.Mem.RbRotate.mk_ups b;
+  Pia.Mem.RbDeficit.mk_reds b 0;
+  snip_root a b y c p s hy;
+  snip_slots a b y c p s hy
+
+(* ---- Writing a snip. ---- *)
+
+(* Cut y, which has at most one child c, out of the tree: c (or nil) takes
+   its place in p's slot s (or the root); y is dead and links hy. *)
+let cut (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : unit
+  requires Pia.Mem.RbTree.coupled t
+  requires snip_pre<k, v> { view = t.view; top = t.top; root = t.root } y c p s
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
+  ensures snipped<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } y c p s hy
+= sfacts<k, v> { view = t.view; top = t.top; root = t.root } y c p s;
+  Pia.Mem.RbTree.nd_is<k, v> { view = t.view; top = t.top; root = t.root } y;
+  Pia.Mem.RbTree.nd_is<k, v> { view = t.view; top = t.top; root = t.root } c;
+  Pia.Mem.RbTree.nd_is<k, v> { view = t.view; top = t.top; root = t.root } p;
+  Pia.Mem.RbTree.is_at t y;
+  let cy = Pia.Mem.Segments.get t.g y in
+  Pia.Mem.RbRotate.put2 t y { key = cy.key; val = cy.val; left = hy; right = cy.right; up = cy.up; red = cy.red } (gone t.view.[y] hy);
+  (if c <> 0 then
+     (Pia.Mem.RbTree.is_at t c;
+      let cc = Pia.Mem.Segments.get t.g c in
+      Pia.Mem.RbRotate.put2 t c { key = cc.key; val = cc.val; left = cc.left; right = cc.right; up = p; red = false } (takeover t.view.[c] (old (t.view.[y])) p))
+   else ());
+  (if p <> 0 then
+     (Pia.Mem.RbTree.is_at t p;
+      let cp = Pia.Mem.Segments.get t.g p in
+      Pia.Mem.RbRotate.put2 t p { key = cp.key; val = cp.val; left = (if cp.left = y then c else cp.left); right = (if cp.left = y then cp.right else c); up = cp.up; red = cp.red } (Pia.Mem.RbRotate.rekid t.view.[p] y c))
+   else t.root <- c);
+  mk_snipped<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } y c p s hy

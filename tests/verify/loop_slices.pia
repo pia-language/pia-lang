@@ -1,0 +1,55 @@
+(* Loops over a record that holds a buffer of slices (ADR 0048), as a
+   segmented array's directory of leases is (ADR 0116). A `for` loop that
+   writes the record keeps an opaque spec of it on entry (#965); a
+   `while` loop whose body changes the record is encoded rather than
+   skipped (#963), its buffer carried through the condition and the body.
+   `wrong` claims a count the loop does not leave, and fails.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32 } @linear
+
+let dir = let (r : region) => type { s : borrowed(r) mutable [[u64]]; n : usize }
+
+let spec fits (r : region) (g : dir r) : bool @opaque = len g.s > g.n
+
+let keep (r : region) (g : inout mutable dir r) (k : usize) : unit
+  requires fits g
+= for i in 0 .. k
+    invariant fits g
+  do g.n <- g.n done
+
+let box = let (r : region) => type { d : lease (lease u64 r) r; n : usize } @linear
+
+let dec (r : region) (g : inout mutable box r) : unit
+  requires g.n > 0
+  ensures g.n = old g.n - 1 && len g.d.slot = old (len g.d.slot)
+= g.n <- g.n - 1
+
+let drain (r : region) (g : inout mutable box r) : unit
+  requires len g.d.slot = 3
+  ensures g.n = 0 && len g.d.slot = 3
+= while g.n > 0
+    invariant len g.d.slot = 3
+    decreases g.n
+  do dec g done
+
+let wrong (r : region) (g : inout mutable box r) : unit
+  requires len g.d.slot = 3
+  ensures g.n = 1
+= while g.n > 0
+    invariant len g.d.slot = 3
+    decreases g.n
+  do dec g done
+
+(* `keep`'s invariant holds on entry; `drain` is encoded and proves;
+   `wrong` fails only its postcondition.
+// CHECK: loop_slices.pia:19:5: proved: the loop invariant holds on entry
+// CHECK: loop_slices.pia:19:5: proved: the loop invariant holds after each iteration
+// CHECK: loop_slices.pia:33:5: proved: the loop invariant holds on entry
+// CHECK: loop_slices.pia:34:5: proved: the measure decreases
+// CHECK: loop_slices.pia:31:3: proved: the postcondition holds
+// CHECK: loop_slices.pia:42:5: proved: the measure decreases
+// CHECK: loop_slices.pia:39:3: failed: the postcondition holds
+// CHECK: 13 proved, 1 failed, 0 skipped
+*)

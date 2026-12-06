@@ -1,0 +1,616 @@
+(* Pia.Mem.RbDeficit: a tree one black short on one side, the state an
+   erase's fix-up works in (ADR 0116, section 3).
+
+   - `dbl t P D`: the tree is well formed but that side D of node P (none
+     when P is 0) adds one black less than P's black height; `node_dk`,
+     `sound_dk` and `reds` are its parts, and `ok_dbl` and `dbl_ok` move
+     between it and `ok`.
+   - `rot_ready_dk` and `rd_ok`: a rotation in such a tree, which may move
+     the deficit, and `rotate_dk`, which writes it. The cases built on
+     them are in Pia.Mem.RbCases. *)
+
+module Pia.Mem.RbDeficit : Deficits
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Map.Maps
+import Pia.Mem.Segments.Segmented
+import Pia.Mem.RbTree.RbTrees
+import Pia.Mem.RbLink.Links
+import Pia.Mem.RbRotate.Rotations
+import Pia.Mem.RbInsert.Inserts
+
+interface Deficits = sig
+  (** While an erase restores the black heights, one slot may be a black short: side D of node P (none when P is 0) adds one less than P's black height. ex says how much a slot is short. *)
+  let spec ex : (P : u32) -> (D : bool) -> (j : u32) -> (F : bool) -> int
+  (** Node j well formed, but side D of P is one black short. *)
+  let spec node_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (j : u32) -> (P : u32) -> (D : bool) -> bool @opaque
+  let lemma dk_parts : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (j : u32) -> (P : u32) -> (D : bool) -> unit
+  let lemma mk_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (j : u32) -> (P : u32) -> (D : bool) -> unit
+  let lemma dk_dead : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (j : u32) -> (P : u32) -> (D : bool) -> unit
+  (** Away from P, node_dk is node_ok. *)
+  let lemma dk_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (j : u32) -> (P : u32) -> (D : bool) -> unit
+  (** Every node well formed, but side D of P one black short. *)
+  let spec nodes_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (P : u32) -> (D : bool) -> bool @opaque
+  let lemma dk_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (j : u32) -> (P : u32) -> (D : bool) -> unit
+  let lemma mk_nodes_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (P : u32) -> (D : bool) -> unit
+  (** The tree as everything but its colour rule, with a deficit. *)
+  let spec sound_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (P : u32) -> (D : bool) -> bool
+  (** The colour rule, but where a red node's child is e. *)
+  let spec reds : (k : type) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (e : u32) -> bool @opaque
+  let lemma reds_at : (k : type) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (e : u32) -> (j : u32) -> unit
+  let lemma mk_reds : (k : type) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (e : u32) -> unit
+  (** The tree during an erase's fix-up: well formed but that side D of P is a black short; the colour rule holds and the root is black. *)
+  let spec dbl : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (P : u32) -> (D : bool) -> bool
+  let lemma kid_ne_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (j : u32) -> (s : bool) -> (P : u32) -> (D : bool) -> unit
+  let lemma two_kids_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (j : u32) -> (P : u32) -> (D : bool) -> unit
+  (** With no deficit, the two agree. *)
+  let lemma dk_from_upto : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (D : bool) -> (m : u32) -> unit
+  let lemma all_from_upto : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (D : bool) -> (m : u32) -> unit
+  let lemma dk_from_all : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (D : bool) -> unit
+  let lemma all_from_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (D : bool) -> unit
+  let lemma reds_from_upto : (k : type) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (m : u32) -> unit
+  let lemma red_from_upto : (k : type) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (m : u32) -> unit
+  (** An ok tree has no deficit, and back. *)
+  let lemma ok_dbl : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (D : bool) -> unit
+  let lemma dbl_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : Pia.Mem.RbTree.shape k v) -> (D : bool) -> unit
+  (** A rotation's start, as rot_ready, in a tree with a deficit at side D of P (P is r, q or none) that it moves to side D2 of P2 (r, c, q or none): hr and hc are the turned nodes' black heights, each side short where (P2, D2) says. *)
+  let spec rot_ready_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> bool
+  let lemma rd_pre : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> unit
+  let lemma rd_kids : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> unit
+  let lemma rd_entries : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> unit
+  let lemma rd_root : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> unit
+  let lemma rd_node_r : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> unit
+  let lemma rd_node_c : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> unit
+  let lemma rd_q_c : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (s : bool) -> unit
+  let lemma rd_q_o : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (s : bool) -> unit
+  let lemma rd_node_q : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> unit
+  let lemma rd_node_other : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (j : u32) -> unit
+  let lemma rd_up_turned : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (j : u32) -> unit
+  let lemma rd_up_rest : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (j : u32) -> (w : u32) -> unit
+  let lemma rd_up : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (j : u32) -> unit
+  let lemma rd_apart : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (j1 : u32) -> (j2 : u32) -> unit
+  let lemma rd_row : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (j1 : u32) -> (n : u32) -> unit
+  let lemma rd_rowl : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (j1 : u32) -> unit
+  let lemma rd_rows : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (n : u32) -> unit
+  let lemma rd_slots : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> unit
+  (** What a rotation with a deficit keeps at node j. *)
+  let spec rd_fine : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (b : Pia.Mem.RbTree.shape k v) -> (P2 : u32) -> (D2 : bool) -> (j : u32) -> bool @opaque
+  let lemma rd_fine_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (b : Pia.Mem.RbTree.shape k v) -> (P2 : u32) -> (D2 : bool) -> (j : u32) -> unit
+  let lemma rd_fine_upto : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (b : Pia.Mem.RbTree.shape k v) -> (P2 : u32) -> (D2 : bool) -> (n : u32) -> unit
+  let lemma rd_one : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (j : u32) -> unit
+  let lemma rd_upto : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> (n : u32) -> unit
+  (** A rotation with a deficit keeps the tree sound but for the deficit it moves, and every entry and dead node where it was. *)
+  let lemma rd_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (r : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (hr : int) -> (hc : int) -> (P : u32) -> (D : bool) -> (P2 : u32) -> (D2 : bool) -> unit
+  (** Rotate at o with a deficit: as rotate. *)
+  let rotate_dk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (o : u32) -> (c : u32) -> (m : u32) -> (q : u32) -> (d : bool) -> (cr : bool) -> (cc : bool) -> (spec hr : int) -> (spec hc : int) -> (spec P : u32) -> (spec D : bool) -> (spec P2 : u32) -> (spec D2 : bool) -> unit
+end
+
+(* ---- Erasing (ADR 0116, section 3): a black-height deficit. ---- *)
+
+(* While an erase restores the black heights, one slot may be a black
+   short: side D of node P (none when P is 0) adds one less than P's black
+   height. ex says how much a slot is short. *)
+let spec ex (P : u32) (D : bool) (j : u32) (F : bool) : int =
+  if j = P && D = F then 1 else 0
+
+(* Node j well formed, but side D of P is one black short. *)
+let spec node_dk (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (j : u32) (P : u32) (D : bool) : bool @opaque
+  requires Pia.Mem.RbTree.ids t && j < t.top
+= if (Pia.Mem.RbTree.nd t j).live then
+    j <> 0 && Pia.Mem.RbTree.inr (Pia.Mem.RbTree.nd t j) (Pia.Mem.RbTree.nd t j).key && (Pia.Mem.RbTree.nd t j).bh >= 0
+    && Pia.Mem.RbTree.slot_ok t j false && Pia.Mem.RbTree.slot_ok t j true
+    && (Pia.Mem.RbTree.nd t j).bh = Pia.Mem.RbTree.bhc t (Pia.Mem.RbTree.nd t j).left + ex P D j false && (Pia.Mem.RbTree.nd t j).bh = Pia.Mem.RbTree.bhc t (Pia.Mem.RbTree.nd t j).right + ex P D j true
+  else true
+
+let lemma dk_parts (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (j : u32) (P : u32) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t && j < t.top
+  requires node_dk t j P D && (Pia.Mem.RbTree.nd t j).live
+  ensures j <> 0 && Pia.Mem.RbTree.inr (Pia.Mem.RbTree.nd t j) (Pia.Mem.RbTree.nd t j).key && Pia.Mem.RbTree.slot_ok t j false && Pia.Mem.RbTree.slot_ok t j true && (Pia.Mem.RbTree.nd t j).bh >= 0
+  ensures (Pia.Mem.RbTree.nd t j).bh = Pia.Mem.RbTree.bhc t (Pia.Mem.RbTree.nd t j).left + ex P D j false && (Pia.Mem.RbTree.nd t j).bh = Pia.Mem.RbTree.bhc t (Pia.Mem.RbTree.nd t j).right + ex P D j true
+  with node_dk
+= ()
+
+let lemma mk_dk (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (j : u32) (P : u32) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t && j < t.top
+  requires (Pia.Mem.RbTree.nd t j).live && j <> 0 && Pia.Mem.RbTree.inr (Pia.Mem.RbTree.nd t j) (Pia.Mem.RbTree.nd t j).key && (Pia.Mem.RbTree.nd t j).bh >= 0
+  requires Pia.Mem.RbTree.slot_ok t j false && Pia.Mem.RbTree.slot_ok t j true
+  requires (Pia.Mem.RbTree.nd t j).bh = Pia.Mem.RbTree.bhc t (Pia.Mem.RbTree.nd t j).left + ex P D j false && (Pia.Mem.RbTree.nd t j).bh = Pia.Mem.RbTree.bhc t (Pia.Mem.RbTree.nd t j).right + ex P D j true
+  ensures node_dk t j P D
+  with node_dk
+= ()
+
+let lemma dk_dead (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (j : u32) (P : u32) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t && j < t.top
+  requires (Pia.Mem.RbTree.nd t j).live = false
+  ensures node_dk t j P D
+  with node_dk
+= ()
+
+(* Away from P, node_dk is node_ok. *)
+let lemma dk_ok (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (j : u32) (P : u32) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t && j < t.top
+  requires j <> P || P = 0
+  ensures node_dk t j P D = Pia.Mem.RbTree.node_ok t j
+  with node_dk, Pia.Mem.RbTree.node_ok
+= ()
+
+(* Every node well formed, but side D of P one black short. *)
+let spec nodes_dk (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (P : u32) (D : bool) : bool @opaque
+  requires Pia.Mem.RbTree.ids t
+= (Pia.Mem.RbTree.nd t 0).live = false && (forall (j in 0 .. t.top). node_dk t j P D)
+
+let lemma dk_at (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (j : u32) (P : u32) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t && j < t.top
+  requires nodes_dk t P D
+  ensures node_dk t j P D && (Pia.Mem.RbTree.nd t 0).live = false
+  with nodes_dk
+= ()
+
+let lemma mk_nodes_dk (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (P : u32) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t
+  requires (Pia.Mem.RbTree.nd t 0).live = false && (forall (j in 0 .. t.top). node_dk t j P D)
+  ensures nodes_dk t P D
+  with nodes_dk
+= ()
+
+(* The tree as everything but its colour rule, with a deficit. *)
+let spec sound_dk (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (P : u32) (D : bool) : bool =
+  if Pia.Mem.RbTree.ids t then Pia.Mem.RbTree.root_lax t && nodes_dk t P D && Pia.Mem.RbTree.slots_apart t && Pia.Mem.RbTree.ups_ok t else false
+
+(* The colour rule, but where a red node's child is e. *)
+let spec reds (k : type) (v : type) (t : Pia.Mem.RbTree.shape k v) (e : u32) : bool @opaque
+  requires Pia.Mem.RbTree.ids t
+= forall (j in 0 .. t.top). Pia.Mem.RbTree.red_but t j e
+
+let lemma reds_at (k : type) (v : type) (t : Pia.Mem.RbTree.shape k v) (e : u32) (j : u32) : unit
+  requires Pia.Mem.RbTree.ids t && j < t.top
+  requires reds t e
+  ensures Pia.Mem.RbTree.red_but t j e
+  with reds
+= ()
+
+let lemma mk_reds (k : type) (v : type) (t : Pia.Mem.RbTree.shape k v) (e : u32) : unit
+  requires Pia.Mem.RbTree.ids t
+  requires forall (j in 0 .. t.top). Pia.Mem.RbTree.red_but t j e
+  ensures reds t e
+  with reds
+= ()
+
+(* The tree during an erase's fix-up: well formed but that side D of P is
+   a black short; the colour rule holds and the root is black. *)
+let spec dbl (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (P : u32) (D : bool) : bool =
+  if Pia.Mem.RbTree.ids t then
+    (if P < t.top then sound_dk t P D && reds t 0 && (t.root <> 0 ==> (Pia.Mem.RbTree.nd t t.root).red = false) && (P <> 0 ==> (Pia.Mem.RbTree.nd t P).live)
+     else false)
+  else false
+
+let lemma kid_ne_dk (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (j : u32) (s : bool) (P : u32) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t && j < t.top
+  requires node_dk t j P D && (Pia.Mem.RbTree.nd t j).live
+  ensures Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) s <> j
+= dk_parts t j P D;
+  if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) s = j then Pia.Mem.RbTree.child t j s else ()
+
+let lemma two_kids_dk (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (j : u32) (P : u32) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t && j < t.top
+  requires nodes_dk t P D
+  requires (Pia.Mem.RbTree.nd t j).live
+  ensures Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) false = 0 || Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) false <> Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) true
+= dk_at t j P D;
+  dk_parts t j P D;
+  if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) false <> 0 && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) false = Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) true then
+    (Pia.Mem.RbTree.child t j false; Pia.Mem.RbTree.child t j true; dk_at t (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) false) P D; dk_parts t (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) false) P D;
+     Pia.Mem.RbRotate.sides_apart (Pia.Mem.RbTree.nd t j) (Pia.Mem.RbTree.nd t (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd t j) false)).key)
+  else ()
+
+(* With no deficit, the two agree. *)
+let lemma dk_from_upto (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (D : bool) (m : u32) : unit
+  requires Pia.Mem.RbTree.ids t && m <= t.top && Pia.Mem.RbRotate.nodes_all t
+  ensures forall (j in 0 .. m). node_dk t j 0 D
+  decreases m
+= if m = 0 then () else (dk_from_upto t D (m - 1); Pia.Mem.RbRotate.all_at t (m - 1); dk_ok t (m - 1) 0 D)
+
+let lemma all_from_upto (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (D : bool) (m : u32) : unit
+  requires Pia.Mem.RbTree.ids t && m <= t.top && nodes_dk t 0 D
+  ensures forall (j in 0 .. m). Pia.Mem.RbTree.node_ok t j
+  decreases m
+= if m = 0 then () else (all_from_upto t D (m - 1); dk_at t (m - 1) 0 D; dk_ok t (m - 1) 0 D)
+
+let lemma dk_from_all (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t && Pia.Mem.RbRotate.nodes_all t
+  ensures nodes_dk t 0 D
+= Pia.Mem.RbRotate.all_at t 0;
+  dk_from_upto t D t.top;
+  mk_nodes_dk t 0 D
+
+let lemma all_from_dk (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (D : bool) : unit
+  requires Pia.Mem.RbTree.ids t && nodes_dk t 0 D
+  ensures Pia.Mem.RbRotate.nodes_all t
+= dk_at t 0 0 D;
+  all_from_upto t D t.top;
+  Pia.Mem.RbRotate.mk_all t
+
+let lemma reds_from_upto (k : type) (v : type) (t : Pia.Mem.RbTree.shape k v) (m : u32) : unit
+  requires Pia.Mem.RbTree.ids t && m <= t.top
+  requires forall (j in 0 .. t.top). Pia.Mem.RbTree.red_ok t j
+  ensures forall (j in 0 .. m). Pia.Mem.RbTree.red_but t j 0
+  decreases m
+= if m = 0 then () else (reds_from_upto t (m - 1); Pia.Mem.RbRotate.red_ok_is t (m - 1))
+
+let lemma red_from_upto (k : type) (v : type) (t : Pia.Mem.RbTree.shape k v) (m : u32) : unit
+  requires Pia.Mem.RbTree.ids t && m <= t.top
+  requires reds t 0
+  ensures forall (j in 0 .. m). Pia.Mem.RbTree.red_ok t j
+  decreases m
+= if m = 0 then () else (red_from_upto t (m - 1); reds_at t 0 (m - 1); Pia.Mem.RbRotate.red_ok_is t (m - 1))
+
+(* An ok tree has no deficit, and back. *)
+let lemma ok_dbl (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (D : bool) : unit
+  requires Pia.Mem.RbTree.ok t
+  ensures dbl t 0 D
+= Pia.Mem.RbRotate.ok_split t;
+  dk_from_all t D;
+  reds_from_upto t t.top;
+  mk_reds t 0
+
+let lemma dbl_ok (k : type where Pia.Core.Order.Ord k) (v : type) (t : Pia.Mem.RbTree.shape k v) (D : bool) : unit
+  requires dbl t 0 D
+  ensures Pia.Mem.RbTree.ok t
+= all_from_dk t D;
+  red_from_upto t t.top;
+  Pia.Mem.RbRotate.ok_split t
+
+(* ---- Rotations with a deficit. ---- *)
+
+(* A rotation's start, as rot_ready, in a tree with a deficit at side D of
+   P (P is r, q or none) that it moves to side D2 of P2 (r, c, q or none):
+   hr and hc are the turned nodes' black heights, each side short where
+   (P2, D2) says. *)
+let spec rot_ready_dk (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : bool =
+  if sound_dk a P D then (if r < a.top then (if c < a.top then (if m < a.top then (if q < a.top then
+    (Pia.Mem.RbTree.nd a r).live && c <> 0 && c = Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) (d = false) && m = Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) d && q = (Pia.Mem.RbTree.nd a r).up
+    && hr >= 0 && hc >= 0
+    && hr = Pia.Mem.RbTree.bhc a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d) + ex P2 D2 r d && hr = Pia.Mem.RbTree.bhc a m + ex P2 D2 r (d = false)
+    && hc = (if cr then hr else hr + 1) + ex P2 D2 c d && hc = Pia.Mem.RbTree.bhc a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false)) + ex P2 D2 c (d = false)
+    && (q <> 0 ==> (if cc then hc else hc + 1) + ex P2 D2 q (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) true = r) = Pia.Mem.RbTree.bhc a r + ex P D q (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) true = r))
+    && (q <> 0 ==> ex P2 D2 q (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) true <> r) = ex P D q (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) true <> r))
+    && (P = 0 || P = r || P = q) && (P2 = 0 || P2 = r || P2 = c || P2 = q)
+  else false) else false) else false) else false) else false
+
+let lemma rd_pre (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2
+  ensures Pia.Mem.RbTree.ids a && r < a.top && c < a.top && m < a.top && q < a.top && a.root < a.top
+  ensures Pia.Mem.RbTree.root_lax a && nodes_dk a P D && Pia.Mem.RbTree.slots_apart a && Pia.Mem.RbTree.ups_ok a
+  ensures (Pia.Mem.RbTree.nd a 0).live = false && r <> 0 && c <> 0
+  ensures node_dk a r P D && node_dk a c P D && (Pia.Mem.RbTree.nd a r).live && (Pia.Mem.RbTree.nd a c).live
+  ensures (Pia.Mem.RbTree.nd a c).up = r && Pia.Mem.RbTree.halves (Pia.Mem.RbTree.nd a r) (d = false) (Pia.Mem.RbTree.nd a c)
+  ensures r <> c && c <> m && r <> m
+  ensures m <> 0 ==> (Pia.Mem.RbTree.nd a m).live && (Pia.Mem.RbTree.nd a m).up = c && Pia.Mem.RbTree.halves (Pia.Mem.RbTree.nd a c) d (Pia.Mem.RbTree.nd a m)
+  ensures m = 0 ==> Pia.Mem.RbLink.clear a (Pia.Mem.RbTree.nd a c) d
+  ensures Pia.Mem.RbTree.inr (Pia.Mem.RbTree.nd a r) (Pia.Mem.RbTree.nd a r).key && Pia.Mem.RbTree.inr (Pia.Mem.RbTree.nd a c) (Pia.Mem.RbTree.nd a c).key && Pia.Mem.RbTree.inr (Pia.Mem.RbTree.nd a r) (Pia.Mem.RbTree.nd a c).key && Pia.Mem.RbTree.side (Pia.Mem.RbTree.nd a r) (d = false) (Pia.Mem.RbTree.nd a c).key
+  ensures q = 0 ==> r = a.root
+  ensures q <> 0 ==> r <> a.root && (Pia.Mem.RbTree.nd a q).live && q <> r && q <> c && q <> m && (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) false = r || Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) true = r)
+  ensures a.root <> 0 ==> (Pia.Mem.RbTree.nd a a.root).up = 0
+= dk_at a r P D; dk_parts a r P D;
+  Pia.Mem.RbTree.child a r (d = false);
+  dk_at a c P D; dk_parts a c P D;
+  kid_ne_dk a r false P D; kid_ne_dk a r true P D; kid_ne_dk a c false P D; kid_ne_dk a c true P D;
+  Pia.Mem.RbRotate.side_in (Pia.Mem.RbTree.nd a r) (d = false) (Pia.Mem.RbTree.nd a c).key;
+  (if m <> 0 then
+     (Pia.Mem.RbTree.child a c d; dk_at a m P D; dk_parts a m P D;
+      Pia.Mem.RbRotate.side_in (Pia.Mem.RbTree.nd a c) d (Pia.Mem.RbTree.nd a m).key;
+      Pia.Mem.RbRotate.side_in (Pia.Mem.RbTree.nd a r) (d = false) (Pia.Mem.RbTree.nd a m).key)
+   else Pia.Mem.RbTree.nil_side a c d);
+  Pia.Mem.RbTree.ups_at a r; Pia.Mem.RbTree.up_is a r;
+  (if q <> 0 then
+     (dk_at a q P D; dk_parts a q P D; kid_ne_dk a q false P D; kid_ne_dk a q true P D;
+      if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) false = r then Pia.Mem.RbTree.child a q false else Pia.Mem.RbTree.child a q true)
+   else ())
+
+let lemma rd_kids (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2
+  ensures Pia.Mem.RbTree.ids a && r < a.top && c < a.top
+  ensures if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d <> 0 then
+      (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d < a.top then (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d)).live && (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d)).up = r && Pia.Mem.RbTree.halves (Pia.Mem.RbTree.nd a r) d (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d))
+         && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d <> r && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d <> c && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d <> m && (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d <> q || q = 0) else false)
+    else Pia.Mem.RbLink.clear a (Pia.Mem.RbTree.nd a r) d
+  ensures if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false) <> 0 then
+      (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false) < a.top then (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false))).live && (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false))).up = c && Pia.Mem.RbTree.halves (Pia.Mem.RbTree.nd a c) (d = false) (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false)))
+         && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false) <> r && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false) <> c && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false) <> m && (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false) <> q || q = 0) else false)
+    else Pia.Mem.RbLink.clear a (Pia.Mem.RbTree.nd a c) (d = false)
+= rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  dk_at a r P D; dk_parts a r P D; dk_at a c P D; dk_parts a c P D;
+  two_kids_dk a r P D; two_kids_dk a c P D;
+  (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d <> 0 then
+     (Pia.Mem.RbTree.child a r d; dk_at a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d) P D; dk_parts a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d) P D;
+      Pia.Mem.RbRotate.side_in (Pia.Mem.RbTree.nd a r) d (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d)).key;
+      Pia.Mem.RbRotate.sides_apart (Pia.Mem.RbTree.nd a r) (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d)).key;
+      (if m <> 0 then (Pia.Mem.RbTree.child a c d; dk_at a m P D; dk_parts a m P D; Pia.Mem.RbRotate.side_in (Pia.Mem.RbTree.nd a c) d (Pia.Mem.RbTree.nd a m).key; Pia.Mem.RbRotate.sides_apart (Pia.Mem.RbTree.nd a r) (Pia.Mem.RbTree.nd a m).key) else ());
+      (if q <> 0 then (dk_at a q P D; dk_parts a q P D; if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) false = r then Pia.Mem.RbTree.child a q false else Pia.Mem.RbTree.child a q true) else ()))
+   else Pia.Mem.RbTree.nil_side a r d);
+  (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false) <> 0 then
+     (Pia.Mem.RbTree.child a c (d = false); dk_at a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false)) P D; dk_parts a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false)) P D;
+      Pia.Mem.RbRotate.side_in (Pia.Mem.RbTree.nd a c) (d = false) (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false))).key;
+      Pia.Mem.RbRotate.side_in (Pia.Mem.RbTree.nd a r) (d = false) (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false))).key;
+      Pia.Mem.RbRotate.sides_apart (Pia.Mem.RbTree.nd a c) (Pia.Mem.RbTree.nd a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false))).key;
+      (if m <> 0 then (Pia.Mem.RbTree.child a c d; dk_at a m P D; dk_parts a m P D) else ());
+      (if q <> 0 then (dk_at a q P D; dk_parts a q P D; if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) false = r then Pia.Mem.RbTree.child a q false else Pia.Mem.RbTree.child a q true) else ()))
+   else Pia.Mem.RbTree.nil_side a c (d = false))
+
+let lemma rd_entries (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  ensures Pia.Mem.RbRotate.entries a b && b.top = a.top && Pia.Mem.RbLink.same_dead a b 0
+  with Pia.Mem.RbRotate.entries, Pia.Mem.RbLink.same_dead
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2
+
+let lemma rd_root (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  ensures Pia.Mem.RbTree.root_lax b
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2
+
+let lemma rd_node_r (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  ensures r < b.top && node_dk b r P2 D2
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  rd_kids a r c m q d cr cc hr hc P D P2 D2;
+  rd_entries a b r c m q d cr cc hr hc P D P2 D2;
+  (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a r) d = 0 then Pia.Mem.RbRotate.clear_move a b (Pia.Mem.RbTree.nd a r) d (Pia.Mem.RbTree.nd b r) d else ());
+  (if m = 0 then Pia.Mem.RbRotate.clear_move a b (Pia.Mem.RbTree.nd a c) d (Pia.Mem.RbTree.nd b r) (d = false) else ());
+  Pia.Mem.RbLink.mk_slot b r d;
+  Pia.Mem.RbLink.mk_slot b r (d = false);
+  mk_dk b r P2 D2
+
+let lemma rd_node_c (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  ensures c < b.top && node_dk b c P2 D2
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  rd_kids a r c m q d cr cc hr hc P D P2 D2;
+  rd_entries a b r c m q d cr cc hr hc P D P2 D2;
+  (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a c) (d = false) = 0 then Pia.Mem.RbRotate.clear_move a b (Pia.Mem.RbTree.nd a c) (d = false) (Pia.Mem.RbTree.nd b c) (d = false) else ());
+  Pia.Mem.RbLink.mk_slot b c d;
+  Pia.Mem.RbLink.mk_slot b c (d = false);
+  mk_dk b c P2 D2
+
+let lemma rd_q_c (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (s : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires q <> 0 && q < a.top
+  requires Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) s = r
+  ensures Pia.Mem.RbTree.slot_ok b q s && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd b q) s = c && Pia.Mem.RbTree.bhc b c = (if cc then hc else hc + 1)
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  dk_at a q P D;
+  dk_parts a q P D;
+  two_kids_dk a q P D;
+  Pia.Mem.RbTree.child a q s;
+  Pia.Mem.RbLink.mk_slot b q s
+
+let lemma rd_q_o (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (s : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires q <> 0 && q < a.top
+  requires Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) s = r
+  ensures Pia.Mem.RbTree.slot_ok b q (s = false) && Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd b q) (s = false) = Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) (s = false)
+  ensures Pia.Mem.RbTree.bhc b (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd b q) (s = false)) = Pia.Mem.RbTree.bhc a (Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) (s = false))
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  rd_entries a b r c m q d cr cc hr hc P D P2 D2;
+  dk_at a q P D;
+  dk_parts a q P D;
+  two_kids_dk a q P D;
+  kid_ne_dk a q false P D; kid_ne_dk a q true P D;
+  (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) (s = false) = 0 then (Pia.Mem.RbTree.nil_side a q (s = false); Pia.Mem.RbRotate.clear_move a b (Pia.Mem.RbTree.nd a q) (s = false) (Pia.Mem.RbTree.nd b q) (s = false))
+   else Pia.Mem.RbTree.child a q (s = false));
+  Pia.Mem.RbLink.mk_slot b q (s = false)
+
+let lemma rd_node_q (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires q <> 0
+  ensures q < b.top && node_dk b q P2 D2
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  dk_at a q P D;
+  dk_parts a q P D;
+  (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a q) false = r then (rd_q_c a b r c m q d cr cc hr hc P D P2 D2 false; rd_q_o a b r c m q d cr cc hr hc P D P2 D2 false)
+   else (rd_q_c a b r c m q d cr cc hr hc P D P2 D2 true; rd_q_o a b r c m q d cr cc hr hc P D P2 D2 true));
+  mk_dk b q P2 D2
+
+let lemma rd_node_other (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (j : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires j < a.top && j <> r && j <> c && j <> q
+  ensures j < b.top && node_dk b j P2 D2
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  rd_entries a b r c m q d cr cc hr hc P D P2 D2;
+  dk_at a j P D;
+  dk_ok a j P D;
+  dk_ok b j P2 D2;
+  Pia.Mem.RbRotate.entries_at a b j;
+  if (Pia.Mem.RbTree.nd a j).live then
+    (Pia.Mem.RbTree.parts a j;
+     (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a j) false = 0 then (Pia.Mem.RbTree.nil_side a j false; Pia.Mem.RbRotate.entries_clear a b (Pia.Mem.RbTree.nd a j) false) else Pia.Mem.RbTree.child a j false);
+     (if Pia.Mem.RbTree.kid (Pia.Mem.RbTree.nd a j) true = 0 then (Pia.Mem.RbTree.nil_side a j true; Pia.Mem.RbRotate.entries_clear a b (Pia.Mem.RbTree.nd a j) true) else Pia.Mem.RbTree.child a j true);
+     Pia.Mem.RbRotate.frame_node a b j)
+  else Pia.Mem.RbLink.dead_ok b j
+
+let lemma rd_up_turned (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (j : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires j < a.top
+  requires j = r || j = c || (j = m && m <> 0)
+  ensures Pia.Mem.RbTree.up_ok b j
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  Pia.Mem.RbTree.up_is b j
+
+let lemma rd_up_rest (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (j : u32) (w : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires j < a.top
+  requires j <> r && j <> c && (j <> m || m = 0)
+  requires w = (Pia.Mem.RbTree.nd a j).up
+  ensures Pia.Mem.RbTree.up_ok b j
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  rd_kids a r c m q d cr cc hr hc P D P2 D2;
+  Pia.Mem.RbTree.ups_at a j;
+  Pia.Mem.RbTree.up_is a j;
+  Pia.Mem.RbTree.up_is b j;
+  if (Pia.Mem.RbTree.nd a j).live && j <> a.root then
+    (dk_at a w P D; dk_parts a w P D; kid_ne_dk a w false P D; kid_ne_dk a w true P D; two_kids_dk a w P D)
+  else ()
+
+let lemma rd_up (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (j : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires j < a.top
+  ensures j < b.top && Pia.Mem.RbTree.up_ok b j
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  if j = r || j = c || (j = m && m <> 0) then rd_up_turned a b r c m q d cr cc hr hc P D P2 D2 j
+  else rd_up_rest a b r c m q d cr cc hr hc P D P2 D2 j (Pia.Mem.RbTree.nd a j).up
+
+let lemma rd_apart (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (j1 : u32) (j2 : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires j1 < a.top && j2 < a.top
+  ensures Pia.Mem.RbTree.apart b j1 false j2 false && Pia.Mem.RbTree.apart b j1 false j2 true && Pia.Mem.RbTree.apart b j1 true j2 false && Pia.Mem.RbTree.apart b j1 true j2 true
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  Pia.Mem.RbRotate.carry a b j1 false j2 false (if j1 = r && false = (d = false) then c else j1) (if j1 = r && false = (d = false) then d else false) (if j2 = r && false = (d = false) then c else j2) (if j2 = r && false = (d = false) then d else false);
+  Pia.Mem.RbRotate.carry a b j1 false j2 true (if j1 = r && false = (d = false) then c else j1) (if j1 = r && false = (d = false) then d else false) (if j2 = r && true = (d = false) then c else j2) (if j2 = r && true = (d = false) then d else true);
+  Pia.Mem.RbRotate.carry a b j1 true j2 false (if j1 = r && true = (d = false) then c else j1) (if j1 = r && true = (d = false) then d else true) (if j2 = r && false = (d = false) then c else j2) (if j2 = r && false = (d = false) then d else false);
+  Pia.Mem.RbRotate.carry a b j1 true j2 true (if j1 = r && true = (d = false) then c else j1) (if j1 = r && true = (d = false) then d else true) (if j2 = r && true = (d = false) then c else j2) (if j2 = r && true = (d = false) then d else true)
+
+let lemma rd_row (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (j1 : u32) (n : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires j1 < a.top && n <= a.top
+  ensures forall (j2 in 0 .. n). Pia.Mem.RbTree.apart b j1 false j2 false && Pia.Mem.RbTree.apart b j1 false j2 true && Pia.Mem.RbTree.apart b j1 true j2 false && Pia.Mem.RbTree.apart b j1 true j2 true
+  decreases n
+= if n = 0 then () else (rd_row a b r c m q d cr cc hr hc P D P2 D2 j1 (n - 1); rd_apart a b r c m q d cr cc hr hc P D P2 D2 j1 (n - 1))
+
+let lemma rd_rowl (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (j1 : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires j1 < a.top
+  ensures j1 < b.top && Pia.Mem.RbTree.row b j1
+  with Pia.Mem.RbTree.row
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_row a b r c m q d cr cc hr hc P D P2 D2 j1 a.top
+
+let lemma rd_rows (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (n : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires n <= a.top
+  ensures forall (j1 in 0 .. n). Pia.Mem.RbTree.row b j1
+  decreases n
+= if n = 0 then () else (rd_rows a b r c m q d cr cc hr hc P D P2 D2 (n - 1); rd_rowl a b r c m q d cr cc hr hc P D P2 D2 (n - 1))
+
+let lemma rd_slots (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  ensures Pia.Mem.RbTree.slots_apart b
+  with Pia.Mem.RbTree.slots_apart
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_rows a b r c m q d cr cc hr hc P D P2 D2 a.top
+
+(* What a rotation with a deficit keeps at node j. *)
+let spec rd_fine (k : type where Pia.Core.Order.Ord k) (v : type) (b : Pia.Mem.RbTree.shape k v) (P2 : u32) (D2 : bool) (j : u32) : bool @opaque
+  requires Pia.Mem.RbTree.ids b && j < b.top
+= node_dk b j P2 D2 && Pia.Mem.RbTree.up_ok b j
+
+let lemma rd_fine_at (k : type where Pia.Core.Order.Ord k) (v : type) (b : Pia.Mem.RbTree.shape k v) (P2 : u32) (D2 : bool) (j : u32) : unit
+  requires Pia.Mem.RbTree.ids b && j < b.top
+  requires rd_fine b P2 D2 j
+  ensures node_dk b j P2 D2 && Pia.Mem.RbTree.up_ok b j
+  with rd_fine
+= ()
+
+let lemma rd_fine_upto (k : type where Pia.Core.Order.Ord k) (v : type) (b : Pia.Mem.RbTree.shape k v) (P2 : u32) (D2 : bool) (n : u32) : unit
+  requires Pia.Mem.RbTree.ids b && n <= b.top
+  requires forall (j in 0 .. b.top). rd_fine b P2 D2 j
+  ensures forall (j in 0 .. n). node_dk b j P2 D2 && Pia.Mem.RbTree.up_ok b j
+  decreases n
+= if n = 0 then () else (rd_fine_upto b P2 D2 (n - 1); rd_fine_at b P2 D2 (n - 1))
+
+let lemma rd_one (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (j : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires j < a.top
+  ensures j < b.top && rd_fine b P2 D2 j
+  with rd_fine
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  rd_up a b r c m q d cr cc hr hc P D P2 D2 j;
+  if j = r then rd_node_r a b r c m q d cr cc hr hc P D P2 D2
+  else if j = c then rd_node_c a b r c m q d cr cc hr hc P D P2 D2
+  else if j = q then
+    (if q <> 0 then rd_node_q a b r c m q d cr cc hr hc P D P2 D2 else (rd_entries a b r c m q d cr cc hr hc P D P2 D2; Pia.Mem.RbRotate.entries_at a b 0; dk_dead b 0 P2 D2))
+  else rd_node_other a b r c m q d cr cc hr hc P D P2 D2 j
+
+let lemma rd_upto (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) (n : u32) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  requires n <= a.top
+  ensures forall (j in 0 .. n). rd_fine b P2 D2 j
+  decreases n
+= if n = 0 then () else (rd_upto a b r c m q d cr cc hr hc P D P2 D2 (n - 1); rd_one a b r c m q d cr cc hr hc P D P2 D2 (n - 1))
+
+(* A rotation with a deficit keeps the tree sound but for the deficit it
+   moves, and every entry and dead node where it was. *)
+let lemma rd_ok (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (r : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (hr : int) (hc : int) (P : u32) (D : bool) (P2 : u32) (D2 : bool) : unit
+  requires rot_ready_dk a r c m q d cr cc hr hc P D P2 D2 && Pia.Mem.RbTree.ids b
+  requires Pia.Mem.RbRotate.rot a b r c m q d cr cc hr hc
+  ensures sound_dk b P2 D2 && Pia.Mem.RbRotate.entries a b && b.top = a.top && Pia.Mem.RbLink.same_dead a b 0
+= Pia.Mem.RbRotate.unrot a b r c m q d cr cc hr hc;
+  rd_pre a r c m q d cr cc hr hc P D P2 D2;
+  rd_entries a b r c m q d cr cc hr hc P D P2 D2;
+  Pia.Mem.RbRotate.entries_at a b 0;
+  rd_upto a b r c m q d cr cc hr hc P D P2 D2 a.top;
+  rd_fine_upto b P2 D2 b.top;
+  mk_nodes_dk b P2 D2;
+  Pia.Mem.RbRotate.mk_ups b;
+  rd_root a b r c m q d cr cc hr hc P D P2 D2;
+  rd_slots a b r c m q d cr cc hr hc P D P2 D2
+
+(* Rotate at o with a deficit: as rotate. *)
+let rotate_dk (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (o : u32) (c : u32) (m : u32) (q : u32) (d : bool) (cr : bool) (cc : bool) (spec hr : int) (spec hc : int) (spec P : u32) (spec D : bool) (spec P2 : u32) (spec D2 : bool) : unit
+  requires Pia.Mem.RbTree.coupled t
+  requires rot_ready_dk<k, v> { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc P D P2 D2
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
+  ensures Pia.Mem.RbRotate.rot<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc
+= rd_pre<k, v> { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc P D P2 D2;
+  Pia.Mem.RbTree.is_at t o;
+  Pia.Mem.RbTree.is_at t c;
+  let co = Pia.Mem.Segments.get t.g o in
+  let cl = Pia.Mem.Segments.get t.g c in
+  Pia.Mem.RbRotate.put2 t c { key = cl.key; val = cl.val; left = (if d then cl.left else o); right = (if d then o else cl.right); up = co.up; red = cc } (Pia.Mem.RbRotate.risen t.view.[c] t.view.[o] o d cc hc);
+  Pia.Mem.RbRotate.put2 t o { key = co.key; val = co.val; left = (if d then m else co.left); right = (if d then co.right else m); up = c; red = cr } (Pia.Mem.RbRotate.downed t.view.[o] (old (t.view.[c])) c d m cr hr);
+  (if m <> 0 then
+     (Pia.Mem.RbTree.is_at t m;
+      let cm = Pia.Mem.Segments.get t.g m in
+      Pia.Mem.RbRotate.put2 t m { key = cm.key; val = cm.val; left = cm.left; right = cm.right; up = o; red = cm.red } (Pia.Mem.RbRotate.reup t.view.[m] o))
+   else ());
+  (if q <> 0 then
+     (Pia.Mem.RbTree.is_at t q;
+      let cq = Pia.Mem.Segments.get t.g q in
+      Pia.Mem.RbRotate.put2 t q { key = cq.key; val = cq.val; left = (if cq.left = o then c else cq.left); right = (if cq.left = o then cq.right else c); up = cq.up; red = cq.red } (Pia.Mem.RbRotate.rekid t.view.[q] o c))
+   else t.root <- c);
+  Pia.Mem.RbRotate.mk_rot<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } o c m q d cr cc hr hc

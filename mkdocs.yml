@@ -250,6 +250,7 @@ nav:
       - adr/0113-count-the-clauses-z3-makes.md
       - adr/0114-owned-strings-and-maps-that-give-back-what-they-hold.md
       - adr/0115-proofs-keyed-by-their-queries.md
+      - adr/0116-red-black-tree-map-on-segmented-storage.md
       - adr/0117-micro-benchmarks-with-google-benchmark-and-pia-bench.md
       - adr/0118-versioning-and-a-roadmap-without-version-numbers.md
       - adr/0119-coroutines-on-stacks-proved-big-enough.md
