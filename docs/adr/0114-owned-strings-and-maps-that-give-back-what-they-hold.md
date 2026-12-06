@@ -4,6 +4,8 @@ Date: 2026-12-05
 
 Status: Accepted (Dean, 2026-12-06, on his decision dashboard). Erase and drop are promised in the 0.1.1 maps.
 
+Note ([ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md), 2026-12-06): the release this ADR calls 0.1.1 is 0.2.0, and a step outside 0.2.0's [cut](../roadmap.md#020-the-cut) goes to the next minor release. Where it names a later release, read the [roadmap](../roadmap.md)'s milestones.
+
 Builds on [ADR 0100](0100-freeing-allocators.md) (the `Freeing` concept, `Pia.Mem.Heap` and linear leases: its section 7 and 2026-12-04 amendment, on PR #835), [ADR 0092](0092-maps-and-sets.md) and [ADR 0103](0103-loans-end-at-writes-unless-kept.md) (the maps and their access), [ADR 0040](0040-cpp23-standard-library-in-pia.md) (`str` and `string`) and [ADR 0072](0072-drops-run-in-constant-stack.md) (drops). Serves the count-words showcase ([ADR 0105](0105-ranges-walks-and-set-operators.md)).
 
 ## Context

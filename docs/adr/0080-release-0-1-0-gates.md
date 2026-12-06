@@ -4,6 +4,8 @@ Date: 2026-11-28
 
 Status: Proposed
 
+Sections 1 and 2 (the release policy and the tracking labels) are superseded by [ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md) (Dean, 2026-12-06): semantic versioning, so a patch release fixes only, and the labels `release: 0.2.0`, `release: next` and `release: later`. Section 3, the gates 0.1.0 passed, stands.
+
 ## Context
 
 Dean set out the road to 1.0 on 2026-11-27 as five releases, each defined by a demo, and agreed the plan on 2026-11-28 ([roadmap](../roadmap.md)). He also set a release policy: "libraries ship in the .0 release; patch releases continue until the demo is complete".

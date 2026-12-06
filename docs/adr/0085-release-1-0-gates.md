@@ -4,6 +4,8 @@ Date: 2026-11-28
 
 Status: Proposed
 
+Amended by [ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md) (Dean, 2026-12-06): this is now the milestone **Pia in Pia**, with no version number. Its gates are the milestone's definition of done, and its demo no longer gates a release. Where this ADR names a release, read the milestone. It no longer defines 1.0: section 5 of ADR 0118 sets the bar for 1.0, and a front end written in Pia is not part of it.
+
 ## Context
 
 The [roadmap](../roadmap.md) (Dean, 2026-11-27, agreed 2026-11-28) makes 1.0 the release where Pia's front end is written in Pia, works over Pia IR ([ADR 0079](0079-pia-module-format.md)), and still lowers to MLIR and LLVM, so Pia keeps the open-source state of the art as it moves.
