@@ -3774,10 +3774,14 @@ class Encoder {
         if (&arrays == &arrays_) {
           parent_[ld.getResult()] = {root, at};
           children_[root].push_back(ld.getResult());
-          // An element is a slice, whose length is an index like any
-          // slice's: the element lengths array does not say so itself
-          // (#962). Only on the walk, where `at` names no bound variable.
-          assertTerm(inRange(len, indexRange()));
+          // An element is a slice, whose length is never negative: the
+          // element lengths array does not say so itself (#962). Only on
+          // the walk, where `at` names no bound variable, and only for an
+          // element something reads. The lower bound alone is what a
+          // slice's bounds goal needs; the upper one cost 16% more on
+          // tests/verify/spec_buffers.pia for nothing.
+          if (!ld.getResult().use_empty())
+            assertTerm(cmp(mlir::smt::BVCmpPredicate::sge, len, bv(0)));
         }
         out.push_back(bv(0));  // a placeholder: buffers are not terms
         return true;
