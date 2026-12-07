@@ -858,6 +858,54 @@ interface SparseHashes = sig
   let lemma seen_eq : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (a : usize) -> (b : usize) -> unit
     requires len bs <= 1099511627776 && a = b && b <= 64 * len bs
     ensures forall (z : k). seen ks bs ids a z = seen ks bs ids b z
+  let lemma seenp_eq : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (a : usize) -> (b : usize) -> unit
+    requires len bs <= 1099511627776 && a = b && b <= 64 * len bs && len vs = len ks
+    ensures forall (z : k) (w : t). seenp ks vs bs ids a z w = seenp ks vs bs ids b z w
+  (** Two tables pair the same keys with the same values. *)
+  let spec same_pairs : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> bool
+  (** What same_pairs says. *)
+  let lemma same_pairs_open : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 && same_pairs ks vs bs ids ks2 vs2 bs2 ids2
+    ensures forall (z : k) (w : t). pairs ks vs bs ids z w = pairs ks2 vs2 bs2 ids2 z w
+  (** The new table ks, vs, bs, ids pairs every key with its value as the first i slots of the old one oks, ovs, obs, oids do: what a refill keeps as it goes. *)
+  let spec copied : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (i : usize) -> bool
+  (** An empty new table has copied no slot. *)
+  let lemma copied_none : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks
+    requires forall (h in 0 .. len bs). bs.[h] = 0
+    ensures copied ks vs bs ids oks ovs obs oids 0
+  (** An empty old slot i copies nothing. *)
+  let lemma copied_skip : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (i : usize) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks && i < 64 * len obs
+    requires copied ks vs bs ids oks ovs obs oids i && on (len oks) obs oids i = false
+    ensures copied ks vs bs ids oks ovs obs oids (i + 1)
+  (** Putting old slot i's key and value in the new table, which was ks0..ids0, copies slot i. *)
+  let lemma copied_put : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (bs0 : [u64]) -> (ids0 : [u32]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (i : usize) -> (x : k) -> (y : t) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks && i < 64 * len obs && len bs0 <= 1099511627776 && len vs0 = len ks0 && len ids0 = len bs0
+    requires copied ks0 vs0 bs0 ids0 oks ovs obs oids i
+    requires on (len oks) obs oids i && x = kat oks obs oids i && y = vat ovs obs oids i
+    requires forall (z : k) (w : t). pairs ks vs bs ids z w = (pairs ks0 vs0 bs0 ids0 z w || (same x z && w = y))
+    ensures copied ks vs bs ids oks ovs obs oids (i + 1)
+  (** Every slot copied: the two tables pair the same keys with the same values. *)
+  let lemma copied_all : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks && copied ks vs bs ids oks ovs obs oids (64 * len obs)
+    ensures same_pairs ks vs bs ids oks ovs obs oids
+  (** lodge, for a refill: puts old slot i's entry at p and keeps copied. *)
+  let lodge_copy : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : borrowed inout mutable [u32]) -> (m : usize) -> (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (p : usize) -> (i : usize) -> (x : k) -> (y : t) -> result unit Pia.Mem.Alloc.oom
+    requires sound ks bs ids m && distinct ks bs ids && len vs = len ks
+    requires len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap
+    requires p < 64 * len bs && on (len ks) bs ids p = false && bucket (hash x) m <= p
+    requires forall (j in bucket (hash x) m .. p). on (len ks) bs ids j
+    requires forall (j in 0 .. 64 * len bs). on (len ks) bs ids j = false || same (kat ks bs ids j) x = false
+    requires len obs <= 1099511627776 && i < 64 * len obs && len ovs = len oks && len oids = len obs
+    requires on (len oks) obs oids i && x = kat oks obs oids i && y = vat ovs obs oids i
+    requires copied ks vs bs ids oks ovs obs oids i
+    ensures len ks = old (len ks) && len vs = old (len vs) && len bs = old (len bs) && len ids = old (len ids)
+    ensures sound ks bs ids m && distinct ks bs ids
+    ensures len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap && sp.id = old sp.id && sp.n = old sp.n
+    ensures (match result with
+             | Ok -> tally bs (len bs) = tally (old bs) (len bs) + 1 && (forall (z : k). keyed ks bs ids z = (keyed (old ks) (old bs) (old ids) z || same x z)) && copied ks vs bs ids oks ovs obs oids (i + 1)
+             | Err _ -> true)
   (** Fills the empty table ks, vs, nbs, nids of nb buckets, with blocks from the slab sp, with every entry of the old table oks, ovs, obs, oids, in other buffers, which it only reads. true when every entry went in. *)
   let refill_into : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (nbs : borrowed inout mutable [u64]) -> (nids : borrowed inout mutable [u32]) -> (nb : usize) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> result bool Pia.Mem.Alloc.oom
     requires len obs <= 1099511627776
@@ -871,6 +919,7 @@ interface SparseHashes = sig
              | Ok b -> (if b then sound ks nbs nids nb && distinct ks nbs nids && owned nbs nids sp.heap
                                   && tally nbs (len nbs) = tally obs (len obs)
                                   && (forall (z : k). keyed ks nbs nids z = keyed oks obs oids z)
+                                  && same_pairs ks vs nbs nids oks ovs obs oids
                         else true)
              | Err _ -> true)
   (** Fills the empty table tn of nb buckets with every entry of ot, which it only reads: refill_into over the two tables' leases. *)
@@ -886,6 +935,7 @@ interface SparseHashes = sig
              | Ok b -> (if b then sound tn.kl.slot tn.bl.slot tn.il.slot nb && distinct tn.kl.slot tn.bl.slot tn.il.slot && owned tn.bl.slot tn.il.slot tn.sb.sp.heap
                                   && tally tn.bl.slot (len tn.bl.slot) = tally ot.bl.slot (len ot.bl.slot)
                                   && (forall (z : k). keyed tn.kl.slot tn.bl.slot tn.il.slot z = keyed ot.kl.slot ot.bl.slot ot.il.slot z)
+                                  && same_pairs tn.kl.slot tn.vl.slot tn.bl.slot tn.il.slot ot.kl.slot ot.vl.slot ot.bl.slot ot.il.slot
                         else true)
              | Err _ -> true)
   (** Moves every entry to a fresh table of nb buckets and a slab of n spans, giving every lease of the old one back; false, and the map as it was, when a search runs off the new table's end. *)
@@ -2819,6 +2869,81 @@ let lemma seen_eq (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) 
   ensures forall (z : k). seen ks bs ids a z = seen ks bs ids b z
 = ()
 
+let lemma seenp_eq (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (a : usize) (b : usize) : unit
+  requires len bs <= 1099511627776 && a = b && b <= 64 * len bs && len vs = len ks
+  ensures forall (z : k) (w : t). seenp ks vs bs ids a z w = seenp ks vs bs ids b z w
+= ()
+
+(* Two tables pair the same keys with the same values: opaque, opened
+   only where a caller needs the pairs. *)
+let spec same_pairs (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) : bool @opaque =
+  if len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 then
+    (forall (z : k) (w : t). pairs ks vs bs ids z w = pairs ks2 vs2 bs2 ids2 z w)
+  else false
+
+let lemma same_pairs_open (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 && same_pairs ks vs bs ids ks2 vs2 bs2 ids2
+  ensures forall (z : k) (w : t). pairs ks vs bs ids z w = pairs ks2 vs2 bs2 ids2 z w
+  with same_pairs
+= ()
+
+(* The new table pairs keys with values as the old one's first i slots
+   do: opaque, so a refill's loop sees one fact, not a quantifier. *)
+let spec copied (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (i : usize) : bool @opaque =
+  if len bs <= 1099511627776 && len vs = len ks && len obs <= 1099511627776 && i <= 64 * len obs && len ovs = len oks then
+    (forall (z : k) (w : t). pairs ks vs bs ids z w = seenp oks ovs obs oids i z w)
+  else false
+
+let lemma copied_none (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks
+  requires forall (h in 0 .. len bs). bs.[h] = 0
+  ensures copied ks vs bs ids oks ovs obs oids 0
+  with copied
+= seen_none oks ovs obs oids;
+  blank_keyed ks vs bs ids
+
+let lemma copied_skip (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (i : usize) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks && i < 64 * len obs
+  requires copied ks vs bs ids oks ovs obs oids i && on (len oks) obs oids i = false
+  ensures copied ks vs bs ids oks ovs obs oids (i + 1)
+  with copied
+= seen_step oks ovs obs oids i
+
+let lemma copied_put (k : type where Pia.Core.Hash.Hash k) (t : type) (ks0 : [k]) (vs0 : [t]) (bs0 : [u64]) (ids0 : [u32]) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (i : usize) (x : k) (y : t) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks && i < 64 * len obs && len bs0 <= 1099511627776 && len vs0 = len ks0 && len ids0 = len bs0
+  requires copied ks0 vs0 bs0 ids0 oks ovs obs oids i
+  requires on (len oks) obs oids i && x = kat oks obs oids i && y = vat ovs obs oids i
+  requires forall (z : k) (w : t). pairs ks vs bs ids z w = (pairs ks0 vs0 bs0 ids0 z w || (same x z && w = y))
+  ensures copied ks vs bs ids oks ovs obs oids (i + 1)
+  with copied
+= seen_step oks ovs obs oids i
+
+let lemma copied_all (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks && copied ks vs bs ids oks ovs obs oids (64 * len obs)
+  ensures same_pairs ks vs bs ids oks ovs obs oids
+  with copied, same_pairs
+= seen_all oks ovs obs oids
+
+(* lodge, keeping what a refill has copied. *)
+let lodge_copy (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (p : usize) (i : usize) (x : k) (y : t) : result unit Pia.Mem.Alloc.oom
+  requires sound ks bs ids m && distinct ks bs ids && len vs = len ks
+  requires len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap
+  requires p < 64 * len bs && on (len ks) bs ids p = false && bucket (hash x) m <= p
+  requires forall (j in bucket (hash x) m .. p). on (len ks) bs ids j
+  requires forall (j in 0 .. 64 * len bs). on (len ks) bs ids j = false || same (kat ks bs ids j) x = false
+  requires len obs <= 1099511627776 && i < 64 * len obs && len ovs = len oks && len oids = len obs
+  requires on (len oks) obs oids i && x = kat oks obs oids i && y = vat ovs obs oids i
+  requires copied ks vs bs ids oks ovs obs oids i
+  ensures len ks = old (len ks) && len vs = old (len vs) && len bs = old (len bs) && len ids = old (len ids)
+  ensures sound ks bs ids m && distinct ks bs ids
+  ensures len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap && sp.id = old sp.id && sp.n = old sp.n
+  ensures (match result with
+           | Ok -> tally bs (len bs) = tally (old bs) (len bs) + 1 && (forall (z : k). keyed ks bs ids z = (keyed (old ks) (old bs) (old ids) z || same x z)) && copied ks vs bs ids oks ovs obs oids (i + 1)
+           | Err _ -> true)
+= match lodge ks vs bs ids m sp nil p x y with
+  | Ok -> (copied_put (old ks) (old vs) (old bs) (old ids) ks vs bs ids oks ovs obs oids i x y; Ok ())
+  | Err e -> Err e
+
 (* Fills the empty table ks, vs, nbs, nids of nb buckets, with blocks from
    the slab sp, with every entry of the old table oks, ovs, obs, oids, in
    other buffers, which it only reads. true when every entry went in. *)
@@ -2834,10 +2959,12 @@ let refill_into (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (o
            | Ok b -> (if b then sound ks nbs nids nb && distinct ks nbs nids && owned nbs nids sp.heap
                                 && tally nbs (len nbs) = tally obs (len obs)
                                 && (forall (z : k). keyed ks nbs nids z = keyed oks obs oids z)
+                                && same_pairs ks vs nbs nids oks ovs obs oids
                       else true)
            | Err _ -> true)
 = laid_elim (len oks) obs oids;
   seen_none oks ovs obs oids;
+  copied_none ks vs nbs nids oks ovs obs oids;
   let state : mutable int{0..2} = 0 in
   for g in 0 .. len obs
     invariant len ks = old (len ks) && len vs = old (len vs) && len nbs = old (len nbs) && len nids = old (len nids)
@@ -2845,6 +2972,7 @@ let refill_into (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (o
     invariant sound ks nbs nids nb && distinct ks nbs nids && owned nbs nids sp.heap
     invariant state = 0 ==> tally nbs (len nbs) = tally obs g
     invariant state = 0 ==> (forall (z : k). keyed ks nbs nids z = seen oks obs oids (64 * g) z)
+    invariant state = 0 ==> copied ks vs nbs nids oks ovs obs oids (64 * g)
   do
     (let b = obs.[g] in
      rank0 b;
@@ -2854,6 +2982,7 @@ let refill_into (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (o
        invariant sound ks nbs nids nb && distinct ks nbs nids && owned nbs nids sp.heap
        invariant state = 0 ==> tally nbs (len nbs) = tally obs g + rank b j
        invariant state = 0 ==> (forall (z : k). keyed ks nbs nids z = seen oks obs oids (64 * g + j) z)
+       invariant state = 0 ==> copied ks vs nbs nids oks ovs obs oids (64 * g + j)
      do
        (let i : usize = 64 * g + j in
         let w : u64 = j in
@@ -2871,10 +3000,11 @@ let refill_into (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (o
            let q = probe ks nbs nids nb x in
            if q < 64 * len nbs then
              ((if full_at nbs q then (laid_elim (len ks) nbs nids; inside (len ks) nbs nids q; assert false) else ());
-              match lodge ks vs nbs nids nb sp nil q x y with
+              match lodge_copy oks ovs obs oids ks vs nbs nids nb sp nil q i x y with
               | Ok -> ()
               | Err _ -> state <- 2)
            else state <- 1)
+        else if state = 0 then copied_skip ks vs nbs nids oks ovs obs oids i
         else ())
      done;
      rank_all b;
@@ -2885,6 +3015,7 @@ let refill_into (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (o
   if state = 0 then
     (seen_all oks ovs obs oids;
      assert (forall (z : k). keyed ks nbs nids z = keyed oks obs oids z);
+     copied_all ks vs nbs nids oks ovs obs oids;
      Ok true)
   else if state = 1 then Ok false else Err OutOfMemory
 
@@ -2902,6 +3033,7 @@ let refill_table (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (
            | Ok b -> (if b then sound tn.kl.slot tn.bl.slot tn.il.slot nb && distinct tn.kl.slot tn.bl.slot tn.il.slot && owned tn.bl.slot tn.il.slot tn.sb.sp.heap
                                 && tally tn.bl.slot (len tn.bl.slot) = tally ot.bl.slot (len ot.bl.slot)
                                 && (forall (z : k). keyed tn.kl.slot tn.bl.slot tn.il.slot z = keyed ot.kl.slot ot.bl.slot ot.il.slot z)
+                                && same_pairs tn.kl.slot tn.vl.slot tn.bl.slot tn.il.slot ot.kl.slot ot.vl.slot ot.bl.slot ot.il.slot
                       else true)
            | Err _ -> true)
 = refill_into ot.kl.slot ot.vl.slot ot.bl.slot ot.il.slot tn.kl.slot tn.vl.slot tn.bl.slot tn.il.slot nb tn.sb.sp tn.nl.slot
