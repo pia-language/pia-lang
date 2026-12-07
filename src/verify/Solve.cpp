@@ -349,7 +349,13 @@ constexpr unsigned long long kIntBlastRlimit = 5000000;
 // for minutes while barely counting resources:
 // tests/verify/size_classes.pia:105 took 203 s and 9.7 GB tracked on Z3 5.4.1,
 // against 2.7 s for the whole file untracked, and swapped the 7 GB macOS runner
-// for 24 minutes.
+// for 24 minutes. Nor can a budget from the proof's own cost: on
+// 2026-12-07, size_classes's tracked solves stopped at the clock having
+// counted 622,000, while one of Pia.Scalar's finished in 2 s at 8,500,000,
+// 308 times its proof. So what it spends is kept apart from the goal's cost
+// (Stats::trackCost), and the solves the clock stops are counted
+// (Stats::trackStopped), since the axioms their goals list depend on the
+// machine.
 
 bool isSexprSpace(char c) {
   return c == ' ' || c == '\n' || c == '\r' || c == '\t';
@@ -675,7 +681,10 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   // queries: every other one is solved exactly as before.
   // The query is solved as it is first, since tracking slows the search
   // for a counterexample; only a proof is solved again, tracked, for its
-  // core. That second run is the cost of knowing which axioms a goal used.
+  // core. That second run is the cost of knowing which axioms a goal used,
+  // counted apart from the goal's cost (#716): only the wall clock can stop
+  // it, so whether it finishes depends on the machine, and a build does not
+  // run it unless a report asks for the cores.
   auto used = [&](z3::solver &solved, const Query &query) {
     if (!options.trackAxioms) {
       std::set<std::string> all(query.axioms.begin(), query.axioms.end());
@@ -688,12 +697,17 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
       t->set(tp);
       SolverCost before = solverCost(*t);
       z3::check_result r = t->check();
-      // Only a finished solve counts: what one that ran out of time spent
-      // depends on the machine, and cost must not (ADR 0032).
+      js.tracked = true;
       if (r == z3::unsat) {
-        charge(solverCost(*t) - before);
+        SolverCost spent = solverCost(*t) - before;
+        js.trackCost += spent.rlimit;
+        js.trackClauses += spent.clauses;
         return coreAxioms(*t);
       }
+      // Out of time, not out of rlimit: only the reason says which.
+      std::string why = r == z3::unknown ? t->reason_unknown() : "";
+      js.trackStopped = why.find("timeout") != std::string::npos ||
+                        why.find("canceled") != std::string::npos;
     }
     std::set<std::string> all(query.axioms.begin(), query.axioms.end());
     all.insert(query.assumes.begin(), query.assumes.end());

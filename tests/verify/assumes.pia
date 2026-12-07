@@ -29,3 +29,11 @@ let twice (x : u8) : u8
 // CHECK: 2 trusted items
 // CHECK: 2 of 5 proved goals rest on a trusted axiom or 'assume'; the other 3 are fully proved
 *)
+
+(* Finding those cores solves each goal again, tracked, and `--verify-stats`
+   counts those solves on a line of their own, outside `cost`, since only
+   the wall clock can stop them (#716).
+// RUN: piac --verify --verify-stats %s 2>&1 >/dev/null | FileCheck %s --check-prefix=STATS
+// STATS: verify-stats: goals=5 {{.*}} solved=2 
+// STATS-NEXT: verify-stats-track: solved=2 stopped=0 cost={{[1-9][0-9]*}} clauses={{[0-9]+}}
+*)
