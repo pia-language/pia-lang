@@ -1,12 +1,25 @@
 load("//bench/micro:defs.bzl", "micro_benchmark")
 
 # The B+ tree's operations one at a time (ADR 0117, section 6):
-# Pia.Mem.BtreeMap against std::map and Rust's BTreeMap, insert, lookups
-# that hit and miss, a walk and erase, at 1,000, 65,536 and 1,048,576 keys.
+# Pia.Mem.BtreeMap against std::map, absl::btree_map,
+# boost::container::flat_map and Rust's BTreeMap, insert, lookups that hit
+# and miss, a walk and erase, at 1,000, 65,536 and 1,048,576 keys.
 micro_benchmark(
     name = "btree",
     cases = "cases.h",
     cpp = "btree.cpp",
+    cpp_variants = {
+        "absl": {
+            "src": "btree.cpp",
+            "defines": ["MICRO_ABSL"],
+            "deps": ["@abseil-cpp//absl/container:btree"],
+        },
+        "boost_flat": {
+            "src": "btree.cpp",
+            "defines": ["MICRO_BOOST_FLAT"],
+            "deps": ["@boost.container"],
+        },
+    },
     pia = "btree.pia",
     pia_deps = [
         "//lib/Pia/Core:option",
