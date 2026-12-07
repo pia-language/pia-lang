@@ -158,7 +158,10 @@ bool stepLoop(llvm::Loop *loop, const llvm::DataLayout &layout) {
   bool changed = false;
   for (llvm::Loop *inner : *loop)
     changed |= stepLoop(inner, layout);
+  // Every loop has a header; clang-tidy cannot see that.
   llvm::BasicBlock *header = loop->getHeader();
+  if (!header)
+    return changed;
   llvm::SmallVector<llvm::BasicBlock *, 2> latches;
   loop->getLoopLatches(latches);
   for (llvm::BasicBlock *latch : latches) {
