@@ -1126,6 +1126,38 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Issue #1075: compact gives a flat sparse map's table and slab back.
+# sparse_compact_run_test.c checks the process is charged for less after
+# it, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "sparse_compact_run",
+    src = "Inputs/sparse_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:sparse_hash",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "sparse_compact_run_test",
+    srcs = [
+        "sparse_compact_run_test.c",
+        ":sparse_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 pia_binary(
     name = "sparse_hash_large_run",
     src = "Inputs/sparse_hash_large_run.pia",
