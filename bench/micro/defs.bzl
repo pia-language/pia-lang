@@ -69,6 +69,7 @@ def micro_benchmark(name, cases, pia, pia_deps, cpp = None, rust = None, cpp_var
     for lang, srcs in langs.items():
         deps = [
             "@google_benchmark//:benchmark",
+            "//bench/micro:counters",
             "//third_party/valgrind:client_requests",
         ]
         if lang == "cpp" or lang in cpp_variants:

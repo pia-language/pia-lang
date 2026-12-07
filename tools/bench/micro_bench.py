@@ -14,6 +14,11 @@ named by each package's cases.h, and reports per operation:
   divided by the operations done. It does not depend on the machine's load.
   Counted at sizes up to --count-max-n, and skipped where valgrind is
   missing (macOS).
+* with --counters, hw_<event>_per_item for the CPU's hardware counters over the
+  same timed region as the clock (`MICRO_PERF=1`, bench/micro/counters.h):
+  cycles, instructions, branch_misses, l1d_misses, llc_misses and
+  dtlb_misses, the median over the repetitions. Linux needs a machine that
+  exposes its PMU (most cloud VMs do not); macOS needs sudo.
 
 Each case and size runs in its own process, so no process makes more maps
 than Pia's default heap has address space for (#945). A case that fails
@@ -84,15 +89,18 @@ def host_label():
 
 
 def time_case(exe, case, lang, n, args, tmp):
-    """The median and coefficient of variation of one case at size n."""
+    """The median and coefficient of variation of one case at size n, and
+    its hardware counters per operation with --counters."""
     out = os.path.join(tmp, "%s_%s_%d.json" % (case, lang, n))
+    env = dict(os.environ, MICRO_PERF="1") if args.counters else None
     proc = subprocess.run(
         [exe, "--benchmark_filter=^%s/%s/%d$" % (case, lang, n),
          "--benchmark_min_time=%gs" % args.min_time,
          "--benchmark_repetitions=%d" % args.repetitions,
          "--benchmark_report_aggregates_only=true",
          "--benchmark_format=json", "--benchmark_out=" + out],
-        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False,
+        env=env)
     if proc.returncode != 0 or not os.path.exists(out):
         return {"failed": proc.stderr.strip()[-500:] or "exit %d" % proc.returncode}
     with open(out, encoding="utf-8") as f:
@@ -106,6 +114,9 @@ def time_case(exe, case, lang, n, args, tmp):
         if b.get("aggregate_name") == "median":
             row["real_ns_per_item"] = b["real_time"] * scale / items
             row["cpu_ns_per_item"] = b["cpu_time"] * scale / items
+            for k, v in b.items():
+                if k.startswith("hw_") and k.endswith("_per_item"):
+                    row[k] = v
         elif b.get("aggregate_name") == "cv":
             row["cv"] = b["real_time"]
     return row
@@ -203,6 +214,8 @@ def main():
                         help="count instructions at sizes up to this")
     parser.add_argument("--no-count", action="store_true")
     parser.add_argument("--no-time", action="store_true")
+    parser.add_argument("--counters", action="store_true",
+                        help="also read the CPU's hardware counters (MICRO_PERF=1)")
     parser.add_argument("--out", help="write the JSON report here")
     parser.add_argument("--summary", help="write a Markdown summary here")
     parser.add_argument("--list-programs", action="store_true",
