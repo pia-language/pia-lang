@@ -6988,6 +6988,9 @@ struct Job {
   Query query;
   unsigned width;
   std::string script;  // the query's declarations and assertions
+  // Whether the goal was encoded: set with the script, since the query's
+  // text is released once the script is made from it (#907).
+  bool encoded = false;
   bool autoSlice = false;  // in a function with a buffer of records
   // With theories: the query with every axiom of the theories it uses,
   // solved when the relevance closure's query is not proved (ADR 0036).
@@ -7025,7 +7028,7 @@ solve::Options solveOptions(const Options &options) {
 // The job as the solving library sees it; it points into the job.
 solve::Goal goalOf(const Job &job) {
   solve::Goal g;
-  g.encoded = !job.query.smtlib.empty() && job.query.reached;
+  g.encoded = job.encoded;
   g.query = &job.query;
   g.script = &job.script;
   g.width = job.width;
@@ -7185,6 +7188,7 @@ void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
                    /*allAxioms=*/false, /*vacuity=*/false, options.presburger,
                    known, p.trackPremises);
     job.script = scriptOf(job.query.smtlib);
+    job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (!job.query.theories)
       return;
     if (p.witnessFn) {
@@ -7222,11 +7226,36 @@ void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
     t.join();
 }
 
+// Frees the text of a job's queries, which solving does not read: it
+// reads the scripts made from them. A query's text and its script are
+// each as large as the query, and a batch holds hundreds (#907).
+void releaseText(Job &job) {
+  std::string().swap(job.query.smtlib);
+  if (job.fallback)
+    std::string().swap(job.fallback->smtlib);
+  if (job.witness)
+    std::string().swap(job.witness->smtlib);
+}
+
 // Solves every job on a pool of threads. Each job writes only its own
 // outcome, so the outcomes keep the walk order whatever the schedule.
 // How many goals are encoded before they are solved and their queries
-// freed (verifyModule).
+// freed (verifyModule), and how many are encoded at once, so that a run
+// of large queries, such as a map's functions over its allocators, is
+// solved once its scripts pass kBatchBytes rather than held until 256
+// goals are encoded (#907).
 constexpr size_t kGoalBatch = 256;
+constexpr size_t kEncodeChunk = 32;
+constexpr size_t kBatchBytes = size_t(256) << 20;
+
+// The bytes of the scripts a batch holds.
+size_t scriptBytes(const std::vector<Job> &jobs) {
+  size_t n = 0;
+  for (const Job &j : jobs)
+    n += j.script.size() + j.fallbackScript.size() + j.witnessScript.size() +
+         j.query.plain.size() + (j.fallback ? j.fallback->plain.size() : 0);
+  return n;
+}
 
 unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
                   const Options &options, Stats &st) {
@@ -7404,6 +7433,7 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
         Job job{0, buildQuery(*copy, fn, width, static_cast<int>(g), unused),
                 width, ""};
         job.script = scriptOf(job.query.smtlib);
+        job.encoded = !job.query.smtlib.empty() && job.query.reached;
         job.strategy = strategyOf(fn);
         Outcome out;
         solve::Stats js;
@@ -8387,6 +8417,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         }
         proofs.push_back({job.outcome, p.fn, p.goal, p.width, std::move(kept)});
       }
+      releaseText(job);
     }
     pending.clear();
   };
@@ -8766,10 +8797,12 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       // Encoded queries are large, a whole function's context each, so a
       // module with thousands of goals is encoded and solved in batches
       // and each batch's queries freed, rather than all held at once.
-      if (pending.size() >= kGoalBatch) {
+      if (pending.size() >= kEncodeChunk) {
         encodePending();
-        threads = std::max(threads, solveAll(jobs, outcomes, options, st));
-        jobs.clear();
+        if (jobs.size() >= kGoalBatch || scriptBytes(jobs) >= kBatchBytes) {
+          threads = std::max(threads, solveAll(jobs, outcomes, options, st));
+          jobs.clear();
+        }
       }
     }
   }
@@ -8803,6 +8836,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                          /*trackPremises=*/false, /*guards=*/true),
               sg.width, ""};
       job.script = scriptOf(job.query.smtlib);
+      job.encoded = !job.query.smtlib.empty() && job.query.reached;
       job.autoSlice = sg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
       job.strategy = strategyOf(sg.fn);
       std::vector<Goal> unused2;
