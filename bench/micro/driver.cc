@@ -12,7 +12,9 @@
 //
 // The cases come from the header named by MICRO_CASES, a list of
 // MICRO_CASE(name, items) lines, where items is the operations one
-// iteration does at size n, and MICRO_SIZES(...), the sizes to run.
+// iteration does at size n, MICRO_SIZES(...), the sizes to run, and
+// optionally MICRO_LANGS(...), the programs tools/bench/micro_bench.py runs
+// (pia, cpp and rust when it is missing), which this file ignores.
 // MICRO_LANG names the language, which goes in each benchmark's name:
 // <case>/<lang>/<n>.
 //
@@ -38,9 +40,11 @@
 extern "C" {
 #define MICRO_CASE(name, items) uint64_t mb_##name(int32_t n, int32_t iters);
 #define MICRO_SIZES(...)
+#define MICRO_LANGS(...)
 #include MICRO_STR(MICRO_CASES)
 #undef MICRO_CASE
 #undef MICRO_SIZES
+#undef MICRO_LANGS
 }
 
 namespace {
@@ -110,9 +114,11 @@ static int check(int64_t n) {
 #define MICRO_CASE(name, items)                                                \
   std::printf("%s %" PRIu64 "\n", #name, mb_##name(static_cast<int32_t>(n), 1));
 #define MICRO_SIZES(...)
+#define MICRO_LANGS(...)
 #include MICRO_STR(MICRO_CASES)
 #undef MICRO_CASE
 #undef MICRO_SIZES
+#undef MICRO_LANGS
   return failed ? 1 : 0;
 }
 
@@ -124,9 +130,11 @@ int main(int argc, char **argv) {
   static const int64_t sizes[] = {
 #define MICRO_CASE(name, items)
 #define MICRO_SIZES(...) __VA_ARGS__
+#define MICRO_LANGS(...)
 #include MICRO_STR(MICRO_CASES)
 #undef MICRO_CASE
 #undef MICRO_SIZES
+#undef MICRO_LANGS
   };
 #define MICRO_CASE(name, items)                                                \
   for (int64_t n : sizes)                                                      \
@@ -138,9 +146,11 @@ int main(int argc, char **argv) {
                                  })                                            \
         ->Arg(n);
 #define MICRO_SIZES(...)
+#define MICRO_LANGS(...)
 #include MICRO_STR(MICRO_CASES)
 #undef MICRO_CASE
 #undef MICRO_SIZES
+#undef MICRO_LANGS
   benchmark::Initialize(&argc, argv);
   if (benchmark::ReportUnrecognizedArguments(argc, argv))
     return 1;

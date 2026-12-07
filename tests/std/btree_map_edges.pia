@@ -129,6 +129,44 @@ let set_ops (r : region) (a : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed
   done;
   n
 
+(* `extend s src ?` makes s the union, and `extend s (a - b) ?` adds the
+   keys of a that b lacks; neither drops a key s held. *)
+let unions (r : region) (s : inout mutable Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (a : borrowed Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (b : borrowed Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid s && Pia.Mem.BtreeMap.valid a && Pia.Mem.BtreeMap.valid b
+  ensures Pia.Mem.BtreeMap.valid s
+  ensures (match result with
+           | Ok -> forall (z : u16). (Pia.Mem.BtreeMap.holds a z ==> Pia.Mem.BtreeMap.holds s z) && (Pia.Mem.BtreeMap.holds (old s) z ==> Pia.Mem.BtreeMap.holds s z)
+           | Err _ -> true)
+= Pia.Mem.BtreeMap.extend s a?;
+  Pia.Mem.BtreeMap.extend s (a - b)?;
+  Ok ()
+
+(* The set operators over maps, by key: `for e in a & b` visits the
+   entries whose keys both maps have, with b's values, and `extend m (a |
+   b) ?` builds the union into m. *)
+let shared (r : region) (a : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (b : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : u32
+  requires Pia.Mem.BtreeMap.valid a && Pia.Mem.BtreeMap.valid b
+= let t : mutable u32 = 0 in
+  for e in a & b invariant t <= 100000 do
+    assert Pia.Mem.BtreeMap.holds a e.key;
+    assert Pia.Mem.BtreeMap.holds_value b e.key e.value;
+    t <- (if t < 99000 then t + e.value else t)
+  done;
+  for e in a ^ b invariant t <= 100000 do
+    assert Pia.Mem.BtreeMap.holds a e.key = (Pia.Mem.BtreeMap.holds b e.key = false);
+    t <- (if t < 100000 then t + 1 else t)
+  done;
+  t
+
+let merged (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (a : borrowed Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (b : borrowed Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid a && Pia.Mem.BtreeMap.valid b
+  requires Pia.Mem.BtreeMap.holds a 1 && Pia.Mem.BtreeMap.holds b 2
+  ensures Pia.Mem.BtreeMap.valid m
+= Pia.Mem.BtreeMap.extend m (a | b)?;
+  assert Pia.Mem.BtreeMap.holds m 1 && Pia.Mem.BtreeMap.holds m 2;
+  Pia.Mem.BtreeMap.extend m a?;
+  Ok ()
+
 (* An erased key is gone, and erasing it again finds nothing. *)
 let drops (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
   requires Pia.Mem.BtreeMap.valid m

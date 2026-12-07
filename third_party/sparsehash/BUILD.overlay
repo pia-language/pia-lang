@@ -1,0 +1,19 @@
+# Google's sparsehash 2.0.4 (BSD 3-clause, COPYING), for bench/micro/sparse_hash
+# (#666): its headers as released, with sparseconfig.h, which its configure
+# script would write, from //third_party/sparsehash:config.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+licenses(["notice"])
+
+exports_files(["COPYING"])
+
+cc_library(
+    name = "sparsehash",
+    hdrs = glob([
+        "src/sparsehash/*",
+        "src/sparsehash/internal/*.h",
+    ]),
+    strip_include_prefix = "src",
+    visibility = ["//visibility:public"],
+    deps = ["@@//third_party/sparsehash:config"],
+)
