@@ -392,6 +392,8 @@ interface HashMaps = sig
   let rebuild : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (nb : usize) -> result bool Pia.Mem.Alloc.oom
   (** rebuild, false when an allocation failed. *)
   let widen : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (nb : usize) -> bool
+  (** Shrinks the table to the fewest buckets that hold the map's entries, giving the old table back; erase keeps capacity, as in C++, and compact is the explicit way to give it back. A failed allocation leaves the map as it was. *)
+  let compact : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> result unit Pia.Mem.Alloc.oom
   (** The empty slot where x, which the map lacks, goes, with room for one more entry under three quarters' load; the map grows to get it. *)
   let room : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (x : k) -> result usize Pia.Mem.Alloc.oom
   (** Adds x with value y, unless the map has a key the same as x, and gives x's slot and whether it added x: `let e, inserted = insert m x y ?` (ADR 0112, section 8). x is at e.at either way, so `e <- y2` overwrites. Every key stays, and a failed allocation leaves the map's keys as they were. *)
@@ -602,6 +604,8 @@ interface HashMaps = sig
   let rebuild : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable flat_hash_set k ka ga r) -> (nb : usize) -> result bool Pia.Mem.Alloc.oom
   (** rebuild, false when an allocation failed. *)
   let widen : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable flat_hash_set k ka ga r) -> (nb : usize) -> bool
+  (** Shrinks the table to the fewest buckets that hold the set's keys, giving the old table back. *)
+  let compact : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable flat_hash_set k ka ga r) -> result unit Pia.Mem.Alloc.oom
   (** The empty slot where x, which the set lacks, goes, with room for one more key under three quarters' load; the set grows to get it. *)
   let room : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable flat_hash_set k ka ga r) -> (x : k) -> result usize Pia.Mem.Alloc.oom
   (** Adds x, unless the set has a key the same as it; true when it added one. Every key stays, and a failed allocation leaves the set's keys as they were. *)
@@ -2061,6 +2065,39 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
   | Ok _ -> true
   | Err _ -> false
 
+(* Shrinks the table to the fewest buckets that hold the map's entries
+   under three quarters' load, as with_capacity would make for them, and
+   gives the old table back (#1075). An erase keeps its slot for the next
+   insert, as C++'s containers do; compact is the explicit way to give
+   capacity back. When a search would run off the smaller table, it tries
+   twice the buckets, and keeps the table it has once that is no smaller.
+   A failed allocation leaves the map as it was. *)
+let compact (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable flat_hash_map k v ka va ga r) : result unit Pia.Mem.Alloc.oom
+  requires valid m
+  ensures valid m && m.len = old m.len && m.buckets <= old m.buckets
+  ensures forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
+  ensures forall (z : k) (w : v). paired m.keys.slot m.vals.slot m.tags.slot z w = paired (old m.keys.slot) (old m.vals.slot) (old m.tags.slot) z w
+= if m.len > 274877906944 then Ok ()
+  else
+    (let nb : mutable usize = m.len + m.len / 3 + 8 in
+     let fin : mutable bool = false in
+     let bad : mutable bool = false in
+     let tries : mutable usize = 0 in
+     while fin = false && tries < 48
+       invariant valid m && m.len = old m.len && m.buckets <= old m.buckets && 0 < nb && tries <= 48
+       invariant forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
+       invariant forall (z : k) (w : v). paired m.keys.slot m.vals.slot m.tags.slot z w = paired (old m.keys.slot) (old m.vals.slot) (old m.tags.slot) z w
+       decreases 48 - tries
+     do
+       ((if nb >= m.buckets || nb > 549755813888 then fin <- true
+         else
+           (match rebuild m nb with
+            | Ok b -> if b then fin <- true else nb <- 2 * nb
+            | Err _ -> (bad <- true; fin <- true)));
+        tries <- tries + 1)
+     done;
+     if bad then Err OutOfMemory else Ok ())
+
 (* The empty slot where x, which the map lacks, goes, with room for one
    more entry under three quarters' load; the map grows to get it. *)
 let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable flat_hash_map k v ka va ga r) (x : k) : result usize Pia.Mem.Alloc.oom
@@ -3117,6 +3154,32 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
   | Ok _ -> true
   | Err _ -> false
 
+(* Shrinks the table to the fewest buckets that hold the set's keys, as
+   the map's compact does (#1075). *)
+let compact (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable flat_hash_set k ka ga r) : result unit Pia.Mem.Alloc.oom
+  requires valid s
+  ensures valid s && s.len = old s.len && s.buckets <= old s.buckets
+  ensures forall (z : k). stored s.keys.slot s.tags.slot z = stored (old s.keys.slot) (old s.tags.slot) z
+= if s.len > 274877906944 then Ok ()
+  else
+    (let nb : mutable usize = s.len + s.len / 3 + 8 in
+     let fin : mutable bool = false in
+     let bad : mutable bool = false in
+     let tries : mutable usize = 0 in
+     while fin = false && tries < 48
+       invariant valid s && s.len = old s.len && s.buckets <= old s.buckets && 0 < nb && tries <= 48
+       invariant forall (z : k). stored s.keys.slot s.tags.slot z = stored (old s.keys.slot) (old s.tags.slot) z
+       decreases 48 - tries
+     do
+       ((if nb >= s.buckets || nb > 549755813888 then fin <- true
+         else
+           (match rebuild s nb with
+            | Ok b -> if b then fin <- true else nb <- 2 * nb
+            | Err _ -> (bad <- true; fin <- true)));
+        tries <- tries + 1)
+     done;
+     if bad then Err OutOfMemory else Ok ())
+
 (* The empty slot where x, which the set lacks, goes, with room for one
    more key under three quarters' load; the set grows to get it. *)
 let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable flat_hash_set k ka ga r) (x : k) : result usize Pia.Mem.Alloc.oom
@@ -3829,3 +3892,16 @@ let check_set_whole (r : region) (a : inout mutable flat_hash_set u32 (Pia.Mem.H
   let two = contains c 2 in
   free c;
   Ok two
+
+let check_map_compact (r : region) (m : inout mutable flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r) : result unit Pia.Mem.Alloc.oom
+  requires valid m && stored m.keys.slot m.tags.slot 1
+= let n = m.len in
+  compact m?;
+  assert m.len = n && stored m.keys.slot m.tags.slot 1;
+  Ok ()
+
+let check_set_compact (r : region) (s : inout mutable flat_hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : result unit Pia.Mem.Alloc.oom
+  requires valid s && stored s.keys.slot s.tags.slot 1
+= compact s?;
+  assert stored s.keys.slot s.tags.slot 1;
+  Ok ()
