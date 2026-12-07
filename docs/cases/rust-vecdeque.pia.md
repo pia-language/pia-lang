@@ -224,7 +224,7 @@ Every goal on this page is proved:
 ```console
 $ piac --verify rust-vecdeque.pia.md
 ...
-rust-vecdeque.pia.md:199:3: proved: the postcondition holds [smt]
+rust-vecdeque.pia.md:199:3: proved: the postcondition holds [presburger]
 ...
 rust-vecdeque.pia.md:217:3: proved: the postcondition holds [presburger]
 16 proved, 0 failed, 0 skipped

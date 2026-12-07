@@ -91,6 +91,6 @@ let small (xs : [u32]) : usize
 // CHECK-DAG: cost_parameters.pia:57:3: proved: the cost on p is within its bound [generic]
 // CHECK-DAG: cost_parameters.pia:71:3: proved: the cost on less is within its bound [generic]
 // CHECK-DAG: cost_parameters.pia:81:3: proved: the cost on less is within its bound [presburger]
-// CHECK-DAG: cost_parameters.pia:14:3: proved: the cost on big is within its bound [smt]
+// CHECK-DAG: cost_parameters.pia:14:3: proved: the cost on big is within its bound [presburger]
 // CHECK: 0 failed
 *)

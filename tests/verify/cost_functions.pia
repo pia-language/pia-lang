@@ -50,6 +50,6 @@ let rec compare_n (n : u8) : unit
 // CHECK-DAG: cost_functions.pia:14:3: proved: the cost on less is within its bound [presburger]
 // CHECK-DAG: cost_functions.pia:26:3: proved: the cost on less is within its bound [{{smt|intervals|presburger}}]
 // CHECK-DAG: cost_functions.pia:39:3: proved: the cost on less is within its bound [{{smt|intervals|presburger}}]
-// CHECK-DAG: cost_functions.pia:45:3: proved: the cost on less is within its bound [smt]
+// CHECK-DAG: cost_functions.pia:45:3: proved: the cost on less is within its bound [presburger]
 // CHECK: 0 failed
 *)

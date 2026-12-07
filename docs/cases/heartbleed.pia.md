@@ -156,7 +156,7 @@ half_fixed.pia:12:27: failed: the index is within bounds
 half_fixed.pia:12:43: failed: the index is within bounds
   counterexample: len req = 2, len resp = 98304, index = 2, length = 2
 ...
-half_fixed.pia:18:37: proved: the slice is within bounds [smt]
+half_fixed.pia:18:37: proved: the slice is within bounds [presburger]
 ...
 21 proved, 2 failed, 0 skipped
 ```
@@ -216,7 +216,7 @@ Every goal on this page is proved:
 ```console
 $ piac --verify heartbleed.pia.md
 ...
-heartbleed.pia.md:196:3: proved: the postcondition holds [smt]
+heartbleed.pia.md:196:3: proved: the postcondition holds [presburger]
 heartbleed.pia.md:197:3: proved: the postcondition holds [smt]
 22 proved, 0 failed, 0 skipped
 ```

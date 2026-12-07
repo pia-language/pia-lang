@@ -1075,6 +1075,39 @@ std::vector<std::string> fplPremises(const Query &q) {
   return std::vector<std::string>(assumed.begin(), assumed.end());
 }
 
+// The budget of Z3's attempt at a Presburger problem FPL's search gave up
+// on. The cost bounds of #1043 take 15k to 70k.
+constexpr unsigned kLinearRlimit = 1000000;
+
+// Whether Z3's linear integer arithmetic finds `problem` unsatisfiable: a
+// goal FPL translated whole but whose search stopped at a limit (#1043).
+// A cost bound summed over several calls clamps each sum, and branching on
+// every clamp ran FPL out of checks, while bit-blasting the 132-bit sums
+// timed out; Z3's simplex with conflict learning decides them in
+// milliseconds. The problem only weakens the goal's query, so unsat is a
+// proof; anything else leaves the goal to the query itself.
+bool solveLinear(const presburger::Problem &problem, const Options &options,
+                 SolverCost &spent) {
+  try {
+    z3::context ctx;
+    z3::solver s = z3::tactic(ctx, "smt").mk_solver();
+    z3::params p(ctx);
+    p.set("timeout", options.timeoutMs);
+    p.set("rlimit", static_cast<unsigned>(
+                        options.rlimit ? std::min<unsigned long long>(
+                                             options.rlimit, kLinearRlimit)
+                                       : kLinearRlimit));
+    s.set(p);
+    s.from_string(presburger::smtlib(problem).c_str());
+    SolverCost before = solverCost(s);
+    z3::check_result r = s.check();
+    spent = solverCost(s) - before;
+    return r == z3::unsat;
+  } catch (const z3::exception &) {
+    return false;
+  }
+}
+
 // The Presburger stage, then Z3 (ADR 0020). With --presburger-check, Z3
 // solves a goal FPL proved as well, and a counterexample from Z3 fails it:
 // the two decision procedures must agree.
@@ -1110,9 +1143,15 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
     }
   }
   bool proved = q.fpl.kind == presburger::Result::Kind::Proved;
-  if (!proved && q.fplProblem)
-    proved = presburger::solve(*q.fplProblem).kind ==
-             presburger::Result::Kind::Proved;
+  SolverCost linear;
+  if (!proved && q.fplProblem) {
+    presburger::Result r = presburger::solve(*q.fplProblem);
+    proved = r.kind == presburger::Result::Kind::Proved;
+    if (!proved && r.limited)
+      proved = solveLinear(*q.fplProblem, options, linear);
+    js.cost += linear.rlimit;
+    js.clauses += linear.clauses;
+  }
   if (!proved) {
     solve(job, options, out, js);
     return;
@@ -1127,12 +1166,11 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
   }
   out.proved = true;
   out.method = "presburger";
-  out.cost = 0;
+  out.cost = options.reportCost ? linear.rlimit : 0;
   out.values.clear();
   out.axiomsUsed = fplPremises(q);
   if (!key.empty())
-    cacheStore(options.cacheDir, key, SolverCost(), nullptr,
-               /*presburger=*/true);
+    cacheStore(options.cacheDir, key, linear, nullptr, /*presburger=*/true);
 }
 
 } // namespace pia::verify::solve

@@ -47,6 +47,10 @@ struct Result {
   unsigned disjuncts = 0; // integer emptiness checks
   unsigned checks = 0;    // rational emptiness checks
   std::string why;        // for Outside: what stopped it
+  // The search stopped at a limit, of checks or of an integer emptiness
+  // check it did not ask, rather than at an integer point: smtlib() hands
+  // the problem to a solver without those limits (#1043).
+  bool limited = false;
 };
 
 // Decides whether the assertions of `block`, the body of an smt.solver op
@@ -78,6 +82,12 @@ Result solve(const Problem &problem);
 // returns null for text serialize() did not write.
 std::string serialize(const Problem &problem);
 std::shared_ptr<const Problem> deserialize(llvm::StringRef text);
+
+// The problem as an SMT-LIB script over integers, its atoms and its
+// disjunctions as they are, for Z3's linear integer arithmetic when FPL's
+// search stops at a limit (#1043). The problem only weakens the goal's
+// query, so unsat there proves the goal too.
+std::string smtlib(const Problem &problem);
 
 } // namespace pia::verify::presburger
 

@@ -84,7 +84,7 @@ total.pia:6:5: proved: the loop invariant holds on entry [presburger]
 total.pia:7:15: proved: the index is within bounds [presburger]
 total.pia:7:13: proved: '+' does not overflow u32 [presburger]
 total.pia:6:5: proved: the loop invariant holds after each iteration [presburger]
-total.pia:3:3: proved: the postcondition holds [smt]
+total.pia:3:3: proved: the postcondition holds [presburger]
 5 proved, 0 failed, 0 skipped
 total.pia:3:3: warning: this postcondition only bounds the result by constants; say it in the type instead, the return type int{0..255000}, so the fact travels with the value and intervals can use it [range_ensures]
     ensures result <= 255000

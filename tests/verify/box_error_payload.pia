@@ -94,8 +94,8 @@ let severity (nf : borrowed mutable [not_found]) (ov : borrowed mutable [overflo
 (* Each widen runs the use check for its type, the error passes through
    `?` in twice, and the handlers' results are bounded through the box:
    `code e > 0` and `clamp e 9 <= 9` come from Exception alone.
-// CHECK: box_error_payload.pia:63:64: proved: the precondition of 'widen(box<not_found>)' holds [smt]
-// CHECK: box_error_payload.pia:64:68: proved: the precondition of 'widen(box<overflow>)' holds [smt]
+// CHECK: box_error_payload.pia:63:64: proved: the precondition of 'widen(box<not_found>)' holds [presburger]
+// CHECK: box_error_payload.pia:64:68: proved: the precondition of 'widen(box<overflow>)' holds [presburger]
 // CHECK: box_error_payload.pia:70:3: proved: the postcondition holds [presburger]
 // CHECK: box_error_payload.pia:78:3: proved: the postcondition holds [smt]
 // CHECK: box_error_payload.pia:92:15: proved: the precondition of 'clamp(box_Exception, u8)' holds [presburger]
