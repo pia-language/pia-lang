@@ -11,14 +11,14 @@
   "keywords": ["pia", "verification", "z3", "mlir", "lsp", "mcp"],
   "mcpServers": {
     "pia": {
-      "command": "pia",
-      "args": ["mcp"]
+      "command": "sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/tools/release/pia-run", "pia", "mcp"]
     }
   },
   "lspServers": {
     "pia": {
-      "command": "pia-lsp",
-      "args": ["--stdio"],
+      "command": "sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/tools/release/pia-run", "pia-lsp", "--stdio"],
       "extensionToLanguage": {
         ".pia": "pia"
       }

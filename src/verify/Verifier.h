@@ -197,10 +197,19 @@ struct Stats {
   // never meet, and Z3's resource count.
   unsigned accessProbes = 0, disjointPairs = 0;
   unsigned long long accessCost = 0;
+  // Of those, the loops asked whether their iterations never touch one
+  // element, and those shown so (#806).
+  unsigned loopProbes = 0, independentLoops = 0;
   // Narrowing the trusted class (#758): the goals solved again, tracked,
   // those whose core was found, and Z3's resource count.
   unsigned trustCores = 0, trustNarrowed = 0;
   unsigned long long trustCoreCost = 0;
+  // The tracked solves for which axioms a proof used (ADR 0036): those
+  // solved, what the finished ones spent, and those the wall clock stopped,
+  // here and in narrowing above. Not in `cost`, which must not depend on
+  // the machine (#716).
+  unsigned tracked = 0, trackStopped = 0;
+  unsigned long long trackCost = 0, trackClauses = 0;
   unsigned sliced = 0;       // queries slicing made smaller
   unsigned unsliced = 0;     // sliced queries solved again in full
   unsigned intBlasted = 0;   // goals int-blasting proved (ADR 0066)

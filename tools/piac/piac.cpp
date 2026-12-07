@@ -736,11 +736,20 @@ void printStats(const pia::verify::Stats &st) {
   if (st.probes)
     std::cerr << "verify-stats-probes: probes=" << st.probes
               << " dead=" << st.deadArms << " cost=" << st.probeCost << "\n";
+  // The tracked solves for which axioms each proof used (ADR 0036),
+  // likewise: kept out of `cost`, since only the wall clock stops them, and
+  // `stopped` says how many it did, whose goals then list every axiom they
+  // were given (#716).
+  if (st.tracked || st.trackStopped)
+    std::cerr << "verify-stats-track: solved=" << st.tracked
+              << " stopped=" << st.trackStopped << " cost=" << st.trackCost
+              << " clauses=" << st.trackClauses << "\n";
   // The access probes (#807), likewise.
   if (st.accessProbes)
     std::cerr << "verify-stats-accesses: probes=" << st.accessProbes
-              << " disjoint=" << st.disjointPairs << " cost=" << st.accessCost
-              << "\n";
+              << " disjoint=" << st.disjointPairs << " loops=" << st.loopProbes
+              << " independent=" << st.independentLoops
+              << " cost=" << st.accessCost << "\n";
   // Narrowing the trusted class to unsat cores (#758), likewise.
   if (st.trustCores)
     std::cerr << "verify-stats-trust: solved=" << st.trustCores
@@ -2518,6 +2527,10 @@ int main(int argc, char **argv) {
         stats.intBlasted += s2.intBlasted;
         stats.presburger += s2.presburger;
         stats.cost += s2.cost;
+        stats.tracked += s2.tracked;
+        stats.trackStopped += s2.trackStopped;
+        stats.trackCost += s2.trackCost;
+        stats.trackClauses += s2.trackClauses;
         stats.encodeMs += s2.encodeMs;
         stats.solveMs += s2.solveMs;
         stats.contractGoals += s2.contractGoals;
