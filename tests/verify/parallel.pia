@@ -17,11 +17,12 @@
    The first sum's goal needs only `x < 100`, so its slice leaves out `b`
    and its precondition; the divisor's goal needs only `b <> 0`.
 // SLICED: verify-stats: {{.*}} cached=0 sliced={{[1-9][0-9]*}}
-// COLD: verify-stats: {{.*}} cached=0 sliced=0
+// COLD: verify-stats: {{.*}} cached=0 sliced=0 {{.*}} cached_cost=0 cached_clauses=0
 
    On the second run every proved SMT goal comes from the cache, and only
-   the failing goal in `bad` reaches the solver again.
-// WARM: verify-stats: {{.*}} solved=1 cached={{[1-9][0-9]*}}
+   the failing goal in `bad` reaches the solver again. The cached goals
+   still count, at the cost they took on the first run (#867).
+// WARM: verify-stats: {{.*}} solved=1 cached={{[1-9][0-9]*}} {{.*}} cached_cost={{[1-9][0-9]*}} cached_clauses={{[0-9]+}}
 
 // ONLY: verify-stats: goals={{[1-9][0-9]*}} unselected={{[1-9][0-9]*}}
 // ONLY: {{[0-9]+}} proved, 0 failed, 0 skipped

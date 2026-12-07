@@ -203,6 +203,9 @@ struct Stats {
   unsigned threads = 0;
   unsigned long long cost = 0;  // Z3 resource count over every query
   unsigned long long clauses = 0; // the clauses Z3 made (ADR 0113)
+  // What the goals the proof cache answered cost when they were solved
+  // (#867): `cost` plus these is what a run without the cache would count.
+  unsigned long long cachedCost = 0, cachedClauses = 0;
   double encodeMs = 0, solveMs = 0;
   // Where the selected goals came from (ADR 0037). Type goals are raised by
   // operations on typed values: overflow and narrowing into a range type,

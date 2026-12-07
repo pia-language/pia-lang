@@ -132,6 +132,10 @@ struct Stats {
   bool presburger = false; // FPL proved it (ADR 0020)
   unsigned long long cost = 0;
   unsigned long long clauses = 0; // ADR 0113
+  // What the proof cache's answer cost when it was solved, less what this
+  // run spent on the goal before the cache answered: with `cost`, the
+  // goal's cost as a fresh solve would count it (#867).
+  unsigned long long cachedCost = 0, cachedClauses = 0;
 };
 
 // Decides a goal with Z3 (and the proof cache).
@@ -162,12 +166,15 @@ std::string keyed(const std::string &script, const std::string &strategy);
 std::string goalHash(const std::string &query, unsigned long long rlimit,
                      const std::string &signature);
 std::string cachePath(const std::string &cacheDir, const std::string &key);
+// An entry records the proving query's cost and, as `total`, what the whole
+// goal cost to decide, every query it took included; an entry without a
+// total reads its proving query's cost as the total.
 bool cacheLookup(const std::string &cacheDir, const std::string &key,
                  SolverCost &cost, std::vector<std::string> *core = nullptr,
-                 bool *presburger = nullptr);
+                 bool *presburger = nullptr, SolverCost *total = nullptr);
 void cacheStore(const std::string &cacheDir, const std::string &key,
                 SolverCost cost, const std::vector<std::string> *core = nullptr,
-                bool presburger = false);
+                bool presburger = false, const SolverCost *total = nullptr);
 
 // The solver for `q` with each axiom (and, with `premises`, each premise)
 // tracked, for an unsat core; null when it cannot be built.
