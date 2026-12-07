@@ -1747,23 +1747,30 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [
   let w : u64 = h % m in
   let b : usize = w in
   let n = 64 * len bs in
+  (* The next slot never waits on the key compare: i steps past every
+     full slot and hit says whether the last one held x. A step chosen
+     by the compare made each probe wait for its key's cache miss before
+     the next began: misses ran 2.6x slower at 10M keys (#1073). *)
   let i : mutable usize = b in
   let go : mutable bool = true in
+  let hit : mutable bool = false in
   while go && i < n
     invariant b <= i && i <= n
-    invariant forall (j in b .. i). on (len ks) bs ids j && same (kat ks bs ids j) x = false
-    invariant go = false ==> i < n && (on (len ks) bs ids i = false || same (kat ks bs ids i) x)
+    invariant hit ==> go = false && b < i && on (len ks) bs ids (i - 1) && same (kat ks bs ids (i - 1)) x
+    invariant forall (j in b .. i). on (len ks) bs ids j && (same (kat ks bs ids j) x = false || (hit && j + 1 = i))
+    invariant go = false && hit = false ==> i < n && on (len ks) bs ids i = false
     decreases n - i + (if go then 1 else 0)
   do
     (if full_at bs i then
        (laid_elim (len ks) bs ids;
         inside (len ks) bs ids i;
         based (len ks) bs ids i;
-        if same ks.[place bs ids i] x then go <- false else i <- i + 1)
+        (if same ks.[place bs ids i] x then (hit <- true; go <- false) else ());
+        i <- i + 1)
      else go <- false)
   done;
-  if i = n then (miss ks bs ids m x i; i)
-  else if full_at bs i then (laid_elim (len ks) bs ids; inside (len ks) bs ids i; i)
+  if hit then i - 1
+  else if i = n then (miss ks bs ids m x i; i)
   else (miss ks bs ids m x i; i)
 
 (* Slot j stays seated once x goes into the empty slot p that probe found. *)
