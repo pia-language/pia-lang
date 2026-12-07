@@ -122,6 +122,11 @@
       "pia": "bench/micro/btree/btree.pia",
       "cpp": "bench/micro/btree/btree.cpp",
       "rust": "bench/micro/btree/btree.rs"
+    },
+    "btree_calls": {
+      "pia": "bench/micro/btree_calls/btree_calls.pia",
+      "cpp": "bench/micro/btree_calls/btree_calls.cpp",
+      "rust": "bench/micro/btree_calls/btree_calls.rs"
     }
   },
   "target_modules": {

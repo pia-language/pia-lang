@@ -80,8 +80,11 @@ A micro benchmark ([performance](performance.md#one-operation-at-a-time), [ADR 0
 | btree | Pia | 667.30 | 13.52 | 73.87 | 555.65 | 24.32 | 111.66 | `piac -O3 --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3` |
 | btree | C++ | 0.82 | | | | | 0.82 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c` |
 | btree | Rust | 0.71 | | | | | 0.71 | `rustc --edition=2021 --crate-type=staticlib -Copt-level=3 -Cdebuginfo=0 -Ctarget-cpu=x86-64-v3` |
+| btree_calls | Pia | 620.60 | 15.86 | 73.40 | 508.21 | 23.15 | 112.40 | `piac -O3 --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3` |
+| btree_calls | C++ | 0.58 | | | | | 0.58 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c` |
+| btree_calls | Rust | 0.52 | | | | | 0.52 | `rustc --edition=2021 --crate-type=staticlib -Copt-level=3 -Cdebuginfo=0 -Ctarget-cpu=x86-64-v3` |
 
-`btree`'s Pia cases import the same 21 library modules as the codegen benchmark of the same name, and proving those modules is most of the clean build. `btree.pia` itself builds in 20 s, or 16 s with its proofs cached. [bench/micro/btree/README.md](https://github.com/pia-language/pia-lang/blob/main/bench/micro/btree/README.md) has each case's time and instructions per operation at 1,000, 65,536 and 1,048,576 keys.
+`btree`'s Pia cases import the same 21 library modules as the codegen benchmark of the same name, and proving those modules is most of the clean build. `btree.pia` itself builds in 20 s, or 16 s with its proofs cached. [bench/micro/btree/README.md](https://github.com/pia-language/pia-lang/blob/main/bench/micro/btree/README.md) has each case's time and instructions per operation at 1,000, 65,536 and 1,048,576 keys. `btree_calls` (#1021) imports the same modules and calls `insert` from two functions, so LLVM does not inline it; it was measured on the same machine with a `piac` from the branch that added it, and `btree_calls.pia` itself builds in 13 s with its proofs cached ([bench/micro/btree_calls/README.md](https://github.com/pia-language/pia-lang/blob/main/bench/micro/btree_calls/README.md)).
 
 ## Demos
 

@@ -193,6 +193,15 @@ LogicalResult PiaDialect::verifyRegionArgAttribute(Operation *op, unsigned,
     return op->emitError() << "'pia.lower_access' on argument " << argIndex
                            << " must be a dictionary with path and element";
   }
+  // `{pia.threaded}`: an `out` or `inout` value the function hands back
+  // after its result, which codegen may pass by reference
+  // (codegen/ByReference.h).
+  if (attr.getName() == "pia.threaded") {
+    if (isa<UnitAttr>(attr.getValue()))
+      return success();
+    return op->emitError() << "'pia.threaded' on argument " << argIndex
+                           << " must be a unit attribute";
+  }
   if (attr.getName() == "pia.lower_threaded") {
     if (isa<UnitAttr>(attr.getValue()))
       return success();
