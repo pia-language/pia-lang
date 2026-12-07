@@ -235,3 +235,29 @@ let from_slice (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) 
 // CHECK-NOT: failed
 // CHECK: proved, 0 failed, 0 skipped
 *)
+
+(* Splice: `reserve d n ?` then the infallible move of a key range,
+   `m.[lo .. hi] ~> d`, and the fallible `splice m.[lo .. hi] d ?`, which
+   reserves for itself. Keys from lo up to hi leave m for d; the rest of
+   both stay. *)
+let moved_range (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (d : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
+  requires Pia.Mem.BtreeMap.holds m 5 && Pia.Mem.BtreeMap.holds m 50
+  ensures Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds d 5 && Pia.Mem.BtreeMap.holds m 5 = false && Pia.Mem.BtreeMap.holds m 50
+           | Err _ -> Pia.Mem.BtreeMap.holds m 5)
+= let n = Pia.Mem.BtreeMap.count m 0 10 in
+  Pia.Mem.BtreeMap.reserve d n ?;
+  Pia.Mem.BtreeMap.move m 0 10 d;
+  Ok ()
+
+let spliced (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (d : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
+  requires Pia.Mem.BtreeMap.holds m 25 && Pia.Mem.BtreeMap.holds d 7
+  ensures Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds d 25 && Pia.Mem.BtreeMap.holds d 7 && Pia.Mem.BtreeMap.holds m 25 = false
+           | Err _ -> Pia.Mem.BtreeMap.holds m 25 && Pia.Mem.BtreeMap.holds d 7)
+= Pia.Mem.BtreeMap.splice m 20 30 d ?;
+  Ok ()

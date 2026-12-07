@@ -72,6 +72,7 @@ interface Inserts = sig
     ensures Pia.Mem.BtreeSplit.shifted (old seps) (old kids) seps kids p j (old (deg.[p]))
     ensures Pia.Mem.BtreeSplit.others (old seps) (old kids) (old deg) seps kids deg p
     ensures kids.[p * 8 + j] = old (kids.[p * 8 + j])
+    ensures forall (n in 0 .. len deg). n = p || deg.[n] = old (deg.[n])
   (** The separator s, l's fifth key, lies strictly inside l's range. *)
   let lemma sep_less : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (p : usize) -> (j : usize) -> (l : usize) -> unit
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -124,6 +125,8 @@ interface Inserts = sig
     ensures llo.[l] = old (llo.[l]) && llop.[l] = old (llop.[l]) && lhi.[l] = old (keys.[l * 8 + 4]) && lhop.[l] = false
     ensures llo.[m] = old (keys.[l * 8 + 4]) && llop.[m] = false && lhi.[m] = old (lhi.[l]) && lhop.[m] = old (lhop.[l])
     ensures forall (n in 0 .. len llive). n = l || n = m || llive.[n] = old (llive.[n])
+    ensures forall (n in 0 .. len deg). n = p || deg.[n] = old (deg.[n])
+    ensures Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
   (** Nodes from f on are free. Opaque. *)
   let spec free : (live : [bool]) -> (f : usize) -> bool
   let lemma free_at : (live : [bool]) -> (f : usize) -> (q : usize) -> unit
@@ -172,6 +175,7 @@ interface Inserts = sig
     ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
     ensures ilive.[root] && ilop.[root] = old (ilop.[root]) && ihop.[root] = old (ihop.[root]) && ht.[root] = old (ht.[root]) && Pia.Mem.BtreeGrow.tall ht ilive root && free ilive (fr + 1)
     ensures result < len deg && ilive.[result] && deg.[result] = 4 && ht.[result] = old (ht.[c]) && Pia.Mem.Btree.within ilo ilop ihi ihop result x
+    ensures Pia.Mem.BtreeGrow.pot deg ilive (len deg) + 3 <= old (Pia.Mem.BtreeGrow.pot deg ilive (len deg))
   (** From the root down to the node of height 1 whose range holds x, splitting each full node on the way. *)
   let down : (k : type where Pia.Core.Order.Ord k) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : borrowed inout mutable [usize]) -> (ipar : borrowed inout mutable [u32]) -> (ilo : borrowed inout mutable [k]) -> (ilop : borrowed inout mutable [bool]) -> (ihi : borrowed inout mutable [k]) -> (ihop : borrowed inout mutable [bool]) -> (ilive : borrowed inout mutable [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : borrowed inout mutable [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (st : borrowed inout mutable [usize]) -> (root : usize) -> (x : k) -> (fi : usize) -> usize
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -187,6 +191,7 @@ interface Inserts = sig
     ensures ilive.[root] && ilop.[root] = old (ilop.[root]) && ihop.[root] = old (ihop.[root]) && ht.[root] = old (ht.[root]) && Pia.Mem.BtreeGrow.tall ht ilive root
     ensures result < len deg && ilive.[result] && ht.[result] = 1 && deg.[result] < 8 && Pia.Mem.Btree.within ilo ilop ihi ihop result x
     ensures len st = 5 && st.[2] <= len deg && free ilive st.[2] && st.[3] = old (st.[3]) && st.[4] = old (st.[4])
+    ensures st.[2] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg))
   (** Slot s of the leaf pool is a live key equivalent to x: where an insert left x. *)
   let spec slot_at : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (s : usize) -> (x : k) -> bool
   (** Some live slot holds a key equivalent to x, with value y. Opaque. *)
@@ -292,6 +297,7 @@ interface Inserts = sig
     ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive && (forall (n in 0 .. len llive). n = fl || llive.[n] = old (llive.[n]))
     ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z = Pia.Mem.Btree.has keys cnt llive z
     ensures result < len cnt && llive.[result] && cnt.[result] = 4 && Pia.Mem.Btree.within llo llop lhi lhop result x
+    ensures deg.[at] = old (deg.[at]) + 1 && Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
   (** Insert into a tree whose root is the leaf root. *)
   let insert_leafy : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : borrowed inout mutable [usize]) -> (ipar : borrowed inout mutable [u32]) -> (ilo : borrowed inout mutable [k]) -> (ilop : borrowed inout mutable [bool]) -> (ihi : borrowed inout mutable [k]) -> (ihop : borrowed inout mutable [bool]) -> (ilive : borrowed inout mutable [bool]) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : borrowed inout mutable [u32]) -> (llo : borrowed inout mutable [k]) -> (llop : borrowed inout mutable [bool]) -> (lhi : borrowed inout mutable [k]) -> (lhop : borrowed inout mutable [bool]) -> (llive : borrowed inout mutable [bool]) -> (vals : borrowed inout mutable [v]) -> (st : borrowed inout mutable [usize]) -> (root : usize) -> (x : k) -> (y : v) -> (over : bool) -> (fi : usize) -> (fl : usize) -> (bool, usize)
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -314,6 +320,7 @@ interface Inserts = sig
     ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z ==> Pia.Mem.Btree.has keys cnt llive z
     ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z || Pia.Mem.Map.equiv x z
     ensures slot_at keys cnt llive result.1 x
+    ensures st.[2] + ht.[st.[0]] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + 3
   (** Split c, the only child of the new root r, with the free node r + 1. *)
   let split_root : (k : type where Pia.Core.Order.Ord k) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : borrowed inout mutable [usize]) -> (ipar : borrowed inout mutable [u32]) -> (ilo : borrowed inout mutable [k]) -> (ilop : borrowed inout mutable [bool]) -> (ihi : borrowed inout mutable [k]) -> (ihop : borrowed inout mutable [bool]) -> (ilive : borrowed inout mutable [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : borrowed inout mutable [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (r : usize) -> (c : usize) -> unit
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -328,6 +335,7 @@ interface Inserts = sig
     ensures len ilo = old (len ilo) && len ilop = old (len ilop) && len ihi = old (len ihi) && len ihop = old (len ihop) && len ilive = old (len ilive) && len lpar = old (len lpar)
     ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
     ensures ilive.[r] && ilop.[r] && ihop.[r] && deg.[r] = 2 && ht.[r] = old (ht.[r]) && Pia.Mem.BtreeGrow.tall ht ilive r && free ilive (r + 2)
+    ensures Pia.Mem.BtreeGrow.pot deg ilive (len deg) + 3 <= old (Pia.Mem.BtreeGrow.pot deg ilive (len deg))
   (** The root, or when it is full a new root over its two halves. *)
   let grow_full : (k : type where Pia.Core.Order.Ord k) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : borrowed inout mutable [usize]) -> (ipar : borrowed inout mutable [u32]) -> (ilo : borrowed inout mutable [k]) -> (ilop : borrowed inout mutable [bool]) -> (ihi : borrowed inout mutable [k]) -> (ihop : borrowed inout mutable [bool]) -> (ilive : borrowed inout mutable [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : borrowed inout mutable [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (root : usize) -> (fi : usize) -> usize
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -343,6 +351,7 @@ interface Inserts = sig
     ensures result < len deg && ilive.[result] && ilop.[result] && ihop.[result] && Pia.Mem.BtreeGrow.tall ht ilive result && 1 <= ht.[result] && deg.[result] < 8
     ensures (if result = root then fi else fi + 2) <= len deg && free ilive (if result = root then fi else fi + 2)
     ensures (if result = root then fi else fi + 2) + ht.[result] <= len deg + 1
+    ensures (if result = root then fi else fi + 2) + ht.[result] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (ht.[root]) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg))
   (** From r down to the leaf whose range holds x, splitting each full node and a full leaf on the way. st.[2] and st.[3] become the first free node and leaf. *)
   let reach : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : borrowed inout mutable [usize]) -> (ipar : borrowed inout mutable [u32]) -> (ilo : borrowed inout mutable [k]) -> (ilop : borrowed inout mutable [bool]) -> (ihi : borrowed inout mutable [k]) -> (ihop : borrowed inout mutable [bool]) -> (ilive : borrowed inout mutable [bool]) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : borrowed inout mutable [u32]) -> (llo : borrowed inout mutable [k]) -> (llop : borrowed inout mutable [bool]) -> (lhi : borrowed inout mutable [k]) -> (lhop : borrowed inout mutable [bool]) -> (llive : borrowed inout mutable [bool]) -> (vals : borrowed inout mutable [v]) -> (st : borrowed inout mutable [usize]) -> (r : usize) -> (x : k) -> (f : usize) -> (fl : usize) -> usize
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -362,6 +371,7 @@ interface Inserts = sig
     ensures len st = 5 && st.[2] <= len deg && free ilive st.[2] && st.[3] = old (st.[3]) && st.[4] = old (st.[4]) && (forall (n in 0 .. len llive). n = fl || llive.[n] = old (llive.[n]))
     ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z = Pia.Mem.Btree.has keys cnt llive z
     ensures result < len cnt && llive.[result] && cnt.[result] < 8 && Pia.Mem.Btree.within llo llop lhi lhop result x
+    ensures ht.[r] = old (ht.[r]) && st.[2] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= f + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
   (** Insert into a tree whose root is the internal node root. *)
   let insert_tall : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : borrowed inout mutable [usize]) -> (ipar : borrowed inout mutable [u32]) -> (ilo : borrowed inout mutable [k]) -> (ilop : borrowed inout mutable [bool]) -> (ihi : borrowed inout mutable [k]) -> (ihop : borrowed inout mutable [bool]) -> (ilive : borrowed inout mutable [bool]) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : borrowed inout mutable [u32]) -> (llo : borrowed inout mutable [k]) -> (llop : borrowed inout mutable [bool]) -> (lhi : borrowed inout mutable [k]) -> (lhop : borrowed inout mutable [bool]) -> (llive : borrowed inout mutable [bool]) -> (vals : borrowed inout mutable [v]) -> (st : borrowed inout mutable [usize]) -> (root : usize) -> (x : k) -> (y : v) -> (over : bool) -> (fi : usize) -> (fl : usize) -> (bool, usize)
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -384,6 +394,7 @@ interface Inserts = sig
     ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z ==> Pia.Mem.Btree.has keys cnt llive z
     ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z || Pia.Mem.Map.equiv x z
     ensures slot_at keys cnt llive result.1 x
+    ensures st.[2] + ht.[st.[0]] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (ht.[root]) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
   (** Where x's key is: its slot, or len keys when the tree has none. *)
   let pool_find : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (root : usize) -> (leafy : bool) -> (x : k) -> usize
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -441,6 +452,7 @@ interface Inserts = sig
     ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z ==> Pia.Mem.Btree.has keys cnt llive z
     ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z || Pia.Mem.Map.equiv x z
     ensures slot_at keys cnt llive result.1 x
+    ensures st.[2] + (if st.[1] = 1 then 2 else (if st.[0] < len ht then ht.[st.[0]] else 0)) + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + (if leafy then 2 else old (ht.[root])) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
   (** Both pools route and are in order, the nodes from st.[2] and the leaves from st.[3] on are free, and st.[0] is the root: a leaf with no internal node when st.[1] = 1, else the tallest internal node. Opaque. *)
   let spec pool_ok : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (st : [usize]) -> bool
   (** What pool_ok says. *)
@@ -523,6 +535,24 @@ interface Inserts = sig
     ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z ==> Pia.Mem.Btree.has keys cnt llive z
     ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z || Pia.Mem.Map.equiv x z
     ensures slot_at keys cnt llive result.1 x
+    ensures len deg <= 4294967295 && len ilive = len deg ==> st.[2] + (if st.[1] = 1 then 2 else (if st.[0] < len ht then ht.[st.[0]] else 0)) + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= old (st.[2]) + (if old (st.[1]) = 1 then 2 else (if old (st.[0]) < len ht then old (ht.[st.[0]]) else 0)) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
+    ensures st.[3] + old (st.[4]) <= old (st.[3]) + st.[4] + 1
+  (** A child added to node p raises the potential by at most one. *)
+  let lemma bump_pot : (da : [usize]) -> (ia : [bool]) -> (db : [usize]) -> (p : usize) -> unit
+    requires len ia = len da && len db = len da && len da <= 4294967295
+    requires p < len da && da.[p] < 8 && db.[p] = da.[p] + 1
+    requires forall (n in 0 .. len da). n = p || db.[n] = da.[n]
+    ensures Pia.Mem.BtreeGrow.pot db ia (len da) <= Pia.Mem.BtreeGrow.pot da ia (len da) + 1
+  (** No live node above degree four: no potential. *)
+  let lemma light_pot : (deg : [usize]) -> (ilive : [bool]) -> (n : usize) -> unit
+    requires len ilive = len deg && len deg <= 4294967295 && n <= len deg
+    requires forall (i in 0 .. len deg). ilive.[i] = false || deg.[i] <= 4
+    ensures Pia.Mem.BtreeGrow.pot deg ilive n = 0
+  (** Dead nodes weigh nothing: from the first free node on, the potential grows no more. *)
+  let lemma pot_free : (deg : [usize]) -> (ilive : [bool]) -> (f : usize) -> (n : usize) -> unit
+    requires len ilive = len deg && len deg <= 4294967295 && f <= n && n <= len deg && free ilive f
+    ensures Pia.Mem.BtreeGrow.pot deg ilive n = Pia.Mem.BtreeGrow.pot deg ilive f
+    decreases n
 end
 
 (* The opaque split facts from their plain forms. *)
@@ -606,6 +636,7 @@ let put_lsep (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutabl
   ensures Pia.Mem.BtreeSplit.shifted (old seps) (old kids) seps kids p j (old (deg.[p]))
   ensures Pia.Mem.BtreeSplit.others (old seps) (old kids) (old deg) seps kids deg p
   ensures kids.[p * 8 + j] = old (kids.[p * 8 + j])
+  ensures forall (n in 0 .. len deg). n = p || deg.[n] = old (deg.[n])
 =
   let d = deg.[p] in
   Pia.Mem.BtreeGrow.put_at seps.[p * 8 .. p * 8 + 8] (j + 1) d s;
@@ -705,6 +736,8 @@ let leaf_split (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed
   ensures llo.[l] = old (llo.[l]) && llop.[l] = old (llop.[l]) && lhi.[l] = old (keys.[l * 8 + 4]) && lhop.[l] = false
   ensures llo.[m] = old (keys.[l * 8 + 4]) && llop.[m] = false && lhi.[m] = old (lhi.[l]) && lhop.[m] = old (lhop.[l])
   ensures forall (n in 0 .. len llive). n = l || n = m || llive.[n] = old (llive.[n])
+  ensures forall (n in 0 .. len deg). n = p || deg.[n] = old (deg.[n])
+  ensures Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
 =
   Pia.Mem.Btree.route_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p j;
   Pia.Mem.Btree.route_deg seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p;
@@ -716,7 +749,8 @@ let leaf_split (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed
   leaf_keys keys vals cnt l m;
   Pia.Mem.BtreeSplit.inner_split (old seps) (old kids) (old deg) seps kids deg ht ipar ilo ilop ihi ihop ilive (old keys) (old cnt) (old lpar) (old llo) (old llop) (old lhi) (old lhop) (old llive) keys cnt lpar llo llop lhi lhop llive p j l m s;
   Pia.Mem.BtreeSplit.leaves_split (old keys) (old cnt) (old lpar) (old llo) (old llop) (old lhi) (old lhop) (old llive) keys cnt lpar llo llop lhi lhop llive l m;
-  Pia.Mem.BtreeSplit.split_model (old keys) (old cnt) (old llive) keys cnt llive l m
+  Pia.Mem.BtreeSplit.split_model (old keys) (old cnt) (old llive) keys cnt llive l m;
+  bump_pot (old deg) ilive deg p
 
 
 
@@ -807,6 +841,7 @@ let split_down (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout muta
   ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
   ensures ilive.[root] && ilop.[root] = old (ilop.[root]) && ihop.[root] = old (ihop.[root]) && ht.[root] = old (ht.[root]) && Pia.Mem.BtreeGrow.tall ht ilive root && free ilive (fr + 1)
   ensures result < len deg && ilive.[result] && deg.[result] = 4 && ht.[result] = old (ht.[c]) && Pia.Mem.Btree.within ilo ilop ihi ihop result x
+  ensures Pia.Mem.BtreeGrow.pot deg ilive (len deg) + 3 <= old (Pia.Mem.BtreeGrow.pot deg ilive (len deg))
 =
   free_at ilive fr c;
   free_none ilive fr fr;
@@ -832,6 +867,7 @@ let down (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutable [k
   ensures ilive.[root] && ilop.[root] = old (ilop.[root]) && ihop.[root] = old (ihop.[root]) && ht.[root] = old (ht.[root]) && Pia.Mem.BtreeGrow.tall ht ilive root
   ensures result < len deg && ilive.[result] && ht.[result] = 1 && deg.[result] < 8 && Pia.Mem.Btree.within ilo ilop ihi ihop result x
   ensures len st = 5 && st.[2] <= len deg && free ilive st.[2] && st.[3] = old (st.[3]) && st.[4] = old (st.[4])
+  ensures st.[2] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg))
 =
   assert (Pia.Mem.Btree.within ilo ilop ihi ihop root x);
   let at : mutable usize = root in
@@ -843,6 +879,7 @@ let down (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutable [k
     invariant ilive.[root] && ilop.[root] = old (ilop.[root]) && ihop.[root] = old (ihop.[root]) && ht.[root] = old (ht.[root]) && Pia.Mem.BtreeGrow.tall ht ilive root
     invariant at < len deg && ilive.[at] && deg.[at] < 8 && 1 <= ht.[at] && Pia.Mem.Btree.within ilo ilop ihi ihop at x
     invariant fr <= len deg && fr + ht.[at] <= len deg + 1 && free ilive fr
+    invariant fr + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg))
     decreases ht.[at]
   do
     assert (Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive at);
@@ -1061,6 +1098,7 @@ let split_leaf_down (k : type where Pia.Core.Order.Ord k) (v : type) (seps : bor
   ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive && (forall (n in 0 .. len llive). n = fl || llive.[n] = old (llive.[n]))
   ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z = Pia.Mem.Btree.has keys cnt llive z
   ensures result < len cnt && llive.[result] && cnt.[result] = 4 && Pia.Mem.Btree.within llo llop lhi lhop result x
+  ensures deg.[at] = old (deg.[at]) + 1 && Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
 =
   let s = keys.[l * 8 + 4] in
   leaf_split seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals at j l fl;
@@ -1088,8 +1126,11 @@ let insert_leafy (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrow
   ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z ==> Pia.Mem.Btree.has keys cnt llive z
   ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z || Pia.Mem.Map.equiv x z
   ensures slot_at keys cnt llive result.1 x
+  ensures st.[2] + ht.[st.[0]] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + 3
 =
   Pia.Mem.BtreeGrow.leaf_root seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive root fi;
+  assert (forall (i in 0 .. len deg). ilive.[i] = false || deg.[i] <= 4);
+  light_pot deg ilive (len deg);
   bare_free (old ilive) fi;
   free_one (old ilive) ilive fi;
   assert (Pia.Mem.Btree.within llo llop lhi lhop root x);
@@ -1099,6 +1140,23 @@ let insert_leafy (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrow
   st.[1] <- 0;
   st.[2] <- fi + 1;
   a
+
+(* A child added to node p raises the potential by at most one. *)
+let lemma bump_pot (da : [usize]) (ia : [bool]) (db : [usize]) (p : usize) : unit
+  requires len ia = len da && len db = len da && len da <= 4294967295
+  requires p < len da && da.[p] < 8 && db.[p] = da.[p] + 1
+  requires forall (n in 0 .. len da). n = p || db.[n] = da.[n]
+  ensures Pia.Mem.BtreeGrow.pot db ia (len da) <= Pia.Mem.BtreeGrow.pot da ia (len da) + 1
+= Pia.Mem.BtreeGrow.pot_frame da ia db ia p (len da) (len da + 1) (len da)
+
+(* No live node above degree four: no potential. *)
+let lemma light_pot (deg : [usize]) (ilive : [bool]) (n : usize) : unit
+  requires len ilive = len deg && len deg <= 4294967295 && n <= len deg
+  requires forall (i in 0 .. len deg). ilive.[i] = false || deg.[i] <= 4
+  ensures Pia.Mem.BtreeGrow.pot deg ilive n = 0
+  decreases n
+  with Pia.Mem.BtreeGrow.pot
+= if n = 0 then () else light_pot deg ilive (n - 1)
 
 (* Split c, the only child of the new root r, with the free node r + 1. *)
 let split_root (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutable [k]) (kids : borrowed inout mutable [u32]) (deg : borrowed inout mutable [usize]) (ht : borrowed inout mutable [usize]) (ipar : borrowed inout mutable [u32]) (ilo : borrowed inout mutable [k]) (ilop : borrowed inout mutable [bool]) (ihi : borrowed inout mutable [k]) (ihop : borrowed inout mutable [bool]) (ilive : borrowed inout mutable [bool]) (keys : [k]) (cnt : [usize]) (lpar : borrowed inout mutable [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (r : usize) (c : usize) : unit
@@ -1114,6 +1172,7 @@ let split_root (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout muta
   ensures len ilo = old (len ilo) && len ilop = old (len ilop) && len ihi = old (len ihi) && len ihop = old (len ihop) && len ilive = old (len ilive) && len lpar = old (len lpar)
   ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
   ensures ilive.[r] && ilop.[r] && ihop.[r] && deg.[r] = 2 && ht.[r] = old (ht.[r]) && Pia.Mem.BtreeGrow.tall ht ilive r && free ilive (r + 2)
+  ensures Pia.Mem.BtreeGrow.pot deg ilive (len deg) + 3 <= old (Pia.Mem.BtreeGrow.pot deg ilive (len deg))
 =
   free_none ilive (r + 1) (r + 1);
   free_at ilive (r + 1) c;
@@ -1135,13 +1194,16 @@ let grow_full (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutab
   ensures result < len deg && ilive.[result] && ilop.[result] && ihop.[result] && Pia.Mem.BtreeGrow.tall ht ilive result && 1 <= ht.[result] && deg.[result] < 8
   ensures (if result = root then fi else fi + 2) <= len deg && free ilive (if result = root then fi else fi + 2)
   ensures (if result = root then fi else fi + 2) + ht.[result] <= len deg + 1
+  ensures (if result = root then fi else fi + 2) + ht.[result] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (ht.[root]) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg))
 =
   Pia.Mem.Btree.route_deg seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive root;
   if deg.[root] < 8 then root else (
     free_none ilive fi fi;
     Pia.Mem.BtreeGrow.grow_root seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive root fi;
+    assert (ht.[fi] = old (ht.[root]) + 1 && Pia.Mem.BtreeGrow.pot deg ilive (len deg) = old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)));
     free_one (old ilive) ilive fi;
     split_root seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive fi root;
+    assert (fi + 2 + ht.[fi] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (ht.[root]) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)));
     fi)
 
 (* From r down to the leaf whose range holds x, splitting each full node
@@ -1165,6 +1227,7 @@ let reach (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed inou
   ensures len st = 5 && st.[2] <= len deg && free ilive st.[2] && st.[3] = old (st.[3]) && st.[4] = old (st.[4]) && (forall (n in 0 .. len llive). n = fl || llive.[n] = old (llive.[n]))
   ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z = Pia.Mem.Btree.has keys cnt llive z
   ensures result < len cnt && llive.[result] && cnt.[result] < 8 && Pia.Mem.Btree.within llo llop lhi lhop result x
+  ensures ht.[r] = old (ht.[r]) && st.[2] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= f + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
 =
   let at = down seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st r x f in
   assert (Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive at);
@@ -1200,10 +1263,13 @@ let insert_tall (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowe
   ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z ==> Pia.Mem.Btree.has keys cnt llive z
   ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z || Pia.Mem.Map.equiv x z
   ensures slot_at keys cnt llive result.1 x
+  ensures st.[2] + ht.[st.[0]] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (ht.[root]) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
 =
   let r = grow_full seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive root fi in
   let f = if r = root then fi else fi + 2 in
+  assert (f + ht.[r] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (ht.[root]) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)));
   let l = reach seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st r x f fl in
+  assert (st.[2] + ht.[r] + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + old (ht.[root]) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1);
   let a = leaf_add seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals l x y over in
   st.[0] <- r;
   st.[1] <- 0;
@@ -1303,6 +1369,7 @@ let pool_insert (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowe
   ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z ==> Pia.Mem.Btree.has keys cnt llive z
   ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z || Pia.Mem.Map.equiv x z
   ensures slot_at keys cnt llive result.1 x
+  ensures st.[2] + (if st.[1] = 1 then 2 else (if st.[0] < len ht then ht.[st.[0]] else 0)) + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= fi + (if leafy then 2 else old (ht.[root])) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
 =
   if leafy then (
     Pia.Mem.Btree.leaf_of keys cnt lpar llo llop lhi lhop llive root;
@@ -1460,6 +1527,8 @@ let pool_put (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed i
   ensures forall (z : k). Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z ==> Pia.Mem.Btree.has keys cnt llive z
   ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z ==> Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z || Pia.Mem.Map.equiv x z
   ensures slot_at keys cnt llive result.1 x
+  ensures len deg <= 4294967295 && len ilive = len deg ==> st.[2] + (if st.[1] = 1 then 2 else (if st.[0] < len ht then ht.[st.[0]] else 0)) + Pia.Mem.BtreeGrow.pot deg ilive (len deg) <= old (st.[2]) + (if old (st.[1]) = 1 then 2 else (if old (st.[0]) < len ht then old (ht.[st.[0]]) else 0)) + old (Pia.Mem.BtreeGrow.pot deg ilive (len deg)) + 1
+  ensures st.[3] + old (st.[4]) <= old (st.[3]) + st.[4] + 1
 =
   pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
   let root = st.[0] in
@@ -1484,3 +1553,12 @@ let pool_put (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed i
      stack_same (old llive) llive lstk lpos top f0 fl));
   pool_ok_by seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
   a
+
+(* Dead nodes weigh nothing: from the first free node on, the potential
+   grows no more. *)
+let lemma pot_free (deg : [usize]) (ilive : [bool]) (f : usize) (n : usize) : unit
+  requires len ilive = len deg && len deg <= 4294967295 && f <= n && n <= len deg && free ilive f
+  ensures Pia.Mem.BtreeGrow.pot deg ilive n = Pia.Mem.BtreeGrow.pot deg ilive f
+  decreases n
+  with Pia.Mem.BtreeGrow.pot
+= if n = f then () else (free_none ilive f (n - 1); pot_free deg ilive f (n - 1))
