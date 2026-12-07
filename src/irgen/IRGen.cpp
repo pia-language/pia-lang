@@ -2818,6 +2818,7 @@ class Gen {
     // names it only qualified.
     AdlScope adl(adlModule_, sig.item ? fromModule(*sig.item) : "");
     std::vector<Type> typeArgs;
+    typeArgs.reserve(sig.typeArgs.size());
     for (const auto &[name, t] : sig.typeArgs)
       typeArgs.push_back(t);
     std::vector<std::string> outerModules =
