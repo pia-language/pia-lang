@@ -74,7 +74,9 @@
 
    The inner loops: from the first multiply-add to the branch nothing
    touches the stack and nothing is called. Each kernel has two loops of
-   16 multiply-adds, the first block's and the later blocks'.
+   16 multiply-adds, the first block's and the later blocks', and has them
+   twice: in its link symbol and in its C entry point, which has the body
+   inlined since the interface is `@abi(c)` (#991).
 // NEON-LABEL: {{^}}___pia$TiledMatmulSimd$imatmul_4x16:
 // NEON: mla.4s
 // NEON-NOT: {{sp|bl}}
@@ -83,8 +85,8 @@
 // NEON: fmla.4s
 // NEON-NOT: {{sp|bl}}
 // NEON: b.ne
-// FMAS: 32
-// MLAS: 32
+// FMAS: 64
+// MLAS: 64
 
 // AVX-LABEL: {{^}}__pia$TiledMatmulSimd$imatmul_4x16:
 // AVX-COUNT-16: vpmulld{{.*}}%ymm
