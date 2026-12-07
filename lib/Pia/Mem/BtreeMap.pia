@@ -641,7 +641,7 @@ interface BtreeMaps = sig
   (** How many keys m holds from lo up to hi, visiting only those. What `splice` reserves room for. *)
   let count : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> usize
     requires valid m
-    ensures inside m lo hi <= result
+    ensures result = inside m lo hi
   (** What a key range's walk over a's slots has covered: every live slot of a from lo up to hi below c's key, or all of them at the end, holds a key b has (when has) or lacks. *)
   let spec covered : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (a : btree_map k v ka va ua za ba r) -> (b : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (c : usize) -> (has : bool) -> bool
     requires valid a && valid b
@@ -3038,17 +3038,19 @@ let start (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
    `splice` reserves room for. *)
 let count (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (lo : k) (hi : k) : usize
   requires valid m
-  ensures inside m lo hi <= result
+  ensures result = inside m lo hi
   with valid, shaped
 = Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
   let c : mutable usize = start m lo hi in
   let n : mutable usize = 0 in
   while c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi
-    invariant cursor m c && inside m lo hi <= n + ahead m hi c && n + left m c <= len m.kp.keys.slot + 1
+    invariant cursor m c && n + ahead m hi c = inside m lo hi && n + left m c <= len m.kp.keys.slot + 1
     decreases left m c
   do
     Pia.Mem.BtreeWalk.uniq_all m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot c;
     let w = advance m c in
+    Pia.Mem.BtreeWalk.one_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot c hi (len m.kp.keys.slot);
+    (if w < len m.kp.keys.slot then (Pia.Mem.BtreeWalk.fewer_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot c m.kp.keys.slot.[w] hi (len m.kp.keys.slot)) else ());
     Pia.Mem.BtreeWalk.more_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot c w hi (len m.kp.keys.slot);
     n <- n + 1;
     c <- w
