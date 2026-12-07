@@ -2,8 +2,9 @@
    own types and prove those instances (ADR 0043), from the interfaces
    alone: a map of u16 keys and u8 values on the default heaps, grown
    from a capacity of one,
-   a key inserted twice, assigned, written through its spot and erased, and a set built from a slice with a
-   repeated key.
+   a key inserted twice, assigned, written through its spot and erased,
+   walks over every entry and over a key range, and a set built from a
+   slice with a repeated key.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
@@ -88,6 +89,22 @@ let spots (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia
   Ok (inserted && (match Pia.Mem.BtreeMap.get m 40 with
                    | Some y -> (assert Pia.Mem.BtreeMap.holds_value m 40 y; true)
                    | None -> false))
+
+(* `for e in m` walks every entry, and `for e in m.[lo .. hi]` the keys
+   from lo up to hi, each one the map holds. *)
+let walks (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : u32
+  requires Pia.Mem.BtreeMap.valid m
+= let t : mutable u32 = 0 in
+  for e in m invariant t <= 1000 do
+    assert Pia.Mem.BtreeMap.holds_value m e.key e.value;
+    t <- (if t < 700 then t + e.value else t)
+  done;
+  for e in m.[10 .. 30] invariant t <= 1000 do
+    assert 10 <= e.key && e.key < 30;
+    assert Pia.Mem.BtreeMap.holds m e.key;
+    t <- (if t < 700 then t + e.value else t)
+  done;
+  t
 
 (* An erased key is gone, and erasing it again finds nothing. *)
 let drops (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
