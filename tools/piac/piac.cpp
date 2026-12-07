@@ -139,6 +139,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -165,6 +167,9 @@
 #include "syntax/Parser.h"
 #include "syntax/Syntax.h"
 #include "version/Version.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringRef.h"
 
 #ifndef PIA_NO_MLIR
 #include "Refine.h"
@@ -1641,6 +1646,34 @@ int linkMain(int argc, char **argv) {
 }
 #endif
 
+// Reads a flag's decimal value, which must lie in [min, max], into `out`.
+// Unlike strtoul, it takes no sign, space or empty value.
+template <typename T>
+bool parseNumber(llvm::StringRef value, uint64_t min, uint64_t max, T &out) {
+  uint64_t n = 0;
+  if (value.getAsInteger(10, n) || n < min || n > max)
+    return false;
+  out = static_cast<T>(n);
+  return true;
+}
+
+// The setter for `arg` in `flags`, and the value it gets: the flag itself
+// with no value, or else the prefix of --flag=value up to '=' with the
+// rest. An exact match comes first, so a table can hold both
+// --lower=on and --stats=.
+template <typename Setter>
+std::pair<const Setter *, llvm::StringRef>
+findFlag(const llvm::StringMap<Setter> &flags, llvm::StringRef arg) {
+  if (auto it = flags.find(arg); it != flags.end())
+    return {&it->second, {}};
+  size_t eq = arg.find('=');
+  if (eq == llvm::StringRef::npos)
+    return {nullptr, {}};
+  if (auto it = flags.find(arg.take_front(eq + 1)); it != flags.end())
+    return {&it->second, arg.drop_front(eq + 1)};
+  return {nullptr, {}};
+}
+
 int main(int argc, char **argv) {
   // The command is the first argument that is not a flag.
   for (int i = 1; i < argc; ++i) {
@@ -1730,199 +1763,195 @@ int main(int argc, char **argv) {
   pia::codegen::Options cg;
   bool namedTarget = false, namedCpu = false;
 #endif
-  for (int i = 1; i < argc; ++i) {
-    std::string arg = argv[i];
-    if (arg == "--dump-ast" || arg == "--dump-expanded" ||
-        arg == "--dump-tokens" || arg == "--check" || arg == "--emit=mlir" ||
-        arg == "--emit=core" || arg == "--emit=llvm" || arg == "--emit=asm" ||
-        arg == "--emit=obj" || arg == "--emit=bc" ||
-        arg == "--emit=interface" || arg == "--emit=msl" ||
-        arg == "--emit=spirv" || arg == "--emit=lean" || arg == "--emit=goals")
-      mode = arg;
-    else if (arg.rfind("--lean-receipt=", 0) == 0) {
-      if (arg.size() == 15)
-        return usage();
-      leanReceipts.push_back(arg.substr(15));
-    } else if (arg.rfind("--iface-path=", 0) == 0) {
-      if (arg.size() == 13) return usage();
-      ifacePaths.push_back(arg.substr(13));
-    } else if (bool badEmbed = false;
-               pia::syntax::parseEmbedFlag(arg, embedOptions, badEmbed) ||
-               badEmbed) {
-      if (badEmbed)
-        return usage();
-    } else if (arg.rfind("--report=", 0) == 0) {
-      if (arg.size() == 9)
-        return usage();
-      reportPath = arg.substr(9);
+  // Each flag's effect, on one line, keyed by the flag or, for a flag that
+  // takes a value, by its prefix up to '=' (#728). A setter gets the value
+  // after '=' and returns false when it is not one the flag takes.
+  using Setter = std::function<bool(llvm::StringRef)>;
+  auto set = [](bool &flag, bool to = true) -> Setter {
+    return [&flag, to](llvm::StringRef) {
+      flag = to;
+      return true;
+    };
+  };
+  auto act = [](std::function<void()> effect) -> Setter {
+    return [effect](llvm::StringRef) {
+      effect();
+      return true;
+    };
+  };
+  auto setMode = [&mode](llvm::StringRef name) -> Setter {
+    return [&mode, name](llvm::StringRef) {
+      mode = name.str();
+      return true;
+    };
+  };
+  auto text = [](std::string &to) -> Setter {
+    return [&to](llvm::StringRef value) {
+      to = value.str();
+      return !value.empty();
+    };
+  };
+  auto append = [](std::vector<std::string> &to) -> Setter {
+    return [&to](llvm::StringRef value) {
+      to.push_back(value.str());
+      return !value.empty();
+    };
+  };
+  const llvm::StringMap<Setter> flags = {
+      {"--dump-ast", setMode("--dump-ast")},
+      {"--dump-expanded", setMode("--dump-expanded")},
+      {"--dump-tokens", setMode("--dump-tokens")},
+      {"--check", setMode("--check")},
+      {"--emit=mlir", setMode("--emit=mlir")},
+      {"--emit=core", setMode("--emit=core")},
+      {"--emit=llvm", setMode("--emit=llvm")},
+      {"--emit=asm", setMode("--emit=asm")},
+      {"--emit=obj", setMode("--emit=obj")},
+      {"--emit=bc", setMode("--emit=bc")},
+      {"--emit=interface", setMode("--emit=interface")},
+      {"--emit=msl", setMode("--emit=msl")},
+      {"--emit=spirv", setMode("--emit=spirv")},
+      {"--emit=lean", setMode("--emit=lean")},
+      {"--emit=goals", setMode("--emit=goals")},
+      {"--lean-receipt=", append(leanReceipts)},
+      {"--iface-path=", append(ifacePaths)},
+      {"--report=", text(reportPath)},
 #ifndef PIA_NO_MLIR
-    } else if (arg.rfind("--bitcode=", 0) == 0) {
-      if (arg.size() == 10)
-        return usage();
-      cg.bitcode = arg.substr(10);
+      {"--bitcode=", text(cg.bitcode)},
+      {"--target=",
+       [&](llvm::StringRef v) {
+         cg.triple = v.str();
+         namedTarget = true;
+         return true;
+       }},
+      {"--cpu=",
+       [&](llvm::StringRef v) {
+         cg.cpu = v.str();
+         namedCpu = true;
+         return true;
+       }},
+      {"-O0", act([&] { cg.optLevel = 0; })},
+      {"-O1", act([&] { cg.optLevel = 1; })},
+      {"-O2", act([&] { cg.optLevel = 2; })},
+      {"-O3", act([&] { cg.optLevel = 3; })},
+      {"-g", set(cg.debugInfo)},
+      {"--optimise-from=proved", set(cg.trustedFacts, false)},
+      {"--optimise-from=trusted", set(cg.trustedFacts)},
 #endif
-    } else if (arg == "-o" && i + 1 < argc)
-      output = argv[++i];
-#ifndef PIA_NO_MLIR
-    else if (arg.rfind("--target=", 0) == 0) {
-      cg.triple = arg.substr(9);
-      namedTarget = true;
-    } else if (arg.rfind("--cpu=", 0) == 0) {
-      cg.cpu = arg.substr(6);
-      namedCpu = true;
-    } else if (arg.size() == 3 && arg.rfind("-O", 0) == 0 && arg[2] >= '0' &&
-               arg[2] <= '3')
-      cg.optLevel = arg[2] - '0';
-    else if (arg == "-g")
-      cg.debugInfo = true;
-    else if (arg == "--optimise-from=proved")
-      cg.trustedFacts = false;
-    else if (arg == "--optimise-from=trusted")
-      cg.trustedFacts = true;
-#endif
-    else if (arg.rfind("--allow-unproved=", 0) == 0) {
-      if (arg.size() == 17) return usage();
-      allowUnproved.push_back(arg.substr(17));
-    }
-    else if (arg.rfind("--solver-timeout=", 0) == 0) {
-      char *end = nullptr;
-      unsigned long ms = std::strtoul(arg.c_str() + 17, &end, 10);
-      if (arg.size() == 17 || *end != '\0' || ms == 0 || ms > 3600000)
-        return usage();
-      solverTimeoutMs = static_cast<unsigned>(ms);
-    }
-    else if (arg.rfind("--solver-rlimit=", 0) == 0) {
-      char *end = nullptr;
-      unsigned long n = std::strtoul(arg.c_str() + 16, &end, 10);
-      if (arg.size() == 16 || *end != '\0' || n == 0 || n > 4000000000UL)
-        return usage();
-      solverRlimit = static_cast<unsigned>(n);
-    }
-    else if (arg.rfind("--memory-ballast=", 0) == 0) {
+      {"--allow-unproved=", append(allowUnproved)},
+      {"--solver-timeout=",
+       [&](llvm::StringRef v) {
+         return parseNumber(v, 1, 3600000, solverTimeoutMs);
+       }},
+      {"--solver-rlimit=",
+       [&](llvm::StringRef v) {
+         return parseNumber(v, 1, 4000000000ULL, solverRlimit);
+       }},
       // Test only: hold this many megabytes of Z3 terms before solving.
-      char *end = nullptr;
-      unsigned long n = std::strtoul(arg.c_str() + 17, &end, 10);
-      if (arg.size() == 17 || *end != '\0' || n == 0 || n > 65536)
-        return usage();
-      memoryBallastMb = static_cast<unsigned>(n);
-    }
-    else if (arg.rfind("--jobs=", 0) == 0) {
-      char *end = nullptr;
-      unsigned long n = std::strtoul(arg.c_str() + 7, &end, 10);
-      if (arg.size() == 7 || *end != '\0' || n == 0 || n > 4096)
-        return usage();
-      jobs = static_cast<unsigned>(n);
-    }
-    else if (arg.rfind("--verify-only=", 0) == 0) {
-      if (arg.size() == 14) return usage();
-      verifyOnly.push_back(arg.substr(14));
-      verify = true;
-    }
-    // Read by loadAdvisories, which sees every argument.
-    else if (arg.rfind("--advisories=", 0) == 0) {
-      if (arg.size() == 13)
-        return usage();
-    } else if (arg.rfind("--proof-cache=", 0) == 0) {
-      if (arg.size() == 14) return usage();
-      proofCache = arg.substr(14);
-    } else if (arg == "--slice")
-      slice = 1;
-    else if (arg == "--no-slice")
-      slice = -1;
-    else if (arg == "--no-int-blast")
-      intBlast = false;
-    else if (arg == "--no-presburger")
-      presburger = false;
-    else if (arg == "--presburger-check")
-      presburgerCheck = true;
-    else if (arg == "--verify-stats")
-      verifyStats = true;
-    else if (arg == "--check-vacuity")
-      verify = checkVacuity = true;
-    else if (arg == "--trust-report")
-      trustReport = true;
-    else if (arg == "--lower=on" || arg == "--lower=off")
-      lower = arg == "--lower=on";
-    else if (arg == "--why")
-      trustWhy = true;
-    else if (arg.rfind("--explain-overloads=", 0) == 0) {
-      std::string spec = arg.substr(20);
-      size_t colon = spec.rfind(':');
-      if (colon == std::string::npos || colon == 0) return usage();
-      char *end = nullptr;
-      unsigned long line = std::strtoul(spec.c_str() + colon + 1, &end, 10);
-      if (*end != '\0' || line == 0 || colon + 1 == spec.size())
-        return usage();
-      explainFile = spec.substr(0, colon);
-      explainLine = static_cast<unsigned>(line);
-    }
-    else if (arg == "--no-lint")
-      lints.all = gBoxDispatchLint = false;
-    else if (arg.rfind("--no-lint=", 0) == 0) {
-      std::string name = arg.substr(10);
-      bool known = false;
-      for (std::string_view n : pia::syntax::lintNames()) known |= n == name;
-      if (!known) {
-        std::cerr << "piac: no lint is named '" << name << "'\n";
-        return usage();
-      }
-      lints.off.push_back(name);
-      if (name == "box_dispatch")
-        gBoxDispatchLint = false;
-    }
-    else if (arg.rfind("--costly-goal=", 0) == 0) {
-      char *end = nullptr;
-      unsigned long long n = std::strtoull(arg.c_str() + 14, &end, 10);
-      if (arg.size() == 14 || *end != '\0') return usage();
-      costlyGoal = static_cast<long long>(n);
-    } else if (arg.rfind("--costly-clauses=", 0) == 0) {
-      char *end = nullptr;
-      unsigned long long n = std::strtoull(arg.c_str() + 17, &end, 10);
-      if (arg.size() == 17 || *end != '\0')
-        return usage();
-      costlyClauses = static_cast<long long>(n);
-    } else if (arg == "--solver-cost")
-      verify = solverCost = true;
-    else if (arg == "--goal-times")
-      verify = goalTimes = true;
-    else if (pia::testmode::parseFlag(arg, test))
-      verify |= test.enabled;
-    else if (arg == "--verify")
-      verify = true;
-    else if (arg == "--dump-smt")
-      verify = dumpSmt = true;
-    else if (arg == "--fragment=contracts")
-      contracts = true;
-    else if (arg == "--literate")
-      literate = true;
-    else if (arg == "--comments")
-      showComments = true;
-    else if (arg == "--meta-stats")
-      metaStats = true;
-    else if (arg.rfind("--stats=", 0) == 0 && arg.size() > 8)
-      statsPath = arg.substr(8);
-    else if (arg.rfind("--meta-memory=", 0) == 0) {
-      char *end = nullptr;
-      long long n = std::strtoll(arg.c_str() + 14, &end, 10);
-      if (*end != '\0' || n < 1 || n > (1LL << 20))
-        return usage();
-      metaMemoryMiB = static_cast<uint64_t>(n);
-    } else if (arg.rfind("--seed=", 0) == 0) {
+      {"--memory-ballast=",
+       [&](llvm::StringRef v) {
+         return parseNumber(v, 1, 65536, memoryBallastMb);
+       }},
+      {"--jobs=",
+       [&](llvm::StringRef v) { return parseNumber(v, 1, 4096, jobs); }},
+      // A partial proof is still a proof run, so --verify-only verifies.
+      {"--verify-only=",
+       [&](llvm::StringRef v) {
+         verify = true;
+         verifyOnly.push_back(v.str());
+         return !v.empty();
+       }},
+      // Read by loadAdvisories, which sees every argument.
+      {"--advisories=", [](llvm::StringRef v) { return !v.empty(); }},
+      {"--proof-cache=", text(proofCache)},
+      {"--slice", act([&] { slice = 1; })},
+      {"--no-slice", act([&] { slice = -1; })},
+      {"--no-int-blast", set(intBlast, false)},
+      {"--no-presburger", set(presburger, false)},
+      {"--presburger-check", set(presburgerCheck)},
+      {"--verify-stats", set(verifyStats)},
+      {"--check-vacuity", act([&] { verify = checkVacuity = true; })},
+      {"--trust-report", set(trustReport)},
+      {"--lower=on", set(lower)},
+      {"--lower=off", set(lower, false)},
+      {"--why", set(trustWhy)},
+      {"--explain-overloads=",
+       [&](llvm::StringRef spec) {
+         auto [path, line] = spec.rsplit(':');
+         if (path.empty() || path.size() == spec.size() ||
+             !parseNumber(line, 1, UINT_MAX, explainLine))
+           return false;
+         explainFile = path.str();
+         return true;
+       }},
+      {"--no-lint", act([&] { lints.all = gBoxDispatchLint = false; })},
+      {"--no-lint=",
+       [&](llvm::StringRef name) {
+         if (!llvm::is_contained(pia::syntax::lintNames(),
+                                 std::string_view(name))) {
+           std::cerr << "piac: no lint is named '" << name.str() << "'\n";
+           return false;
+         }
+         lints.off.push_back(name.str());
+         if (name == "box_dispatch")
+           gBoxDispatchLint = false;
+         return true;
+       }},
+      {"--costly-goal=",
+       [&](llvm::StringRef v) {
+         return parseNumber(v, 0, LLONG_MAX, costlyGoal);
+       }},
+      {"--costly-clauses=",
+       [&](llvm::StringRef v) {
+         return parseNumber(v, 0, LLONG_MAX, costlyClauses);
+       }},
+      {"--solver-cost", act([&] { verify = solverCost = true; })},
+      {"--goal-times", act([&] { verify = goalTimes = true; })},
+      {"--verify", set(verify)},
+      {"--dump-smt", act([&] { verify = dumpSmt = true; })},
+      {"--fragment=contracts", set(contracts)},
+      {"--literate", set(literate)},
+      {"--comments", set(showComments)},
+      {"--meta-stats", set(metaStats)},
+      {"--stats=", text(statsPath)},
+      {"--meta-memory=",
+       [&](llvm::StringRef v) {
+         return parseNumber(v, 1, 1ULL << 20, metaMemoryMiB);
+       }},
       // Mixed into every seed the test generators sample with (ADR 0093,
       // section 4), so CI can explore with the run's number.
-      char *end = nullptr;
-      unsigned long long n = std::strtoull(arg.c_str() + 7, &end, 10);
-      if (*end != '\0' || arg.size() == 7)
+      {"--seed=",
+       [&](llvm::StringRef v) {
+         return parseNumber(v, 0, UINT64_MAX, meta.testSeed);
+       }},
+      {"--meta-cycles=",
+       [&](llvm::StringRef v) {
+         return parseNumber(v, 0, UINT_MAX, meta.maxCycles);
+       }},
+  };
+  for (int i = 1; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg == "-o" && i + 1 < argc) {
+      output = argv[++i];
+      continue;
+    }
+    if (auto [setter, value] = findFlag(flags, arg); setter) {
+      if (!(*setter)(value))
         return usage();
-      meta.testSeed = static_cast<uint64_t>(n);
-    } else if (arg.rfind("--meta-cycles=", 0) == 0) {
-      char *end = nullptr;
-      long n = std::strtol(arg.c_str() + 14, &end, 10);
-      if (*end != '\0' || n < 0) return usage();
-      meta.maxCycles = static_cast<unsigned>(n);
-    } else if (!arg.empty() && arg[0] == '-')
+      continue;
+    }
+    bool badEmbed = false;
+    if (pia::syntax::parseEmbedFlag(arg, embedOptions, badEmbed))
+      continue;
+    if (badEmbed)
       return usage();
-    else if (!file.empty()) {
+    if (pia::testmode::parseFlag(arg, test)) {
+      verify |= test.enabled;
+      continue;
+    }
+    if (!arg.empty() && arg[0] == '-')
+      return usage();
+    if (!file.empty()) {
       // A second input would silently replace the first, and an argument
       // like " --verify-only=f", a flag after a space, is one: a shell
       // that does not split a variable passes it so, and the selection
@@ -1940,8 +1969,8 @@ int main(int argc, char **argv) {
       }
       std::cerr << "\n";
       return 2;
-    } else
-      file = arg;
+    }
+    file = arg;
   }
   // From here every return writes the --stats file, failed runs included:
   // a run that ran out of memory or steps is when the numbers matter.
