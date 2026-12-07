@@ -62,42 +62,116 @@ interface Posix = sig
     ensures true
 
   let o_rdonly : i32
+    costs calls <= 0
+    costs iterations <= 0
   let o_wronly : i32
+    costs calls <= 0
+    costs iterations <= 0
   let o_rdwr : i32
+    costs calls <= 0
+    costs iterations <= 0
   let o_creat : i32
+    costs calls <= 0
+    costs iterations <= 0
   let o_excl : i32
+    costs calls <= 0
+    costs iterations <= 0
   let o_trunc : i32
+    costs calls <= 0
+    costs iterations <= 0
   let o_append : i32
+    costs calls <= 0
+    costs iterations <= 0
   let o_nonblock : i32
+    costs calls <= 0
+    costs iterations <= 0
   let o_cloexec : i32
+    costs calls <= 0
+    costs iterations <= 0
   let o_directory : i32
+    costs calls <= 0
+    costs iterations <= 0
   let seek_set : i32
+    costs calls <= 0
+    costs iterations <= 0
   let seek_cur : i32
+    costs calls <= 0
+    costs iterations <= 0
   let seek_end : i32
+    costs calls <= 0
+    costs iterations <= 0
   let stdin_fileno : i32
+    costs calls <= 0
+    costs iterations <= 0
   let stdout_fileno : i32
+    costs calls <= 0
+    costs iterations <= 0
   let stderr_fileno : i32
+    costs calls <= 0
+    costs iterations <= 0
   let eperm : i32
+    costs calls <= 0
+    costs iterations <= 0
   let enoent : i32
+    costs calls <= 0
+    costs iterations <= 0
   let eintr : i32
+    costs calls <= 0
+    costs iterations <= 0
   let eio : i32
+    costs calls <= 0
+    costs iterations <= 0
   let ebadf : i32
+    costs calls <= 0
+    costs iterations <= 0
   let eagain : i32
+    costs calls <= 0
+    costs iterations <= 0
   let enomem : i32
+    costs calls <= 0
+    costs iterations <= 0
   let eacces : i32
+    costs calls <= 0
+    costs iterations <= 0
   let eexist : i32
+    costs calls <= 0
+    costs iterations <= 0
   let enotdir : i32
+    costs calls <= 0
+    costs iterations <= 0
   let eisdir : i32
+    costs calls <= 0
+    costs iterations <= 0
   let einval : i32
+    costs calls <= 0
+    costs iterations <= 0
   let emfile : i32
+    costs calls <= 0
+    costs iterations <= 0
   let enospc : i32
+    costs calls <= 0
+    costs iterations <= 0
   let epipe : i32
+    costs calls <= 0
+    costs iterations <= 0
   let prot_read : i32
+    costs calls <= 0
+    costs iterations <= 0
   let prot_write : i32
+    costs calls <= 0
+    costs iterations <= 0
   let map_private : i32
+    costs calls <= 0
+    costs iterations <= 0
   let map_anon : i32
+    costs calls <= 0
+    costs iterations <= 0
   let map_noreserve : i32
+    costs calls <= 0
+    costs iterations <= 0
   let madv_dontneed : i32
+    costs calls <= 0
+    costs iterations <= 0
 end
 
 (* Constants: each macro or enumerator's value, with the type C gives it. *)
