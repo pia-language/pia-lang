@@ -101,7 +101,7 @@ let meta Freeing (a : type) (t : type) (r : region) : concept = sig
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
              | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
     ensures closing m <= old (closing m) + 1
-    costs calls <= 20
+    costs calls <= 23
     costs iterations <= 0
   let give : (@keeps m : inout mutable a) -> (b : moved lease t r) -> unit
     requires ready m && b.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b.i

@@ -1,0 +1,60 @@
+(* Gives a 64 MiB block back to the heap and checks, from C, that the
+   process stops being charged for it (issue #1074), called from
+   heap_release_run_test.c, whose `probe` reads the process's footprint
+   (macOS) or resident set (Linux) at each step. On macOS, release used
+   MADV_DONTNEED, which leaves the pages charged, so the footprint stayed
+   at its peak until the heap was closed. *)
+module HeapRelease : Run
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages as G
+import Pia.Mem.Heap.Heaps as H
+
+interface Run @abi(c) = sig
+  (** 0 when the heap was made and lent the block twice, otherwise 1. *)
+  let cycle : (n : int{1..100}) -> i32
+end
+
+(* C records the footprint at step s. *)
+let probe (s : i32) : i32
+  ensures true
+= extern "probe"
+
+(* Writes every byte, so the system charges the process for each page. *)
+let fill (x : inout mutable [u8]) : unit
+= for i in 0 .. len x do x.[i] <- 1 done
+
+(* A block of 64 MiB, every byte written, then given back: 1 when the heap
+   lent it. *)
+let used (r : region) (h : inout mutable H.heap r) (step : int{0..198}) : int{0..1}
+  requires H.ok h
+  ensures H.ok h
+= match H.take h 67108864 with
+  | Err _ -> 0
+  | Ok b0 ->
+    let b : mutable Pia.Mem.Pool.lease u8 = b0 in
+    fill b.slot;
+    let filled = probe step in
+    H.give h b;
+    let given = probe (step + 1) in
+    1
+
+let run (r : region) (s : borrowed inout mutable G.space r) (n : int{1..100}) : i32
+= match H.make s 0 1 1 1 2 with
+  | Err _ -> 1
+  | Ok h0 ->
+    let h : mutable H.heap = h0 in
+    let lent : mutable int{0..100} = 0 in
+    for k in 0 .. n
+      invariant H.ok h && lent <= k
+    do lent <- lent + used h (2 * k)
+    done;
+    H.close h;
+    if lent = n then 0 else 1
+
+let cycle (n : int{1..100}) : i32
+= let s : mutable G.space = { maps = 0 } in
+  run s n

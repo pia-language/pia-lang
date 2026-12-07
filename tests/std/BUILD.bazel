@@ -1506,6 +1506,33 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Issue #1074: giving a 64 MiB block back to the heap stops the process
+# being charged for it, measured from C by footprint (macOS) or resident
+# set (Linux).
+pia_library(
+    name = "heap_release_run",
+    src = "Inputs/heap_release_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "heap_release_run_test",
+    srcs = [
+        "heap_release_run_test.c",
+        ":heap_release_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # The run test's module, called from C with buffers of tensor records,
 # which a Pia function cannot make locally yet.
 pia_library(
