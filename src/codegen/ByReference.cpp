@@ -45,7 +45,9 @@ constexpr int64_t kWord = 8;
 // nothing for a type this pass leaves alone. Pointers and `index` count
 // as a word, which is at least what any target makes them.
 std::optional<int64_t> bytesOf(Type t) {
-  auto words = [](int64_t bytes) { return (bytes + kWord - 1) / kWord * kWord; };
+  auto words = [](int64_t bytes) {
+    return (bytes + kWord - 1) / kWord * kWord;
+  };
   if (auto i = mlir::dyn_cast<mlir::IntegerType>(t))
     return words((i.getWidth() + 7) / 8);
   if (auto f = mlir::dyn_cast<mlir::FloatType>(t))
@@ -109,11 +111,13 @@ struct Callee {
 
 // The value each slot of each block is known to hold: (block, offset) to
 // (value, bytes).
-using Contents = std::map<std::pair<void *, int64_t>, std::pair<Value, int64_t>>;
+using Contents =
+    std::map<std::pair<void *, int64_t>, std::pair<Value, int64_t>>;
 
 void forget(Contents &s, Value root, int64_t off, int64_t size) {
   void *r = root.getAsOpaquePointer();
-  for (auto it = s.lower_bound({r, INT64_MIN}); it != s.end() && it->first.first == r;) {
+  for (auto it = s.lower_bound({r, INT64_MIN});
+       it != s.end() && it->first.first == r;) {
     int64_t at = it->first.second, n = it->second.second;
     if (at < off + size && off < at + n)
       it = s.erase(it);
@@ -147,9 +151,8 @@ public:
     llvm::SmallVector<mlir::func::FuncOp> callers;
     for (mlir::func::FuncOp f : funcs) {
       bool calls = home_.count(f.getOperation()) > 0;
-      f.walk([&](mlir::func::CallOp call) {
-        calls |= calleeOf(call) != nullptr;
-      });
+      f.walk(
+          [&](mlir::func::CallOp call) { calls |= calleeOf(call) != nullptr; });
       if (calls)
         callers.push_back(f);
     }
@@ -215,7 +218,8 @@ private:
       for (mlir::Operation *p = call->getParentOp(); p; p = p->getParentOp()) {
         if (mlir::isa<mlir::func::FuncOp>(p))
           break;
-        if (!mlir::isa<mlir::scf::IfOp, mlir::scf::ForOp, mlir::scf::WhileOp>(p))
+        if (!mlir::isa<mlir::scf::IfOp, mlir::scf::ForOp, mlir::scf::WhileOp>(
+                p))
           return false;
       }
       if (!call->getParentOfType<mlir::func::FuncOp>())
@@ -317,8 +321,8 @@ private:
         }
       }
     }
-    llvm::erase_if(found,
-                   [&](Callee &c) { return !byRef.contains(c.f.getSymName()); });
+    llvm::erase_if(
+        found, [&](Callee &c) { return !byRef.contains(c.f.getSymName()); });
   }
 
   Value at(mlir::OpBuilder &b, mlir::Location loc, Value root, int64_t off) {
@@ -353,9 +357,9 @@ private:
 
   Value load(mlir::OpBuilder &b, mlir::Location loc, Value root, int64_t off,
              Type t) {
-    auto l = make<mlir::LLVM::LoadOp>(b, loc, storedAs(t),
-                                      at(b, loc, root, off),
-                                      static_cast<unsigned>(kWord));
+    auto l =
+        make<mlir::LLVM::LoadOp>(b, loc, storedAs(t), at(b, loc, root, off),
+                                 static_cast<unsigned>(kWord));
     helper(l);
     Value v = l;
     if (mlir::isa<mlir::MemRefType>(t)) {
@@ -383,8 +387,10 @@ private:
     auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
     auto i64 = b.getI64Type();
     mlir::NamedAttrList attrs;
-    attrs.append(mlir::LLVM::LLVMDialect::getNoAliasAttrName(), b.getUnitAttr());
-    attrs.append(mlir::LLVM::LLVMDialect::getNonNullAttrName(), b.getUnitAttr());
+    attrs.append(mlir::LLVM::LLVMDialect::getNoAliasAttrName(),
+                 b.getUnitAttr());
+    attrs.append(mlir::LLVM::LLVMDialect::getNonNullAttrName(),
+                 b.getUnitAttr());
     attrs.append(mlir::LLVM::LLVMDialect::getAlignAttrName(),
                  b.getIntegerAttr(i64, kWord));
     attrs.append(mlir::LLVM::LLVMDialect::getDereferenceableAttrName(),
@@ -399,8 +405,8 @@ private:
       Value arg = entry.getArgument(a);
       Value v = load(b, arg.getLoc(), p, c.offsets[k], c.types[k]);
       // A range resolveFacts proved for the argument holds for the load.
-      if (auto range = f.getArgAttrOfType<mlir::LLVM::ConstantRangeAttr>(
-              a, rangeName))
+      if (auto range =
+              f.getArgAttrOfType<mlir::LLVM::ConstantRangeAttr>(a, rangeName))
         if (auto l = v.getDefiningOp<mlir::LLVM::LoadOp>();
             l && l.getType().isInteger(range.getLower().getBitWidth()))
           l.setRangeAttr(range);
@@ -433,8 +439,8 @@ private:
       if (auto it = origin_.find(v); it != origin_.end())
         return it->second;
       if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
-        auto loop =
-            mlir::dyn_cast_or_null<mlir::scf::ForOp>(arg.getOwner()->getParentOp());
+        auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+            arg.getOwner()->getParentOp());
         if (!loop || arg.getArgNumber() == 0)
           return std::nullopt;
         v = loop.getInitArgs()[arg.getArgNumber() - 1];
@@ -470,8 +476,8 @@ private:
 
   void settleScratch(mlir::func::FuncOp f) {
     Scratch &s = scratch_[f.getOperation()];
-    s.bytes.setValueAttr(
-        mlir::IntegerAttr::get(s.bytes.getType(), std::max<int64_t>(s.size, kWord)));
+    s.bytes.setValueAttr(mlir::IntegerAttr::get(
+        s.bytes.getType(), std::max<int64_t>(s.size, kWord)));
   }
 
   // Each call stores its threaded arguments into a block of the caller's,
@@ -586,7 +592,8 @@ private:
           if (auto branch = next.getDefiningOp<mlir::scf::IfOp>()) {
             unsigned r = mlir::cast<mlir::OpResult>(next).getResultNumber();
             Value t = branch.thenYield().getOperand(r);
-            Value e = branch.elseBlock() ? branch.elseYield().getOperand(r) : Value();
+            Value e =
+                branch.elseBlock() ? branch.elseYield().getOperand(r) : Value();
             there = e && (loadedThere(t) || t == carried) &&
                     (loadedThere(e) || e == carried);
           }

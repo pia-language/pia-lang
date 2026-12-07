@@ -31,7 +31,8 @@ static void fill(struct tally *t, uint32_t x, uint8_t n) {
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t v = x ^ i;
     count(t, v);
-    if (v % 3 == 0) count(t, v / 3);
+    if (v % 3 == 0)
+      count(t, v / 3);
   }
 }
 
@@ -64,7 +65,8 @@ int main(void) {
         fprintf(stderr, "run(%u, %u) = %llu, expected %llu\n", xs[k], n,
                 (unsigned long long)got, (unsigned long long)want);
     }
-  if (failures) return 1;
+  if (failures)
+    return 1;
   puts("by_reference: ok");
   return 0;
 }
