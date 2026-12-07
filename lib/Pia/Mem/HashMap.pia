@@ -71,6 +71,54 @@ interface HashMaps = sig
   let spec bucket : (h : u64) -> (m : usize) -> usize
     requires m > 0
     ensures result < m
+  (** The eight tags from i as one word, tag i + k in byte k. *)
+  let word : (tags : [u8]) -> (i : usize) -> u64
+    requires i <= len tags && 8 <= len tags - i
+    ensures result & 255 = tags.[i]
+    ensures (result >> 8) & 255 = tags.[i + 1]
+    ensures (result >> 16) & 255 = tags.[i + 2]
+    ensures (result >> 24) & 255 = tags.[i + 3]
+    ensures (result >> 32) & 255 = tags.[i + 4]
+    ensures (result >> 40) & 255 = tags.[i + 5]
+    ensures (result >> 48) & 255 = tags.[i + 6]
+    ensures (result >> 56) & 255 = tags.[i + 7]
+  (** Bit 8k + 7 set where slot i + k of the eight from i is full. *)
+  let fulls : (tags : [u8]) -> (i : usize) -> u64
+    requires i <= len tags && 8 <= len tags - i
+    ensures result & 9187201950435737471 = 0
+    ensures ((result >> 7) & 1 = 1) = (tags.[i + 0] <> 0)
+    ensures ((result >> 15) & 1 = 1) = (tags.[i + 1] <> 0)
+    ensures ((result >> 23) & 1 = 1) = (tags.[i + 2] <> 0)
+    ensures ((result >> 31) & 1 = 1) = (tags.[i + 3] <> 0)
+    ensures ((result >> 39) & 1 = 1) = (tags.[i + 4] <> 0)
+    ensures ((result >> 47) & 1 = 1) = (tags.[i + 5] <> 0)
+    ensures ((result >> 55) & 1 = 1) = (tags.[i + 6] <> 0)
+    ensures ((result >> 63) & 1 = 1) = (tags.[i + 7] <> 0)
+  (** Where the lowest set bit of a word of byte high bits is. *)
+  let lemma lowest : (w : u64) -> unit
+    requires w <> 0 && w & 9187201950435737471 = 0
+    ensures ctz w >> 3 < 8
+    ensures ctz w >> 3 > 0 ==> (w >> 7) & 1 = 0
+    ensures ctz w >> 3 = 0 ==> (w >> 7) & 1 = 1
+    ensures ctz w >> 3 > 1 ==> (w >> 15) & 1 = 0
+    ensures ctz w >> 3 = 1 ==> (w >> 15) & 1 = 1
+    ensures ctz w >> 3 > 2 ==> (w >> 23) & 1 = 0
+    ensures ctz w >> 3 = 2 ==> (w >> 23) & 1 = 1
+    ensures ctz w >> 3 > 3 ==> (w >> 31) & 1 = 0
+    ensures ctz w >> 3 = 3 ==> (w >> 31) & 1 = 1
+    ensures ctz w >> 3 > 4 ==> (w >> 39) & 1 = 0
+    ensures ctz w >> 3 = 4 ==> (w >> 39) & 1 = 1
+    ensures ctz w >> 3 > 5 ==> (w >> 47) & 1 = 0
+    ensures ctz w >> 3 = 5 ==> (w >> 47) & 1 = 1
+    ensures ctz w >> 3 > 6 ==> (w >> 55) & 1 = 0
+    ensures ctz w >> 3 = 6 ==> (w >> 55) & 1 = 1
+    ensures ctz w >> 3 > 7 ==> (w >> 63) & 1 = 0
+    ensures ctz w >> 3 = 7 ==> (w >> 63) & 1 = 1
+  (** The first full slot of the eight from i, or i + 8 when all are empty. *)
+  let first_full : (tags : [u8]) -> (i : usize) -> usize
+    requires i <= len tags && 8 <= len tags - i
+    ensures i <= result && result <= i + 8
+    ensures result < i + 8 ==> tags.[result] <> 0
   (** The byte of a hash kept in a full slot: its top seven bits, and the high bit set, so it is never 0, the empty slot's. *)
   let spec tag : (h : u64) -> u8
     ensures result >= 128
@@ -695,6 +743,89 @@ let slot_of (h : u64) (m : usize) : usize @overflow(wrap)
     (let w : u64 = ((h & 4294967295) * m) >> 32 in
      if w < m then (let r : usize = w in r) else m - 1)
   else (let w : u64 = h % m in let r : usize = w in r)
+
+(* The eight tags from i as one word, tag i + k in byte k. *)
+let word (tags : [u8]) (i : usize) : u64
+  requires i <= len tags && 8 <= len tags - i
+  ensures result & 255 = tags.[i]
+  ensures (result >> 8) & 255 = tags.[i + 1]
+  ensures (result >> 16) & 255 = tags.[i + 2]
+  ensures (result >> 24) & 255 = tags.[i + 3]
+  ensures (result >> 32) & 255 = tags.[i + 4]
+  ensures (result >> 40) & 255 = tags.[i + 5]
+  ensures (result >> 48) & 255 = tags.[i + 6]
+  ensures (result >> 56) & 255 = tags.[i + 7]
+= let b0 : u64 = tags.[i] in
+  let b1 : u64 = tags.[i + 1] in
+  let b2 : u64 = tags.[i + 2] in
+  let b3 : u64 = tags.[i + 3] in
+  let b4 : u64 = tags.[i + 4] in
+  let b5 : u64 = tags.[i + 5] in
+  let b6 : u64 = tags.[i + 6] in
+  let b7 : u64 = tags.[i + 7] in
+  let r : u64 = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56)) in
+  r
+
+(* Where the lowest set bit of a word of byte high bits is. *)
+let lemma lowest (w : u64) : unit
+  requires w <> 0 && w & 9187201950435737471 = 0
+  ensures ctz w >> 3 < 8
+  ensures ctz w >> 3 > 0 ==> (w >> 7) & 1 = 0
+  ensures ctz w >> 3 = 0 ==> (w >> 7) & 1 = 1
+  ensures ctz w >> 3 > 1 ==> (w >> 15) & 1 = 0
+  ensures ctz w >> 3 = 1 ==> (w >> 15) & 1 = 1
+  ensures ctz w >> 3 > 2 ==> (w >> 23) & 1 = 0
+  ensures ctz w >> 3 = 2 ==> (w >> 23) & 1 = 1
+  ensures ctz w >> 3 > 3 ==> (w >> 31) & 1 = 0
+  ensures ctz w >> 3 = 3 ==> (w >> 31) & 1 = 1
+  ensures ctz w >> 3 > 4 ==> (w >> 39) & 1 = 0
+  ensures ctz w >> 3 = 4 ==> (w >> 39) & 1 = 1
+  ensures ctz w >> 3 > 5 ==> (w >> 47) & 1 = 0
+  ensures ctz w >> 3 = 5 ==> (w >> 47) & 1 = 1
+  ensures ctz w >> 3 > 6 ==> (w >> 55) & 1 = 0
+  ensures ctz w >> 3 = 6 ==> (w >> 55) & 1 = 1
+  ensures ctz w >> 3 > 7 ==> (w >> 63) & 1 = 0
+  ensures ctz w >> 3 = 7 ==> (w >> 63) & 1 = 1
+= ()
+
+(* Bit 8k + 7 set where the slot i + k is full, of the eight slots from
+   i: the high bit of each nonzero byte of their tags' word, with no
+   carry from one byte into the next. *)
+let fulls (tags : [u8]) (i : usize) : u64
+  requires i <= len tags && 8 <= len tags - i
+  ensures result & 9187201950435737471 = 0
+  ensures ((result >> 7) & 1 = 1) = (tags.[i + 0] <> 0)
+  ensures ((result >> 15) & 1 = 1) = (tags.[i + 1] <> 0)
+  ensures ((result >> 23) & 1 = 1) = (tags.[i + 2] <> 0)
+  ensures ((result >> 31) & 1 = 1) = (tags.[i + 3] <> 0)
+  ensures ((result >> 39) & 1 = 1) = (tags.[i + 4] <> 0)
+  ensures ((result >> 47) & 1 = 1) = (tags.[i + 5] <> 0)
+  ensures ((result >> 55) & 1 = 1) = (tags.[i + 6] <> 0)
+  ensures ((result >> 63) & 1 = 1) = (tags.[i + 7] <> 0)
+= let x = word tags i in
+  let lo : u64 = 9187201950435737471 in
+  let y : u64 = (((x & lo) + lo) | x) in
+  y & 9259542123273814144
+
+let first_full (tags : [u8]) (i : usize) : usize
+  requires i <= len tags && 8 <= len tags - i
+  ensures i <= result && result <= i + 8
+  ensures result < i + 8 ==> tags.[result] <> 0
+= let w = fulls tags i in
+  if w = 0 then i + 8
+  else
+    (lowest w;
+     let c : u64 = ctz w in
+     let d : usize = c >> 3 in
+     assert (d = 0 ==> tags.[i + 0] <> 0);
+     assert (d = 1 ==> tags.[i + 1] <> 0);
+     assert (d = 2 ==> tags.[i + 2] <> 0);
+     assert (d = 3 ==> tags.[i + 3] <> 0);
+     assert (d = 4 ==> tags.[i + 4] <> 0);
+     assert (d = 5 ==> tags.[i + 5] <> 0);
+     assert (d = 6 ==> tags.[i + 6] <> 0);
+     assert (d = 7 ==> tags.[i + 7] <> 0);
+     i + d)
 
 (* The byte of a hash kept in a full slot: its top seven bits, and the
    high bit set, so it is never 0, the empty slot's. *)
@@ -2132,11 +2263,20 @@ let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
   requires valid m && c <= len m.keys.slot
   ensures cursor m result && c <= result && result <= len m.keys.slot
 = let i : mutable usize = c in
-  while i < len m.keys.slot && m.tags.slot.[i] = 0
+  assert (len m.tags.slot = len m.keys.slot);
+  (* Eight slots at a time while a whole word of tags is left: one
+     branch a word, not one a slot, which mispredicts at random (#1032). *)
+  while 8 <= len m.tags.slot - i && first_full m.tags.slot i = i + 8
     invariant c <= i && i <= len m.keys.slot
     decreases len m.keys.slot - i
-  do i <- i + 1 done;
-  i
+  do i <- i + 8 done;
+  if 8 <= len m.tags.slot - i then first_full m.tags.slot i
+  else
+    (while i < len m.keys.slot && m.tags.slot.[i] = 0
+       invariant c <= i && i <= len m.keys.slot
+       decreases len m.keys.slot - i
+     do i <- i + 1 done;
+     i)
 
 (* Where a walk begins: the first full slot. *)
 let begin (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed flat_hash_map k v ka va ga r) : usize
@@ -3146,11 +3286,20 @@ let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (k
   requires valid s && c <= len s.keys.slot
   ensures cursor s result && c <= result && result <= len s.keys.slot
 = let i : mutable usize = c in
-  while i < len s.keys.slot && s.tags.slot.[i] = 0
+  assert (len s.tags.slot = len s.keys.slot);
+  (* Eight slots at a time while a whole word of tags is left: one
+     branch a word, not one a slot, which mispredicts at random (#1032). *)
+  while 8 <= len s.tags.slot - i && first_full s.tags.slot i = i + 8
     invariant c <= i && i <= len s.keys.slot
     decreases len s.keys.slot - i
-  do i <- i + 1 done;
-  i
+  do i <- i + 8 done;
+  if 8 <= len s.tags.slot - i then first_full s.tags.slot i
+  else
+    (while i < len s.keys.slot && s.tags.slot.[i] = 0
+       invariant c <= i && i <= len s.keys.slot
+       decreases len s.keys.slot - i
+     do i <- i + 1 done;
+     i)
 
 let begin (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed flat_hash_set k ka ga r) : usize
   requires valid s
