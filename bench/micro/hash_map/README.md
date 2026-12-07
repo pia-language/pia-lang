@@ -22,7 +22,7 @@ The libraries: Abseil 20260526.0 (Apache 2.0), from the Bazel Central Registry. 
 
 ## Results
 
-Measured on main at e610c89, with this benchmark's heap fix ([#1069](https://github.com/pia-language/pia-lang/issues/1069)), on a 4-core Intel Xeon at 2.30 GHz cloud container shared with other work. The programs were built with `bazel build --config=cloud -c opt`, which uses Bazel's toolchains (clang 19.1.7, rustc 1.89.0) and the flags in [bench/codegen/flags.bzl](../../codegen/flags.bzl).
+Measured on main at e610c89, with the heap fix of PR 1071 ([#1069](https://github.com/pia-language/pia-lang/issues/1069)), on a 4-core Intel Xeon at 2.30 GHz cloud container shared with other work. The programs were built with `bazel build --config=cloud -c opt`, which uses Bazel's toolchains (clang 19.1.7, rustc 1.89.0) and the flags in [bench/codegen/flags.bzl](../../codegen/flags.bzl).
 
 Time per operation is in nanoseconds: the median of 3 repetitions, each with at least 0.2 s of timed work. Each size ran in its own process. The container was noisy: coefficients of variation were up to 30% for some cases at 1,048,576 keys and above, most of all for the Pia-hash `std::unordered_map`, so read differences under about 1.3 times at those sizes as ties.
 
@@ -77,7 +77,7 @@ What the numbers say, and the issue filed for each gap:
 - **Abseil and ankerl lead on hits, by 2.5 to 3 times from 4,194,304 keys up.** Pia runs 50 instructions a hit to their 32 and 37, and keeps keys, values and tags in three arrays, so a hit touches three cache lines. Rust's SipHash makes its lookups the slowest of all. [#1032](https://github.com/pia-language/pia-lang/issues/1032).
 - **The walk is on par with Abseil's.** Since [PR 1058](https://github.com/pia-language/pia-lang/pull/1058) it tests eight tags at a time: 6.4 ns an entry at 10,000,000 keys against Abseil's 5.6, though ankerl, which walks a dense vector, takes 1.7 ([#1032](https://github.com/pia-language/pia-lang/issues/1032)).
 - **Erase runs the fewest instructions but one** (87, against ankerl's 73), because Pia's erase shifts the run back and leaves no tombstones; at 10,000,000 keys its time is within the noise of std's, Abseil's and Rust's.
-- **Every map reaches 10^7 keys.** Pia's used to stop at about 6.3 million entries, at the default heap's 128 MiB largest block ([#1030](https://github.com/pia-language/pia-lang/issues/1030), fixed by [PR 1052](https://github.com/pia-language/pia-lang/pull/1052)). Running this benchmark at 10^7 found that closing a heap on Linux left part of each tier mapped, so after a few thousand maps the process ran out of mappings and `erase` at 1,000 keys failed ([#1069](https://github.com/pia-language/pia-lang/issues/1069), fixed in the same PR as these numbers).
+- **Every map reaches 10^7 keys.** Pia's used to stop at about 6.3 million entries, at the default heap's 128 MiB largest block ([#1030](https://github.com/pia-language/pia-lang/issues/1030), fixed by [PR 1052](https://github.com/pia-language/pia-lang/pull/1052)). Running this benchmark at 10^7 found that closing a heap on Linux left part of each tier mapped, so after a few thousand maps the process ran out of mappings and `erase` at 1,000 keys failed ([#1069](https://github.com/pia-language/pia-lang/issues/1069), fixed by [PR 1071](https://github.com/pia-language/pia-lang/pull/1071); these numbers were taken with that fix).
 
 ## Build times
 

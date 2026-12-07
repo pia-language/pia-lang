@@ -6,7 +6,7 @@ The Pia cases are in [sparse_hash.pia](sparse_hash.pia) and the C++ cases in [sp
 
 ## Results
 
-Measured on main at e610c89, with the heap fix in the same PR ([#1069](https://github.com/pia-language/pia-lang/issues/1069)), on the same 4-core Intel Xeon at 2.30 GHz as `hash_map`, built with `bazel build --config=cloud -c opt` (clang 19.1.7, the flags in [bench/codegen/flags.bzl](../../codegen/flags.bzl)). Times are in ns per operation, the median of 3 repetitions of at least 0.2 s each. Instructions are counted under cachegrind over the timed operations only. The container was noisy: coefficients of variation were up to 44% (sparsehash's hits at 1,048,576 keys) and above 10% for about a third of the cases, so read differences under about 1.3 times as ties.
+Measured on main at e610c89, with the heap fix of PR 1071 ([#1069](https://github.com/pia-language/pia-lang/issues/1069)), on the same 4-core Intel Xeon at 2.30 GHz as `hash_map`, built with `bazel build --config=cloud -c opt` (clang 19.1.7, the flags in [bench/codegen/flags.bzl](../../codegen/flags.bzl)). Times are in ns per operation, the median of 3 repetitions of at least 0.2 s each. Instructions are counted under cachegrind over the timed operations only. The container was noisy: coefficients of variation were up to 44% (sparsehash's hits at 1,048,576 keys) and above 10% for about a third of the cases, so read differences under about 1.3 times as ties.
 
 | Case | n | Pia ns | sparsehash, Pia's hash, ns | sparsehash ns | Pia instructions | sparsehash, Pia's hash, instructions | sparsehash instructions |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
