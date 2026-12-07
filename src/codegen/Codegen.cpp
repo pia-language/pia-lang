@@ -49,6 +49,7 @@
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/Dialect/SCF/Utils/Utils.h"
 #include "mlir/ExecutionEngine/OptUtils.h"
+#include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/IRMapping.h"
@@ -65,6 +66,7 @@
 #include "transforms/ScalarizeRecords.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
@@ -705,6 +707,11 @@ struct ConstantLowering : mlir::OpConversionPattern<ConstantOp> {
 // A fact `resolveFacts` kept (ADR 0098): codegen may tell LLVM what it
 // says. Nothing else decides whether a goal was proved.
 constexpr llvm::StringLiteral kFact = "pia.fact";
+// A load's or store's alias scopes from a `disjoint` fact (#807), which
+// resolveFacts sets and the lowering carries to LLVM in the location
+// (settleAliases).
+constexpr llvm::StringLiteral kAliasScopes = "pia.alias_scopes";
+constexpr llvm::StringLiteral kNoAliasScopes = "pia.noalias_scopes";
 // On a function, the fewest elements each argument's `requires` asks its
 // buffer to have (#679), 0 for none.
 constexpr llvm::StringLiteral kMinLength = "pia.min_len";
@@ -1005,6 +1012,21 @@ Value arrayPointer(OpBuilder &b, Location loc, Value array) {
   return make<mlir::LLVM::IntToPtrOp>(b, loc, ptr, at);
 }
 
+// `at`, carrying the alias scopes resolveFacts gave `op` (#807) to the
+// LLVM load or store the lowering makes from it, which keeps the location
+// through the affine and vector passes too (settleAliases).
+Location withScopes(mlir::Operation *op, Location at) {
+  auto scopes = op->getAttrOfType<mlir::ArrayAttr>(kAliasScopes);
+  auto noalias = op->getAttrOfType<mlir::ArrayAttr>(kNoAliasScopes);
+  if (!scopes || !noalias)
+    return at;
+  mlir::Builder b(op->getContext());
+  return mlir::FusedLoc::get(
+      op->getContext(), {at},
+      b.getDictionaryAttr({b.getNamedAttr(kAliasScopes, scopes),
+                           b.getNamedAttr(kNoAliasScopes, noalias)}));
+}
+
 struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(
@@ -1016,6 +1038,7 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
     Location at = op.getLoc();
     if (auto range = op->getAttrOfType<mlir::LLVM::ConstantRangeAttr>(kRange))
       at = mlir::FusedLoc::get(rw.getContext(), {at}, range);
+    at = withScopes(op, at);
     Value load = make<mlir::memref::LoadOp>(
         rw, at, adaptor.getBuffer(), mlir::ValueRange{adaptor.getIndex()});
     Type want = getTypeConverter()->convertType(op.getType());
@@ -2308,8 +2331,9 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
               .getResult(0);
       v = make<mlir::LLVM::PtrToIntOp>(rw, op.getLoc(), rw.getI64Type(), v);
     }
-    rw.replaceOpWithNewOp<mlir::memref::StoreOp>(
+    auto store = rw.replaceOpWithNewOp<mlir::memref::StoreOp>(
         op, v, adaptor.getBuffer(), mlir::ValueRange{adaptor.getIndex()});
+    store->setLoc(withScopes(op, store.getLoc()));
     return mlir::success();
   }
 };
@@ -4573,8 +4597,62 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
       fn->removeAttr("pia.apart");
     fn->removeAttr("pia.apart_name");
   }
-  // The calls of each function in this module, for `assume` below.
   ctx->getOrLoadDialect<mlir::LLVM::LLVMDialect>();
+  // `disjoint` (#807): two accesses of one buffer that the verifier's
+  // probe showed never touch the same element, in any iterations of the
+  // loops around them (verify/Accesses.h). Each access gets its own alias
+  // scope, and the `noalias` scopes of those it never meets, so LLVM
+  // need not check at run time that they overlap. Each scope is declared
+  // at the function's entry, so that, inlined into a loop, it holds for
+  // one call, as the probe showed, and not across calls. A probe rests
+  // only on proved goals (probeAccesses), so its fact is proved; a pair
+  // not shown apart has no fact at all.
+  for (auto fn : module.getOps<mlir::func::FuncOp>()) {
+    auto pairs = fn->getAttrOfType<mlir::ArrayAttr>("pia.disjoint");
+    if (!pairs)
+      continue;
+    fn->removeAttr("pia.disjoint");
+    // A tag names a class of accesses at the same index, which share one
+    // scope (raiseAccessProbes).
+    llvm::DenseMap<int64_t, llvm::SmallVector<mlir::Operation *>> byTag;
+    fn.walk([&](mlir::Operation *op) {
+      if (auto t = op->getAttrOfType<mlir::IntegerAttr>("pia.access"))
+        byTag[t.getInt()].push_back(op);
+    });
+    auto domain = mlir::LLVM::AliasScopeDomainAttr::get(
+        ctx, b.getStringAttr(fn.getSymName()));
+    llvm::MapVector<int64_t, mlir::LLVM::AliasScopeAttr> scopes;
+    llvm::DenseMap<int64_t, llvm::SetVector<mlir::Attribute>> apart;
+    auto scopeOf = [&](int64_t tag) {
+      auto [it, fresh] = scopes.try_emplace(tag);
+      if (fresh)
+        it->second = mlir::LLVM::AliasScopeAttr::get(
+            domain, b.getStringAttr("access " + llvm::Twine(scopes.size())));
+      return it->second;
+    };
+    for (auto e : pairs.getAsRange<mlir::DictionaryAttr>()) {
+      int64_t x = e.getAs<mlir::IntegerAttr>("a").getInt();
+      int64_t y = e.getAs<mlir::IntegerAttr>("b").getInt();
+      if (byTag.lookup(x).empty() || byTag.lookup(y).empty())
+        continue;
+      apart[x].insert(scopeOf(y));
+      apart[y].insert(scopeOf(x));
+      auto ids = e.getAs<mlir::ArrayAttr>("goals");
+      record("disjoint", Class::Proved, {}, ids.getValue(),
+             byTag[y].front()->getLoc(), fn, std::nullopt);
+    }
+    mlir::OpBuilder at(&fn.front(), fn.front().begin());
+    for (auto &[tag, scope] : scopes) {
+      for (mlir::Operation *op : byTag[tag]) {
+        op->setAttr(kAliasScopes, b.getArrayAttr({scope}));
+        op->setAttr(kNoAliasScopes, b.getArrayAttr(apart[tag].getArrayRef()));
+      }
+      make<mlir::LLVM::NoAliasScopeDeclOp>(at, fn.getLoc(), scope);
+    }
+  }
+  module.walk([](mlir::Operation *op) { op->removeAttr("pia.access"); });
+
+  // The calls of each function in this module, for `assume` below.
   llvm::StringMap<llvm::SmallVector<mlir::Operation *>> calls;
   module.walk([&](mlir::func::CallOp call) {
     calls[call.getCallee()].push_back(call);
@@ -4927,6 +5005,44 @@ static void markNoAlias(mlir::ModuleOp module,
           lf.setArgAttr(k, mlir::LLVM::LLVMDialect::getNoAliasAttrName(),
                         b.getUnitAttr());
   }
+}
+
+// Gives each LLVM load and store the alias scopes withScopes put in its
+// location (#807), and every op its own location back, inside any other
+// location too, so debug info never sees them.
+static void settleAliases(mlir::ModuleOp module) {
+  auto scopesIn = [](Location loc) -> mlir::DictionaryAttr {
+    auto fused = mlir::dyn_cast<mlir::FusedLoc>(loc);
+    auto d =
+        fused
+            ? mlir::dyn_cast_or_null<mlir::DictionaryAttr>(fused.getMetadata())
+            : nullptr;
+    if (!d || !d.get(kAliasScopes) || fused.getLocations().size() != 1)
+      return nullptr;
+    return d;
+  };
+  bool any = false;
+  module.walk([&](mlir::LLVM::AliasAnalysisOpInterface op) {
+    mlir::DictionaryAttr d = scopesIn(op->getLoc());
+    if (!d)
+      return;
+    any = true;
+    op.setAliasScopes(d.getAs<mlir::ArrayAttr>(kAliasScopes));
+    op.setNoAliasScopes(d.getAs<mlir::ArrayAttr>(kNoAliasScopes));
+  });
+  module.walk(
+      [&](mlir::Operation *op) { any = any || scopesIn(op->getLoc()); });
+  if (!any)
+    return;
+  mlir::AttrTypeReplacer strip;
+  strip.addReplacement(
+      [&](mlir::FusedLoc loc) -> std::optional<mlir::Attribute> {
+        if (scopesIn(loc))
+          return mlir::LocationAttr(loc.getLocations().front());
+        return std::nullopt;
+      });
+  strip.recursivelyReplaceElementsIn(module, /*replaceAttrs=*/true,
+                                     /*replaceLocs=*/true);
 }
 
 // Gives each LLVM load the `range` LoadLowering put in its location, and
@@ -5358,6 +5474,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     if (ends.contains(e.internal))
       ends.insert(e.cname);
   if (mlir::failed(pm.run(module))) return mlir::failure();
+  settleAliases(module);
   settleRanges(module);
   markNoAlias(module, apartByName);
   defineBoxDescriptors(module);

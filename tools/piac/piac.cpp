@@ -723,7 +723,8 @@ void printStats(const pia::verify::Stats &st) {
             << " contract_cost=" << st.contractCost
             << " generic=" << st.genericGoals << " instances=" << st.instances
             << " intblast=" << st.intBlasted << " presburger=" << st.presburger
-            << " clauses=" << st.clauses << "\n";
+            << " clauses=" << st.clauses << " cached_cost=" << st.cachedCost
+            << " cached_clauses=" << st.cachedClauses << "\n";
   // Theories (ADR 0036): each axiom's triggers. Their own prefix keeps the
   // line above the only `verify-stats:` line.
   // --check-vacuity's extra queries, on a line of their own.
@@ -735,6 +736,11 @@ void printStats(const pia::verify::Stats &st) {
   if (st.probes)
     std::cerr << "verify-stats-probes: probes=" << st.probes
               << " dead=" << st.deadArms << " cost=" << st.probeCost << "\n";
+  // The access probes (#807), likewise.
+  if (st.accessProbes)
+    std::cerr << "verify-stats-accesses: probes=" << st.accessProbes
+              << " disjoint=" << st.disjointPairs << " cost=" << st.accessCost
+              << "\n";
   // Narrowing the trusted class to unsat cores (#758), likewise.
   if (st.trustCores)
     std::cerr << "verify-stats-trust: solved=" << st.trustCores

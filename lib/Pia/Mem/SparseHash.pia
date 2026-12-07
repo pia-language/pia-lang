@@ -767,8 +767,10 @@ interface SparseHashes = sig
     requires Pia.Mem.Blocks.Blocks.live hp nid = false && g < len obs && len oids = len obs && obs.[g] <> 0 && oids.[g] = d
     ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live hp c && free_of obs oids c ==> Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.give (Pia.Mem.Blocks.Blocks.take hp nid) d) c && c <> nid
     ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.give (Pia.Mem.Blocks.Blocks.take hp nid) d) c ==> Pia.Mem.Blocks.Blocks.live hp c || c = nid
+  (** A put of a new key into group g cannot fail: g's block has a free slot, or the slab sp can give the bigger block it moves to. *)
+  let spec roomy : (r : region) -> (bs : [u64]) -> (ids : [u32]) -> (sp : Pia.Mem.Slab.slab u8 r) -> (g : usize) -> bool
   (** Puts x with value y at p, the empty slot its search ends at, moving p's group to a bigger block from slab sp when its block is full. It writes only in the block it leaves p's group in, which was the group's or was free; it leaves every other live block live. *)
-  let lodge : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : borrowed inout mutable [u32]) -> (m : usize) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (p : usize) -> (x : k) -> (y : t) -> result unit Pia.Mem.Alloc.oom
+  let lodge : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : borrowed inout mutable [u32]) -> (m : usize) -> (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (p : usize) -> (x : k) -> (y : t) -> result unit Pia.Mem.Alloc.oom
     requires sound ks bs ids m && distinct ks bs ids && len vs = len ks
     requires len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap
     requires p < 64 * len bs && on (len ks) bs ids p = false && bucket (hash x) m <= p
@@ -791,8 +793,9 @@ interface SparseHashes = sig
                        && tally bs (len bs) = tally (old bs) (len bs)
                        && (forall (z : k). keyed ks bs ids z = keyed (old ks) (old bs) (old ids) z)
                        && (forall (z : k) (w : t). pairs ks vs bs ids z w = pairs (old ks) (old vs) (old bs) (old ids) z w))
+    ensures (match result with | Ok -> true | Err _ -> roomy (old bs) (old ids) (old sp) (p >> 6) = false)
   (** Puts x with value y at p, the empty slot its search ends at, moving p's group to a bigger block from the slab when its block is full. *)
-  let land : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (p : usize) -> (x : k) -> (y : v) -> result unit Pia.Mem.Alloc.oom
+  let land : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (@keeps m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (p : usize) -> (x : k) -> (y : v) -> result unit Pia.Mem.Alloc.oom
     requires owns m
     ensures owns m
     requires valid m && lent m
@@ -807,6 +810,7 @@ interface SparseHashes = sig
              | Ok -> forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z)
              | Err _ -> forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z)
     ensures (match result with | Ok -> pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y && at_key m.t.kl.slot m.t.bl.slot m.t.il.slot p x | Err _ -> true)
+    ensures (match result with | Ok -> true | Err _ -> roomy (old m.t.bl.slot) (old m.t.il.slot) (old m.t.sb.sp) (p >> 6) = false)
   (** clr clears bit p & 63. *)
   let lemma clr_is : (b : u64) -> (p : usize) -> unit
     ensures clr b p = (b & ~(1u64 << (p & 63)))
@@ -915,6 +919,37 @@ interface SparseHashes = sig
                        && (forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z ==> keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z)
                        && (if inserted then m.len = old m.len + 1 && pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y else m.len = old m.len)
              | Err _ -> m.len = old m.len && (forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z))
+  (** The empty slot q is where x, which the map lacks, goes, and a put there cannot fail: q's group has a free slot in its block, or the slab can give it a bigger one. *)
+  let spec vacant : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : flat_sparse_hash_map k v ka va wa ua ca r) -> (q : usize) -> (x : k) -> bool
+  (** Makes sure a put of x at q, the empty slot room gave, cannot fail: true when q's group has a free slot in its block or the slab can give it a bigger one, making ready a span of that block's class if it must. It takes no block and moves no entry. *)
+  let ready_for : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (q : usize) -> (x : k) -> bool
+    requires owns m
+    ensures owns m
+    requires valid m && lent m
+    requires q < 64 * len m.t.bl.slot && on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot q = false && bucket (hash x) m.buckets <= q
+    requires forall (j in bucket (hash x) m.buckets .. q). on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j
+    requires forall (j in 0 .. 64 * len m.t.bl.slot). on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j = false || same (kat m.t.kl.slot m.t.bl.slot m.t.il.slot j) x = false
+    ensures valid m && lent m && m.len = old m.len
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures result ==> vacant m q x
+  (** The empty slot where x, which the map lacks, goes, made ready so a put there cannot fail: room, then ready_for, and once more in a slab twice the size when the slab has no bigger block for x's group. *)
+  let spot_for : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+    requires owns m
+    ensures owns m
+    requires valid m && lent m && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
+    ensures valid m && lent m && m.len = old m.len
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures (match result with | Ok q -> vacant m q x | Err _ -> true)
+  (** Upsert in one search (ADR 0103): x's slot, found = true, when the map has x; otherwise the empty slot where x goes, made ready so the write `e <- y` cannot fail: the table grows, and x's group's block or the slab makes room, here. Its one failure is OutOfMemory, here. *)
+  let entry : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> result Pia.Mem.Map.spot Pia.Mem.Alloc.oom
+    requires owns m
+    ensures owns m
+    requires valid m && lent m
+    ensures valid m && lent m && m.len = old m.len
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures (match result with
+             | Ok e -> (if e.found then at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x else vacant m e.at x)
+             | Err _ -> true)
   (** Moves the value of x's key out and erases its entry. The key must be there, so a second take of it, with no insert between, is a failed precondition: a compile error (ADR 0103). *)
   let take : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> v
     requires owns m
@@ -1002,17 +1037,16 @@ interface SparseHashes = sig
     ensures pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y
     ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures lent m = old (lent m)
-  (** `e <- y` for `let e, inserted = insert m x y0 ?`: writes y as x's value in the slot e found. No entry moves, so every loan is kept (ADR 0103). *)
+  (** `e <- y` for `let e = entry m x ?` or `let e, inserted = insert m x y0 ?`: writes y as x's value at the slot e found or made ready, adding x when it is not there. It never fails: entry made the room first. It replaces no buffer, so every loan is kept, though a put shifts the entries of x's group (ADR 0103). *)
   let put_at : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (@keeps m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> (e : Pia.Mem.Map.spot) -> (y : v) -> unit
     requires owns m
     ensures owns m
-    requires valid m && at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x
-    ensures valid m && m.len = old m.len && len m.t.vl.slot = old (len m.t.vl.slot) && len m.t.kl.slot = old (len m.t.kl.slot)
-    ensures forall (g in 0 .. len m.t.bl.slot). m.t.bl.slot.[g] = old (m.t.bl.slot.[g]) && m.t.il.slot.[g] = old (m.t.il.slot.[g])
+    requires valid m && (at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x || vacant m e.at x)
+    ensures valid m && len m.t.vl.slot = old (len m.t.vl.slot) && len m.t.kl.slot = old (len m.t.kl.slot)
     ensures len m.t.bl.slot = old (len m.t.bl.slot) && len m.t.il.slot = old (len m.t.il.slot)
-    ensures at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x && vat m.t.vl.slot m.t.bl.slot m.t.il.slot e.at = y
-    ensures pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y
-    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures m.len = (if at_key (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) e.at x then old m.len else old m.len + 1)
+    ensures at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x && pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z)
     ensures lent m = old (lent m)
   (** Exchanges two maps' contents, leases, counts and allocators, in O(1) with no allocation. It replaces both maps' buffers, so it ends every loan from either (ADR 0103). *)
   let swap : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (a : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (b : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> unit
@@ -2593,7 +2627,17 @@ let lemma heap_moved (obs : [u64]) (oids : [u32]) (hp : Pia.Mem.Blocks.Blocks.he
    p's group to a bigger block from slab sp when its block is full. It
    writes only in the block it leaves p's group in, which was the group's
    or was free; it leaves every other live block live. *)
-let lodge (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (p : usize) (x : k) (y : t) : result unit Pia.Mem.Alloc.oom
+(* A put of a new key into group g cannot fail: g's block has a free
+   slot, or the slab can give the block one bigger that lodge takes. *)
+let spec roomy (r : region) (bs : [u64]) (ids : [u32]) (sp : Pia.Mem.Slab.slab u8 r) (g : usize) : bool =
+  if g < len bs then
+    (if g < len ids then
+       (if bs.[g] <> 0 && p64 bs.[g] < Pia.Mem.Slab.size ids.[g] then true
+        else Pia.Mem.Slab.ready sp (p64 bs.[g] + 1))
+     else false)
+  else false
+
+let lodge (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (p : usize) (x : k) (y : t) : result unit Pia.Mem.Alloc.oom
   requires sound ks bs ids m && distinct ks bs ids && len vs = len ks
   requires len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap
   requires p < 64 * len bs && on (len ks) bs ids p = false && bucket (hash x) m <= p
@@ -2616,6 +2660,7 @@ let lodge (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (ks : bo
                      && tally bs (len bs) = tally (old bs) (len bs)
                      && (forall (z : k). keyed ks bs ids z = keyed (old ks) (old bs) (old ids) z)
                      && (forall (z : k) (w : t). pairs ks vs bs ids z w = pairs (old ks) (old vs) (old bs) (old ids) z w))
+  ensures (match result with | Ok -> true | Err _ -> roomy (old bs) (old ids) (old sp) (p >> 6) = false)
 = let g = p >> 6 in
   let b = bs.[g] in
   let jj : u64 = p & 63 in
@@ -2657,7 +2702,7 @@ let lodge (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (ks : bo
 
 (* Puts x with value y at p, the empty slot its search ends at, moving
    p's group to a bigger block from the slab when its block is full. *)
-let land (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (p : usize) (x : k) (y : v) : result unit Pia.Mem.Alloc.oom
+let land (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (@keeps m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (p : usize) (x : k) (y : v) : result unit Pia.Mem.Alloc.oom
   requires owns m
   ensures owns m
   requires valid m && lent m
@@ -2672,6 +2717,7 @@ let land (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : typ
            | Ok -> forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z)
            | Err _ -> forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z)
   ensures (match result with | Ok -> pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y && at_key m.t.kl.slot m.t.bl.slot m.t.il.slot p x | Err _ -> true)
+  ensures (match result with | Ok -> true | Err _ -> roomy (old m.t.bl.slot) (old m.t.il.slot) (old m.t.sb.sp) (p >> 6) = false)
 = let ks = m.t.kl.slot in
   let vs = m.t.vl.slot in
   let bs = m.t.bl.slot in
@@ -2980,6 +3026,88 @@ let insert (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : t
             else Err OutOfMemory
           | Err e2 -> Err e2))
 
+(* The empty slot q is where x goes, and a put there cannot fail. *)
+let spec vacant (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type) (va : type) (wa : type) (ua : type) (ca : type) (r : region) (m : flat_sparse_hash_map k v ka va wa ua ca r) (q : usize) (x : k) : bool =
+  if valid m then
+    (if lent m then
+       (if q < 64 * len m.t.bl.slot then
+          (on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot q = false && bucket (hash x) m.buckets <= q
+           && (forall (j in bucket (hash x) m.buckets .. q). on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j)
+           && (forall (j in 0 .. 64 * len m.t.bl.slot). (if on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j then same (kat m.t.kl.slot m.t.bl.slot m.t.il.slot j) x = false else true))
+           && roomy m.t.bl.slot m.t.il.slot m.t.sb.sp (q >> 6))
+        else false)
+     else false)
+  else false
+
+(* A put at q goes into q's group's block when it has a free slot, and
+   otherwise into one a class bigger from the slab: reserve makes sure
+   the slab has one, with no block taken, so nothing moves. *)
+let ready_for (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (q : usize) (x : k) : bool
+  requires owns m
+  ensures owns m
+  requires valid m && lent m
+  requires q < 64 * len m.t.bl.slot && on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot q = false && bucket (hash x) m.buckets <= q
+  requires forall (j in bucket (hash x) m.buckets .. q). on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j
+  requires forall (j in 0 .. 64 * len m.t.bl.slot). on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j = false || same (kat m.t.kl.slot m.t.bl.slot m.t.il.slot j) x = false
+  ensures valid m && lent m && m.len = old m.len
+  ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+  ensures result ==> vacant m q x
+= laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot;
+  (if full_at m.t.bl.slot q then (inside (len m.t.kl.slot) m.t.bl.slot m.t.il.slot q; assert false) else ());
+  let g = q >> 6 in
+  let b = m.t.bl.slot.[g] in
+  let jj : u64 = q & 63 in
+  not_full b jj; pc b;
+  let c0 = popcount b in
+  let c : int{0..63} = c0 in
+  if b <> 0 && c < Pia.Mem.Slab.bsize m.t.il.slot.[g] then true
+  else Pia.Mem.Slab.reserve m.t.sb.sp (c + 1)
+
+(* room, then ready_for; when the slab has no bigger block for x's
+   group, the map moves to a slab twice the size, as insert does, and
+   tries once more. *)
+let spot_for (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (x : k) : result usize Pia.Mem.Alloc.oom
+  requires owns m
+  ensures owns m
+  requires valid m && lent m && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
+  ensures valid m && lent m && m.len = old m.len
+  ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+  ensures (match result with | Ok q -> vacant m q x | Err _ -> true)
+= let q = room m x? in
+  if ready_for m q x then Ok q
+  else if m.t.sb.sp.n > 4194304 then Err OutOfMemory
+  else
+    (match rebuild m m.buckets (2 * m.t.sb.sp.n) with
+     | Ok b ->
+       if b then
+         (let q2 = room m x? in
+          if ready_for m q2 x then Ok q2 else Err OutOfMemory)
+       else Err OutOfMemory
+     | Err e2 -> Err e2)
+
+(* Upsert in one search: x's slot when the map has x, or the empty slot
+   where x goes, made ready first so the write after cannot fail (ADR
+   0103). *)
+let entry (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (x : k) : result Pia.Mem.Map.spot Pia.Mem.Alloc.oom
+  requires owns m
+  ensures owns m
+  requires valid m && lent m
+  ensures valid m && lent m && m.len = old m.len
+  ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+  ensures (match result with
+           | Ok e -> (if e.found then at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x else vacant m e.at x)
+           | Err _ -> true)
+= let p = probe m.t.kl.slot m.t.bl.slot m.t.il.slot m.buckets x in
+  if p < 64 * len m.t.bl.slot && full_at m.t.bl.slot p then
+    (laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot;
+     inside (len m.t.kl.slot) m.t.bl.slot m.t.il.slot p;
+     Ok { at = p; found = true })
+  else
+    ((if p < 64 * len m.t.bl.slot then (laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot) else ());
+     keyed_none m.t.kl.slot m.t.bl.slot m.t.il.slot x;
+     let q = spot_for m x? in
+     Ok { at = q; found = false })
+
 (* Moves the value of x's key out and erases its entry. The key must be
    there, so a second take of it, with no insert between, is a failed
    precondition: a compile error (ADR 0103). *)
@@ -3147,21 +3275,29 @@ let set (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type
   vs.[q] <- y;
   pairs_at m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot at x
 
-(* `e <- y` for `let e, inserted = insert m x y0 ?`: writes y as x's
-   value in the slot e found. No entry moves, so every loan is kept
-   (ADR 0103). *)
+(* `e <- y` for `let e = entry m x ?` or `let e, inserted = insert m x
+   y0 ?`: writes y as x's value at the slot e found, or puts x there
+   when entry made the slot ready, which land then cannot fail at. *)
 let put_at (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (@keeps m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (x : k) (e : Pia.Mem.Map.spot) (y : v) : unit
   requires owns m
   ensures owns m
-  requires valid m && at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x
-  ensures valid m && m.len = old m.len && len m.t.vl.slot = old (len m.t.vl.slot) && len m.t.kl.slot = old (len m.t.kl.slot)
-  ensures forall (g in 0 .. len m.t.bl.slot). m.t.bl.slot.[g] = old (m.t.bl.slot.[g]) && m.t.il.slot.[g] = old (m.t.il.slot.[g])
+  requires valid m && (at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x || vacant m e.at x)
+  ensures valid m && len m.t.vl.slot = old (len m.t.vl.slot) && len m.t.kl.slot = old (len m.t.kl.slot)
   ensures len m.t.bl.slot = old (len m.t.bl.slot) && len m.t.il.slot = old (len m.t.il.slot)
-  ensures at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x && vat m.t.vl.slot m.t.bl.slot m.t.il.slot e.at = y
-  ensures pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y
-  ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+  ensures m.len = (if at_key (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) e.at x then old m.len else old m.len + 1)
+  ensures at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x && pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y
+  ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z)
   ensures lent m = old (lent m)
-= set m x e.at y
+= if e.at < 64 * len m.t.bl.slot && full_at m.t.bl.slot e.at then
+    (laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot;
+     inside (len m.t.kl.slot) m.t.bl.slot m.t.il.slot e.at;
+     keyed_by m.t.kl.slot m.t.bl.slot m.t.il.slot e.at;
+     keyed_same m.t.kl.slot m.t.bl.slot m.t.il.slot;
+     set m x e.at y)
+  else
+    (match land m e.at x y with
+     | Ok -> ()
+     | Err _ -> assert false)
 
 (* Exchanges two maps' contents, leases, counts and allocators, in O(1)
    with no allocation. It replaces both maps' buffers, so it ends every
@@ -3336,6 +3472,20 @@ let check_map_entry (r : region) (m : inout mutable flat_sparse_hash_map u16 u8 
          Pia.Mem.Map.drop rr;
          true)
 
+(* entry on a miss and on a hit, each followed by its write. *)
+let check_map_upsert (r : region) (m : inout mutable flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) : bool
+  requires valid m && lent m && owns m
+  ensures valid m && lent m && owns m
+= match entry m 11 with
+  | Err _ -> false
+  | Ok e ->
+    put_at m 11 e 1;
+    match entry m 11 with
+    | Err _ -> false
+    | Ok f ->
+      put_at m 11 f 2;
+      true
+
 let check_map (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (wm : moved Pia.Mem.Heap.typed u64 r) (um : moved Pia.Mem.Heap.typed u32 r) (cm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
 = let m : mutable flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) = with_capacity<u16, u8> km vm wm um cm 4? in
   let a = contains m 3 in
@@ -3343,6 +3493,7 @@ let check_map (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia
   let w = check_map_put m in
   let x = check_map_take m in
   let y = check_map_entry m in
+  let z = check_map_upsert m in
   free m;
   Ok ()
 
