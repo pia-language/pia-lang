@@ -1,0 +1,103 @@
+(* Importers of Pia.Mem.Vec instantiate its vector at their own types and
+   prove those instances (ADR 0043), from the interface alone: a vector
+   of u16 on the default heap's typed allocator, grown past its first
+   capacity, whose growths give the old buffers back, read, written,
+   popped and freed; and the amortised cost of n pushes (ADR 0062, step
+   4). Each vector takes its allocator by move, and `defer free` gives
+   its buffer back on every way out, an early `?` too.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Vec.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Vec.Vectors
+
+(* Three pushes from a capacity of 1: the second grows to 3, the third
+   fits. Every element stays. *)
+let grows (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready m
+= let v : mutable Pia.Mem.Vec.vec u16 (Pia.Mem.Heap.typed u16 r) = Pia.Mem.Vec.with_capacity<u16> m 1? in
+  defer Pia.Mem.Vec.free v;
+  Pia.Mem.Vec.push v 65535?;
+  Pia.Mem.Vec.push v 0?;
+  assert len v.buf.slot = 3;
+  Pia.Mem.Vec.push v 7?;
+  assert v.len = 3 && len v.buf.slot = 3;
+  assert Pia.Mem.Vec.get v 0 = 65535;
+  assert Pia.Mem.Vec.get v 1 = 0;
+  assert Pia.Mem.Vec.get v 2 = 7;
+  Pia.Mem.Vec.set v 1 9;
+  assert Pia.Mem.Vec.get v 0 = 65535;
+  Pia.Mem.Vec.pop v;
+  assert v.len = 2 && Pia.Mem.Vec.get v 1 = 9;
+  Ok ()
+
+(* A vector with room for none grows on its first push. *)
+let empty (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result u16 Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready m
+= let v : mutable Pia.Mem.Vec.vec u16 (Pia.Mem.Heap.typed u16 r) = Pia.Mem.Vec.with_capacity<u16> m 0? in
+  defer Pia.Mem.Vec.free v;
+  assert v.len = 0;
+  Pia.Mem.Vec.push v 4?;
+  assert v.len = 1 && len v.buf.slot = 1;
+  Ok (Pia.Mem.Vec.get v 0)
+
+(* Vec's amortised cost through its interface (ADR 0062, step 4): a
+   push costs 2 iterations plus what it takes out of the potential
+   `phi`, so the loop keeps `spent iterations + phi` within 3 per push,
+   and `n` pushes cost at most `3n` iterations of their own, however
+   often the vector grows. A push makes at most 31 calls, the heap's
+   take and give included, and may add a span to the heap, which
+   `closing` counts: what ending the heap costs, paid by `free`. Over
+   any Freeing allocator, so it is proved once, over sorts. *)
+let pushes (r : region) (a : type where Pia.Mem.Pool.Freeing a u16 r) (v : inout mutable Pia.Mem.Vec.vec u16 a r) (n : usize) : unit @allow(range_requires)
+  requires Pia.Mem.Vec.valid v && v.len = 0 && len v.buf.slot = 0 && n <= 1000000
+  ensures Pia.Mem.Vec.valid v
+  ensures closing v.alloc <= old (closing v.alloc) + n
+  costs calls <= 32 * n
+  costs iterations <= 3 * n
+= for i in 0 .. n
+    invariant Pia.Mem.Vec.valid v && v.len <= i
+    invariant closing v.alloc <= old (closing v.alloc) + i
+    invariant spent iterations + Pia.Mem.Vec.phi v.len (len v.buf.slot) <= 3 * i
+    invariant spent calls <= 32 * i
+  do
+    (match Pia.Mem.Vec.push v 7 with | Ok () -> () | Err _ -> ())
+  done
+
+(* A vector's life: made, n pushes, freed. Its own sum of the three
+   bounds, 36 + 2 closing m + 33n calls, holds but times out under
+   bit-blasting (#1043), so grow states none yet. *)
+let grow (r : region) (a : type where Pia.Mem.Pool.Freeing a u16 r) (m : moved a) (n : usize) : result unit Pia.Mem.Alloc.oom @allow(range_requires)
+  requires ready m && n <= 1000000
+= let v : mutable Pia.Mem.Vec.vec u16 a r = Pia.Mem.Vec.with_capacity<u16> m 0? in
+  pushes v n;
+  Pia.Mem.Vec.free v;
+  Ok ()
+
+(* The same, on the default heap: an instance of grow's generic proof. *)
+let grow_on_heap (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready m
+= grow m 100
+
+(*
+// CHECK-NOT: failed
+// CHECK: 131 proved, 0 failed, 0 skipped
+*)

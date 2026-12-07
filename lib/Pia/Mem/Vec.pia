@@ -1,35 +1,51 @@
-(* Pia.Mem.Vec: `vec t a r`, a growable vector of `t` that holds its
-   allocator `a` and a buffer `a` lent from the region `r` (ADR 0041,
-   step 5; ADR 0042). C++: std::vector, with an allocator that is part
-   of the value, and every growth fallible.
+(* Pia.Mem.Vec: `vec t a r`, a growable vector of `t` over a freeing
+   allocator `a` (ADR 0041, step 5; ADR 0100, step 3). C++: std::vector,
+   with an allocator that is part of the value, and every growth
+   fallible.
 
-   - `with_capacity` makes an empty vector with room for `n`.
+   - `with_capacity` takes the allocator by move, once (ADR 0100,
+     section 9), and makes an empty vector with room for `n`.
    - `push` appends, growing to twice the capacity plus one when full,
-     and keeps every earlier element. A failed push leaves the vector as
-     it was.
+     and keeps every earlier element. A growth gives the old buffer back
+     to the allocator. A failed push leaves the vector as it was.
    - `get` and `set` read and write an element below `len`.
    - `pop` takes the last element off.
+   - `free` gives the buffer back and ends the allocator; `reclaim` gives
+     the buffer back and hands the allocator back, for the next vector.
+
+   `valid v` is the vector's invariant: its buffer is a live block of
+   its allocator, and its elements hold nothing (ADR 0114: an element
+   that held a block would need a byte allocator to give it back to,
+   which a vector does not have, so `push` and `set` take elements that
+   hold nothing, as every number does). So `free` provably leaks
+   nothing.
 
    Each has a proved cost bound (ADR 0062), so a caller, including code
-   run at compile time, bounds its own: `with_capacity` and `push` call
-   the allocator at most once, and `get`, `set` and `pop` make no calls
-   and run no loop. `push` copies every element when full, which the
-   potential `phi`, `2 len - cap`, pays for: each push costs at most 2
-   iterations plus what it takes out of `phi` (ADR 0062, step 4), so `n`
-   pushes from empty cost at most `2n`, however often they grow.
+   run at compile time (ADR 0097), bounds its own: `with_capacity` makes
+   one call of the allocator, `push` at most three calls (the
+   allocator's `take` and `give` and the copy), and `get`, `set` and
+   `pop` make no calls and run no loop. `push` copies every element when
+   full, which the potential `phi`, `2 len - cap`, pays for: each push
+   costs at most 2 iterations plus what it takes out of `phi` (ADR 0062,
+   step 4), so `n` pushes from empty cost at most `2n`, however often
+   they grow.
 
-   The elements stay where the allocator put them until a growth copies
-   them, and the old buffer lasts as long as its region. A vector of
-   boxes, which moves its elements and checks each slot owns nothing
-   when written over (ADR 0048, section 6), is in tests/verify/vec_boxes.pia;
-   it moves here with drop for boxes (ADR 0046, step 1). *)
+   A vector of boxes, which moves its elements and checks each slot owns
+   nothing when written over (ADR 0048, section 6), is in
+   tests/verify/vec_boxes.pia; it moves here with drop for boxes (ADR
+   0046, step 1). *)
 module Pia.Mem.Vec : Vectors
 
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
 
 interface Vectors = sig
-  (** A vector: its allocator, its buffer, and how many elements it holds. *)
-  let vec = let (t : type) (a : type) (r : region) => type { alloc : a; buf : borrowed(r) mutable [t]; len : usize }
+  (** A vector: its allocator, the block it lent, and how many elements it holds. *)
+  let vec = let (t : type) (a : type) (r : region) => type { alloc : a; buf : Pia.Mem.Pool.lease t r; len : usize }
   (** The potential of `n` elements in a buffer of `c`, which pays for
       the copies: how far past half full it is, `2n - c`, or 0. *)
   let spec phi : (n : usize) -> (c : usize) -> usize
@@ -40,54 +56,106 @@ interface Vectors = sig
   let lemma phi_full : (n : usize) -> unit
     ensures phi n n = n
   let lemma phi_grown : (n : usize) -> unit
-    requires n <= 1000000
+    requires n <= 8388607
     ensures phi (n + 1) (2 * n + 1) = 1
   let lemma phi_step : (n : usize) -> (c : usize) -> unit
     requires n < c
     ensures phi (n + 1) c <= phi n c + 2
-  (** An empty vector with room for `n`, over `m`. *)
-  let with_capacity : (t : type) -> (r : region) -> (a : type where Pia.Mem.Alloc.Allocator a t r) -> (m : a) -> (n : usize) -> result (vec t a r) Pia.Mem.Alloc.oom
-    ensures (match result with | Ok v -> v.len = 0 && len v.buf = n | Err _ -> true)
-    costs alloc <= 1
-    costs calls <= 1
-    costs iterations <= 0
+  (** The first `n` elements of `xs` hold nothing. *)
+  let spec plain : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (n : usize) -> bool
+  (** The vector's invariant: its block is live in its allocator, it holds at most its capacity, and its elements hold nothing. *)
+  let spec valid : (t : type where Pia.Mem.Release.Release t r) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (v : vec t a r) -> bool
+  (** No element is plain of none. *)
+  let lemma plain_none : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> unit
+    ensures plain<t> xs 0
+  (** Elements copied from plain ones are plain. *)
+  let lemma plain_copied : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (ys : [t]) -> (n : usize) -> unit
+    requires plain<t> xs n && n <= len ys
+    requires forall (j in 0 .. n). ys.[j] = xs.[j]
+    ensures plain<t> ys n
+  (** One more element that holds nothing keeps them plain. *)
+  let lemma plain_added : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (n : usize) -> unit
+    requires plain<t> xs n && n < len xs && holding xs.[n] = false
+    ensures plain<t> xs (n + 1)
+  (** Fewer elements stay plain. *)
+  let lemma plain_fewer : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (m : usize) -> unit
+    requires plain<t> xs n && m <= n
+    ensures plain<t> xs m
+  (** An element overwritten by one that holds nothing keeps them plain. *)
+  let lemma plain_set : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (ys : [t]) -> (n : usize) -> (i : usize) -> unit
+    requires plain<t> xs n && i < n && n <= len ys
+    requires forall (j in 0 .. n). j = i || ys.[j] = xs.[j]
+    requires holding ys.[i] = false
+    ensures plain<t> ys n
+  (** Copies `src`'s first `n` elements into `dst` and writes `x` after them. *)
+  let fill : (t : type) -> (dst : inout mutable [t]) -> (src : [t]) -> (n : usize) -> (x : t) -> unit
+    requires n <= len src && n < len dst
+    ensures len dst = old (len dst)
+    ensures forall (j in 0 .. n). dst.[j] = src.[j]
+    ensures dst.[n] = x
+    costs calls <= 0
+    costs iterations <= n
+  (** An empty vector with room for `n`, over `m`, which it keeps until `free`. On failure it ends `m`. *)
+  let with_capacity : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (m : moved a) -> (n : usize) -> result (vec t a r) Pia.Mem.Alloc.oom
+    requires ready m
+    ensures (match result with | Ok v -> valid v && v.len = 0 && len v.buf.slot = n && closing v.alloc <= closing m + 1 | Err _ -> true)
+    costs calls <= 23 + closing m
+    costs iterations <= 1 + closing m
   (** Appends `x`. The earlier elements stay, and with room the buffer
-      does too. It fails only when full, and then nothing changes. *)
-  let push : (t : type) -> (r : region) -> (a : type where Pia.Mem.Alloc.Allocator a t r) -> (v : inout mutable vec t a r) -> (x : t) -> result unit Pia.Mem.Alloc.oom
-    requires v.len <= len v.buf
-    ensures v.len <= len v.buf
+      does too. A growth gives the old buffer back. It fails only when
+      full, and then nothing changes. *)
+  let push : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : inout mutable vec t a r) -> (x : t) -> result unit Pia.Mem.Alloc.oom
+    requires valid v && holding x = false
+    ensures valid v
     ensures (match result with
-             | Ok () -> v.len = old v.len + 1 && v.buf.[old v.len] = x
-             | Err _ -> v.len = old v.len && old v.len = old (len v.buf))
-    ensures forall (i in 0 .. old v.len). v.buf.[i] = old (v.buf.[i])
-    ensures old v.len < old (len v.buf) ==> len v.buf = old (len v.buf)
-    ensures phi v.len (len v.buf) <= phi (old v.len) (old (len v.buf)) + 2
-    costs alloc <= 1
-    costs calls <= 1
-    costs iterations <= 2 + phi (old v.len) (old (len v.buf)) - phi v.len (len v.buf)
+             | Ok () -> v.len = old v.len + 1 && v.buf.slot.[old v.len] = x
+             | Err _ -> v.len = old v.len && old v.len = old (len v.buf.slot))
+    ensures forall (i in 0 .. old v.len). v.buf.slot.[i] = old (v.buf.slot.[i])
+    ensures old v.len < old (len v.buf.slot) ==> len v.buf.slot = old (len v.buf.slot)
+    ensures (match result with | Ok () -> old v.len = old (len v.buf.slot) ==> len v.buf.slot = 2 * old v.len + 1 | Err _ -> len v.buf.slot = old (len v.buf.slot))
+    ensures phi v.len (len v.buf.slot) <= phi (old v.len) (old (len v.buf.slot)) + 2
+    ensures closing v.alloc <= old (closing v.alloc) + 1
+    costs calls <= 31
+    costs iterations <= 2 + phi (old v.len) (old (len v.buf.slot)) - phi v.len (len v.buf.slot)
   (** Element `i`. *)
-  let get : (t : type) -> (r : region) -> (a : type) -> (v : borrowed vec t a r) -> (i : usize) -> t
-    requires v.len <= len v.buf && i < v.len
-    ensures result = v.buf.[i]
+  let get : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : borrowed vec t a r) -> (i : usize) -> t
+    requires valid v && i < v.len
+    ensures result = v.buf.slot.[i]
     costs calls <= 0
     costs iterations <= 0
   (** Writes element `i`. *)
-  let set : (t : type) -> (r : region) -> (a : type) -> (v : inout mutable vec t a r) -> (i : usize) -> (x : t) -> unit
-    requires v.len <= len v.buf && i < v.len
-    ensures v.len = old v.len && len v.buf = old (len v.buf) && v.buf.[i] = x
-    ensures forall (j in 0 .. v.len). j = i || v.buf.[j] = old (v.buf.[j])
+  let set : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : inout mutable vec t a r) -> (i : usize) -> (x : t) -> unit
+    requires valid v && i < v.len && holding x = false
+    ensures valid v
+    ensures v.len = old v.len && len v.buf.slot = old (len v.buf.slot) && v.buf.slot.[i] = x
+    ensures forall (j in 0 .. v.len). j = i || v.buf.slot.[j] = old (v.buf.slot.[j])
+    ensures closing v.alloc = old (closing v.alloc)
     costs calls <= 0
     costs iterations <= 0
   (** Takes off the last element; the others stay. *)
-  let pop : (t : type) -> (r : region) -> (a : type) -> (v : inout mutable vec t a r) -> unit
-    requires v.len <= len v.buf && v.len > 0
-    ensures v.len = old v.len - 1 && v.len <= len v.buf
-    ensures forall (j in 0 .. v.len). v.buf.[j] = old (v.buf.[j])
+  let pop : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : inout mutable vec t a r) -> unit
+    requires valid v && v.len > 0
+    ensures valid v
+    ensures v.len = old v.len - 1 && len v.buf.slot = old (len v.buf.slot)
+    ensures forall (j in 0 .. v.len). v.buf.slot.[j] = old (v.buf.slot.[j])
+    ensures closing v.alloc = old (closing v.alloc)
     costs calls <= 0
     costs iterations <= 0
+  (** Gives the buffer back, as free does, and hands the allocator back, ready, for the next with_capacity: a program that makes and frees many vectors makes its heap once. *)
+  let reclaim : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : moved vec t a r) -> borrowed(r) a
+    requires valid v
+    ensures ready result && owner result = owner v.alloc && closing result = closing v.alloc
+    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks result) c = (c <> v.buf.i && Pia.Mem.Blocks.Blocks.live (blocks v.alloc) c)
+    costs calls <= 9
+    costs iterations <= 0
+  (** Gives the buffer back to the allocator and ends it. *)
+  let free : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : moved vec t a r) -> unit
+    requires valid v
+    costs calls <= 10 + closing v.alloc
+    costs iterations <= closing v.alloc
 end
 
-let vec = let (t : type) (a : type) (r : region) => type { alloc : a; buf : borrowed(r) mutable [t]; len : usize }
+let vec = let (t : type) (a : type) (r : region) => type { alloc : a; buf : Pia.Mem.Pool.lease t r; len : usize }
 
 let spec phi (n : usize) (c : usize) : usize @opaque
 = if n <= c then (if c - n <= n then n - (c - n) else 0) else 0
@@ -108,83 +176,163 @@ let lemma phi_step (n : usize) (c : usize) : unit
   with phi
 = ()
 
-let with_capacity (t : type) (r : region) (a : type where Pia.Mem.Alloc.Allocator a t r) (m : a) (n : usize) : result (vec t a r) Pia.Mem.Alloc.oom
-  ensures (match result with | Ok v -> v.len = 0 && len v.buf = n | Err _ -> true)
-  costs alloc <= 1
-  costs calls <= 1
-  costs iterations <= 0
-= let mm : mutable a = m in
-  let b = alloc mm n? in
-  Ok { alloc = mm; buf = b; len = 0 }
+(* Opaque, so the quantifier stays inside the lemmas below: the
+   vector's own goals, and its importers', see `plain` as a fact. *)
+let spec plain (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) : bool @opaque
+= if n <= len xs then (forall (j in 0 .. n). holding xs.[j] = false) else false
 
-let push (t : type) (r : region) (a : type where Pia.Mem.Alloc.Allocator a t r) (v : inout mutable vec t a r) (x : t) : result unit Pia.Mem.Alloc.oom
-  requires v.len <= len v.buf
-  ensures v.len <= len v.buf
-  ensures (match result with
-           | Ok () -> v.len = old v.len + 1 && v.buf.[old v.len] = x
-           | Err _ -> v.len = old v.len && old v.len = old (len v.buf))
-  ensures forall (i in 0 .. old v.len). v.buf.[i] = old (v.buf.[i])
-  ensures old v.len < old (len v.buf) ==> len v.buf = old (len v.buf)
-  ensures phi v.len (len v.buf) <= phi (old v.len) (old (len v.buf)) + 2
-  costs alloc <= 1
-  costs calls <= 1
-  costs iterations <= 2 + phi (old v.len) (old (len v.buf)) - phi v.len (len v.buf)
-= if v.len = len v.buf then
-    (let cap = len v.buf in
-     if cap > 1000000 then Err OutOfMemory
-     else
-       (let nb = alloc v.alloc (2 * cap + 1)? in
-        let old_buf = v.buf in
-        for i in 0 .. v.len
-          invariant forall (j in 0 .. i). nb.[j] = old_buf.[j]
-          invariant spent iterations <= i && spent alloc <= 1 && spent calls <= 1
-        do nb.[i] <- old_buf.[i] done;
-        phi_full v.len;
-        phi_grown v.len;
-        nb.[v.len] <- x;
-        v.buf <- nb;
-        v.len <- v.len + 1;
-        assert phi v.len (len v.buf) = 1 && spent iterations < v.len;
-        Ok ()))
+let spec valid (t : type where Pia.Mem.Release.Release t r) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (v : vec t a r) : bool
+= ready v.alloc && v.buf.owner = owner v.alloc && Pia.Mem.Blocks.Blocks.live (blocks v.alloc) v.buf.i
+  && v.len <= len v.buf.slot && len v.buf.slot <= 16777215
+  && plain<t> v.buf.slot v.len
+
+let lemma plain_none (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) : unit
+  ensures plain<t> xs 0
+  with plain
+= ()
+
+let lemma plain_copied (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (ys : [t]) (n : usize) : unit
+  requires plain<t> xs n && n <= len ys
+  requires forall (j in 0 .. n). ys.[j] = xs.[j]
+  ensures plain<t> ys n
+  with plain
+= ()
+
+let lemma plain_added (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) : unit
+  requires plain<t> xs n && n < len xs && holding xs.[n] = false
+  ensures plain<t> xs (n + 1)
+  with plain
+= ()
+
+let lemma plain_fewer (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) (m : usize) : unit
+  requires plain<t> xs n && m <= n
+  ensures plain<t> xs m
+  with plain
+= ()
+
+let lemma plain_set (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (ys : [t]) (n : usize) (i : usize) : unit
+  requires plain<t> xs n && i < n && n <= len ys
+  requires forall (j in 0 .. n). j = i || ys.[j] = xs.[j]
+  requires holding ys.[i] = false
+  ensures plain<t> ys n
+  with plain
+= ()
+
+let fill (t : type) (dst : inout mutable [t]) (src : [t]) (n : usize) (x : t) : unit
+  requires n <= len src && n < len dst
+  ensures len dst = old (len dst)
+  ensures forall (j in 0 .. n). dst.[j] = src.[j]
+  ensures dst.[n] = x
+  costs calls <= 0
+  costs iterations <= n
+= for i in 0 .. n
+    invariant len dst = old (len dst)
+    invariant forall (j in 0 .. i). dst.[j] = src.[j]
+    invariant spent iterations <= i && spent calls = 0
+  do dst.[i] <- src.[i] done;
+  dst.[n] <- x
+
+let with_capacity (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (m : moved a) (n : usize) : result (vec t a r) Pia.Mem.Alloc.oom
+  requires ready m
+  ensures (match result with | Ok v -> valid v && v.len = 0 && len v.buf.slot = n && closing v.alloc <= closing m + 1 | Err _ -> true)
+  costs calls <= 23 + closing m
+  costs iterations <= 1 + closing m
+= if n > 16777215 then (close m; Err OutOfMemory)
   else
-    (let b = v.buf in
-     phi_step v.len (len b);
-     b.[v.len] <- x;
-     v.len <- v.len + 1;
+    (let mm : mutable a = m in
+     match take mm n with
+     | Err e -> (close mm; Err e)
+     | Ok b -> (plain_none<t> b.slot; Ok { alloc = mm; buf = b; len = 0 }))
+
+let push (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (v : inout mutable vec t a r) (x : t) : result unit Pia.Mem.Alloc.oom
+  requires valid v && holding x = false
+  ensures valid v
+  ensures (match result with
+           | Ok () -> v.len = old v.len + 1 && v.buf.slot.[old v.len] = x
+           | Err _ -> v.len = old v.len && old v.len = old (len v.buf.slot))
+  ensures forall (i in 0 .. old v.len). v.buf.slot.[i] = old (v.buf.slot.[i])
+  ensures old v.len < old (len v.buf.slot) ==> len v.buf.slot = old (len v.buf.slot)
+  ensures (match result with | Ok () -> old v.len = old (len v.buf.slot) ==> len v.buf.slot = 2 * old v.len + 1 | Err _ -> len v.buf.slot = old (len v.buf.slot))
+  ensures phi v.len (len v.buf.slot) <= phi (old v.len) (old (len v.buf.slot)) + 2
+  ensures closing v.alloc <= old (closing v.alloc) + 1
+  costs calls <= 31
+  costs iterations <= 2 + phi (old v.len) (old (len v.buf.slot)) - phi v.len (len v.buf.slot)
+= if v.len = len v.buf.slot then
+    (if v.len > 8388607 then Err OutOfMemory
+     else
+       (match v with
+       | { alloc = a0; buf = b0; len = n } ->
+         let m : mutable a = a0 in
+         match take m (2 * n + 1) with
+         | Err e -> (v <- { alloc = m; buf = b0; len = n }; Err e)
+         | Ok b1 ->
+           let nb : mutable Pia.Mem.Pool.lease t r = b1 in
+           fill nb.slot b0.slot n x;
+           plain_copied<t> b0.slot nb.slot n;
+           plain_added<t> nb.slot n;
+           phi_full n;
+           phi_grown n;
+           give m b0;
+           v <- { alloc = m; buf = nb; len = n + 1 };
+           Ok ()))
+  else
+    (let b = v.buf.slot in
+     let n = v.len in
+     phi_step n (len b);
+     b.[n] <- x;
+     plain_copied<t> (old v.buf.slot) b n;
+     plain_added<t> b n;
+     v.len <- n + 1;
      Ok ())
 
-let get (t : type) (r : region) (a : type) (v : borrowed vec t a r) (i : usize) : t
-  requires v.len <= len v.buf && i < v.len
-  ensures result = v.buf.[i]
+let get (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (v : borrowed vec t a r) (i : usize) : t
+  requires valid v && i < v.len
+  ensures result = v.buf.slot.[i]
   costs calls <= 0
   costs iterations <= 0
-= v.buf.[i]
+= v.buf.slot.[i]
 
-let set (t : type) (r : region) (a : type) (v : inout mutable vec t a r) (i : usize) (x : t) : unit
-  requires v.len <= len v.buf && i < v.len
-  ensures v.len = old v.len && len v.buf = old (len v.buf) && v.buf.[i] = x
-  ensures forall (j in 0 .. v.len). j = i || v.buf.[j] = old (v.buf.[j])
+let set (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (v : inout mutable vec t a r) (i : usize) (x : t) : unit
+  requires valid v && i < v.len && holding x = false
+  ensures valid v
+  ensures v.len = old v.len && len v.buf.slot = old (len v.buf.slot) && v.buf.slot.[i] = x
+  ensures forall (j in 0 .. v.len). j = i || v.buf.slot.[j] = old (v.buf.slot.[j])
+  ensures closing v.alloc = old (closing v.alloc)
   costs calls <= 0
   costs iterations <= 0
-= (let b = v.buf in b.[i] <- x)
+= let b = v.buf.slot in
+  b.[i] <- x;
+  plain_set<t> (old v.buf.slot) b v.len i
 
-let pop (t : type) (r : region) (a : type) (v : inout mutable vec t a r) : unit
-  requires v.len <= len v.buf && v.len > 0
-  ensures v.len = old v.len - 1 && v.len <= len v.buf
-  ensures forall (j in 0 .. v.len). v.buf.[j] = old (v.buf.[j])
+let pop (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (v : inout mutable vec t a r) : unit
+  requires valid v && v.len > 0
+  ensures valid v
+  ensures v.len = old v.len - 1 && len v.buf.slot = old (len v.buf.slot)
+  ensures forall (j in 0 .. v.len). v.buf.slot.[j] = old (v.buf.slot.[j])
+  ensures closing v.alloc = old (closing v.alloc)
   costs calls <= 0
   costs iterations <= 0
-= v.len <- v.len - 1
+= plain_fewer<t> v.buf.slot v.len (v.len - 1);
+  v.len <- v.len - 1
 
-(* The instances this module proves, at u8 over a bump: a generic over a
-   record is proved at each instance (ADR 0043), and importers prove
-   their own. *)
-let checks (mem : borrowed mutable [u8]) : result u8 Pia.Mem.Alloc.oom =
-  let m : Pia.Mem.Alloc.bump u8 = { mem = mem; used = 0 } in
-  let v : mutable vec u8 (Pia.Mem.Alloc.bump u8) = with_capacity<u8> m 1? in
-  push v 7?;
-  push v 9?;
-  set v 0 3;
-  let x = get v 1 in
-  pop v;
-  Ok (get v 0 + x / 2)
+let free (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (v : moved vec t a r) : unit
+  requires valid v
+  costs calls <= 10 + closing v.alloc
+  costs iterations <= closing v.alloc
+= match v with
+  | { alloc = a0; buf = b; len = _ } ->
+    let m : mutable a = a0 in
+    give m b;
+    close m
+
+let reclaim (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (v : moved vec t a r) : borrowed(r) a
+  requires valid v
+  ensures ready result && owner result = owner v.alloc && closing result = closing v.alloc
+  ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks result) c = (c <> v.buf.i && Pia.Mem.Blocks.Blocks.live (blocks v.alloc) c)
+  costs calls <= 9
+  costs iterations <= 0
+= match v with
+  | { alloc = a0; buf = b; len = _ } ->
+    let m : mutable a = a0 in
+    give m b;
+    m
