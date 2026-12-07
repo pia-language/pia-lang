@@ -239,7 +239,7 @@ This matters most for code LLVM cannot see into: a callee's contract that rules 
 
 ## Accesses that never meet
 
-Two accesses of one buffer that the proof shows never touch the same element get alias scopes, so LLVM need not check at run time that they overlap (#807). `noalias` on parameters (above) covers buffers passed apart; this covers the parts of one buffer, such as two rows of a matrix. When piac compiles at `-O1` and above, the verifier makes a probe for each pair of loads and stores of a buffer parameter, one of them a store, whose indices are computed from the parameters and the variables of the plain `for` loops around them: a function with the parameters, each access's loop variables, the `requires`, the loops' bounds, and the one goal that the two indices differ. Accesses at the same index, a load and the store back to its element, are one class and share a scope. The Presburger stage proves the linear probes; the rest go to Z3's int-blasting solver, then the bit-blaster, on a budget of 200,000 of Z3's resource units each. Like the arm probes above, a probe is not a goal: `--verify` asks none, one that fails costs a fact and never an error, and one whose query was given an `assume`, a theory axiom or the contract of an extern or of a lowering not proved is not asked. `--verify-stats` prints them on a line of their own, `verify-stats-accesses: probes=3 disjoint=2 cost=73878`.
+Two accesses of one buffer that the proof shows never touch the same element get alias scopes, so LLVM need not check at run time that they overlap (#807). `noalias` on parameters (above) covers buffers passed apart; this covers the parts of one buffer, such as two rows of a matrix. When piac compiles at `-O1` and above, the verifier makes a probe for each pair of loads and stores of a buffer parameter, one of them a store, whose indices are computed from the parameters and the variables of the plain `for` loops around them: a function with the parameters, each access's loop variables, the `requires`, the loops' bounds, and the one goal that the two indices differ. Accesses at the same index, a load and the store back to its element, are one class and share a scope. The Presburger stage proves the linear probes; the rest go to Z3's int-blasting solver, then the bit-blaster, on a budget of 200,000 of Z3's resource units each. Like the arm probes above, a probe is not a goal: `--verify` asks none, one that fails costs a fact and never an error, and one whose query was given an `assume`, a theory axiom or the contract of an extern or of a lowering not proved is not asked. `--verify-stats` prints them on a line of their own, `verify-stats-accesses: probes=9 disjoint=2 loops=3 independent=3 cost=203918`, with the loop probes below.
 
 Each pair shown apart is a `disjoint` fact ([ADR 0098](adr/0098-optimising-from-proved-facts.md)), listed in `pia.resolved_facts` with its probe's goals, and rests on nothing else: the probe assumed only the `requires`, as every fact proved in the function does. Codegen gives each class of accesses an alias scope and the `noalias` scopes of the classes it never meets, and declares each scope at the function's entry with `llvm.experimental.noalias.scope.decl`, as LLVM's inliner does for C's `restrict`: inlined into a loop, the scopes are declared again in each iteration, so they hold within one call, which is what the probe showed. Here the store to row `i` and the load from row `k` never meet, since `k < i`, and LLVM vectorises the loop with no `vector.memcheck` (`tests/codegen/disjoint_accesses.pia`):
 
@@ -253,7 +253,25 @@ let eliminate (a : inout mutable [f32]) (n : usize) (k : usize) (i : usize) (f :
   done
 ```
 
-With `k <= i` the rows may be one, the probe finds that they meet, and LLVM checks at run time as before. A loop nest that MLIR's affine path takes (above) is analysed there already; this matters for subscripts it cannot read, such as a loop variable times a parameter, and for loops LLVM vectorises.
+With `k <= i` the rows may be one, and the probe finds that they meet; the loop is still independent (below). A loop nest that MLIR's affine path takes (above) is analysed there already; this matters for subscripts it cannot read, such as a loop variable times a parameter, and for loops LLVM vectorises.
+
+## Loops whose iterations never meet
+
+A loop no two iterations of which touch one element, one of them writing it, is an `independent` fact, and LLVM is told so with `llvm.loop.parallel_accesses` (#806). The probes are the ones above, asked of each loop whose loads and stores they can all model: for each pair of the loop's accesses of one buffer, one a store, a store with itself included, at two iterations of the loop that differ, with the loops around it at the same iterations for both and the loops inside it at any. A loop whose probes all hold is independent; one with more pairs than its share of the probe budget asks none. A loop that touches more than one buffer is independent only if each buffer it writes is also proved apart from the others (`apart`, above), and its fact rests on those goals too. Codegen puts each of the loop's loads and stores in an access group, which the loop names, so LLVM vectorises it without showing itself that the iterations do not depend on each other, and need not check that at run time.
+
+This covers subscripts that neither MLIR's affine path nor LLVM can read, a loop variable times a parameter: scaling one column of a square matrix steps through it by `n`, and on AVX-512 LLVM now vectorises it with gathers and scatters (`tests/codegen/independent_loops.pia`):
+
+```ocaml
+let scale_col (a : inout mutable [f32]) (n : usize) (c : usize) (f : f32) : unit
+  requires n > 0 && c < n && len a = n * n
+= for j in 0 .. n
+    invariant len a = n * n
+  do
+    a.[j * n + c] <- a.[j * n + c] * f
+  done
+```
+
+A loop that reads the element the next iteration writes, `a.[i] <- a.[i + 1]`, has no fact.
 
 ## Foreign functions
 

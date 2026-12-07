@@ -299,6 +299,9 @@ affine::AffineForOp toAffine(mlir::scf::ForOp root, mlir::func::FuncOp f,
     auto next = affine::AffineForOp::create(
         rewriter, loop.getLoc(), lo.operands(), lo.map(lb), hi.operands(),
         hi.map(ub), 1, loop.getInitArgs());
+    // A loop proved independent (#806) keeps its parallel accesses.
+    if (auto a = loop->getAttr(mlir::LLVM::getLoopAnnotationAttrName()))
+      next->setAttr(mlir::LLVM::getLoopAnnotationAttrName(), a);
     mlir::Block *body = next.getBody();
     if (!body->empty())
       rewriter.eraseOp(body->getTerminator());
@@ -567,6 +570,8 @@ void lowerNests(mlir::func::FuncOp f, mlir::RewriterBase &rewriter) {
     });
     if (vector || loop->hasAttr(kTail))
       next->setAttr(mlir::LLVM::getLoopAnnotationAttrName(), no);
+    else if (auto a = loop->getAttr(mlir::LLVM::getLoopAnnotationAttrName()))
+      next->setAttr(mlir::LLVM::getLoopAnnotationAttrName(), a);
     rewriter.replaceOp(loop, next.getResults());
   }
 }

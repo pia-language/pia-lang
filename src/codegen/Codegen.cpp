@@ -713,6 +713,9 @@ constexpr llvm::StringLiteral kFact = "pia.fact";
 // (settleAliases).
 constexpr llvm::StringLiteral kAliasScopes = "pia.alias_scopes";
 constexpr llvm::StringLiteral kNoAliasScopes = "pia.noalias_scopes";
+// A load's or store's access groups, one for each loop around it whose
+// `independent` fact was kept (#806), carried the same way.
+constexpr llvm::StringLiteral kAccessGroups = "pia.access_groups";
 // On a function, the fewest elements each argument's `requires` asks its
 // buffer to have (#679), 0 for none.
 constexpr llvm::StringLiteral kMinLength = "pia.min_len";
@@ -1017,15 +1020,16 @@ Value arrayPointer(OpBuilder &b, Location loc, Value array) {
 // LLVM load or store the lowering makes from it, which keeps the location
 // through the affine and vector passes too (settleAliases).
 Location withScopes(mlir::Operation *op, Location at) {
-  auto scopes = op->getAttrOfType<mlir::ArrayAttr>(kAliasScopes);
-  auto noalias = op->getAttrOfType<mlir::ArrayAttr>(kNoAliasScopes);
-  if (!scopes || !noalias)
+  llvm::SmallVector<mlir::NamedAttribute> carried;
+  for (llvm::StringRef name : {kAliasScopes, kNoAliasScopes, kAccessGroups})
+    if (auto a = op->getAttrOfType<mlir::ArrayAttr>(name))
+      carried.push_back(mlir::NamedAttribute(
+          mlir::StringAttr::get(op->getContext(), name), a));
+  if (carried.empty())
     return at;
-  mlir::Builder b(op->getContext());
   return mlir::FusedLoc::get(
       op->getContext(), {at},
-      b.getDictionaryAttr({b.getNamedAttr(kAliasScopes, scopes),
-                           b.getNamedAttr(kNoAliasScopes, noalias)}));
+      mlir::DictionaryAttr::get(op->getContext(), carried));
 }
 
 struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
@@ -4538,6 +4542,9 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
     resolved.push_back(b.getDictionaryAttr(e));
   };
 
+  // The goals each kept `apart` fact rests on, for `independent` below.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Attribute>>
+      apartGoals;
   // The overlap goals each function's `pia.apart` rests on, at every call
   // of it in the module, by the name IRGen gave both.
   llvm::StringMap<llvm::SmallVector<mlir::Operation *>> overlaps;
@@ -4596,6 +4603,8 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
                unsigned(i));
     if (!keeps(c))
       fn->removeAttr("pia.apart");
+    else
+      apartGoals[fn.getOperation()] = ids;
     fn->removeAttr("pia.apart_name");
   }
   ctx->getOrLoadDialect<mlir::LLVM::LLVMDialect>();
@@ -4651,6 +4660,76 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
       make<mlir::LLVM::NoAliasScopeDeclOp>(at, fn.getLoc(), scope);
     }
   }
+  // `independent` (#806): a loop no two iterations of which touch one
+  // element of a buffer, one of them writing it, by its probes. When it
+  // touches more than one buffer, each buffer it writes must also be
+  // proved apart from the others (`apart`, above), and the fact rests on
+  // those goals too. Each of its loads and stores joins an access group,
+  // which the loop names in `llvm.loop.parallel_accesses`, so LLVM
+  // vectorises it with no check that its iterations depend on each other.
+  for (auto fn : module.getOps<mlir::func::FuncOp>()) {
+    auto loops = fn->getAttrOfType<mlir::ArrayAttr>("pia.independent");
+    if (!loops)
+      continue;
+    fn->removeAttr("pia.independent");
+    llvm::DenseMap<int64_t, mlir::scf::ForOp> byTag;
+    fn.walk([&](mlir::scf::ForOp l) {
+      if (auto t = l->getAttrOfType<mlir::IntegerAttr>("pia.loop"))
+        byTag[t.getInt()] = l;
+    });
+    // The buffers proved apart, by argument, after the `apart` step.
+    llvm::SmallDenseSet<int64_t> apartArgs;
+    if (auto marks = fn->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.apart"))
+      for (int64_t i : marks.asArrayRef().drop_front())
+        apartArgs.insert(i);
+    for (auto e : loops.getAsRange<mlir::DictionaryAttr>()) {
+      mlir::scf::ForOp l =
+          byTag.lookup(e.getAs<mlir::IntegerAttr>("loop").getInt());
+      if (!l)
+        continue;
+      llvm::SmallVector<mlir::Operation *> accesses;
+      llvm::SetVector<Value> buffers, written;
+      l.getBody()->walk([&](mlir::Operation *op) {
+        if (auto load = mlir::dyn_cast<LoadOp>(op)) {
+          accesses.push_back(op);
+          buffers.insert(load.getBuffer());
+        } else if (auto store = mlir::dyn_cast<StoreOp>(op)) {
+          accesses.push_back(op);
+          buffers.insert(store.getBuffer());
+          written.insert(store.getBuffer());
+        }
+      });
+      llvm::SmallVector<mlir::Attribute> ids(
+          e.getAs<mlir::ArrayAttr>("goals").getValue());
+      Class c = Class::Proved;
+      if (buffers.size() > 1) {
+        for (Value w : written) {
+          auto arg = mlir::dyn_cast<mlir::BlockArgument>(w);
+          if (!arg || !apartArgs.contains(arg.getArgNumber()))
+            c = Class::Unproved;
+        }
+        // And on what `apart` rests on: the overlap goals at the calls.
+        auto rest = apartGoals.lookup(fn.getOperation());
+        ids.append(rest.begin(), rest.end());
+      }
+      record("independent", c, {}, ids, l.getLoc(), fn, std::nullopt);
+      if (!keeps(c))
+        continue;
+      auto group = mlir::LLVM::AccessGroupAttr::get(ctx);
+      for (mlir::Operation *op : accesses) {
+        llvm::SmallVector<mlir::Attribute> groups;
+        if (auto old = op->getAttrOfType<mlir::ArrayAttr>(kAccessGroups))
+          groups.append(old.begin(), old.end());
+        groups.push_back(group);
+        op->setAttr(kAccessGroups, b.getArrayAttr(groups));
+      }
+      l->setAttr(mlir::LLVM::getLoopAnnotationAttrName(),
+                 mlir::LLVM::LoopAnnotationAttr::get(ctx, {}, {}, {}, {}, {},
+                                                     {}, {}, {}, {}, {}, {}, {},
+                                                     {}, 0, {}, {}, {group}));
+    }
+  }
+  module.walk([](mlir::Operation *op) { op->removeAttr("pia.loop"); });
   module.walk([](mlir::Operation *op) { op->removeAttr("pia.access"); });
 
   // The calls of each function in this module, for `assume` below.
@@ -5018,7 +5097,8 @@ static void settleAliases(mlir::ModuleOp module) {
         fused
             ? mlir::dyn_cast_or_null<mlir::DictionaryAttr>(fused.getMetadata())
             : nullptr;
-    if (!d || !d.get(kAliasScopes) || fused.getLocations().size() != 1)
+    if (!d || fused.getLocations().size() != 1 ||
+        !(d.get(kAliasScopes) || d.get(kAccessGroups)))
       return nullptr;
     return d;
   };
@@ -5028,8 +5108,15 @@ static void settleAliases(mlir::ModuleOp module) {
     if (!d)
       return;
     any = true;
-    op.setAliasScopes(d.getAs<mlir::ArrayAttr>(kAliasScopes));
-    op.setNoAliasScopes(d.getAs<mlir::ArrayAttr>(kNoAliasScopes));
+    if (auto scopes = d.getAs<mlir::ArrayAttr>(kAliasScopes)) {
+      op.setAliasScopes(scopes);
+      op.setNoAliasScopes(d.getAs<mlir::ArrayAttr>(kNoAliasScopes));
+    }
+  });
+  module.walk([&](mlir::LLVM::AccessGroupOpInterface op) {
+    if (mlir::DictionaryAttr d = scopesIn(op->getLoc()))
+      if (auto groups = d.getAs<mlir::ArrayAttr>(kAccessGroups))
+        op.setAccessGroups(groups);
   });
   module.walk(
       [&](mlir::Operation *op) { any = any || scopesIn(op->getLoc()); });
