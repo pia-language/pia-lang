@@ -767,6 +767,82 @@ interface SparseHashes = sig
     requires Pia.Mem.Blocks.Blocks.live hp nid = false && g < len obs && len oids = len obs && obs.[g] <> 0 && oids.[g] = d
     ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live hp c && free_of obs oids c ==> Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.give (Pia.Mem.Blocks.Blocks.take hp nid) d) c && c <> nid
     ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.give (Pia.Mem.Blocks.Blocks.take hp nid) d) c ==> Pia.Mem.Blocks.Blocks.live hp c || c = nid
+  (** x's key is paired with y as in the second table, or is x with y: what putting x with y does. *)
+  let spec put_pairs : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (x : k) -> (y : t) -> bool
+  (** The second table's pairs but x's: what taking x out does. *)
+  let spec cut_pairs : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (x : k) -> bool
+  (** The second table's pairs, with x's value now y: what writing x's value does. *)
+  let spec set_pairs : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (x : k) -> (y : t) -> bool
+  (** A table pairs as itself. *)
+  let lemma same_pairs_refl : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks
+    ensures same_pairs ks vs bs ids ks vs bs ids
+  (** same_pairs chains. *)
+  let lemma same_pairs_trans : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (ks3 : [k]) -> (vs3 : [t]) -> (bs3 : [u64]) -> (ids3 : [u32]) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 && len bs3 <= 1099511627776 && len vs3 = len ks3
+    requires same_pairs ks vs bs ids ks2 vs2 bs2 ids2 && same_pairs ks2 vs2 bs2 ids2 ks3 vs3 bs3 ids3
+    ensures same_pairs ks vs bs ids ks3 vs3 bs3 ids3
+  (** The pairs of two tables, stated whole, are the same. *)
+  let lemma same_pairs_intro : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
+    requires forall (z : k) (w : t). pairs ks vs bs ids z w = pairs ks2 vs2 bs2 ids2 z w
+    ensures same_pairs ks vs bs ids ks2 vs2 bs2 ids2
+  (** A put, stated whole. *)
+  let lemma put_pairs_intro : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (x : k) -> (y : t) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
+    requires forall (z : k) (w : t). pairs ks vs bs ids z w = (pairs ks2 vs2 bs2 ids2 z w || (same x z && w = y))
+    ensures put_pairs ks vs bs ids ks2 vs2 bs2 ids2 x y
+  (** A put after a step that kept the pairs. *)
+  let lemma put_after : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (ks3 : [k]) -> (vs3 : [t]) -> (bs3 : [u64]) -> (ids3 : [u32]) -> (x : k) -> (y : t) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 && len bs3 <= 1099511627776 && len vs3 = len ks3
+    requires put_pairs ks vs bs ids ks2 vs2 bs2 ids2 x y && same_pairs ks2 vs2 bs2 ids2 ks3 vs3 bs3 ids3
+    ensures put_pairs ks vs bs ids ks3 vs3 bs3 ids3 x y
+  (** A cut of a key the same as x is a cut of x. *)
+  let lemma cut_same : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (x : k) -> (y : k) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
+    requires cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 y && same y x
+    ensures cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 x
+  (** Keeping the pairs of a table without x cuts x. *)
+  let lemma cut_absent : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (x : k) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
+    requires same_pairs ks vs bs ids ks2 vs2 bs2 ids2 && keyed ks2 bs2 ids2 x = false
+    ensures cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 x
+  (** A key paired with a value is keyed. *)
+  let lemma pairs_keyed : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks
+    ensures forall (z : k) (w : t). pairs ks vs bs ids z w ==> keyed ks bs ids z
+  (** A full slot's key is paired with its value. *)
+  let lemma paired_by : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (j : usize) -> unit
+    requires len bs <= 1099511627776 && len vs = len ks && j < 64 * len bs && on (len ks) bs ids j
+    ensures forall (z : k). same (kat ks bs ids j) z ==> pairs ks vs bs ids z (vat vs bs ids j)
+  (** Slot j of the shifted table holds a pair of the old one, not p's. *)
+  let lemma kept_pair_at : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (bs0 : [u64]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> (j : usize) -> unit
+    requires len bs = len bs0 && len bs <= 1099511627776 && len ks = len ks0 && len vs = len ks && len vs0 = len ks0 && len ids = len bs
+    requires forall (h in 0 .. 64 * len bs). h = p || on (len ks0) bs0 ids h = false || (forall (z : k). same (kat ks0 bs0 ids h) z ==> pairs ks0 vs0 bs0 ids z (vat vs0 bs0 ids h) && same (kat ks0 bs0 ids p) z = false)
+    requires p < 64 * len bs && on (len ks0) bs0 ids p
+    requires forall (y : k) (w : t). held ks vs bs ids (64 * len bs) y w = held ks0 vs0 bs0 ids p y w
+    requires j < 64 * len bs && on (len ks) bs ids j
+    ensures forall (z : k). same (kat ks bs ids j) z ==> pairs ks0 vs0 bs0 ids z (vat vs bs ids j) && same (kat ks0 bs0 ids p) z = false
+  (** Slot j of the old table, not p, is still paired in the shifted one. *)
+  let lemma stays_pair_at : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (bs0 : [u64]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> (j : usize) -> unit
+    requires len bs = len bs0 && len bs <= 1099511627776 && len ks = len ks0 && len vs = len ks && len vs0 = len ks0 && len ids = len bs
+    requires forall (h in 0 .. 64 * len bs). on (len ks) bs ids h = false || (forall (z : k). same (kat ks bs ids h) z ==> pairs ks vs bs ids z (vat vs bs ids h))
+    requires forall (y : k) (w : t). held ks vs bs ids (64 * len bs) y w = held ks0 vs0 bs0 ids p y w
+    requires j < 64 * len bs && j <> p && on (len ks0) bs0 ids j
+    ensures forall (z : k). same (kat ks0 bs0 ids j) z ==> pairs ks vs bs ids z (vat vs0 bs0 ids j)
+  (** What the erase's shift leaves: every pair of the old table but slot p's. *)
+  let lemma dropped_pairs : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (bs0 : [u64]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> unit
+    requires len bs = len bs0 && len bs <= 1099511627776 && len ks = len ks0 && len vs = len ks && len vs0 = len ks0 && len ids = len bs
+    requires p < 64 * len bs && on (len ks0) bs0 ids p && distinct ks0 bs0 ids
+    requires forall (y : k) (w : t). held ks vs bs ids (64 * len bs) y w = held ks0 vs0 bs0 ids p y w
+    ensures cut_pairs ks vs bs ids ks0 vs0 bs0 ids (kat ks0 bs0 ids p)
+  (** Writing slot h's value, which holds x, with y. *)
+  let lemma wrote_pairs : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (h : usize) -> (x : k) -> (y : t) -> unit
+    requires len bs <= 1099511627776 && len ks = len ks0 && len vs = len ks && len vs0 = len ks0 && len ids = len bs
+    requires h < 64 * len bs && on (len ks0) bs ids h && same (kat ks0 bs ids h) x && distinct ks0 bs ids
+    requires kat ks bs ids h = kat ks0 bs ids h && vat vs bs ids h = y
+    requires forall (j in 0 .. 64 * len bs). j = h || on (len ks) bs ids j = false || (kat ks bs ids j = kat ks0 bs ids j && vat vs bs ids j = vat vs0 bs ids j)
+    ensures set_pairs ks vs bs ids ks0 vs0 bs ids x y
   (** A put of a new key into group g cannot fail: g's block has a free slot, or the slab sp can give the bigger block it moves to. *)
   let spec roomy : (r : region) -> (bs : [u64]) -> (ids : [u32]) -> (sp : Pia.Mem.Slab.slab u8 r) -> (g : usize) -> bool
   (** Puts x with value y at p, the empty slot its search ends at, moving p's group to a bigger block from slab sp when its block is full. It writes only in the block it leaves p's group in, which was the group's or was free; it leaves every other live block live. *)
@@ -2677,6 +2753,131 @@ let lemma heap_moved (obs : [u64]) (oids : [u32]) (hp : Pia.Mem.Blocks.Blocks.he
    p's group to a bigger block from slab sp when its block is full. It
    writes only in the block it leaves p's group in, which was the group's
    or was free; it leaves every other live block live. *)
+(* What a map's operations do to its pairs, each opaque so a caller
+   reasons through one fact; opened only by the lemmas below. *)
+let spec put_pairs (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (x : k) (y : t) : bool @opaque =
+  if len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 then (forall (z : k) (w : t). pairs ks vs bs ids z w = (pairs ks2 vs2 bs2 ids2 z w || (same x z && w = y))) else false
+
+let spec cut_pairs (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (x : k) : bool @opaque =
+  if len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 then (forall (z : k) (w : t). pairs ks vs bs ids z w = (pairs ks2 vs2 bs2 ids2 z w && same x z = false)) else false
+
+let spec set_pairs (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (x : k) (y : t) : bool @opaque =
+  if len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 then (forall (z : k) (w : t). pairs ks vs bs ids z w = ((pairs ks2 vs2 bs2 ids2 z w && same x z = false) || (same x z && w = y))) else false
+
+let lemma same_pairs_refl (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) : unit
+  requires len bs <= 1099511627776 && len vs = len ks
+  ensures same_pairs ks vs bs ids ks vs bs ids
+  with same_pairs
+= ()
+
+let lemma same_pairs_trans (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (ks3 : [k]) (vs3 : [t]) (bs3 : [u64]) (ids3 : [u32]) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 && len bs3 <= 1099511627776 && len vs3 = len ks3
+  requires same_pairs ks vs bs ids ks2 vs2 bs2 ids2 && same_pairs ks2 vs2 bs2 ids2 ks3 vs3 bs3 ids3
+  ensures same_pairs ks vs bs ids ks3 vs3 bs3 ids3
+  with same_pairs
+= ()
+
+let lemma same_pairs_intro (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
+  requires forall (z : k) (w : t). pairs ks vs bs ids z w = pairs ks2 vs2 bs2 ids2 z w
+  ensures same_pairs ks vs bs ids ks2 vs2 bs2 ids2
+  with same_pairs
+= ()
+
+let lemma put_pairs_intro (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (x : k) (y : t) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
+  requires forall (z : k) (w : t). pairs ks vs bs ids z w = (pairs ks2 vs2 bs2 ids2 z w || (same x z && w = y))
+  ensures put_pairs ks vs bs ids ks2 vs2 bs2 ids2 x y
+  with put_pairs
+= ()
+
+let lemma put_after (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (ks3 : [k]) (vs3 : [t]) (bs3 : [u64]) (ids3 : [u32]) (x : k) (y : t) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2 && len bs3 <= 1099511627776 && len vs3 = len ks3
+  requires put_pairs ks vs bs ids ks2 vs2 bs2 ids2 x y && same_pairs ks2 vs2 bs2 ids2 ks3 vs3 bs3 ids3
+  ensures put_pairs ks vs bs ids ks3 vs3 bs3 ids3 x y
+  with put_pairs, same_pairs
+= ()
+
+let lemma cut_same (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (x : k) (y : k) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
+  requires cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 y && same y x
+  ensures cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 x
+  with cut_pairs
+= ()
+
+let lemma cut_absent (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (x : k) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
+  requires same_pairs ks vs bs ids ks2 vs2 bs2 ids2 && keyed ks2 bs2 ids2 x = false
+  ensures cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 x
+  with cut_pairs, same_pairs, pairs, keyed
+= ()
+
+let lemma pairs_keyed (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) : unit
+  requires len bs <= 1099511627776 && len vs = len ks
+  ensures forall (z : k) (w : t). pairs ks vs bs ids z w ==> keyed ks bs ids z
+  with pairs, keyed
+= ()
+
+let lemma paired_by (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (j : usize) : unit
+  requires len bs <= 1099511627776 && len vs = len ks && j < 64 * len bs && on (len ks) bs ids j
+  ensures forall (z : k). same (kat ks bs ids j) z ==> pairs ks vs bs ids z (vat vs bs ids j)
+  with pairs
+= ()
+
+let lemma kept_pair_at (k : type where Pia.Core.Hash.Hash k) (t : type) (ks0 : [k]) (vs0 : [t]) (bs0 : [u64]) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (p : usize) (j : usize) : unit
+  requires len bs = len bs0 && len bs <= 1099511627776 && len ks = len ks0 && len vs = len ks && len vs0 = len ks0 && len ids = len bs
+  requires forall (h in 0 .. 64 * len bs). h = p || on (len ks0) bs0 ids h = false || (forall (z : k). same (kat ks0 bs0 ids h) z ==> pairs ks0 vs0 bs0 ids z (vat vs0 bs0 ids h) && same (kat ks0 bs0 ids p) z = false)
+  requires p < 64 * len bs && on (len ks0) bs0 ids p
+  requires forall (y : k) (w : t). held ks vs bs ids (64 * len bs) y w = held ks0 vs0 bs0 ids p y w
+  requires j < 64 * len bs && on (len ks) bs ids j
+  ensures forall (z : k). same (kat ks bs ids j) z ==> pairs ks0 vs0 bs0 ids z (vat vs bs ids j) && same (kat ks0 bs0 ids p) z = false
+= (with held in assert (held ks vs bs ids (64 * len bs) (kat ks bs ids j) (vat vs bs ids j)));
+  assert (held ks0 vs0 bs0 ids p (kat ks bs ids j) (vat vs bs ids j));
+  with held in ()
+
+let lemma stays_pair_at (k : type where Pia.Core.Hash.Hash k) (t : type) (ks0 : [k]) (vs0 : [t]) (bs0 : [u64]) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (p : usize) (j : usize) : unit
+  requires len bs = len bs0 && len bs <= 1099511627776 && len ks = len ks0 && len vs = len ks && len vs0 = len ks0 && len ids = len bs
+  requires forall (h in 0 .. 64 * len bs). on (len ks) bs ids h = false || (forall (z : k). same (kat ks bs ids h) z ==> pairs ks vs bs ids z (vat vs bs ids h))
+  requires forall (y : k) (w : t). held ks vs bs ids (64 * len bs) y w = held ks0 vs0 bs0 ids p y w
+  requires j < 64 * len bs && j <> p && on (len ks0) bs0 ids j
+  ensures forall (z : k). same (kat ks0 bs0 ids j) z ==> pairs ks vs bs ids z (vat vs0 bs0 ids j)
+= (with held in assert (held ks0 vs0 bs0 ids p (kat ks0 bs0 ids j) (vat vs0 bs0 ids j)));
+  assert (held ks vs bs ids (64 * len bs) (kat ks0 bs0 ids j) (vat vs0 bs0 ids j));
+  with held in ()
+
+(* What is paired once the key at p is gone and every other stays. *)
+let lemma dropped_pairs (k : type where Pia.Core.Hash.Hash k) (t : type) (ks0 : [k]) (vs0 : [t]) (bs0 : [u64]) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (p : usize) : unit
+  requires len bs = len bs0 && len bs <= 1099511627776 && len ks = len ks0 && len vs = len ks && len vs0 = len ks0 && len ids = len bs
+  requires p < 64 * len bs && on (len ks0) bs0 ids p && distinct ks0 bs0 ids
+  requires forall (y : k) (w : t). held ks vs bs ids (64 * len bs) y w = held ks0 vs0 bs0 ids p y w
+  ensures cut_pairs ks vs bs ids ks0 vs0 bs0 ids (kat ks0 bs0 ids p)
+  with cut_pairs
+= for j in 0 .. 64 * len bs
+    invariant forall (h in 0 .. j). h = p || on (len ks0) bs0 ids h = false || (forall (z : k). same (kat ks0 bs0 ids h) z ==> pairs ks0 vs0 bs0 ids z (vat vs0 bs0 ids h) && same (kat ks0 bs0 ids p) z = false)
+    invariant forall (h in 0 .. j). on (len ks) bs ids h = false || (forall (z : k). same (kat ks bs ids h) z ==> pairs ks vs bs ids z (vat vs bs ids h))
+  do
+    (if j <> p && on (len ks0) bs0 ids j then (good_at ks0 bs0 ids p j; paired_by ks0 vs0 bs0 ids j) else ());
+    (if on (len ks) bs ids j then paired_by ks vs bs ids j else ())
+  done;
+  for j in 0 .. 64 * len bs
+    invariant forall (h in 0 .. j). on (len ks) bs ids h = false || (forall (z : k). same (kat ks bs ids h) z ==> pairs ks0 vs0 bs0 ids z (vat vs bs ids h) && same (kat ks0 bs0 ids p) z = false)
+    invariant forall (h in 0 .. j). h = p || on (len ks0) bs0 ids h = false || (forall (z : k). same (kat ks0 bs0 ids h) z ==> pairs ks vs bs ids z (vat vs0 bs0 ids h))
+  do
+    (if on (len ks) bs ids j then kept_pair_at ks0 vs0 bs0 ks vs bs ids p j else ());
+    (if j <> p && on (len ks0) bs0 ids j then stays_pair_at ks0 vs0 bs0 ks vs bs ids p j else ())
+  done;
+  (with pairs in assert (forall (z : k) (w : t). pairs ks vs bs ids z w ==> pairs ks0 vs0 bs0 ids z w && same (kat ks0 bs0 ids p) z = false));
+  (with pairs in assert (forall (z : k) (w : t). pairs ks0 vs0 bs0 ids z w && same (kat ks0 bs0 ids p) z = false ==> pairs ks vs bs ids z w))
+
+let lemma wrote_pairs (k : type where Pia.Core.Hash.Hash k) (t : type) (ks0 : [k]) (vs0 : [t]) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (h : usize) (x : k) (y : t) : unit
+  requires len bs <= 1099511627776 && len ks = len ks0 && len vs = len ks && len vs0 = len ks0 && len ids = len bs
+  requires h < 64 * len bs && on (len ks0) bs ids h && same (kat ks0 bs ids h) x && distinct ks0 bs ids
+  requires kat ks bs ids h = kat ks0 bs ids h && vat vs bs ids h = y
+  requires forall (j in 0 .. 64 * len bs). j = h || on (len ks) bs ids j = false || (kat ks bs ids j = kat ks0 bs ids j && vat vs bs ids j = vat vs0 bs ids j)
+  ensures set_pairs ks vs bs ids ks0 vs0 bs ids x y
+  with set_pairs, pairs, distinct
+= ()
+
 (* A put of a new key into group g cannot fail: g's block has a free
    slot, or the slab can give the block one bigger that lodge takes. *)
 let spec roomy (r : region) (bs : [u64]) (ids : [u32]) (sp : Pia.Mem.Slab.slab u8 r) (g : usize) : bool =
