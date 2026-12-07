@@ -57,8 +57,8 @@ let unchecked (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usize) 
 // CHECK: spread.pia:16:19: proved: the index is within bounds [presburger]
 // CHECK: spread.pia:17:23: proved: the index is within bounds [presburger]
 // CHECK: spread.pia:17:21: proved: '+' does not overflow usize [intervals]
-// CHECK: spread.pia:17:38: proved: '+' does not overflow usize [presburger]
-// CHECK: spread.pia:17:32: proved: the index is within bounds [presburger]
+// CHECK: spread.pia:17:38: proved: '+' does not overflow usize [smt]
+// CHECK: spread.pia:17:32: proved: the index is within bounds [smt]
 // CHECK: spread.pia:17:30: proved: '+' does not overflow usize [intervals]
 // CHECK: spread.pia:18:5: proved: the iteration owns the cell it writes in 'ys' (c = i) [presburger]
 // CHECK: spread.pia:18:21: proved: the divisor is not zero [intervals]
@@ -78,7 +78,7 @@ let unchecked (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usize) 
 // CHECK: spread.pia:32:29: proved: the iteration owns the cell it writes in 'v' (label.[c] = b) [presburger]
 // CHECK: spread.pia:32:29: proved: the index is within bounds [presburger]
 // CHECK: spread.pia:39:27: proved: '-' does not overflow usize [presburger]
-// CHECK: spread.pia:39:40: proved: '+' does not overflow usize [presburger]
+// CHECK: spread.pia:39:40: proved: '+' does not overflow usize [smt]
 // CHECK: spread.pia:39:34: failed: the iteration owns the cell it writes in 'ys' (c = i)
 // CHECK-NEXT: counterexample: len xs = {{-?[0-9]+}}, len ys = {{-?[0-9]+}}
 // CHECK: spread.pia:39:48: proved: the index is within bounds [presburger]

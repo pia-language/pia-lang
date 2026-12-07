@@ -66,9 +66,9 @@ $ piac --verify extra.pia
 extra.pia:3:27: proved: '+' does not overflow usize [presburger]
 extra.pia:3:66: failed: '-' does not overflow usize
   counterexample: len extra = 0, have = 61438, len chunk = 4101, result = -61438
-extra.pia:4:32: proved: '+' does not overflow usize [presburger]
+extra.pia:4:32: proved: '+' does not overflow usize [smt]
 extra.pia:4:40: proved: the index is within bounds [presburger]
-extra.pia:4:20: proved: the index is within bounds [presburger]
+extra.pia:4:20: proved: the index is within bounds [smt]
 4 proved, 1 failed, 0 skipped
 ```
 

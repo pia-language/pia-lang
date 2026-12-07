@@ -116,7 +116,7 @@ let lemma right (k : int{1..320}) : unit
 // CHECK: spec_out_of_range.pia:75:3: failed: the postcondition holds
 // CHECK-NEXT: counterexample: k = {{-?[0-9]+}}
 // CHECK: spec_out_of_range.pia:80:48: proved: the precondition of 'cap_req' holds [presburger]
-// CHECK: spec_out_of_range.pia:80:3: proved: the postcondition holds [presburger]
+// CHECK: spec_out_of_range.pia:80:3: proved: the postcondition holds [smt]
 // CHECK: spec_out_of_range.pia:81:3: proved: the postcondition holds [presburger]
 // CHECK: 24 proved, 5 failed, 0 skipped
 *)

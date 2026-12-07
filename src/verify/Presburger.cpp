@@ -122,6 +122,9 @@ public:
   // Definitions of the fresh variables that stand for `ite` terms and wrap-
   // arounds: they hold in every model, so they join the goal's cone.
   std::vector<Dnf> defs;
+  // The variables that stand for a minimum or maximum the ranges did not
+  // decide: a clamp, such as a saturating add's.
+  std::set<unsigned> clamps;
 
   // The formula `v`, or its negation when `pos` is unset.
   Dnf formula(Value v, bool pos) {
@@ -458,6 +461,7 @@ private:
       if (int m = minOrMax(ite.getCond(), a, b)) {
         // m < 0: t = min(a, b); m > 0: t = max(a, b).
         unsigned t = fresh(hull(ra, rb, v.getType()));
+        clamps.insert(t);
         Lin x = Lin::var(t);
         defs.push_back(atom({m < 0 ? minus(a, x) : minus(x, a), false}));
         defs.push_back(atom({m < 0 ? minus(b, x) : minus(x, b), false}));
@@ -784,6 +788,7 @@ struct Problem {
   std::vector<Dnf> branch;
   Limits limits;
   unsigned variables = 0;
+  unsigned clamps = 0; // clamps in the cone
 };
 
 std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
@@ -896,6 +901,8 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
   prob->at = std::move(at);
   prob->limits = limits;
   prob->variables = res.variables;
+  for (unsigned v : cone)
+    prob->clamps += tr.clamps.count(v);
   for (unsigned v : cone) {
     const Range &r = tr.vars[v].range;
     Lin x = Lin::var(v);
@@ -944,20 +951,14 @@ Result solve(const Problem &prob) {
   // integer point. Integer emptiness (generalised basis reduction) can be
   // slow on wide ranges, so it is only asked of small polyhedra.
   auto integerEmpty = [&]() {
-    if (n > limits.integerVariables) {
-      res.limited = true;
+    if (n > limits.integerVariables)
       return false;
-    }
     for (const Atom &a : path) {
-      bool wide =
-          a.e.c > limits.integerMagnitude || a.e.c < -limits.integerMagnitude;
-      for (const auto &[v, k] : a.e.coef)
-        wide =
-            wide || k > limits.integerMagnitude || k < -limits.integerMagnitude;
-      if (wide) {
-        res.limited = true;
+      if (a.e.c > limits.integerMagnitude || a.e.c < -limits.integerMagnitude)
         return false;
-      }
+      for (const auto &[v, k] : a.e.coef)
+        if (k > limits.integerMagnitude || k < -limits.integerMagnitude)
+          return false;
     }
     fpl::IntegerPolyhedron p(fpl::PresburgerSpace::getSetSpace(n));
     for (const Atom &a : path)
@@ -1017,6 +1018,8 @@ Result solve(const Problem &prob) {
   return res;
 }
 
+bool hasClamps(const Problem &prob) { return prob.clamps > 0; }
+
 Result decide(mlir::Block &block, smt::AssertOp goal, const Limits &limits) {
   Result early;
   std::shared_ptr<const Problem> p = prepare(block, goal, early, limits);
@@ -1031,8 +1034,9 @@ std::string serialize(const Problem &prob) {
   std::string out;
   llvm::raw_string_ostream os(out);
   const Limits &l = prob.limits;
-  os << "fpl 1\n"
-     << "n " << prob.n << " variables " << prob.variables << "\n"
+  os << "fpl 2\n"
+     << "n " << prob.n << " variables " << prob.variables << " clamps "
+     << prob.clamps << "\n"
      << "limits " << l.disjuncts << " " << l.variables << " " << l.checks << " "
      << l.integerVariables << " " << l.integerMagnitude << "\n";
   std::vector<std::pair<unsigned, unsigned>> at(prob.at.begin(), prob.at.end());
@@ -1168,11 +1172,13 @@ std::shared_ptr<const Problem> deserialize(llvm::StringRef text) {
   Reader r{text};
   auto prob = std::make_shared<Problem>();
   r.expect("fpl");
-  r.expect("1");
+  r.expect("2");
   r.expect("n");
   prob->n = r.number<unsigned>();
   r.expect("variables");
   prob->variables = r.number<unsigned>();
+  r.expect("clamps");
+  prob->clamps = r.number<unsigned>();
   r.expect("limits");
   prob->limits.disjuncts = r.number<unsigned>();
   prob->limits.variables = r.number<unsigned>();

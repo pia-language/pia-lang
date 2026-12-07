@@ -72,7 +72,7 @@ let lemma one_level () : unit ensures sum_to 3 = 6 = ()
 *)
 
 (* Expected report, in order.
-// CHECK: tactics.pia:37:3: proved: the postcondition holds [presburger]
+// CHECK: tactics.pia:37:3: proved: the postcondition holds [smt]
 // CHECK: tactics.pia:44:3: failed: the postcondition holds
 // CHECK-COUNT-3: tactics.pia:47:32: proved: the assertion holds [presburger]
 // CHECK: tactics.pia:49:3: proved: the postcondition holds [presburger]

@@ -1085,7 +1085,9 @@ constexpr unsigned kLinearRlimit = 1000000;
 // every clamp ran FPL out of checks, while bit-blasting the 132-bit sums
 // timed out; Z3's simplex with conflict learning decides them in
 // milliseconds. The problem only weakens the goal's query, so unsat is a
-// proof; anything else leaves the goal to the query itself.
+// proof; anything else leaves the goal to the query itself. Only a
+// problem with a clamp is tried: on others the attempt mostly found the
+// same point the search had, and cost more than the proofs it made.
 bool solveLinear(const presburger::Problem &problem, const Options &options,
                  SolverCost &spent) {
   try {
@@ -1147,7 +1149,7 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
   if (!proved && q.fplProblem) {
     presburger::Result r = presburger::solve(*q.fplProblem);
     proved = r.kind == presburger::Result::Kind::Proved;
-    if (!proved && r.limited)
+    if (!proved && r.limited && presburger::hasClamps(*q.fplProblem))
       proved = solveLinear(*q.fplProblem, options, linear);
     js.cost += linear.rlimit;
     js.clauses += linear.clauses;

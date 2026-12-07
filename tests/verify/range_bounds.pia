@@ -40,7 +40,7 @@ let narrow (n : int{1..31}) (dst : out mutable [int{1..31}; 32]) : unit =
 // CHECK: range_bounds.pia:18:21: proved: the loop invariant holds on entry [presburger]
 // CHECK: range_bounds.pia:19:12: proved: '+' does not overflow u8 [presburger]
 // CHECK: range_bounds.pia:18:21: proved: the loop invariant holds after each iteration [presburger]
-// CHECK: range_bounds.pia:16:30: proved: the postcondition holds [presburger]
+// CHECK: range_bounds.pia:16:30: proved: the postcondition holds [smt]
 // CHECK: range_bounds.pia:25:3: proved: the postcondition holds [smt]
 // CHECK: range_bounds.pia:31:7: proved: the index fits in int{0..31} [presburger]
 // CHECK: range_bounds.pia:32:16: failed: the value fits in int{1..31}
