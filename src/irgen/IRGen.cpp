@@ -7204,11 +7204,43 @@ class Gen {
     return v;
   }
 
+  // The slice a `cast` view was made from (genCast marks it `pia.within`:
+  // it covers its source's bytes and no others); null for any other value.
+  static Value castSource(Value v) {
+    auto view = v.getDefiningOp<ViewOp>();
+    if (!view || !view->hasAttr("pia.within"))
+      return {};
+    auto from = view.getAddress().getDefiningOp<FromIndexOp>();
+    auto at = from ? from.getInput().getDefiningOp<AddressOp>() : AddressOp();
+    return at ? at.getSlice() : Value();
+  }
+
+  // The buffer whose storage a buffer value lies in, through slices and
+  // casts. Only the overlap checks use it: a cast view holds elements of
+  // another type, so a write through it is not a write of its source's
+  // elements as such (forgetBuffers looks at bufferOf).
+  static Value storageBuffer(Value v) {
+    Value b = bufferOf(v);
+    while (b)
+      if (Value src = castSource(b))
+        b = bufferOf(src);
+      else
+        break;
+    return b;
+  }
+
+  // The span of storageBuffer that a buffer value covers. A cast view
+  // covers its source's span; a slice of one covers no more, counted in
+  // the view's elements, so it is given the whole view's span.
   Span spanOf(Location l, Value v) {
     auto usize = [&](Value i) {
       return create<FromIndexOp>(l, types_.usize(), i).getResult();
     };
+    if (Value src = castSource(v))
+      return spanOf(l, src);
     auto s = v.getDefiningOp<SliceOp>();
+    if (s && castSource(bufferOf(s.getBuffer())))
+      return spanOf(l, s.getBuffer());
     if (!s) {
       Value len = create<LenOp>(l, b_.getIndexType(), v);
       Value zero = create<mlir::arith::ConstantIndexOp>(l, 0);
@@ -7310,6 +7342,24 @@ class Gen {
             !mlir::isa<SliceType>(vj.getType()))
           continue;
         Value bx = bufferOf(vi), by = bufferOf(vj);
+        Value sx = storageBuffer(vi), sy = storageBuffer(vj);
+        // Two views of one buffer, as a heap carved from one mapping holds
+        // (#1018): apart when their spans do not overlap. One buffer
+        // given whole to both stays an error.
+        bool whole = sx && sy &&
+                     sameStorage(fieldSource(vi), fieldSource(sx)) &&
+                     sameStorage(fieldSource(vj), fieldSource(sy));
+        if (!whole && sx && sy &&
+            sameStorage(fieldSource(sx), fieldSource(sy)) &&
+            !(bx && by && distinctFields(bx, by))) {
+          const Node *at = aj ? aj : ai;
+          Location l = at ? loc(*at) : vj.getLoc();
+          apartGoal(l, spanOf(l, vi), spanOf(l, vj),
+                    "the fields '" + ni + "' and '" + nj + "' of " +
+                        typeName(rt) + " do not overlap",
+                    "");
+          continue;
+        }
         bool shared = bx && by &&
                       sameStorage(fieldSource(bx), fieldSource(by)) &&
                       !distinctFields(bx, by);
@@ -7393,7 +7443,14 @@ class Gen {
         // buffer kept in another.
         if (apartOwned(operands[i], operands[j]))
           continue;
-        if (!bx || !by || !sameStorage(bx, by)) {
+        bool one = bx && by && sameStorage(bx, by);
+        if (!one) {
+          // Two cast views of one buffer, or one and a slice of it.
+          Value sx = storageBuffer(operands[i]),
+                sy = storageBuffer(operands[j]);
+          one = sx && sy && sameStorage(sx, sy);
+        }
+        if (!one) {
           const std::vector<BindingPtr> &a = storageAt(i), &b = storageAt(j);
           // A region in common is an allocator in common, not storage:
           // two buffers from one arena are apart.
@@ -7418,22 +7475,31 @@ class Gen {
           return false;
         }
         Location l = loc(*args[j]);
-        Span x = spanOf(l, operands[i]), y = spanOf(l, operands[j]);
-        Value apart =
-            create<mlir::arith::OrIOp>(l, cmp(l, CmpPredicate::le, x.hi, y.lo),
-                                       cmp(l, CmpPredicate::le, y.hi, x.lo));
-        Value empty =
-            create<mlir::arith::OrIOp>(l, cmp(l, CmpPredicate::eq, x.lo, x.hi),
-                                       cmp(l, CmpPredicate::eq, y.lo, y.hi));
-        auto o = create<contract::ObligationOp>(
-            l, contract::ObligationKind::requires_,
-            create<mlir::arith::OrIOp>(l, apart, empty));
-        o->setAttr("pia.claim", b_.getStringAttr(what + " do not overlap"));
         // The callee's `noalias` rests on this goal (ADR 0098).
-        o->setAttr("pia.apart_of", b_.getStringAttr(sig.name));
+        apartGoal(l, spanOf(l, operands[i]), spanOf(l, operands[j]),
+                  what + " do not overlap", sig.name);
       }
     }
     return true;
+  }
+
+  // A goal that two spans of one buffer share no element: they are
+  // apart, or one is empty. `of` names the callee whose `noalias` rests
+  // on it, if any.
+  void apartGoal(Location l, const Span &x, const Span &y,
+                 const std::string &claim, const std::string &of) {
+    Value apart =
+        create<mlir::arith::OrIOp>(l, cmp(l, CmpPredicate::le, x.hi, y.lo),
+                                   cmp(l, CmpPredicate::le, y.hi, x.lo));
+    Value empty =
+        create<mlir::arith::OrIOp>(l, cmp(l, CmpPredicate::eq, x.lo, x.hi),
+                                   cmp(l, CmpPredicate::eq, y.lo, y.hi));
+    auto o = create<contract::ObligationOp>(
+        l, contract::ObligationKind::requires_,
+        create<mlir::arith::OrIOp>(l, apart, empty));
+    o->setAttr("pia.claim", b_.getStringAttr(claim));
+    if (!of.empty())
+      o->setAttr("pia.apart_of", b_.getStringAttr(of));
   }
 
   R genCall(const Node &n, const sema::FuncSig &sig,
@@ -15972,6 +16038,9 @@ class Gen {
     Value at = create<FromIndexOp>(
         l, usize, create<AddressOp>(l, b_.getIndexType(), b->value));
     auto op = create<ViewOp>(l, sl, at, toIndex(l, count));
+    // The view covers its source's bytes and no others, so the overlap
+    // checks may count it as a span of the source (castSource).
+    op->setAttr("pia.within", b_.getUnitAttr());
     // A record's fields are laid out largest first, each aligned to its
     // own size, at most a word.
     op->setAttr("pia.align",
@@ -16761,6 +16830,18 @@ class Gen {
       lent_[&n] = std::move(out);
       b->lenders.clear();  // it lent itself; break the cycle
       return true;
+    }
+    // A slice local that only holds a loan from regions, as bytes mapped
+    // from a page space do, owns nothing that ends with its scope: what is
+    // borrowed from it is borrowed from those regions after it (#1018),
+    // as a `cast` of the whole local is. Two such views that leave
+    // together in a record or tuple were proved apart when it was built.
+    if (llvm::is_contained(out, b) && mlir::isa<SliceType>(b->type) &&
+        !b->isParam && !b->isMutable && !b->lenders.empty() &&
+        llvm::all_of(b->lenders,
+                     [](const BindingPtr &x) { return x && x->region; })) {
+      out.erase(std::remove(out.begin(), out.end(), b), out.end());
+      addLenders(out, b->lenders);
     }
     if (llvm::find(out, b) != out.end()) {
       fail(*n.kids[4], "this value is borrowed from '" + b->name +

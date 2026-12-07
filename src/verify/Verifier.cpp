@@ -4249,6 +4249,12 @@ class Encoder {
     // A spec call's parameters whose arguments are computed, so may be
     // outside the parameter's type (argsInRange).
     llvm::DenseSet<Value> computed;
+    // Those parameters held to a type (demandSpecCall), one term each.
+    llvm::DenseMap<std::pair<Value, Type>, Value> held;
+    // Computed parameters passed on to a call whose own facts cannot
+    // contradict (demandSpecCall): kept out of its guard, but passed on as
+    // computed to the calls inside it.
+    llvm::DenseSet<Value> loose;
   };
 
   // --- loops -------------------------------------------------------------
@@ -5786,7 +5792,7 @@ class Encoder {
     Value ok = boolConst(true);
     for (mlir::BlockArgument a : entry.getArguments())
       if (auto it = mlir::dyn_cast<IntType>(a.getType()))
-        if (args.computed.contains(a))
+        if (args.computed.contains(a) && !args.loose.contains(a))
           if (Value v = args.values.lookup(a)) ok = andOf(ok, inRange(v, it));
     return ok;
   }
@@ -5904,6 +5910,7 @@ class Encoder {
       unsigned before = unknowns_;
       Demand body;
       body.values = args.values;
+      body.computed = args.computed;
       Value def;
       callee.walk([&](mlir::func::ReturnOp ret) {
         if (k < ret.getNumOperands()) def = demand(ret.getOperand(k), body);
@@ -5930,6 +5937,7 @@ class Encoder {
       unsigned before = unknowns_;
       Demand post;
       post.values = args.values;
+      post.computed = args.computed;
       post.arrays = args.arrays;
       post.lengths = args.lengths;
       post.inner = args.inner;
@@ -6007,6 +6015,7 @@ class Encoder {
     unsigned before = unknowns_;
     Demand body;
     body.values = args.values;
+    body.computed = args.computed;
     body.arrays = args.arrays;
     body.lengths = args.lengths;
     body.inner = args.inner;
@@ -6076,6 +6085,11 @@ class Encoder {
       return Value();
     mlir::Block &entry = callee.getBody().front();
     Demand args;
+    struct Through {
+      Value formal, param;
+      IntType type;
+    };
+    llvm::SmallVector<Through> through;
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value formal = entry.getArgument(i), actual = call.getOperand(i);
       if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
@@ -6101,21 +6115,96 @@ class Encoder {
         }
       } else {
         Value t = demand(actual, d);
-        if (!t) return Value();
-        args.values[formal] = t;
+        if (!t)
+          return Value();
         // An argument the spec body computed, `k - 1`, is exact, and may
-        // be outside the parameter's type; a parameter, a load or a
-        // constant is not.
-        // `old` of one of those is the same value as it was on entry.
-        Operation *def = actual.getDefiningOp();
-        while (auto o = mlir::dyn_cast_or_null<contract::OldOp>(def))
-          def = o.getOperand().getDefiningOp();
-        if (def && !mlir::isa<LoadOp>(def) &&
+        // be outside the parameter's type; a parameter, a load, an imported
+        // function's result or a constant is not.
+        // `old` of one of those is the same value as it was on entry, and
+        // one widened into the parameter's type is inside it.
+        Value root = actual;
+        for (;;) {
+          if (auto o = root.getDefiningOp<contract::OldOp>()) {
+            root = o.getOperand();
+            continue;
+          }
+          auto c = root.getDefiningOp<ConvertOp>();
+          if (c && c.isWidening() && c.getType() == formal.getType()) {
+            root = c.getInput();
+            continue;
+          }
+          break;
+        }
+        Operation *def = root.getDefiningOp();
+        if (def && !mlir::isa<LoadOp, ArbitraryOp>(def) &&
             !def->hasTrait<mlir::OpTrait::ConstantLike>())
           args.computed.insert(formal);
+        if (!def && d.computed.contains(root))
+          if (auto it = mlir::dyn_cast<IntType>(formal.getType()))
+            through.push_back({formal, root, it});
+        args.values[formal] = t;
+      }
+    }
+    // A parameter of the call being unfolded whose own argument was
+    // computed is outside its type where that call is (argsInRange), as `k`
+    // is in `cap k` while unfolding `s (k - 1)` at k = 0. The facts this
+    // call's unfolding states would be claimed of `cap (0 - 1)`, which no
+    // proof covered: beside its result range `0 <= cap (0 - 1)`, a
+    // definition `cap (0 - 1) = -2` contradicts, and proves any goal
+    // (#958). A call already guarded, by a computed argument or a
+    // precondition, takes the parameter's range into its guard, as the
+    // call it came through did. One that is not gets the parameter held to
+    // its type: itself where it is inside, so the call's facts are its own,
+    // and the type's least value where not, where they are true facts of
+    // another call. Its facts stay unguarded equations, which the solver
+    // substitutes away; a guard on each would not let it, and the queries
+    // grow tenfold (json_shape_route_run.pia).
+    //
+    // A callee whose facts cannot contradict each other at any argument
+    // needs neither: one with no recursion, no postcondition and only
+    // boolean results, whose only fact is a definition by a term. Its
+    // parameters stay computed for the calls inside it, which are kept by these
+    // same rules, but out of its guard. Holding the hundred fields of a map's
+    // `valid` instead took SparseHash's goals past the solver's limit.
+    if (!through.empty()) {
+      bool guarded = !args.computed.empty() ||
+                     !entry.getOps<contract::RequiresOp>().empty();
+      bool consistent = !guarded && cannotContradict(callee);
+      for (const Through &p : through) {
+        if (guarded || consistent) {
+          args.computed.insert(p.formal);
+          if (consistent)
+            args.loose.insert(p.formal);
+          continue;
+        }
+        Value &h = d.held[{p.param, p.type}];
+        if (!h) {
+          Value t = args.values.lookup(p.formal);
+          h = ite(inRange(t, p.type), t, bv(p.type.getLo()));
+        }
+        args.values[p.formal] = h;
       }
     }
     return specCall(callee, k, args);
+  }
+
+  // Whether a spec function's facts at any arguments, its definition and
+  // its result's range, hold together: it is not recursive, so its
+  // definition is a term; its results are booleans, with no range the
+  // term might leave; and it has no postcondition.
+  static bool cannotContradict(mlir::func::FuncOp f) {
+    if (measureOf(f) || f->hasAttr("pia.recursive_group"))
+      return false;
+    if (!f.getBody().front().getOps<contract::EnsuresOp>().empty())
+      return false;
+    if (!llvm::all_of(f.getFunctionType().getResults(),
+                      [](Type t) { return t.isInteger(1); }))
+      return false;
+    bool self = false;
+    f.walk([&](mlir::func::CallOp c) {
+      self = self || c.getCallee() == f.getSymName();
+    });
+    return !self;
   }
 
   // --- demand encoding ---------------------------------------------------
