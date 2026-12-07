@@ -44,6 +44,9 @@ step "codemap" python3 tools/codemap/check.py
 step "skills" python3 tools/skills/check.py
 step "docs coverage" python3 tools/docs/check.py
 step "migration rule" python3 tools/migrate/check.py --base="$base"
+if echo "$changed" | grep -qE '^(tools|tests)/bench/'; then
+  step "bench tools" python3 tests/bench/ratchet_test.py
+fi
 
 if echo "$changed" | grep -qE '\.(cpp|h)$'; then
   if command -v git-clang-format >/dev/null 2>&1; then
