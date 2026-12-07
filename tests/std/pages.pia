@@ -11,7 +11,7 @@
 (* Every goal is proved, with no warning.
 // CHECK-NOT: warning
 // CHECK-NOT: failed
-// CHECK: 9 proved, 0 failed, 0 skipped
+// CHECK: 17 proved, 0 failed, 0 skipped
 *)
 
 (* The interface keeps the contracts, and the externs stay inside.

@@ -78,6 +78,9 @@ VERIFY_EXEMPT = {
     # argument rather than consuming it, and a deferred move is checked
     # where it runs, at the scope's end.
     "borrow_overload_defer.pia",
+    # An IRGen regression (#1063): an overloaded generic call borrows a
+    # linear argument twice, as `for x in a & a` over one set does.
+    "borrow_overload_generic.pia",
     # An IRGen regression: functions that take a function, overloaded on
     # the record type of a value argument, are told apart.
     "hof_overload.pia",
