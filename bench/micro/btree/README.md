@@ -4,7 +4,7 @@
 
 | Case | Built with the clock paused | Timed, n operations an iteration |
 | --- | --- | --- |
-| `insert` | nothing | insert `n` keys into an empty map, then free it |
+| `insert` | the map's five heaps, once | insert `n` keys into an empty map, then free it, handing its heaps to the next iteration's map (`reclaim`) |
 | `lookup_hit` | a map of `n` keys | look up each of them, adding up the values |
 | `lookup_miss` | a map of `n` keys | look up `n` keys it lacks, counting any found (0) |
 | `walk` | a map of `n` keys | visit every entry in key order, adding up the keys |
@@ -54,9 +54,9 @@ Instructions per operation were counted under cachegrind (`MICRO_COUNT=1`, `--in
 What the numbers say:
 
 - **Lookups and erase are on par or ahead once the map leaves L1.** Pia runs more instructions per lookup, but its nodes are arrays searched by counting, so fewer of the loads miss the cache. Against `std::map`'s one entry per node, the gap grows with `n`.
-- **A small map's insert is ten times slower, and all of that is the allocator.** Making and freeing a `BtreeMap` on the default heap costs 140 `mmap` and 21 `madvise` calls (#946), and fresh pages fault on first touch, which no instruction count shows.
+- **A small map's insert was ten times slower, and all of that was the allocator.** Making and freeing a `BtreeMap` on the default heap cost 140 `mmap` and 21 `madvise` calls (#946), and fresh pages fault on first touch, which no instruction count shows. Now the heaps are made once, as malloc's arena is, and each iteration's map gives every block back and hands its heaps to the next one (`reclaim`), so an iteration makes no system call. Measured on a 4-core Xeon at 2.10 GHz, in nanoseconds per insert, before and after: 610 to 159 at 1,000 keys, 156 to 122 at 65,536, and 197 to 182 at 1,048,576. C++ took 42, 205 and 883 on that machine, and Rust 43, 104 and 190. The rest of the gap at 1,000 keys is growing the map from one entry and the faults on pages given back, and #1021 (an out-of-line `insert` costs about 7 times an inlined one).
 - **The walk runs 7 times the instructions per step.** At 1,000 keys it takes 146 instructions a step against 22, though at 1,048,576 keys it is faster than `std::map`, whose nodes are scattered. Rust's `BTreeMap` walks contiguous leaves in a few instructions.
-- **#945: the default heap never unmaps.** `Pia.Mem.Heap.close` releases pages but keeps the address space, about 12.7 GiB per map. A process runs out after about 10,300 maps, and under Valgrind after about 10. The harness reports a case that runs out as an error (`micro_fail`), so no broken run is timed. Until #945 is fixed, each size runs in its own process, and Pia's insert and erase are counted over 4 iterations.
+- **#945, fixed: the default heap never unmapped.** `Pia.Mem.Heap.close` released pages but kept the address space, about 12.7 GiB per map, so a process ran out after about 10,300 maps. `close` now unmaps every tier that lends no block. The table above was measured before the fix, so each size ran in its own process.
 
 ## Build times
 

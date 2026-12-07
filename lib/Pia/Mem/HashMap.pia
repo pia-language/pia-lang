@@ -324,6 +324,10 @@ interface HashMaps = sig
   (** Gives the map's three leases back to its allocators, and ends them. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : moved flat_hash_map k v ka va ga r) -> unit
     requires valid m
+  (** Gives every lease back, as free does, and hands the allocators back, ready, for the next with_capacity: a program that makes and frees many makes its heaps once. *)
+  let reclaim : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : moved flat_hash_map k v ka va ga r) -> borrowed(r) (ka, va, ga)
+    requires valid m
+    ensures ready result.0 && ready result.1 && ready result.2
   (** Removes the key at full slot p, giving its blocks back to g. *)
   let erase_key_slot : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : inout mutable flat_hash_set k ka ga r) -> (p : usize) -> unit
   (** How many entries the map holds. *)
@@ -534,6 +538,10 @@ interface HashMaps = sig
   (** Gives the set's two leases back to its allocators, and ends them. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : moved flat_hash_set k ka ga r) -> unit
     requires valid s
+  (** Gives every lease back, as free does, and hands the allocators back, ready, for the next with_capacity: a program that makes and frees many makes its heaps once. *)
+  let reclaim : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : moved flat_hash_set k ka ga r) -> borrowed(r) (ka, ga)
+    requires valid s
+    ensures ready result.0 && ready result.1
   (** How many keys the set holds. *)
   let size : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : borrowed flat_hash_set k ka ga r) -> usize
   (** The set has a key the same as x. *)
@@ -1806,6 +1814,31 @@ let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
     close a;
     close c
 
+(* free, keeping the allocators, ready for the next with_capacity. *)
+let reclaim (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : moved flat_hash_map k v ka va ga r) : borrowed(r) (ka, va, ga)
+  requires valid m
+  ensures ready result.0 && ready result.1 && ready result.2
+  with held
+= match m with
+  | { kalloc = a0; valloc = c0; galloc = g0; keys = ks; vals = vs; tags = gs; _ } ->
+    let a : mutable ka = a0 in
+    let c : mutable va = c0 in
+    let g : mutable ga = g0 in
+    held_ready<k, v> a c g ks.i ks.owner vs.i vs.owner gs.i gs.owner;
+    owns_all<k, v> ks.slot vs.slot gs.slot g gs.i;
+    for j in 0 .. len ks.slot
+      invariant ready g && owner g = gs.owner && Pia.Mem.Blocks.Blocks.live (blocks g) gs.i
+      invariant owns_from<k, v> ks.slot vs.slot gs.slot g gs.i j
+    do let y = ks.slot.[j] in
+       let w = vs.slot.[j] in
+       let o = gs.slot.[j] <> 0 in
+       drop_slot<k, v> ks.slot vs.slot gs.slot o y w g gs.i j
+    done;
+    give g gs;
+    give a ks;
+    give c vs;
+    (a, c, g)
+
 (* How many entries the map holds. *)
 let size (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed flat_hash_map k v ka va ga r) : usize
   ensures result = m.len
@@ -2822,6 +2855,28 @@ let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
     close g;
     give a ks;
     close a
+
+(* free, keeping the allocators, ready for the next with_capacity. *)
+let reclaim (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : moved flat_hash_set k ka ga r) : borrowed(r) (ka, ga)
+  requires valid s
+  ensures ready result.0 && ready result.1
+  with held
+= match s with
+  | { kalloc = a0; galloc = g0; keys = ks; tags = gs; _ } ->
+    let a : mutable ka = a0 in
+    let g : mutable ga = g0 in
+    set_ready<k> a g ks.i ks.owner gs.i gs.owner;
+    keys_all<k> ks.slot gs.slot g gs.i;
+    for j in 0 .. len ks.slot
+      invariant ready g && owner g = gs.owner && Pia.Mem.Blocks.Blocks.live (blocks g) gs.i
+      invariant keys_from<k> ks.slot gs.slot g gs.i j
+    do let y = ks.slot.[j] in
+       let o = gs.slot.[j] <> 0 in
+       drop_key_slot<k> ks.slot gs.slot o y g gs.i j
+    done;
+    give g gs;
+    give a ks;
+    (a, g)
 
 (* Removes the key at full slot p, giving its blocks back to g. *)
 let erase_key_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : inout mutable flat_hash_set k ka ga r) (p : usize) : unit
