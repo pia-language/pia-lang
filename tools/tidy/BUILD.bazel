@@ -1,0 +1,10 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_list_flag")
+
+# The source files clang-tidy reads, as repository paths; tools/tidy/run.py
+# sets it to the files a change touches (#729).
+string_list_flag(
+    name = "files",
+    build_setting_default = [],
+    visibility = ["//visibility:public"],
+)
+
