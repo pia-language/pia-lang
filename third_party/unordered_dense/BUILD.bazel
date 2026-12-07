@@ -1,0 +1,16 @@
+# ankerl::unordered_dense 5.4.0 (MIT, LICENSE), Martin Leitner-Ankerl's
+# densely stored hash map, unmodified: `unordered_dense.h` and the `stl.h`
+# it includes, from github.com/martinus/unordered_dense's v5.4.0 headers.
+# bench/micro/hash_map compares Pia's flat_hash_map with it (#666). It is
+# not in the Bazel Central Registry, so its two headers are kept here.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "unordered_dense",
+    hdrs = [
+        "ankerl/stl.h",
+        "ankerl/unordered_dense.h",
+    ],
+    includes = ["."],
+    visibility = ["//bench:__subpackages__"],
+)

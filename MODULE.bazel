@@ -274,6 +274,22 @@ register_toolchains("@rust_toolchains//:all", dev_dependency = True)
 # benchmarks use it.
 bazel_dep(name = "google_benchmark", version = "1.10.0", dev_dependency = True)
 
+# The C++ hash maps bench/micro/hash_map and bench/micro/sparse_hash compare
+# Pia's with (#666), used by those benchmarks alone: Abseil's
+# flat_hash_map (Apache 2.0) from the registry, and Google's
+# sparse_hash_map (sparsehash 2.0.4, BSD 3-clause), from Debian's copy of
+# its release tarball, with the configuration header in third_party/sparsehash.
+# ankerl::unordered_dense is in third_party/unordered_dense.
+bazel_dep(name = "abseil-cpp", version = "20260526.0", dev_dependency = True)
+
+http_archive(
+    name = "sparsehash",
+    build_file = "//third_party/sparsehash:BUILD.overlay",
+    sha256 = "b2dfefe6f078db39762eda9eadabb64a897c12628897aa86ac00c95f0159a26e",
+    strip_prefix = "sparsehash-sparsehash-f93c0c6",
+    urls = ["https://deb.debian.org/debian/pool/main/s/sparsehash/sparsehash_2.0.4.orig.tar.gz"],
+)
+
 bazel_dep(name = "rules_zig", version = "0.17.0", dev_dependency = True)
 
 zig = use_extension("@rules_zig//zig:extensions.bzl", "zig", dev_dependency = True)

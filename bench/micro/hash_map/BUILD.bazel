@@ -1,0 +1,41 @@
+load("//bench/micro:defs.bzl", "micro_benchmark")
+
+# The dense hash map's operations one at a time (ADR 0117, section 6;
+# #666): Pia.Mem.HashMap's flat_hash_map against std::unordered_map,
+# absl::flat_hash_map, ankerl::unordered_dense::map and Rust's HashMap,
+# insert, lookups that hit and miss, a walk and erase, at 1,000, 65,536,
+# 1,048,576 and 10,000,000 keys. One C++ source serves the three C++ maps.
+micro_benchmark(
+    name = "hash_map",
+    cases = "cases.h",
+    cpp = "hash_map.cpp",
+    cpp_variants = {
+        "absl": {
+            "src": "hash_map.cpp",
+            "defines": ["MICRO_ABSL"],
+            "deps": ["@abseil-cpp//absl/container:flat_hash_map"],
+        },
+        "ankerl": {
+            "src": "hash_map.cpp",
+            "defines": ["MICRO_ANKERL"],
+            "deps": ["//third_party/unordered_dense"],
+        },
+    },
+    pia = "hash_map.pia",
+    pia_deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+    rust = "hash_map.rs",
+)

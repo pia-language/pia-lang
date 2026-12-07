@@ -37,14 +37,20 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MICRO = os.path.join(ROOT, "bench", "micro")
+# The programs a benchmark has when its cases.h names none.
 LANGS = ["pia", "cpp", "rust"]
 
 CASE = re.compile(r"^MICRO_CASE\((\w+),\s*(.+)\)\s*$", re.M)
 SIZES = re.compile(r"^MICRO_SIZES\(([^)]*)\)\s*$", re.M)
+PROGRAMS = re.compile(r"^MICRO_LANGS\(([^)]*)\)\s*$", re.M)
 
 
 def benchmarks():
-    """Each benchmark package's cases and sizes, from its cases.h."""
+    """Each benchmark package's cases, sizes and programs, from its cases.h.
+
+    A benchmark's programs are `<name>_<lang>` for each language its
+    MICRO_LANGS line names, Pia's first: bench/micro/hash_map compares one
+    Pia map with several C++ maps, each its own program."""
     out = {}
     for name in sorted(os.listdir(MICRO)):
         path = os.path.join(MICRO, name, "cases.h")
@@ -53,7 +59,9 @@ def benchmarks():
         with open(path, encoding="utf-8") as f:
             text = f.read()
         sizes = SIZES.search(text)
+        langs = PROGRAMS.search(text)
         out[name] = {
+            "langs": [l.strip() for l in langs.group(1).split(",")] if langs else LANGS,
             "cases": [m.group(1) for m in CASE.finditer(text)],
             "sizes": [int(s) for s in sizes.group(1).split(",")] if sizes else [],
         }
@@ -134,7 +142,7 @@ def measure(args):
             if args.only and name not in args.only:
                 continue
             rows = {}
-            for lang in LANGS:
+            for lang in bench["langs"]:
                 exe = os.path.join(args.bazel_bin, "bench", "micro", name, "%s_%s" % (name, lang))
                 if not os.path.exists(exe):
                     continue
@@ -161,16 +169,20 @@ def summary(report):
              "instructions count the timed operations alone, under cachegrind." % (
                  report["host"], report["repetitions"], report["min_time_s"]), ""]
     for name, rows in report["benchmarks"].items():
+        langs = []
+        for k in rows:
+            if k.split("/")[1] not in langs:
+                langs.append(k.split("/")[1])
         lines += ["### %s" % name, "",
-                  "| Case | n | " + " | ".join("%s ns" % l for l in LANGS) + " | " +
-                  " | ".join("%s instructions" % l for l in LANGS) + " |",
-                  "| --- | ---: |" + " ---: |" * (2 * len(LANGS))]
+                  "| Case | n | " + " | ".join("%s ns" % l for l in langs) + " | " +
+                  " | ".join("%s instructions" % l for l in langs) + " |",
+                  "| --- | ---: |" + " ---: |" * (2 * len(langs))]
         keys = sorted({(k.split("/")[0], int(k.split("/")[2])) for k in rows},
                       key=lambda x: (x[0], x[1]))
         for case, n in keys:
             cells = []
             for metric, fmt in (("real_ns_per_item", "%.1f"), ("instructions_per_item", "%.0f")):
-                for lang in LANGS:
+                for lang in langs:
                     row = rows.get("%s/%s/%d" % (case, lang, n), {})
                     cells.append("failed" if "failed" in row else
                                  (fmt % row[metric]) if metric in row else "")
@@ -193,7 +205,14 @@ def main():
     parser.add_argument("--no-time", action="store_true")
     parser.add_argument("--out", help="write the JSON report here")
     parser.add_argument("--summary", help="write a Markdown summary here")
+    parser.add_argument("--list-programs", action="store_true",
+                        help="print each program's path under bazel-bin, one a line, and stop")
     args = parser.parse_args()
+    if args.list_programs:
+        for name, bench in benchmarks().items():
+            for lang in bench["langs"]:
+                print("bench/micro/%s/%s_%s" % (name, name, lang))
+        return 0
     report, failed = measure(args)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
