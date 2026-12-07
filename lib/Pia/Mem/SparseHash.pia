@@ -713,6 +713,10 @@ interface SparseHashes = sig
   (** Gives every lease of the map back to its allocator, and ends its allocators. *)
   let free : (k : type) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : moved flat_sparse_hash_map k v ka va wa ua ca r) -> unit
     requires owns m
+  (** Gives every lease back, as free does, and hands the allocators back, ready, for the next with_capacity: a program that makes and frees many makes its heaps once. *)
+  let reclaim : (k : type) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : moved flat_sparse_hash_map k v ka va wa ua ca r) -> borrowed(r) (ka, va, wa, ua, ca)
+    requires owns m
+    ensures ready result.0 && ready result.1 && ready result.2 && ready result.3 && ready result.4
   (** How many entries the map holds. *)
   let size : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : borrowed flat_sparse_hash_map k v ka va wa ua ca r) -> usize
     ensures result = m.len
@@ -1036,6 +1040,10 @@ interface SparseHashes = sig
   (** Gives every lease of the set back to its allocators, and ends them. *)
   let free : (k : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : moved flat_sparse_hash_set k ka va wa ua ca r) -> unit
     requires owns s
+  (** Gives every lease back, as free does, and hands the allocators back, ready, for the next with_capacity: a program that makes and frees many makes its heaps once. *)
+  let reclaim : (k : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : moved flat_sparse_hash_set k ka va wa ua ca r) -> borrowed(r) (ka, va, wa, ua, ca)
+    requires owns s
+    ensures ready result.0 && ready result.1 && ready result.2 && ready result.3 && ready result.4
   (** How many keys the set holds. *)
   let size : (k : type where Pia.Core.Hash.Hash k) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (s : borrowed flat_sparse_hash_set k ka va wa ua ca r) -> usize
     ensures result = s.map.len
@@ -2472,6 +2480,20 @@ let free (k : type) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freein
     drop_table a b w u c t;
     close_allocators<k, v> a b w u c
 
+(* free, keeping the allocators, ready for the next with_capacity. *)
+let reclaim (k : type) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : moved flat_sparse_hash_map k v ka va wa ua ca r) : borrowed(r) (ka, va, wa, ua, ca)
+  requires owns m
+  ensures ready result.0 && ready result.1 && ready result.2 && ready result.3 && ready result.4
+= match m with
+  | { kalloc = a0; valloc = b0; walloc = w0; ualloc = u0; calloc = c0; t = t; _ } ->
+    let a : mutable ka = a0 in
+    let b : mutable va = b0 in
+    let w : mutable wa = w0 in
+    let u : mutable ua = u0 in
+    let c : mutable ca = c0 in
+    drop_table a b w u c t;
+    (a, b, w, u, c)
+
 (* How many entries the map holds. *)
 let size (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type) (va : type) (wa : type) (ua : type) (ca : type) (r : region) (m : borrowed flat_sparse_hash_map k v ka va wa ua ca r) : usize
   ensures result = m.len
@@ -3190,6 +3212,13 @@ let free (k : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (
   requires owns s
 = match s with
   | { map = m } -> free m
+
+(* free, keeping the allocators, ready for the next with_capacity. *)
+let reclaim (k : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : moved flat_sparse_hash_set k ka va wa ua ca r) : borrowed(r) (ka, va, wa, ua, ca)
+  requires owns s
+  ensures ready result.0 && ready result.1 && ready result.2 && ready result.3 && ready result.4
+= match s with
+  | { map = m } -> reclaim m
 
 (* How many keys the set holds. *)
 let size (k : type where Pia.Core.Hash.Hash k) (ka : type) (va : type) (wa : type) (ua : type) (ca : type) (r : region) (s : borrowed flat_sparse_hash_set k ka va wa ua ca r) : usize

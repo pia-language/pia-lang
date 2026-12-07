@@ -386,6 +386,10 @@ interface BtreeMaps = sig
   (** Gives every lease of the map back to its allocator. *)
   let free : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : moved btree_map k v ka va ua za ba r) -> unit
     requires valid m
+  (** Gives every lease of the map back to its allocator, as free does, and hands the allocators back, ready, for the next map's with_capacity: a program that makes and frees maps makes its heaps once. *)
+  let reclaim : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : moved btree_map k v ka va ua za ba r) -> borrowed(r) (ka, va, ua, za, ba)
+    requires valid m
+    ensures ready result.0 && ready result.1 && ready result.2 && ready result.3 && ready result.4
   (** The map's arrays, just taken, set up as an empty map. *)
   let open_map : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : moved mutable btree_map k v ka va ua za ba r) -> (ni : usize) -> (nl : usize) -> btree_map k v ka va ua za ba r
     requires held m && m.len = 0 && ni >= 16 && nl >= 2 && ni <= 268435456 && nl <= 268435456
@@ -540,6 +544,10 @@ interface BtreeMaps = sig
   (** Gives every lease of the set back to its allocator. *)
   let free : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : moved btree_set k ka ua za ba r) -> unit
     requires valid m
+  (** Gives every lease back, as free does, and hands the allocators back, ready, for the next with_capacity: a program that makes and frees many makes its heaps once. *)
+  let reclaim : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : moved btree_set k ka ua za ba r) -> borrowed(r) (ka, ua, za, ba)
+    requires valid m
+    ensures ready result.0 && ready result.1 && ready result.2 && ready result.3
   (** The set's arrays, just taken, set up as an empty set. *)
   let open_set : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : moved mutable btree_set k ka ua za ba r) -> (ni : usize) -> (nl : usize) -> btree_set k ka ua za ba r
     requires held m && m.len = 0 && ni >= 16 && nl >= 2 && ni <= 268435456 && nl <= 268435456
@@ -1558,6 +1566,25 @@ let free (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : typ
     give_b c bp;
     close_map_allocators<k, v> a b u z c
 
+(* free, keeping the allocators. *)
+let reclaim (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : moved btree_map k v ka va ua za ba r) : borrowed(r) (ka, va, ua, za, ba)
+  requires valid m
+  ensures ready result.0 && ready result.1 && ready result.2 && ready result.3 && ready result.4
+  with valid
+= match m with
+  | { kalloc = a0; valloc = b0; ualloc = u0; zalloc = z0; balloc = c0; kp = kp; vals = vals; up = up; zp = zp; bp = bp; st = st; len = n } ->
+    let a : mutable ka = a0 in
+    let b : mutable va = b0 in
+    let u : mutable ua = u0 in
+    let z : mutable za = z0 in
+    let c : mutable ba = c0 in
+    give_k a kp;
+    give b vals;
+    give_u u up;
+    give_zs z zp st;
+    give_b c bp;
+    (a, b, u, z, c)
+
 (* The map's arrays, just taken, set up as an empty map: the one
    place outside the operations where its invariant is revealed. *)
 let open_map (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : moved mutable btree_map k v ka va ua za ba r) (ni : usize) (nl : usize) : btree_map k v ka va ua za ba r
@@ -1998,6 +2025,23 @@ let free (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia
     give_zs z zp st;
     give_bs c bp vals;
     close_set_allocators<k> a u z c
+
+(* free, keeping the allocators, ready for the next with_capacity. *)
+let reclaim (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : moved btree_set k ka ua za ba r) : borrowed(r) (ka, ua, za, ba)
+  requires valid m
+  ensures ready result.0 && ready result.1 && ready result.2 && ready result.3
+  with valid
+= match m with
+  | { kalloc = a0; ualloc = u0; zalloc = z0; balloc = c0; kp = kp; vals = vals; up = up; zp = zp; bp = bp; st = st; len = n } ->
+    let a : mutable ka = a0 in
+    let u : mutable ua = u0 in
+    let z : mutable za = z0 in
+    let c : mutable ba = c0 in
+    give_k a kp;
+    give_u u up;
+    give_zs z zp st;
+    give_bs c bp vals;
+    (a, u, z, c)
 
 (* The set's arrays, just taken, set up as an empty set: the one
    place outside the operations where its invariant is revealed. *)
