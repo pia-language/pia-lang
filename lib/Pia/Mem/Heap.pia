@@ -383,7 +383,14 @@ let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.M
      h.heap <- Pia.Mem.Blocks.Blocks.give h.heap x;
      big_at h (old h) k false)
   else
-  ((if len b.slot % 16384 = 0 then Pia.Sys.Pages.release b.slot else ());
+  (* The whole 16 KiB pages at the block's start go back to the system.
+     A typed lease's slot is the n elements asked for, not the whole
+     block, so it is rarely a whole number of pages: releasing only an
+     exact multiple kept a freed table charged (#1075). A block of a tier
+     whose unit is a page multiple starts on a page; in the 8 B and 512 B
+     tiers a block under a page has no whole page to give. *)
+  ((let w = len b.slot / 16384 * 16384 in
+   if w > 0 then Pia.Sys.Pages.release b.slot.[0 .. w] else ());
   (if t = 0 then
      (Pia.Mem.Slab.give_masked h.s0 b 1073741823;
       h.heap <- Pia.Mem.Blocks.Blocks.give h.heap x;

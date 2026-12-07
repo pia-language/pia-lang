@@ -1053,6 +1053,14 @@ interface SparseHashes = sig
     requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+  (** Shrinks the table to the fewest buckets, and the slab to the fewest spans, that hold the map's entries under three quarters' load, as with_capacity would make for them, and gives the old table back (#1075). An erase keeps its slot for the next insert, as C++'s containers do; compact is the explicit way to give capacity back. A failed allocation leaves the map as it was. *)
+  let compact : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> result unit Pia.Mem.Alloc.oom
+    requires owns m
+    ensures owns m
+    requires valid m && lent m
+    ensures valid m && lent m && m.len = old m.len && m.buckets <= old m.buckets
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)
   (** The empty slot where x, which the map lacks, goes, with room for one more entry under three quarters' load; the map grows to get it, into a slab twice the size when its slab is full. *)
   let room : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> result usize Pia.Mem.Alloc.oom
     requires valid m && lent m && owns m && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
@@ -1290,6 +1298,13 @@ interface SparseHashes = sig
     ensures forall (z : k). holds s z ==> holds (old s) z
     ensures forall (z : k). holds (old s) z && same x z = false ==> holds s z
     ensures if result then s.map.len + 1 = old s.map.len else s.map.len = old s.map.len
+  (** The set's compact: the map's, over its elements (#1075). *)
+  let compact : (k : type where Pia.Core.Hash.Hash k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : inout mutable flat_sparse_hash_set k ka va wa ua ca r) -> result unit Pia.Mem.Alloc.oom
+    requires owns s
+    ensures owns s
+    requires valid s && lent s
+    ensures valid s && lent s && s.map.len = old s.map.len
+    ensures forall (z : k). holds s z = holds (old s) z
   (** `s.[x]`: the stored element the same as x, read-only, since writing it would move it (ADR 0103). The element must be there. *)
   let index : (k : type where Pia.Core.Hash.Hash k) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (s : borrowed flat_sparse_hash_set k ka va wa ua ca r) -> (x : k) -> k
     requires valid s && holds s x
@@ -3394,6 +3409,49 @@ let rebuild (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : 
          m <- { kalloc = a; valloc = b; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln };
          if failed then Err OutOfMemory else Ok false)
 
+(* Shrinks the table to the fewest buckets, and the slab to the fewest
+   spans, that hold the map's entries under three quarters' load, as
+   with_capacity would make for them, and gives the old table back
+   (#1075). An erase keeps its slot for the next insert, as C++'s
+   containers do; compact is the explicit way to give capacity back.
+   When a search would run off the smaller table it tries twice the
+   buckets, and when the smaller slab fills it tries twice the spans,
+   keeping the table it has once neither would shrink. A failed
+   allocation leaves the map as it was. *)
+let compact (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) : result unit Pia.Mem.Alloc.oom
+  requires owns m
+  ensures owns m
+  requires valid m && lent m
+  ensures valid m && lent m && m.len = old m.len && m.buckets <= old m.buckets
+  ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+  ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)
+= same_pairs_refl m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot;
+  if m.len > 268435200 then Ok ()
+  else
+    (let nb : mutable usize = m.len + m.len / 3 + 8 in
+     let sn : mutable usize = m.len / 32 + 8 in
+     let fin : mutable bool = false in
+     let bad : mutable bool = false in
+     let tries : mutable usize = 0 in
+     while fin = false && tries < 48
+       invariant valid m && lent m && owns m && m.len = old m.len && m.buckets <= old m.buckets && 0 < nb && 0 < sn && tries <= 48
+       invariant forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+       invariant same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)
+       decreases 48 - tries
+     do
+       ((let b = if nb < m.buckets then nb else m.buckets in
+         if (b = m.buckets && sn >= m.t.sb.sp.n) || nb > 549755813888 || sn > 8388608 || b = 0 then fin <- true
+         else
+           (match rebuild m b sn (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
+            | Ok ok -> if ok || b = m.buckets then fin <- true else nb <- 2 * nb
+            | Err _ ->
+              if sn >= m.t.sb.sp.n then (bad <- true; fin <- true)
+              else if 2 * sn < m.t.sb.sp.n then sn <- 2 * sn
+              else sn <- m.t.sb.sp.n));
+        tries <- tries + 1)
+     done;
+     if bad then Err OutOfMemory else Ok ())
+
 (* The empty slot where x, which the map lacks, goes, with room for one
    more entry under three quarters' load; the map grows to get it, into a
    slab twice the size when its slab is full. *)
@@ -3894,6 +3952,15 @@ let erase (k : type where Pia.Core.Hash.Hash k) (r : region) (ka : type where Pi
   ensures if result then s.map.len + 1 = old s.map.len else s.map.len = old s.map.len
 = erase s.map x
 
+(* The set's compact: the map's, over its elements (#1075). *)
+let compact (k : type where Pia.Core.Hash.Hash k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : inout mutable flat_sparse_hash_set k ka va wa ua ca r) : result unit Pia.Mem.Alloc.oom
+  requires owns s
+  ensures owns s
+  requires valid s && lent s
+  ensures valid s && lent s && s.map.len = old s.map.len
+  ensures forall (z : k). holds s z = holds (old s) z
+= compact s.map
+
 (* `s.[x]`: the stored element the same as x, read-only, since writing it
    would move it (ADR 0103). The element must be there. *)
 let index (k : type where Pia.Core.Hash.Hash k) (ka : type) (va : type) (wa : type) (ua : type) (ca : type) (r : region) (s : borrowed flat_sparse_hash_set k ka va wa ua ca r) (x : k) : k
@@ -4010,4 +4077,19 @@ let check_set (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia
 = let s : mutable flat_sparse_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) = with_capacity<u16> km vm wm um cm 4? in
   let a = check_set_put s in
   free s;
+  Ok ()
+
+(* compact keeps every key and value. *)
+let check_map_compact (r : region) (m : inout mutable flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) : result unit Pia.Mem.Alloc.oom
+  requires valid m && lent m && owns m && holds m 3
+  ensures valid m && lent m && owns m
+= compact m?;
+  assert holds m 3;
+  Ok ()
+
+let check_set_compact (r : region) (s : inout mutable flat_sparse_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) : result unit Pia.Mem.Alloc.oom
+  requires valid s && lent s && owns s && holds s 3
+  ensures valid s && lent s && owns s
+= compact s?;
+  assert holds s 3;
   Ok ()
