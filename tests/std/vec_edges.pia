@@ -63,7 +63,7 @@ let empty (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result u16 Pia.Mem
    push costs 2 iterations plus what it takes out of the potential
    `phi`, so the loop keeps `spent iterations + phi` within 3 per push,
    and `n` pushes cost at most `3n` iterations of their own, however
-   often the vector grows. A push makes at most 31 calls, the heap's
+   often the vector grows. A push makes at most 34 calls, the heap's
    take and give included, and may add a span to the heap, which
    `closing` counts: what ending the heap costs, paid by `free`. Over
    any Freeing allocator, so it is proved once, over sorts. *)
@@ -71,19 +71,19 @@ let pushes (r : region) (a : type where Pia.Mem.Pool.Freeing a u16 r) (v : inout
   requires Pia.Mem.Vec.valid v && v.len = 0 && len v.buf.slot = 0 && n <= 1000000
   ensures Pia.Mem.Vec.valid v
   ensures closing v.alloc <= old (closing v.alloc) + n
-  costs calls <= 32 * n
+  costs calls <= 35 * n
   costs iterations <= 3 * n
 = for i in 0 .. n
     invariant Pia.Mem.Vec.valid v && v.len <= i
     invariant closing v.alloc <= old (closing v.alloc) + i
     invariant spent iterations + Pia.Mem.Vec.phi v.len (len v.buf.slot) <= 3 * i
-    invariant spent calls <= 32 * i
+    invariant spent calls <= 35 * i
   do
     (match Pia.Mem.Vec.push v 7 with | Ok () -> () | Err _ -> ())
   done
 
 (* A vector's life: made, n pushes, freed. Its own sum of the three
-   bounds, 36 + 2 closing m + 33n calls, holds but times out under
+   bounds, 39 + 2 closing m + 36n calls, holds but times out under
    bit-blasting (#1043), so grow states none yet. *)
 let grow (r : region) (a : type where Pia.Mem.Pool.Freeing a u16 r) (m : moved a) (n : usize) : result unit Pia.Mem.Alloc.oom @allow(range_requires)
   requires ready m && n <= 1000000

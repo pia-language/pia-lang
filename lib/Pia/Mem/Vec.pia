@@ -99,7 +99,7 @@ interface Vectors = sig
   let with_capacity : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (m : moved a) -> (n : usize) -> result (vec t a r) Pia.Mem.Alloc.oom
     requires ready m
     ensures (match result with | Ok v -> valid v && v.len = 0 && len v.buf.slot = n && closing v.alloc <= closing m + 1 | Err _ -> true)
-    costs calls <= 23 + closing m
+    costs calls <= 26 + closing m
     costs iterations <= 1 + closing m
   (** Appends `x`. The earlier elements stay, and with room the buffer
       does too. A growth gives the old buffer back. It fails only when
@@ -115,7 +115,7 @@ interface Vectors = sig
     ensures (match result with | Ok () -> old v.len = old (len v.buf.slot) ==> len v.buf.slot = 2 * old v.len + 1 | Err _ -> len v.buf.slot = old (len v.buf.slot))
     ensures phi v.len (len v.buf.slot) <= phi (old v.len) (old (len v.buf.slot)) + 2
     ensures closing v.alloc <= old (closing v.alloc) + 1
-    costs calls <= 31
+    costs calls <= 34
     costs iterations <= 2 + phi (old v.len) (old (len v.buf.slot)) - phi v.len (len v.buf.slot)
   (** Element `i`. *)
   let get : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : borrowed vec t a r) -> (i : usize) -> t
@@ -235,7 +235,7 @@ let fill (t : type) (dst : inout mutable [t]) (src : [t]) (n : usize) (x : t) : 
 let with_capacity (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (m : moved a) (n : usize) : result (vec t a r) Pia.Mem.Alloc.oom
   requires ready m
   ensures (match result with | Ok v -> valid v && v.len = 0 && len v.buf.slot = n && closing v.alloc <= closing m + 1 | Err _ -> true)
-  costs calls <= 23 + closing m
+  costs calls <= 26 + closing m
   costs iterations <= 1 + closing m
 = if n > 16777215 then (close m; Err OutOfMemory)
   else
@@ -255,7 +255,7 @@ let push (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type whe
   ensures (match result with | Ok () -> old v.len = old (len v.buf.slot) ==> len v.buf.slot = 2 * old v.len + 1 | Err _ -> len v.buf.slot = old (len v.buf.slot))
   ensures phi v.len (len v.buf.slot) <= phi (old v.len) (old (len v.buf.slot)) + 2
   ensures closing v.alloc <= old (closing v.alloc) + 1
-  costs calls <= 31
+  costs calls <= 34
   costs iterations <= 2 + phi (old v.len) (old (len v.buf.slot)) - phi v.len (len v.buf.slot)
 = if v.len = len v.buf.slot then
     (if v.len > 8388607 then Err OutOfMemory

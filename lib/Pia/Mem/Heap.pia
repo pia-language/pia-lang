@@ -15,7 +15,9 @@
    - `take h n` hands out a lease of at least n bytes; `give` takes it
      back. A freed block of whole 16 KiB pages is released to the system
      first (Pia.Sys.Pages.release), so a large map that shrinks gives its
-     memory back while the heap's address space stays reserved.
+     memory back while the heap's address space stays reserved, and a
+     block of whole pages is charged again (Pia.Sys.Pages.reuse) before
+     it is lent, which on macOS keeps the footprint honest (#1074).
    - `make` maps every tier's memory and the slabs' books in one mapping
      (#1072), committed as they are touched, so a heap costs one system
      call and nothing more until it is used, and `close` unmaps it in one
@@ -57,7 +59,7 @@ interface Heaps = sig
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old h.heap) b.i = false && h.heap = Pia.Mem.Blocks.Blocks.take (old h.heap) b.i
              | Err _ -> h.heap = old h.heap)
     ensures spans h <= old (spans h) + 1
-    costs calls <= 11
+    costs calls <= 14
     costs iterations <= 0
   (** Takes a block back. *)
   let give : (r : region) -> (@keeps h : inout mutable heap r) -> (b : moved mutable Pia.Mem.Pool.lease u8 r) -> unit
@@ -106,7 +108,7 @@ interface Heaps = sig
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
              | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
     ensures closing m <= old (closing m) + 1
-    costs calls <= 20
+    costs calls <= 23
     costs iterations <= 0
   (** Takes a lease of elements back. *)
   let give : (t : type) -> (r : region) -> (@keeps m : inout mutable typed t r) -> (b : moved Pia.Mem.Pool.lease t r) -> unit
@@ -269,7 +271,7 @@ let take_in (r : region) (p : inout mutable Pia.Mem.Slab.slab u8 r) (t : u32) (u
   ensures (match result with
            | Ok b -> Pia.Mem.Blocks.Blocks.live (old p.heap) (b.i & 1073741823) = false && p.heap = Pia.Mem.Blocks.Blocks.take (old p.heap) (b.i & 1073741823)
            | Err _ -> p.heap = old p.heap)
-  costs calls <= 9
+  costs calls <= 12
   costs iterations <= 0
 = let c = Pia.Mem.Slab.class_of k in
   Pia.Mem.Slab.grow p c;
@@ -283,7 +285,11 @@ let take_in (r : region) (p : inout mutable Pia.Mem.Slab.slab u8 r) (t : u32) (u
      assert (at + z <= p.n * 64 && z >= k);
      scaled at (at + z) u;
      scaled (at + z) (p.n * 64) u;
-     Ok { slot = p.mem.[at * u .. (at + z) * u]; i = ((t << 30) | i); owner = o })
+     let b : mutable Pia.Mem.Pool.lease u8 = { slot = p.mem.[at * u .. (at + z) * u]; i = ((t << 30) | i); owner = o } in
+     (* A block of whole pages may have been released by give: charged to
+        the process again before it is lent (#1074). *)
+     (if len b.slot % 16384 = 0 then Pia.Sys.Pages.reuse b.slot else ());
+     Ok b)
 
 (* a units of u bytes are no more than b of them. *)
 let lemma scaled (a : usize) (b : usize) (u : usize) : unit
@@ -633,7 +639,7 @@ let take (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : res
            | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
            | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
   ensures closing m <= old (closing m) + 1
-  costs calls <= 20
+  costs calls <= 23
   costs iterations <= 0
   with ready, closing
 = if n > 1099511627776 then Err Pia.Mem.Alloc.OutOfMemory
