@@ -49,7 +49,7 @@ A second run of an unchanged file answers from the cache (here on a two-function
 verify-stats: goals=4 unselected=0 intervals=2 skipped=0 solved=0 cached=2 sliced=0 unsliced=0 threads=2 cost=0 encode_ms=2 solve_ms=4
 ```
 
-The report itself is the same as a full run, and a cached goal still prints its original method (`[smt]`). Check `cached=` in the statistics to see the cache working.
+The report itself is the same as a full run, and a cached goal still prints its original method (`[smt]`). Check `cached=` in the statistics to see the cache working; `cost=` counts only what this run solved, and `cached_cost=` (at the end of the line) what the cached goals cost when they were solved.
 
 Use one cache directory per checkout (outside the source tree or in `.gitignore`), and keep it across runs:
 

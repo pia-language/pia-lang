@@ -718,7 +718,8 @@ void printStats(const pia::verify::Stats &st) {
             << " contract_cost=" << st.contractCost
             << " generic=" << st.genericGoals << " instances=" << st.instances
             << " intblast=" << st.intBlasted << " presburger=" << st.presburger
-            << " clauses=" << st.clauses << "\n";
+            << " clauses=" << st.clauses << " cached_cost=" << st.cachedCost
+            << " cached_clauses=" << st.cachedClauses << "\n";
   // Theories (ADR 0036): each axiom's triggers. Their own prefix keeps the
   // line above the only `verify-stats:` line.
   // --check-vacuity's extra queries, on a line of their own.

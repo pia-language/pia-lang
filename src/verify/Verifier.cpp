@@ -7287,6 +7287,8 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
     st.presburger += j.presburger;
     st.cost += j.cost;
     st.clauses += j.clauses;
+    st.cachedCost += j.cachedCost;
+    st.cachedClauses += j.cachedClauses;
   }
   return threads;
 }

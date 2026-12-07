@@ -33,6 +33,11 @@ tier = "report"
 [proof.solved]
 tier = "report"
 
+# Goals the proof cache main saved answered (#867); their cost and clauses
+# still count, at what main recorded.
+[proof.cached]
+tier = "report"
+
 [proof.wall_ms_n]
 tier = "trend"
 min_base = 100
