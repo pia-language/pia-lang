@@ -339,16 +339,28 @@ let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.M
 let release_tier (b : inout mutable [u8]) : unit
 = if len b % 16384 = 0 then Pia.Sys.Pages.release b
 
+(* x rounded up to a whole number of pages on every target. *)
+let pages (x : int{0..281474976710656}) : usize
+  ensures result >= x && result % 16384 = 0 && result <= x + 16383
+= (x + 16383) / 16384 * 16384
+
 (* munmap(2). Only end_tier calls it, on the memory and books of a slab
    that lends no block, taken out of a heap that close was given, so no
-   lease and no slab still views them. *)
+   lease and no slab still views them. n may run past b to the end of
+   its 16 KiB slot: slab_of starts every view on its own slot, and the
+   rest of a slot is padding no one views. *)
 let munmap (b : inout mutable [u8]) (n : usize) : i32
-  requires n = len b
+  requires n >= len b && n - len b < 16384
   ensures len b = old (len b)
 = extern "munmap"
 
+(* Unmaps b's whole slot. munmap rounds a length up to the system's page,
+   which is 4 KiB on Linux, so unmapping only len b would leave the rest
+   of a 16 KiB slot mapped, one more mapping each time (#1069). *)
 let unmap (b : inout mutable [u8]) : unit
-= let _ = munmap b (len b) in ()
+= let n : usize = len b in
+  if n <= 281474976710656 then (let _ = munmap b (pages n) in ())
+  else (let _ = munmap b n in ())
 
 (* Ends one tier. With no block of it live, no lease views its memory, so
    the memory and the six arrays of books are unmapped. Otherwise a lease
@@ -383,11 +395,6 @@ let close (r : region) (h : moved heap r) : unit
     end_tier s1 v1;
     end_tier s2 v2;
     end_tier s3 v3
-
-(* x rounded up to a whole number of pages on every target. *)
-let pages (x : int{0..281474976710656}) : usize
-  ensures result >= x && result % 16384 = 0 && result <= x + 16384
-= (x + 16383) / 16384 * 16384
 
 (* A slab of n spans of 64 units of u bytes over one mapping (#946): its
    memory first, then each array of books, each starting on a page, so
