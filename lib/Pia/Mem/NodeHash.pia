@@ -639,10 +639,6 @@ interface NodeHashes = sig
     requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
   let check_map_entry : (r : region) -> (m : inout mutable hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) -> result unit Pia.Mem.Alloc.oom
     requires valid m
-  let check_map_walk : (r : region) -> (m : borrowed hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) -> u64
-    requires valid m
-  let check_set_walk : (r : region) -> (s : borrowed hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) -> u32
-    requires valid s
 end
 
 (* Every pair the table holds names an entry below hi whose key is the
@@ -2114,16 +2110,3 @@ let check_map_entry (r : region) (m : inout mutable hash_map u32 u64 (Pia.Mem.He
   let f, inserted = insert m 6 60? in
   f <- 61;
   Ok ()
-
-let check_map_walk (r : region) (m : borrowed hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : u64
-= let total : mutable u64 = 0 in
-  for e in m
-    invariant total <= 1000000
-  do total <- (if e.value < 1000 && total < 999000 then total + e.value else total)
-  done;
-  total
-
-let check_set_walk (r : region) (s : borrowed hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : u32
-= let n : mutable u32 = 0 in
-  for x in s do n <- (if n < 1000 then n + 1 else n) done;
-  n

@@ -3,7 +3,7 @@
    interface alone: a map of u16 keys and u8 values on the default heap's
    typed allocators, filled and erased from, an erased entry's id used
    again, an insert of a key it has, insert's and entry's spots written
-   through, a set, and generic code over the Map and Set concepts of
+   through, a set, walks, and generic code over the Map and Set concepts of
    Pia.Mem.Map. Each map takes its allocators by move, and `defer free`
    gives its leases back on every way out, an early `?` too.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
@@ -149,6 +149,24 @@ let set_concepts (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (im : moved 
   defer Pia.Mem.NodeHash.free s;
   let x : u16 = 5 in
   Ok (gone s x = false)
+
+(* Walks: `for e in m` visits every entry, and `for x in s` every key,
+   each one the container holds. They are checked here, not in the
+   module, until #1047 is fixed. *)
+let walk_map (r : region) (m : borrowed Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : u32
+  requires Pia.Mem.NodeHash.valid m
+= let total : mutable u32 = 0 in
+  for e in m
+    invariant total <= 100000
+  do total <- (if total < 99000 then total + e.value else total)
+  done;
+  total
+
+let walk_set (r : region) (s : borrowed Pia.Mem.NodeHash.hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : u32
+  requires Pia.Mem.NodeHash.valid s
+= let n : mutable u32 = 0 in
+  for x in s do n <- (if n < 1000 then n + 1 else n) done;
+  n
 
 (*
 // CHECK-NOT: failed
