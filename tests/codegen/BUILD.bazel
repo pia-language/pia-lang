@@ -237,6 +237,28 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# disjoint_accesses.pia, accesses of one buffer proved never to meet (#807),
+# against C bit for bit, with a row read by a later inlined call than the
+# one that wrote it.
+genrule(
+    name = "disjoint_accesses_obj",
+    srcs = ["disjoint_accesses.pia"],
+    outs = ["disjoint_accesses.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "disjoint_accesses_run_test",
+    srcs = [
+        "disjoint_accesses_test.c",
+        ":disjoint_accesses_obj",
+    ],
+    copts = ["-ffp-contract=off"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # bits.pia, the bit operators (#48), against C over every u8 input.
 genrule(
     name = "bits_obj",
@@ -1041,4 +1063,24 @@ filegroup(
     name = "sources",
     srcs = glob(["*.pia"]),
     visibility = ["//tests/debug:__pkg__"],
+)
+
+# by_reference.pia, a record passed `inout` by reference through loops,
+# branches and recursion (#1021), run against the same program in C.
+genrule(
+    name = "by_reference_run_obj",
+    srcs = ["by_reference.pia"],
+    outs = ["by_reference_run.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "by_reference_run_test",
+    srcs = [
+        "by_reference_test.c",
+        ":by_reference_run_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
 )

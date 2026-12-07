@@ -1,0 +1,60 @@
+(* One mapping carved into a record's buffers (#1018). A record's borrowed
+   buffers must be apart, so a call may write one while it reads another.
+   Two views of one buffer, sliced and then cast to other element types,
+   are a goal: their ranges of the buffer overlap in no element. The
+   bytes are a loan from the region, which outlives the local that holds
+   them, so the views may leave the function in the record.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let space = let (r : region) => type { maps : usize }
+
+let take (r : region) (s : borrowed inout mutable space r) (n : usize) : borrowed(r) out mutable [u8] @length(n)
+  ensures len result = n || len result = 0
+= extern "take"
+
+let books = let (r : region) => type { mem : borrowed(r) mutable [u64]; bits : borrowed(r) mutable [u32] }
+
+(* Bytes [0, 2048) and [2048, 4096): apart. *)
+let carve (r : region) (s : borrowed inout mutable space r) : books r
+= let m = take s 4096 in
+  if len m = 4096 then (
+    let x : [u64] = cast m.[0 .. 2048] in
+    let y : [u32] = cast m.[2048 .. 4096] in
+    { mem = x; bits = y })
+  else (
+    let e : [u64] = cast m in
+    let f : [u32] = cast (take s 0) in
+    { mem = e; bits = f })
+
+(* Wrong: bytes [0, 2048) and [2000, 4096) share 48. *)
+let overlap (r : region) (s : borrowed inout mutable space r) : books r
+= let m = take s 4096 in
+  if len m = 4096 then (
+    let x : [u64] = cast m.[0 .. 2048] in
+    let y : [u32] = cast m.[2000 .. 4096] in
+    { mem = x; bits = y })
+  else (
+    let e : [u64] = cast m in
+    let f : [u32] = cast (take s 0) in
+    { mem = e; bits = f })
+
+(* A slice of a cast view counts as all of the view: [0, 2048) of the
+   bytes, which the other half does not touch. *)
+let inner (r : region) (s : borrowed inout mutable space r) : books r
+= let m = take s 4096 in
+  if len m = 4096 then (
+    let x : [u64] = cast m.[0 .. 2048] in
+    let y : [u32] = cast m.[2048 .. 4096] in
+    { mem = x.[len x / 2 .. len x]; bits = y })
+  else (
+    let e : [u64] = cast m in
+    let f : [u32] = cast (take s 0) in
+    { mem = e; bits = f })
+
+(*
+// CHECK-DAG: record_carve.pia:24:23: proved: the fields 'mem' and 'bits' of books do not overlap
+// CHECK-DAG: record_carve.pia:36:23: failed: the fields 'mem' and 'bits' of books do not overlap
+// CHECK-DAG: record_carve.pia:49:44: proved: the fields 'mem' and 'bits' of books do not overlap
+// CHECK: 1 failed
+*)

@@ -1,0 +1,34 @@
+load("//bench/micro:defs.bzl", "micro_benchmark")
+
+# The B+ tree's insert called from more than one place, so not inlined
+# (#1021), against std::map and Rust's BTreeMap: into an empty map, and of
+# keys the map holds, at 1,000, 65,536 and 1,048,576 keys.
+micro_benchmark(
+    name = "btree_calls",
+    cases = "cases.h",
+    cpp = "btree_calls.cpp",
+    pia = "btree_calls.pia",
+    pia_deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:btree",
+        "//lib/Pia/Mem:btree_erase",
+        "//lib/Pia/Mem:btree_grow",
+        "//lib/Pia/Mem:btree_inner",
+        "//lib/Pia/Mem:btree_insert",
+        "//lib/Pia/Mem:btree_map",
+        "//lib/Pia/Mem:btree_range",
+        "//lib/Pia/Mem:btree_rebalance",
+        "//lib/Pia/Mem:btree_split",
+        "//lib/Pia/Mem:btree_walk",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+    rust = "btree_calls.rs",
+)

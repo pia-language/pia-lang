@@ -237,11 +237,13 @@ std::string cachePath(const std::string &cacheDir, const std::string &key) {
   return std::string(path);
 }
 
-// An entry is `proved <cost>`, and for a goal proved with theory axioms a
-// second line `axioms <name>,...`: the unsat core (ADR 0036).
+// An entry is `proved <cost> <clauses>`, then any of: `by presburger` for a
+// goal the Presburger stage proved, `axioms <name>,...` for the unsat core
+// of a goal proved with theory axioms (ADR 0036), and `total <cost>
+// <clauses>` for every query the goal took (#867), each on its own line.
 bool cacheLookup(const std::string &cacheDir, const std::string &key,
                  SolverCost &cost, std::vector<std::string> *core,
-                 bool *presburger) {
+                 bool *presburger, SolverCost *total) {
   auto buf = llvm::MemoryBuffer::getFile(cachePath(cacheDir, key));
   if (!buf)
     return false;
@@ -249,25 +251,41 @@ bool cacheLookup(const std::string &cacheDir, const std::string &key,
   if (!text.consume_front("proved "))
     return false;
   auto [first, rest] = text.split('\n');
-  // "proved <cost> <clauses>"; an entry written before ADR 0113 has no
-  // clause count, and reads as none.
-  auto [rlimit, clauses] = first.trim().split(' ');
-  cost = SolverCost();
-  if (rlimit.getAsInteger(10, cost.rlimit))
+  // A count pair, `<cost> <clauses>`; an entry written before ADR 0113 has
+  // no clause count, and reads as none.
+  auto counts = [](llvm::StringRef line, SolverCost &c) {
+    auto [rlimit, clauses] = line.trim().split(' ');
+    c = SolverCost();
+    if (rlimit.getAsInteger(10, c.rlimit))
+      return false;
+    return clauses.empty() || !clauses.trim().getAsInteger(10, c.clauses);
+  };
+  if (!counts(first, cost))
     return false;
-  if (!clauses.empty() && clauses.trim().getAsInteger(10, cost.clauses))
-    return false;
-  // A goal the Presburger stage proved says so on its own line.
-  bool byFpl = rest.consume_front("by presburger");
-  rest = rest.ltrim();
+  bool byFpl = false;
+  SolverCost whole = cost;
+  llvm::SmallVector<llvm::StringRef> lines;
+  rest.split(lines, '\n', -1, false);
+  for (llvm::StringRef line : lines) {
+    line = line.trim();
+    if (line == "by presburger") {
+      byFpl = true;
+    } else if (line.consume_front("axioms ")) {
+      if (!core)
+        continue;
+      llvm::SmallVector<llvm::StringRef> names;
+      line.split(names, ',', -1, false);
+      for (llvm::StringRef n : names)
+        core->push_back(n.str());
+    } else if (line.consume_front("total ")) {
+      if (!counts(line, whole))
+        return false;
+    }
+  }
   if (presburger)
     *presburger = byFpl;
-  if (core && rest.consume_front("axioms ")) {
-    llvm::SmallVector<llvm::StringRef> names;
-    rest.trim().split(names, ',', -1, false);
-    for (llvm::StringRef n : names)
-      core->push_back(n.str());
-  }
+  if (total)
+    *total = whole;
   return true;
 }
 
@@ -275,7 +293,7 @@ bool cacheLookup(const std::string &cacheDir, const std::string &key,
 // sharing a cache never see a partial entry.
 void cacheStore(const std::string &cacheDir, const std::string &key,
                 SolverCost cost, const std::vector<std::string> *core,
-                bool presburger) {
+                bool presburger, const SolverCost *total) {
   std::string path = cachePath(cacheDir, key);
   if (llvm::sys::fs::create_directories(llvm::sys::path::parent_path(path)))
     return;
@@ -294,6 +312,8 @@ void cacheStore(const std::string &cacheDir, const std::string &key,
         os << (i ? "," : "") << (*core)[i];
       os << "\n";
     }
+    if (total)
+      os << "total " << total->rlimit << " " << total->clauses << "\n";
   }
   if (llvm::sys::fs::rename(tmp, path))
     llvm::sys::fs::remove(tmp);
@@ -660,6 +680,15 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     out.cost = spent.rlimit;
     out.clauses = spent.clauses;
   };
+  // A cache answer: what the goal cost when it was solved, less what this
+  // run has already spent on it (#867).
+  auto credit = [&](SolverCost total) {
+    js.cachedCost += total.rlimit > js.cost ? total.rlimit - js.cost : 0;
+    js.cachedClauses +=
+        total.clauses > js.clauses ? total.clauses - js.clauses : 0;
+  };
+  // What the goal has cost so far, recorded with its cache entry.
+  auto spentSoFar = [&] { return SolverCost{js.cost, js.clauses}; };
   try {
     full.from_string(job.script->c_str());
   } catch (const z3::exception &e) {
@@ -719,10 +748,11 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   if (!options.cacheDir.empty()) {
     key = goalHash(keyed(*job.script, job.strategy), options.rlimit,
                    options.signature);
-    SolverCost cost;
+    SolverCost cost, total;
     std::vector<std::string> core;
-    if (cacheLookup(options.cacheDir, key, cost, &core)) {
+    if (cacheLookup(options.cacheDir, key, cost, &core, nullptr, &total)) {
       js.cached = true;
+      credit(total);
       out.proved = true;
       out.method = "smt";
       report(cost);
@@ -796,8 +826,11 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
           out.proved = true;
           out.method = "smt";
           report(spent);
-          if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
-            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed);
+          if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+            SolverCost total = spentSoFar();
+            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+                       /*presburger=*/false, &total);
+          }
           return;
         }
       } catch (const z3::exception &) {
@@ -847,8 +880,11 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         out.proved = true;
         out.method = "smt";
         report(spent);
-        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
-          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed);
+        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+          SolverCost total = spentSoFar();
+          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+                     /*presburger=*/false, &total);
+        }
         return;
       }
     } catch (const z3::exception &) {
@@ -865,8 +901,11 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         report(spent);
         if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
           out.axiomsUsed = used(full, q);
-        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
-          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed);
+        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+          SolverCost total = spentSoFar();
+          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+                     /*presburger=*/false, &total);
+        }
         return;
       }
       if (first != &full) {
@@ -882,8 +921,11 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
           report(spent);
           if (!q.assumes.empty())
             out.axiomsUsed = used(full, q);
-          if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
-            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed);
+          if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+            SolverCost total = spentSoFar();
+            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+                       /*presburger=*/false, &total);
+          }
           return;
         }
       }
@@ -903,10 +945,11 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     if (!options.cacheDir.empty()) {
       fkey = goalHash(keyed(*job.fallbackScript, job.strategy), options.rlimit,
                       options.signature);
-      SolverCost cost;
+      SolverCost cost, total;
       std::vector<std::string> core;
-      if (cacheLookup(options.cacheDir, fkey, cost, &core)) {
+      if (cacheLookup(options.cacheDir, fkey, cost, &core, nullptr, &total)) {
         js.cached = true;
+        credit(total);
         out.proved = true;
         out.method = "smt";
         report(cost);
@@ -925,8 +968,11 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         out.method = "smt";
         report(spent);
         out.axiomsUsed = used(fallback, *job.fallback);
-        if (!fkey.empty() && (options.trackAxioms || out.axiomsUsed.empty()))
-          cacheStore(options.cacheDir, fkey, spent, &out.axiomsUsed);
+        if (!fkey.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+          SolverCost total = spentSoFar();
+          cacheStore(options.cacheDir, fkey, spent, &out.axiomsUsed,
+                     /*presburger=*/false, &total);
+        }
         return;
       }
     } catch (const z3::exception &e) {

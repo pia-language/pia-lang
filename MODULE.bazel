@@ -45,7 +45,7 @@ llvm_rbe.toolchain(
     llvm_version = "19.1.7",
     stdlib = {"": "dynamic-stdc++"},
 )
-use_repo(llvm_rbe, "llvm_rbe")
+use_repo(llvm_rbe, "llvm_rbe", "llvm_rbe_llvm")
 
 # --------------------------------------------------------------- Z3
 

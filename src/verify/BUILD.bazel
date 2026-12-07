@@ -6,8 +6,14 @@ load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 # the upstream smt dialect, and Z3 (docs/verifier.md).
 cc_library(
     name = "verify",
-    srcs = ["Verifier.cpp"],
-    hdrs = ["Verifier.h"],
+    srcs = [
+        "Accesses.cpp",
+        "Verifier.cpp",
+    ],
+    hdrs = [
+        "Accesses.h",
+        "Verifier.h",
+    ],
     copts = PIA_MLIR_COPTS,
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
@@ -26,7 +32,9 @@ cc_library(
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:SCFDialect",
         "@llvm-project//mlir:SMTDialect",
+        "@llvm-project//mlir:SideEffectInterfaces",
         "@llvm-project//mlir:TargetSMTLIB",
+        "@llvm-project//mlir:TransformUtils",
         "@z3//:z3_static",
     ],
 )

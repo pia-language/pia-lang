@@ -123,6 +123,11 @@
       "cpp": "bench/micro/btree/btree.cpp",
       "rust": "bench/micro/btree/btree.rs"
     },
+    "btree_calls": {
+      "pia": "bench/micro/btree_calls/btree_calls.pia",
+      "cpp": "bench/micro/btree_calls/btree_calls.cpp",
+      "rust": "bench/micro/btree_calls/btree_calls.rs"
+    },
     "hash_map": {
       "pia": "bench/micro/hash_map/hash_map.pia",
       "cpp": "bench/micro/hash_map/hash_map.cpp",
