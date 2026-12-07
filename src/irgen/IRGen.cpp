@@ -14708,12 +14708,10 @@ class Gen {
                 typeName(t) + ")'");
       return false;
     }
-    if (b->loopDepth < loopDepth_) {
-      fail(arg, "'" + arg.text + "' is moved inside a loop, so the next "
-                "iteration would use it after the move; bind it inside the "
-                "loop, or move it after the loop");
-      return false;
-    }
+    // A local bound outside a loop and moved inside it is checked when the
+    // body ends (checkLoopMoves), not here: `t <- bump t` assigns it again
+    // on every path before the next iteration, and the assignment clears
+    // the move. One still moved, or maybe moved, at the end is rejected.
     moved_[b] = Move{
         arg.loc, "moved to '" + sig.name + "'", false, &arg, false, loopDepth_};
     return true;
