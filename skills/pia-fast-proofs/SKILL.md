@@ -49,7 +49,7 @@ A second run of an unchanged file answers from the cache (here on a two-function
 verify-stats: goals=4 unselected=0 intervals=2 skipped=0 solved=0 cached=2 sliced=0 unsliced=0 threads=2 cost=0 encode_ms=2 solve_ms=4
 ```
 
-The report itself is the same as a full run, and a cached goal still prints its original method (`[smt]`). Check `cached=` in the statistics to see the cache working.
+The report itself is the same as a full run, and a cached goal still prints its original method (`[smt]`). Check `cached=` in the statistics to see the cache working; `cost=` counts only what this run solved, and `cached_cost=` (at the end of the line) what the cached goals cost when they were solved.
 
 Use one cache directory per checkout (outside the source tree or in `.gitignore`), and keep it across runs:
 
@@ -76,7 +76,7 @@ verify-stats: goals=243 unselected=0 intervals=21 skipped=0 solved=222 cached=0 
 | `cost` | Z3's deterministic resource count over every query: the number to compare between runs |
 | `encode_ms`, `solve_ms` | wall time; depends on the machine |
 
-When compiling (`--emit=obj` and the rest) at `-O1` and above, a second line, `verify-stats-probes: probes=N dead=D cost=C`, gives what the reachability probes on `match` arms cost (#685): each arm that tests a variant's tag is asked, on a budget of 20,000, whether it can run, and the `D` that cannot are dropped. They are not goals and `--verify` asks none, so a compile costs a few percent more than `--verify` on code with many matches.
+When compiling (`--emit=obj` and the rest) at `-O1` and above, a second line, `verify-stats-probes: probes=N dead=D cost=C`, gives what the reachability probes on `match` arms cost (#685): each arm that tests a variant's tag is asked, on a budget of 20,000, whether it can run, and the `D` that cannot are dropped. They are not goals and `--verify` asks none, so a compile costs a few percent more than `--verify` on code with many matches. A third, `verify-stats-accesses: probes=N disjoint=D cost=C`, gives what the access probes cost (#807): each pair of accesses of one buffer, one a store, is asked whether they can touch the same element, and the `D` pairs that cannot get alias scopes.
 
 Compare `cost`, not milliseconds, when you judge a change to a proof: it does not depend on load, and varies by only about 1% run to run. `python3 tools/bench/proof_bench.py --piac bazel-bin/tools/piac/piac --baseline tools/bench/baseline.json --out bench.json` runs the whole corpus, and CI fails when the cost of any corpus file grows by more than 10%. When a change makes a file legitimately costlier, such as new goals, record its new cost in the same pull request: `python3 tools/bench/proof_bench.py --piac bazel-bin/tools/piac/piac --passes=parallel --only=lib/Pia/Core/Charconv.pia --write-baseline` updates just that file's entry (cost does not depend on the machine, so the iMac or a cloud session's prebuilt `piac` will do), or `--write-baseline --merge=bench-1.json --merge=bench-2.json --merge=bench-3.json` takes every file from CI's `proof-bench-linux-*` artifacts.
 

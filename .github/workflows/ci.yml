@@ -18,6 +18,10 @@
 # release, takes the one pass). At night `bench-macos` also
 # proves the corpus in three macOS shards, to check that arm64 costs the
 # same; pull requests do not, since macOS runners are slower and scarcer.
+# Pull requests, the merge queue and pushes restore the Linux shards' proof
+# cache, so they solve only the goals whose queries changed (#867); pushes
+# to main and the nightly run save it, and the nightly and manual runs
+# start without it and solve everything.
 #
 # Runs on main (and manual runs) package and upload stripped `pia`, `piac` and
 # `pia-lsp` binaries (`pia-macos-arm64` and `pia-linux-x86_64`, kept 14 days). When both
@@ -830,6 +834,21 @@ jobs:
       - name: Unpack piac
         run: tar -xzf "${{ runner.temp }}/bench-piac.tar.gz" -C "${{ runner.temp }}"
 
+      # The proof cache main's runs saved (#867): a goal whose query, rlimit,
+      # Z3 and solving code (the solver signature, ADR 0115) are unchanged
+      # is not solved again, and counts at the cost main recorded for it.
+      # Pull requests and the merge queue only read it: GitHub scopes a
+      # cache a pull request saves to that pull request, and none here
+      # saves one. The nightly run, which the ratchet reads, and manual
+      # runs, which a release is cut on, solve every goal.
+      - name: Restore main's proof cache
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/proof-cache
+          key: proof-cache-linux-${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: proof-cache-linux-${{ matrix.shard }}-
+
       - name: Proof build-time benchmark
         # A shard takes about 10 minutes in one pass and, as the corpus
         # grows, up to an hour in two. The gate
@@ -839,14 +858,26 @@ jobs:
         env:
           PASSES: ${{ github.event_name == 'schedule' && 'both' || 'parallel' }}
         run: >-
+          mkdir -p "${{ runner.temp }}/proof-cache" &&
           python3 tools/bench/proof_bench.py
           --piac "${{ runner.temp }}/piac"
           --host github-ubuntu-24.04
           --shard ${{ matrix.shard }}/3
           --passes "$PASSES"
+          --proof-cache "${{ runner.temp }}/proof-cache"
           --out bench-${{ matrix.shard }}.json
           --summary "$GITHUB_STEP_SUMMARY"
           --report-only
+
+      # Pushes to main add what they solved to the cache they restored; the
+      # nightly run started empty, so its cache holds only what main proves
+      # now, and the pushes after it grow from there.
+      - name: Save the proof cache
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/proof-cache
+          key: proof-cache-linux-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload the benchmark
         if: always()

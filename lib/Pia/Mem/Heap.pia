@@ -333,36 +333,36 @@ let close (r : region) (h : moved heap r) : unit
     end_tier s2 v2;
     end_tier s3 v3
 
-(* n mapped u64s, or OutOfMemory. *)
-let words (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (n : usize) : result (borrowed(r) out mutable [u64]) Pia.Mem.Alloc.oom
-  requires n <= 1073741824
-  ensures (match result with | Ok w -> len w = n | Err _ -> true)
-= let b = Pia.Sys.Pages.map s (n * 8)? in
-  let w : [u64] = cast b in
-  if len w = n then Ok w else Err Pia.Mem.Alloc.OutOfMemory
+(* x rounded up to a whole number of pages on every target. *)
+let pages (x : int{0..281474976710656}) : usize
+  ensures result >= x && result % 16384 = 0 && result <= x + 16384
+= (x + 16383) / 16384 * 16384
 
-(* n mapped u32s, or OutOfMemory. *)
-let quads (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (n : usize) : result (borrowed(r) out mutable [u32]) Pia.Mem.Alloc.oom
-  requires n <= 1073741824
-  ensures (match result with | Ok w -> len w = n | Err _ -> true)
-= let b = Pia.Sys.Pages.map s (n * 4)? in
-  let w : [u32] = cast b in
-  if len w = n then Ok w else Err Pia.Mem.Alloc.OutOfMemory
-
-(* A slab of n spans of 64 units of u bytes over mapped memory. *)
+(* A slab of n spans of 64 units of u bytes over one mapping (#946): its
+   memory first, then each array of books, each starting on a page, so
+   that close can unmap each one alone (munmap takes whole pages, and the
+   rest of a book's last page is padding no one views). *)
 let slab_of (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (id : int) (n : int{1..2097152}) (u : usize) : result (Pia.Mem.Slab.slab u8 r) Pia.Mem.Alloc.oom
   requires u = 8 || u = 512 || u = 32768 || u = 2097152
   ensures (match result with | Ok p -> fits p u && p.n = n && p.id = id && p.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
-= let mem = Pia.Sys.Pages.map s (n * 64 * u)? in
-  let bits = words s n? in
-  let cls = Pia.Sys.Pages.map s n? in
-  let pos = quads s n? in
-  let lst = quads s (n * 8)? in
-  let tops = quads s 7? in
-  let cnt = quads s 7? in
-  let p : mutable Pia.Mem.Slab.slab u8 = { mem = mem; bits = bits; cls = cls; pos = pos; lst = lst; tops = tops; cnt = cnt; n = n; used = 0; idle = 0; heap = Pia.Mem.Blocks.Blocks.none; id = id } in
-  Pia.Mem.Slab.reset p;
-  Ok p
+= let a = pages (n * 64 * u) in
+  let ob = a in
+  let oc = ob + pages (n * 8) in
+  let op = oc + pages n in
+  let ol = op + pages (n * 4) in
+  let ot = ol + pages (n * 32) in
+  let on = ot + 16384 in
+  let m = Pia.Sys.Pages.map s (on + 16384)? in
+  let bits : [u64] = cast m.[ob .. ob + n * 8] in
+  let pos : [u32] = cast m.[op .. op + n * 4] in
+  let lst : [u32] = cast m.[ol .. ol + n * 32] in
+  let tops : [u32] = cast m.[ot .. ot + 28] in
+  let cnt : [u32] = cast m.[on .. on + 28] in
+  if len bits = n && len pos = n && len lst = n * 8 && len tops = 7 && len cnt = 7 then
+    (let p : mutable Pia.Mem.Slab.slab u8 = { mem = m.[0 .. a]; bits = bits; cls = m.[oc .. oc + n]; pos = pos; lst = lst; tops = tops; cnt = cnt; n = n; used = 0; idle = 0; heap = Pia.Mem.Blocks.Blocks.none; id = id } in
+     Pia.Mem.Slab.reset p;
+     Ok p)
+  else Err Pia.Mem.Alloc.OutOfMemory
 
 let make (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (id : int) (n0 : int{1..2097152}) (n1 : int{1..2097152}) (n2 : int{1..2097152}) (n3 : int{1..2097152}) : result (heap r) Pia.Mem.Alloc.oom
 = let s0 = slab_of s (id * 4) n0 8? in
