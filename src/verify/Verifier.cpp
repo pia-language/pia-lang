@@ -7634,11 +7634,19 @@ void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
       // solver (ADR 0066), as a goal does, before the bit-blaster.
       std::string script = scriptOf(q.smtlib);
       bool blast = options.intBlast && canIntBlast(script);
+      unsigned long long spent = 0;
       for (int attempt = blast ? 0 : 1; !proved && attempt < 2; ++attempt) {
         z3::context ctx;
         z3::params prm(ctx);
         prm.set("timeout", options.timeoutMs);
-        unsigned budget = kAccessProbeBudget;
+        // The two attempts share one budget, so a probe that neither
+        // decides costs no more than one that one of them does.
+        unsigned long long left =
+            kAccessProbeBudget -
+            std::min<unsigned long long>(spent, kAccessProbeBudget);
+        if (left < 1000)
+          break;
+        unsigned budget = static_cast<unsigned>(left);
         if (options.rlimit)
           budget = std::min(budget, options.rlimit);
         prm.set("rlimit", budget);
@@ -7659,6 +7667,7 @@ void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
           res.cost += rlimitCount(s) - before;
           res.smt = true;
           proved = r == z3::unsat;
+          spent += rlimitCount(s) - before;
           // A model from int-blasting is a real overlap, since the
           // translation is exact: the bit-blaster would find it again.
           if (r == z3::sat)
