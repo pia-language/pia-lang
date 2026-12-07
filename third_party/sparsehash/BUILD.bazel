@@ -1,0 +1,14 @@
+# Google's sparsehash, which bench/micro/sparse_hash compares Pia's
+# flat_sparse_hash_map with (#666), is fetched in MODULE.bazel and built by
+# BUILD.overlay. Its configure script would write sparseconfig.h; this one
+# is for Linux and macOS, reached as <sparsehash/internal/sparseconfig.h>.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["BUILD.overlay"])
+
+cc_library(
+    name = "config",
+    hdrs = ["sparseconfig.h"],
+    include_prefix = "sparsehash/internal",
+    visibility = ["//visibility:public"],
+)

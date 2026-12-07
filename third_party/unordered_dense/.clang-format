@@ -1,0 +1,3 @@
+# Vendored from ankerl::unordered_dense 5.4.0 as is: not reformatted.
+DisableFormat: true
+SortIncludes: Never

@@ -391,6 +391,29 @@ def build_micro(args, name, bench, config, work):
                                              os.path.join(ROOT, bench["cpp"])]
         entry["programs"]["cpp"] = {"cold_s": median_of(args.runs, lambda: timed(cmd)),
                                     "flags": " ".join([os.path.basename(args.cxx)] + C_OPTS + extra)}
+    for lang, variant in bench.get("cpp_variants", {}).items():
+        # Another C++ library's container: its source, the defines that pick
+        # it, and its headers' directories, where `@repo/dir` is a directory
+        # of a Bazel external repository (`bazel build` the benchmark
+        # first), and `headers` maps an include path to a file of this
+        # repository, for a header Bazel would place there.
+        extra = ["-std=c++20", "-c"] + ["-D" + d for d in variant.get("defines", [])]
+        includes = []
+        for inc in variant.get("includes", []):
+            if inc.startswith("@"):
+                includes.append(os.path.join(external_dir(args), inc[1:]))
+            else:
+                includes.append(os.path.join(ROOT, inc))
+        if variant.get("headers"):
+            hdrs = os.path.join(work, "include_" + lang)
+            for dest, src in variant["headers"].items():
+                os.makedirs(os.path.dirname(os.path.join(hdrs, dest)), exist_ok=True)
+                shutil.copyfile(os.path.join(ROOT, src), os.path.join(hdrs, dest))
+            includes.append(hdrs)
+        cmd = [args.cxx] + C_OPTS + extra + ["-I" + i for i in includes] + [
+            "-o", os.path.join(work, name + "_" + lang + ".o"), os.path.join(ROOT, variant["src"])]
+        entry["programs"][lang] = {"cold_s": median_of(args.runs, lambda: timed(cmd)),
+                                   "flags": " ".join([os.path.basename(args.cxx)] + C_OPTS + extra)}
     if "rust" in bench and args.rustc:
         extra = ["--edition=2021", "--crate-type=staticlib"]
         cmd = [args.rustc] + extra + RUST_OPTS + [
@@ -400,6 +423,17 @@ def build_micro(args, name, bench, config, work):
     for program, row in entry["programs"].items():
         print("%s %s: %s" % (name, program, row), file=sys.stderr)
     return entry
+
+
+def external_dir(args):
+    """Bazel's directory of external repositories, for a micro benchmark's
+    C++ libraries: --external, or `bazel info output_base`'s."""
+    if not args.external:
+        proc = subprocess.run(["bazel", "info", "output_base"], cwd=ROOT,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, check=True)
+        args.external = os.path.join(proc.stdout.strip(), "external")
+    return args.external
 
 
 def version(cmd):
@@ -495,6 +529,9 @@ def main():
     parser.add_argument("--cc", default=os.environ.get("CC", "clang"))
     parser.add_argument("--cxx", default=os.environ.get("CXX", "clang++"))
     parser.add_argument("--rustc", default=shutil.which("rustc"))
+    parser.add_argument("--external",
+                        help="Bazel's external repositories, for the micro benchmarks' "
+                             "C++ libraries (default: under `bazel info output_base`)")
     parser.add_argument("--zig", default=shutil.which("zig"))
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--runs", type=int, default=3)

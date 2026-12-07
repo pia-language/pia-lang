@@ -535,10 +535,8 @@ jobs:
           for n, p in json.load(open("bench/codegen/problems.json")).items():
               for g in p["programs"]: print("bench/codegen/%s/%s_%s" % (n, n, g))')
           # The micro benchmarks' programs (ADR 0117), one per language.
-          micro=$(for d in bench/micro/*/; do n=$(basename "$d")
-            for l in pia cpp rust; do
-              [ -e "bazel-bin/bench/micro/$n/${n}_$l" ] && echo "bench/micro/$n/${n}_$l"
-            done; done)
+          micro=$(python3 tools/bench/micro_bench.py --list-programs | while read -r p; do
+              [ -e "bazel-bin/$p" ] && echo "$p"; done)
           tar -czf "${{ runner.temp }}/perf-inputs.tar.gz" -C bazel-bin --dereference \
             tools/piac/piac $programs $micro
 
@@ -784,7 +782,7 @@ jobs:
       # the nightly run also times each case, for the trend.
       - name: Micro benchmarks
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 40
         env:
           TIMES: ${{ github.event_name == 'schedule' && 'yes' || 'no' }}
         run: |
