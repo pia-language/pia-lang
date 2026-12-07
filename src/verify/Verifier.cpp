@@ -7406,6 +7406,10 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
     st.presburger += j.presburger;
     st.cost += j.cost;
     st.clauses += j.clauses;
+    st.tracked += j.tracked;
+    st.trackStopped += j.trackStopped;
+    st.trackCost += j.trackCost;
+    st.trackClauses += j.trackClauses;
     st.cachedCost += j.cachedCost;
     st.cachedClauses += j.cachedClauses;
   }
@@ -7945,6 +7949,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
   struct Result {
     bool asked = false;
     bool found = false;
+    bool stopped = false; // by the wall clock: a result of the machine
     std::vector<std::string> premises;
     unsigned long long cost = 0;
   };
@@ -8010,8 +8015,13 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
         z3::check_result r = t->check();
         spent = solverCost(*t) - before;
         res.cost = spent.rlimit;
-        if (r != z3::unsat)
+        if (r != z3::unsat) {
+          // Out of budget or out of time: only the reason says which.
+          std::string why = r == z3::unknown ? t->reason_unknown() : "";
+          res.stopped = why.find("timeout") != std::string::npos ||
+                        why.find("canceled") != std::string::npos;
           return;
+        }
         core = coreAxioms(*t);
       } catch (const z3::exception &) {
         return;
@@ -8083,6 +8093,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
       Result &res = results[k];
       st.trustCores += res.asked;
       st.trustCoreCost += res.cost;
+      st.trackStopped += res.stopped;
       if (!res.found)
         continue;
       ++st.trustNarrowed;

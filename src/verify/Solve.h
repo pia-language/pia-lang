@@ -26,7 +26,8 @@ namespace pia::verify::solve {
 constexpr llvm::StringLiteral kRecPrefix = "rec.";
 
 // The wall-clock budget of the tracked solve that finds which axioms a
-// proof used (ADR 0036). See Solve.cpp.
+// proof used (ADR 0036). See Solve.cpp. Since only this clock stops it, what
+// it spends is counted in Stats::trackCost, never in the goal's cost.
 constexpr unsigned kTrackedTimeoutMs = 10000;
 
 struct Options {
@@ -132,6 +133,12 @@ struct Stats {
   bool presburger = false; // FPL proved it (ADR 0020)
   unsigned long long cost = 0;
   unsigned long long clauses = 0; // ADR 0113
+  // The tracked solve for a proof's unsat core (ADR 0036): whether it ran,
+  // what it spent if it finished, and whether it gave up, which only the
+  // wall clock makes it do. Kept out of `cost`, which must not depend on
+  // the machine (ADR 0032, #716).
+  bool tracked = false, trackStopped = false;
+  unsigned long long trackCost = 0, trackClauses = 0;
   // What the proof cache's answer cost when it was solved, less what this
   // run spent on the goal before the cache answered: with `cost`, the
   // goal's cost as a fresh solve would count it (#867).

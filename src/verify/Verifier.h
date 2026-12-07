@@ -204,6 +204,12 @@ struct Stats {
   // those whose core was found, and Z3's resource count.
   unsigned trustCores = 0, trustNarrowed = 0;
   unsigned long long trustCoreCost = 0;
+  // The tracked solves for which axioms a proof used (ADR 0036): those
+  // solved, what the finished ones spent, and those the wall clock stopped,
+  // here and in narrowing above. Not in `cost`, which must not depend on
+  // the machine (#716).
+  unsigned tracked = 0, trackStopped = 0;
+  unsigned long long trackCost = 0, trackClauses = 0;
   unsigned sliced = 0;       // queries slicing made smaller
   unsigned unsliced = 0;     // sliced queries solved again in full
   unsigned intBlasted = 0;   // goals int-blasting proved (ADR 0066)
