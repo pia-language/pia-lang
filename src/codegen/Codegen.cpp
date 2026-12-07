@@ -3,6 +3,7 @@
 #include "codegen/Codegen.h"
 #include "codegen/Affine.h"
 #include "codegen/ArrayResults.h"
+#include "codegen/Backedges.h"
 #include "codegen/ByReference.h"
 #include "codegen/DebugInfo.h"
 #include "codegen/Lowerings.h"
@@ -6197,6 +6198,9 @@ static void runPipeline(llvm::Module &m, llvm::TargetMachine *tm,
   pb.registerLoopAnalyses(lam);
   pb.crossRegisterProxies(lam, fam, cgam, mam);
   llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(level);
+  // Last, so no later fold puts a loop's step back on its compare (#1091).
+  if (optLevel > 0)
+    mpm.addPass(llvm::createModuleToFunctionPassAdaptor(StepOnBackedgesPass()));
   mpm.run(m, mam);
 }
 
@@ -6311,6 +6315,8 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
           ? pb.buildO0DefaultPipeline(level,
                                       llvm::ThinOrFullLTOPhase::ThinLTOPreLink)
           : pb.buildThinLTOPreLinkDefaultPipeline(level);
+  if (level != llvm::OptimizationLevel::O0)
+    mpm.addPass(llvm::createModuleToFunctionPassAdaptor(StepOnBackedgesPass()));
   mpm.addPass(llvm::ThinLTOBitcodeWriterPass(out, /*ThinLinkOS=*/nullptr));
   mpm.run(module, mam);
   return true;
