@@ -90,6 +90,19 @@ let elements (r : region) (s : borrowed Pia.Mem.SparseHash.flat_sparse_hash_set 
   requires Pia.Mem.SparseHash.valid s && Pia.Mem.SparseHash.holds s 7
 = s.[7] / 2
 
+(* `entry m k ?` upserts in one search: it finds k's slot, or the empty
+   slot where k goes, made ready first: the table grows, and k's group's
+   block has a free slot or the slab a bigger block for it. So its one
+   failure is at the `?`, and `e <- v` writes the value, or puts k with
+   v, and cannot fail. `e.found` says which; where it is found, `e`
+   reads through to the value. *)
+let counts (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u32 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) (w : u16) : result u32 Pia.Mem.Alloc.oom
+  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+  ensures Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+= let e = Pia.Mem.SparseHash.entry m w ? in
+  (if e.found then e <- (if e < 4000000000 then e + 1 else e) else e <- 1);
+  Ok m.[w]
+
 (*
 // CHECK-NOT: failed
 // CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped

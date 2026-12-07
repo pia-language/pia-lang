@@ -2,8 +2,8 @@
    sparse hash map of u16 keys and u8 values on the default heaps, grown
    from a capacity of 1 by 40 inserts, so its table and its slab are
    rebuilt larger and its groups' blocks move through the slab's size
-   classes, then searched, read, erased and taken from, and a set with a
-   repeated key. Each frees what it took. It exits 0 when every result is
+   classes, then searched, read, erased and taken from; a set with a
+   repeated key; and a map of counts upserted with entry. Each frees what it took. It exits 0 when every result is
    right, and otherwise with the number of the first wrong one. *)
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
@@ -138,7 +138,41 @@ let sets (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 
     Pia.Mem.SparseHash.free s;
     code
 
+(* Counts k with entry, in one search: its one failure is at the `?`. *)
+let bump (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) (k : u16) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+  ensures Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+= let e = Pia.Mem.SparseHash.entry m k ? in
+  (if e.found then e <- (if e < 200 then e + 1 else e) else e <- 1);
+  Ok ()
+
+(* 80 upserts of 20 keys, 4 each, into a map grown from a capacity of 1:
+   entry grows the table and its groups' blocks before each write. 0
+   when every key counts 4. *)
+let tallies (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
+  match made sp 20 with
+  | Err _ -> 30
+  | Ok fresh ->
+    let m : mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) = fresh in
+    let wrote : mutable u32 = 0 in
+    for i in 0 .. 80
+      invariant Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m && wrote <= i
+    do (let k : u16 = (i % 20) * 13 in match bump m k with | Ok -> wrote <- wrote + 1 | Err _ -> ())
+    done;
+    let code : i32 =
+      if wrote <> 80 then 31
+      else if Pia.Mem.SparseHash.size m <> 20 then 32
+      else
+        (match Pia.Mem.SparseHash.get m 247 with
+         | None -> 33
+         | Some v -> if v <> 4 then 34 else 0) in
+    Pia.Mem.SparseHash.free m;
+    code
+
 let main () : i32 =
   let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
   let a = maps sp in
-  if a <> 0 then a else sets sp
+  if a <> 0 then a
+  else
+    (let b = sets sp in
+     if b <> 0 then b else tallies sp)
