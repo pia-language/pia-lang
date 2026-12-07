@@ -1780,7 +1780,7 @@ int main(int argc, char **argv) {
     };
   };
   auto act = [](std::function<void()> effect) -> Setter {
-    return [effect](llvm::StringRef) {
+    return [effect = std::move(effect)](llvm::StringRef) {
       effect();
       return true;
     };

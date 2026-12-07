@@ -135,7 +135,15 @@ The code is built on MLIR and calls its APIs everywhere, so following MLIR keeps
 
 ### clang-tidy
 
-The repository's [`.clang-tidy`](https://github.com/pia-language/pia-lang/blob/main/.clang-tidy) turns on a small set of checks that match the rules on this page, including `readability-else-after-return`, `readability-identifier-naming` and LLVM's own checks. Editors that use `clangd` pick it up. It is advice for now: CI does not run it, because it needs the whole build's compile commands.
+The repository's [`.clang-tidy`](https://github.com/pia-language/pia-lang/blob/main/.clang-tidy) turns on the `performance-*`, `readability-*` and `modernize-*` checks that fit the rules on this page, and the Clang static analyzer. Among them are `readability-else-after-return`, `readability-identifier-naming` (MLIR's naming, with `_` after private members) and `performance-inefficient-string-concatenation`, which flags a `std::string` built up with `+` in a loop: build text with `llvm::raw_string_ostream`, `llvm::formatv` or `llvm::Twine` instead. The file says which checks it leaves out and why. Editors that use `clangd` pick it up.
+
+CI runs clang-tidy on the lines a pull request changes, as it runs `clang-format`, as the last step of `bazel test (Linux x86_64)` (#729). A finding on a line you did not change is not reported. To run the same check before you push:
+
+```sh
+python3 tools/tidy/run.py
+```
+
+It needs BuildBuddy (`--config=cloud`, set up by `tools/cloud/setup.sh`), since it runs the clang-tidy from the LLVM release that the BuildBuddy toolchain compiles with, with each file's own flags. When a finding is wrong for a line, put `// NOLINT(<check>)` on it with a comment that says why.
 
 ## Python
 

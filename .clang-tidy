@@ -1,16 +1,66 @@
-# Checks that match docs/style.md. Advice for editors that use clangd; CI does
-# not run clang-tidy yet, because it needs the build's compile commands.
+# The checks that fit docs/style.md. CI runs them on the lines a pull
+# request changes (tools/tidy/run.py, #729), as it runs git clang-format;
+# editors that use clangd show them as you type.
+#
+# Left out, because they fight the LLVM style or would flag most lines:
+# braces-around-statements (LLVM omits them), magic-numbers,
+# identifier-length, implicit-bool-conversion, uppercase-literal-suffix,
+# qualified-auto, isolate-declaration, function-cognitive-complexity,
+# named-parameter, convert-member-functions-to-static,
+# make-member-function-const, use-anyofallof (llvm::any_of is what the
+# style wants), math-missing-parentheses, avoid-nested-conditional-operator,
+# use-trailing-return-type, use-auto (auto only where the type is plain),
+# use-nodiscard, avoid-c-arrays, pass-by-value, return-braced-init-list,
+# use-designated-initializers, raw-string-literal, macro-to-enum,
+# enum-size and the analyzer's optin and platform checkers.
 Checks: >
   -*,
+  clang-analyzer-*,
+  -clang-analyzer-optin.*,
+  -clang-analyzer-osx.*,
+  -clang-analyzer-security.insecureAPI.*,
+  -clang-analyzer-webkit.*,
+  -clang-analyzer-fuchsia.*,
   llvm-namespace-comment,
-  readability-else-after-return,
-  readability-identifier-naming,
-  readability-inconsistent-declaration-parameter-name,
-  readability-redundant-control-flow,
-  modernize-use-nullptr,
-  modernize-use-override,
-  performance-unnecessary-copy-initialization,
-  performance-for-range-copy
+  performance-*,
+  -performance-enum-size,
+  readability-*,
+  -readability-braces-around-statements,
+  -readability-magic-numbers,
+  -readability-identifier-length,
+  -readability-implicit-bool-conversion,
+  -readability-uppercase-literal-suffix,
+  -readability-qualified-auto,
+  -readability-isolate-declaration,
+  -readability-function-cognitive-complexity,
+  -readability-function-size,
+  -readability-named-parameter,
+  -readability-convert-member-functions-to-static,
+  -readability-make-member-function-const,
+  -readability-use-anyofallof,
+  -readability-math-missing-parentheses,
+  -readability-avoid-nested-conditional-operator,
+  -readability-avoid-unconditional-preprocessor-if,
+  -readability-redundant-access-specifiers,
+  -readability-suspicious-call-argument,
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  -modernize-use-auto,
+  -modernize-use-nodiscard,
+  -modernize-avoid-c-arrays,
+  -modernize-pass-by-value,
+  -modernize-return-braced-init-list,
+  -modernize-use-designated-initializers,
+  -modernize-raw-string-literal,
+  -modernize-macro-to-enum,
+  -modernize-use-std-print,
+  -modernize-use-std-numbers,
+  -modernize-use-ranges
+# Diagnose the repository's own headers too; run.py keeps only changed lines.
+# clang-tidy sees absolute paths (the execroot), so the filter matches
+# src/ or tools/ anywhere, and leaves out other repositories' copies.
+HeaderFilterRegex: '(^|/)(src|tools)/'
+ExcludeHeaderFilterRegex: '/external/|bazel-out/|\.inc$'
 CheckOptions:
   # MLIR's naming: the LLVM standard with lowerCamelCase variables.
   - { key: readability-identifier-naming.ClassCase,            value: CamelCase }
@@ -26,3 +76,8 @@ CheckOptions:
   - { key: readability-identifier-naming.PrivateMemberSuffix,  value: _ }
   - { key: readability-identifier-naming.NamespaceCase,        value: lower_case }
   - { key: readability-identifier-naming.MacroDefinitionCase,  value: UPPER_CASE }
+  # A string built by `+` in a loop is what Twine, formatv and raw_ostream
+  # are for; one outside a loop is fine.
+  - { key: performance-inefficient-string-concatenation.StrictMode, value: false }
+  # `!(a || b)` often reads closer to the rule it states than `!a && !b`.
+  - { key: readability-simplify-boolean-expr.SimplifyDeMorgan,      value: false }
