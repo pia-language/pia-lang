@@ -4249,6 +4249,12 @@ class Encoder {
     // A spec call's parameters whose arguments are computed, so may be
     // outside the parameter's type (argsInRange).
     llvm::DenseSet<Value> computed;
+    // Those parameters held to a type (demandSpecCall), one term each.
+    llvm::DenseMap<std::pair<Value, Type>, Value> held;
+    // Computed parameters passed on to a call whose own facts cannot
+    // contradict (demandSpecCall): kept out of its guard, but passed on as
+    // computed to the calls inside it.
+    llvm::DenseSet<Value> loose;
   };
 
   // --- loops -------------------------------------------------------------
@@ -5786,7 +5792,7 @@ class Encoder {
     Value ok = boolConst(true);
     for (mlir::BlockArgument a : entry.getArguments())
       if (auto it = mlir::dyn_cast<IntType>(a.getType()))
-        if (args.computed.contains(a))
+        if (args.computed.contains(a) && !args.loose.contains(a))
           if (Value v = args.values.lookup(a)) ok = andOf(ok, inRange(v, it));
     return ok;
   }
@@ -5904,6 +5910,7 @@ class Encoder {
       unsigned before = unknowns_;
       Demand body;
       body.values = args.values;
+      body.computed = args.computed;
       Value def;
       callee.walk([&](mlir::func::ReturnOp ret) {
         if (k < ret.getNumOperands()) def = demand(ret.getOperand(k), body);
@@ -5930,6 +5937,7 @@ class Encoder {
       unsigned before = unknowns_;
       Demand post;
       post.values = args.values;
+      post.computed = args.computed;
       post.arrays = args.arrays;
       post.lengths = args.lengths;
       post.inner = args.inner;
@@ -6007,6 +6015,7 @@ class Encoder {
     unsigned before = unknowns_;
     Demand body;
     body.values = args.values;
+    body.computed = args.computed;
     body.arrays = args.arrays;
     body.lengths = args.lengths;
     body.inner = args.inner;
@@ -6076,6 +6085,11 @@ class Encoder {
       return Value();
     mlir::Block &entry = callee.getBody().front();
     Demand args;
+    struct Through {
+      Value formal, param;
+      IntType type;
+    };
+    llvm::SmallVector<Through> through;
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value formal = entry.getArgument(i), actual = call.getOperand(i);
       if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
@@ -6101,21 +6115,96 @@ class Encoder {
         }
       } else {
         Value t = demand(actual, d);
-        if (!t) return Value();
-        args.values[formal] = t;
+        if (!t)
+          return Value();
         // An argument the spec body computed, `k - 1`, is exact, and may
-        // be outside the parameter's type; a parameter, a load or a
-        // constant is not.
-        // `old` of one of those is the same value as it was on entry.
-        Operation *def = actual.getDefiningOp();
-        while (auto o = mlir::dyn_cast_or_null<contract::OldOp>(def))
-          def = o.getOperand().getDefiningOp();
-        if (def && !mlir::isa<LoadOp>(def) &&
+        // be outside the parameter's type; a parameter, a load, an imported
+        // function's result or a constant is not.
+        // `old` of one of those is the same value as it was on entry, and
+        // one widened into the parameter's type is inside it.
+        Value root = actual;
+        for (;;) {
+          if (auto o = root.getDefiningOp<contract::OldOp>()) {
+            root = o.getOperand();
+            continue;
+          }
+          auto c = root.getDefiningOp<ConvertOp>();
+          if (c && c.isWidening() && c.getType() == formal.getType()) {
+            root = c.getInput();
+            continue;
+          }
+          break;
+        }
+        Operation *def = root.getDefiningOp();
+        if (def && !mlir::isa<LoadOp, ArbitraryOp>(def) &&
             !def->hasTrait<mlir::OpTrait::ConstantLike>())
           args.computed.insert(formal);
+        if (!def && d.computed.contains(root))
+          if (auto it = mlir::dyn_cast<IntType>(formal.getType()))
+            through.push_back({formal, root, it});
+        args.values[formal] = t;
+      }
+    }
+    // A parameter of the call being unfolded whose own argument was
+    // computed is outside its type where that call is (argsInRange), as `k`
+    // is in `cap k` while unfolding `s (k - 1)` at k = 0. The facts this
+    // call's unfolding states would be claimed of `cap (0 - 1)`, which no
+    // proof covered: beside its result range `0 <= cap (0 - 1)`, a
+    // definition `cap (0 - 1) = -2` contradicts, and proves any goal
+    // (#958). A call already guarded, by a computed argument or a
+    // precondition, takes the parameter's range into its guard, as the
+    // call it came through did. One that is not gets the parameter held to
+    // its type: itself where it is inside, so the call's facts are its own,
+    // and the type's least value where not, where they are true facts of
+    // another call. Its facts stay unguarded equations, which the solver
+    // substitutes away; a guard on each would not let it, and the queries
+    // grow tenfold (json_shape_route_run.pia).
+    //
+    // A callee whose facts cannot contradict each other at any argument
+    // needs neither: one with no recursion, no postcondition and only
+    // boolean results, whose only fact is a definition by a term. Its
+    // parameters stay computed for the calls inside it, which are kept by these
+    // same rules, but out of its guard. Holding the hundred fields of a map's
+    // `valid` instead took SparseHash's goals past the solver's limit.
+    if (!through.empty()) {
+      bool guarded = !args.computed.empty() ||
+                     !entry.getOps<contract::RequiresOp>().empty();
+      bool consistent = !guarded && cannotContradict(callee);
+      for (const Through &p : through) {
+        if (guarded || consistent) {
+          args.computed.insert(p.formal);
+          if (consistent)
+            args.loose.insert(p.formal);
+          continue;
+        }
+        Value &h = d.held[{p.param, p.type}];
+        if (!h) {
+          Value t = args.values.lookup(p.formal);
+          h = ite(inRange(t, p.type), t, bv(p.type.getLo()));
+        }
+        args.values[p.formal] = h;
       }
     }
     return specCall(callee, k, args);
+  }
+
+  // Whether a spec function's facts at any arguments, its definition and
+  // its result's range, hold together: it is not recursive, so its
+  // definition is a term; its results are booleans, with no range the
+  // term might leave; and it has no postcondition.
+  static bool cannotContradict(mlir::func::FuncOp f) {
+    if (measureOf(f) || f->hasAttr("pia.recursive_group"))
+      return false;
+    if (!f.getBody().front().getOps<contract::EnsuresOp>().empty())
+      return false;
+    if (!llvm::all_of(f.getFunctionType().getResults(),
+                      [](Type t) { return t.isInteger(1); }))
+      return false;
+    bool self = false;
+    f.walk([&](mlir::func::CallOp c) {
+      self = self || c.getCallee() == f.getSymName();
+    });
+    return !self;
   }
 
   // --- demand encoding ---------------------------------------------------
@@ -6988,6 +7077,9 @@ struct Job {
   Query query;
   unsigned width;
   std::string script;  // the query's declarations and assertions
+  // Whether the goal was encoded: set with the script, since the query's
+  // text is released once the script is made from it (#907).
+  bool encoded = false;
   bool autoSlice = false;  // in a function with a buffer of records
   // With theories: the query with every axiom of the theories it uses,
   // solved when the relevance closure's query is not proved (ADR 0036).
@@ -7025,7 +7117,7 @@ solve::Options solveOptions(const Options &options) {
 // The job as the solving library sees it; it points into the job.
 solve::Goal goalOf(const Job &job) {
   solve::Goal g;
-  g.encoded = !job.query.smtlib.empty() && job.query.reached;
+  g.encoded = job.encoded;
   g.query = &job.query;
   g.script = &job.script;
   g.width = job.width;
@@ -7185,6 +7277,7 @@ void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
                    /*allAxioms=*/false, /*vacuity=*/false, options.presburger,
                    known, p.trackPremises);
     job.script = scriptOf(job.query.smtlib);
+    job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (!job.query.theories)
       return;
     if (p.witnessFn) {
@@ -7222,11 +7315,36 @@ void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
     t.join();
 }
 
+// Frees the text of a job's queries, which solving does not read: it
+// reads the scripts made from them. A query's text and its script are
+// each as large as the query, and a batch holds hundreds (#907).
+void releaseText(Job &job) {
+  std::string().swap(job.query.smtlib);
+  if (job.fallback)
+    std::string().swap(job.fallback->smtlib);
+  if (job.witness)
+    std::string().swap(job.witness->smtlib);
+}
+
 // Solves every job on a pool of threads. Each job writes only its own
 // outcome, so the outcomes keep the walk order whatever the schedule.
 // How many goals are encoded before they are solved and their queries
-// freed (verifyModule).
+// freed (verifyModule), and how many are encoded at once, so that a run
+// of large queries, such as a map's functions over its allocators, is
+// solved once its scripts pass kBatchBytes rather than held until 256
+// goals are encoded (#907).
 constexpr size_t kGoalBatch = 256;
+constexpr size_t kEncodeChunk = 32;
+constexpr size_t kBatchBytes = size_t(256) << 20;
+
+// The bytes of the scripts a batch holds.
+size_t scriptBytes(const std::vector<Job> &jobs) {
+  size_t n = 0;
+  for (const Job &j : jobs)
+    n += j.script.size() + j.fallbackScript.size() + j.witnessScript.size() +
+         j.query.plain.size() + (j.fallback ? j.fallback->plain.size() : 0);
+  return n;
+}
 
 unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
                   const Options &options, Stats &st) {
@@ -7288,6 +7406,10 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
     st.presburger += j.presburger;
     st.cost += j.cost;
     st.clauses += j.clauses;
+    st.tracked += j.tracked;
+    st.trackStopped += j.trackStopped;
+    st.trackCost += j.trackCost;
+    st.trackClauses += j.trackClauses;
     st.cachedCost += j.cachedCost;
     st.cachedClauses += j.cachedClauses;
   }
@@ -7404,6 +7526,7 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
         Job job{0, buildQuery(*copy, fn, width, static_cast<int>(g), unused),
                 width, ""};
         job.script = scriptOf(job.query.smtlib);
+        job.encoded = !job.query.smtlib.empty() && job.query.reached;
         job.strategy = strategyOf(fn);
         Outcome out;
         solve::Stats js;
@@ -7634,11 +7757,19 @@ void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
       // solver (ADR 0066), as a goal does, before the bit-blaster.
       std::string script = scriptOf(q.smtlib);
       bool blast = options.intBlast && canIntBlast(script);
+      unsigned long long spent = 0;
       for (int attempt = blast ? 0 : 1; !proved && attempt < 2; ++attempt) {
         z3::context ctx;
         z3::params prm(ctx);
         prm.set("timeout", options.timeoutMs);
-        unsigned budget = kAccessProbeBudget;
+        // The two attempts share one budget, so a probe that neither
+        // decides costs no more than one that one of them does.
+        unsigned long long left =
+            kAccessProbeBudget -
+            std::min<unsigned long long>(spent, kAccessProbeBudget);
+        if (left < 1000)
+          break;
+        unsigned budget = static_cast<unsigned>(left);
         if (options.rlimit)
           budget = std::min(budget, options.rlimit);
         prm.set("rlimit", budget);
@@ -7659,6 +7790,7 @@ void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
           res.cost += rlimitCount(s) - before;
           res.smt = true;
           proved = r == z3::unsat;
+          spent += rlimitCount(s) - before;
           // A model from int-blasting is a real overlap, since the
           // translation is exact: the bit-blaster would find it again.
           if (r == z3::sat)
@@ -7673,29 +7805,62 @@ void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
     res.proved = true;
   });
   mlir::Builder b(module.getContext());
+  auto append = [&](mlir::func::FuncOp fn, llvm::StringRef name,
+                    mlir::Attribute entry) {
+    llvm::SmallVector<mlir::Attribute> list;
+    if (auto old = fn->getAttrOfType<mlir::ArrayAttr>(name))
+      list.append(old.begin(), old.end());
+    list.push_back(entry);
+    fn->setAttr(name, b.getArrayAttr(list));
+  };
+  auto idsOf = [&](AccessProbe &p, const Result &res,
+                   llvm::SmallVectorImpl<mlir::Attribute> &ids) {
+    for (size_t i = 0; i < res.goals; ++i)
+      ids.push_back(
+          b.getStringAttr(p.probe.getSymName() + "/" + llvm::Twine(i)));
+  };
+  // A loop's probes are listed together, and it is independent when all
+  // of them hold (#806).
+  struct Loop {
+    mlir::func::FuncOp fn;
+    bool holds = true;
+    llvm::SmallVector<mlir::Attribute> ids;
+  };
+  llvm::MapVector<int64_t, Loop> loops;
   for (size_t k = 0; k < probes.size(); ++k) {
     AccessProbe &p = probes[k];
     const Result &res = results[k];
     ++st.accessProbes;
     st.accessCost += res.cost;
-    if (res.proved) {
+    if (p.loop >= 0) {
+      Loop &l = loops[p.loop];
+      l.fn = p.fn;
+      l.holds = l.holds && res.proved;
+      idsOf(p, res, l.ids);
+    } else if (res.proved) {
       ++st.disjointPairs;
       llvm::SmallVector<mlir::Attribute> ids;
-      for (size_t i = 0; i < res.goals; ++i)
-        ids.push_back(
-            b.getStringAttr(p.probe.getSymName() + "/" + llvm::Twine(i)));
-      llvm::SmallVector<mlir::Attribute> pairs;
-      if (auto old = p.fn->getAttrOfType<mlir::ArrayAttr>(kDisjoint))
-        pairs.append(old.begin(), old.end());
-      pairs.push_back(b.getDictionaryAttr(
-          {b.getNamedAttr("a", b.getI64IntegerAttr(p.a)),
-           b.getNamedAttr("b", b.getI64IntegerAttr(p.b)),
-           b.getNamedAttr("goals", b.getArrayAttr(ids)),
-           b.getNamedAttr("engine",
-                          b.getStringAttr(res.smt ? "smt" : "presburger"))}));
-      p.fn->setAttr(kDisjoint, b.getArrayAttr(pairs));
+      idsOf(p, res, ids);
+      append(
+          p.fn, kDisjoint,
+          b.getDictionaryAttr(
+              {b.getNamedAttr("a", b.getI64IntegerAttr(p.a)),
+               b.getNamedAttr("b", b.getI64IntegerAttr(p.b)),
+               b.getNamedAttr("goals", b.getArrayAttr(ids)),
+               b.getNamedAttr("engine", b.getStringAttr(
+                                            res.smt ? "smt" : "presburger"))}));
     }
     p.probe.erase();
+  }
+  for (auto &[tag, l] : loops) {
+    ++st.loopProbes;
+    if (!l.holds)
+      continue;
+    ++st.independentLoops;
+    append(
+        l.fn, kIndependent,
+        b.getDictionaryAttr({b.getNamedAttr("loop", b.getI64IntegerAttr(tag)),
+                             b.getNamedAttr("goals", b.getArrayAttr(l.ids))}));
   }
 }
 
@@ -7784,6 +7949,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
   struct Result {
     bool asked = false;
     bool found = false;
+    bool stopped = false; // by the wall clock: a result of the machine
     std::vector<std::string> premises;
     unsigned long long cost = 0;
   };
@@ -7849,8 +8015,13 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
         z3::check_result r = t->check();
         spent = solverCost(*t) - before;
         res.cost = spent.rlimit;
-        if (r != z3::unsat)
+        if (r != z3::unsat) {
+          // Out of budget or out of time: only the reason says which.
+          std::string why = r == z3::unknown ? t->reason_unknown() : "";
+          res.stopped = why.find("timeout") != std::string::npos ||
+                        why.find("canceled") != std::string::npos;
           return;
+        }
         core = coreAxioms(*t);
       } catch (const z3::exception &) {
         return;
@@ -7922,6 +8093,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
       Result &res = results[k];
       st.trustCores += res.asked;
       st.trustCoreCost += res.cost;
+      st.trackStopped += res.stopped;
       if (!res.found)
         continue;
       ++st.trustNarrowed;
@@ -8387,6 +8559,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         }
         proofs.push_back({job.outcome, p.fn, p.goal, p.width, std::move(kept)});
       }
+      releaseText(job);
     }
     pending.clear();
   };
@@ -8766,10 +8939,12 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       // Encoded queries are large, a whole function's context each, so a
       // module with thousands of goals is encoded and solved in batches
       // and each batch's queries freed, rather than all held at once.
-      if (pending.size() >= kGoalBatch) {
+      if (pending.size() >= kEncodeChunk) {
         encodePending();
-        threads = std::max(threads, solveAll(jobs, outcomes, options, st));
-        jobs.clear();
+        if (jobs.size() >= kGoalBatch || scriptBytes(jobs) >= kBatchBytes) {
+          threads = std::max(threads, solveAll(jobs, outcomes, options, st));
+          jobs.clear();
+        }
       }
     }
   }
@@ -8803,6 +8978,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                          /*trackPremises=*/false, /*guards=*/true),
               sg.width, ""};
       job.script = scriptOf(job.query.smtlib);
+      job.encoded = !job.query.smtlib.empty() && job.query.reached;
       job.autoSlice = sg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
       job.strategy = strategyOf(sg.fn);
       std::vector<Goal> unused2;

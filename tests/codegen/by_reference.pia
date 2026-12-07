@@ -1,0 +1,50 @@
+(* Threaded values go by reference (#1021, codegen/ByReference.h): a
+   record of eleven fields that a private function takes `inout` is
+   passed as one pointer, which the callee loads from and stores through,
+   rather than as eleven arguments and eleven results. by_reference_test.c
+   runs `run` against the same program in C.
+// RUN: piac -O2 --emit=llvm --no-lint %s 2>/dev/null | FileCheck %s
+// CHECK: define internal {{.*}}void @deep(i32 {{.*}}, i8 {{.*}}, ptr noalias {{.*}}dereferenceable(88) {{.*}})
+*)
+module ByReference : Api
+
+interface Api @abi(c) = sig
+  let run : (x : u32) -> (n : u8) -> u64
+end
+
+(* Ten words, more than registers carry: a record passed `inout` goes by
+   reference to a function of this module that is not inlined. *)
+let tally = type { sum : u64; odd : u64; even : u64; last : u32; seen : bool; small : u8; a : u64; b : u64; c : u64; d : u64; e : u64 }
+
+let count (t : inout mutable tally) (v : u32) : unit
+= t.sum <- t.sum +| v;
+  t.last <- v;
+  t.seen <- true;
+  if v % 2 = 1 then t.odd <- t.odd +| 1 else t.even <- t.even +| 1
+
+(* A loop whose calls hand the record from one to the next, some of
+   them on one branch only. *)
+let fill (t : inout mutable tally) (x : u32) (n : u8) : unit
+= for i in 0 .. n do
+    let v : u32 = x ^ i in
+    count t v;
+    if v % 3 = 0 then count t (v / 3) else ()
+  done
+
+(* Recursion keeps `deep` out of line; it calls `count` before and after
+   itself, and `fill`, which takes the record by reference in turn. *)
+let deep (t : inout mutable tally) (x : u32) (d : u8) : unit
+  decreases d
+= if d = 0 then fill t x 3
+  else (
+    count t x;
+    deep t (x / 2) (d - 1);
+    t.small <- d;
+    count t (x +| 7))
+
+let run (x : u32) (n : u8) : u64
+= let t : mutable tally = { sum = 0; odd = 0; even = 0; last = 0; seen = false; small = 0; a = 1; b = 2; c = 3; d = 4; e = 5 } in
+  fill t x n;
+  deep t x 5;
+  let flag : u64 = if t.seen then 1000000 else 0 in
+  t.sum +| t.odd +| t.odd +| t.even +| t.last +| flag +| t.small +| t.a +| t.e

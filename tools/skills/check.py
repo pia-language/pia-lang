@@ -166,12 +166,15 @@ def main():
         for key in ("name", "owner", "plugins"):
             if key not in market:
                 problems.append(f".claude-plugin/marketplace.json: no {key}")
+        # Both servers start through tools/release/pia-run, which brings a
+        # pia-update install current before the server starts.
+        run = ["${CLAUDE_PLUGIN_ROOT}/tools/release/pia-run"]
         mcp = plugin.get("mcpServers", {}).get("pia", {})
-        if mcp.get("command") != "pia" or mcp.get("args") != ["mcp"]:
-            problems.append(".claude-plugin/plugin.json: mcpServers.pia should run `pia mcp`")
+        if mcp.get("command") != "sh" or mcp.get("args") != run + ["pia", "mcp"]:
+            problems.append(".claude-plugin/plugin.json: mcpServers.pia should run `pia mcp` through tools/release/pia-run")
         lsp = plugin.get("lspServers", {}).get("pia", {})
-        if lsp.get("command") != "pia-lsp":
-            problems.append(".claude-plugin/plugin.json: lspServers.pia should run pia-lsp")
+        if lsp.get("command") != "sh" or lsp.get("args") != run + ["pia-lsp", "--stdio"]:
+            problems.append(".claude-plugin/plugin.json: lspServers.pia should run `pia-lsp --stdio` through tools/release/pia-run")
         exts = lsp.get("extensionToLanguage", {})
         if exts.get(".pia") != "pia":
             problems.append(".claude-plugin/plugin.json: lspServers.pia should map .pia files to the language pia")

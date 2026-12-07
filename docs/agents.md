@@ -38,7 +38,7 @@ The language server and the MCP server are the repository's own tools, so they m
 curl -fsSL https://raw.githubusercontent.com/pia-language/pia-lang/main/tools/release/pia-update | sh
 ```
 
-After that, the plugin keeps them current: each new Claude Code session runs `pia-update` in the background, which downloads only when the release has changed, and the new binaries take effect from the session after. `pia-update --check` says whether an update is waiting, and `PIA_NO_AUTO_UPDATE=1` turns the background update off. The hook touches only an install `pia-update` made.
+After that, the plugin keeps them current. The MCP and language servers start through `tools/release/pia-run`, which first runs `pia-update` (at most once every ten minutes, giving up after a minute or when offline), so each new session starts the latest build; each session start also runs `pia-update` in the background. `pia-update` downloads only when the release has changed. `pia-update --check` says whether an update is waiting, and `PIA_NO_AUTO_UPDATE=1` turns both updates off. Neither touches an install `pia-update` did not make.
 
 To use your own build instead, build the tools and link them (a link into `bazel-bin` stays current after each rebuild):
 
@@ -50,6 +50,12 @@ ln -sf "$PWD"/bazel-bin/tools/pia/pia "$PWD"/bazel-bin/tools/pia-lsp/pia-lsp \
 ```
 
 Without them the skills still load, and `/mcp` shows the `pia` server as failed to connect until `pia` is found. In a checkout of the repository, Claude Code also finds the skills by itself, through `.claude/skills`.
+
+### Cloud sessions
+
+A Claude Code cloud session, and every thread of a [project](https://code.claude.com/docs/en/claude-projects.md), loads the skills from the checkout's `.claude/skills`, but not plugins from a repository's settings or its `.mcp.json`. To give them the plugin, add it to your claude.ai account once: at [claude.ai/customize/plugins](https://claude.ai/customize/plugins), add the marketplace `pia-language/pia-lang` and turn on `pia`. Sessions then sync it from `main` when they start, so its skills match the newest build. Project threads in the cloud load the plugin's skills but, for now, do not start its MCP or language server in their container; they run `pia repl` from the shell instead, and a thread linked to your computer can reach the plugin's servers running there.
+
+The servers need the tools on the container's `PATH`. The cloud environment's setup script runs `tools/cloud/setup.sh` ([getting started](getting-started.md#in-a-claude-code-cloud-session)), which installs them with `pia-update`; the environment is a snapshot that can be days old, and `pia-run` brings it to the latest green `main` when the servers start. A session that needs a build that landed after it started runs `tools/release/pia-update` and then uses `pia repl` or `piac` from the shell, since the MCP server keeps running the binary it started with; for the build CI made of a branch, `tools/cloud/fetch-piac.sh --branch <b>`.
 
 ### Other agents
 

@@ -168,5 +168,6 @@ A build without `-g` carries none of this, and nothing is added to `.text`. This
    - Tests: a module read back keeps its facts and decisions; a `-g` build lists a dropped fact with its reason; `.text` is the same with and without `-g`.
 5. #679 to #683 each add a kind of fact on this footing, and #684 and #685 cross modules.
    - As built (#807): `disjoint`, two accesses of one buffer that never touch the same element. Its goals are those of a probe function the verifier makes for the pair and erases once solved (`f$disjoint$k/i`), like the arm probes of #685 asked only by a build that optimises; they are not rows of the proof table, which records goals that must hold, and a probe that fails drops the fact and is not an error. Codegen turns it into `alias.scope` and `noalias` metadata, each scope declared at the function's entry.
+   - As built (#806): `independent`, a loop no two iterations of which touch one element, one of them writing it. Its goals are those of every probe of the loop (`f$independent$k/i`), and, when the loop touches more than one buffer, those its `apart` fact rests on. Codegen puts the loop's loads and stores in an access group the loop names in `llvm.loop.parallel_accesses`.
 
 Each step updates `docs/codegen.md`, `docs/getting-started.md` (the flag) and the `piac-build` skill.

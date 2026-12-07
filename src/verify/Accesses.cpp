@@ -188,19 +188,22 @@ bool scalarBuffer(Type t) {
 }
 
 // The probe that `a` and `b` never touch the same element: the function's
-// parameters, then each access's loop variables; the function's
-// `requires` and each loop's bounds; and the goal that the indices differ.
+// parameters, then the variables of the `shared` loops around both, then
+// each access's own loop variables; the function's `requires` and each
+// loop's bounds; and the goal that the indices differ. With `distinct`,
+// both are in the loop after the shared ones, at iterations that differ
+// (#806); otherwise in any iterations at all (#807).
 mlir::func::FuncOp makeProbe(mlir::ModuleOp module, mlir::func::FuncOp fn,
                              const Access &a, const Access &b,
-                             unsigned number) {
+                             llvm::StringRef name, unsigned shared,
+                             bool distinct) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder at(ctx);
   at.setInsertionPointToEnd(module.getBody());
   llvm::SmallVector<Type> types(fn.getArgumentTypes());
   unsigned base = types.size();
-  types.append(a.loops.size() + b.loops.size(), at.getIndexType());
-  std::string name =
-      (fn.getSymName() + "$disjoint$" + llvm::Twine(number)).str();
+  types.append(shared + (a.loops.size() - shared) + (b.loops.size() - shared),
+               at.getIndexType());
   auto probe = make<mlir::func::FuncOp>(at, fn.getLoc(), name,
                                         at.getFunctionType(types, {}));
   probe.setPrivate();
@@ -223,30 +226,41 @@ mlir::func::FuncOp makeProbe(mlir::ModuleOp module, mlir::func::FuncOp fn,
 
   auto usize = IntType::get(ctx, llvm::APInt(128, 0),
                             llvm::APInt::getMaxValue(64).zext(128));
-  auto number_ = [&](Value index, mlir::Location loc) -> Value {
+  auto number = [&](Value index, mlir::Location loc) -> Value {
     return make<FromIndexOp>(at, loc, usize, index);
   };
   auto require = [&](CmpPredicate p, Value x, Value y, mlir::Location loc) {
     make<contract::RequiresOp>(
         at, loc, make<CmpOp>(at, loc, at.getI1Type(), p, x, y).getResult());
   };
+  // Binds `l`'s variable to `iv` within its bounds, and gives it as a number.
+  auto bind = [&](mlir::IRMapping &m, scf::ForOp l, Value iv) {
+    mlir::Location loc = l.getLoc();
+    Value lo = number(cloneInto(l.getLowerBound(), m, at), loc);
+    Value hi = number(cloneInto(l.getUpperBound(), m, at), loc);
+    m.map(l.getInductionVar(), iv);
+    Value n = number(iv, loc);
+    require(CmpPredicate::ge, n, lo, loc);
+    require(CmpPredicate::lt, n, hi, loc);
+    return n;
+  };
+  for (unsigned j = 0; j < shared; ++j)
+    bind(common, a.loops[j], entry->getArgument(base + j));
+  llvm::SmallVector<Value, 2> firsts;
   auto side = [&](const Access &s, unsigned first) {
     mlir::IRMapping m = common;
-    for (unsigned j = 0; j < s.loops.size(); ++j) {
-      scf::ForOp l = s.loops[j];
-      mlir::Location loc = l.getLoc();
-      Value lo = number_(cloneInto(l.getLowerBound(), m, at), loc);
-      Value hi = number_(cloneInto(l.getUpperBound(), m, at), loc);
-      Value iv = entry->getArgument(first + j);
-      m.map(l.getInductionVar(), iv);
-      Value n = number_(iv, loc);
-      require(CmpPredicate::ge, n, lo, loc);
-      require(CmpPredicate::lt, n, hi, loc);
+    for (unsigned j = shared; j < s.loops.size(); ++j) {
+      Value n = bind(m, s.loops[j], entry->getArgument(first + j - shared));
+      if (j == shared)
+        firsts.push_back(n);
     }
-    return number_(cloneInto(s.index, m, at), s.op->getLoc());
+    return number(cloneInto(s.index, m, at), s.op->getLoc());
   };
-  Value x = side(a, base);
-  Value y = side(b, base + a.loops.size());
+  Value x = side(a, base + shared);
+  Value y = side(b, base + shared + a.loops.size() - shared);
+  if (distinct && firsts.size() == 2)
+    require(CmpPredicate::ne, firsts[0], firsts[1],
+            mlir::scf::ForOp(a.loops[shared]).getLoc());
   mlir::Location loc = b.op->getLoc();
   make<contract::AssertOp>(
       at, loc,
@@ -261,14 +275,16 @@ std::vector<AccessProbe> raiseAccessProbes(mlir::ModuleOp module,
                                            unsigned perFunction) {
   std::vector<AccessProbe> probes;
   mlir::Builder b(module.getContext());
-  int64_t tags = 0;
+  int64_t tags = 0, loopTags = 0;
   llvm::SmallVector<mlir::func::FuncOp> fns;
   for (auto fn : module.getOps<mlir::func::FuncOp>())
     if (runs(fn))
       fns.push_back(fn);
   for (mlir::func::FuncOp fn : fns) {
-    // The accesses of each buffer parameter, in order.
+    // The accesses of each buffer parameter a probe can model, in order.
     llvm::MapVector<Value, llvm::SmallVector<Access>> byBuffer;
+    // Every load and store, and whether a probe can model it.
+    llvm::DenseMap<Operation *, bool> modelled;
     fn.walk([&](Operation *op) {
       Value buffer, index;
       bool writes = false;
@@ -282,6 +298,7 @@ std::vector<AccessProbe> raiseAccessProbes(mlir::ModuleOp module,
       } else {
         return;
       }
+      modelled[op] = false;
       auto arg = mlir::dyn_cast<mlir::BlockArgument>(buffer);
       if (!arg || arg.getOwner() != &fn.front() ||
           !scalarBuffer(buffer.getType()))
@@ -300,53 +317,131 @@ std::vector<AccessProbe> raiseAccessProbes(mlir::ModuleOp module,
       llvm::DenseMap<Value, bool> indexMemo;
       if (!computable(index, fn, *loops, indexMemo))
         return;
+      modelled[op] = true;
       byBuffer[buffer].push_back({op, std::move(*loops), index, writes});
     });
+
+    // Accesses at the same index touch the same elements, so they are one
+    // class: a load and the store back to its element in
+    // `a.[i] <- a.[i] + ...`. Probes ask about the first of each class.
+    struct Classes {
+      llvm::SmallVector<size_t> classOf, firsts;
+      llvm::SmallVector<bool> written;
+    };
+    auto classify = [](llvm::ArrayRef<const Access *> accesses) {
+      Classes c;
+      for (size_t i = 0; i < accesses.size(); ++i) {
+        size_t k = 0;
+        while (k < c.firsts.size() &&
+               !same(accesses[c.firsts[k]]->index, accesses[i]->index))
+          ++k;
+        if (k == c.firsts.size()) {
+          c.firsts.push_back(i);
+          c.written.push_back(false);
+        }
+        c.classOf.push_back(k);
+        c.written[k] = c.written[k] || accesses[i]->writes;
+      }
+      return c;
+    };
+
+    // #807: pairs of classes of one buffer, in any iterations. Each class
+    // gets one tag. A class left untagged would leave LLVM a pointer that
+    // may alias both sides of a pair, which puts them back in one alias
+    // set to check at run time.
     unsigned made = 0;
     for (auto &[buffer, accesses] : byBuffer) {
-      // Accesses at the same index touch the same elements, so they are
-      // one class with one tag: a load and the store back to its element
-      // in `a.[i] <- a.[i] + ...`. Each pair of classes, one of them
-      // written, gets a probe of their first members. A class untagged
-      // would leave LLVM a pointer that may alias both sides of a pair,
-      // which puts them back in one alias set to check at run time.
-      llvm::SmallVector<size_t> classOf(accesses.size());
-      llvm::SmallVector<size_t> firsts;
-      llvm::SmallVector<bool> written;
-      for (size_t i = 0; i < accesses.size(); ++i) {
-        size_t c = firsts.size();
-        for (size_t k = 0; k < firsts.size(); ++k)
-          if (same(accesses[firsts[k]].index, accesses[i].index)) {
-            c = k;
-            break;
-          }
-        if (c == firsts.size()) {
-          firsts.push_back(i);
-          written.push_back(false);
-        }
-        classOf[i] = c;
-        written[c] = written[c] || accesses[i].writes;
-      }
-      if (firsts.size() < 2 || llvm::none_of(written, [](bool w) { return w; }))
+      llvm::SmallVector<const Access *> all;
+      for (const Access &x : accesses)
+        all.push_back(&x);
+      Classes c = classify(all);
+      if (c.firsts.size() < 2 ||
+          llvm::none_of(c.written, [](bool w) { return w; }))
         continue;
       llvm::SmallVector<int64_t> tagOf;
-      for (size_t c = 0; c < firsts.size(); ++c)
+      for (size_t k = 0; k < c.firsts.size(); ++k)
         tagOf.push_back(tags++);
       for (size_t i = 0; i < accesses.size(); ++i)
         accesses[i].op->setAttr(kAccessTag,
-                                b.getI64IntegerAttr(tagOf[classOf[i]]));
-      for (size_t x = 0; x < firsts.size() && made < perFunction; ++x)
-        for (size_t y = x + 1; y < firsts.size() && made < perFunction; ++y) {
-          if (!written[x] && !written[y])
+                                b.getI64IntegerAttr(tagOf[c.classOf[i]]));
+      for (size_t x = 0; x < c.firsts.size() && made < perFunction; ++x)
+        for (size_t y = x + 1; y < c.firsts.size() && made < perFunction; ++y) {
+          if (!c.written[x] && !c.written[y])
             continue;
           AccessProbe p;
           p.fn = fn;
-          p.probe = makeProbe(module, fn, accesses[firsts[x]],
-                              accesses[firsts[y]], made++);
+          p.probe = makeProbe(
+              module, fn, accesses[c.firsts[x]], accesses[c.firsts[y]],
+              (fn.getSymName() + "$disjoint$" + llvm::Twine(made++)).str(), 0,
+              false);
           p.a = tagOf[x];
           p.b = tagOf[y];
           probes.push_back(p);
         }
+    }
+
+    // #806: each loop whose loads and stores a probe can all model, and
+    // which writes, asks of every pair of classes of a buffer, one of them
+    // written, a class with itself included, whether two different
+    // iterations of the loop can touch one element. A loop with more
+    // pairs than a loop's share of the budget asks none: its fact needs
+    // them all.
+    llvm::SmallVector<scf::ForOp> loops;
+    fn.walk([&](scf::ForOp l) { loops.push_back(l); });
+    unsigned loopsMade = 0;
+    for (scf::ForOp l : loops) {
+      if (loopsMade >= perFunction)
+        break;
+      auto around = loopsAround(l, fn);
+      if (!around || l->hasAttr("pia.place"))
+        continue;
+      unsigned depth = around->size();
+      bool ok = true;
+      llvm::MapVector<Value, llvm::SmallVector<const Access *>> inside;
+      l.getBody()->walk([&](Operation *op) {
+        auto it = modelled.find(op);
+        if (it == modelled.end())
+          return;
+        if (!it->second) {
+          ok = false;
+          return;
+        }
+        Value buffer = mlir::isa<LoadOp>(op)
+                           ? mlir::cast<LoadOp>(op).getBuffer()
+                           : mlir::cast<StoreOp>(op).getBuffer();
+        for (const Access &x : byBuffer[buffer])
+          if (x.op == op)
+            inside[buffer].push_back(&x);
+      });
+      if (!ok || inside.empty())
+        continue;
+      llvm::SmallVector<std::pair<const Access *, const Access *>> pairs;
+      bool writes = false;
+      for (auto &[buffer, accesses] : inside) {
+        Classes c = classify(accesses);
+        for (size_t x = 0; x < c.firsts.size(); ++x)
+          for (size_t y = x; y < c.firsts.size(); ++y)
+            if (c.written[x] || c.written[y]) {
+              writes = true;
+              pairs.push_back({accesses[c.firsts[x]], accesses[c.firsts[y]]});
+            }
+      }
+      if (!writes || pairs.size() > perFunction / 2 ||
+          loopsMade + pairs.size() > perFunction)
+        continue;
+      int64_t tag = loopTags++;
+      l->setAttr(kLoopTag, b.getI64IntegerAttr(tag));
+      for (auto [x, y] : pairs) {
+        AccessProbe p;
+        p.fn = fn;
+        p.loop = tag;
+        p.probe = makeProbe(
+            module, fn, *x, *y,
+            (fn.getSymName() + "$independent$" + llvm::Twine(loopsMade++))
+                .str(),
+            depth, true);
+        probes.push_back(p);
+      }
     }
   }
   return probes;

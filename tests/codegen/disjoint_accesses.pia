@@ -10,8 +10,10 @@
    `eliminate` subtracts a multiple of row k from row i, `k < i`, so it
    writes one row and reads another: LLVM vectorises it with no run-time
    check that the two overlap (no `vector.memcheck`). `blend` allows
-   `k = i`, its rows may be one, the probe finds the overlap, and LLVM
-   checks at run time as before. `fold` adds the second part of a buffer
+   `k = i`, its rows may be one, and the probe finds the overlap. Its loop
+   is still independent (#806, tests/codegen/independent_loops.pia): two
+   different iterations touch different columns even of one row, so LLVM
+   vectorises it with no run-time check either. `fold` adds the second part of a buffer
    into the first, which the Presburger stage alone shows apart. `sweep`
    calls `eliminate` for every k and every row below it, so a row written
    by one call is read by a later one: inlined, each call declares its
@@ -75,7 +77,8 @@ let sweep (a : inout mutable [f32]) (n : usize) : unit
    CHECK: store <8 x float>{{.*}} !noalias
    CHECK-LABEL: define void @"__pia$Disjoint$blend"(
    CHECK-NOT: noalias.scope.decl
-   CHECK: vector.memcheck
+   CHECK-NOT: memcheck
+   CHECK: load <8 x float>{{.*}} !llvm.access.group
    CHECK-LABEL: define void @"__pia$Disjoint$fold"(
    CHECK: call void @llvm.experimental.noalias.scope.decl
    CHECK-NOT: memcheck
@@ -84,11 +87,12 @@ let sweep (a : inout mutable [f32]) (n : usize) : unit
    CHECK: {{^}}.lr.ph
    CHECK: call void @llvm.experimental.noalias.scope.decl
 
-   STATS: verify-stats-accesses: probes=3 disjoint=2
+   STATS: verify-stats-accesses: probes=9 disjoint=2 loops=3 independent=3
 
    NEON-LABEL: define void @"__pia$Disjoint$eliminate"(
    NEON-NOT: memcheck
    NEON: <4 x float>
    NEON-LABEL: define void @"__pia$Disjoint$blend"(
-   NEON: vector.memcheck
+   NEON-NOT: memcheck
+   NEON: <4 x float>
 *)
