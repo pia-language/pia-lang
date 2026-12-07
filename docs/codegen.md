@@ -273,6 +273,27 @@ let scale_col (a : inout mutable [f32]) (n : usize) (c : usize) (f : f32) : unit
 
 A loop that reads the element the next iteration writes, `a.[i] <- a.[i + 1]`, has no fact.
 
+## Loops that step by a compare
+
+A search or a hash probe moves on while the element it loaded is not the one it wants:
+
+```ocaml
+let find (xs : [u32]) (x : u32) : usize
+  ensures result <= len xs
+= let n = len xs in
+  let i : mutable usize = 0 in
+  let go : mutable bool = true in
+  while go && i < n
+    invariant i <= n
+    decreases n - i + (if go then 1 else 0)
+  do
+    if xs.[i] = x then go <- false else i <- i + 1
+  done;
+  i
+```
+
+LLVM folds the `if` into arithmetic on the compare, `i + zext (xs.[i] <> x)` (`setne` and `add` on x86), so the address of each step's load waits on the load before it, and a search runs at the latency of a load per element where a branch would let the CPU run ahead. Yet the loop only goes round when the compare is true, so its step there is always `i + 1`. After LLVM's pipeline, codegen gives each loop header's phi the value its step has on the backedge, given the latch's branch, and the latch's guard `c && i < n` its bound check given `c` (`StepOnBackedgesPass`, `src/codegen/Backedges.cpp`, #1091). The value read after the loop keeps the folded form. On a cloud Xeon, `find` above went from 2.1 to 0.5 ns per element over 65,536 keys, and from 3.5 to 1.7 over 16 million; a sparse hash map's miss at 10 million keys from 116 to 51 ns, and a flat hash map's from 34 to 27, with hits no slower. `tests/codegen/backedge_steps.pia` checks it, and a hash map's tag-then-key probe.
+
 ## Foreign functions
 
 `let f (x : i32) : i32 ensures ... = extern "sym"` declares a C function (#55). IRGen makes `f` a private function whose whole body is `pia.foreign "sym"(...)`, marked `pia.extern`, so callers see its contract like any other function's: preconditions are proved at each call and postconditions are assumed. The verifier never proves the stub itself; the contract is trusted, and `piac --verify --trust-report` lists it.

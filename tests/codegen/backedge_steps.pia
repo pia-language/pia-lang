@@ -1,0 +1,66 @@
+(* A loop that steps by a compare keeps its step off the compare (#1091).
+   LLVM folds `if xs.[i] = x then go <- false else i <- i + 1` into
+   `i + zext (xs.[i] <> x)`, so each load's address waited on the load
+   before it. The backedge is only taken when the compare is true, so
+   codegen gives the header's phi `i + 1` there, and the guard `i < n` is
+   checked on `i + 1` as well (StepOnBackedgesPass, src/codegen/Backedges.cpp).
+   backedge_steps_run_test runs both functions against C.
+// RUN: piac --emit=llvm --target=x86_64-unknown-linux-gnu %s | FileCheck %s
+// RUN: piac --emit=asm --target=x86_64-unknown-linux-gnu %s | FileCheck %s --check-prefix=ASM
+*)
+
+module BackedgeSteps : Scans
+
+interface Scans @abi(c) = sig
+  let find : (xs : [u32]) -> (x : u32) -> usize
+  let probe : (tags : [u8]) -> (ks : [u32]) -> (b : usize) -> (t : u8) -> (x : u32) -> usize
+    requires len ks = len tags && b <= len ks
+end
+
+(* CHECK-LABEL: define i64 @find(
+   CHECK: [[I:%[0-9]+]] = phi i64 [ [[NEXT:%[.a-z0-9]+]], %
+   CHECK: [[NEXT]] = add nuw i64 [[I]], 1
+   CHECK: ret i64
+
+   The index the next load reads is incremented, not added a setne.
+   ASM-LABEL: find:
+   ASM: movl (%rdi,[[R:%r[a-z]+]],4)
+   ASM: incq [[R]]
+   ASM-NOT: addq {{.*}}[[R]]
+   ASM: jne
+*)
+let find (xs : [u32]) (x : u32) : usize
+  ensures result <= len xs
+= let n = len xs in
+  let i : mutable usize = 0 in
+  let go : mutable bool = true in
+  while go && i < n
+    invariant i <= n
+    decreases n - i + (if go then 1 else 0)
+  do
+    if xs.[i] = x then go <- false else i <- i + 1
+  done;
+  i
+
+(* A hash map's probe: a tag, then the key only where the tag matches. The
+   step waits on neither.
+   CHECK-LABEL: define i64 @probe(
+   CHECK: [[J:%[0-9]+]] = phi i64 [ [[STEP:%[.a-z0-9]+]], %
+   CHECK: [[STEP]] = add nuw i64 [[J]], 1
+   CHECK: ret i64
+*)
+let probe (tags : [u8]) (ks : [u32]) (b : usize) (t : u8) (x : u32) : usize
+  requires len ks = len tags && b <= len ks
+  ensures result <= len ks
+= let i : mutable usize = b in
+  let go : mutable bool = true in
+  while go && i < len ks
+    invariant b <= i && i <= len ks
+    decreases len ks - i + (if go then 1 else 0)
+  do
+    (let g = tags.[i] in
+     if g = 0 then go <- false
+     else if g = t && ks.[i] = x then go <- false
+     else i <- i + 1)
+  done;
+  i
