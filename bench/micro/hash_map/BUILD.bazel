@@ -1,15 +1,20 @@
 load("//bench/micro:defs.bzl", "micro_benchmark")
 
 # The dense hash map's operations one at a time (ADR 0117, section 6;
-# #666): Pia.Mem.HashMap's flat_hash_map against std::unordered_map,
+# #666): Pia.Mem.HashMap's flat_hash_map against std::unordered_map (with
+# its own identity hash, and with Pia's hash),
 # absl::flat_hash_map, ankerl::unordered_dense::map and Rust's HashMap,
 # insert, lookups that hit and miss, a walk and erase, at 1,000, 65,536,
-# 1,048,576 and 10,000,000 keys. One C++ source serves the three C++ maps.
+# 1,048,576 and 4,194,304 keys. One C++ source serves the four C++ programs.
 micro_benchmark(
     name = "hash_map",
     cases = "cases.h",
     cpp = "hash_map.cpp",
     cpp_variants = {
+        "cpp_mix": {
+            "src": "hash_map.cpp",
+            "defines": ["MICRO_MIX"],
+        },
         "absl": {
             "src": "hash_map.cpp",
             "defines": ["MICRO_ABSL"],

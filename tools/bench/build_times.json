@@ -127,6 +127,10 @@
       "pia": "bench/micro/hash_map/hash_map.pia",
       "cpp": "bench/micro/hash_map/hash_map.cpp",
       "cpp_variants": {
+        "cpp_mix": {
+          "src": "bench/micro/hash_map/hash_map.cpp",
+          "defines": ["MICRO_MIX"]
+        },
         "absl": {
           "src": "bench/micro/hash_map/hash_map.cpp",
           "defines": ["MICRO_ABSL"],
@@ -143,6 +147,12 @@
     "sparse_hash": {
       "pia": "bench/micro/sparse_hash/sparse_hash.pia",
       "cpp_variants": {
+        "sparsehash_mix": {
+          "src": "bench/micro/sparse_hash/sparse_hash.cpp",
+          "defines": ["MICRO_MIX"],
+          "includes": ["@+http_archive+sparsehash/src"],
+          "headers": {"sparsehash/internal/sparseconfig.h": "third_party/sparsehash/sparseconfig.h"}
+        },
         "sparsehash": {
           "src": "bench/micro/sparse_hash/sparse_hash.cpp",
           "includes": ["@+http_archive+sparsehash/src"],

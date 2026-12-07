@@ -2,9 +2,11 @@
 // Google's sparse_hash_map, the same cases as sparse_hash.pia: each builds
 // what it needs, then times only its operations between micro_resume and
 // micro_pause, which bench/micro/driver.cc defines, and returns a value
-// made from them. The map uses its default hash (std::hash) and allocator,
-// starts empty and is not presized.
+// made from them. The map uses its default allocator, starts empty and is
+// not presized. It hashes with std::hash, its default, or with Pia's hash
+// when MICRO_MIX is defined.
 
+#include <cstddef>
 #include <cstdint>
 #include <sparsehash/sparse_hash_map>
 
@@ -13,7 +15,22 @@ extern "C" int32_t micro_pause(int32_t);
 
 namespace {
 
+#if defined(MICRO_MIX)
+// Pia's hash of a u32 (Pia.Core.Hash.mix, SplitMix64's finaliser), for the
+// rows that hash alike on both sides (MICRO_MIX). std::hash<uint32_t> is
+// the identity, which these keys, a multiplicative hash of i already, flatter.
+struct Mix {
+  size_t operator()(uint32_t v) const {
+    uint64_t x = v;
+    x = (x ^ (x >> 30)) * 13787848793156543929ull;
+    x = (x ^ (x >> 27)) * 10723151780598845931ull;
+    return x ^ (x >> 31);
+  }
+};
+using Map = google::sparse_hash_map<uint32_t, uint64_t, Mix>;
+#else
 using Map = google::sparse_hash_map<uint32_t, uint64_t>;
+#endif
 
 uint32_t key(uint64_t i) { return static_cast<uint32_t>(i * 2654435761u); }
 

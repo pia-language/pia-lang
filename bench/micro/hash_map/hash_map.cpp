@@ -1,7 +1,8 @@
 // The dense hash map's micro benchmark cases (ADR 0117, section 6), the
 // same cases as hash_map.pia, on one of three C++ maps, chosen when this
-// file is compiled: std::unordered_map (the default), absl::flat_hash_map
-// (MICRO_ABSL) or ankerl::unordered_dense::map (MICRO_ANKERL). Each map
+// file is compiled: std::unordered_map (the default), the same with Pia's
+// hash (MICRO_MIX), absl::flat_hash_map (MICRO_ABSL) or
+// ankerl::unordered_dense::map (MICRO_ANKERL). Each map
 // uses its own default hash and allocator, starts empty and is not
 // presized. Each case builds what it needs, then times only its
 // operations between micro_resume and micro_pause, which
@@ -20,6 +21,21 @@ using Map = absl::flat_hash_map<uint32_t, uint64_t>;
 #elif defined(MICRO_ANKERL)
 #include "ankerl/unordered_dense.h"
 using Map = ankerl::unordered_dense::map<uint32_t, uint64_t>;
+#elif defined(MICRO_MIX)
+#include <cstddef>
+#include <unordered_map>
+// Pia's hash of a u32 (Pia.Core.Hash.mix, SplitMix64's finaliser), for the
+// rows that hash alike on both sides (MICRO_MIX). std::hash<uint32_t> is
+// the identity, which these keys, a multiplicative hash of i already, flatter.
+struct Mix {
+  size_t operator()(uint32_t v) const {
+    uint64_t x = v;
+    x = (x ^ (x >> 30)) * 13787848793156543929ull;
+    x = (x ^ (x >> 27)) * 10723151780598845931ull;
+    return x ^ (x >> 31);
+  }
+};
+using Map = std::unordered_map<uint32_t, uint64_t, Mix>;
 #else
 #include <unordered_map>
 using Map = std::unordered_map<uint32_t, uint64_t>;
