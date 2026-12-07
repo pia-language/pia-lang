@@ -34,3 +34,15 @@ let borrowed_param (t : token) : u8 = take t
 *)
 let looped (x : u8) : unit =
   let t : token = { id = x } in for i in 0..3 do let k = take t in () done
+
+(* CHECK: move_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 't' is moved inside a loop, so the next iteration would use it after the move; bind it inside the loop, or move it after the loop
+*)
+let swap (t : moved token) : token = t
+let half (b : bool) (x : u8) : unit =
+  let t : mutable token = { id = x } in for i in 0..3 do if b then t <- swap t else (let k = take t in ()) done
+
+(* CHECK: move_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 't' was moved to 'take' at [[@LINE+4]]:{{[0-9]+}}, so it can no longer be used here
+*)
+let late (x : u8) : unit =
+  let t : mutable token = { id = x } in
+  for i in 0..3 do let k = take t in t <- { id = peek t } done
