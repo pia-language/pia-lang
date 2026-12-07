@@ -30,7 +30,7 @@ let added_one (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u64
   requires Pia.Mem.BtreeMap.valid m
   ensures Pia.Mem.BtreeMap.valid m
 = match Pia.Mem.BtreeMap.insert m k v with
-  | Ok b -> if b then 1 else 0
+  | Ok (_, b) -> if b then 1 else 0
   | Err _ -> 0
 
 (* 0 when key k is there with value k + 1, or gone when k is 15. *)
