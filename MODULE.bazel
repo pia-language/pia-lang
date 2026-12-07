@@ -281,6 +281,7 @@ bazel_dep(name = "google_benchmark", version = "1.10.0", dev_dependency = True)
 # its release tarball, with the configuration header in third_party/sparsehash.
 # ankerl::unordered_dense is in third_party/unordered_dense.
 bazel_dep(name = "abseil-cpp", version = "20260526.0", dev_dependency = True)
+bazel_dep(name = "boost.container", version = "1.92.0", dev_dependency = True)
 
 http_archive(
     name = "sparsehash",

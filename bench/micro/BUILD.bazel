@@ -1,3 +1,6 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//bench/codegen:flags.bzl", "C_OPTS", "FEATURES")
+
 # Micro benchmarks (ADR 0117): one case per operation, in Pia, C++ and
 # Rust, each timed by the same Google Benchmark driver. defs.bzl has the
 # micro_benchmark macro; one package per benchmark.
@@ -5,3 +8,14 @@ exports_files([
     "driver.cc",
     "same_output_test.sh",
 ])
+
+# The CPU's hardware counters over a case's timed region, for the driver
+# when MICRO_PERF=1: perf_event_open on Linux, kperf on macOS.
+cc_library(
+    name = "counters",
+    srcs = ["counters.cc"],
+    hdrs = ["counters.h"],
+    copts = C_OPTS + ["-std=c++20"],
+    features = FEATURES,
+    visibility = ["//bench/micro:__subpackages__"],
+)
