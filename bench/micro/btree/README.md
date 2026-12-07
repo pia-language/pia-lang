@@ -75,7 +75,7 @@ Each program's cases, built alone, with the flags above. The driver and Google B
 | C++, `boost::container::flat_map` | 1.34 s | | the same, with `-DMICRO_BOOST_FLAT` |
 | Rust | 0.68 s | | `rustc --edition=2021 --crate-type=staticlib -Copt-level=3 -Cdebuginfo=0 -Ctarget-cpu=x86-64-v3` |
 
-The slowest modules are `Pia.Mem.BtreeMap` (187 s clean, 135 s with its proofs cached), `BtreeInner` (156 s) and `BtreeSplit` (154 s). The clean build was 667 s and the rebuild 112 s when this table was first measured, before the B+ tree gained range walks, set operators and `extend` ([#1077](https://github.com/pia-language/pia-lang/issues/1077)).
+The slowest modules are `Pia.Mem.BtreeMap` (187 s clean, 135 s with its proofs cached), `BtreeInner` (156 s) and `BtreeSplit` (154 s). The clean build was 667 s and the rebuild 112 s when this table was first measured. Proving `BtreeMap` is mostly building queries, not solving them (131 s against 8.5 s in Z3), because each map-level goal carries the node layer's invariant; [#1087](https://github.com/pia-language/pia-lang/issues/1087) layers the map over a B+ tree theory to cut that, and [#1086](https://github.com/pia-language/pia-lang/issues/1086) is the rebuild re-encoding cached goals ([#1077](https://github.com/pia-language/pia-lang/issues/1077) has the before and after).
 
 ## Running it
 
