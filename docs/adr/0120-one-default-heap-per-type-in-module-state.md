@@ -34,18 +34,20 @@ A function's **footprint**, the states it reads and writes, is inferred and prin
 Dean (2026-12-07): "This might be showing that we need the same concept as `static` member variables in C++, where it's associated with the concrete type instead of an instance." So state may belong to a type, as a C++ `static` data member belongs to its class. It is written with the type's name before its own, needs no new keyword, and may be declared only in the module that defines the type:
 
 ```ocaml
-\ in Pia.Mem.Heap, beside `let typed = let (t : type) (r : region) => type { ... }`
-let typed.default (t : type) : mutable typed t program
-  invariant ready (typed.default t)
-= vacant t
+\ in Pia.Mem.Box
+let box = let (t : type) => type { slot : Pia.Mem.Pool.lease t program }
+
+let box.cache (t : type) : mutable Pia.Mem.Cache.objects t program
+  invariant Pia.Mem.Cache.ready (box.cache t)
+= Pia.Mem.Cache.vacant t
 ```
 
-- **A static of a generic type is one per instance**, as `template <class T> struct typed { static typed default_; };` is one `default_` per `T`. There is one `typed.default t` for each type `t` the program uses it at. Instances at different types are different states: `typed.default u8` and `typed.default node` share nothing, and a function's footprint names the instances it touches, so a proof about boxes of `node` never sees `typed.default u8`.
+- **A static of a generic type is one per instance**, as `template <class T> struct box { static cache objects; };` is one `objects` per `T`. There is one `box.cache t` for each type `t` the program uses it at. Instances at different types are different states: `box.cache u8` and `box.cache node` share nothing, and a function's footprint names the instances it touches, so a proof about boxes of `node` never sees `box.cache u8`.
 - **A static of a concrete type is one state**, such as `let node.pool : mutable Pia.Mem.Pool.pool node program ...` in the module that defines `node`.
-- **Statics are module state** in every other way (section 1): private unless the type's interface lists them, exported only as `fixed`, written only by the defining module's functions, and threaded through the functions whose footprints name them. An interface lists a static beside its type, so importers see `Pia.Mem.Heap.typed.default t` with its published invariant.
-- **One instance per program.** Two images that use `typed.default node` share one state: the instance is emitted once per image as a weak symbol keyed by its mangled name and the type's layout hash ([ADR 0030](0030-published-object-layouts.md)), and the linker keeps one.
+- **Statics are module state** in every other way (section 1): private unless the type's interface lists them, exported only as `fixed`, written only by the defining module's functions, and threaded through the functions whose footprints name them. An interface lists a static beside its type, so importers see `Pia.Mem.Box.box.cache t` with its published invariant.
+- **One instance per program.** Two images that use `box.cache node` share one state: the instance is emitted once per image as a weak symbol keyed by its mangled name and the type's layout hash ([ADR 0030](0030-published-object-layouts.md)), and the linker keeps one.
 
-Distinct types ([ADR 0064](0064-distinct-types.md)) are different types, so `type handle = u64` gets its own `typed.default handle`. A type can also choose its boxes' allocator itself (section 6).
+Distinct types ([ADR 0064](0064-distinct-types.md)) are different types, so `type handle = u64` gets its own `box.cache handle`. A type can also choose its boxes' allocator itself (section 6).
 
 ### 3. The `program` region
 
@@ -53,11 +55,11 @@ Distinct types ([ADR 0064](0064-distinct-types.md)) are different types, so `typ
 
 ### 4. A heap that maps nothing until it is used
 
-The initial value of a generic state must be a constant, so that no instance needs code at launch. `Pia.Mem.Heap.vacant t` is a heap that has mapped nothing: `ready`, with no live blocks and no spans, whose first `take` in each tier maps that tier's books and first span, as a grown tier does today. Its `owner` is the spec value `type_id t`, which differs for every two types, so a lease from `heap node` cannot be given to `heap u8`. `close` on a vacant heap unmaps nothing ([#945](https://github.com/pia-language/pia-lang/issues/945)'s rule already unmaps only what is mapped).
+The initial value of a generic state must be a constant, so that no instance needs code at launch. `Pia.Mem.Cache.vacant t` and `Pia.Mem.Heap.vacant t` are an object cache and a heap that have mapped nothing: `ready`, with no live blocks and no spans, whose first `take` in each tier maps that tier's books and first span, as a grown tier does today. Its `owner` is the spec value `type_id t` (paired with which static it is), which differs for every two types, so a lease from `box.cache node` cannot be given to `box.cache u8`. `close` on a vacant heap unmaps nothing ([#945](https://github.com/pia-language/pia-lang/issues/945)'s rule already unmaps only what is mapped).
 
 ### 4a. Free spans go back to the system
 
-Dean (2026-12-07): "what I want is a way to not pin too much memory. I want the free slabs to be reclaimed or unmapped." One heap per type multiplies the memory a program can pin: a span that one type freed is reused only by that type. So a heap gives memory back while it runs, not only at `close`:
+Dean (2026-12-07): "what I want is a way to not pin too much memory. I want the free slabs to be reclaimed or unmapped." One heap per type multiplies the memory a program can pin: a span that one type freed is reused only by that type. So a heap gives memory back while it runs, not only at `close`. This section and the next two apply alike to the object caches of section 6, the simpler case with one class of spans, and to the heaps of section 7:
 
 - **A span is the unit of reclaim.** When a span's last block is given back, the slab retires it to its idle list, as today. The heap then releases the idle span's pages to the system (`Pia.Sys.Pages.release`, `madvise`), so they stop counting against the process's resident memory. That needs `release` to free memory on both targets: on macOS `MADV_DONTNEED` frees nothing, while `MADV_FREE_REUSABLE`, with `MADV_FREE_REUSE` before a released span is lent again, does ([#1074](https://github.com/pia-language/pia-lang/issues/1074); on an M3, 512 MiB released drops the footprint from 513 MiB to 1.3 MiB). Tier 0's spans are 512 B, 32 to a 16 KiB page, so tier 0 counts idle spans per page and releases a page when all 32 of its spans are idle.
 - **A heap keeps a few spans warm.** Releasing on every retire would make a loop that boxes and drops one value pay a system call each time. Each tier keeps idle spans committed up to a budget, and releases the oldest beyond it. The budget's shape (a fixed count, a fraction of live bytes, or a decay over time) and its numbers are chosen by measurement with Pia.Bench and the hash map and B+ tree benchmarks, as CLAUDE.md asks of every threshold, not guessed here. `Heap.trim h` releases every idle span at once.
@@ -95,13 +97,13 @@ State whose initial value is not a constant gets it from the module's `@init`, w
 
 ### 6. `box t` on its type's heap
 
-`box t` takes its slot from `Pia.Mem.Heap.typed.default t`, the static of section 2, through the functions `Pia.Mem.Heap` exports for it (`take_default`, `give_default`), since only Heap writes its statics:
+Dean (2026-12-07): "in the general case of a box t, without an explicit allocator, it will use the default object pool/cache for t as a static member of the type box t". So `box t` takes its slot from `box.cache t`, the static of section 2, which `Pia.Mem.Box` declares and alone writes. `Pia.Mem.Cache.objects t r` is an object cache in the sense of Bonwick's slab allocator: slots of exactly one `t`, in spans of 64 over pages it maps itself, a free mask per span, reclaim and counters as in sections 4a to 4c, and no size classes, since every slot is the same size:
 
 - `box t` is one lease, one pointer at run time, with the spec-only `full` state. It has no region parameter and no allocator field, since its allocator is a static.
-- `make v : result (box t) oom` takes one slot from `typed.default t`. `drop`, `free` and the drops through a `box c`'s descriptor give it back. A box's drop requires it full, as today.
-- `ok b` says `b`'s lease is live in `typed.default t` and owned by it. Heap's `take_default` and `give_default` keep the heap's invariant, which nothing else can break because only Heap writes its statics.
-- The interface exports `typed.default t` as `fixed`, with its invariant and its spec views (`blocks`, `spans`, `closing`), so a program can state and prove facts about the heap of one type: that every box of `node` it made was given back, or a cost bound in `closing (typed.default node)` ([ADR 0062](0062-cost-bounds-in-contracts.md)).
-- **A type may choose its boxes' allocator.** The module that defines `node` may give it a static allocator of any `Freeing` kind, such as a pool sized for `node`, and an instance of `Pia.Mem.Box.Home node` whose `take` and `give` are its own functions over that static. Then `box node` takes its slots there instead of from `typed.default node`: Box's functions are overloaded on `Home t` ([ADR 0034](0034-concepts-and-overload-resolution.md)), and the more constrained overload wins. Writes still go only through the module that owns the static, as section 1 requires, and the instance's contracts are what Box's proofs see.
+- `make v : result (box t) oom` takes one slot from `box.cache t`. `drop`, `free` and the drops through a `box c`'s descriptor give it back. A box's drop requires it full, as today.
+- `ok b` says `b`'s lease is live in `box.cache t` and owned by it. Box's own functions keep the cache's invariant, which nothing else can break because only Box writes its statics.
+- The interface exports `box.cache t` as `fixed`, with its invariant and its spec views (`blocks`, `spans`, `closing`), so a program can state and prove facts about the heap of one type: that every box of `node` it made was given back, or a cost bound in `closing (box.cache node)` ([ADR 0062](0062-cost-bounds-in-contracts.md)).
+- **A type may choose its boxes' allocator.** The module that defines `node` may give it a static allocator of any `Freeing` kind, such as a pool sized for `node`, and an instance of `Pia.Mem.Box.Home node` whose `take` and `give` are its own functions over that static. Then `box node` takes its slots there instead of from `box.cache node`: Box's functions are overloaded on `Home t` ([ADR 0034](0034-concepts-and-overload-resolution.md)), and the more constrained overload wins. Writes still go only through the module that owns the static, as section 1 requires, and the instance's contracts are what Box's proofs see.
 - **A box can still carry its own allocator** (Dean, 2026-12-07): "use case is in a stackless routine where it wants an existing heap allocator that's dedicated to objects with a certain budget, like a request scoped allocator". So `box_in t a r` is a box over an allocator that already exists and that many boxes share, such as a heap or pool a request handler makes when the request starts, sized to the request's budget:
     - **The box carries the allocator's address.** The allocator lives in a lease cell (the design Dean chose for ADR 0046's lease, 2026-11-30, issue [#638](https://github.com/pia-language/pia-lang/issues/638), pulled into 0.2.0 by this ADR), laid out at one address in the request's frame or a block. A `box_in t a r` is two words, the slot and the cell's address. It does not own the allocator, so a thousand boxes share one.
     - **The region proves the allocator outlives its boxes.** The cell is in region `r`, and every `box_in t a r` is borrowed from `r`, so no box escapes the request, and the allocator's `close` at the end of the request type-checks only when every box of it is gone.
@@ -113,7 +115,7 @@ State whose initial value is not a constant gets it from the module's `@init`, w
 
 ### 7. The other containers
 
-`vec`, the hash maps and sets, and the ordered maps already own their allocator. A constructor that names none, such as `Vec.empty t`, uses the same static through `take_default` and `give_default`, so containers and boxes of one element type share one heap, as ADR 0100 section 9 says. A constructor that names an allocator is unchanged.
+`vec`, the hash maps and sets, and the ordered maps already own their allocator. Their buffers vary in size, so a constructor that names none, such as `Vec.empty t`, uses a heap rather than an object cache: the static `Pia.Mem.Heap.typed.default t`, one per element type, as ADR 0100 section 9 says, through functions Heap exports for it, since only Heap writes it. Boxes keep to their own cache, so a vec's buffers never fragment the spans that boxes of the same type use. A constructor that names an allocator is unchanged.
 
 ### 8. Tasks
 
@@ -137,9 +139,9 @@ The heap is for one thread (ADR 0100). A state used by a task belongs to that ta
 5. **Reclaim** (section 4a): release retired spans past the warm budget, tier 0 by page, `trim`, and unmapping a tier with no live block while the heap runs. Tests: a run that boxes and drops a million values ends with no more committed memory than the warm budget; the budget measured on the benchmarks, with build times.
 6. **Counters** (section 4b), proved exact against the `Blocks` theory, with their cost on the micro benchmarks.
 7. **`Pia.Rt.Mem`** (section 4c): `heaps`, `stats`, `trim`, `PIA_HEAP_STATS`, `pia heaps` for gdb and lldb, and `:heaps` in the REPL. Test: a run that pins spans with one live block each shows them in the lowest occupancy bucket.
-8. **`box t` on `typed.default t`** (section 6): `make`, `drop`, `free`, the `box c` descriptor's drop, `Home t`, cost bounds, and a migration rule (`box-takes-type-heap`) that drops the region and allocator arguments of `box t r` and `make`.
+8. **`Pia.Mem.Cache` and `box t` on `box.cache t`** (section 6): `make`, `drop`, `free`, the `box c` descriptor's drop, `Home t`, cost bounds, and a migration rule (`box-takes-type-heap`) that drops the region and allocator arguments of `box t r` and `make`.
 9. **Boxes that carry an allocator** (section 6): lease cells and their regions (#638), cell fields written through, `box_in t a r`, `make_in`, and a test of a request-scoped pool whose boxes die with the request and whose budget is a cost bound.
-10. **Containers' default constructors** on the type heap (section 7).
+10. **Containers' default constructors** on `Pia.Mem.Heap.typed.default t` (section 7).
 11. **Docs and skills**: `docs/tour.md` (state, `box`), `docs/library.md`, `docs/init.md` status, `docs/features.md`, `pia-language`, `pia-porting` (static locals and `static` pools map to state).
 
 ## Consequences
