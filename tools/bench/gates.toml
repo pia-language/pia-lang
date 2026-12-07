@@ -14,6 +14,10 @@
 # `total_threshold` gates the sum over every name in the suite that the
 # baseline also has. `min_base` skips names whose baseline value is below it,
 # where noise is larger than any regression.
+#
+# `confirm = true` makes the ratchet drop the baseline only when the previous
+# nightly run measured the drop too, to the dearer of the two values (#1098):
+# for a metric that moves between runs of the same piac, such as peak RSS.
 
 [proof.cost]
 tier = "gate"
@@ -129,6 +133,7 @@ ratchet = 0.01
 [compiler.peak_rss_kib]
 tier = "gate"
 threshold = 0.20
+confirm = true
 
 [compiler.startup_instructions]
 tier = "gate"

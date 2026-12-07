@@ -1,5 +1,6 @@
 #include "Stats.h"
 
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <utility>
@@ -34,9 +35,20 @@ T &slot(std::vector<std::pair<std::string, T>> &v, const std::string &name) {
   return v.back().second;
 }
 
-// Peak resident set in KiB: getrusage reports KiB on Linux and bytes on
-// macOS.
+// Peak resident set in KiB. On Linux this is VmHWM, the high-water mark of
+// piac's own address space. getrusage's ru_maxrss would do, except that it
+// survives execve: a piac started from a parent that holds more memory than
+// piac ever does reports the parent's size, as compiler_bench.py's Python
+// did while it parsed callgrind's output for other inputs (#1098).
+// Elsewhere it is ru_maxrss, which macOS reports in bytes; peak RSS gates
+// only on Linux.
 uint64_t peakRssKib() {
+#ifdef __linux__
+  std::ifstream status("/proc/self/status");
+  for (std::string line; std::getline(status, line);)
+    if (line.rfind("VmHWM:", 0) == 0)
+      return std::strtoull(line.c_str() + 6, nullptr, 10);
+#endif
   struct rusage u {};
   if (getrusage(RUSAGE_SELF, &u) != 0)
     return 0;

@@ -36,6 +36,7 @@ The compiler benchmark, `tools/bench/compiler_bench.py`, runs it on stress input
 The baselines ratchet. Each night, CI's `baseline ratchet` job compares main's numbers with the checked-in baselines and opens a pull request, from the branch `bench/ratchet`, that moves them:
 
 - a metric whose cost fell by more than its ratchet (half its threshold, or 1% for the compiler's counters, which do not jitter) drops to main's value, so a later pull request that gives the gain back fails;
+- peak RSS, which moves between runs of the same piac, drops only when the previous nightly run measured the drop too, and then to the higher of the two readings, so one low reading does not become a baseline that every later run fails;
 - a metric whose cost rose past its threshold rises only if a merged pull request accepted it with a `perf-accept:` line; otherwise it stays, and is listed as a regression to win back;
 - in a proof run whose total barely moved while files moved both ways, a reshuffle of Z3's search order, the drops are held rather than locked in.
 
