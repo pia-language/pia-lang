@@ -1,0 +1,47 @@
+(* A @linear local moved inside a loop and assigned again before the body
+   ends is live at the start of every iteration and after the loop, so
+   `t <- bump t` in a loop proves, as `t = bump(t)` does in Rust (#1020).
+   A move left unassigned on some path is still rejected
+   (tests/irgen/move_errors.pia).
+// RUN: piac --verify %s | FileCheck %s
+*)
+let token = type { n : u32 } @linear
+
+let bump (t : moved token) : token
+= match t with
+  | { n } -> { n = n +| 1 }
+
+let spend (t : moved token) : u32
+= match t with
+  | { n } -> n
+
+let count (k : int{0..100}) : u32
+= let t : mutable token = { n = 0 } in
+  for i in 0 .. k do
+    t <- bump t
+  done;
+  spend t
+
+(* Assigned again on both branches of an `if`. *)
+let either (k : int{0..100}) (b : bool) : u32
+= let t : mutable token = { n = 0 } in
+  for i in 0 .. k do
+    if b then t <- bump t else t <- bump (bump t)
+  done;
+  spend t
+
+(* In a `while` loop. *)
+let spin (k : u32) : u32
+= let t : mutable token = { n = 0 } in
+  let i : mutable u32 = 0 in
+  while i < k
+    decreases k - i
+  do
+    t <- bump t;
+    i <- i + 1
+  done;
+  spend t
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)
