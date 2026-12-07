@@ -16373,10 +16373,31 @@ class Gen {
     for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
       for (const std::string &r : sig.params[i].regions)
         if (llvm::is_contained(regions, r)) {
-          addLenders(out, lendersOf(*args[i]));
+          Lenders from = lendersOf(*args[i]);
+          // An inout field, such as the allocator in `take t.alloc n`, is
+          // a place, not a slice read from `t`: what the call hands out
+          // is lent from the region, as for a whole local allocator, not
+          // from the record that holds it (#1067).
+          if (sema::hasModifier(sig.params[i].modifiers, "inout"))
+            if (BindingPtr root = fieldRoot(*args[i]))
+              llvm::erase_if(from,
+                             [&](const BindingPtr &x) { return x == root; });
+          addLenders(out, from);
           break;
         }
     return out;
+  }
+
+  // The local a field path such as `t.a.b` starts from, if it is one.
+  BindingPtr fieldRoot(const Node &n) {
+    if (n.kind != NodeKind::Field)
+      return nullptr;
+    const Node *root = &n;
+    while (root->kind == NodeKind::Field && !root->kids.empty())
+      root = root->kids[0].get();
+    if (root->kind != NodeKind::Name || !root->flags.empty())
+      return nullptr;
+    return lookup(root->text);
   }
 
   Lenders lendersOf(const Node &n) {

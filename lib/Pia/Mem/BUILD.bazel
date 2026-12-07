@@ -29,6 +29,7 @@ exports_files([
     "Heap.pia",
     "Map.pia",
     "NodeHash.pia",
+    "NodeSparse.pia",
     "Pool.pia",
     "RbTree.pia",
     "RbLink.pia",
@@ -497,6 +498,30 @@ pia_library(
         ":map",
         ":pool",
         ":slab",
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+# The node sparse unordered map and set, sparse_hash_map and
+# sparse_hash_set, a flat sparse table of keys to entry ids whose entries
+# never move: tests/std/node_sparse.pia checks its goals;
+# tests/std/node_sparse_edges.pia tests it through its interface.
+pia_library(
+    name = "node_sparse",
+    src = "NodeSparse.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":release",
+        ":slab",
+        ":sparse_hash",
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
