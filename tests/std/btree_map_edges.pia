@@ -2,7 +2,7 @@
    own types and prove those instances (ADR 0043), from the interfaces
    alone: a map of u16 keys and u8 values on the default heaps, grown
    from a capacity of one,
-   a key inserted twice, assigned and erased, and a set built from a slice with a
+   a key inserted twice, assigned, written through its spot and erased, and a set built from a slice with a
    repeated key.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
@@ -55,9 +55,9 @@ let puts (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.
 = let a = Pia.Mem.BtreeMap.insert m 20 2 in
   let b = Pia.Mem.BtreeMap.insert m 10 1 in
   let c = Pia.Mem.BtreeMap.insert m 30 3 in
-  let fresh = (match a with | Ok x -> x | Err _ -> false)
-              && (match b with | Ok y -> y | Err _ -> false)
-              && (match c with | Ok z -> z | Err _ -> false) in
+  let fresh = (match a with | Ok (_, x) -> x | Err _ -> false)
+              && (match b with | Ok (_, y) -> y | Err _ -> false)
+              && (match c with | Ok (_, z) -> z | Err _ -> false) in
   fresh && Pia.Mem.BtreeMap.contains m 10 && Pia.Mem.BtreeMap.contains m 20 && Pia.Mem.BtreeMap.contains m 30
   && Pia.Mem.BtreeMap.contains m 15 = false
 
@@ -68,12 +68,26 @@ let keeps (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia
   ensures Pia.Mem.BtreeMap.valid m
 = let d = Pia.Mem.BtreeMap.insert m 20 9 in
   let e = Pia.Mem.BtreeMap.assign m 20 7 in
-  let kept = (match d with | Ok d1 -> d1 = false | Err _ -> false)
+  let kept = (match d with | Ok (_, d1) -> d1 = false | Err _ -> false)
              && (match e with | Ok e1 -> e1 = false | Err _ -> false) in
   kept && Pia.Mem.BtreeMap.contains m 20
   && (match Pia.Mem.BtreeMap.get m 20 with
       | Some y -> (assert Pia.Mem.BtreeMap.holds_value m 20 y; true)
       | None -> false)
+
+(* insert gives the key's spot, new or found, and `e <- y` writes there
+   with no second search; get then finds the new value. *)
+let spots (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid m
+  ensures Pia.Mem.BtreeMap.valid m
+= let e, inserted = Pia.Mem.BtreeMap.insert m 40 4 ? in
+  e <- 5;
+  let f, again = Pia.Mem.BtreeMap.insert m 40 6 ? in
+  assert again = false;
+  f <- 7;
+  Ok (inserted && (match Pia.Mem.BtreeMap.get m 40 with
+                   | Some y -> (assert Pia.Mem.BtreeMap.holds_value m 40 y; true)
+                   | None -> false))
 
 (* An erased key is gone, and erasing it again finds nothing. *)
 let drops (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
