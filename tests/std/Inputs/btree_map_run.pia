@@ -44,8 +44,9 @@ let kept (r : region) (m : Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.type
 (* Erases every key the loop added, 0 to 597 by 3, but 15, which is gone
    already, in two passes, so leaves borrow from and merge with their
    neighbours: first every other one, checking each is gone and the rest
-   still hold their values, then the rest. 0, or 30 to 33 for the first
-   wrong step. *)
+   still hold their values, then the rest. The emptied tree is a single
+   leaf again: each root left with one child gave way to it. 0, or 30 to
+   34 for the first wrong step. *)
 let erased (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (z : u32) : i32
   requires Pia.Mem.BtreeMap.valid m
   ensures Pia.Mem.BtreeMap.valid m
@@ -70,7 +71,8 @@ let erased (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u64 (P
          let gone = Pia.Mem.BtreeMap.erase m k in
          if gone = (k <> 15) && Pia.Mem.BtreeMap.contains m k = false then () else bad <- 31)
      done;
-     if bad <> 0 then bad else if Pia.Mem.BtreeMap.size m <> z then 33 else 0)
+     if bad <> 0 then bad else if Pia.Mem.BtreeMap.size m <> z then 33
+     else if 1 < len m.st.slot && m.st.slot.[1] <> 1 then 34 else 0)
 
 (* 1 when o holds w. *)
 let off (o : Pia.Core.Option.option u32) (w : u32) : int{0..1} =
