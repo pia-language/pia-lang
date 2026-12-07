@@ -820,6 +820,24 @@ interface Grows = sig
     ensures ilo.[c] = old (ilo.[c]) && ilop.[c] = old (ilop.[c]) && ihi.[c] = old (seps.[c * 8 + 4]) && ihop.[c] = false
     ensures ilo.[d] = old (seps.[c * 8 + 4]) && ilop.[d] = false && ihi.[d] = old (ihi.[c]) && ihop.[d] = old (ihop.[c])
     ensures scal (old ht) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) ht ilo ilop ihi ihop ilive c d
+  (** What a live internal node weighs toward an insert's budget: how far its degree is above four. A full node weighs four, a split leaves both halves at nothing. *)
+  let spec wt : (deg : [usize]) -> (ilive : [bool]) -> (i : usize) -> usize
+    requires i < len deg && len ilive = len deg
+    ensures result <= 4
+  (** The weight of the first n internal nodes: the potential that pays for the splits inserts make, so reserving room for n inserts is linear in n. *)
+  let spec pot : (deg : [usize]) -> (ilive : [bool]) -> (n : usize) -> usize
+    requires len ilive = len deg && len deg <= 4294967295 && n <= len deg
+    ensures result <= 4 * n
+  (** Node a's weight when it is among the first n, else nothing. *)
+  let spec wat : (deg : [usize]) -> (ilive : [bool]) -> (a : usize) -> (n : usize) -> usize
+    requires len ilive = len deg && n <= len deg
+    ensures result <= 4
+  (** Pools that differ only at nodes a, b and c differ in potential only by those nodes' weights. *)
+  let lemma pot_frame : (da : [usize]) -> (ia : [bool]) -> (db : [usize]) -> (ib : [bool]) -> (a : usize) -> (b : usize) -> (c : usize) -> (n : usize) -> unit
+    requires len ia = len da && len db = len da && len ib = len da && len da <= 4294967295 && n <= len da
+    requires a <> b && a <> c && b <> c
+    requires forall (i in 0 .. len da). i = a || i = b || i = c || (db.[i] = da.[i] && ib.[i] = ia.[i])
+    ensures pot db ib n + wat da ia a n + wat da ia b n + wat da ia c n = pot da ia n + wat db ib a n + wat db ib b n + wat db ib c n
   (** Split c, child j of internal node p, full, into c and the free node d: d takes c's last four children, and c's separator 4 goes up into p at j + 1, with d. *)
   let inner_split : (k : type where Pia.Core.Order.Ord k) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : borrowed inout mutable [usize]) -> (ipar : borrowed inout mutable [u32]) -> (ilo : borrowed inout mutable [k]) -> (ilop : borrowed inout mutable [bool]) -> (ihi : borrowed inout mutable [k]) -> (ihop : borrowed inout mutable [bool]) -> (ilive : borrowed inout mutable [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : borrowed inout mutable [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (p : usize) -> (j : usize) -> (c : usize) -> (d : usize) -> unit
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -841,6 +859,7 @@ interface Grows = sig
     ensures ilo.[c] = old (ilo.[c]) && ilop.[c] = old (ilop.[c]) && ihi.[c] = old (seps.[c * 8 + 4]) && ihop.[c] = false
     ensures ilo.[d] = old (seps.[c * 8 + 4]) && ilop.[d] = false && ihi.[d] = old (ihi.[c]) && ihop.[d] = old (ihop.[c])
     ensures scal (old ht) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) ht ilo ilop ihi ihop ilive c d
+    ensures old (ilive.[c]) ==> pot deg ilive (len deg) + 3 <= old (pot deg ilive (len deg))
   (** Every other live internal node is lower than c. Opaque. *)
   let spec tall : (hta : [usize]) -> (ilva : [bool]) -> (c : usize) -> bool
     requires len ilva = len hta && c < len hta
@@ -1014,6 +1033,7 @@ interface Grows = sig
     ensures ilive.[r] && ht.[r] = old (ht.[c]) + 1 && ilop.[r] && ihop.[r] && deg.[r] = 1 && kids.[r * 8] = c
     ensures deg.[c] = old (deg.[c]) && ht.[c] = old (ht.[c]) && ilive.[c]
     ensures forall (n in 0 .. len ilive). n = r || ilive.[n] = old (ilive.[n])
+    ensures pot deg ilive (len deg) = old (pot deg ilive (len deg))
   (** No internal node is live. *)
   let spec bare : (ilive : [bool]) -> bool
   (** The root leaf l gets the free internal node r above it. *)
@@ -1085,6 +1105,27 @@ interface Grows = sig
     requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilva
     requires a < len hta && b < len hta
     ensures a = b || ilvb.[a] = false || ilvb.[b] = false || htb.[a] <> htb.[b] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb a b
+  (** Only c and d change liveness in a split. *)
+  let lemma scal_live : (k : type where Pia.Core.Order.Ord k) -> (hta : [usize]) -> (iloa : [k]) -> (ilopa : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ilva : [bool]) -> (htb : [usize]) -> (ilob : [k]) -> (ilopb : [bool]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (c : usize) -> (d : usize) -> unit
+    requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+    requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+    requires scal hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d
+    ensures forall (n in 0 .. len hta). n = c || n = d || ilvb.[n] = ilva.[n]
+  (** Splitting the full live node c into c and d under p lowers the potential by at least three: c drops from four to nothing, d starts at nothing, p gains at most one. *)
+  let lemma split_pot : (da : [usize]) -> (ia : [bool]) -> (db : [usize]) -> (ib : [bool]) -> (p : usize) -> (c : usize) -> (d : usize) -> unit
+    requires len ia = len da && len db = len da && len ib = len da && len da <= 4294967295
+    requires p < len da && c < len da && d < len da && p <> c && p <> d && c <> d
+    requires degs da db p c d
+    requires forall (n in 0 .. len da). n = c || n = d || ib.[n] = ia.[n]
+    requires da.[p] < 8 && db.[p] = da.[p] + 1 && da.[c] = 8 && db.[c] = 4 && db.[d] = 4 && ia.[d] = false
+    ensures ia.[c] ==> pot db ib (len da) + 3 <= pot da ia (len da)
+  (** A new root over c weighs nothing: its degree is one. *)
+  let lemma root_pot : (k : type where Pia.Core.Order.Ord k) -> (da : [usize]) -> (db : [usize]) -> (hta : [usize]) -> (htb : [usize]) -> (iloa : [k]) -> (ilob : [k]) -> (ilopa : [bool]) -> (ilopb : [bool]) -> (ihia : [k]) -> (ihib : [k]) -> (ihopa : [bool]) -> (ihopb : [bool]) -> (ilva : [bool]) -> (ilvb : [bool]) -> (r : usize) -> unit
+    requires len db = len da && len hta = len da && len htb = len da && len iloa = len da && len ilob = len da && len ilopa = len da && len ilopb = len da
+    requires len ihia = len da && len ihib = len da && len ihopa = len da && len ihopb = len da && len ilva = len da && len ilvb = len da
+    requires len da <= 4294967295 && r < len da && ilva.[r] = false && db.[r] = 1
+    requires rframe da db hta htb iloa ilob ilopa ilopb ihia ihib ihopa ihopb ilva ilvb r
+    ensures pot db ilvb (len da) = pot da ilva (len da)
 end
 
 (* less is transitive. *)
@@ -2401,6 +2442,83 @@ let do_split (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutabl
   set_scal ht ilo ilop ihi ihop ilive c d p s;
   grown_by (old seps) (old kids) (old deg) (old ht) (old ipar) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt (old lpar) lpar llo llop lhi lhop llive p j c d
 
+(* What a live internal node weighs toward an insert's budget: how far
+   its degree is above four. A full node weighs four, a split leaves both
+   halves at nothing. *)
+let spec wt (deg : [usize]) (ilive : [bool]) (i : usize) : usize
+  requires i < len deg && len ilive = len deg
+  ensures result <= 4
+= if ilive.[i] && 4 < deg.[i] && deg.[i] <= 8 then deg.[i] - 4 else 0
+
+(* The weight of the first n internal nodes: the potential that pays for
+   the splits inserts make, so reserving room for n inserts is linear in
+   n. *)
+let spec pot (deg : [usize]) (ilive : [bool]) (n : usize) : usize @opaque
+  requires len ilive = len deg && len deg <= 4294967295 && n <= len deg
+  ensures result <= 4 * n
+  decreases n
+= if n = 0 then 0 else pot deg ilive (n - 1) + wt deg ilive (n - 1)
+
+(* Node a's weight when it is among the first n, else nothing. *)
+let spec wat (deg : [usize]) (ilive : [bool]) (a : usize) (n : usize) : usize
+  requires len ilive = len deg && n <= len deg
+  ensures result <= 4
+= if a < n then wt deg ilive a else 0
+
+(* Pools that differ only at nodes a, b and c differ in potential only by
+   those nodes' weights. *)
+let lemma pot_frame (da : [usize]) (ia : [bool]) (db : [usize]) (ib : [bool]) (a : usize) (b : usize) (c : usize) (n : usize) : unit
+  requires len ia = len da && len db = len da && len ib = len da && len da <= 4294967295 && n <= len da
+  requires a <> b && a <> c && b <> c
+  requires forall (i in 0 .. len da). i = a || i = b || i = c || (db.[i] = da.[i] && ib.[i] = ia.[i])
+  ensures pot db ib n + wat da ia a n + wat da ia b n + wat da ia c n = pot da ia n + wat db ib a n + wat db ib b n + wat db ib c n
+  decreases n
+  with pot
+= if n = 0 then ()
+  else (
+    pot_frame da ia db ib a b c (n - 1);
+    let i = n - 1 in
+    let pa = pot da ia i in
+    let pb = pot db ib i in
+    assert (pot da ia n = pa + wt da ia i);
+    assert (pot db ib n = pb + wt db ib i);
+    if i = a then (assert (wat da ia a n = wt da ia i && wat da ia a i = 0 && wat db ib a n = wt db ib i && wat db ib a i = 0 && wat da ia b n = wat da ia b i && wat da ia c n = wat da ia c i && wat db ib b n = wat db ib b i && wat db ib c n = wat db ib c i))
+    else if i = b then (assert (wat da ia b n = wt da ia i && wat da ia b i = 0 && wat db ib b n = wt db ib i && wat db ib b i = 0 && wat da ia a n = wat da ia a i && wat da ia c n = wat da ia c i && wat db ib a n = wat db ib a i && wat db ib c n = wat db ib c i))
+    else if i = c then (assert (wat da ia c n = wt da ia i && wat da ia c i = 0 && wat db ib c n = wt db ib i && wat db ib c i = 0 && wat da ia a n = wat da ia a i && wat da ia b n = wat da ia b i && wat db ib a n = wat db ib a i && wat db ib b n = wat db ib b i))
+    else (assert (wt db ib i = wt da ia i && wat da ia a n = wat da ia a i && wat da ia b n = wat da ia b i && wat da ia c n = wat da ia c i && wat db ib a n = wat db ib a i && wat db ib b n = wat db ib b i && wat db ib c n = wat db ib c i)))
+
+(* Only c and d change liveness in a split. *)
+let lemma scal_live (k : type where Pia.Core.Order.Ord k) (hta : [usize]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilva : [bool]) (htb : [usize]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (c : usize) (d : usize) : unit
+  requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+  requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+  requires scal hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d
+  ensures forall (n in 0 .. len hta). n = c || n = d || ilvb.[n] = ilva.[n]
+  with scal
+= ()
+
+(* Splitting the full live node c into c and d under p lowers the
+   potential by at least three: c drops from four to nothing, d starts at
+   nothing, p gains at most one. *)
+let lemma split_pot (da : [usize]) (ia : [bool]) (db : [usize]) (ib : [bool]) (p : usize) (c : usize) (d : usize) : unit
+  requires len ia = len da && len db = len da && len ib = len da && len da <= 4294967295
+  requires p < len da && c < len da && d < len da && p <> c && p <> d && c <> d
+  requires degs da db p c d
+  requires forall (n in 0 .. len da). n = c || n = d || ib.[n] = ia.[n]
+  requires da.[p] < 8 && db.[p] = da.[p] + 1 && da.[c] = 8 && db.[c] = 4 && db.[d] = 4 && ia.[d] = false
+  ensures ia.[c] ==> pot db ib (len da) + 3 <= pot da ia (len da)
+  with degs
+= pot_frame da ia db ib p c d (len da)
+
+(* A new root over c weighs nothing: its degree is one. *)
+let lemma root_pot (k : type where Pia.Core.Order.Ord k) (da : [usize]) (db : [usize]) (hta : [usize]) (htb : [usize]) (iloa : [k]) (ilob : [k]) (ilopa : [bool]) (ilopb : [bool]) (ihia : [k]) (ihib : [k]) (ihopa : [bool]) (ihopb : [bool]) (ilva : [bool]) (ilvb : [bool]) (r : usize) : unit
+  requires len db = len da && len hta = len da && len htb = len da && len iloa = len da && len ilob = len da && len ilopa = len da && len ilopb = len da
+  requires len ihia = len da && len ihib = len da && len ihopa = len da && len ihopb = len da && len ilva = len da && len ilvb = len da
+  requires len da <= 4294967295 && r < len da && ilva.[r] = false && db.[r] = 1
+  requires rframe da db hta htb iloa ilob ilopa ilopb ihia ihib ihopa ihopb ilva ilvb r
+  ensures pot db ilvb (len da) = pot da ilva (len da)
+  with rframe
+= pot_frame da ilva db ilvb r (len da) (len da + 1) (len da)
+
 (* Split c, child j of internal node p, full, into c and the free node d:
    d takes c's last four children, and c's separator 4 goes up into p at
    j + 1, with d. *)
@@ -2424,6 +2542,7 @@ let inner_split (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mut
   ensures ilo.[c] = old (ilo.[c]) && ilop.[c] = old (ilop.[c]) && ihi.[c] = old (seps.[c * 8 + 4]) && ihop.[c] = false
   ensures ilo.[d] = old (seps.[c * 8 + 4]) && ilop.[d] = false && ihi.[d] = old (ihi.[c]) && ihop.[d] = old (ihop.[c])
   ensures scal (old ht) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) ht ilo ilop ihi ihop ilive c d
+  ensures old (ilive.[c]) ==> pot deg ilive (len deg) + 3 <= old (pot deg ilive (len deg))
 =
   Pia.Mem.Btree.route_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p j;
   assert (Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p);
@@ -2432,7 +2551,10 @@ let inner_split (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mut
   kids_of_c seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive c d;
   do_split seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p j c d;
   leaves_lpar keys cnt (old lpar) lpar llo llop lhi lhop llive;
-  inner_grow (old seps) (old kids) (old deg) (old ht) (old ipar) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt (old lpar) lpar llo llop lhi lhop llive p j c d
+  inner_grow (old seps) (old kids) (old deg) (old ht) (old ipar) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt (old lpar) lpar llo llop lhi lhop llive p j c d;
+  grown_parts (old seps) (old kids) (old deg) (old ht) (old ipar) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt (old lpar) lpar llo llop lhi lhop llive p j c d;
+  scal_live (old ht) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) ht ilo ilop ihi ihop ilive c d;
+  split_pot (old deg) (old ilive) deg ilive p c d
 
 (* Every other live internal node is lower than c. Opaque. *)
 let spec tall (hta : [usize]) (ilva : [bool]) (c : usize) : bool @opaque
@@ -2779,6 +2901,7 @@ let grow_root (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutab
   ensures ilive.[r] && ht.[r] = old (ht.[c]) + 1 && ilop.[r] && ihop.[r] && deg.[r] = 1 && kids.[r * 8] = c
   ensures deg.[c] = old (deg.[c]) && ht.[c] = old (ht.[c]) && ilive.[c]
   ensures forall (n in 0 .. len ilive). n = r || ilive.[n] = old (ilive.[n])
+  ensures pot deg ilive (len deg) = old (pot deg ilive (len deg))
 =
   let cu : u32 = c in
   let ru : u32 = r in
@@ -2790,6 +2913,7 @@ let grow_root (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutab
   ilive.[r] <- true;
   ipar.[c] <- ru;
   rframe_by (old deg) deg (old ht) ht (old ilo) ilo (old ilop) ilop (old ihi) ihi (old ihop) ihop (old ilive) ilive r;
+  root_pot (old deg) deg (old ht) ht (old ilo) ilo (old ilop) ilop (old ihi) ihi (old ihop) ihop (old ilive) ilive r;
   pframe_by (old ipar) ipar c;
   sframe_by (old seps) (old kids) seps kids r;
   rooted (old seps) (old kids) (old deg) (old ht) (old ipar) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive r c
