@@ -1,0 +1,41 @@
+(* Moving a key range (ADR 0105, section 3): `m.[lo .. hi] ~> d` calls
+   `move m lo hi d`, and `splice m.[lo .. hi] d` calls `splice m lo hi d`.
+   Both rebind m and d, so a branch that moves a range carries both out
+   to the code after it.
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
+let full = type | Full
+
+let move (m : inout mutable u32) (lo : u32) (hi : u32) (d : inout mutable u32) : unit
+  requires m < 100 && d < 100 && lo <= hi
+  ensures m = old m + 1 && d = old d + 2
+= m <- m + 1;
+  d <- d + 2
+
+let splice (m : inout mutable u32) (lo : u32) (hi : u32) (d : inout mutable u32) : result unit full
+  requires m < 100 && d < 100
+  ensures (match result with | Ok -> m = old m + 3 && d = old d | Err _ -> m = old m && d = old d)
+= if lo < hi then (m <- m + 3; Ok ()) else Err Full
+
+let pick (b : bool) : result unit u8
+  ensures (match result with | Ok -> b | Err _ -> b = false)
+= if b then Ok () else Err 1
+
+let shifted (b : bool) : u32
+  ensures result = (if b then 5 else 1)
+= let x : mutable u32 = 0 in
+  let y : mutable u32 = 0 in
+  let code : u32 =
+    match pick b with
+    | Err _ -> 1
+    | Ok -> (x.[1 .. 2] ~> y; 2) in
+  x + y + code
+
+let spliced (b : bool) : result u32 full
+  ensures (match result with | Ok n -> n = 5 | Err _ -> true)
+= let x : mutable u32 = 2 in
+  let y : mutable u32 = 0 in
+  splice x.[1 .. 2] y ?;
+  Ok (x + y)

@@ -1009,6 +1009,18 @@ class Gen {
     const Node *fn = n.kids[0].get();
     if (fn->kind == NodeKind::Instantiate && !fn->kids.empty())
       fn = fn->kids[0].get();
+    // `move m.[lo .. hi] d` and `splice m.[lo .. hi] d`, as `~>` writes
+    // them, rebind both maps; genApply resolves the callee only once it
+    // has taken the range apart, so the call's arguments say it here.
+    if (fn->kind == NodeKind::Name && isRangeMove(fn->text) &&
+        n.kids.size() == 3 && n.kids[1]->kind == NodeKind::Index &&
+        n.kids[1]->kids.size() == 2 &&
+        n.kids[1]->kids[1]->kind == NodeKind::Range) {
+      if (n.kids[1]->kids[0]->kind == NodeKind::Name)
+        out.insert(n.kids[1]->kids[0]->text);
+      if (n.kids[2]->kind == NodeKind::Name)
+        out.insert(n.kids[2]->text);
+    }
     if (fn->kind == NodeKind::Name) {
       const std::string &callee = fn->text;
       auto it = byCallee.find(callee);
@@ -6796,7 +6808,19 @@ class Gen {
         return fail(range, "moving a key range takes both bounds, "
                            "'m.[lo .. hi]', for now");
       syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
-      c->add(syntax::clone(f));
+      // An unqualified name, as `~>` writes it, is the function of the
+      // map's own module, as a walk's functions are.
+      syntax::NodePtr callee = syntax::clone(f);
+      if (const Node &m = *n.kids[1]->kids[0];
+          f.text.find('.') == std::string::npos && m.kind == NodeKind::Name)
+        if (BindingPtr mb = lookup(m.text))
+          if (auto rt = mlir::dyn_cast<RecordType>(mb->type))
+            if (std::string from = moduleOf(rt); !from.empty()) {
+              std::string q = from + "." + f.text;
+              if (!overloadSet(q).empty())
+                callee->text = q;
+            }
+      c->add(std::move(callee));
       c->add(syntax::clone(*n.kids[1]->kids[0]));
       c->add(syntax::clone(*range.kids[0]));
       c->add(syntax::clone(*range.kids[1]));
