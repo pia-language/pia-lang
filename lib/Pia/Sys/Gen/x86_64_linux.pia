@@ -97,7 +97,10 @@ interface Posix = sig
   let map_private : i32
   let map_anon : i32
   let map_noreserve : i32
+  let madv_normal : i32
   let madv_dontneed : i32
+  let madv_release : i32
+  let madv_reuse : i32
 end
 
 (* Constants: each macro or enumerator's value, with the type C gives it. *)
@@ -184,6 +187,7 @@ let map_shared : i32 = 1
 let map_private : i32 = 2
 let map_anon : i32 = 32
 let map_noreserve : i32 = 16384
+let madv_normal : i32 = 0
 let madv_dontneed : i32 = 4
 let sock_nonblock : i32 = 2048
 let sock_cloexec : i32 = 524288
@@ -221,6 +225,8 @@ let ioring_op_recv : i32 = 27
 let ioring_op_close : i32 = 19
 let ioring_op_timeout : i32 = 11
 let ioring_op_async_cancel : i32 = 14
+let madv_release : i32 = 4  \ MADV_DONTNEED
+let madv_reuse : i32 = 0  \ MADV_NORMAL
 
 (* Struct layouts: sizes, alignments and field offsets in bytes. A struct
    is passed to C as a byte buffer of its size. *)

@@ -15,7 +15,9 @@
    - `take h n` hands out a lease of at least n bytes; `give` takes it
      back. A freed block of whole 16 KiB pages is released to the system
      first (Pia.Sys.Pages.release), so a large map that shrinks gives its
-     memory back while the heap's address space stays reserved.
+     memory back while the heap's address space stays reserved, and a
+     block of whole pages is charged again (Pia.Sys.Pages.reuse) before
+     it is lent, which on macOS keeps the footprint honest (#1074).
    - `make` maps each tier's memory and the slabs' books, committed as they
      are touched, so a heap costs nothing until it is used, and `close`
      unmaps them, so making and freeing heaps runs in bounded address
@@ -227,7 +229,11 @@ let take_in (r : region) (p : inout mutable Pia.Mem.Slab.slab u8 r) (t : u32) (u
      assert (at + z <= p.n * 64 && z >= k);
      scaled at (at + z) u;
      scaled (at + z) (p.n * 64) u;
-     Ok { slot = p.mem.[at * u .. (at + z) * u]; i = ((t << 30) | i); owner = o })
+     let b : mutable Pia.Mem.Pool.lease u8 = { slot = p.mem.[at * u .. (at + z) * u]; i = ((t << 30) | i); owner = o } in
+     (* A block of whole pages may have been released by give: charged to
+        the process again before it is lent (#1074). *)
+     (if len b.slot % 16384 = 0 then Pia.Sys.Pages.reuse b.slot else ());
+     Ok b)
 
 (* a units of u bytes are no more than b of them. *)
 let lemma scaled (a : usize) (b : usize) (u : usize) : unit
