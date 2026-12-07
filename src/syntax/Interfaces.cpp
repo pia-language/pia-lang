@@ -913,6 +913,7 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
   };
   std::map<std::string, std::string> why;
   std::map<std::string, std::set<std::string>> uses;
+  std::vector<std::string> walkers;
   for (const Node *item : defs) {
     std::string &w = why[keyOf(*item)];
     if (w.empty() && hasWord(item->flags, "trusted"))
@@ -954,7 +955,23 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
       return true;
     });
     namesIn(*item, uses[keyOf(*item)]);
+    // A walk over a container, `for x in m`, calls the functions that m's
+    // type's module gives it (ADR 0105), which its text never names.
+    if (containsNode(*item, [](const Node &n) {
+          return n.kind == N::For && n.kids.size() > 1 &&
+                 n.kids[1]->kind != N::Range;
+        }))
+      walkers.push_back(keyOf(*item));
   }
+  // m's type is not known here, so a walk uses every definition of each
+  // walk function, local or imported: never fewer than it calls (#1047).
+  for (const std::string &key : walkers)
+    for (const Node *item : defs) {
+      std::string base = item->text.substr(item->text.rfind('.') + 1);
+      for (const char *walk : {"begin", "more", "item", "advance", "left"})
+        if (base == walk)
+          uses[key].insert(item->text);
+    }
   // A type's `with` clause or `@derive` runs a metaprogram after the interfaces
   // are written, and what it makes, under names it computes, is not here to
   // read: where there is one, a call of a function this program does not
