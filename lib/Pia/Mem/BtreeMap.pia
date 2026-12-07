@@ -736,6 +736,15 @@ interface BtreeMaps = sig
   (** Ends the set's allocators. *)
   let close_set_allocators : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (a : moved ka) -> (u : moved ua) -> (z : moved za) -> (c : moved ba) -> unit
     requires ready a && ready u && ready z && ready c
+  (** Internal nodes of one height stay apart in the widened pool. *)
+  let lemma levels_wi : (k : type where Pia.Core.Order.Ord k) -> (sepsa : [k]) -> (kidsa : [u32]) -> (dega : [usize]) -> (hta : [usize]) -> (ipara : [u32]) -> (iloa : [k]) -> (ilopa : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ilivea : [bool]) -> (sepsb : [k]) -> (kidsb : [u32]) -> (degb : [usize]) -> (htb : [usize]) -> (iparb : [u32]) -> (ilob : [k]) -> (ilopb : [bool]) -> (ihib : [k]) -> (ihopb : [bool]) -> (iliveb : [bool]) -> unit
+    requires len dega <= 4294967295 && len sepsa = 8 * len dega && len kidsa = 8 * len dega
+    requires len hta = len dega && len ipara = len dega && len iloa = len dega && len ilopa = len dega && len ihia = len dega && len ihopa = len dega && len ilivea = len dega
+    requires len degb <= 4294967295 && len sepsb = 8 * len degb && len kidsb = 8 * len degb
+    requires len htb = len degb && len iparb = len degb && len ilob = len degb && len ilopb = len degb && len ihib = len degb && len ihopb = len degb && len iliveb = len degb
+    requires wi sepsa kidsa dega hta ipara iloa ilopa ihia ihopa ilivea sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb
+    requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilivea
+    ensures Pia.Mem.Btree.levels ilob ilopb ihib ihopb htb iliveb
 end
 
 (* Leaf pool b is pool a widened: the same up to a's length, and no leaf
@@ -1051,6 +1060,29 @@ let lemma route_wi (k : type where Pia.Core.Order.Ord k) (sepsa : [k]) (kidsa : 
   done;
   route_mk sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb keys cnt lpar llo llop lhi lhop llive n
 
+(* Internal nodes of one height stay apart in the widened pool. *)
+let lemma levels_wi (k : type where Pia.Core.Order.Ord k) (sepsa : [k]) (kidsa : [u32]) (dega : [usize]) (hta : [usize]) (ipara : [u32]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilivea : [bool]) (sepsb : [k]) (kidsb : [u32]) (degb : [usize]) (htb : [usize]) (iparb : [u32]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (iliveb : [bool]) : unit
+  requires len dega <= 4294967295 && len sepsa = 8 * len dega && len kidsa = 8 * len dega
+  requires len hta = len dega && len ipara = len dega && len iloa = len dega && len ilopa = len dega && len ihia = len dega && len ihopa = len dega && len ilivea = len dega
+  requires len degb <= 4294967295 && len sepsb = 8 * len degb && len kidsb = 8 * len degb
+  requires len htb = len degb && len iparb = len degb && len ilob = len degb && len ilopb = len degb && len ihib = len degb && len ihopb = len degb && len iliveb = len degb
+  requires wi sepsa kidsa dega hta ipara iloa ilopa ihia ihopa ilivea sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb
+  requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilivea
+  ensures Pia.Mem.Btree.levels ilob ilopb ihib ihopb htb iliveb
+= for a in 0 .. len degb
+    invariant forall (e in 0 .. a). forall (b in 0 .. len degb). e = b || iliveb.[e] = false || iliveb.[b] = false || htb.[e] <> htb.[b] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb e b
+  do
+    wi_at sepsa kidsa dega hta ipara iloa ilopa ihia ihopa ilivea sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb a;
+    for b in 0 .. len degb
+      invariant forall (f in 0 .. b). a = f || iliveb.[a] = false || iliveb.[f] = false || htb.[a] <> htb.[f] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb a f
+    do
+      wi_at sepsa kidsa dega hta ipara iloa ilopa ihia ihopa ilivea sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb b;
+      if a = b || iliveb.[a] = false || iliveb.[b] = false || htb.[a] <> htb.[b] then ()
+      else Pia.Mem.Btree.level_at iloa ilopa ihia ihopa hta ilivea a b
+    done
+  done;
+  Pia.Mem.Btree.levels_by ilob ilopb ihib ihopb htb iliveb
+
 (* The widened internal pool routes. *)
 let lemma inner_wi (k : type where Pia.Core.Order.Ord k) (sepsa : [k]) (kidsa : [u32]) (dega : [usize]) (hta : [usize]) (ipara : [u32]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilivea : [bool]) (sepsb : [k]) (kidsb : [u32]) (degb : [usize]) (htb : [usize]) (iparb : [u32]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (iliveb : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) : unit
   requires len dega <= 4294967295 && len sepsa = 8 * len dega && len kidsa = 8 * len dega
@@ -1071,7 +1103,8 @@ let lemma inner_wi (k : type where Pia.Core.Order.Ord k) (sepsa : [k]) (kidsa : 
       assert (Pia.Mem.Btree.routes sepsa kidsa dega hta ipara iloa ilopa ihia ihopa ilivea keys cnt lpar llo llop lhi lhop llive n);
       route_wi sepsa kidsa dega hta ipara iloa ilopa ihia ihopa ilivea sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb keys cnt lpar llo llop lhi lhop llive n)
     else ()
-  done
+  done;
+  levels_wi sepsa kidsa dega hta ipara iloa ilopa ihia ihopa ilivea sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb
 
 (* The root stays the tallest in the widened pool. *)
 let lemma tall_w (hta : [usize]) (lva : [bool]) (htb : [usize]) (lvb : [bool]) (r : usize) : unit

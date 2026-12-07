@@ -8,7 +8,7 @@
    - `grow_root c r`: the free node r becomes a root of height one more
      than c, with c its only child; `leaf_root` puts a free node above a
      root that is a leaf.
-   - `tall ht ilive r` (no live node is taller than r) and `scal` (only
+   - `tall ht ilive r` (every other live node is lower than r) and `scal` (only
      c and d changed) are the facts the insert walk carries.
    - Kernels take the struct-of-arrays pools (Pia.Mem.Btree) and are proved
      once for every ordered key type. *)
@@ -838,16 +838,16 @@ interface Grows = sig
     ensures ilo.[c] = old (ilo.[c]) && ilop.[c] = old (ilop.[c]) && ihi.[c] = old (seps.[c * 8 + 4]) && ihop.[c] = false
     ensures ilo.[d] = old (seps.[c * 8 + 4]) && ilop.[d] = false && ihi.[d] = old (ihi.[c]) && ihop.[d] = old (ihop.[c])
     ensures scal (old ht) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) ht ilo ilop ihi ihop ilive c d
-  (** No live internal node is taller than c. Opaque. *)
+  (** Every other live internal node is lower than c. Opaque. *)
   let spec tall : (hta : [usize]) -> (ilva : [bool]) -> (c : usize) -> bool
     requires len ilva = len hta && c < len hta
   let lemma tall_at : (hta : [usize]) -> (ilva : [bool]) -> (c : usize) -> (q : usize) -> unit
     requires len ilva = len hta && c < len hta && q < len hta
     requires tall hta ilva c && ilva.[q]
-    ensures hta.[q] <= hta.[c]
+    ensures hta.[q] <= hta.[c] && (q = c || hta.[q] < hta.[c]) && (q = c || hta.[q] < hta.[c])
   let lemma tall_by : (hta : [usize]) -> (ilva : [bool]) -> (c : usize) -> unit
     requires len ilva = len hta && c < len hta
-    requires forall (q in 0 .. len hta). ilva.[q] = false || hta.[q] <= hta.[c]
+    requires forall (q in 0 .. len hta). ilva.[q] = false || q = c || hta.[q] < hta.[c]
     ensures tall hta ilva c
   (** Every node but r keeps its degree, height, range and liveness. Opaque. *)
   let spec rframe : (k : type where Pia.Core.Order.Ord k) -> (da : [usize]) -> (db : [usize]) -> (hta : [usize]) -> (htb : [usize]) -> (iloa : [k]) -> (ilob : [k]) -> (ilopa : [bool]) -> (ilopb : [bool]) -> (ihia : [k]) -> (ihib : [k]) -> (ihopa : [bool]) -> (ihopb : [bool]) -> (ilva : [bool]) -> (ilvb : [bool]) -> (r : usize) -> bool
@@ -1027,6 +1027,61 @@ interface Grows = sig
     ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive && tall ht ilive r
     ensures ilive.[r] && ht.[r] = 1 && ilop.[r] && ihop.[r] && deg.[r] = 1 && kids.[r * 8] = l && lpar.[l] = r
     ensures forall (n in 0 .. len ilive). n = r || ilive.[n] = old (ilive.[n])
+  (** The levels hold after internal node c splits at s into c and d. *)
+  let lemma split_levels : (k : type where Pia.Core.Order.Ord k) -> (hta : [usize]) -> (iloa : [k]) -> (ilopa : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ilva : [bool]) -> (htb : [usize]) -> (ilob : [k]) -> (ilopb : [bool]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (c : usize) -> (d : usize) -> (s : k) -> unit
+    requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+    requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+    requires c < len hta && d < len hta && c <> d
+    requires scal hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d
+    requires ilva.[c] && ilvb.[c] && ilva.[d] = false && ilvb.[d] && htb.[c] = hta.[c] && htb.[d] = hta.[c]
+    requires ilob.[c] = iloa.[c] && ilopb.[c] = ilopa.[c] && ihib.[c] = s && ihopb.[c] = false
+    requires ilob.[d] = s && ilopb.[d] = false && ihib.[d] = ihia.[c] && ihopb.[d] = ihopa.[c]
+    requires (ilopa.[c] || less iloa.[c] s) && (ihopa.[c] || less s ihia.[c])
+    requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilva
+    ensures Pia.Mem.Btree.levels ilob ilopb ihib ihopb htb ilvb
+  (** The levels hold when only node r changed, and it is dead or the tallest live node. *)
+  let lemma tall_levels : (k : type where Pia.Core.Order.Ord k) -> (hta : [usize]) -> (iloa : [k]) -> (ilopa : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ilva : [bool]) -> (htb : [usize]) -> (ilob : [k]) -> (ilopb : [bool]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (r : usize) -> unit
+    requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+    requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+    requires r < len hta
+    requires forall (n in 0 .. len hta). n = r || (htb.[n] = hta.[n] && ilob.[n] = iloa.[n] && ilopb.[n] = ilopa.[n] && ihib.[n] = ihia.[n] && ihopb.[n] = ihopa.[n] && ilvb.[n] = ilva.[n])
+    requires ilvb.[r] = false || tall htb ilvb r
+    requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilva
+    ensures Pia.Mem.Btree.levels ilob ilopb ihib ihopb htb ilvb
+  (** rframe at every node but r. *)
+  let lemma rframe_all : (k : type where Pia.Core.Order.Ord k) -> (da : [usize]) -> (db : [usize]) -> (hta : [usize]) -> (htb : [usize]) -> (iloa : [k]) -> (ilob : [k]) -> (ilopa : [bool]) -> (ilopb : [bool]) -> (ihia : [k]) -> (ihib : [k]) -> (ihopa : [bool]) -> (ihopb : [bool]) -> (ilva : [bool]) -> (ilvb : [bool]) -> (r : usize) -> unit
+    requires len db = len da && len hta = len da && len htb = len da && len iloa = len da && len ilob = len da && len ilopa = len da && len ilopb = len da
+    requires len ihia = len da && len ihib = len da && len ihopa = len da && len ihopb = len da && len ilva = len da && len ilvb = len da
+    requires rframe da db hta htb iloa ilob ilopa ilopb ihia ihib ihopa ihopb ilva ilvb r
+    ensures forall (n in 0 .. len hta). n = r || (htb.[n] = hta.[n] && ilob.[n] = iloa.[n] && ilopb.[n] = ilopa.[n] && ihib.[n] = ihia.[n] && ihopb.[n] = ihopa.[n] && ilvb.[n] = ilva.[n])
+  (** At most node r is live: the levels hold. *)
+  let lemma levels_one : (k : type where Pia.Core.Order.Ord k) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ht : [usize]) -> (ilive : [bool]) -> (r : usize) -> unit
+    requires len ilo = len ilive && len ilop = len ilive && len ihi = len ilive && len ihop = len ilive && len ht = len ilive
+    requires forall (n in 0 .. len ilive). n = r || ilive.[n] = false
+    ensures Pia.Mem.Btree.levels ilo ilop ihi ihop ht ilive
+  (** Internal node c split at s into c and d: nodes a and b of the same height are apart after, as they were before. *)
+  let lemma split_level : (k : type where Pia.Core.Order.Ord k) -> (hta : [usize]) -> (iloa : [k]) -> (ilopa : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ilva : [bool]) -> (htb : [usize]) -> (ilob : [k]) -> (ilopb : [bool]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (c : usize) -> (d : usize) -> (s : k) -> (a : usize) -> (b : usize) -> unit
+    requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+    requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+    requires c < len hta && d < len hta && c <> d
+    requires scal hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d
+    requires ilva.[c] && ilvb.[c] && ilva.[d] = false && ilvb.[d] && htb.[c] = hta.[c] && htb.[d] = hta.[c]
+    requires ilob.[c] = iloa.[c] && ilopb.[c] = ilopa.[c] && ihib.[c] = s && ihopb.[c] = false
+    requires ilob.[d] = s && ilopb.[d] = false && ihib.[d] = ihia.[c] && ihopb.[d] = ihopa.[c]
+    requires (ilopa.[c] || less iloa.[c] s) && (ihopa.[c] || less s ihia.[c])
+    requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilva
+    requires a < len hta && b < len hta
+    ensures a = b || ilvb.[a] = false || ilvb.[b] = false || htb.[a] <> htb.[b] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb a b
+  (** Only node r changed, and it is dead or taller than every other live node: nodes a and b of the same height are apart, as they were. *)
+  let lemma tall_level : (k : type where Pia.Core.Order.Ord k) -> (hta : [usize]) -> (iloa : [k]) -> (ilopa : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ilva : [bool]) -> (htb : [usize]) -> (ilob : [k]) -> (ilopb : [bool]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (r : usize) -> (a : usize) -> (b : usize) -> unit
+    requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+    requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+    requires r < len hta
+    requires forall (n in 0 .. len hta). n = r || (htb.[n] = hta.[n] && ilob.[n] = iloa.[n] && ilopb.[n] = ilopa.[n] && ihib.[n] = ihia.[n] && ihopb.[n] = ihopa.[n] && ilvb.[n] = ilva.[n])
+    requires ilvb.[r] = false || tall htb ilvb r
+    requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilva
+    requires a < len hta && b < len hta
+    ensures a = b || ilvb.[a] = false || ilvb.[b] = false || htb.[a] <> htb.[b] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb a b
 end
 
 (* less is transitive. *)
@@ -1999,6 +2054,62 @@ let lemma inner_at (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32
       route_q sa kida da hta ipa iloa ilopa ihia ihopa ilva sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpa lpb llo llop lhi lhop llive p j c d n)
     else ())
 
+(* Internal node c split at s into c and d: nodes a and b of the same
+   height are apart after, as they were before. *)
+let lemma split_level (k : type where Pia.Core.Order.Ord k) (hta : [usize]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilva : [bool]) (htb : [usize]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (c : usize) (d : usize) (s : k) (a : usize) (b : usize) : unit
+  requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+  requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+  requires c < len hta && d < len hta && c <> d
+  requires scal hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d
+  requires ilva.[c] && ilvb.[c] && ilva.[d] = false && ilvb.[d] && htb.[c] = hta.[c] && htb.[d] = hta.[c]
+  requires ilob.[c] = iloa.[c] && ilopb.[c] = ilopa.[c] && ihib.[c] = s && ihopb.[c] = false
+  requires ilob.[d] = s && ilopb.[d] = false && ihib.[d] = ihia.[c] && ihopb.[d] = ihopa.[c]
+  requires (ilopa.[c] || less iloa.[c] s) && (ihopa.[c] || less s ihia.[c])
+  requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilva
+  requires a < len hta && b < len hta
+  ensures a = b || ilvb.[a] = false || ilvb.[b] = false || htb.[a] <> htb.[b] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb a b
+= if a = b || ilvb.[a] = false || ilvb.[b] = false || htb.[a] <> htb.[b] then ()
+  else if (a = c || a = d) && (b = c || b = d) then ()
+  else if a = c || a = d then (
+    scal_at hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d b;
+    Pia.Mem.Btree.level_at iloa ilopa ihia ihopa hta ilva c b;
+    Pia.Mem.BtreeSplit.inside_apart iloa ilopa ihia ihopa ilob ilopb ihib ihopb a c b)
+  else if b = c || b = d then (
+    scal_at hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d a;
+    Pia.Mem.Btree.level_at iloa ilopa ihia ihopa hta ilva c a;
+    Pia.Mem.BtreeSplit.inside_apart iloa ilopa ihia ihopa ilob ilopb ihib ihopb b c a;
+    assert (Pia.Mem.Btree.apart ilob ilopb ihib ihopb b a))
+  else (
+    scal_at hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d a;
+    scal_at hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d b;
+    Pia.Mem.Btree.level_at iloa ilopa ihia ihopa hta ilva a b)
+
+(* The levels hold after internal node c splits at s into c and d. *)
+let lemma split_levels (k : type where Pia.Core.Order.Ord k) (hta : [usize]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilva : [bool]) (htb : [usize]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (c : usize) (d : usize) (s : k) : unit
+  requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+  requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+  requires c < len hta && d < len hta && c <> d
+  requires scal hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d
+  requires ilva.[c] && ilvb.[c] && ilva.[d] = false && ilvb.[d] && htb.[c] = hta.[c] && htb.[d] = hta.[c]
+  requires ilob.[c] = iloa.[c] && ilopb.[c] = ilopa.[c] && ihib.[c] = s && ihopb.[c] = false
+  requires ilob.[d] = s && ilopb.[d] = false && ihib.[d] = ihia.[c] && ihopb.[d] = ihopa.[c]
+  requires (ilopa.[c] || less iloa.[c] s) && (ihopa.[c] || less s ihia.[c])
+  requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilva
+  ensures Pia.Mem.Btree.levels ilob ilopb ihib ihopb htb ilvb
+= for a in 0 .. len hta
+    invariant forall (e in 0 .. a). forall (f in 0 .. len hta).
+      e = f || ilvb.[e] = false || ilvb.[f] = false || htb.[e] <> htb.[f] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb e f
+  do
+    for b in 0 .. len hta
+      invariant forall (e in 0 .. a). forall (f in 0 .. len hta).
+        e = f || ilvb.[e] = false || ilvb.[f] = false || htb.[e] <> htb.[f] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb e f
+      invariant forall (f in 0 .. b). a = f || ilvb.[a] = false || ilvb.[f] = false || htb.[a] <> htb.[f] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb a f
+    do
+      split_level hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d s a b
+    done
+  done;
+  Pia.Mem.Btree.levels_by ilob ilopb ihib ihopb htb ilvb
+
 (* Every live internal node routes after c splits. *)
 let lemma inner_grows (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]) (da : [usize]) (hta : [usize]) (ipa : [u32]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilva : [bool]) (sb : [k]) (kidb : [u32]) (db : [usize]) (htb : [usize]) (ipb : [u32]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (keys : [k]) (cnt : [usize]) (lpa : [u32]) (lpb : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (p : usize) (j : usize) (c : usize) (d : usize) : unit
   requires len da <= 4294967295 && len sa = 8 * len da && len kida = 8 * len da && len sb = len sa && len kidb = len kida && len db = len da
@@ -2023,7 +2134,8 @@ let lemma inner_grows (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [
 =
   for n in 0 .. len db
     invariant forall (t in 0 .. n). ilvb.[t] = false || Pia.Mem.Btree.routes sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpb llo llop lhi lhop llive t
-  do inner_at sa kida da hta ipa iloa ilopa ihia ihopa ilva sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpa lpb llo llop lhi lhop llive p j c d n done
+  do inner_at sa kida da hta ipa iloa ilopa ihia ihopa ilva sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpa lpb llo llop lhi lhop llive p j c d n done;
+  split_levels hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d sa.[c * 8 + 4]
 
 (* The leaves do not look at their parents. *)
 let lemma leaves_lpar (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (lpa : [u32]) (lpb : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) : unit
@@ -2319,9 +2431,9 @@ let inner_split (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mut
   leaves_lpar keys cnt (old lpar) lpar llo llop lhi lhop llive;
   inner_grow (old seps) (old kids) (old deg) (old ht) (old ipar) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt (old lpar) lpar llo llop lhi lhop llive p j c d
 
-(* No live internal node is taller than c. Opaque. *)
+(* Every other live internal node is lower than c. Opaque. *)
 let spec tall (hta : [usize]) (ilva : [bool]) (c : usize) : bool @opaque
-= forall (q in 0 .. len hta). ilva.[q] = false || hta.[q] <= hta.[c]
+= forall (q in 0 .. len hta). ilva.[q] = false || q = c || hta.[q] < hta.[c]
 
 let lemma tall_at (hta : [usize]) (ilva : [bool]) (c : usize) (q : usize) : unit
   with tall
@@ -2561,6 +2673,63 @@ let lemma route_o (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]
   kids_ok_o sa kida da hta ipa iloa ilopa ihia ihopa ilva sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpar llo llop lhi lhop llive r c q;
   route_parts sa kida da hta ipa iloa ilopa ihia ihopa ilva sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpar llo llop lhi lhop llive r q
 
+(* Only node r changed, and it is dead or taller than every other live
+   node: nodes a and b of the same height are apart, as they were. *)
+let lemma tall_level (k : type where Pia.Core.Order.Ord k) (hta : [usize]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilva : [bool]) (htb : [usize]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (r : usize) (a : usize) (b : usize) : unit
+  requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+  requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+  requires r < len hta
+  requires forall (n in 0 .. len hta). n = r || (htb.[n] = hta.[n] && ilob.[n] = iloa.[n] && ilopb.[n] = ilopa.[n] && ihib.[n] = ihia.[n] && ihopb.[n] = ihopa.[n] && ilvb.[n] = ilva.[n])
+  requires ilvb.[r] = false || tall htb ilvb r
+  requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilva
+  requires a < len hta && b < len hta
+  ensures a = b || ilvb.[a] = false || ilvb.[b] = false || htb.[a] <> htb.[b] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb a b
+= if a = b || ilvb.[a] = false || ilvb.[b] = false || htb.[a] <> htb.[b] then ()
+  else if a = r then tall_at htb ilvb r b
+  else if b = r then tall_at htb ilvb r a
+  else Pia.Mem.Btree.level_at iloa ilopa ihia ihopa hta ilva a b
+
+(* The levels hold when only node r changed, and it is dead or the
+   tallest live node. *)
+let lemma tall_levels (k : type where Pia.Core.Order.Ord k) (hta : [usize]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilva : [bool]) (htb : [usize]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (r : usize) : unit
+  requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+  requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+  requires r < len hta
+  requires forall (n in 0 .. len hta). n = r || (htb.[n] = hta.[n] && ilob.[n] = iloa.[n] && ilopb.[n] = ilopa.[n] && ihib.[n] = ihia.[n] && ihopb.[n] = ihopa.[n] && ilvb.[n] = ilva.[n])
+  requires ilvb.[r] = false || tall htb ilvb r
+  requires Pia.Mem.Btree.levels iloa ilopa ihia ihopa hta ilva
+  ensures Pia.Mem.Btree.levels ilob ilopb ihib ihopb htb ilvb
+= for a in 0 .. len hta
+    invariant forall (e in 0 .. a). forall (f in 0 .. len hta). e = f || ilvb.[e] = false || ilvb.[f] = false || htb.[e] <> htb.[f] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb e f
+  do
+    for b in 0 .. len hta
+      invariant forall (e in 0 .. a). forall (f in 0 .. len hta). e = f || ilvb.[e] = false || ilvb.[f] = false || htb.[e] <> htb.[f] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb e f
+      invariant forall (f in 0 .. b). a = f || ilvb.[a] = false || ilvb.[f] = false || htb.[a] <> htb.[f] || Pia.Mem.Btree.apart ilob ilopb ihib ihopb a f
+    do
+      tall_level hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb r a b
+    done
+  done;
+  Pia.Mem.Btree.levels_by ilob ilopb ihib ihopb htb ilvb
+
+(* rframe at every node but r. *)
+let lemma rframe_all (k : type where Pia.Core.Order.Ord k) (da : [usize]) (db : [usize]) (hta : [usize]) (htb : [usize]) (iloa : [k]) (ilob : [k]) (ilopa : [bool]) (ilopb : [bool]) (ihia : [k]) (ihib : [k]) (ihopa : [bool]) (ihopb : [bool]) (ilva : [bool]) (ilvb : [bool]) (r : usize) : unit
+  requires len db = len da && len hta = len da && len htb = len da && len iloa = len da && len ilob = len da && len ilopa = len da && len ilopb = len da
+  requires len ihia = len da && len ihib = len da && len ihopa = len da && len ihopb = len da && len ilva = len da && len ilvb = len da
+  requires rframe da db hta htb iloa ilob ilopa ilopb ihia ihib ihopa ihopb ilva ilvb r
+  ensures forall (n in 0 .. len hta). n = r || (htb.[n] = hta.[n] && ilob.[n] = iloa.[n] && ilopb.[n] = ilopa.[n] && ihib.[n] = ihia.[n] && ihopb.[n] = ihopa.[n] && ilvb.[n] = ilva.[n])
+= for n in 0 .. len da
+    invariant forall (e in 0 .. n). e = r || (htb.[e] = hta.[e] && ilob.[e] = iloa.[e] && ilopb.[e] = ilopa.[e] && ihib.[e] = ihia.[e] && ihopb.[e] = ihopa.[e] && ilvb.[e] = ilva.[e])
+  do
+    if n = r then () else rframe_at da db hta htb iloa ilob ilopa ilopb ihia ihib ihopa ihopb ilva ilvb r n
+  done
+
+(* At most node r is live: the levels hold. *)
+let lemma levels_one (k : type where Pia.Core.Order.Ord k) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ht : [usize]) (ilive : [bool]) (r : usize) : unit
+  requires len ilo = len ilive && len ilop = len ilive && len ihi = len ilive && len ihop = len ilive && len ht = len ilive
+  requires forall (n in 0 .. len ilive). n = r || ilive.[n] = false
+  ensures Pia.Mem.Btree.levels ilo ilop ihi ihop ht ilive
+= Pia.Mem.Btree.levels_by ilo ilop ihi ihop ht ilive
+
 (* The tree with the new root routes, and the new root is tallest. *)
 let lemma rooted (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]) (da : [usize]) (hta : [usize]) (ipa : [u32]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilva : [bool]) (sb : [k]) (kidb : [u32]) (db : [usize]) (htb : [usize]) (ipb : [u32]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (r : usize) (c : usize) : unit
   requires len da <= 4294967295 && len sa = 8 * len da && len kida = 8 * len da && len sb = len sa && len kidb = len kida && len db = len da
@@ -2577,7 +2746,7 @@ let lemma rooted (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32])
 =
   for n in 0 .. len db
     invariant forall (e in 0 .. n). ilvb.[e] = false || Pia.Mem.Btree.routes sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpar llo llop lhi lhop llive e
-    invariant forall (e in 0 .. n). ilvb.[e] = false || htb.[e] <= htb.[r]
+    invariant forall (e in 0 .. n). ilvb.[e] = false || e = r || htb.[e] < htb.[r]
   do
     if n = r then route_r sa kida da hta ipa iloa ilopa ihia ihopa ilva sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpar llo llop lhi lhop llive r c
     else (
@@ -2588,7 +2757,9 @@ let lemma rooted (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32])
         route_o sa kida da hta ipa iloa ilopa ihia ihopa ilva sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpar llo llop lhi lhop llive r c n)
       else ())
   done;
-  tall_by htb ilvb r
+  tall_by htb ilvb r;
+  rframe_all da db hta htb iloa ilob ilopa ilopb ihia ihib ihopa ihopb ilva ilvb r;
+  tall_levels hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb r
 
 (* The internal root c gets the free node r above it: r has c for its
    only child, an open range, and is the tallest node. *)
@@ -2659,4 +2830,5 @@ let leaf_root (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutab
   do
     if n = r then () else assert (ilive.[n] = false)
   done;
-  tall_by ht ilive r
+  tall_by ht ilive r;
+  levels_one ilo ilop ihi ihop ht ilive r
