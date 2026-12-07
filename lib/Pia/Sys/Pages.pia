@@ -38,14 +38,20 @@ interface Pages = sig
       OutOfMemory when the system has no room. *)
   let map : (r : region) -> (s : borrowed inout mutable space r) -> (n : usize) -> result (borrowed(r) out mutable [u8]) Pia.Mem.Alloc.oom
     ensures (match result with | Ok b -> len b = n | Err _ -> true)
+    costs calls <= 6
+    costs iterations <= 0
   (** Lets the system drop the pages of `b`, a whole number of `page`s;
       its elements are unknown after. *)
   let release : (b : inout mutable [u8]) -> unit
     requires len b % 16384 = 0
     ensures len b = old (len b)
+    costs calls <= 2
+    costs iterations <= 0
   (** Charges the pages of `b`, a whole number of `page`s that may have been released, to the process again before they are used. It writes nothing: what `release` left unknown stays so. *)
   let reuse : (b : [u8]) -> unit
     requires len b % 16384 = 0
+    costs calls <= 2
+    costs iterations <= 0
 end
 
 let space = let (r : region) => type { maps : usize }
@@ -60,6 +66,8 @@ let mmap (r : region) (s : borrowed inout mutable space r) (addr : usize) (n : u
 let madvise (b : inout mutable [u8]) (n : usize) (advice : i32) : i32
   requires n = len b
   ensures len b = old (len b)
+  costs calls <= 0
+  costs iterations <= 0
 = extern "madvise"
 
 let map (r : region) (s : borrowed inout mutable space r) (n : usize) : result (borrowed(r) out mutable [u8]) Pia.Mem.Alloc.oom
@@ -76,9 +84,12 @@ let release (b : inout mutable [u8]) : unit
    unknown to every proof, so the slice is read, not written. *)
 let madvise_charge (b : [u8]) (n : usize) (advice : i32) : i32
   requires n = len b
+  costs calls <= 0
+  costs iterations <= 0
 = extern "madvise"
 
 (* madv_reuse is 0, MADV_NORMAL, where pages need nothing before they are
    used again, so on Linux this folds away and makes no system call. *)
 let reuse (b : [u8]) : unit
-= if Pia.Sys.Posix.madv_reuse <> 0 then (let _ = madvise_charge b (len b) Pia.Sys.Posix.madv_reuse in ())
+= let a = Pia.Sys.Posix.madv_reuse in
+  if a <> 0 then (let _ = madvise_charge b (len b) a in ())

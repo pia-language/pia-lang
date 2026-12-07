@@ -1,0 +1,36 @@
+(* Migration rule vec-takes-freeing (ADR 0100, piac 0.1.0+1035):
+   Pia.Mem.Vec's vector holds a Pia.Mem.Pool.Freeing allocator and its
+   elements meet Pia.Mem.Release.Release, so a file that imports the
+   vector imports what its interface names before it, and an item that
+   makes a vector over a bump is reported, with no rewrite. The rule
+   reads the syntax only, so this needs no interfaces.
+// RUN: cp %s %t.pia
+// RUN: not piac migrate --check --from=0.1.0+1030 %t.pia | FileCheck %s
+// RUN: piac migrate --from=0.1.0+1030 %t.pia | FileCheck %s --check-prefix=LEFT
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t.pia
+*)
+
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Vec.Vectors
+
+let bumped (r : region) (a : moved Pia.Mem.Alloc.bump r) : usize
+= match Pia.Mem.Vec.with_capacity<u32> a 4 with
+  | Ok v -> v.len
+  | Err _ -> 0
+
+let size (r : region) (v : borrowed Pia.Mem.Vec.vec u32 (Pia.Mem.Heap.typed u32 r) r) : usize
+= v.len
+
+(* Expected: the imports, then bumped; size uses no bump.
+// CHECK: {{.*}}:15:1: [vec-takes-freeing]
+// CHECK: {{.*}}:17:1: [vec-takes-freeing] 'bumped'
+// CHECK-NOT: vec-takes-freeing
+// LEFT: [vec-takes-freeing] 'bumped'
+// MIGRATED: import Pia.Mem.Alloc.Allocators
+// MIGRATED-NEXT: import Pia.Core.Order.Ops
+// MIGRATED-NEXT: import Pia.Mem.Blocks.Protocol
+// MIGRATED-NEXT: import Pia.Mem.Pool.Pools
+// MIGRATED-NEXT: import Pia.Mem.Release.Releases
+// MIGRATED-NEXT: import Pia.Mem.Vec.Vectors
+*)

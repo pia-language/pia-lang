@@ -972,7 +972,6 @@ pia_binary(
     deps = [
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:box",
-        "//lib/Pia/Mem:vec",
     ],
 )
 
@@ -981,6 +980,33 @@ sh_test(
     srcs = ["mem_run_test.sh"],
     args = ["$(rootpath :mem_run)"],
     data = [":mem_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "vec_run",
+    src = "Inputs/vec_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:vec",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "vec_run_test",
+    srcs = ["mem_run_test.sh"],
+    args = ["$(rootpath :vec_run)"],
+    data = [":vec_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

@@ -78,7 +78,7 @@ interface Pools = sig
     requires ok p && b.owner = p.id && Pia.Mem.Blocks.Blocks.live p.heap b.i
     ensures ok p && p.cap = old p.cap && p.size = old p.size && p.id = old p.id
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i
-  (** An allocator that frees (ADR 0100, section 7): `take m n` lends a block of at least n elements of t from r, `give` takes it back, and each says what it does to `blocks m`, the live blocks, which `Pia.Mem.Blocks` models. `close` ends it, so a container that took it by move consumes it, when its making fails and when it is freed. A container generic over it frees through any instance, such as Pia.Mem.Heap's `typed`. *)
+  (** An allocator that frees (ADR 0100, section 7): `take m n` lends a block of at least n elements of t from r, `give` takes it back, and each says what it does to `blocks m`, the live blocks, which `Pia.Mem.Blocks` models. `close` ends it, so a container that took it by move consumes it, when its making fails and when it is freed. A container generic over it frees through any instance, such as Pia.Mem.Heap's `typed`. Each states its cost (ADR 0062): `take` and `give` a constant number of calls and no loop, and `close` `closing m`, which an instance defines, so a container bounds its own costs and can run at compile time (ADR 0097). *)
   let meta Freeing : concept
 end
 
@@ -91,6 +91,8 @@ let meta Freeing (a : type) (t : type) (r : region) : concept = sig
   let ready : (m : a) -> bool
   let blocks : (m : a) -> Pia.Mem.Blocks.Blocks.heap
   let owner : (m : a) -> int
+  let closing : (m : a) -> usize
+    ensures result <= 4294967296
   let take : (m : inout mutable a) -> (n : usize) -> result (lease t r) Pia.Mem.Alloc.oom
     requires ready m
     ensures ready m && owner m = old (owner m)
@@ -98,12 +100,20 @@ let meta Freeing (a : type) (t : type) (r : region) : concept = sig
     ensures (match result with
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
              | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+    ensures closing m <= old (closing m) + 1
+    costs calls <= 23
+    costs iterations <= 0
   let give : (@keeps m : inout mutable a) -> (b : moved lease t r) -> unit
     requires ready m && b.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b.i
     ensures ready m && owner m = old (owner m)
     ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) b.i
+    ensures closing m = old (closing m)
+    costs calls <= 8
+    costs iterations <= 0
   let close : (m : moved a) -> unit
     requires ready m
+    costs calls <= closing m
+    costs iterations <= closing m
 end
 
 (* Whether cap blocks of size elements fit in m elements. *)
