@@ -14708,9 +14708,12 @@ class Gen {
                 typeName(t) + ")'");
       return false;
     }
-    // A local bound outside a loop may be moved in it when the body
-    // assigns it again before the next iteration, as `t <- bump t`:
-    // checkLoopMoves rejects a move the body leaves standing.
+    if (b->loopDepth < loopDepth_) {
+      fail(arg, "'" + arg.text + "' is moved inside a loop, so the next "
+                "iteration would use it after the move; bind it inside the "
+                "loop, or move it after the loop");
+      return false;
+    }
     moved_[b] = Move{
         arg.loc, "moved to '" + sig.name + "'", false, &arg, false, loopDepth_};
     return true;

@@ -505,7 +505,7 @@ let birthday (p : inout mutable person) : unit
   age <- age + 1
 ```
 
-A parameter the function only borrows cannot have parts taken out of it. An `inout` parameter can, as long as the function assigns it whole again before every exit, as a container swaps in new buffers: take it apart, give the old parts back, and write `p <- { ... }` with the new ones. A `@linear` local bound before a loop can be moved inside it the same way, when the body assigns it again before the next iteration: `t <- bump t` moves `t` and gives it a new value at once, so a loop can thread a map whose heaps it hands on (`tests/verify/linear_loop_reassign.pia`). A move the body leaves standing is an error. A ref needs a named value to refer to, so `borrowed` on a call's result is an error that says to bind it first.
+A parameter the function only borrows cannot have parts taken out of it. An `inout` parameter can, as long as the function assigns it whole again before every exit, as a container swaps in new buffers: take it apart, give the old parts back, and write `p <- { ... }` with the new ones. A ref needs a named value to refer to, so `borrowed` on a call's result is an error that says to bind it first.
 
 A parameter can be a pattern too, written `(pattern : type)`, and so can a function literal's. Its contracts name the pieces, as if each were a parameter of its own:
 
