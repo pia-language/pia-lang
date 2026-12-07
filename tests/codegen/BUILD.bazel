@@ -280,6 +280,26 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# backedge_steps.pia, loops that step by a compare with the step kept off
+# the compare (#1091), against C.
+genrule(
+    name = "backedge_steps_obj",
+    srcs = ["backedge_steps.pia"],
+    outs = ["backedge_steps.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "backedge_steps_run_test",
+    srcs = [
+        "backedge_steps_test.c",
+        ":backedge_steps_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # bits.pia, the bit operators (#48), against C over every u8 input.
 genrule(
     name = "bits_obj",
