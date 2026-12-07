@@ -8,6 +8,12 @@
 # BuildBuddy's executors, as CI's Linux job does. The API key comes from the
 # environment's BUILDBUDDY_API_KEY variable at build time, through
 # tools/cloud/buildbuddy-credential-helper, so it is never written here.
+#
+# It also installs the prebuilt pia, piac and pia-lsp from the latest green
+# main with tools/release/pia-update, so the `pia` plugin's MCP and LSP
+# servers start in project threads (docs/agents.md#cloud-sessions). The
+# container can be a snapshot days old; tools/release/pia-run brings the
+# install current when a server starts.
 set -eu
 
 BAZELISK_VERSION=1.27.0
@@ -31,3 +37,7 @@ fi
 
 # Fetch Bazel itself now, so the first build does not wait for it.
 (cd "$repo" && bazel --version)
+
+# The Pia toolchain, for the plugin's servers and for piac on PATH. A failed
+# download must not stop the session from starting: pia-run retries.
+sh "$repo/tools/release/pia-update" --quiet || echo "setup: pia-update failed; continuing" >&2
