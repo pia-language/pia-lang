@@ -15,6 +15,7 @@ The Pia cases are in [hash_map.pia](hash_map.pia) and the Rust cases in [hash_ma
 Like for like:
 
 - Every map uses its library's default hash and default allocator. Pia hashes a `u32` with SplitMix64's finaliser, and its allocator is `Pia.Mem.Heap` over mapped pages (ADR 0100). libstdc++'s `std::hash<uint32_t>` is the identity. Abseil and ankerl use their own mixing hashes, and Rust uses SipHash 1-3. The other maps get their memory from malloc.
+- These keys favour an identity hash. They are already a multiplicative hash of `i`, so `std::unordered_map` spreads them well while spending nothing on hashing. Pia, Abseil and ankerl mix every key. On a power-of-two table the identity does even better: for an odd multiplier, `key mod 2^k` is a bijection on `i mod 2^k`, so keys `0 .. 2n` never collide. With the same hash on both sides, `sparse_hash`'s lookup gaps disappear ([its README](../sparse_hash/README.md)). Whether these benchmarks should hash alike on both sides is waiting on a decision.
 - Every map starts empty, with no `reserve` and no presizing: Pia's is made with `with_capacity 1`. Every map is freed, and `insert` times the free.
 
 The libraries: Abseil 20260526.0 (Apache 2.0), from the Bazel Central Registry. ankerl::unordered_dense 5.4.0 (MIT), whose two headers are in [third_party/unordered_dense](../../../third_party/unordered_dense). libstdc++ 14. Rust's standard library.
@@ -74,7 +75,18 @@ What the numbers say, and the issue filed for each gap:
 
 ## Build times
 
-BUILD_TIMES_HERE
+Each language's cases, built alone, with the flags above. The driver and Google Benchmark are the same for every language, so they are left out. Measured with `tools/bench/build_times.py --runs 1 --jobs 3` and a `piac` from main (0.1.0+1034), on the same machine, with clang 18.1.3 and rustc 1.97.0:
+
+| Program | Clean build | Rebuild | Flags |
+| --- | ---: | ---: | --- |
+| Pia, with the 13 library modules it imports | 169 s: 135 s proving, 20 s encoding, 9 s code generation, 4 s front end | 34 s, proofs cached | `piac -O3 --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3` |
+| Pia, `hash_map.pia` alone | 8.0 s | 4.3 s | the same |
+| C++, `std::unordered_map` | 0.41 s | | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c` |
+| C++, `absl::flat_hash_map` | 2.84 s | | the same, with `-DMICRO_ABSL` |
+| C++, `ankerl::unordered_dense` | 0.74 s | | the same, with `-DMICRO_ANKERL` |
+| Rust | 1.02 s | | `rustc --edition=2021 --crate-type=staticlib -Copt-level=3 -Cdebuginfo=0 -Ctarget-cpu=x86-64-v3` |
+
+Proving `Pia.Mem.HashMap` is 81 s of Pia's clean build, `Pia.Mem.Heap` 37 s and `Pia.Mem.Slab` 28 s. Abseil's time is for compiling the cases alone: its hash and its other compiled sources are built once by Bazel and are not counted.
 
 ## Running it
 
