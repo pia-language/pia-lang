@@ -1,10 +1,11 @@
 (* An exported function that walks a record with `for x in b` calls the
-   record's `item`, which its text never names. Here `item` is a generic
-   whose proof rests on a concept law (Eq's reflexivity, through `same`),
-   so the verifier counts `check`'s proof as resting on a trusted item,
-   and its interface must mark it `@trusted` (ADR 0098, section 5). It
-   did not, and compiling the module failed piac's export-mark check
-   (#1047).
+   record's `item`, which its text never names (#1047). Here `item` is a
+   generic whose proof takes a concept law (Eq's reflexivity, through
+   `same`) as an axiom. The use check proves that law at u32 (in
+   Pia.Core.Order, from `same`'s proved contract), so nothing is trusted:
+   the interface exports `check` as proved, and the export-mark check
+   agrees. A walk over a type whose `same` rests on a foreign function is
+   trusted: see generic_use_check_trusted.pia.
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Core/Hash.pia
@@ -82,6 +83,6 @@ let count (n : u32) : u32
   s
 
 (*
-// CHECK: let check : (b : borrowed bag u32) -> u32 @trusted
+// CHECK: let check : (b : borrowed bag u32) -> u32{{$}}
 // CHECK: let count : (n : u32) -> u32{{$}}
 *)
