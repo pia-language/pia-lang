@@ -83,8 +83,19 @@ A micro benchmark ([performance](performance.md#one-operation-at-a-time), [ADR 0
 | btree_calls | Pia | 620.60 | 15.86 | 73.40 | 508.21 | 23.15 | 112.40 | `piac -O3 --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3` |
 | btree_calls | C++ | 0.58 | | | | | 0.58 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c` |
 | btree_calls | Rust | 0.52 | | | | | 0.52 | `rustc --edition=2021 --crate-type=staticlib -Copt-level=3 -Cdebuginfo=0 -Ctarget-cpu=x86-64-v3` |
+| hash_map | Pia | 168.80 | 4.38 | 20.01 | 135.18 | 9.23 | 33.62 | `piac -O3 --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3` |
+| hash_map | C++, std::unordered_map | 0.41 | | | | | 0.41 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c` |
+| hash_map | C++, std::unordered_map with Pia's hash | 0.53 | | | | | 0.53 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c -DMICRO_MIX` |
+| hash_map | C++, absl::flat_hash_map | 2.84 | | | | | 2.84 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c -DMICRO_ABSL` |
+| hash_map | C++, ankerl::unordered_dense | 0.74 | | | | | 0.74 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c -DMICRO_ANKERL` |
+| hash_map | Rust | 1.02 | | | | | 1.02 | `rustc --edition=2021 --crate-type=staticlib -Copt-level=3 -Cdebuginfo=0 -Ctarget-cpu=x86-64-v3` |
+| sparse_hash | Pia | 301.22 | 3.31 | 36.51 | 229.08 | 32.36 | 72.13 | `piac -O3 --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3` |
+| sparse_hash | C++, sparse_hash_map with Pia's hash | 0.95 | | | | | 0.95 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c -DMICRO_MIX` |
+| sparse_hash | C++, sparse_hash_map | 1.09 | | | | | 1.09 | `clang++ -O3 -ffp-contract=off -fno-stack-protector -fomit-frame-pointer -march=x86-64-v3 -std=c++20 -c` |
 
 `btree`'s Pia cases import the same 21 library modules as the codegen benchmark of the same name, and proving those modules is most of the clean build. `btree.pia` itself builds in 20 s, or 16 s with its proofs cached. [bench/micro/btree/README.md](https://github.com/pia-language/pia-lang/blob/main/bench/micro/btree/README.md) has each case's time and instructions per operation at 1,000, 65,536 and 1,048,576 keys. `btree_calls` (#1021) imports the same modules and calls `insert` from two functions, so LLVM does not inline it; it was measured on the same machine with a `piac` from the branch that added it, and `btree_calls.pia` itself builds in 13 s with its proofs cached ([bench/micro/btree_calls/README.md](https://github.com/pia-language/pia-lang/blob/main/bench/micro/btree_calls/README.md)).
+
+`hash_map` and `sparse_hash` ([#666](https://github.com/pia-language/pia-lang/issues/666)) were measured later on the same machine, with a `piac` from main (0.1.0+1034), clang 18.1.3 and rustc 1.97. Their Pia cases import 13 and 12 library modules. Proving `Pia.Mem.HashMap` takes 81 s of the dense map's clean build and `Pia.Mem.SparseHash` 203 s of the sparse map's. `hash_map.pia` builds in 8 s and `sparse_hash.pia` in 20 s. The C++ times are for compiling the cases alone: Abseil's hash and its other compiled sources are built once by Bazel and are not counted. The READMEs ([hash_map](https://github.com/pia-language/pia-lang/blob/main/bench/micro/hash_map/README.md), [sparse_hash](https://github.com/pia-language/pia-lang/blob/main/bench/micro/sparse_hash/README.md)) have each case's time and instructions per operation.
 
 ## Demos
 

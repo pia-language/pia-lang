@@ -221,9 +221,15 @@ let set_ops (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (t 
   match Pia.Mem.BtreeMap.from_keys<u32> km um zm bm ys with
   | Err _ -> 36
   | Ok u ->
-    let code = counts t u in
-    Pia.Mem.BtreeMap.free u;
-    code
+    let v : mutable Pia.Mem.BtreeMap.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) = u in
+    let code : i32 = counts t v in
+    let code2 : i32 =
+      if code <> 0 then code
+      else (match Pia.Mem.BtreeMap.extend v t with
+            | Err _ -> 36
+            | Ok -> if Pia.Mem.BtreeMap.size v = 3 && Pia.Mem.BtreeMap.contains v 2 then 0 else 37) in
+    Pia.Mem.BtreeMap.free v;
+    code2
 
 let sets (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
   match Pia.Mem.Heap.make sp 10 64 16 4 1 with
