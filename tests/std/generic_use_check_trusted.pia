@@ -1,0 +1,63 @@
+(* A generic's proof takes its concepts' laws as axioms, which are not
+   trusted: the use check proves each law at every type that meets the
+   concept (ADR 0043). An instance rests on those proofs, so where the
+   use check rests on a trusted item, here `same`'s call of a foreign
+   function, so does the instance and every caller of it: `theirs` is
+   exported `@trusted`. `mine` calls `refl` at u32, whose use check is
+   proved from Pia.Core.Order's own `same`, so the verifier finds nothing
+   trusted in it; the interface, written from the source before proving,
+   cannot tell which `same` meets Eq at u32 and marks it `@trusted` too,
+   which errs on the safe side. `refl`'s own proof rests on nothing
+   trusted.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %s
+// RUN: FileCheck %s < %t/L.Ls.piai
+// RUN: piac --emit=obj -o %t/l.o --no-lint --iface-path=%t %s
+// RUN: piac --verify --trust-report --no-lint --iface-path=%t %s | FileCheck %s --check-prefix=REPORT
+*)
+module L : Ls
+
+import Pia.Core.Order.Ops
+
+interface Ls = sig
+  let pt = type { v : u32 }
+  let same : (a : pt) -> (b : pt) -> bool
+    ensures result <==> a.v = b.v
+  let refl : (k : type where Pia.Core.Order.Eq k) -> (x : k) -> bool
+    ensures result
+  let mine : (x : u32) -> bool
+    ensures result
+  let theirs : (p : pt) -> bool
+    ensures result
+end
+
+let pt = type { v : u32 }
+
+let raw_same (a : u32) (b : u32) : bool
+  ensures result <==> a = b
+= extern "raw_same"
+
+let same (a : pt) (b : pt) : bool = raw_same a.v b.v
+
+let refl (k : type where Pia.Core.Order.Eq k) (x : k) : bool
+  ensures result
+= same x x
+
+let mine (x : u32) : bool = refl x
+
+let theirs (p : pt) : bool = refl p
+
+(*
+// CHECK: let same : (a : pt) -> (b : pt) -> bool @trusted
+// CHECK: let refl : (k : type where Pia.Core.Order.Eq k) -> (x : k) -> bool ensures result
+// CHECK: let mine : (x : u32) -> bool @trusted
+// CHECK: let theirs : (p : pt) -> bool @trusted
+
+// REPORT-NOT: law
+// REPORT: trusted: the contract of the foreign function 'raw_same'
+// REPORT-NEXT: 1 trusted item
+// REPORT-NOT: in 'mine'
+// REPORT: trusted fact: 'ends' in 'theirs' rests on the contract of 'refl<pt>'
+// REPORT: proved: the law 'reflexive' of Pia.Core.Order.Eq<pt> holds
+*)

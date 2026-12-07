@@ -267,13 +267,20 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
 // contract of an extern, of a function in `trustedFunctions` (a lowering
 // not proved to refine its body), or of any function one of whose goals
 // is itself trusted, to a fixpoint; an instance discharged by a generic's
-// proof is trusted if that proof is. Every premise a goal's query was
-// given counts, unless the goal was narrowed to its unsat core
+// proof is trusted if that proof is, or if a use check that proved one of
+// its concepts' laws or requirement contracts is. Every premise a goal's query
+// was given counts, unless the goal was narrowed to its unsat core
 // (`Options::narrowTrust`, #758): then only the premises in the core
 // count, and an earlier goal or loop invariant of the function in it
 // counts if that goal is trusted.
 void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
                    const std::set<std::string> &trustedFunctions = {});
+
+// Whether `fn` is a trusted axiom: one of a theory with no model. A law or
+// requirement contract that a generic's proof takes as an axiom at its
+// stand-ins is not: the use check proves it at every type that meets the
+// concept (ADR 0043), and an instance rests on that proof (classifyTrust).
+bool isTrustedAxiom(mlir::Operation *fn);
 
 // Decides each call IRGen left open between overloads told apart by their
 // preconditions, a `func.call` with `pia.overload_candidates` listing them

@@ -8121,7 +8121,7 @@ void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
                   const Options &options, Stats &st) {
   std::set<std::string> trusted;
   for (auto fn : module.getOps<mlir::func::FuncOp>())
-    if (fn->hasAttr(PiaDialect::getAxiomAttrName()) && !fn->hasAttr("pia.modelled"))
+    if (isTrustedAxiom(fn))
       trusted.insert(fn.getSymName().str());
   auto isTrusted = [&](const std::string &item) {
     return trusted.count(item) || llvm::StringRef(item).starts_with("assume ");
@@ -9117,6 +9117,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   return outcomes;
 }
 
+bool isTrustedAxiom(Operation *fn) {
+  return fn->hasAttr(PiaDialect::getAxiomAttrName()) &&
+         !fn->hasAttr("pia.modelled") && !fn->hasAttr("pia.generic_proof");
+}
+
 // The trusted items each proved outcome may rest on (classifyTrust).
 std::vector<std::set<std::string>>
 trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
@@ -9137,8 +9142,66 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
     byGoal[{outcomes[i].function, outcomes[i].goal}].push_back(i);
   auto trustedAxiom = [&](const std::string &a) {
     auto f = module.lookupSymbol<mlir::func::FuncOp>(a);
-    return f && f->hasAttr(PiaDialect::getAxiomAttrName()) &&
-           !f->hasAttr("pia.modelled");
+    return f && isTrustedAxiom(f);
+  };
+  // The use checks of each concept, by its name without its module: the
+  // outcomes of those proved here, and those its module proved
+  // (`pia.certified`), which rest on the contracts they call.
+  auto conceptOf = [](llvm::StringRef name) {
+    return name.split('<').first.rsplit('.').second.empty()
+               ? name.split('<').first.str()
+               : name.split('<').first.rsplit('.').second.str();
+  };
+  std::map<std::string, std::vector<size_t>> checksOf;
+  std::map<std::string, std::vector<mlir::func::FuncOp>> certifiedOf;
+  std::map<std::string, std::string> keyOf; // a use check's key
+  {
+    std::map<std::string, std::string> conceptOfFn;
+    for (auto f : module.getOps<mlir::func::FuncOp>())
+      if (auto c = f->getAttrOfType<mlir::StringAttr>("pia.use_check")) {
+        conceptOfFn[f.getSymName().str()] = conceptOf(c.getValue());
+        keyOf[f.getSymName().str()] = c.getValue().str();
+        if (f->hasAttr("pia.certified"))
+          certifiedOf[conceptOf(c.getValue())].push_back(f);
+      }
+    for (size_t i = 0; i < outcomes.size(); ++i)
+      if (auto c = conceptOfFn.find(outcomes[i].function);
+          c != conceptOfFn.end())
+        checksOf[c->second].push_back(i);
+  }
+  // Whether the use check `check` may be one an instance with the types
+  // `args` rests on: a concept's arguments are built from the instance's
+  // types, so one of them is spelled in its key. Without its types, any.
+  auto atTypes = [&](const std::string &check, mlir::ArrayAttr args) {
+    if (!args)
+      return true;
+    llvm::StringRef key(keyOf[check]);
+    llvm::StringRef types = key.split('<').second;
+    for (mlir::Attribute a : args)
+      if (types.contains(mlir::cast<mlir::StringAttr>(a).getValue()))
+        return true;
+    return false;
+  };
+  // The concepts each generic's proof takes laws and requirement
+  // contracts of, as axioms (`pia.concepts`).
+  std::map<std::string, std::set<std::string>> conceptsOf;
+  for (auto f : module.getOps<mlir::func::FuncOp>())
+    if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+      if (auto cs = f->getAttrOfType<mlir::ArrayAttr>("pia.concepts"))
+        for (mlir::Attribute c : cs)
+          conceptsOf[g.getValue().str()].insert(
+              conceptOf(mlir::cast<mlir::StringAttr>(c).getValue()));
+  // A use check its concept's module proved rests on the contracts it
+  // calls, which that module's interface marks if they are trusted.
+  auto certifiedTrusted = [&](mlir::func::FuncOp u) {
+    bool found = false;
+    u.walk([&](mlir::func::CallOp c) {
+      auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
+      found |=
+          callee && (callee->hasAttr("pia.trusted_contract") ||
+                     callee->hasAttr("pia.extern") || isTrustedAxiom(callee));
+    });
+    return found;
   };
   auto itemsOf = [&](const Outcome &o) {
     std::set<std::string> out;
@@ -9186,14 +9249,27 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
       else if (f && f->hasAttr("pia.trusted_contract"))
         out.insert("the contract of '" + callee + "', trusted in its module");
     }
-    // An instance discharged by a generic's proof is as good as that proof.
+    // An instance discharged by a generic's proof is as good as that proof,
+    // and as the use checks that proved its laws and requirement contracts
+    // at the instance's types, which the proof took as axioms.
     if (o.goal < 0)
       if (auto f = module.lookupSymbol<mlir::func::FuncOp>(o.function))
-        if (auto inst = f->getAttrOfType<mlir::StringAttr>("pia.instance_of"))
-          for (const std::string &g : proofsOf[inst.getValue().str()])
+        if (auto inst = f->getAttrOfType<mlir::StringAttr>("pia.instance_of")) {
+          std::string generic = inst.getValue().str();
+          for (const std::string &g : proofsOf[generic])
             if (trusted.count(g))
-              out.insert("the generic proof of '" + inst.getValue().str() +
-                         "'");
+              out.insert("the generic proof of '" + generic + "'");
+          auto args = f->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+          for (const std::string &c : conceptsOf[generic]) {
+            for (size_t j : checksOf[c])
+              if (!items[j].empty() && atTypes(outcomes[j].function, args))
+                out.insert("the use check of '" + outcomes[j].function + "'");
+            for (mlir::func::FuncOp u : certifiedOf[c])
+              if (atTypes(u.getSymName().str(), args) && certifiedTrusted(u))
+                out.insert("the use check of '" + u.getSymName().str() +
+                           "', proved in its module");
+          }
+        }
     return out;
   };
   // Items only grow, so this ends.
