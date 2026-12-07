@@ -7673,29 +7673,62 @@ void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
     res.proved = true;
   });
   mlir::Builder b(module.getContext());
+  auto append = [&](mlir::func::FuncOp fn, llvm::StringRef name,
+                    mlir::Attribute entry) {
+    llvm::SmallVector<mlir::Attribute> list;
+    if (auto old = fn->getAttrOfType<mlir::ArrayAttr>(name))
+      list.append(old.begin(), old.end());
+    list.push_back(entry);
+    fn->setAttr(name, b.getArrayAttr(list));
+  };
+  auto idsOf = [&](AccessProbe &p, const Result &res,
+                   llvm::SmallVectorImpl<mlir::Attribute> &ids) {
+    for (size_t i = 0; i < res.goals; ++i)
+      ids.push_back(
+          b.getStringAttr(p.probe.getSymName() + "/" + llvm::Twine(i)));
+  };
+  // A loop's probes are listed together, and it is independent when all
+  // of them hold (#806).
+  struct Loop {
+    mlir::func::FuncOp fn;
+    bool holds = true;
+    llvm::SmallVector<mlir::Attribute> ids;
+  };
+  llvm::MapVector<int64_t, Loop> loops;
   for (size_t k = 0; k < probes.size(); ++k) {
     AccessProbe &p = probes[k];
     const Result &res = results[k];
     ++st.accessProbes;
     st.accessCost += res.cost;
-    if (res.proved) {
+    if (p.loop >= 0) {
+      Loop &l = loops[p.loop];
+      l.fn = p.fn;
+      l.holds = l.holds && res.proved;
+      idsOf(p, res, l.ids);
+    } else if (res.proved) {
       ++st.disjointPairs;
       llvm::SmallVector<mlir::Attribute> ids;
-      for (size_t i = 0; i < res.goals; ++i)
-        ids.push_back(
-            b.getStringAttr(p.probe.getSymName() + "/" + llvm::Twine(i)));
-      llvm::SmallVector<mlir::Attribute> pairs;
-      if (auto old = p.fn->getAttrOfType<mlir::ArrayAttr>(kDisjoint))
-        pairs.append(old.begin(), old.end());
-      pairs.push_back(b.getDictionaryAttr(
-          {b.getNamedAttr("a", b.getI64IntegerAttr(p.a)),
-           b.getNamedAttr("b", b.getI64IntegerAttr(p.b)),
-           b.getNamedAttr("goals", b.getArrayAttr(ids)),
-           b.getNamedAttr("engine",
-                          b.getStringAttr(res.smt ? "smt" : "presburger"))}));
-      p.fn->setAttr(kDisjoint, b.getArrayAttr(pairs));
+      idsOf(p, res, ids);
+      append(
+          p.fn, kDisjoint,
+          b.getDictionaryAttr(
+              {b.getNamedAttr("a", b.getI64IntegerAttr(p.a)),
+               b.getNamedAttr("b", b.getI64IntegerAttr(p.b)),
+               b.getNamedAttr("goals", b.getArrayAttr(ids)),
+               b.getNamedAttr("engine", b.getStringAttr(
+                                            res.smt ? "smt" : "presburger"))}));
     }
     p.probe.erase();
+  }
+  for (auto &[tag, l] : loops) {
+    ++st.loopProbes;
+    if (!l.holds)
+      continue;
+    ++st.independentLoops;
+    append(
+        l.fn, kIndependent,
+        b.getDictionaryAttr({b.getNamedAttr("loop", b.getI64IntegerAttr(tag)),
+                             b.getNamedAttr("goals", b.getArrayAttr(l.ids))}));
   }
 }
 

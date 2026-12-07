@@ -739,8 +739,9 @@ void printStats(const pia::verify::Stats &st) {
   // The access probes (#807), likewise.
   if (st.accessProbes)
     std::cerr << "verify-stats-accesses: probes=" << st.accessProbes
-              << " disjoint=" << st.disjointPairs << " cost=" << st.accessCost
-              << "\n";
+              << " disjoint=" << st.disjointPairs << " loops=" << st.loopProbes
+              << " independent=" << st.independentLoops
+              << " cost=" << st.accessCost << "\n";
   // Narrowing the trusted class to unsat cores (#758), likewise.
   if (st.trustCores)
     std::cerr << "verify-stats-trust: solved=" << st.trustCores

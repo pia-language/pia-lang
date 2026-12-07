@@ -1,0 +1,64 @@
+(* Loops no two iterations of which touch one element (#806). For each
+   loop whose loads and stores a probe can model, the verifier asks of
+   each pair of them on one buffer, one a store, a store with itself
+   included, whether two different iterations of the loop can touch the
+   same element, with the loops around it at the same iterations for both
+   (verify/Accesses.h). When every pair holds, the loop is an `independent`
+   fact, and codegen puts its loads and stores in an access group the loop
+   names in `llvm.loop.parallel_accesses`, so LLVM need not show itself
+   that the iterations do not depend on each other.
+
+   `scale_col` scales one column of a square matrix: its subscript
+   `j * n + c` steps by a length, which neither MLIR's affine path nor
+   LLVM can show never repeats. With the fact, LLVM vectorises it on
+   AVX-512 with gathers and scatters. `strided` does the same at a stride
+   `s > 0`, which LLVM still vectorises only for a stride of 1, now
+   without asking whether the iterations depend on each other. `shift` reads the element the next iteration writes, so the
+   probe finds that two iterations meet and the loop has no fact.
+   independent_loops_test.c checks every function against C, bit for bit.
+// RUN: piac --emit=llvm --target=x86_64-unknown-linux-gnu --cpu=x86-64-v4 --verify-stats %s 2>%t.stats | FileCheck %s
+// RUN: FileCheck %s --check-prefix=STATS < %t.stats
+*)
+
+module Independent : Kernels
+
+interface Kernels @abi(c) = sig
+  let scale_col : (a : inout mutable [f32]) -> (n : usize) -> (c : usize) -> (f : f32) -> unit
+    requires n > 0 && c < n && len a = n * n
+  let strided : (a : inout mutable [f32]) -> (m : usize) -> (s : usize) -> (f : f32) -> unit
+    requires s > 0 && m * s <= len a
+  let shift : (a : inout mutable [f32]) -> (m : usize) -> unit
+    requires m < len a
+end
+
+let scale_col (a : inout mutable [f32]) (n : usize) (c : usize) (f : f32) : unit
+= for j in 0 .. n
+    invariant len a = n * n
+  do
+    a.[j * n + c] <- a.[j * n + c] * f
+  done
+
+let strided (a : inout mutable [f32]) (m : usize) (s : usize) (f : f32) : unit
+= for i in 0 .. m
+    invariant s > 0 && m * s <= len a
+  do
+    a.[i * s] <- a.[i * s] * f
+  done
+
+let shift (a : inout mutable [f32]) (m : usize) : unit
+= for i in 0 .. m
+    invariant m < len a
+  do
+    a.[i] <- a.[i + 1]
+  done
+
+(* CHECK-LABEL: define void @"__pia$Independent$scale_col"(
+   CHECK: call void @llvm.masked.scatter
+   CHECK-LABEL: define void @"__pia$Independent$strided"(
+   CHECK: load <8 x float>{{.*}} !llvm.access.group
+   CHECK-LABEL: define void @"__pia$Independent$shift"(
+   CHECK-NOT: llvm.access.group
+   CHECK-LABEL: define void @shift(
+
+   STATS: verify-stats-accesses: probes=5 disjoint=0 loops=3 independent=2
+*)
