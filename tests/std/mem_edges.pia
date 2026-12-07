@@ -1,34 +1,14 @@
-(* Importers of Pia.Mem instantiate its allocator, box and vec at their own
+(* Importers of Pia.Mem instantiate its allocator and box at their own
    types, whose instances the module's proofs over sorts discharge (ADR
-   0043, #770): a vector of u16 grown past its first capacity, a box of
-   u32 emptied and filled again, a box of a type with its own drop, and a
-   bump that runs out.
+   0043, #770): a box of u32 emptied and filled again, a box of a type
+   with its own drop, and a bump that runs out. The vector, on the
+   default heap, is tested by vec_edges.pia.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Box.pia
-// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Vec.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Box.Boxes
-import Pia.Mem.Vec.Vectors
-
-(* Three pushes from a capacity of 1: the second grows to 3, the third
-   fits. Every element stays. *)
-let grows (mem : borrowed mutable [u16]) : result unit Pia.Mem.Alloc.oom =
-  let m : Pia.Mem.Alloc.bump u16 = { mem = mem; used = 0 } in
-  let v : mutable Pia.Mem.Vec.vec u16 (Pia.Mem.Alloc.bump u16) = Pia.Mem.Vec.with_capacity<u16> m 1? in
-  Pia.Mem.Vec.push v 65535?;
-  Pia.Mem.Vec.push v 0?;
-  Pia.Mem.Vec.push v 7?;
-  assert v.len = 3;
-  assert Pia.Mem.Vec.get v 0 = 65535;
-  assert Pia.Mem.Vec.get v 1 = 0;
-  assert Pia.Mem.Vec.get v 2 = 7;
-  Pia.Mem.Vec.set v 1 9;
-  assert Pia.Mem.Vec.get v 0 = 65535;
-  Pia.Mem.Vec.pop v;
-  assert v.len = 2 && Pia.Mem.Vec.get v 1 = 9;
-  Ok ()
 
 (* A box is full after make and fill, and empty after release. *)
 let boxes (mem : borrowed mutable [u32]) : result u32 Pia.Mem.Alloc.oom =
@@ -62,27 +42,7 @@ let empty (mem : borrowed mutable [u8]) : bool =
   | Ok _ -> false
   | Err _ -> true
 
-(* Vec's amortised cost through its interface (ADR 0062, step 4): a
-   push costs 2 iterations plus what it takes out of the potential
-   `phi`, so the loop keeps `spent iterations + phi` within 3 per push,
-   and `n` pushes from an empty vector cost at most `3n` iterations,
-   the loop's own included, however often the vector grows. Each call
-   of `with_capacity` or `push` counts itself and one allocator call. *)
-let grow (mem : borrowed mutable [u16]) (n : int{0..1000}) : result unit Pia.Mem.Alloc.oom
-  costs calls <= 2 * n + 2
-  costs iterations <= 3 * n
-= let m : Pia.Mem.Alloc.bump u16 = { mem = mem; used = 0 } in
-  let v : mutable Pia.Mem.Vec.vec u16 (Pia.Mem.Alloc.bump u16) = Pia.Mem.Vec.with_capacity<u16> m 0? in
-  for i in 0 .. n
-    invariant v.len <= i && v.len <= len v.buf
-    invariant spent iterations + Pia.Mem.Vec.phi v.len (len v.buf) <= 3 * i
-    invariant spent calls <= 2 * i + 2
-  do
-    (match Pia.Mem.Vec.push v 7 with | Ok () -> () | Err _ -> ())
-  done;
-  Ok ()
-
 (*
 // CHECK-NOT: failed
-// CHECK: 85 proved, 0 failed, 0 skipped
+// CHECK: 27 proved, 0 failed, 0 skipped
 *)

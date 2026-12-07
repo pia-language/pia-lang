@@ -68,9 +68,13 @@ interface Slabs = sig
   let spec base : (i : u32) -> usize
   let mask : (c : int{0..6}) -> u64
     ensures result = full c
+    costs calls <= 0
+    costs iterations <= 0
   let spec class_for : (k : usize) -> int{0..6}
   let class_of : (k : int{1..64}) -> int{0..6}
     ensures csize result >= k && csize result < 2 * k && result = class_for k
+    costs calls <= 0
+    costs iterations <= 0
   let lemma full_bits : (c : u8) -> unit
     requires c < 7
     ensures full c <> 0 && forall (j : u32). j < (64 >> c) ==> has (full c) j
@@ -101,6 +105,8 @@ interface Slabs = sig
     ensures listed p
     ensures placed_in p
     ensures masks p
+    costs calls <= 0
+    costs iterations <= 0
     ensures forall (y in 0 .. p.used). p.cls.[y] = old p.cls.[y] && (y = s || p.bits.[y] = old p.bits.[y])
   let assign : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> unit
     requires core p && p.used < p.n
@@ -109,6 +115,8 @@ interface Slabs = sig
     ensures placed_in p
     ensures masks p
     ensures p.cls.[old p.used] = c && p.bits.[old p.used] = 0
+    costs calls <= 0
+    costs iterations <= 0
     ensures forall (y in 0 .. old p.used). p.cls.[y] = old p.cls.[y] && p.bits.[y] = old p.bits.[y]
   let clear : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> (s : usize) -> unit
     requires core p && p.tops.[c] > 0 && s = p.lst.[(p.tops.[c] - 1) * 8 + c]
@@ -119,6 +127,8 @@ interface Slabs = sig
     ensures masks p
     ensures p.bits.[s] = old (p.bits.[s] & (p.bits.[s] - 1))
     ensures forall (y in 0 .. p.used). p.cls.[y] = old p.cls.[y] && (y = s || p.bits.[y] = old p.bits.[y])
+    costs calls <= 0
+    costs iterations <= 0
   let retire : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (s : usize) -> unit
     requires core p && s < p.used && p.cls.[s] < 7 && p.bits.[s] = full p.cls.[s] && p.idle < p.n
     ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used
@@ -127,6 +137,8 @@ interface Slabs = sig
     ensures masks p
     ensures p.cls.[s] = 7
     ensures forall (y in 0 .. p.used). y = s || (p.cls.[y] = old p.cls.[y] && p.bits.[y] = old p.bits.[y])
+    costs calls <= 0
+    costs iterations <= 0
   let revive : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> usize
     requires core p && p.idle > 0 && p.cnt.[c] < p.used
     ensures shape p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap && p.used = old p.used
@@ -135,16 +147,24 @@ interface Slabs = sig
     ensures masks p
     ensures result < p.used && old p.cls.[result] = 7 && p.cls.[result] = c && p.bits.[result] = 0
     ensures forall (y in 0 .. p.used). y = result || (p.cls.[y] = old p.cls.[y] && p.bits.[y] = old p.bits.[y])
+    costs calls <= 0
+    costs iterations <= 0
   let grow : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> unit
     requires core p
     ensures core p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap
+    ensures p.used <= old p.used + 1
     ensures forall (x : u32). taken p x = taken (old p) x
     ensures old (p.tops.[c]) > 0 ==> p.tops.[c] > 0
+    costs calls <= 3
+    costs iterations <= 0
   let pick : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> u32
     requires core p && p.tops.[c] > 0
     ensures core p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = Pia.Mem.Blocks.Blocks.take (old p.heap) result
+    ensures p.used = old p.used
     ensures result & 7 = c && taken p result && taken (old p) result = false
     ensures forall (x : u32). x <> result ==> taken p x = taken (old p) x
+    costs calls <= 1
+    costs iterations <= 0
   let lemma fit : (j : u32) -> (c : u32) -> unit
     requires c < 7 && j < (64 >> c)
     ensures j * csize c + csize c <= 64
@@ -158,12 +178,17 @@ interface Slabs = sig
     ensures base i + size i <= p.n * 64 && (i >> 9) < p.n
   let bsize : (i : u32) -> int{1..128}
     ensures result = size i
+    costs calls <= 0
+    costs iterations <= 0
   let offset : (i : u32) -> (z : int{1..128}) -> usize
     requires z = size i
     ensures result = base i
+    costs calls <= 0
+    costs iterations <= 0
   let take : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (k : int{1..64}) -> result (Pia.Mem.Pool.lease t r) Pia.Mem.Alloc.oom
     requires ok p
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
+    ensures p.used <= old p.used + 1
     ensures (match result with | Ok b -> b.owner = p.id && len b.slot = size b.i && len b.slot >= k | Err _ -> true)
     ensures (match result with
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old p.heap) b.i = false && p.heap = Pia.Mem.Blocks.Blocks.take (old p.heap) b.i
@@ -176,6 +201,8 @@ interface Slabs = sig
     requires ok p
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap
     ensures result = ready p k
+    costs calls <= 9
+    costs iterations <= 0
   let lemma order : (a : u32) -> (b : u32) -> (z : int{1..128}) -> unit
     requires a < b && b <= 64
     ensures a * z + z <= b * z
@@ -191,12 +218,18 @@ interface Slabs = sig
   let give : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> unit
     requires ok p && b.owner = p.id && Pia.Mem.Blocks.Blocks.live p.heap b.i
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
+    ensures p.used = old p.used
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i
+    costs calls <= 4
+    costs iterations <= 0
   (** Gives back the lease of block b.i & m, for an allocator that numbers its blocks with tags in the bits m clears, as Pia.Mem.Heap does its tiers. *)
   let give_masked : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> (m : u32) -> unit
     requires ok p && Pia.Mem.Blocks.Blocks.live p.heap (b.i & m)
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
+    ensures p.used = old p.used
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) (b.i & m)
+    costs calls <= 3
+    costs iterations <= 0
   let lemma empty : (t : type) -> (r : region) -> (p : slab t r) -> unit
     requires shape p && p.used = 0 && p.idle = 0
     ensures core p
@@ -213,6 +246,8 @@ interface Slabs = sig
   let vacant : (t : type) -> (r : region) -> (p : slab t r) -> bool
     requires ok p
     ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
+    costs calls <= p.used
+    costs iterations <= p.used
   let reset : (t : type) -> (r : region) -> (p : inout mutable slab t r) -> unit
     requires p.n <= 8388608 && len p.bits = p.n && len p.cls = p.n && len p.pos = p.n && len p.tops = 7 && len p.cnt = 7
     requires (if p.n <= 8388608 then p.n * 64 <= len p.mem && len p.lst = p.n * 8 else false)
@@ -388,6 +423,8 @@ let refill (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usiz
   ensures placed_in p
   ensures masks p
   ensures forall (y in 0 .. p.used). p.cls.[y] = old p.cls.[y] && (y = s || p.bits.[y] = old p.bits.[y])
+  costs calls <= 0
+  costs iterations <= 0
   with listed, placed_in, masks
 = let b0 = p.bits.[s] in
   p.bits.[s] <- nb;
@@ -414,6 +451,8 @@ let assign (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{
   ensures masks p
   ensures p.cls.[old p.used] = c && p.bits.[old p.used] = 0
   ensures forall (y in 0 .. old p.used). p.cls.[y] = old p.cls.[y] && p.bits.[y] = old p.bits.[y]
+  costs calls <= 0
+  costs iterations <= 0
   with listed, placed_in, masks
 = let s = p.used in
   let nc = p.cnt.[c] in
@@ -435,6 +474,8 @@ let clear (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0
   ensures masks p
   ensures p.bits.[s] = old (p.bits.[s] & (p.bits.[s] - 1))
   ensures forall (y in 0 .. p.used). p.cls.[y] = old p.cls.[y] && (y = s || p.bits.[y] = old p.bits.[y])
+  costs calls <= 0
+  costs iterations <= 0
   with listed, placed_in, masks
 = let tc = p.tops.[c] in
   let b = p.bits.[s] in
@@ -455,6 +496,8 @@ let retire (t : type) (r : region) (@keeps p : inout mutable slab t r) (s : usiz
   ensures masks p
   ensures p.cls.[s] = 7
   ensures forall (y in 0 .. p.used). y = s || (p.cls.[y] = old p.cls.[y] && p.bits.[y] = old p.bits.[y])
+  costs calls <= 0
+  costs iterations <= 0
   with listed, placed_in, masks
 = let c = p.cls.[s] in
   full_bits c;
@@ -491,6 +534,8 @@ let revive (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{
   ensures masks p
   ensures result < p.used && old p.cls.[result] = 7 && p.cls.[result] = c && p.bits.[result] = 0
   ensures forall (y in 0 .. p.used). y = result || (p.cls.[y] = old p.cls.[y] && p.bits.[y] = old p.bits.[y])
+  costs calls <= 0
+  costs iterations <= 0
   with listed, placed_in, masks
 = let d = p.idle - 1 in
   let s = p.lst.[d * 8 + 7] in
@@ -508,7 +553,10 @@ let revive (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{
 let grow (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0..6}) : unit
   requires core p
   ensures core p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap
+  ensures p.used <= old p.used + 1
   ensures forall (x : u32). taken p x = taken (old p) x
+  costs calls <= 3
+  costs iterations <= 0
   ensures old (p.tops.[c]) > 0 ==> p.tops.[c] > 0
   with taken
 = if p.tops.[c] = 0 && p.idle > 0 && p.cnt.[c] < p.used then
@@ -527,8 +575,11 @@ let grow (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0.
 let pick (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0..6}) : u32
   requires core p && p.tops.[c] > 0
   ensures core p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = Pia.Mem.Blocks.Blocks.take (old p.heap) result
+  ensures p.used = old p.used
   ensures result & 7 = c && taken p result && taken (old p) result = false
   ensures forall (x : u32). x <> result ==> taken p x = taken (old p) x
+  costs calls <= 1
+  costs iterations <= 0
   with taken
 = at_top p c;
   let tc = p.tops.[c] in
@@ -580,10 +631,13 @@ let offset (i : u32) (z : int{1..128}) : usize @solver(smt)
 let take (t : type) (r : region) (@keeps p : inout mutable slab t r) (k : int{1..64}) : result (Pia.Mem.Pool.lease t r) Pia.Mem.Alloc.oom
   requires ok p
   ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
+  ensures p.used <= old p.used + 1
   ensures (match result with | Ok b -> b.owner = p.id && len b.slot = size b.i && len b.slot >= k | Err _ -> true)
   ensures (match result with
            | Ok b -> Pia.Mem.Blocks.Blocks.live (old p.heap) b.i = false && p.heap = Pia.Mem.Blocks.Blocks.take (old p.heap) b.i
            | Err _ -> p.heap = old p.heap)
+  costs calls <= 9
+  costs iterations <= 0
   ensures ready (old p) k ==> (match result with | Ok b -> true | Err _ -> false)
 = let c = class_of k in
   grow p c;
@@ -640,7 +694,10 @@ let lemma split (i : u32) : unit
 let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) (m : u32) : unit
   requires ok p && Pia.Mem.Blocks.Blocks.live p.heap (b.i & m)
   ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
+  ensures p.used = old p.used
   ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) (b.i & m)
+  costs calls <= 3
+  costs iterations <= 0
   with taken
 = match b with
   | { slot; i = k; _ } ->
@@ -666,7 +723,10 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
 let give (t : type) (r : region) (@keeps p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) : unit
   requires ok p && b.owner = p.id && Pia.Mem.Blocks.Blocks.live p.heap b.i
   ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
+  ensures p.used = old p.used
   ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i
+  costs calls <= 4
+  costs iterations <= 0
 = assert ((b.i & 4294967295) = b.i);
   give_masked p b 4294967295
 
@@ -695,9 +755,12 @@ let lemma none_live (t : type) (r : region) (p : slab t r) : unit
 let vacant (t : type) (r : region) (p : slab t r) : bool
   requires ok p
   ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
+  costs calls <= p.used
+  costs iterations <= p.used
 = let all : mutable bool = true in
   for y in 0 .. p.used
     invariant all ==> (forall (z in 0 .. y). p.cls.[z] >= 7 || p.bits.[z] = full p.cls.[z])
+    invariant spent calls <= y && spent iterations <= y
   do
     let c = p.cls.[y] in
     if c < 7 then (if p.bits.[y] <> mask c then all <- false else ()) else ()

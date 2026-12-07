@@ -8331,9 +8331,16 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     if (!callee || !callee->hasAttr("pia.structural_eq"))
       mine.push_back(c);
   });
+  // A requirement's precondition, which the proof states at each call
+  // because the requirement's uninterpreted function cannot (ADR 0044), is
+  // checked at the instance by its concrete callee instead, on a contract
+  // the use check proved weaker.
   proof.walk([&](mlir::func::CallOp c) {
+    if (c->hasAttr("pia.requirement_pre"))
+      return;
     auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
-    if (!callee || !callee->hasAttr("pia.generic_eq")) theirs.push_back(c);
+    if (!callee || !callee->hasAttr("pia.generic_eq"))
+      theirs.push_back(c);
   });
   if (mine.size() != theirs.size()) return false;
   for (size_t i = 0; i < mine.size(); ++i) {
