@@ -504,6 +504,30 @@ pia_library(
     ],
 )
 
+# The node sparse unordered map and set, sparse_hash_map and
+# sparse_hash_set, a flat sparse table of keys to entry ids whose entries
+# never move: tests/std/node_sparse.pia checks its goals;
+# tests/std/node_sparse_edges.pia tests it through its interface.
+pia_library(
+    name = "node_sparse",
+    src = "NodeSparse.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":release",
+        ":slab",
+        ":sparse_hash",
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
 # The ordered map and set as a B+ tree (ADR 0092, step 2), in ten
 # modules so each proves on its own: the pools, invariant and model
 # (btree), a leaf split's facts (btree_split), an internal split and a new
