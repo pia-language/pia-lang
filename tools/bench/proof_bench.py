@@ -37,6 +37,15 @@ Every shard still emits every library interface, since a file may import
 one from another shard. `--only=PATH` (repeatable) measures just those
 corpus files.
 
+`--proof-cache=DIR` passes piac's proof cache (ADR 0032) to the parallel
+run, so a goal whose query main already proved is not solved again (#867).
+A file's cost and clauses then add what the cached goals cost when they
+were solved (`cached_cost`, `cached_clauses`), so they compare with the
+baseline as a fresh run's do, and `cached` counts the goals the cache
+answered. The one-thread run never reads the cache, so the nightly check
+that both agree still solves everything twice. Only main's runs write the
+cache CI restores: pull requests read it and never save it.
+
 --write-baseline records the measured files' numbers in the baseline
 instead of comparing, keeping the other files' entries; `--merge=FILE`
 (repeatable) does the same from the `--out` files of earlier runs, such as
@@ -79,10 +88,12 @@ def corpus(path):
     return files
 
 
-def run(piac, rel, jobs):
+def run(piac, rel, jobs, cache=None):
     cmd = [piac, "--verify", "--verify-stats", "--jobs=%d" % jobs,
            "--solver-rlimit=%d" % RLIMIT, "--solver-timeout=%d" % TIMEOUT_MS,
            os.path.basename(rel)]
+    if cache:
+        cmd[1:1] = ["--proof-cache=%s" % cache]
     if IFACE_DIR:
         cmd[1:1] = ["--iface-path=%s" % IFACE_DIR]
     start = time.monotonic()
@@ -94,6 +105,9 @@ def run(piac, rel, jobs):
         sys.exit("proof_bench: no stats from %s (exit %d):\n%s"
                  % (rel, p.returncode, p.stderr))
     stats = {k: int(v) for k, v in (kv.split("=") for kv in m.group(1).split())}
+    # What the cache answered counts at what it cost when it was solved.
+    stats["cost"] += stats.get("cached_cost", 0)
+    stats["clauses"] = stats.get("clauses", 0) + stats.get("cached_clauses", 0)
     stats["exit"] = p.returncode
     # The tracked solves for unsat cores (ADR 0036) are not in the cost;
     # the ones the wall clock stopped make the reported axioms depend on
@@ -137,11 +151,11 @@ def shard(files, spec, base):
     return [f for f in files if f in mine]
 
 
-def measure(piac, files, cores, passes):
+def measure(piac, files, cores, passes, cache=None):
     result = {}
     nondeterministic = []
     for rel in files:
-        many, walln, reportn = run(piac, rel, cores)
+        many, walln, reportn = run(piac, rel, cores, cache)
         if passes == "both":
             one, wall1, report1 = run(piac, rel, 1)
             # Z3's resource count varies by about 1% between runs, since some
@@ -163,6 +177,8 @@ def measure(piac, files, cores, passes):
             "solve_ms_n": many["solve_ms"],
             "encode_ms_n": many.get("encode_ms", 0),
         }
+        if cache:
+            result[rel]["cached"] = many.get("cached", 0)
         # piac exits non-zero when a goal fails; tools/bench/goal.py's
         # guardrail reads this.
         if many["exit"]:
@@ -227,6 +243,10 @@ def main():
                     "the decision to tools/bench/gate.py, which reads the "
                     "PR's perf-accept lines (a nondeterministic result "
                     "still fails)")
+    ap.add_argument("--proof-cache", metavar="DIR",
+                    help="piac's proof cache for the parallel run: goals "
+                    "it holds are not solved again, and count at their "
+                    "recorded cost")
     ap.add_argument("--merge", action="append", default=[],
                     help="with --write-baseline: take the numbers from this "
                     "--out file instead of running piac (repeatable)")
@@ -256,10 +276,12 @@ def main():
     global IFACE_DIR
     IFACE_DIR = interfaces(piac, listed)
     try:
-        files, nondeterministic = measure(piac, chosen, cores, args.passes)
+        cache = os.path.abspath(args.proof_cache) if args.proof_cache else None
+        files, nondeterministic = measure(piac, chosen, cores, args.passes, cache)
     finally:
         shutil.rmtree(IFACE_DIR, ignore_errors=True)
     run_data = {"host": args.host, "cores": cores, "passes": args.passes,
+                "proof_cache": bool(args.proof_cache),
                 "shard": args.shard, "files": files, "total": totals(files),
                 "nondeterministic": nondeterministic}
     if args.out:
@@ -312,8 +334,12 @@ def main():
              "in the baseline %d against %d (%+.1f%%). %s"
              % (len(files), t["goals"], t["solved"], t["cost"], len(gated),
                 nt, bt, pct(nt, bt), wall),
-             "",
-             "| file | goals | cost | vs baseline | 1 thread (ms) | %d threads (ms) | status |"
+             ""]
+    if args.proof_cache:
+        lines += ["The proof cache answered %d goals, counted at the cost "
+                  "they took when main's run solved them." % sum(
+                      f.get("cached", 0) for f in files.values()), ""]
+    lines += ["| file | goals | cost | vs baseline | 1 thread (ms) | %d threads (ms) | status |"
              % cores,
              "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
     for rel, now, old, status in rows:
