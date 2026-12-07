@@ -169,7 +169,7 @@ The flat dense tables are `Pia.Mem.HashMap` (`lib/Pia/Mem/HashMap.pia`), a modul
 - **Two compiler rules it needed.** A generic lemma's instance is discharged by the lemma's proof, so a kernel that calls lemmas stays one proof at every instance. A record's borrowed buffers are apart: a record literal, or an assignment to a buffer field, that would give two fields one buffer is an error, so a kernel may take a table's keys, values and tags together under #677's overlap check. And a concept checked at a record also finds the functions of the record's module, so an importer's `flat_hash_map` meets `Map` and `Set`.
 - **References and motion follow** (Dean's choice on a card, 2026-12-01: "Next PR, after the tables"). Today `get` returns a copy. Next, `find` returns a view borrowed from the map, so an insert, erase or rebuild is rejected while one is live, and each operation states which slots it moves.
 
-The node `hash_map` and `hash_set`, with entries in a pool and the table holding their ids, follow in a second change.
+The node `hash_map` and `hash_set`, with entries in a pool and the table holding their ids, follow in a second change (built: see the amendment of 2026-12-07).
 
 ## Amendment (2026-12-03): the flat sparse tables as built (step 6, #664)
 
@@ -201,3 +201,14 @@ The dense tables move from `Pia.Mem.Alloc.Allocator`, which never frees, to `Pia
 - **Growth gives the old table back.** `rebuild` takes three new leases and refills them; on success it gives the old ones back, and when the refill runs off the new table's end, the new ones. A failed take gives back the leases already taken. `free` gives every lease back and closes the allocators.
 - **The invariant says the leases are held.** `valid` adds `held`: the allocators are `ready`, and each lease is live in its allocator and owned by it, so `free`'s gives meet `give`'s precondition. `held` is opaque and over the allocators and the leases' numbers and owners alone, which only making, growing and freeing change, so the table's goals carry it as one fact and never reason about the allocators' theory.
 - What the keys and values themselves hold is not given back yet: element release is a later step.
+
+## Amendment (2026-12-07): the node dense tables as built (step 4, #663)
+
+The node tables are `Pia.Mem.NodeHash` (`lib/Pia/Mem/NodeHash.pia`), laid out as Dean chose on a card (2026-12-03): the table holds the key and the entry's id. They are `hash_map k v ka va ia ga r` and `hash_set k ka ia ga r`.
+
+- **The table is the flat table at `u32` values.** Keys, ids and tags are probed by `Pia.Mem.HashMap`'s kernels (`probe`, `fill`, `vacate`, `refill`) with the ids as the values, so "absent", backward-shift erase and growth come proved. Each entry is a key and a value at its id in two buffers, `ekeys` and `vals`, from the key and value allocators.
+- **Entries never move.** An erased entry's id goes on a stack of free ids, `frees.[0 .. top]`, and the next insert takes it before `hi`, the first id never used; `top + len = hi`. A rehash moves keys and ids, not entries, and when every id is used the entry buffers grow by copying under the same ids (to `2n + 1`, at most `2^32 - 1`).
+- **A layered theory keeps the records' goals small.** `linked` says every pair the table holds (`Pia.Mem.HashMap.live`) names an entry below `hi` with the pair's key, and `spare` that the free ids are below `hi`, different, and named by no pair. The kernels are proved against them once for every `Hash` key type; `valid` holds them only through the opaque `shaped`, opened and closed by lemmas, so every record function is proved once, generically (1,408 goals in about a minute). Without it, a record function's goals exhausted 12 GB.
+- **The model** is `stored` and `valued` (x's key is paired with an entry whose value is y). `insert` returns the key's `spot` and whether it added the key, and `entry` and `put_at` upsert in one search, as in the flat tables.
+- **Four allocators, taken once**: keys (`ka`, for the table's keys and the entries' keys), values (`va`), `u32` ids (`ia`, for the table's ids and the free stack) and tag bytes (`ga`). As for the flat tables, an element passed in must hold nothing for now.
+- `find`, indexing, `update`, `retain`, `extend`, the set operators, `from_entries`, `from_keys` and `copy` follow, then the node sparse tables.

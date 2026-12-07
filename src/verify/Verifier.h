@@ -197,6 +197,9 @@ struct Stats {
   // never meet, and Z3's resource count.
   unsigned accessProbes = 0, disjointPairs = 0;
   unsigned long long accessCost = 0;
+  // Of those, the loops asked whether their iterations never touch one
+  // element, and those shown so (#806).
+  unsigned loopProbes = 0, independentLoops = 0;
   // Narrowing the trusted class (#758): the goals solved again, tracked,
   // those whose core was found, and Z3's resource count.
   unsigned trustCores = 0, trustNarrowed = 0;

@@ -259,6 +259,27 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# independent_loops.pia, loops whose iterations are proved never to touch
+# one element (#806), against C bit for bit.
+genrule(
+    name = "independent_loops_obj",
+    srcs = ["independent_loops.pia"],
+    outs = ["independent_loops.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "independent_loops_run_test",
+    srcs = [
+        "independent_loops_test.c",
+        ":independent_loops_obj",
+    ],
+    copts = ["-ffp-contract=off"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # bits.pia, the bit operators (#48), against C over every u8 input.
 genrule(
     name = "bits_obj",
@@ -1063,4 +1084,24 @@ filegroup(
     name = "sources",
     srcs = glob(["*.pia"]),
     visibility = ["//tests/debug:__pkg__"],
+)
+
+# by_reference.pia, a record passed `inout` by reference through loops,
+# branches and recursion (#1021), run against the same program in C.
+genrule(
+    name = "by_reference_run_obj",
+    srcs = ["by_reference.pia"],
+    outs = ["by_reference_run.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "by_reference_run_test",
+    srcs = [
+        "by_reference_test.c",
+        ":by_reference_run_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
 )

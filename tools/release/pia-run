@@ -1,0 +1,65 @@
+#!/bin/sh
+# Starts one of the prebuilt Pia tools for the Claude Code plugin's MCP and
+# LSP servers (.claude-plugin/plugin.json), after bringing an install that
+# tools/release/pia-update made up to date with the latest CI build of main.
+#
+#   pia-run pia mcp
+#   pia-run pia-lsp --stdio
+#
+# The plugin's SessionStart hook also updates, but in the background, and the
+# servers start beside it, so without this a session runs the binaries from
+# before the update. That matters most in a cloud session, whose container
+# can be a snapshot taken days ago by the environment's setup script.
+#
+# The update runs only when pia-update made the install (its .pia-update
+# file exists), PIA_NO_AUTO_UPDATE is unset, and the last check is more than
+# PIA_RUN_CHECK_MINUTES (default 10) old, so starting a second server or a
+# second session does not download again. It gives up after 60 seconds or on
+# any failure, offline included, and starts what is installed. Without an
+# install, it runs the tool from PATH, which can be a link into bazel-bin.
+# In a cloud session (CLAUDE_CODE_REMOTE=true) with neither, it installs
+# first: the environment's cached snapshot can predate tools/cloud/setup.sh
+# installing the tools.
+set -u
+
+tool=${1:?usage: pia-run <pia|piac|pia-lsp> [args...]}
+shift
+prefix="${PIA_PREFIX:-$HOME/.local/pia}"
+here=$(cd "$(dirname "$0")" && pwd)
+stamp="$prefix/.pia-run-checked"
+
+if [ "${CLAUDE_CODE_REMOTE:-}" = true ] && [ -z "${PIA_NO_AUTO_UPDATE:-}" ] &&
+  [ ! -f "$prefix/.pia-update" ] && ! command -v "$tool" >/dev/null 2>&1; then
+  rm -f "$stamp"
+  sh "$here/pia-update" --quiet >&2 || true
+  # The MCP and LSP servers start together: the one that lost pia-update's
+  # lock waits for the other's install.
+  i=0
+  while [ -d "$prefix/.pia-update.lock" ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+fi
+
+if [ -z "${PIA_NO_AUTO_UPDATE:-}" ] && [ -f "$prefix/.pia-update" ] &&
+  [ -z "$(find "$stamp" -mmin -"${PIA_RUN_CHECK_MINUTES:-10}" 2>/dev/null)" ]; then
+  # Another server or the SessionStart hook may hold the update lock; wait
+  # for it rather than start the binary it is about to replace.
+  i=0
+  while [ -d "$prefix/.pia-update.lock" ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 60 sh "$here/pia-update" --quiet >&2 || true
+  else
+    sh "$here/pia-update" --quiet >&2 || true
+  fi
+  i=0
+  while [ -d "$prefix/.pia-update.lock" ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+  touch "$stamp" 2>/dev/null || true
+fi
+
+if [ -x "$prefix/$tool" ] && [ -f "$prefix/.pia-update" ]; then
+  exec "$prefix/$tool" "$@"
+fi
+if command -v "$tool" >/dev/null 2>&1; then
+  exec "$tool" "$@"
+fi
+echo "pia-run: $tool is not installed; run tools/release/pia-update" \
+  "(https://pia-lang.dev/agents/#claude-code)" >&2
+exit 127

@@ -40,7 +40,7 @@ A cloud session's container has 4 cores, too few to build LLVM in a session, so 
 sh pia-lang/tools/cloud/setup.sh
 ```
 
-which installs Bazelisk as `bazel` and adds `--config=cloud` (in `.bazelrc`) to the ignored `user.bazelrc`. The BuildBuddy API key is the environment's `BUILDBUDDY_API_KEY` variable, which `tools/cloud/buildbuddy-credential-helper` hands to Bazel at build time, so it is never written to a file. The session's network proxy refuses GitHub source archives of repositories outside the session, so BuildBuddy also downloads external archives for these builds. After that, `bazel build` and `bazel test` work as above.
+which installs Bazelisk as `bazel`, adds `--config=cloud` (in `.bazelrc`) to the ignored `user.bazelrc`, and installs the prebuilt `pia`, `piac` and `pia-lsp` from the latest green `main` with `tools/release/pia-update`, which the agent plugin's servers need ([Cloud sessions](agents.md#cloud-sessions)). The BuildBuddy API key is the environment's `BUILDBUDDY_API_KEY` variable, which `tools/cloud/buildbuddy-credential-helper` hands to Bazel at build time, so it is never written to a file. The session's network proxy refuses GitHub source archives of repositories outside the session, so BuildBuddy also downloads external archives for these builds. After that, `bazel build` and `bazel test` work as above.
 
 ## Prove a program
 

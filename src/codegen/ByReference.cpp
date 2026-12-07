@@ -1,0 +1,759 @@
+#include "codegen/ByReference.h"
+
+#include <map>
+#include <optional>
+#include <vector>
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/Config/llvm-config.h"
+
+namespace pia::codegen {
+
+using mlir::Type;
+using mlir::Value;
+
+namespace {
+
+template <typename Op, typename... Args>
+Op make(mlir::OpBuilder &b, mlir::Location loc, Args &&...args) {
+#if LLVM_VERSION_MAJOR >= 21
+  return Op::create(b, loc, std::forward<Args>(args)...);
+#else
+  return b.create<Op>(loc, std::forward<Args>(args)...);
+#endif
+}
+
+// Below this many bytes of threaded values, passing them in registers is
+// as cheap as a pointer: x86_64 and arm64 pass six and eight words.
+constexpr int64_t kMinBytes = 64;
+
+// Every value takes whole words, so that a callee's block can start at any
+// word of its caller's and a value is always where the same layout puts it.
+constexpr int64_t kWord = 8;
+
+// The bytes a value of type `t` takes in a block, rounded up to words, or
+// nothing for a type this pass leaves alone. Pointers and `index` count
+// as a word, which is at least what any target makes them.
+std::optional<int64_t> bytesOf(Type t) {
+  auto words = [](int64_t bytes) {
+    return (bytes + kWord - 1) / kWord * kWord;
+  };
+  if (auto i = mlir::dyn_cast<mlir::IntegerType>(t))
+    return words((i.getWidth() + 7) / 8);
+  if (auto f = mlir::dyn_cast<mlir::FloatType>(t))
+    return words((f.getWidth() + 7) / 8);
+  if (mlir::isa<mlir::IndexType>(t))
+    return kWord;
+  if (auto p = mlir::dyn_cast<mlir::LLVM::LLVMPointerType>(t))
+    return p.getAddressSpace() == 0 ? std::optional<int64_t>(kWord)
+                                    : std::nullopt;
+  if (auto m = mlir::dyn_cast<mlir::MemRefType>(t)) {
+    if (m.getMemorySpace() ||
+        !(m.getLayout().isIdentity() ||
+          mlir::isa<mlir::StridedLayoutAttr>(m.getLayout())))
+      return std::nullopt;
+    return kWord * (3 + 2 * m.getRank());
+  }
+  return std::nullopt;
+}
+
+// The LLVM type a value of type `t` is stored as: a buffer's descriptor,
+// as MLIR's memref lowering makes it, and `index` as i64.
+Type storedAs(Type t) {
+  mlir::MLIRContext *ctx = t.getContext();
+  if (auto m = mlir::dyn_cast<mlir::MemRefType>(t)) {
+    auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
+    auto i64 = mlir::IntegerType::get(ctx, 64);
+    llvm::SmallVector<Type> fields{ptr, ptr, i64};
+    if (m.getRank() > 0) {
+      auto dims = mlir::LLVM::LLVMArrayType::get(i64, m.getRank());
+      fields.push_back(dims);
+      fields.push_back(dims);
+    }
+    return mlir::LLVM::LLVMStructType::getLiteral(ctx, fields);
+  }
+  if (mlir::isa<mlir::IndexType>(t))
+    return mlir::IntegerType::get(ctx, 64);
+  return t;
+}
+
+// What one of this pass's own operations does to a block: a store of
+// `value` into the slot at `off`, a load of `value` from it, or a call
+// that may write any of the `size` bytes from `off`.
+struct Access {
+  enum Kind { Store, Load, Call } kind;
+  Value root;
+  int64_t off;
+  int64_t size;
+  Value value;
+};
+
+// A function whose threaded values go by reference: its old threaded
+// arguments, how many results it keeps, and where each value goes.
+struct Callee {
+  mlir::func::FuncOp f;
+  llvm::SmallVector<unsigned> threaded;
+  llvm::SmallVector<Type> types;
+  unsigned kept = 0;
+  llvm::SmallVector<int64_t> offsets;
+  int64_t size = 0;
+};
+
+// The value each slot of each block is known to hold: (block, offset) to
+// (value, bytes).
+using Contents =
+    std::map<std::pair<void *, int64_t>, std::pair<Value, int64_t>>;
+
+void forget(Contents &s, Value root, int64_t off, int64_t size) {
+  void *r = root.getAsOpaquePointer();
+  for (auto it = s.lower_bound({r, INT64_MIN});
+       it != s.end() && it->first.first == r;) {
+    int64_t at = it->first.second, n = it->second.second;
+    if (at < off + size && off < at + n)
+      it = s.erase(it);
+    else
+      ++it;
+  }
+}
+
+class Rewriter {
+public:
+  explicit Rewriter(mlir::ModuleOp module) : module_(module) {}
+
+  void run(const ThreadedArgs &threaded, const llvm::StringSet<> &fixed,
+           llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int>> &moved) {
+    llvm::SmallVector<mlir::func::FuncOp> funcs(
+        module_.getOps<mlir::func::FuncOp>());
+    std::vector<Callee> found;
+    for (mlir::func::FuncOp f : funcs)
+      if (auto c = candidate(f, threaded, fixed))
+        found.push_back(std::move(*c));
+    dropWrappers(found);
+    for (Callee &c : found) {
+      byName_[c.f.getSymName()] = callees_.size();
+      callees_.push_back(std::move(c));
+    }
+    if (callees_.empty())
+      return;
+    for (Callee &c : callees_)
+      moved[c.f.getOperation()] = rewriteCallee(c);
+    // Module order, so that the output does not depend on addresses.
+    llvm::SmallVector<mlir::func::FuncOp> callers;
+    for (mlir::func::FuncOp f : funcs) {
+      bool calls = home_.count(f.getOperation()) > 0;
+      f.walk(
+          [&](mlir::func::CallOp call) { calls |= calleeOf(call) != nullptr; });
+      if (calls)
+        callers.push_back(f);
+    }
+    for (mlir::func::FuncOp f : callers) {
+      rewriteCalls(f);
+      if (scratch_.count(f.getOperation()))
+        settleScratch(f);
+      if (!f.getBody().hasOneBlock())
+        continue;
+      storeBeforeLoops(f);
+      Contents s;
+      analyse(f.getBody().front(), s, /*mark=*/true);
+    }
+    for (mlir::Operation *op : redundant_)
+      op->erase();
+    // What fed the dropped stores, and loads nothing uses, last first.
+    for (auto it = helpers_.rbegin(); it != helpers_.rend(); ++it)
+      if (alive_.contains(*it) && (*it)->use_empty()) {
+        alive_.erase(*it);
+        (*it)->erase();
+      }
+  }
+
+private:
+  mlir::ModuleOp module_;
+  std::vector<Callee> callees_;
+  llvm::StringMap<size_t> byName_;
+  llvm::DenseMap<mlir::Operation *, Access> access_;
+  llvm::DenseMap<Value, std::pair<Value, int64_t>> origin_;
+  llvm::DenseMap<mlir::Operation *, std::pair<Value, int64_t>> home_;
+  struct Scratch {
+    Value root;
+    mlir::LLVM::ConstantOp bytes;
+    int64_t size = 0;
+    llvm::DenseMap<mlir::Operation *, int64_t> at;
+  };
+  llvm::DenseMap<mlir::Operation *, Scratch> scratch_;
+  llvm::SetVector<mlir::Operation *> redundant_;
+  llvm::SmallVector<mlir::Operation *> helpers_;
+  llvm::DenseSet<mlir::Operation *> alive_;
+
+  Callee *calleeOf(mlir::func::CallOp call) {
+    auto it = byName_.find(call.getCallee());
+    return it == byName_.end() ? nullptr : &callees_[it->second];
+  }
+
+  void helper(mlir::Operation *op) {
+    helpers_.push_back(op);
+    alive_.insert(op);
+  }
+
+  // Whether every use of `f` is a direct call, from a function's body or
+  // the branches and loops of `scf` in it: a call in a parallel loop would
+  // share its caller's block between iterations.
+  bool onlyCalled(mlir::func::FuncOp f) {
+    auto uses = mlir::SymbolTable::getSymbolUses(f, module_);
+    if (!uses)
+      return false;
+    for (const mlir::SymbolTable::SymbolUse &use : *uses) {
+      auto call = mlir::dyn_cast<mlir::func::CallOp>(use.getUser());
+      if (!call)
+        return false;
+      for (mlir::Operation *p = call->getParentOp(); p; p = p->getParentOp()) {
+        if (mlir::isa<mlir::func::FuncOp>(p))
+          break;
+        if (!mlir::isa<mlir::scf::IfOp, mlir::scf::ForOp, mlir::scf::WhileOp>(
+                p))
+          return false;
+      }
+      if (!call->getParentOfType<mlir::func::FuncOp>())
+        return false;
+    }
+    return true;
+  }
+
+  std::optional<Callee> candidate(mlir::func::FuncOp f,
+                                  const ThreadedArgs &threaded,
+                                  const llvm::StringSet<> &fixed) {
+    if (f.isExternal() || !f.isPrivate() || fixed.contains(f.getSymName()))
+      return std::nullopt;
+    auto it = threaded.find(f.getOperation());
+    if (it == threaded.end() || it->second.empty())
+      return std::nullopt;
+    Callee c;
+    c.f = f;
+    c.threaded = it->second;
+    mlir::FunctionType ft = f.getFunctionType();
+    unsigned n = c.threaded.size();
+    if (ft.getNumResults() < n)
+      return std::nullopt;
+    c.kept = ft.getNumResults() - n;
+    for (unsigned k = 0; k < n; ++k) {
+      unsigned a = c.threaded[k];
+      if (a >= ft.getNumInputs() || ft.getInput(a) != ft.getResult(c.kept + k))
+        return std::nullopt;
+      std::optional<int64_t> bytes = bytesOf(ft.getInput(a));
+      if (!bytes)
+        return std::nullopt;
+      c.types.push_back(ft.getInput(a));
+      c.offsets.push_back(c.size);
+      c.size += *bytes;
+    }
+    if (c.size <= kMinBytes || !onlyCalled(f))
+      return std::nullopt;
+    return c;
+  }
+
+  // The threaded argument of `f` that `v` is, following a loop's values
+  // to where they started and a branch's to its first arm.
+  std::optional<unsigned> argOf(mlir::func::FuncOp f, Value v) {
+    for (int depth = 0; depth < 16; ++depth) {
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+        if (arg.getOwner() == &f.getBody().front())
+          return arg.getArgNumber();
+        auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+            arg.getOwner()->getParentOp());
+        if (!loop || arg.getArgNumber() == 0)
+          return std::nullopt;
+        v = loop.getInitArgs()[arg.getArgNumber() - 1];
+        continue;
+      }
+      auto r = mlir::cast<mlir::OpResult>(v);
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(r.getOwner())) {
+        v = loop.getInitArgs()[r.getResultNumber()];
+        continue;
+      }
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(r.getOwner())) {
+        v = branch.thenYield().getOperand(r.getResultNumber());
+        continue;
+      }
+      return std::nullopt;
+    }
+    return std::nullopt;
+  }
+
+  // A function that hands most of its threaded values to one call of a
+  // function that takes them by value, such as an allocator's wrapper
+  // around another module's export, would only load them all to pass
+  // them on and store them all back: it stays by value, and so, in turn,
+  // may a function that wraps it.
+  void dropWrappers(std::vector<Callee> &found) {
+    llvm::StringSet<> byRef;
+    for (Callee &c : found)
+      byRef.insert(c.f.getSymName());
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (Callee &c : found) {
+        if (!byRef.contains(c.f.getSymName()))
+          continue;
+        llvm::DenseSet<unsigned> mine(c.threaded.begin(), c.threaded.end());
+        bool wraps = false;
+        c.f.walk([&](mlir::func::CallOp call) {
+          if (wraps || byRef.contains(call.getCallee()))
+            return;
+          int64_t bytes = 0;
+          llvm::DenseSet<unsigned> seen;
+          for (Value v : call.getOperands())
+            if (auto a = argOf(c.f, v);
+                a && mine.contains(*a) && seen.insert(*a).second)
+              bytes += *bytesOf(v.getType());
+          wraps = 2 * bytes >= c.size;
+        });
+        if (wraps) {
+          byRef.erase(c.f.getSymName());
+          changed = true;
+        }
+      }
+    }
+    llvm::erase_if(
+        found, [&](Callee &c) { return !byRef.contains(c.f.getSymName()); });
+  }
+
+  Value at(mlir::OpBuilder &b, mlir::Location loc, Value root, int64_t off) {
+    if (off == 0)
+      return root;
+    auto ptr = mlir::LLVM::LLVMPointerType::get(b.getContext());
+    auto gep = make<mlir::LLVM::GEPOp>(
+        b, loc, ptr, b.getI8Type(), root,
+        llvm::ArrayRef<mlir::LLVM::GEPArg>{static_cast<int32_t>(off)});
+    helper(gep);
+    return gep;
+  }
+
+  void store(mlir::OpBuilder &b, mlir::Location loc, Value root, int64_t off,
+             Value v) {
+    Type t = v.getType();
+    Value m = v;
+    if (mlir::isa<mlir::MemRefType>(t)) {
+      auto cast = make<mlir::UnrealizedConversionCastOp>(
+          b, loc, mlir::TypeRange{storedAs(t)}, mlir::ValueRange{v});
+      helper(cast);
+      m = cast.getResult(0);
+    } else if (mlir::isa<mlir::IndexType>(t)) {
+      auto cast = make<mlir::arith::IndexCastOp>(b, loc, storedAs(t), v);
+      helper(cast);
+      m = cast;
+    }
+    auto s = make<mlir::LLVM::StoreOp>(b, loc, m, at(b, loc, root, off),
+                                       static_cast<unsigned>(kWord));
+    access_[s] = {Access::Store, root, off, *bytesOf(t), v};
+  }
+
+  Value load(mlir::OpBuilder &b, mlir::Location loc, Value root, int64_t off,
+             Type t) {
+    auto l =
+        make<mlir::LLVM::LoadOp>(b, loc, storedAs(t), at(b, loc, root, off),
+                                 static_cast<unsigned>(kWord));
+    helper(l);
+    Value v = l;
+    if (mlir::isa<mlir::MemRefType>(t)) {
+      auto cast = make<mlir::UnrealizedConversionCastOp>(
+          b, loc, mlir::TypeRange{t}, mlir::ValueRange{v});
+      helper(cast);
+      v = cast.getResult(0);
+    } else if (mlir::isa<mlir::IndexType>(t)) {
+      auto cast = make<mlir::arith::IndexCastOp>(b, loc, t, v);
+      helper(cast);
+      v = cast;
+    }
+    access_[l] = {Access::Load, root, off, *bytesOf(t), v};
+    origin_[v] = {root, off};
+    return v;
+  }
+
+  // The callee takes a pointer last, loads its threaded values from it on
+  // entry, and stores their final values through it at each return.
+  llvm::SmallVector<int> rewriteCallee(Callee &c) {
+    mlir::func::FuncOp f = c.f;
+    mlir::MLIRContext *ctx = f.getContext();
+    mlir::OpBuilder b(ctx);
+    unsigned oldArgs = f.getNumArguments();
+    auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
+    auto i64 = b.getI64Type();
+    mlir::NamedAttrList attrs;
+    attrs.append(mlir::LLVM::LLVMDialect::getNoAliasAttrName(),
+                 b.getUnitAttr());
+    attrs.append(mlir::LLVM::LLVMDialect::getNonNullAttrName(),
+                 b.getUnitAttr());
+    attrs.append(mlir::LLVM::LLVMDialect::getAlignAttrName(),
+                 b.getIntegerAttr(i64, kWord));
+    attrs.append(mlir::LLVM::LLVMDialect::getDereferenceableAttrName(),
+                 b.getIntegerAttr(i64, c.size));
+    (void)f.insertArgument(oldArgs, ptr, attrs.getDictionary(ctx), f.getLoc());
+    mlir::Block &entry = f.getBody().front();
+    Value p = entry.getArgument(oldArgs);
+    home_[f.getOperation()] = {p, c.size};
+    b.setInsertionPointToStart(&entry);
+    auto rangeName = mlir::LLVM::LLVMDialect::getRangeAttrName();
+    for (auto [k, a] : llvm::enumerate(c.threaded)) {
+      Value arg = entry.getArgument(a);
+      Value v = load(b, arg.getLoc(), p, c.offsets[k], c.types[k]);
+      // A range resolveFacts proved for the argument holds for the load.
+      if (auto range =
+              f.getArgAttrOfType<mlir::LLVM::ConstantRangeAttr>(a, rangeName))
+        if (auto l = v.getDefiningOp<mlir::LLVM::LoadOp>();
+            l && l.getType().isInteger(range.getLower().getBitWidth()))
+          l.setRangeAttr(range);
+      arg.replaceAllUsesWith(v);
+    }
+    f.walk([&](mlir::func::ReturnOp ret) {
+      b.setInsertionPoint(ret);
+      for (unsigned k = 0; k < c.threaded.size(); ++k)
+        store(b, ret.getLoc(), p, c.offsets[k], ret.getOperand(c.kept + k));
+      ret->eraseOperands(c.kept, c.threaded.size());
+    });
+    llvm::BitVector results(f.getNumResults());
+    results.set(c.kept, f.getNumResults());
+    (void)f.eraseResults(results);
+    llvm::BitVector args(f.getNumArguments());
+    for (unsigned a : c.threaded)
+      args.set(a);
+    (void)f.eraseArguments(args);
+    llvm::SmallVector<int> moved(oldArgs, -1);
+    for (unsigned i = 0, n = 0; i < oldArgs; ++i)
+      if (!args.test(i))
+        moved[i] = int(n++);
+    return moved;
+  }
+
+  // Where `v` was loaded from, following a loop's values to where they
+  // started and a branch's to its first arm.
+  std::optional<std::pair<Value, int64_t>> whereIs(Value v) {
+    for (int depth = 0; depth < 16; ++depth) {
+      if (auto it = origin_.find(v); it != origin_.end())
+        return it->second;
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+        auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+            arg.getOwner()->getParentOp());
+        if (!loop || arg.getArgNumber() == 0)
+          return std::nullopt;
+        v = loop.getInitArgs()[arg.getArgNumber() - 1];
+        continue;
+      }
+      auto r = mlir::cast<mlir::OpResult>(v);
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(r.getOwner())) {
+        v = loop.getInitArgs()[r.getResultNumber()];
+        continue;
+      }
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(r.getOwner())) {
+        v = branch.thenYield().getOperand(r.getResultNumber());
+        continue;
+      }
+      return std::nullopt;
+    }
+    return std::nullopt;
+  }
+
+  Scratch &scratchOf(mlir::func::FuncOp f) {
+    auto [it, fresh] = scratch_.try_emplace(f.getOperation());
+    if (fresh) {
+      mlir::OpBuilder b(f.getContext());
+      b.setInsertionPointToStart(&f.getBody().front());
+      auto ptr = mlir::LLVM::LLVMPointerType::get(f.getContext());
+      it->second.bytes = make<mlir::LLVM::ConstantOp>(
+          b, f.getLoc(), b.getI64Type(), b.getI64IntegerAttr(kWord));
+      it->second.root = make<mlir::LLVM::AllocaOp>(
+          b, f.getLoc(), ptr, b.getI8Type(), it->second.bytes.getResult(), 16u);
+    }
+    return it->second;
+  }
+
+  void settleScratch(mlir::func::FuncOp f) {
+    Scratch &s = scratch_[f.getOperation()];
+    s.bytes.setValueAttr(mlir::IntegerAttr::get(
+        s.bytes.getType(), std::max<int64_t>(s.size, kWord)));
+  }
+
+  // Each call stores its threaded arguments into a block of the caller's,
+  // calls with its address, and loads the values handed back. The block is
+  // where most arguments already are: the caller's own, if it was passed
+  // one, or one it keeps in its frame for each callee.
+  void rewriteCalls(mlir::func::FuncOp f) {
+    llvm::SmallVector<mlir::func::CallOp> calls;
+    f.walk<mlir::WalkOrder::PreOrder>([&](mlir::func::CallOp call) {
+      if (calleeOf(call))
+        calls.push_back(call);
+    });
+    auto home = home_.find(f.getOperation());
+    for (mlir::func::CallOp call : calls) {
+      Callee &c = *calleeOf(call);
+      // Each argument votes for the base that puts it where it already is:
+      // in the caller's own block (0) or in its frame's (1).
+      std::map<std::pair<int, int64_t>, int> votes;
+      for (auto [k, a] : llvm::enumerate(c.threaded)) {
+        auto w = whereIs(call.getOperand(a));
+        if (!w)
+          continue;
+        int64_t base = w->second - c.offsets[k];
+        if (base < 0)
+          continue;
+        bool homeRoot = home != home_.end() && w->first == home->second.first;
+        if (homeRoot && base + c.size > home->second.second)
+          continue;
+        ++votes[{homeRoot ? 0 : 1, base}];
+      }
+      Value root;
+      int64_t base = 0;
+      int best = 0;
+      for (auto &[key, count] : votes)
+        if (count > best) {
+          best = count;
+          root = key.first == 0 ? home->second.first : scratchOf(f).root;
+          base = key.second;
+        }
+      if (!root) {
+        Scratch &s = scratchOf(f);
+        auto [it, fresh] = s.at.try_emplace(c.f.getOperation(), s.size);
+        root = s.root;
+        base = it->second;
+      }
+      if (auto s = scratch_.find(f.getOperation());
+          s != scratch_.end() && root == s->second.root)
+        s->second.size = std::max(s->second.size, base + c.size);
+
+      mlir::OpBuilder b(call);
+      mlir::Location loc = call.getLoc();
+      for (auto [k, a] : llvm::enumerate(c.threaded))
+        store(b, loc, root, base + c.offsets[k], call.getOperand(a));
+      llvm::SmallVector<Value> operands;
+      llvm::DenseSet<unsigned> inMemory(c.threaded.begin(), c.threaded.end());
+      for (unsigned i = 0; i < call.getNumOperands(); ++i)
+        if (!inMemory.contains(i))
+          operands.push_back(call.getOperand(i));
+      operands.push_back(at(b, loc, root, base));
+      auto next = make<mlir::func::CallOp>(b, loc, c.f.getSymName(),
+                                           c.f.getResultTypes(), operands);
+      next->setDiscardableAttrs(call->getDiscardableAttrDictionary());
+      access_[next] = {Access::Call, root, base, c.size, Value()};
+      b.setInsertionPointAfter(next);
+      for (unsigned i = 0; i < c.kept; ++i)
+        call.getResult(i).replaceAllUsesWith(next.getResult(i));
+      for (unsigned k = 0; k < c.threaded.size(); ++k) {
+        Value v = load(b, loc, root, base + c.offsets[k], c.types[k]);
+        call.getResult(c.kept + k).replaceAllUsesWith(v);
+      }
+      call.erase();
+    }
+  }
+
+  const Access *accessOf(mlir::Operation *op) {
+    auto it = access_.find(op);
+    return it == access_.end() ? nullptr : &it->second;
+  }
+
+  // A loop that hands a value from one call to the next keeps it in one
+  // slot: storing its first value there before the loop makes every store
+  // in the loop one of a value the slot already holds.
+  void storeBeforeLoops(mlir::func::FuncOp f) {
+    llvm::SmallVector<mlir::scf::ForOp> loops;
+    f.walk([&](mlir::scf::ForOp loop) { loops.push_back(loop); });
+    for (mlir::scf::ForOp loop : loops) {
+      auto yield = loop.getBody()->getTerminator();
+      for (unsigned i = 0; i < loop.getNumRegionIterArgs(); ++i) {
+        Value carried = loop.getRegionIterArgs()[i];
+        const Access *into = nullptr;
+        loop.getBody()->walk([&](mlir::Operation *op) {
+          const Access *a = accessOf(op);
+          if (!into && a && a->kind == Access::Store && a->value == carried)
+            into = a;
+        });
+        if (!into)
+          continue;
+        auto loadedThere = [&](Value v) {
+          auto l = v.getDefiningOp();
+          const Access *a = l ? accessOf(l) : nullptr;
+          if (!a) {
+            auto o = origin_.find(v);
+            return o != origin_.end() && o->second.first == into->root &&
+                   o->second.second == into->off;
+          }
+          return a->kind == Access::Load && a->root == into->root &&
+                 a->off == into->off;
+        };
+        Value next = yield->getOperand(i);
+        bool there = loadedThere(next);
+        if (!there)
+          if (auto branch = next.getDefiningOp<mlir::scf::IfOp>()) {
+            unsigned r = mlir::cast<mlir::OpResult>(next).getResultNumber();
+            Value t = branch.thenYield().getOperand(r);
+            Value e =
+                branch.elseBlock() ? branch.elseYield().getOperand(r) : Value();
+            there = e && (loadedThere(t) || t == carried) &&
+                    (loadedThere(e) || e == carried);
+          }
+        if (!there)
+          continue;
+        mlir::OpBuilder b(loop);
+        Value root = into->root;
+        int64_t off = into->off;
+        store(b, loop.getLoc(), root, off, loop.getInitArgs()[i]);
+      }
+    }
+  }
+
+  // Walks `block` in order, tracking what each slot holds, and with `mark`
+  // marks redundant each store of a value its slot already holds.
+  void analyse(mlir::Block &block, Contents &s, bool mark) {
+    for (mlir::Operation &op : block)
+      visit(op, s, mark);
+  }
+
+  bool touches(mlir::Operation &op) {
+    bool found = false;
+    op.walk([&](mlir::Operation *inner) {
+      if (access_.count(inner))
+        found = true;
+    });
+    return found;
+  }
+
+  void visit(mlir::Operation &op, Contents &s, bool mark) {
+    if (const Access *a = accessOf(&op)) {
+      std::pair<void *, int64_t> key{a->root.getAsOpaquePointer(), a->off};
+      switch (a->kind) {
+      case Access::Store: {
+        auto it = s.find(key);
+        if (it != s.end() && it->second.first == a->value &&
+            it->second.second == a->size) {
+          if (mark)
+            redundant_.insert(&op);
+          return;
+        }
+        forget(s, a->root, a->off, a->size);
+        s[key] = {a->value, a->size};
+        return;
+      }
+      case Access::Load:
+        s[key] = {a->value, a->size};
+        return;
+      case Access::Call:
+        forget(s, a->root, a->off, a->size);
+        return;
+      }
+    }
+    if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+      Contents t = s;
+      analyse(*branch.thenBlock(), t, mark);
+      Contents e = s;
+      if (branch.elseBlock())
+        analyse(*branch.elseBlock(), e, mark);
+      Contents out;
+      for (auto &[key, held] : t) {
+        auto it = e.find(key);
+        if (it == e.end() || it->second.second != held.second)
+          continue;
+        if (it->second.first == held.first) {
+          out[key] = held;
+          continue;
+        }
+        if (!branch.elseBlock())
+          continue;
+        for (unsigned r = 0; r < branch.getNumResults(); ++r)
+          if (branch.thenYield().getOperand(r) == held.first &&
+              branch.elseYield().getOperand(r) == it->second.first) {
+            out[key] = {branch.getResult(r), held.second};
+            break;
+          }
+      }
+      s = std::move(out);
+      return;
+    }
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+      // What the slots hold on entry to the body, assumed and checked
+      // against what they hold at its end until nothing changes.
+      Contents assumed;
+      for (auto &[key, held] : s) {
+        Value v = held.first;
+        for (unsigned i = 0; i < loop.getNumRegionIterArgs(); ++i)
+          if (loop.getInitArgs()[i] == v) {
+            v = loop.getRegionIterArgs()[i];
+            break;
+          }
+        assumed[key] = {v, held.second};
+      }
+      auto yield = loop.getBody()->getTerminator();
+      bool settled = false;
+      for (int round = 0; round < 8 && !settled; ++round) {
+        Contents end = assumed;
+        analyse(*loop.getBody(), end, /*mark=*/false);
+        Contents next;
+        for (auto &[key, held] : assumed) {
+          auto it = end.find(key);
+          if (it == end.end() || it->second.second != held.second)
+            continue;
+          Value expected = held.first;
+          if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(expected);
+              arg && arg.getOwner() == loop.getBody() && arg.getArgNumber() > 0)
+            expected = yield->getOperand(arg.getArgNumber() - 1);
+          if (it->second.first == expected)
+            next[key] = held;
+        }
+        settled = next.size() == assumed.size();
+        assumed = std::move(next);
+      }
+      if (!settled)
+        assumed.clear();
+      Contents body = assumed;
+      analyse(*loop.getBody(), body, mark);
+      s.clear();
+      for (auto &[key, held] : assumed) {
+        Value v = held.first;
+        if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v);
+            arg && arg.getOwner() == loop.getBody() && arg.getArgNumber() > 0)
+          v = loop.getResult(arg.getArgNumber() - 1);
+        s[key] = {v, held.second};
+      }
+      return;
+    }
+    if (op.getNumRegions() == 0 || !touches(op))
+      return;
+    // Any other region, such as a `scf.while`: each block on its own.
+    for (mlir::Region &region : op.getRegions())
+      for (mlir::Block &inner : region) {
+        Contents fresh;
+        analyse(inner, fresh, mark);
+      }
+    s.clear();
+  }
+};
+
+} // namespace
+
+ThreadedArgs collectThreaded(mlir::ModuleOp module) {
+  ThreadedArgs out;
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    llvm::SmallVector<unsigned> at;
+    for (unsigned i = 0; i < f.getNumArguments(); ++i)
+      if (f.getArgAttr(i, "pia.threaded"))
+        at.push_back(i);
+    if (!at.empty())
+      out[f.getOperation()] = std::move(at);
+  }
+  return out;
+}
+
+llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int>>
+passByReference(mlir::ModuleOp module, const ThreadedArgs &threaded,
+                const llvm::StringSet<> &fixed) {
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int>> moved;
+  Rewriter(module).run(threaded, fixed, moved);
+  return moved;
+}
+
+} // namespace pia::codegen
