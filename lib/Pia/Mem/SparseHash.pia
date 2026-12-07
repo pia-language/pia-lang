@@ -2907,26 +2907,30 @@ let room (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : typ
            | Err _ -> true)
 = let nb : mutable usize = m.buckets in
   let failed : mutable bool = false in
-  for tries in 0 .. 48
-    invariant valid m && lent m && owns m && m.len = old m.len
+  let fit : mutable bool = false in
+  let tries : mutable usize = 0 in
+  (* Stops at the first probe that finds a slot under three quarters'
+     load, so an insert that does not grow probes once here (#1028). *)
+  while failed = false && fit = false && tries < 48
+    invariant valid m && lent m && owns m && m.len = old m.len && tries <= 48
     invariant 0 < m.buckets && m.buckets <= nb && nb <= 1099511627776
     invariant forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    decreases 48 - tries
   do
-    (if failed then ()
-     else
-       (let p = probe m.t.kl.slot m.t.bl.slot m.t.il.slot m.buckets x in
-        if p < 64 * len m.t.bl.slot && (m.len + 1) * 4 <= m.buckets * 3 then ()
-        else if nb > 549755813888 then failed <- true
-        else
-          (nb <- 2 * nb;
-           match rebuild m nb m.t.sb.sp.n with
-           | Ok b -> (if b then () else failed <- true)
-           | Err _ ->
-             (if m.t.sb.sp.n > 4194304 then failed <- true
-              else
-                (match rebuild m nb (2 * m.t.sb.sp.n) with
-                 | Ok b -> (if b then () else failed <- true)
-                 | Err _ -> failed <- true)))))
+    (let p = probe m.t.kl.slot m.t.bl.slot m.t.il.slot m.buckets x in
+     (if p < 64 * len m.t.bl.slot && (m.len + 1) * 4 <= m.buckets * 3 then fit <- true
+      else if nb > 549755813888 then failed <- true
+      else
+        (nb <- 2 * nb;
+         match rebuild m nb m.t.sb.sp.n with
+         | Ok b -> (if b then () else failed <- true)
+         | Err _ ->
+           (if m.t.sb.sp.n > 4194304 then failed <- true
+            else
+              (match rebuild m nb (2 * m.t.sb.sp.n) with
+               | Ok b -> (if b then () else failed <- true)
+               | Err _ -> failed <- true))));
+     tries <- tries + 1)
   done;
   if failed then Err OutOfMemory
   else
@@ -2964,7 +2968,9 @@ let insert (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : t
   else
     ((if p < 64 * len m.t.bl.slot then (laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot) else ());
      keyed_none m.t.kl.slot m.t.bl.slot m.t.il.slot x;
-     let q = room m x? in
+     (* p is already x's empty slot unless the table must grow (#1028). *)
+     let got : result usize Pia.Mem.Alloc.oom = if p < 64 * len m.t.bl.slot && (m.len + 1) * 4 <= m.buckets * 3 then Ok p else room m x in
+     let q = got? in
      match land m q x y with
      | Ok -> Ok ({ at = q; found = true }, true)
      | Err e ->
