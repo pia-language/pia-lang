@@ -29,19 +29,23 @@ Two compiler limits rule out the other ways for a box to reach a shared heap. A 
 
 A function's **footprint**, the states it reads and writes, is inferred and printed in its canonical interface (`piac --emit=interface`). An importer's call threads exactly those states, so an importer's goals mention another module's state only through the contracts that module exported.
 
-### 2. Generic state: one instance per type
+### 2. State that belongs to a type: statics
 
-A state may take type parameters:
+Dean (2026-12-07): "This might be showing that we need the same concept as `static` member variables in C++, where it's associated with the concrete type instead of an instance." So state may belong to a type, as a C++ `static` data member belongs to its class. It is written with the type's name before its own, needs no new keyword, and may be declared only in the module that defines the type:
 
 ```ocaml
-let heap (t : type) : mutable Pia.Mem.Heap.typed t program
-  invariant Pia.Mem.Heap.ready (heap t)
-= Pia.Mem.Heap.vacant t
+\ in Pia.Mem.Heap, beside `let typed = let (t : type) (r : region) => type { ... }`
+let typed.default (t : type) : mutable typed t program
+  invariant ready (typed.default t)
+= vacant t
 ```
 
-There is one instance of `heap t` for each type `t` the program uses it at, as there is one instance of a generic function. Instances at different types are different states: `heap u8` and `heap node` share nothing, and a function's footprint names the instances it touches, so a proof about boxes of `node` never sees `heap u8`. Two instances of one type in two images are one state: the instance is emitted once per image as a weak symbol keyed by its mangled name and the type's layout hash ([ADR 0030](0030-published-object-layouts.md)), and the linker keeps one.
+- **A static of a generic type is one per instance**, as `template <class T> struct typed { static typed default_; };` is one `default_` per `T`. There is one `typed.default t` for each type `t` the program uses it at. Instances at different types are different states: `typed.default u8` and `typed.default node` share nothing, and a function's footprint names the instances it touches, so a proof about boxes of `node` never sees `typed.default u8`.
+- **A static of a concrete type is one state**, such as `let node.pool : mutable Pia.Mem.Pool.pool node program ...` in the module that defines `node`.
+- **Statics are module state** in every other way (section 1): private unless the type's interface lists them, exported only as `fixed`, written only by the defining module's functions, and threaded through the functions whose footprints name them. An interface lists a static beside its type, so importers see `Pia.Mem.Heap.typed.default t` with its published invariant.
+- **One instance per program.** Two images that use `typed.default node` share one state: the instance is emitted once per image as a weak symbol keyed by its mangled name and the type's layout hash ([ADR 0030](0030-published-object-layouts.md)), and the linker keeps one.
 
-Distinct types ([ADR 0064](0064-distinct-types.md)) are different types, so `type handle = u64` gets its own heap. That is how a program gives boxes of one kind of value a heap of their own, with its own facts, without naming an allocator.
+Distinct types ([ADR 0064](0064-distinct-types.md)) are different types, so `type handle = u64` gets its own `typed.default handle`. A type can also choose its boxes' allocator itself (section 6).
 
 ### 3. The `program` region
 
@@ -91,17 +95,18 @@ State whose initial value is not a constant gets it from the module's `@init`, w
 
 ### 6. `box t` on its type's heap
 
-`Pia.Mem.Box` declares the state of section 2, and `box t` takes its slot from `heap t`:
+`box t` takes its slot from `Pia.Mem.Heap.typed.default t`, the static of section 2, through the functions `Pia.Mem.Heap` exports for it (`take_default`, `give_default`), since only Heap writes its statics:
 
-- `box t` is one lease, one pointer at run time, with the spec-only `full` state. It has no region parameter and no allocator field, since its allocator is `heap t`.
-- `make v : result (box t) oom` takes one slot from `heap t`. `drop`, `free` and the drops through a `box c`'s descriptor give it back. A box's drop requires it full, as today.
-- `ok b` says `b`'s lease is live in `heap t` and owned by it. Box's own functions keep the heap's invariant, which no importer can break because importers cannot write the state.
-- The interface exports `heap t` as `fixed`, with its invariant and its spec views (`blocks`, `spans`, `closing`), so a program can state and prove facts about the heap of one type: that every box of `node` it made was given back, or a cost bound in `closing (heap node)` ([ADR 0062](0062-cost-bounds-in-contracts.md)).
+- `box t` is one lease, one pointer at run time, with the spec-only `full` state. It has no region parameter and no allocator field, since its allocator is a static.
+- `make v : result (box t) oom` takes one slot from `typed.default t`. `drop`, `free` and the drops through a `box c`'s descriptor give it back. A box's drop requires it full, as today.
+- `ok b` says `b`'s lease is live in `typed.default t` and owned by it. Heap's `take_default` and `give_default` keep the heap's invariant, which nothing else can break because only Heap writes its statics.
+- The interface exports `typed.default t` as `fixed`, with its invariant and its spec views (`blocks`, `spans`, `closing`), so a program can state and prove facts about the heap of one type: that every box of `node` it made was given back, or a cost bound in `closing (typed.default node)` ([ADR 0062](0062-cost-bounds-in-contracts.md)).
+- **A type may choose its boxes' allocator.** The module that defines `node` may give it a static allocator of any `Freeing` kind, such as a pool sized for `node`, and an instance of `Pia.Mem.Box.Home node` whose `take` and `give` are its own functions over that static. Then `box node` takes its slots there instead of from `typed.default node`: Box's functions are overloaded on `Home t` ([ADR 0034](0034-concepts-and-overload-resolution.md)), and the more constrained overload wins. Writes still go only through the module that owns the static, as section 1 requires, and the instance's contracts are what Box's proofs see.
 - A box over an explicit allocator stays available and owns it, as a `vec` owns its own: `make_in m v : result (owned_box t a r) oom` takes `m : moved a` where `Pia.Mem.Pool.Freeing a t r`, and its drop gives the slot back and closes `m`. The never-freeing `Allocator` form goes.
 
 ### 7. The other containers
 
-`vec`, the hash maps and sets, and the ordered maps already own their allocator. A constructor that names none, such as `Vec.empty t`, uses a `Freeing` instance that forwards to `heap t` in `Pia.Mem.Heap`'s own state, so containers and boxes of one element type share one heap, as ADR 0100 section 9 says. A constructor that names an allocator is unchanged.
+`vec`, the hash maps and sets, and the ordered maps already own their allocator. A constructor that names none, such as `Vec.empty t`, uses the same static through `take_default` and `give_default`, so containers and boxes of one element type share one heap, as ADR 0100 section 9 says. A constructor that names an allocator is unchanged.
 
 ### 8. Tasks
 
@@ -109,6 +114,7 @@ The heap is for one thread (ADR 0100). A state used by a task belongs to that ta
 
 ### 9. Checklist
 
+- **Fewer keywords.** Statics take no keyword: the type's name before the static's says what it belongs to.
 - **Strongest guarantee by default.** Free spans go back to the system by default, and the counters are proved exact. Every box frees its slot, into the heap that made it, proved by `type_id` owners. The heap's invariant is proved at every function that touches it, and importers cannot write it. Init order stays a proof goal. Nothing is trusted that is not trusted today (`mmap` in `Pia.Sys.Pages`).
 - **No version numbers in plans.** Everything here is in 0.2.0, the release being cut, by Dean's decision of 2026-12-07.
 - **Deferred steps.** Default heaps shared between tasks (section 8) are left to the per-task caches of ADR 0100. What ships without them: concurrent tasks that box the same type at once need `make_in`. The default heap still frees, so no abstraction is weaker than its name. `Pia.Dyn` (#103, #104) stays where ADR 0033 put it; generic state instances loaded by `Pia.Dyn.open` follow it there.
@@ -118,13 +124,13 @@ The heap is for one thread (ADR 0100). A state used by a task belongs to that ta
 ## Steps
 
 1. **Module state in `piac`**: `let s : mutable t invariant P = e` with constant initial values, the implicit `inout` threading of the REPL, footprints in interfaces, `fixed` exports and published invariants (ADR 0039 section 7; #101 in part). Tests: `tests/verify/module_state.pia`, an importer in `tests/std`, errors for an importer's write and a broken invariant.
-2. **Generic state and the `program` region** (sections 2 and 3): one weak instance per type, footprints per instance, the link check. Tests: two types' heaps apart in one proof, two images sharing an instance.
+2. **Statics and the `program` region** (sections 2 and 3): `type.name` declarations in the type's module, one weak instance per type of a generic type's static, footprints per instance, the link check. Tests: two types' heaps apart in one proof, two images sharing an instance.
 3. **`@init`, `initialised M` and the order** (#101), then **`__pia_init`, the launch and the drops at exit** (#102), as ADR 0033 decided.
 4. **`Heap.vacant` and `type_id`** (section 4), with tests that a vacant heap maps on first take and closes cleanly.
 5. **Reclaim** (section 4a): release retired spans past the warm budget, tier 0 by page, `trim`, and unmapping a tier with no live block while the heap runs. Tests: a run that boxes and drops a million values ends with no more committed memory than the warm budget; the budget measured on the benchmarks, with build times.
 6. **Counters** (section 4b), proved exact against the `Blocks` theory, with their cost on the micro benchmarks.
 7. **`Pia.Rt.Mem`** (section 4c): `heaps`, `stats`, `trim`, `PIA_HEAP_STATS`, `pia heaps` for gdb and lldb, and `:heaps` in the REPL. Test: a run that pins spans with one live block each shows them in the lowest occupancy bucket.
-8. **`box t` on `heap t`** (section 6): `make`, `drop`, `free`, the `box c` descriptor's drop, `make_in`, cost bounds, and a migration rule (`box-takes-type-heap`) that drops the region and allocator arguments of `box t r` and `make`.
+8. **`box t` on `typed.default t`** (section 6): `make`, `drop`, `free`, the `box c` descriptor's drop, `Home t`, `make_in`, cost bounds, and a migration rule (`box-takes-type-heap`) that drops the region and allocator arguments of `box t r` and `make`.
 9. **Containers' default constructors** on the type heap (section 7).
 10. **Docs and skills**: `docs/tour.md` (state, `box`), `docs/library.md`, `docs/init.md` status, `docs/features.md`, `pia-language`, `pia-porting` (static locals and `static` pools map to state).
 
