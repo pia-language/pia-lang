@@ -1927,18 +1927,22 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
            | Err _ -> true)
 = let nb : mutable usize = m.buckets in
   let failed : mutable bool = false in
-  for tries in 0 .. 48
-    invariant valid m && m.len = old m.len && 0 < m.buckets && m.buckets <= nb && nb <= 1099511627776
+  let fit : mutable bool = false in
+  let tries : mutable usize = 0 in
+  (* Stops at the first probe that finds a slot under three quarters'
+     load, so an insert that does not grow probes once here (#1028). *)
+  while failed = false && fit = false && tries < 48
+    invariant valid m && m.len = old m.len && 0 < m.buckets && m.buckets <= nb && nb <= 1099511627776 && tries <= 48
     invariant forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
+    decreases 48 - tries
   do
-    (if failed then ()
-     else
-       (let p = probe m.keys.slot m.tags.slot m.buckets x in
-        if p < len m.keys.slot && (m.len + 1) * 4 <= m.buckets * 3 then ()
-        else if nb > 549755813888 then failed <- true
-        else
-          (nb <- 2 * nb;
-           if widen m nb then () else failed <- true)))
+    (let p = probe m.keys.slot m.tags.slot m.buckets x in
+     (if p < len m.keys.slot && (m.len + 1) * 4 <= m.buckets * 3 then fit <- true
+      else if nb > 549755813888 then failed <- true
+      else
+        (nb <- 2 * nb;
+         if widen m nb then () else failed <- true));
+     tries <- tries + 1)
   done;
   if failed then Err OutOfMemory
   else
@@ -1964,7 +1968,9 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (stored_by m.keys.slot m.tags.slot p; Ok ({ at = p; found = true }, false))
   else
     (stored_none m.keys.slot m.tags.slot x;
-     let q = room m x? in
+     (* p is already x's empty slot unless the table must grow (#1028). *)
+     let got : result usize Pia.Mem.Alloc.oom = if p < len m.keys.slot && (m.len + 1) * 4 <= m.buckets * 3 then Ok p else room m x in
+     let q = got? in
      let ks = m.keys.slot in
      let vs = m.vals.slot in
      let gs = m.tags.slot in
@@ -2261,9 +2267,14 @@ let entry (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (assert (at_key m.keys.slot m.tags.slot p x); Ok { at = p; found = true })
   else
     (stored_none m.keys.slot m.tags.slot x;
-     let q = room m x? in
-     assert (vacant m.keys.slot m.tags.slot m.buckets m.len q x);
-     Ok { at = q; found = false })
+     (* p is already x's empty slot unless the table must grow (#1028). *)
+     if p < len m.keys.slot && (m.len + 1) * 4 <= m.buckets * 3 then
+       (assert (vacant m.keys.slot m.tags.slot m.buckets m.len p x);
+        Ok { at = p; found = false })
+     else
+       (let q = room m x? in
+        assert (vacant m.keys.slot m.tags.slot m.buckets m.len q x);
+        Ok { at = q; found = false }))
 
 (* Writes y as x's value at the place entry or insert found or made: x's
    slot when it is full, which is how an insert's spot is always left. *)
@@ -2963,18 +2974,22 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
            | Err _ -> true)
 = let nb : mutable usize = s.buckets in
   let failed : mutable bool = false in
-  for tries in 0 .. 48
-    invariant valid s && s.len = old s.len && 0 < s.buckets && s.buckets <= nb && nb <= 1099511627776
+  let fit : mutable bool = false in
+  let tries : mutable usize = 0 in
+  (* Stops at the first probe that finds a slot under three quarters'
+     load, so an insert that does not grow probes once here (#1028). *)
+  while failed = false && fit = false && tries < 48
+    invariant valid s && s.len = old s.len && 0 < s.buckets && s.buckets <= nb && nb <= 1099511627776 && tries <= 48
     invariant forall (z : k). stored s.keys.slot s.tags.slot z = stored (old s.keys.slot) (old s.tags.slot) z
+    decreases 48 - tries
   do
-    (if failed then ()
-     else
-       (let p = probe s.keys.slot s.tags.slot s.buckets x in
-        if p < len s.keys.slot && (s.len + 1) * 4 <= s.buckets * 3 then ()
-        else if nb > 549755813888 then failed <- true
-        else
-          (nb <- 2 * nb;
-           if widen s nb then () else failed <- true)))
+    (let p = probe s.keys.slot s.tags.slot s.buckets x in
+     (if p < len s.keys.slot && (s.len + 1) * 4 <= s.buckets * 3 then fit <- true
+      else if nb > 549755813888 then failed <- true
+      else
+        (nb <- 2 * nb;
+         if widen s nb then () else failed <- true));
+     tries <- tries + 1)
   done;
   if failed then Err OutOfMemory
   else
@@ -2998,7 +3013,9 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
   if p < len s.keys.slot && s.tags.slot.[p] <> 0 then (stored_by s.keys.slot s.tags.slot p; Ok false)
   else
     (stored_none s.keys.slot s.tags.slot x;
-     let q = room s x? in
+     (* p is already x's empty slot unless the table must grow (#1028). *)
+     let got : result usize Pia.Mem.Alloc.oom = if p < len s.keys.slot && (s.len + 1) * 4 <= s.buckets * 3 then Ok p else room s x in
+     let q = got? in
      let ks = s.keys.slot in
      let gs = s.tags.slot in
      fill_key_kept ks gs s.buckets q x s.galloc s.tags.i;
