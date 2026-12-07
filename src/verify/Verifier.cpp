@@ -94,6 +94,7 @@ using solve::canIntBlast;
 using solve::coreAxioms;
 using solve::goalHash;
 using solve::keyed;
+using solve::kTheoryCheckRlimit;
 using solve::kTrackedTimeoutMs;
 using solve::rlimitCount;
 using solve::scriptOf;
@@ -8245,7 +8246,15 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       z3::context ctx;
       z3::params p(ctx);
       p.set("timeout", options.timeoutMs);
-      if (options.rlimit) p.set("rlimit", options.rlimit);
+      // Z3's model search over quantified axioms does not always stop at
+      // the timeout: an axiom over a u8, `scaled k = 2 * k`, ran for good
+      // (#1027). A budget of its own stops it, as a probe's does, and the
+      // check is reported unchecked: piac's own rlimit is a goal's, far
+      // more than a witness of consistent axioms takes.
+      unsigned budget = kTheoryCheckRlimit;
+      if (options.rlimit)
+        budget = std::min(budget, options.rlimit);
+      p.set("rlimit", budget);
       std::optional<z3::solver> made;
       try {
         made.emplace(solverFor(ctx, strategyOf(first)));

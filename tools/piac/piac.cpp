@@ -910,7 +910,10 @@ void printTrustReport(
     ++n;
   }
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
-    if (auto sym = f->getAttrOfType<mlir::StringAttr>("pia.extern")) {
+    // A foreign model's extern has no contract of its own: the theory's
+    // axioms are its contract, and each is listed below.
+    if (auto sym = f->getAttrOfType<mlir::StringAttr>("pia.extern");
+        sym && !f->hasAttr("pia.model")) {
       os << pia::verify::formatLoc(f.getLoc())
          << ": trusted: the contract of the foreign function '"
          << f.getSymName().str() << "' (C symbol '" << sym.getValue().str()
@@ -972,8 +975,15 @@ void printTrustReport(
       theory = t.getValue().str();
     std::string name = f.getSymName().str();
     trustedAxioms.insert(name);
-    os << pia::verify::formatLoc(f.getLoc()) << ": trusted: the axiom '"
-       << name << "', since the theory '" << theory << "' has no model\n";
+    os << pia::verify::formatLoc(f.getLoc()) << ": trusted: the axiom '" << name
+       << "', since the theory '" << theory << "' has ";
+    // A foreign model's C is tested against the axioms by `G.laws`, which
+    // is evidence, never a proof (ADR 0102, section 6).
+    if (auto m = f->getAttrOfType<mlir::StringAttr>("pia.foreign_model"))
+      os << "a foreign model, '" << m.getValue().str()
+         << "', whose laws are run, not proved\n";
+    else
+      os << "no model\n";
     if (why) usedBy(name);
     ++n;
   }
