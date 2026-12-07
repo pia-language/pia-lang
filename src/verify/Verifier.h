@@ -193,6 +193,10 @@ struct Stats {
   // showed cannot run, and Z3's resource count.
   unsigned probes = 0, deadArms = 0;
   unsigned long long probeCost = 0;
+  // Access probes (#807): those asked, the pairs of accesses they showed
+  // never meet, and Z3's resource count.
+  unsigned accessProbes = 0, disjointPairs = 0;
+  unsigned long long accessCost = 0;
   // Narrowing the trusted class (#758): the goals solved again, tracked,
   // those whose core was found, and Z3's resource count.
   unsigned trustCores = 0, trustNarrowed = 0;

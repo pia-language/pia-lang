@@ -30,6 +30,7 @@
 #include "pia-solve/Signature.h"
 #include "sema/Sema.h"
 #include "transforms/ScalarizeRecords.h"
+#include "verify/Accesses.h"
 #include "verify/GoalFile.h"
 #include "verify/Presburger.h"
 #include "verify/Solve.h"
@@ -7534,6 +7535,168 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
                 mlir::DenseI64ArrayAttr::get(module.getContext(), arms));
 }
 
+// Whether a probe's query rests only on what the module proves: no
+// `assume`, no theory axiom, and no contract of an extern or of a lowering
+// not proved (#685, #807).
+bool restsOnProofs(mlir::ModuleOp module, const Query &q) {
+  if (q.smtlib.empty() || !q.reached || !q.assumes.empty() || !q.axioms.empty())
+    return false;
+  for (const std::string &c : q.contracts) {
+    auto f = module.lookupSymbol<mlir::func::FuncOp>(c);
+    if (!f || f->hasAttr("pia.extern") ||
+        (f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
+      return false;
+  }
+  return true;
+}
+
+// Runs `work(k)` for k below `n` on --jobs threads, as probeArms does.
+void onThreads(mlir::ModuleOp module, const Options &options, size_t n,
+               llvm::function_ref<void(size_t)> work) {
+  unsigned threads = options.jobs
+                         ? options.jobs
+                         : std::max(1u, std::thread::hardware_concurrency());
+  // The MLIR context's uniquers lock only when it is multi-threaded.
+  if (!module.getContext()->isMultithreadingEnabled())
+    threads = 1;
+  threads = std::min<size_t>(threads, n);
+  if (threads > 1)
+    module->walk([](mlir::Block *block) { block->recomputeOpOrder(); });
+  std::atomic<size_t> next{0};
+  auto worker = [&] {
+    for (size_t k; (k = next.fetch_add(1)) < n;)
+      work(k);
+  };
+  std::vector<std::thread> pool;
+  for (unsigned t = 1; t < threads; ++t)
+    pool.emplace_back(worker);
+  worker();
+  for (std::thread &t : pool)
+    t.join();
+}
+
+// Solves the access probes (#807, verify/Accesses.h): for each pair of
+// accesses of one buffer, whether any iteration of one can touch the
+// element any iteration of the other touches. A probe holds when every
+// goal of its function is proved, by the Presburger stage and then Z3 on
+// a probe's budget, from the function's `requires` and the loops' bounds
+// alone, with nothing trusted. Each pair that holds is listed on its
+// function as `pia.disjoint`, with the probe's goal ids, for codegen's
+// `disjoint` fact; the probe functions are then erased. Like the arm
+// probes, these are asked only by a build that optimises, and are not
+// outcomes: one that fails costs a fact, never an error.
+// What each goal of an access probe may spend in Z3. Disjoint rows of a
+// matrix, `i * n + j` against `k * n + j` with `k < i`, cost about 70,000
+// by int-blasting; an overlap that is real can spend it all, at most once
+// per goal and 16 probes per function (raiseAccessProbes).
+constexpr unsigned kAccessProbeBudget = 200'000;
+
+void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
+  std::vector<AccessProbe> probes = raiseAccessProbes(module);
+  if (probes.empty())
+    return;
+  mlir::SymbolTable symbols(module);
+  std::vector<unsigned> widths;
+  for (const AccessProbe &p : probes)
+    widths.push_back(encodingWidth(module, p.probe, &symbols));
+  struct Result {
+    bool proved = false;
+    size_t goals = 0;
+    bool smt = false;
+    unsigned long long cost = 0;
+  };
+  std::vector<Result> results(probes.size());
+  onThreads(module, options, probes.size(), [&](size_t k) {
+    const AccessProbe &p = probes[k];
+    Result &res = results[k];
+    std::vector<Goal> goals;
+    buildQuery(module, p.probe, widths[k], -1, goals);
+    if (goals.empty())
+      return;
+    for (const Goal &g : goals)
+      if (g.skipped || g.probeArm >= 0)
+        return;
+    for (size_t i = 0; i < goals.size(); ++i) {
+      if (goals[i].byIntervals)
+        continue;
+      std::vector<Goal> unused;
+      Query q = buildQuery(module, p.probe, widths[k], static_cast<int>(i),
+                           unused, false, false, options.presburger);
+      if (!restsOnProofs(module, q))
+        return;
+      bool proved = q.fpl.kind == presburger::Result::Kind::Proved ||
+                    (q.fplProblem && presburger::solve(*q.fplProblem).kind ==
+                                         presburger::Result::Kind::Proved);
+      // An index is often a product of a loop variable and a parameter,
+      // `i * n + j`, so a quantifier-free probe goes to Z3's int-blasting
+      // solver (ADR 0066), as a goal does, before the bit-blaster.
+      std::string script = scriptOf(q.smtlib);
+      bool blast = options.intBlast && canIntBlast(script);
+      for (int attempt = blast ? 0 : 1; !proved && attempt < 2; ++attempt) {
+        z3::context ctx;
+        z3::params prm(ctx);
+        prm.set("timeout", options.timeoutMs);
+        unsigned budget = kAccessProbeBudget;
+        if (options.rlimit)
+          budget = std::min(budget, options.rlimit);
+        prm.set("rlimit", budget);
+        z3::solver s =
+            attempt == 0
+                ? (z3::tactic(ctx, "ackermannize_bv") & z3::tactic(ctx, "smt"))
+                      .mk_solver()
+                : z3::solver(ctx);
+        if (attempt == 0)
+          prm.set("smt.bv.solver", 2u);
+        s.set(prm);
+        try {
+          s.from_string(
+              (attempt == 0 ? solve::shiftsAsProducts(script) : script)
+                  .c_str());
+          unsigned long long before = rlimitCount(s);
+          z3::check_result r = s.check();
+          res.cost += rlimitCount(s) - before;
+          res.smt = true;
+          proved = r == z3::unsat;
+          // A model from int-blasting is a real overlap, since the
+          // translation is exact: the bit-blaster would find it again.
+          if (r == z3::sat)
+            break;
+        } catch (const z3::exception &) {
+        }
+      }
+      if (!proved)
+        return;
+    }
+    res.goals = goals.size();
+    res.proved = true;
+  });
+  mlir::Builder b(module.getContext());
+  for (size_t k = 0; k < probes.size(); ++k) {
+    AccessProbe &p = probes[k];
+    const Result &res = results[k];
+    ++st.accessProbes;
+    st.accessCost += res.cost;
+    if (res.proved) {
+      ++st.disjointPairs;
+      llvm::SmallVector<mlir::Attribute> ids;
+      for (size_t i = 0; i < res.goals; ++i)
+        ids.push_back(
+            b.getStringAttr(p.probe.getSymName() + "/" + llvm::Twine(i)));
+      llvm::SmallVector<mlir::Attribute> pairs;
+      if (auto old = p.fn->getAttrOfType<mlir::ArrayAttr>(kDisjoint))
+        pairs.append(old.begin(), old.end());
+      pairs.push_back(b.getDictionaryAttr(
+          {b.getNamedAttr("a", b.getI64IntegerAttr(p.a)),
+           b.getNamedAttr("b", b.getI64IntegerAttr(p.b)),
+           b.getNamedAttr("goals", b.getArrayAttr(ids)),
+           b.getNamedAttr("engine",
+                          b.getStringAttr(res.smt ? "smt" : "presburger"))}));
+      p.fn->setAttr(kDisjoint, b.getArrayAttr(pairs));
+    }
+    p.probe.erase();
+  }
+}
+
 // `--check-vacuity` (ADR 0036, step 7): a goal proved with a trusted
 // axiom or an `assume` is solved again with its hypotheses only, without
 // the negated goal. If they are unsatisfiable on their own, the goal was
@@ -8697,6 +8860,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   if (options.checkVacuity) checkVacuity(module, proofs, outcomes, opOf, options, st);
   probeArms(module, probes, options, st);
   module->removeAttr(kProbeArms);
+  // The same builds ask which accesses never meet (#807).
+  if (options.probeArms)
+    probeAccesses(module, options, st);
   // Per op: whether every goal it raises holds, and how.
   // The strongest engine an op's goals needed: intervals, then Presburger,
   // then SMT (ADR 0020).

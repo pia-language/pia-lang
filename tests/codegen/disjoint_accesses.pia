@@ -1,0 +1,94 @@
+(* Accesses of one buffer proved never to meet (#807). For each pair of
+   loads and stores of a buffer, one of them a store, the verifier asks
+   whether any iteration of one can touch an element any iteration of the
+   other touches, from the function's `requires` and the loops' bounds, by
+   the Presburger stage and then Z3 (verify/Accesses.h). Each pair it
+   shows apart becomes a `disjoint` fact, and codegen gives each access its
+   own alias scope and the `noalias` scopes of those it never meets, each
+   scope declared at the function's entry so that it holds for one call.
+
+   `eliminate` subtracts a multiple of row k from row i, `k < i`, so it
+   writes one row and reads another: LLVM vectorises it with no run-time
+   check that the two overlap (no `vector.memcheck`). `blend` allows
+   `k = i`, its rows may be one, the probe finds the overlap, and LLVM
+   checks at run time as before. `fold` adds the second part of a buffer
+   into the first, which the Presburger stage alone shows apart. `sweep`
+   calls `eliminate` for every k and every row below it, so a row written
+   by one call is read by a later one: inlined, each call declares its
+   scopes again, and disjoint_accesses_test.c checks every function
+   against C, bit for bit.
+// RUN: piac --emit=llvm --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 --verify-stats %s 2>%t.stats | FileCheck %s
+// RUN: FileCheck %s --check-prefix=STATS < %t.stats
+// RUN: piac --emit=llvm --target=arm64-apple-macosx14.0.0 --cpu=apple-m1 %s | FileCheck %s --check-prefix=NEON
+*)
+
+module Disjoint : Kernels
+
+interface Kernels @abi(c) = sig
+  let eliminate : (a : inout mutable [f32]) -> (n : usize) -> (k : usize) -> (i : usize) -> (f : f32) -> unit
+    requires n > 0 && k < i && i < n && len a = n * n
+  let blend : (a : inout mutable [f32]) -> (n : usize) -> (k : usize) -> (i : usize) -> (f : f32) -> unit
+    requires n > 0 && k <= i && i < n && len a = n * n
+  let fold : (a : inout mutable [f32]) -> (n : usize) -> (m : usize) -> unit
+    requires len a = n + m && m <= n
+  let sweep : (a : inout mutable [f32]) -> (n : usize) -> unit
+    requires n > 0 && len a = n * n
+end
+
+let eliminate (a : inout mutable [f32]) (n : usize) (k : usize) (i : usize) (f : f32) : unit
+= for j in 0 .. n
+    invariant len a = n * n
+  do
+    a.[i * n + j] <- a.[i * n + j] - f * a.[k * n + j]
+  done
+
+let blend (a : inout mutable [f32]) (n : usize) (k : usize) (i : usize) (f : f32) : unit
+= for j in 0 .. n
+    invariant len a = n * n
+  do
+    a.[i * n + j] <- a.[i * n + j] + f * a.[k * n + j]
+  done
+
+let fold (a : inout mutable [f32]) (n : usize) (m : usize) : unit
+= for j in 0 .. m
+    invariant len a = n + m && m <= n
+  do
+    a.[j] <- a.[j] + a.[n + j]
+  done
+
+let sweep (a : inout mutable [f32]) (n : usize) : unit
+= for k in 0 .. n
+    invariant len a = n * n
+  do
+    for i in k + 1 .. n
+      invariant len a = n * n
+    do
+      eliminate a n k i 0.5
+    done
+  done
+
+(* CHECK-LABEL: define void @"__pia$Disjoint$eliminate"(
+   CHECK: call void @llvm.experimental.noalias.scope.decl
+   CHECK-NOT: memcheck
+   CHECK: load <8 x float>{{.*}} !alias.scope
+   CHECK-NOT: found.conflict
+   CHECK: store <8 x float>{{.*}} !noalias
+   CHECK-LABEL: define void @"__pia$Disjoint$blend"(
+   CHECK-NOT: noalias.scope.decl
+   CHECK: vector.memcheck
+   CHECK-LABEL: define void @"__pia$Disjoint$fold"(
+   CHECK: call void @llvm.experimental.noalias.scope.decl
+   CHECK-NOT: memcheck
+   CHECK: store <8 x float>
+   CHECK-LABEL: define void @"__pia$Disjoint$sweep"(
+   CHECK: {{^}}.lr.ph
+   CHECK: call void @llvm.experimental.noalias.scope.decl
+
+   STATS: verify-stats-accesses: probes=3 disjoint=2
+
+   NEON-LABEL: define void @"__pia$Disjoint$eliminate"(
+   NEON-NOT: memcheck
+   NEON: <4 x float>
+   NEON-LABEL: define void @"__pia$Disjoint$blend"(
+   NEON: vector.memcheck
+*)

@@ -230,6 +230,11 @@ bool touchesFloat(Operation *op) {
 // What computed only an assume's condition goes too, since a length it
 // read would otherwise bind its buffer to the kernel.
 void dropAssumes(mlir::Block *body) {
+  // So do alias scope declarations (#807), which say nothing to the GPU.
+  llvm::SmallVector<mlir::LLVM::NoAliasScopeDeclOp> decls;
+  body->walk([&](mlir::LLVM::NoAliasScopeDeclOp d) { decls.push_back(d); });
+  for (mlir::LLVM::NoAliasScopeDeclOp d : decls)
+    d.erase();
   llvm::SmallVector<mlir::LLVM::AssumeOp> assumes;
   body->walk([&](mlir::LLVM::AssumeOp a) { assumes.push_back(a); });
   if (assumes.empty())
