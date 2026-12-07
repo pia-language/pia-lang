@@ -1,0 +1,20 @@
+(* Borrows the same linear name twice through an overloaded generic call.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let cell = let (t : type) => type { n : t } @linear
+
+let begin (t : type) (c : borrowed cell t) : usize = 0
+
+let begin (t : type) (a : borrowed cell t) (b : borrowed cell t) (op : u8) : usize
+= 0
+
+(* A generic candidate's modifiers are on its parameter nodes, and one
+   that takes another number of arguments cannot be chosen, so neither
+   moves `a`: `for x in a & a` over one borrowed set (#1063). *)
+let self (a : borrowed cell u16) : usize
+= begin a a 0
+
+(* Expected report.
+// CHECK: 0 failed, 0 skipped
+*)
