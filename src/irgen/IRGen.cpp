@@ -6787,9 +6787,8 @@ class Gen {
     // is left alone. The prelude's quote marks its `move`, so the name's
     // flags are not checked.
     if (const Node &f = *n.kids[0];
-        n.kids.size() == 3 && f.kind == NodeKind::Name &&
-        isRangeMove(f.text) && n.kids[1]->kind == NodeKind::Index &&
-        n.kids[1]->kids.size() == 2 &&
+        n.kids.size() == 3 && f.kind == NodeKind::Name && isRangeMove(f.text) &&
+        n.kids[1]->kind == NodeKind::Index && n.kids[1]->kids.size() == 2 &&
         n.kids[1]->kids[1]->kind == NodeKind::Range) {
       const Node &range = *n.kids[1]->kids[1];
       if (range.kids.size() != 2 || range.kids[0]->kind == NodeKind::None ||
