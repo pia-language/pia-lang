@@ -216,6 +216,7 @@ lit_tests(
         "//lib/Pia/Mem:Heap.pia",
         "//lib/Pia/Mem:Map.pia",
         "//lib/Pia/Mem:NodeHash.pia",
+        "//lib/Pia/Mem:NodeSparse.pia",
         "//lib/Pia/Mem:Pool.pia",
         "//lib/Pia/Mem:RbTree.pia",
         "//lib/Pia/Mem:RbLink.pia",

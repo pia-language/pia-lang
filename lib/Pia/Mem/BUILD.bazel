@@ -29,6 +29,7 @@ exports_files([
     "Heap.pia",
     "Map.pia",
     "NodeHash.pia",
+    "NodeSparse.pia",
     "Pool.pia",
     "RbTree.pia",
     "RbLink.pia",
