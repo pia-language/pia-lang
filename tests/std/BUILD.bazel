@@ -1060,6 +1060,39 @@ pia_binary(
     ],
 )
 
+# A flat hash map filled, erased down to ten keys and compacted (#1075):
+# hash_compact_run_test.c checks compact gives the table back to the
+# system, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "hash_compact_run",
+    src = "Inputs/hash_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "hash_compact_run_test",
+    srcs = [
+        "hash_compact_run_test.c",
+        ":hash_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 sh_test(
     name = "hash_map_run_test",
     srcs = ["map_run_test.sh"],
@@ -1097,6 +1130,39 @@ sh_test(
     args = ["$(rootpath :hash_map_large_run)"],
     data = [":hash_map_large_run"],
     size = "medium",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1075: compact gives a flat sparse map's table and slab back.
+# sparse_compact_run_test.c checks the process is charged for less after
+# it, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "sparse_compact_run",
+    src = "Inputs/sparse_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:sparse_hash",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "sparse_compact_run_test",
+    srcs = [
+        "sparse_compact_run_test.c",
+        ":sparse_compact_run",
+    ],
     target_compatible_with = PIA_TARGETS,
 )
 
