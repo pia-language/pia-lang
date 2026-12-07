@@ -2807,10 +2807,22 @@ class Gen {
         types_.replaceTypeScopes({});
     if (!sig.typeArgs.empty())
       types_.pushTypeScope(sig.typeArgs);
+    // The bound names what the callee's module sees, as its body does
+    // (genFunction): its own functions, and at an instance, the functions
+    // of the records' modules that meet its requirements, such as a
+    // concept's `closing` met by Pia.Mem.Heap.closing in an importer that
+    // names it only qualified.
+    AdlScope adl(adlModule_, sig.item ? fromModule(*sig.item) : "");
+    std::vector<Type> typeArgs;
+    for (const auto &[name, t] : sig.typeArgs)
+      typeArgs.push_back(t);
+    std::vector<std::string> outerModules =
+        std::exchange(argModules_, recordModules(typeArgs));
     const Node *savedCallee = calleeBound_;
     calleeBound_ = clause.kids[0].get();
     R v = genBound(*clause.kids[0]);
     calleeBound_ = savedCallee;
+    argModules_ = std::move(outerModules);
     types_.replaceTypeScopes(std::move(savedTypes));
     scopes_ = std::move(savedScopes);
     if (!v)
@@ -7627,6 +7639,11 @@ class Gen {
       pushScope();
       for (size_t i = 0; i < sig.params.size() && i < operands.size(); ++i)
         bind(sig.params[i].name, operands[i], sig.params[i].type, false);
+      // The calls that state the precondition are marked, so that an
+      // instance, whose concrete callee checks its own precondition, is
+      // still matched call for call against this proof.
+      mlir::Block *at = b_.getInsertionBlock();
+      mlir::Operation *before = at->empty() ? nullptr : &at->back();
       for (const syntax::NodePtr &c : sig.item->kids[2]->kids) {
         if (c->kind != NodeKind::Requires) continue;
         R p = genPredicate(*c->kids[0]);
@@ -7636,6 +7653,11 @@ class Gen {
         }
         create<contract::AssertOp>(loc(n), p->value);
       }
+      for (auto it = before ? std::next(before->getIterator()) : at->begin();
+           it != at->end(); ++it)
+        it->walk([&](mlir::func::CallOp c) {
+          c->setAttr("pia.requirement_pre", b_.getUnitAttr());
+        });
       popScope();
     }
     R out = emitCall(n, sig, operands);
