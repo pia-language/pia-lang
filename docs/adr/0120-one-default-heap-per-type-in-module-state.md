@@ -51,6 +51,40 @@ Distinct types ([ADR 0064](0064-distinct-types.md)) are different types, so `typ
 
 The initial value of a generic state must be a constant, so that no instance needs code at launch. `Pia.Mem.Heap.vacant t` is a heap that has mapped nothing: `ready`, with no live blocks and no spans, whose first `take` in each tier maps that tier's books and first span, as a grown tier does today. Its `owner` is the spec value `type_id t`, which differs for every two types, so a lease from `heap node` cannot be given to `heap u8`. `close` on a vacant heap unmaps nothing ([#945](https://github.com/pia-language/pia-lang/issues/945)'s rule already unmaps only what is mapped).
 
+### 4a. Free spans go back to the system
+
+Dean (2026-12-07): "what I want is a way to not pin too much memory. I want the free slabs to be reclaimed or unmapped." One heap per type multiplies the memory a program can pin: a span that one type freed is reused only by that type. So a heap gives memory back while it runs, not only at `close`:
+
+- **A span is the unit of reclaim.** When a span's last block is given back, the slab retires it to its idle list, as today. The heap then releases the idle span's pages to the system (`Pia.Sys.Pages.release`, `madvise`), so they stop counting against the process's resident memory. Tier 0's spans are 512 B, 32 to a 16 KiB page, so tier 0 counts idle spans per page and releases a page when all 32 of its spans are idle.
+- **A heap keeps a few spans warm.** Releasing on every retire would make a loop that boxes and drops one value pay a system call each time. Each tier keeps idle spans committed up to a budget, and releases the oldest beyond it. The budget's shape (a fixed count, a fraction of live bytes, or a decay over time) and its numbers are chosen by measurement with Pia.Bench and the hash map and B+ tree benchmarks, as CLAUDE.md asks of every threshold, not guessed here. `Heap.trim h` releases every idle span at once.
+- **Released, then unmapped.** Inside a tier, released pages stay mapped and reserved, which costs address space but no memory, and an idle span is reused before a new one. A tier with no live block is unmapped, memory and books, as `close` does today (#945); with this ADR a heap does that while it runs too, so a type whose boxes are all gone holds no memory and no mapping. Blocks over 128 MiB are mapped and unmapped on their own, as today (#1030).
+- **What is proved.** A released span has no live block (`Pia.Mem.Blocks`), so no lease views it. Its bytes are unknown after release, which the slab's books already allow, since a block's elements are written before they are read (ADR 0100, section 8b).
+
+### 4b. Counters for fragmentation
+
+Reclaiming spans leaves the failure that matters: a span held by one live block of 64 pins the whole span. Each heap keeps counters, exact and proved so, updated in `take`, `give` and reclaim, so a program can see when it is not freeing large blocks of memory:
+
+- **Bytes**: requested by callers, lent (rounded to a class), committed (spans in use or warm), released, mapped, and large blocks' bytes.
+- **Spans per tier and class**: in use, full, idle and warm, idle and released, and a histogram of occupancy (live blocks out of the span's blocks, in eighths). Spans in the lowest buckets are the ones fragmentation pins.
+- **Events**: takes, gives, retires, releases, unmaps, and the high-water marks of lent and committed bytes.
+
+The counters are real fields, not spec-only state, and the heap's invariant ties each to the `Blocks` theory and the slabs' books (lent bytes are the sum over live blocks, committed spans are the spans with a class and not released), so a counter cannot drift from the truth. Their cost is a few adds per `take` and `give`, measured on the gated micro benchmarks (ADR 0117), and their proof cost on the proof bench.
+
+### 4c. Inspecting heaps through the Pia runtime
+
+`Pia.Rt.Mem` is part of the Pia runtime, and only Pia programs have it:
+
+- `Pia.Rt.Mem.heaps ()` returns a snapshot of every default heap in the program: for each, its type's name and layout hash and the counters of section 4b. The linker's table of generic state instances (section 2) is what lets the runtime find them all, with no registration by hand.
+- `Pia.Rt.Mem.stats h` gives the same counters for one heap a program made itself, such as a container's explicit allocator.
+- `Pia.Rt.Mem.trim ()` runs `Heap.trim` on every default heap.
+- Reading a snapshot reads the heaps' state as `fixed`, so it never changes what a proof relies on, and its contract states each counter's meaning in terms of the heap's spec views.
+
+Around them, for diagnosis without changing the program:
+
+- `PIA_HEAP_STATS=exit` (or `=<seconds>`) makes the runtime print every default heap's counters at exit (or on that period) to standard error, one line per type, worst-pinned first.
+- A `pia heaps` command for gdb and lldb, beside ADR 0119's `pia fibres`, reads the same table from a live or crashed process.
+- The REPL's `:heaps` shows the session's heaps.
+
 ### 5. `@init`, the order and the launch (ADR 0033 as decided)
 
 State whose initial value is not a constant gets it from the module's `@init`, with the rules, the proved order, `__pia_init`, and the launch sequence of ADR 0033 and [docs/init.md](../init.md), unchanged. Generic instances need no init, by section 4, so the init order is a function of the program's modules alone, as ADR 0033 requires. At exit the runtime drops every state in reverse init order, and constant-initialised instances after them, in reverse order of their mangled names: a heap's drop is `close`, which unmaps it.
@@ -75,7 +109,7 @@ The heap is for one thread (ADR 0100). A state used by a task belongs to that ta
 
 ### 9. Checklist
 
-- **Strongest guarantee by default.** Every box frees its slot, into the heap that made it, proved by `type_id` owners. The heap's invariant is proved at every function that touches it, and importers cannot write it. Init order stays a proof goal. Nothing is trusted that is not trusted today (`mmap` in `Pia.Sys.Pages`).
+- **Strongest guarantee by default.** Free spans go back to the system by default, and the counters are proved exact. Every box frees its slot, into the heap that made it, proved by `type_id` owners. The heap's invariant is proved at every function that touches it, and importers cannot write it. Init order stays a proof goal. Nothing is trusted that is not trusted today (`mmap` in `Pia.Sys.Pages`).
 - **No version numbers in plans.** Everything here is in 0.2.0, the release being cut, by Dean's decision of 2026-12-07.
 - **Deferred steps.** Default heaps shared between tasks (section 8) are left to the per-task caches of ADR 0100. What ships without them: concurrent tasks that box the same type at once need `make_in`. The default heap still frees, so no abstraction is weaker than its name. `Pia.Dyn` (#103, #104) stays where ADR 0033 put it; generic state instances loaded by `Pia.Dyn.open` follow it there.
 - **No workarounds in public APIs.** `box t` loses its region and allocator parameters instead of gaining a stand-in. Each container still takes its allocator once, at construction, and the default is a state, not a parameter.
@@ -87,13 +121,17 @@ The heap is for one thread (ADR 0100). A state used by a task belongs to that ta
 2. **Generic state and the `program` region** (sections 2 and 3): one weak instance per type, footprints per instance, the link check. Tests: two types' heaps apart in one proof, two images sharing an instance.
 3. **`@init`, `initialised M` and the order** (#101), then **`__pia_init`, the launch and the drops at exit** (#102), as ADR 0033 decided.
 4. **`Heap.vacant` and `type_id`** (section 4), with tests that a vacant heap maps on first take and closes cleanly.
-5. **`box t` on `heap t`** (section 6): `make`, `drop`, `free`, the `box c` descriptor's drop, `make_in`, cost bounds, and a migration rule (`box-takes-type-heap`) that drops the region and allocator arguments of `box t r` and `make`.
-6. **Containers' default constructors** on the type heap (section 7).
-7. **Docs and skills**: `docs/tour.md` (state, `box`), `docs/library.md`, `docs/init.md` status, `docs/features.md`, `pia-language`, `pia-porting` (static locals and `static` pools map to state).
+5. **Reclaim** (section 4a): release retired spans past the warm budget, tier 0 by page, `trim`, and unmapping a tier with no live block while the heap runs. Tests: a run that boxes and drops a million values ends with no more committed memory than the warm budget; the budget measured on the benchmarks, with build times.
+6. **Counters** (section 4b), proved exact against the `Blocks` theory, with their cost on the micro benchmarks.
+7. **`Pia.Rt.Mem`** (section 4c): `heaps`, `stats`, `trim`, `PIA_HEAP_STATS`, `pia heaps` for gdb and lldb, and `:heaps` in the REPL. Test: a run that pins spans with one live block each shows them in the lowest occupancy bucket.
+8. **`box t` on `heap t`** (section 6): `make`, `drop`, `free`, the `box c` descriptor's drop, `make_in`, cost bounds, and a migration rule (`box-takes-type-heap`) that drops the region and allocator arguments of `box t r` and `make`.
+9. **Containers' default constructors** on the type heap (section 7).
+10. **Docs and skills**: `docs/tour.md` (state, `box`), `docs/library.md`, `docs/init.md` status, `docs/features.md`, `pia-language`, `pia-porting` (static locals and `static` pools map to state).
 
 ## Consequences
 
 - A box is one pointer, and frees.
+- A heap holds memory only for what it lends, a measured warm budget, and the spans fragmentation pins, and the runtime shows which types pin how much.
 - A program can prove facts about the heap of one type, and those facts are untouched by other types' boxes.
 - Module state arrives in compiled programs, which other library work has waited for: registries' neighbours, caches, and Pia.Rt's own state.
 - A proof that touches many types' boxes threads many states, one per type. That is the price of facts per type, and the footprint in the interface keeps it to the types a call really uses.
