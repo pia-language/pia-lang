@@ -1033,6 +1033,67 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Issue #1030: a flat hash map past the heap's largest size class, whose
+# tables over 128 MiB the heap maps on their own.
+pia_binary(
+    name = "hash_map_large_run",
+    src = "Inputs/hash_map_large_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "hash_map_large_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :hash_map_large_run)"],
+    data = [":hash_map_large_run"],
+    size = "medium",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "sparse_hash_large_run",
+    src = "Inputs/sparse_hash_large_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:sparse_hash",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "sparse_hash_large_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :sparse_hash_large_run)"],
+    data = [":sparse_hash_large_run"],
+    size = "medium",
+    target_compatible_with = PIA_TARGETS,
+)
+
 pia_binary(
     name = "node_hash_run",
     src = "Inputs/node_hash_run.pia",
