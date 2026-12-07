@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -121,6 +122,47 @@ std::optional<std::string> buildAndRun(llvm::StringRef dir,
   return printed ? (*printed)->getBuffer().str() : std::string();
 }
 
+// What a law_run's probes returned: `Stack.depth Stack.empty returned 0,
+// ...`, with a bool probe's 0 or 1 as false or true.
+std::string returned(const RunCase &c) {
+  llvm::SmallVector<llvm::StringRef> parts;
+  llvm::StringRef(c.observed).split(parts, ',');
+  std::string out;
+  for (size_t j = 0; j < c.probes.size(); ++j) {
+    std::string v = j < parts.size() ? parts[j].str() : "?";
+    if (c.probes[j].type.isBool)
+      v = v == "0" ? "false" : "true";
+    out += (j ? ", " : "") + c.probes[j].text +
+           (c.probes[j].type.isBool ? " is " : " returned ") + v;
+  }
+  return out;
+}
+
+// One law_run's line: whether the instance held of the foreign model.
+void reportLaw(const RunCase &c, const std::string &here, const std::string &at,
+               llvm::raw_ostream &out) {
+  std::string model = "the foreign model '" + c.model + "'";
+  if (c.verdict == "pass" || c.verdict == "pass-overflow") {
+    out << here << "passed: " << named(c) << " holds of " << model
+        << " at run time [";
+    if (!c.params.empty())
+      out << at << (c.probes.empty() ? "" : ": ");
+    out << returned(c) << "]\n";
+    return;
+  }
+  if (c.verdict == "overflow") {
+    out << here << "skipped: " << named(c)
+        << (c.params.empty() ? "" : " at " + at) << ": " << returned(c)
+        << ", and checking the law overflowed 128 bits or divided by zero, "
+           "so it decides nothing\n";
+    return;
+  }
+  out << here << "failed: " << named(c) << " does not hold of " << model;
+  if (!c.params.empty())
+    out << " at " << at;
+  out << ": " << returned(c) << "\n";
+}
+
 // Prints one line per case and the summary. Returns whether a case failed.
 bool report(const std::vector<RunCase> &cases, llvm::StringRef file,
             llvm::raw_ostream &out) {
@@ -138,6 +180,16 @@ bool report(const std::vector<RunCase> &cases, llvm::StringRef file,
       ++failed;
       out << here << "failed: " << named(c) << " did not return at " << at
           << ": the run stopped before it\n";
+      continue;
+    }
+    if (c.law()) {
+      if (c.verdict == "pass" || c.verdict == "pass-overflow")
+        ++passed;
+      else if (c.verdict == "overflow")
+        ++undecided;
+      else
+        ++failed;
+      reportLaw(c, here, at, out);
       continue;
     }
     if (c.verdict == "pass" || c.verdict == "pass-overflow") {
@@ -197,7 +249,10 @@ int run(std::vector<RunCase> &cases, const RunOptions &options,
           << c.function << "'";
       if (!c.overload.empty())
         out << " (" << c.overload << ")";
-      out << ": run at " << describe(c) << "\n";
+      out << ": run at " << describe(c);
+      if (c.law())
+        out << ": " << c.instance;
+      out << "\n";
     }
   bool runnable = false;
   for (const RunCase &c : cases)

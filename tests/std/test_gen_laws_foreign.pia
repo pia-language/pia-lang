@@ -1,0 +1,60 @@
+(* A theory's laws against a foreign model (ADR 0093, section 2; #766).
+   The model's spec functions are C, so its axioms cannot be proved: they
+   stay trusted, and the file needs no @trusted. `G.laws` writes each
+   instance as a run case, @case(law_run, T.axiom, k), over the sorts'
+   closed terms (a run needs values) and the edges of the other
+   parameters. piac --test compiles a caller for each call of the theory's
+   spec functions in an instance, which calls the model's extern, and the
+   harness checks the whole instance, hypotheses implying conclusion, on
+   what they returned. That is evidence, never a proof. An ordinary
+   --verify drops the run cases. test_gen_laws_foreign_cases_test runs the
+   harness against Inputs/test_gen_laws_foreign.c, whose push forgets to
+   count a push of 255.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Test/Gen.pia
+// RUN: piac --test --dump-cases --harness=%t/harness.c --test-object=%t/test.o --iface-path=%t %s | FileCheck %s
+// RUN: FileCheck --check-prefix=C %s < %t/harness.c
+// RUN: piac --verify --trust-report --iface-path=%t %s | FileCheck --check-prefix=PLAIN %s
+*)
+import Pia.Test.Gen.Gen as G
+
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec push : (s : stack) -> (x : u8) -> stack
+  let spec depth : (s : stack) -> u8
+  let axiom empty_depth ensures depth empty = 0
+  let axiom push_depth (s : stack) (x : u8)
+    requires depth s < 255
+    ensures depth (push s x) = depth s + 1
+end
+
+(* A stack is a C handle: an extern takes and returns integers. *)
+let model c_stack : Stack = struct
+  let sort stack = u64
+  let spec empty : u64 = extern "stack_empty"
+  let spec push (s : u64) (x : u8) : u64 = extern "stack_push"
+  let spec depth (s : u64) : u8 = extern "stack_depth"
+end
+
+@test G.laws Stack
+
+(* CHECK: case 1 of 'Stack.empty_depth': run at no inputs: Stack.depth Stack.empty = 0
+   CHECK: case 1 of 'Stack.push_depth': run at x = 0: Stack.depth Stack.empty < 255 ==> Stack.depth (Stack.push Stack.empty x) = Stack.depth Stack.empty + 1
+   CHECK: case 20 of 'Stack.push_depth': run at x = 255: Stack.depth (Stack.push Stack.empty 255) < 255 ==> Stack.depth (Stack.push (Stack.push Stack.empty 255) x) = Stack.depth (Stack.push Stack.empty 255) + 1
+   CHECK-NOT: case 21 of
+
+   C: uint8_t pia_test_law_1_1(void);
+   C: uint8_t pia_test_law_2_1(uint8_t);
+   C: uint8_t pia_test_law_2_2(uint8_t);
+   C: /* case 1 of Stack.push_depth */
+   C: uint8_t v_x = (uint8_t)0ULL;
+   C: uint8_t v_probe_1 = pia_test_law_2_1(v_x);
+   C: uint8_t v_probe_2 = pia_test_law_2_2(v_x);
+   C: bool ok = (!((true && (((__int128)v_probe_1) < ((__int128)255ULL)))) || (((__int128)v_probe_2) == pia_add(((__int128)v_probe_1), ((__int128)1ULL))));
+   C: printf(" Stack.push_depth law 1\n");
+
+   PLAIN: test_gen_laws_foreign.pia:[[@LINE-31]]:3: trusted: the axiom 'Stack.empty_depth', since the theory 'Stack' has a foreign model, 'c_stack', whose laws are run, not proved
+   PLAIN: test_gen_laws_foreign.pia:[[@LINE-31]]:3: trusted: the axiom 'Stack.push_depth', since the theory 'Stack' has a foreign model, 'c_stack', whose laws are run, not proved
+   PLAIN-NEXT: 2 trusted items
+   PLAIN: 0 proved, 0 failed, 0 skipped
+*)

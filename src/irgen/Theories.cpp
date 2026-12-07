@@ -235,6 +235,21 @@ NodePtr sortItem(Node &sort, const std::string &name, bool abstract) {
   return ti;
 }
 
+// Whether a model is foreign: a spec function of it is `extern "symbol"`,
+// written in another language (ADR 0093, section 2; ADR 0102, section 6).
+bool isForeignModel(const Node &model) {
+  for (size_t i = 1; i < model.kids.size(); ++i) {
+    const Node &m = *model.kids[i];
+    if (m.kind != NodeKind::LetItem || m.kids.size() < 4)
+      continue;
+    const Node &body = *m.kids[3];
+    if (body.kind == NodeKind::Apply && !body.kids.empty() &&
+        body.kids[0]->kind == NodeKind::Name && body.kids[0]->text == "extern")
+      return true;
+  }
+  return false;
+}
+
 // `: unit` with no attributes, the result of a lemma piac writes.
 NodePtr unitResult(syntax::SourceLoc at) {
   auto ret = syntax::makeNode(NodeKind::RetAnnot, at);
@@ -466,6 +481,11 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
         info->leanModelled[t.name] = model->text;
       continue;
     }
+    // A foreign model's functions are C, which piac cannot prove meets the
+    // axioms: they stay trusted, and `G.laws` tests them by running the C
+    // (ADR 0102, section 6). Its extern needs no contract of its own, since
+    // the axioms are its contract, and nothing but a test calls it.
+    bool foreign = isForeignModel(*model);
     Theory scope;
     scope.name = model->text;
     scope.kind = "model";
@@ -540,7 +560,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // every program that uses it.
     bool builtin = model->flags == "builtin";
     for (const NodePtr &axiom : t.axioms) {
-      if (builtin)
+      if (builtin || foreign)
         break;
       NodePtr lemma = syntax::clone(*axiom);
       substitute(*lemma, t, model->text);
@@ -602,7 +622,12 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       }
       out.push_back(std::move(item));
     }
-    if (info) info->modelled[t.name] = model->text;
+    if (info) {
+      if (foreign)
+        info->foreignModelled[t.name] = model->text;
+      else
+        info->modelled[t.name] = model->text;
+    }
   }
   std::string moduleName;
   for (const NodePtr &item : out)

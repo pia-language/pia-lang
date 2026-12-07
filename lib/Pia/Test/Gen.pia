@@ -56,8 +56,12 @@
      as cases combines a function's within 256 rows: one lemma per row,
      tagged @case(law, T.axiom, k), with a sort's variable and the other
      parameters as its parameters. laws_with T depth doms budget sets
-     each. Every instance is proved; a theory whose model is trusted or
-     foreign is refused until its instances run as run cases (#766).
+     each. Over a model in Pia every instance is proved. Over a foreign
+     model, whose spec functions are `extern`, each instance is a run
+     case, @case(law_run, T.axiom, k), over the sorts' closed terms:
+     piac --test calls the model's C and checks the whole instance, which
+     is evidence, never a proof (#766). A theory with no model, or an
+     imported one, whose model is sealed in its module, is refused.
 
    - cases_with f opts: cases with options. `strength t` covers every
      combination of values of every t parameters (2 to 4); `fill_sampled`
@@ -125,6 +129,8 @@ interface Gen = sig
   let meta rename : syntax
   let meta var_of : string
   let meta one_law : list
+  let meta closed_pool : list
+  let meta one_law_run : list
   let meta retype : syntax
   let meta one_concept_law : list
   let meta opt_budget : int
@@ -514,15 +520,57 @@ let meta one_law (t : syntax) (ax : syntax) (pool : list) (doms : list) (budget 
          else
            `( let lemma $n $fps : unit @case(law, $axn, $num) requires $pre ensures $post = () ))
       (range (length rows))
+(* A law over a foreign model is run, not proved (#766): its instances are
+   @case(law_run, T.axiom, k) lemmas, which piac --test evaluates by
+   calling the model's C, and an ordinary --verify drops. A run needs
+   values, so a sort's parameters take its closed terms only, and the
+   other parameters are pinned, as the lemma's parameters. Its ensures is
+   the whole instance, the axiom's hypotheses implying its conclusion. *)
+let meta closed_pool (t : syntax) (pool : list) : list =
+  map (let (e) => [nth e 0; filter (let (x) => length (filter (let (s) => mentions x s) (sorts_of t)) = 0) (nth e 1)])
+      pool
+let meta one_law_run (t : syntax) (ax : syntax) (pool : list) (doms : list) (budget : int) : list =
+  let ps = params ax in
+  let tys = param_types ax in
+  let idx = range (length ps) in
+  let sorted = map (let (i) => sort_named t (nth tys i)) idx in
+  let plain_idx = filter (let (i) => nth sorted i = "") idx in
+  let argdoms = map (let (i) =>
+                       let s = nth sorted i in
+                       if s = "" then values_of (nth tys i) doms else pool_of pool (qual t s)) idx in
+  let rows = combine argdoms budget in
+  let axn = qual t (name ax) in
+  let sym = concat (concat (name t) "_") (name ax) in
+  let pre0 = qualify t (conj (hypotheses ax)) in
+  let post0 = qualify t (conclusion ax) in
+  map (let (k) =>
+         let row = nth rows k in
+         let num = k + 1 in
+         let sub = (let (e) => fold (let (acc) (i) => if nth sorted i = "" then acc else subst acc (nth ps i) (nth row i)) e idx) in
+         let pins = map (let (i) => let p = nth ps i in let v = nth row i in `( $p = $v )) plain_idx in
+         let pre = sub pre0 in
+         let post = sub post0 in
+         let plain = map (let (i) => param (nth ps i) (nth tys i)) plain_idx in
+         let n = concat (concat sym "_run_") num in
+         if length plain = 0 then
+           `( let lemma $n () : unit @case(law_run, $axn, $num) ensures $pre ==> $post = () )
+         else
+           `( let lemma $n $plain : unit @case(law_run, $axn, $num) requires $(conj pins) ensures $pre ==> $post = () ))
+      (range (length rows))
 let meta laws_with (t : syntax) (depth : int) (doms : list) (budget : int) : list =
-  let unproved = filter (let (md) => nth md 2 <> "proved") (models t) in
-  if length unproved > 0 then
+  let statuses = map (let (md) => nth md 2) (models t) in
+  let foreign = length (filter (let (st) => st = "foreign") statuses) > 0 in
+  let proved = length (filter (let (st) => st = "proved") statuses) > 0 in
+  let axioms = filter (let (m) => member_kind m = "axiom") (members t) in
+  if foreign = false && proved = false then
     fail (concat (concat "laws: the theory '" (name t))
-                 "' has a trusted or foreign model, whose instances must run as run cases, which are not built yet (#766)")
+                 "' has no model here to test its axioms against: give it a model in Pia, which proves them, or a foreign one, whose extern spec functions piac --test runs them against; an imported theory's model is sealed in its module, so call laws there")
+  else if foreign then
+    (let pool = closed_pool t (terms t depth doms) in
+     fold (let (acc) (ax) => concat acc (one_law_run t ax pool doms budget)) [] axioms)
   else
     (let pool = terms t depth doms in
-     fold (let (acc) (ax) => concat acc (one_law t ax pool doms budget))
-          [] (filter (let (m) => member_kind m = "axiom") (members t)))
+     fold (let (acc) (ax) => concat acc (one_law t ax pool doms budget)) [] axioms)
 let meta laws (t : syntax) : list = laws_with t 2 [] 256
 
 (* laws_at C t: each law of the concept C at the type t, over t's edges
