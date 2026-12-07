@@ -6117,14 +6117,25 @@ class Encoder {
         if (!t)
           return Value();
         // An argument the spec body computed, `k - 1`, is exact, and may
-        // be outside the parameter's type; a parameter, a load or a
-        // constant is not.
-        // `old` of one of those is the same value as it was on entry.
+        // be outside the parameter's type; a parameter, a load, an imported
+        // function's result or a constant is not.
+        // `old` of one of those is the same value as it was on entry, and
+        // one widened into the parameter's type is inside it.
         Value root = actual;
-        while (auto o = root.getDefiningOp<contract::OldOp>())
-          root = o.getOperand();
+        for (;;) {
+          if (auto o = root.getDefiningOp<contract::OldOp>()) {
+            root = o.getOperand();
+            continue;
+          }
+          auto c = root.getDefiningOp<ConvertOp>();
+          if (c && c.isWidening() && c.getType() == formal.getType()) {
+            root = c.getInput();
+            continue;
+          }
+          break;
+        }
         Operation *def = root.getDefiningOp();
-        if (def && !mlir::isa<LoadOp>(def) &&
+        if (def && !mlir::isa<LoadOp, ArbitraryOp>(def) &&
             !def->hasTrait<mlir::OpTrait::ConstantLike>())
           args.computed.insert(formal);
         if (!def && d.computed.contains(root))
