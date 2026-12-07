@@ -9575,10 +9575,23 @@ class Gen {
         // Made before a candidate is chosen, a linear name reads as
         // consumed, so a later argument could not borrow it (`has c c.n`,
         // #951). Where no candidate moves it, it is only borrowed; where
-        // one does, the winner's call moves it again (moveArgument).
+        // one does, the winner's call moves it again (moveArgument). A
+        // generic candidate has no parameters of its own until an instance
+        // is made, so its modifiers are read from its parameter nodes
+        // (`begin a a 0` over an imported set, #1063). A candidate that
+        // takes another number of arguments cannot be chosen.
         bool movedHere = llvm::any_of(set, [&](const sema::FuncSig *cand) {
-          return i >= cand->params.size() ||
-                 sema::hasModifier(cand->params[i].modifiers, "moved");
+          if (!cand->isGeneric())
+            return i >= cand->params.size() ||
+                   sema::hasModifier(cand->params[i].modifiers, "moved");
+          std::vector<const Node *> vps = valueParamsOf(*cand);
+          if (vps.size() != args.size())
+            return false;
+          const Node &p = *vps[i];
+          if (p.kids.empty() || p.kids[0]->kind != NodeKind::Annot ||
+              p.kids[0]->kids.empty())
+            return true;
+          return sema::hasModifier(p.kids[0]->kids[0]->text, "moved");
         });
         if (!movedHere)
           unconsume(*args[i]);
