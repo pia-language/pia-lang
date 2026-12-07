@@ -14,7 +14,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 335 proved, 0 failed, 0 skipped
+// CHECK: 372 proved, 0 failed, 0 skipped
 *)
 
 (* The interface keeps take's and give's contracts.
