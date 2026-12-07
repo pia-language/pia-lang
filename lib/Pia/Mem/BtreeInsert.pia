@@ -778,7 +778,7 @@ let lemma after_split (k : type where Pia.Core.Order.Ord k) (hta : [usize]) (ilo
   Pia.Mem.BtreeGrow.scal_at hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d root;
   free_at ilva d c;
   for q in 0 .. len hta
-    invariant forall (e in 0 .. q). ilvb.[e] = false || htb.[e] <= htb.[root]
+    invariant forall (e in 0 .. q). ilvb.[e] = false || e = root || htb.[e] < htb.[root]
     invariant forall (e in 0 .. q). e < d + 1 || ilvb.[e] = false
   do
     if q = c || q = d then ()
@@ -1265,6 +1265,7 @@ let pool_init (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutab
   Pia.Mem.Btree.leaves_by keys cnt lpar llo llop lhi lhop llive;
   free_by ilive 0;
   free_by llive 1;
+  Pia.Mem.Btree.levels_by ilo ilop ihi ihop ht ilive;
   (with Pia.Mem.Btree.has in assert (forall (z : k). Pia.Mem.Btree.has keys cnt llive z = false))
 
 
