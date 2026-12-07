@@ -1386,6 +1386,33 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Issue #1069: making and closing heaps, counted in mappings from C, which
+# stay level only if close unmaps every page make mapped, on Linux's 4 KiB
+# pages as well as macOS's 16 KiB ones.
+pia_library(
+    name = "heap_cycles_run",
+    src = "Inputs/heap_cycles_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "heap_cycles_run_test",
+    srcs = [
+        "heap_cycles_run_test.c",
+        ":heap_cycles_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # The run test's module, called from C with buffers of tensor records,
 # which a Pia function cannot make locally yet.
 pia_library(

@@ -339,16 +339,33 @@ let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.M
 let release_tier (b : inout mutable [u8]) : unit
 = if len b % 16384 = 0 then Pia.Sys.Pages.release b
 
-(* munmap(2). Only end_tier calls it, on the memory and books of a slab
-   that lends no block, taken out of a heap that close was given, so no
-   lease and no slab still views them. *)
+(* x rounded up to a whole number of pages on every target. *)
+let pages (x : int{0..281474976710656}) : usize
+  ensures result >= x && result % 16384 = 0 && result <= x + 16384
+= (x + 16383) / 16384 * 16384
+
+(* munmap(2). Only unmap and unmap_slot call it: on a block over 128 MiB
+   that give was handed back, and on the memory and books of a slab that
+   lends no block, taken out of a heap that close was given, so no lease
+   and no slab still views them. n may run past the slice into the rest
+   of its last 16 KiB page, which is padding no one views (slab_of). *)
 let munmap (b : inout mutable [u8]) (n : usize) : i32
-  requires n = len b
+  requires n >= len b && n <= len b + 16384
   ensures len b = old (len b)
 = extern "munmap"
 
 let unmap (b : inout mutable [u8]) : unit
 = let _ = munmap b (len b) in ()
+
+(* Unmaps one of a tier's pieces with the rest of its last 16 KiB page.
+   slab_of starts each piece on a 16 KiB boundary and leaves the rest of
+   its last page as padding, so the whole slot goes. Unmapping only
+   `len b` frees whole pages of the system's size, which on Linux is
+   4 KiB: the rest of the slot stayed mapped, a mapping leaked for every
+   book on every close (#1069). *)
+let unmap_slot (b : inout mutable [u8]) : unit
+= if len b <= 281474976710656 then (let _ = munmap b (pages (len b)) in ())
+  else unmap b
 
 (* Ends one tier. With no block of it live, no lease views its memory, so
    the memory and the six arrays of books are unmapped. Otherwise a lease
@@ -366,7 +383,7 @@ let end_tier (r : region) (p : moved Pia.Mem.Slab.slab u8 r) (vacant : bool) : u
        let l : mutable [u8] = cast lst in
        let t : mutable [u8] = cast tops in
        let n : mutable [u8] = cast cnt in
-       unmap m; unmap w; unmap c; unmap o; unmap l; unmap t; unmap n)
+       unmap_slot m; unmap_slot w; unmap_slot c; unmap_slot o; unmap_slot l; unmap_slot t; unmap_slot n)
     else release_tier m
 
 (* Ends the heap. Its leases are @linear and go back only to it, so a tier
@@ -383,11 +400,6 @@ let close (r : region) (h : moved heap r) : unit
     end_tier s1 v1;
     end_tier s2 v2;
     end_tier s3 v3
-
-(* x rounded up to a whole number of pages on every target. *)
-let pages (x : int{0..281474976710656}) : usize
-  ensures result >= x && result % 16384 = 0 && result <= x + 16384
-= (x + 16383) / 16384 * 16384
 
 (* A slab of n spans of 64 units of u bytes over one mapping (#946): its
    memory first, then each array of books, each starting on a page, so
