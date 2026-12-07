@@ -3,8 +3,8 @@
    alone: a map of u16 keys and u8 values on the default heaps, grown
    from a capacity of one,
    a key inserted twice, assigned, written through its spot and erased,
-   walks over every entry and over a key range, and a set built from a
-   slice with a repeated key.
+   walks over every entry and over a key range, a set built from a slice
+   with a repeated key, and the set operators.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
@@ -105,6 +105,29 @@ let walks (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.type
     t <- (if t < 700 then t + e.value else t)
   done;
   t
+
+(* The set operators walk two sets merged in key order (ADR 0105,
+   section 4), and each key is proved to be one of the operation's. *)
+let set_ops (r : region) (a : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (b : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : u32
+  requires Pia.Mem.BtreeMap.valid a && Pia.Mem.BtreeMap.valid b
+= let n : mutable u32 = 0 in
+  for x in a & b invariant n <= 1000 do
+    assert Pia.Mem.BtreeMap.holds a x && Pia.Mem.BtreeMap.holds b x;
+    n <- (if n < 1000 then n + 1 else n)
+  done;
+  for x in a - b invariant n <= 1000 do
+    assert Pia.Mem.BtreeMap.holds a x && Pia.Mem.BtreeMap.holds b x = false;
+    n <- (if n < 1000 then n + 1 else n)
+  done;
+  for x in a | b invariant n <= 1000 do
+    assert Pia.Mem.BtreeMap.holds a x || Pia.Mem.BtreeMap.holds b x;
+    n <- (if n < 1000 then n + 1 else n)
+  done;
+  for x in a ^ b invariant n <= 1000 do
+    assert Pia.Mem.BtreeMap.holds a x = (Pia.Mem.BtreeMap.holds b x = false);
+    n <- (if n < 1000 then n + 1 else n)
+  done;
+  n
 
 (* An erased key is gone, and erasing it again finds nothing. *)
 let drops (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
