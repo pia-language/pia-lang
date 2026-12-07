@@ -43,11 +43,11 @@ void childrenOf(const z3::expr &e, std::vector<z3::expr> &out) {
   for (unsigned i = 0, n = Z3_get_quantifier_num_patterns(ctx, e); i < n; ++i) {
     Z3_pattern p = Z3_get_quantifier_pattern_ast(ctx, e, i);
     for (unsigned j = 0, m = Z3_get_pattern_num_terms(ctx, p); j < m; ++j)
-      out.push_back(z3::expr(ctx, Z3_get_pattern(ctx, p, j)));
+      out.emplace_back(ctx, Z3_get_pattern(ctx, p, j));
   }
   for (unsigned i = 0, n = Z3_get_quantifier_num_no_patterns(ctx, e); i < n;
        ++i)
-    out.push_back(z3::expr(ctx, Z3_get_quantifier_no_pattern_ast(ctx, e, i)));
+    out.emplace_back(ctx, Z3_get_quantifier_no_pattern_ast(ctx, e, i));
 }
 
 using Slot = std::pair<unsigned, unsigned>; // a function's id, a parameter
@@ -64,8 +64,9 @@ std::optional<z3::expr_vector> opaqueArrays(z3::context &ctx,
   {
     std::unordered_set<unsigned> seen;
     std::vector<z3::expr> work;
-    for (unsigned i = 0; i < assertions.size(); ++i)
-      work.push_back(assertions[i]);
+    work.reserve(assertions.size());
+    for (const z3::expr &a : assertions)
+      work.push_back(a);
     while (!work.empty()) {
       z3::expr e = work.back();
       work.pop_back();
@@ -254,8 +255,9 @@ std::optional<z3::expr_vector> opaqueArrays(z3::context &ctx,
     return r;
   };
   std::vector<std::pair<z3::expr, bool>> work;
-  for (unsigned i = 0; i < assertions.size(); ++i)
-    work.emplace_back(assertions[i], false);
+  work.reserve(assertions.size());
+  for (const z3::expr &a : assertions)
+    work.emplace_back(a, false);
   std::vector<z3::expr> kids;
   while (!work.empty()) {
     auto [e, ready] = work.back();
@@ -274,8 +276,8 @@ std::optional<z3::expr_vector> opaqueArrays(z3::context &ctx,
     made.emplace(e.id(), remake(e));
   }
   z3::expr_vector out(ctx);
-  for (unsigned i = 0; i < assertions.size(); ++i)
-    out.push_back(at(assertions[i]));
+  for (const z3::expr &a : assertions)
+    out.push_back(at(a));
   return out;
 }
 
