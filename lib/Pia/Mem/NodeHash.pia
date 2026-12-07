@@ -33,7 +33,8 @@
    - `with_capacity`, `size`, `contains`, `get`, `insert` (giving x's
      `spot` and whether it added x: `let e, inserted = insert m x y ?`),
      `put`, `entry` and `put_at` (`let e = entry m x ?` then `e <- y`, one
-     search and no failure after it), `erase`, `take`, `consume`, `free`,
+     search and no failure after it), `erase`, `take`, `consume`, `free`, `reclaim` (free, handing the
+     allocators back ready),
      and walks, `for e in m` and `for x in s`, in slot order. *)
 
 module Pia.Mem.NodeHash : NodeHashes
@@ -349,6 +350,10 @@ interface NodeHashes = sig
   (** Gives the map's six leases back to its allocators, and ends them. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : moved hash_map k v ka va ia ga r) -> unit
     requires valid m
+  (** free, keeping the allocators, ready for the next with_capacity: a program that makes and frees many maps makes its heaps once. *)
+  let reclaim : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : moved hash_map k v ka va ia ga r) -> borrowed(r) (ka, va, ia, ga)
+    requires valid m
+    ensures ready result.0 && ready result.1 && ready result.2 && ready result.3
   (** How many entries the map holds. *)
   let size : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : borrowed hash_map k v ka va ia ga r) -> usize
     ensures result = m.len
@@ -482,6 +487,10 @@ interface NodeHashes = sig
   (** Gives the set's five leases back to its allocators, and ends them. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : moved hash_set k ka ia ga r) -> unit
     requires valid s
+  (** free, keeping the allocators, ready for the next with_capacity. *)
+  let reclaim : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : moved hash_set k ka ia ga r) -> borrowed(r) (ka, ia, ga)
+    requires valid s
+    ensures ready result.0 && ready result.1 && ready result.2
   (** How many elements the set holds. *)
   let size : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : borrowed hash_set k ka ia ga r) -> usize
     ensures result = s.len
@@ -619,10 +628,14 @@ interface NodeHashes = sig
   (** The instance this module proves, at u32 keys and u64 values over the default heap's typed allocators. *)
   let check_map : (r : region) -> (km : moved Pia.Mem.Heap.typed u32 r) -> (vm : moved Pia.Mem.Heap.typed u64 r) -> (im : moved Pia.Mem.Heap.typed u32 r) -> (gm : moved Pia.Mem.Heap.typed u8 r) -> result bool Pia.Mem.Alloc.oom
     requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+  let check_reclaim : (r : region) -> (km : moved Pia.Mem.Heap.typed u32 r) -> (vm : moved Pia.Mem.Heap.typed u64 r) -> (im : moved Pia.Mem.Heap.typed u32 r) -> (gm : moved Pia.Mem.Heap.typed u8 r) -> result unit Pia.Mem.Alloc.oom
+    requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
   let check_map_ops : (r : region) -> (m : inout mutable hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) -> bool @allow(double_probe)
     requires valid m
     ensures valid m
   let check_set : (r : region) -> (km : moved Pia.Mem.Heap.typed u32 r) -> (im : moved Pia.Mem.Heap.typed u32 r) -> (gm : moved Pia.Mem.Heap.typed u8 r) -> result bool Pia.Mem.Alloc.oom
+    requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+  let check_set_reclaim : (r : region) -> (km : moved Pia.Mem.Heap.typed u32 r) -> (im : moved Pia.Mem.Heap.typed u32 r) -> (gm : moved Pia.Mem.Heap.typed u8 r) -> result unit Pia.Mem.Alloc.oom
     requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
   let check_map_entry : (r : region) -> (m : inout mutable hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) -> result unit Pia.Mem.Alloc.oom
     requires valid m
@@ -1219,6 +1232,31 @@ let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
     give g gs;
     close_allocators<k, v> a c d g
 
+(* free, keeping the allocators, ready for the next with_capacity: a
+   program that makes and frees many maps makes its heaps once. *)
+let reclaim (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : moved hash_map k v ka va ia ga r) : borrowed(r) (ka, va, ia, ga)
+  requires valid m
+  ensures ready result.0 && ready result.1 && ready result.2 && ready result.3
+= match m with
+  | { kalloc = a0; valloc = c0; ialloc = d0; galloc = g0; keys = ks; ids = is; tags = gs; ekeys = es; vals = vs; frees = fs; _ } ->
+    let a : mutable ka = a0 in
+    let c : mutable va = c0 in
+    let d : mutable ia = d0 in
+    let g : mutable ga = g0 in
+    held1_ready<k> a ks.i ks.owner;
+    held1_ready<k> a es.i es.owner;
+    held1_ready<u32> d is.i is.owner;
+    held1_ready<u32> d fs.i fs.owner;
+    held1_ready<v> c vs.i vs.owner;
+    held1_ready<u8> g gs.i gs.owner;
+    give a ks;
+    give a es;
+    give d is;
+    give d fs;
+    give c vs;
+    give g gs;
+    (a, c, d, g)
+
 (* How many entries the map holds. *)
 let size (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) : usize
   ensures result = m.len
@@ -1649,6 +1687,27 @@ let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
     give g gs;
     close_set_allocators<k> a d g
 
+(* free, keeping the allocators, ready for the next with_capacity. *)
+let reclaim (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : moved hash_set k ka ia ga r) : borrowed(r) (ka, ia, ga)
+  requires valid s
+  ensures ready result.0 && ready result.1 && ready result.2
+= match s with
+  | { kalloc = a0; ialloc = d0; galloc = g0; keys = ks; ids = is; tags = gs; ekeys = es; frees = fs; _ } ->
+    let a : mutable ka = a0 in
+    let d : mutable ia = d0 in
+    let g : mutable ga = g0 in
+    held1_ready<k> a ks.i ks.owner;
+    held1_ready<k> a es.i es.owner;
+    held1_ready<u32> d is.i is.owner;
+    held1_ready<u32> d fs.i fs.owner;
+    held1_ready<u8> g gs.i gs.owner;
+    give a ks;
+    give a es;
+    give d is;
+    give d fs;
+    give g gs;
+    (a, d, g)
+
 (* How many elements the set holds. *)
 let size (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed hash_set k ka ia ga r) : usize
   ensures result = s.len
@@ -2014,6 +2073,15 @@ let check_map (r : region) (km : moved Pia.Mem.Heap.typed u32 r) (vm : moved Pia
   free m;
   Ok ok
 
+let check_reclaim (r : region) (km : moved Pia.Mem.Heap.typed u32 r) (vm : moved Pia.Mem.Heap.typed u64 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let m : mutable hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = with_capacity<u32, u64> km vm im gm 1? in
+  let _ = put m 1 10 in
+  let a, c, d, g = reclaim m in
+  let n : mutable hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = with_capacity<u32, u64> a c d g 4? in
+  free n;
+  Ok ()
+
 let check_map_ops (r : region) (m : inout mutable hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : bool @allow(double_probe)
 = let a = put m 3 30 in
   let b = put m 1 10 in
@@ -2030,6 +2098,15 @@ let check_set (r : region) (km : moved Pia.Mem.Heap.typed u32 r) (im : moved Pia
   let ok = d && e && f && g && size t = 0 in
   free t;
   Ok ok
+
+let check_set_reclaim (r : region) (km : moved Pia.Mem.Heap.typed u32 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let t : mutable hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = with_capacity<u32> km im gm 1? in
+  let _ = put t 7 in
+  let a, d, g = reclaim t in
+  let u : mutable hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = with_capacity<u32> a d g 4? in
+  free u;
+  Ok ()
 
 let check_map_entry (r : region) (m : inout mutable hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : result unit Pia.Mem.Alloc.oom
 = let e = entry m 5? in
