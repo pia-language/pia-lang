@@ -1665,3 +1665,32 @@ sh_test(
     data = [":test_gen_run_cases"],
     target_compatible_with = PIA_TARGETS,
 )
+
+# A theory's laws against a foreign model (#766): piac --test writes the
+# harness for test_gen_laws_foreign.pia's law_run cases, which call the
+# model's externs, defined in Inputs/test_gen_laws_foreign.c, whose push
+# breaks push_depth on purpose, so this is a binary that
+# test_gen_laws_foreign_cases_test reads.
+pia_test_harness(
+    name = "test_gen_laws_foreign_harness",
+    src = "test_gen_laws_foreign.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Test:gen"],
+)
+
+cc_binary(
+    name = "test_gen_laws_foreign_cases",
+    srcs = [
+        "Inputs/test_gen_laws_foreign.c",
+        ":test_gen_laws_foreign_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "test_gen_laws_foreign_cases_test",
+    srcs = ["test_gen_laws_foreign_cases_test.sh"],
+    args = ["$(rootpath :test_gen_laws_foreign_cases)"],
+    data = [":test_gen_laws_foreign_cases"],
+    target_compatible_with = PIA_TARGETS,
+)

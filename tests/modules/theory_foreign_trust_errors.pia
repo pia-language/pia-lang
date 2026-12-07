@@ -1,0 +1,22 @@
+(* A theory whose model is foreign leaves its axioms trusted, so its
+   interface says @trusted and importing it needs `trusting`, as a theory
+   with no model does (ADR 0102, section 6).
+// RUN: piac --emit=interface -o %t %S/Inputs/wire.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Lib.Wire.Wires.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+(* IFACE: let theory Wire @trusted
+   CHECK: theory_foreign_trust_errors.pia:[[@LINE+2]]:1: error: 'Lib.Wire.Wires' exports the theory 'Lib.Wire.Wire', whose axiom 'Lib.Wire.Wire.size_pos' no model proved; write 'import Lib.Wire.Wires trusting' to trust them (ADR 0088)
+*)
+import Lib.Wire.Wires
+
+let lemma big (f : u8) : unit
+  ensures Lib.Wire.Wire.size f >= 1
+= ()
+
+(* The module that declares it: no @trusted needed, and each axiom is a
+   trusted item, once, since the extern's contract is the axioms.
+// RUN: piac --verify --trust-report %S/Inputs/wire.pia | FileCheck --check-prefix=TRUST %s
+   TRUST: wire.pia:12:3: trusted: the axiom 'Wire.size_pos', since the theory 'Wire' has a foreign model, 'c_wire', whose laws are run, not proved
+   TRUST-NEXT: 1 trusted item
+*)

@@ -959,7 +959,50 @@ G.laws Stack
 - **Rows.** `G.laws` uses depth 2 and gives each axiom's other parameters their edges. It combines the parameters as `G.cases` combines a function's, within 256 rows. `G.laws_with T depth doms budget` sets each of these.
 - **Lemmas.** Row `k` of the axiom `push_depth` is the lemma `Stack_push_depth_law_k`, tagged `@case(law, Stack.push_depth, k)`. In the lemma, each sort parameter is replaced by its term, and each other parameter is pinned to its value. When a term is the sort's variable, that variable becomes the lemma's parameter. `Stack.push_depth`'s rows above give 40 lemmas, and each one reports as `case 7: 'Stack.push_depth' holds of these values`.
 
-With a proved model, every instance is proved. A theory whose model is trusted or foreign (its spec functions are `extern`) is refused for now. Its instances are meant to run against the implementation as run cases ([meta](meta.md#run-cases)), and that is not built yet ([#766](https://github.com/pia-language/pia-lang/issues/766)).
+With a proved model, every instance is proved. A theory with no model has nothing to test its axioms against, so `G.laws` refuses it, and so it does an imported theory, whose model is sealed in its module: call `G.laws` there, behind `@test`.
+
+### Laws against a foreign model
+
+A model whose spec functions are `extern` is **foreign**: it says that C code implements the theory, and piac cannot prove that C code meets the axioms. The file needs no `@trusted`. The axioms stay trusted: `--trust-report` lists each one, as the contract of a foreign function is listed, and an interface records the theory `@trusted`, so an importer writes `trusting` ([ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md), section 6). An extern takes and returns integers, so a foreign model carries each sort by an integer, such as a C handle.
+
+`G.laws` then tests the C against the axioms. Each instance becomes a run case, `@case(law_run, T.axiom, k)`, over the sorts' closed terms, since a run needs values, and the edges of the other parameters. `piac --test` compiles a caller for each call of the theory's spec functions in the instance, which calls the model's extern, and the harness checks the whole instance, the axiom's hypotheses implying its conclusion, on what the calls returned. A passing run is evidence, never a proof, so the axioms stay trusted whatever the runs say ([meta](meta.md#run-cases)).
+
+<!-- untested: needs Pia.Test.Gen's interface artifact and the C below; tests/std/test_gen_laws_foreign.pia runs it -->
+```ocaml
+import Pia.Test.Gen.Gen as G
+
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec push : (s : stack) -> (x : u8) -> stack
+  let spec depth : (s : stack) -> u8
+  let axiom empty_depth ensures depth empty = 0
+  let axiom push_depth (s : stack) (x : u8)
+    requires depth s < 255
+    ensures depth (push s x) = depth s + 1
+end
+
+let model c_stack : Stack = struct
+  let sort stack = u64
+  let spec empty : u64 = extern "stack_empty"
+  let spec push (s : u64) (x : u8) : u64 = extern "stack_push"
+  let spec depth (s : u64) : u8 = extern "stack_depth"
+end
+
+@test G.laws Stack
+```
+
+Against a C `stack_push` that forgets to count a push of 255 ([tests/std/Inputs/test_gen_laws_foreign.c](../tests/std/Inputs/test_gen_laws_foreign.c)), `piac --test --test-link=stack.c --test-link=gen.o --iface-path=. stack.pia` names each instance the C breaks, and what each call returned:
+
+```text
+0 proved, 0 failed, 0 skipped
+stack.pia:21:7: passed: case 1: 'Stack.empty_depth' holds of the foreign model 'c_stack' at run time [Stack.depth Stack.empty returned 0]
+stack.pia:21:7: passed: case 1: 'Stack.push_depth' holds of the foreign model 'c_stack' at run time [x = 0: Stack.depth Stack.empty returned 0, Stack.depth (Stack.push Stack.empty x) returned 1]
+...
+stack.pia:21:7: failed: case 4: 'Stack.push_depth' does not hold of the foreign model 'c_stack' at x = 255: Stack.depth Stack.empty returned 0, Stack.depth (Stack.push Stack.empty x) returned 0
+...
+21 run cases: 16 passed, 5 failed, 0 not decided
+```
 
 ## Writing a theory
 

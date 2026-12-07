@@ -245,16 +245,14 @@ bool names(const Node &model, const std::string &theory) {
 
 // `[model; [[sort; carrier]; ...]; status]` for each model of a theory in
 // scope. Its status is `proved` when piac proves the model meets the
-// axioms (in Pia or by Lean), `foreign` when its spec functions are
-// `extern`, and `trusted` when the file is `@trusted`. An imported theory's
-// model is sealed (ADR 0036), so it is one entry with no name and no
-// carriers, and the status its interface records; a theory with no model
-// at all is trusted.
+// axioms (in Pia or by Lean, in a `@trusted` file too, which proves its
+// models as any other does), and `foreign` when its spec functions are
+// `extern`, so a run tests them (ADR 0102, section 6). An imported
+// theory's model is sealed (ADR 0036), so it is one entry with no name and
+// no carriers, and the status its interface records; a theory with no
+// model at all is trusted.
 ValuePtr models(const Call &c) {
   const Node &t = c.needTheory(c.args[0]);
-  bool trustedFile = false;
-  for (const Node *item : c.listing)
-    trustedFile |= item->kind == NodeKind::FileAttr && item->text == "trusted";
   auto entry = [](std::string name, std::vector<ValuePtr> carriers,
                   std::string status) {
     return listValue({strValue(std::move(name)), listValue(std::move(carriers)),
@@ -269,9 +267,7 @@ ValuePtr models(const Call &c) {
       if (m->kind == NodeKind::SortItem && !m->kids.empty())
         carriers.push_back(
             listValue({strValue(m->text), syntaxOf(*m->kids[0])}));
-    std::string status = isForeign(*item) ? "foreign"
-                         : trustedFile    ? "trusted"
-                                          : "proved";
+    std::string status = isForeign(*item) ? "foreign" : "proved";
     out.push_back(entry(item->text, std::move(carriers), std::move(status)));
   }
   if (!out.empty())

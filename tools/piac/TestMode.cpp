@@ -28,7 +28,9 @@ const Node *attrsOf(const Node &item) {
   return nullptr;
 }
 
-// `@case(run|compiled|example, f, k)`: a case checked by running f.
+// `@case(run|compiled|example, f, k)`: a case checked by running f, and
+// `@case(law_run, T.axiom, k)`: an instance checked by running T's foreign
+// model.
 Node *runAttribute(const Node &item) {
   const Node *attrs = attrsOf(item);
   if (!attrs)
@@ -37,7 +39,7 @@ Node *runAttribute(const Node &item) {
     if (a->text == "case" && a->kids.size() >= 3 &&
         a->kids[0]->kind == NodeKind::Name &&
         (a->kids[0]->text == "run" || a->kids[0]->text == "compiled" ||
-         a->kids[0]->text == "example"))
+         a->kids[0]->text == "example" || a->kids[0]->text == "law_run"))
       return a.get();
   return nullptr;
 }
@@ -354,6 +356,273 @@ bool toC(const Node &e, const std::map<std::string, std::string> &vars,
   return false;
 }
 
+// The foreign models in the program (ADR 0102, section 6): each theory's
+// model whose spec functions are `extern`, with its functions and the
+// carriers of its sorts.
+struct ForeignModel {
+  std::string name;
+  std::map<std::string, const Node *> functions; // f -> `let spec f ...`
+  std::map<std::string, const Node *> carriers;  // sort -> its type
+};
+
+bool externBody(const Node &item) {
+  if (item.kind != NodeKind::LetItem || item.kids.size() < 4)
+    return false;
+  const Node &body = *item.kids[3];
+  return body.kind == NodeKind::Apply && !body.kids.empty() &&
+         body.kids[0]->kind == NodeKind::Name && body.kids[0]->text == "extern";
+}
+
+std::map<std::string, ForeignModel> foreignModels(const Node &program) {
+  std::map<std::string, ForeignModel> out;
+  for (const NodePtr &item : program.kids) {
+    if (item->kind != NodeKind::Model || item->kids.empty())
+      continue;
+    bool foreign = false;
+    for (size_t i = 1; i < item->kids.size(); ++i)
+      foreign |= externBody(*item->kids[i]);
+    if (!foreign)
+      continue;
+    ForeignModel m;
+    m.name = item->text;
+    for (size_t i = 1; i < item->kids.size(); ++i) {
+      const Node &k = *item->kids[i];
+      if (k.kind == NodeKind::SortItem && !k.kids.empty())
+        m.carriers[k.text] = k.kids[0].get();
+      else if (k.kind == NodeKind::LetItem)
+        m.functions[k.text] = &k;
+    }
+    out[item->kids[0]->text] = std::move(m);
+  }
+  return out;
+}
+
+// The plain function a probe calls in place of the model's `m.f`: the same
+// extern, with `ensures true`, since the theory's axioms are its contract
+// and they are what the run checks.
+std::string externName(const std::string &model, const std::string &f) {
+  return "pia_test_extern_" + model + "_" + f;
+}
+
+// A type of the model's, with its sorts' names replaced by their carriers.
+NodePtr carried(const Node &type, const ForeignModel &m) {
+  if (type.kind == NodeKind::TypeName)
+    if (auto c = m.carriers.find(type.text); c != m.carriers.end())
+      return syntax::clone(*c->second);
+  NodePtr out = syntax::clone(type);
+  for (NodePtr &k : out->kids)
+    k = carried(*k, m);
+  return out;
+}
+
+const Node *resultType(const Node &item) {
+  if (item.kids.size() < 2 || item.kids[1]->kind != NodeKind::RetAnnot ||
+      item.kids[1]->kids.empty())
+    return nullptr;
+  const Node &annot = *item.kids[1]->kids[0];
+  return annot.kids.size() >= 2 ? annot.kids[1].get() : nullptr;
+}
+
+// The member `f` that `n` calls, when n is `T.f` or `T.f args` for a spec
+// function of the model; "" otherwise.
+std::string specCalled(const Node &n, const std::string &theory,
+                       const ForeignModel &m) {
+  const Node *head = &n;
+  if (n.kind == NodeKind::Apply && !n.kids.empty())
+    head = n.kids[0].get();
+  if (head->kind != NodeKind::Name || head->text.size() <= theory.size() + 1 ||
+      head->text.compare(0, theory.size() + 1, theory + ".") != 0)
+    return "";
+  std::string f = head->text.substr(theory.size() + 1);
+  return m.functions.count(f) ? f : "";
+}
+
+// `e` with every call of the theory's spec functions calling the model's
+// externs instead.
+void toExterns(Node &e, const std::string &theory, const ForeignModel &m) {
+  if (e.kind == NodeKind::Name) {
+    std::string f = specCalled(e, theory, m);
+    if (!f.empty()) {
+      e.text = externName(m.name, f);
+      e.flags.clear();
+    }
+    return;
+  }
+  for (NodePtr &k : e.kids)
+    toExterns(*k, theory, m);
+}
+
+// A term as Pia writes it, for the report: `Stack.depth (Stack.push s 3)`.
+std::string show(const Node &e) {
+  switch (e.kind) {
+  case NodeKind::Name:
+  case NodeKind::IntLit:
+  case NodeKind::BoolLit:
+    return e.text;
+  case NodeKind::Neg:
+    return e.kids.empty() ? "-?" : "-" + show(*e.kids[0]);
+  case NodeKind::Apply: {
+    static const std::map<std::string, std::string> infix = {
+        {"eq", "="},  {"ne", "<>"},  {"lt", "<"},  {"le", "<="},
+        {"gt", ">"},  {"ge", ">="},  {"add", "+"}, {"sub", "-"},
+        {"mul", "*"}, {"and", "&&"}, {"or", "||"}, {"implies", "==>"}};
+    // `conj` starts from `true`, which says nothing.
+    if (e.kids.size() == 3 && e.kids[0]->kind == NodeKind::Name &&
+        (e.kids[0]->text == "and" || e.kids[0]->text == "implies") &&
+        e.kids[1]->kind == NodeKind::BoolLit && e.kids[1]->text == "true")
+      return show(*e.kids[2]);
+    if (e.kids.size() == 3 && e.kids[0]->kind == NodeKind::Name)
+      if (auto op = infix.find(e.kids[0]->text); op != infix.end())
+        return show(*e.kids[1]) + " " + op->second + " " + show(*e.kids[2]);
+    std::string out;
+    for (size_t i = 0; i < e.kids.size(); ++i) {
+      std::string a = show(*e.kids[i]);
+      if (i > 0 && e.kids[i]->kind == NodeKind::Apply)
+        a = "(" + a + ")";
+      out += (i ? " " : "") + a;
+    }
+    return out;
+  }
+  default:
+    return "...";
+  }
+}
+
+// Replaces each call of the theory's spec functions in `slot` with a
+// probe's name, `pia_probe_j`, and records the probe, a call whose result
+// the run reads. An extern takes and returns scalars only, so a foreign
+// model's sorts are carried by integers, such as a C handle, and every
+// call's result is one. Returns false, with the reason, for a call a run
+// cannot read.
+bool probe(NodePtr &slot, const std::string &theory, const ForeignModel &m,
+           const Types &types, RunCase &c, std::string &why) {
+  Node &n = *slot;
+  auto record = [&](CType t, NodePtr typeNode) {
+    // A call the instance makes twice is run once.
+    std::string text = show(n);
+    for (size_t j = 0; j < c.probes.size(); ++j)
+      if (c.probes[j].text == text) {
+        slot = syntax::makeNode(NodeKind::Name, n.loc,
+                                "pia_probe_" + std::to_string(j + 1));
+        return;
+      }
+    Probe p;
+    p.caller = c.caller + "_" + std::to_string(c.probes.size() + 1);
+    p.text = show(n);
+    p.type = std::move(t);
+    p.typeNode = std::move(typeNode);
+    p.body = syntax::clone(n);
+    toExterns(*p.body, theory, m);
+    std::string local = "pia_probe_" + std::to_string(c.probes.size() + 1);
+    c.probes.push_back(std::move(p));
+    slot = syntax::makeNode(NodeKind::Name, n.loc, local);
+  };
+  std::string f = specCalled(n, theory, m);
+  if (!f.empty()) {
+    const Node *r = resultType(*m.functions.at(f));
+    NodePtr type = r ? carried(*r, m) : nullptr;
+    CType t;
+    if (!type || !types.scalar(type.get(), t)) {
+      why = "'" + show(n) +
+            "' is not an integer or a bool, which is all a run reads yet";
+      return false;
+    }
+    t.pia = spelling(type.get());
+    record(std::move(t), std::move(type));
+    return true;
+  }
+  for (NodePtr &k : n.kids)
+    if (!probe(k, theory, m, types, c, why))
+      return false;
+  return true;
+}
+
+// A law_run case: the lemma's parameters are the axiom's, other than its
+// sorts', each pinned; its ensures is the instance.
+void lawCase(const Node &item, RunCase &c, const Types &types,
+             const std::map<std::string, ForeignModel> &models,
+             syntax::Diagnostics &diags, std::vector<RunCase> &cases) {
+  std::string what =
+      "case " + std::to_string(c.number) + " of '" + c.function + "'";
+  std::string theory = c.function.substr(0, c.function.rfind('.'));
+  auto fm = models.find(theory);
+  if (fm == models.end()) {
+    diags.error(c.loc, what + " runs the theory '" + theory +
+                           "' against its foreign model, and there is none "
+                           "in this file");
+    return;
+  }
+  const ForeignModel &m = fm->second;
+  c.model = m.name;
+  std::map<std::string, const Node *> pinned;
+  const Node &contracts = *item.kids[2];
+  for (const NodePtr &cl : contracts.kids)
+    if (cl->kind == NodeKind::Requires && !cl->kids.empty())
+      pins(*cl->kids[0], pinned);
+  for (const NodePtr &pp : item.kids[0]->kids) {
+    const Node &p = *pp;
+    if (p.kind != NodeKind::Param)
+      continue;
+    CType t;
+    if (!types.scalar(typeOf(p), t)) {
+      c.unrunnable = "the type of '" + p.text +
+                     "' is not an integer or a bool, which is all a run "
+                     "case passes yet";
+      break;
+    }
+    auto v = pinned.find(p.text);
+    std::string lit;
+    if (v == pinned.end() || !cLiteral(*v->second, t, lit)) {
+      diags.error(c.loc, what + " does not pin '" + p.text + "' to a value");
+      return;
+    }
+    t.pia = spelling(typeOf(p));
+    c.params.push_back(p.text);
+    c.paramTypes.push_back(t);
+    c.inputs.push_back(lit);
+  }
+  c.result.name = "bool";
+  c.result.isBool = true;
+  if (!c.unrunnable.empty()) {
+    cases.push_back(std::move(c));
+    return;
+  }
+  // The instance is the one clause: the axiom's hypotheses imply its
+  // conclusion, and only the whole of it says whether the law holds.
+  std::map<std::string, std::string> vars;
+  for (const std::string &p : c.params)
+    vars[p] = "((__int128)v_" + p + ")";
+  // The probes' callers are named after the case's, which runCases gives
+  // once every case is known.
+  c.caller = "pia_test_law_" + std::to_string(cases.size() + 1);
+  for (const NodePtr &cl : contracts.kids) {
+    if (cl->kind != NodeKind::Ensures || cl->kids.empty())
+      continue;
+    NodePtr e = syntax::clone(*cl->kids[0]);
+    c.instance = show(*e);
+    std::string why;
+    if (!probe(e, theory, m, types, c, why)) {
+      c.unrunnable = why;
+      c.probes.clear();
+      break;
+    }
+    for (size_t j = 0; j < c.probes.size(); ++j)
+      vars["pia_probe_" + std::to_string(j + 1)] =
+          "((__int128)v_probe_" + std::to_string(j + 1) + ")";
+    std::string check;
+    if (!toC(*e, vars, check, why, &types)) {
+      c.unrunnable = why;
+      c.probes.clear();
+      break;
+    }
+    c.checks.push_back(check);
+  }
+  if (c.unrunnable.empty() && c.checks.empty())
+    c.unrunnable = "it has no ensures";
+  c.lemma = &item;
+  cases.push_back(std::move(c));
+}
+
 } // namespace
 
 void applyTestItems(Node &program, bool testMode) {
@@ -373,6 +642,7 @@ void applyTestItems(Node &program, bool testMode) {
 std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
                               bool runProved) {
   Types types(program);
+  std::map<std::string, ForeignModel> models = foreignModels(program);
   std::vector<RunCase> cases;
   for (const NodePtr &item : program.kids) {
     Node *a = runAttribute(*item);
@@ -394,6 +664,10 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     __int128 s;
     if (a->kids.size() >= 4 && literal(*a->kids[3], s))
       c.seed = a->kids[3]->text;
+    if (c.law()) {
+      lawCase(*item, c, types, models, diags, cases);
+      continue;
+    }
     std::string what =
         c.label() + " " + std::to_string(c.number) + " of '" + c.function + "'";
     // The lemma states the call: f's parameters with their types, then
@@ -494,6 +768,8 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     shapes[c.function].insert(shape(c));
   for (size_t i = 0; i < cases.size(); ++i) {
     RunCase &c = cases[i];
+    if (c.law())
+      continue;
     c.caller = "pia_test_case_" + std::to_string(i + 1);
     if (shapes[c.function].size() > 1)
       c.overload = shape(c);
@@ -501,9 +777,75 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
   return cases;
 }
 
-void addCallers(Node &program, const std::vector<RunCase> &cases) {
+namespace {
+
+// `let name (params) : type requires (the case's pins) = body`.
+NodePtr callerItem(const Node &lemma, const std::string &name, NodePtr type,
+                   NodePtr body) {
+  auto fn = syntax::makeNode(NodeKind::LetItem, lemma.loc, name);
+  auto params = syntax::makeNode(NodeKind::Params, lemma.loc);
+  for (const NodePtr &p : lemma.kids[0]->kids)
+    params->add(syntax::clone(*p));
+  if (params->kids.empty())
+    params->add(syntax::makeNode(NodeKind::ParamUnit, lemma.loc));
+  fn->add(std::move(params));
+  auto annot = syntax::makeNode(NodeKind::Annot, lemma.loc);
+  annot->add(syntax::makeNode(NodeKind::Modifiers, lemma.loc));
+  annot->add(std::move(type));
+  annot->add(syntax::makeNode(NodeKind::None, lemma.loc));
+  auto ret = syntax::makeNode(NodeKind::RetAnnot, lemma.loc);
+  ret->add(std::move(annot));
+  ret->add(syntax::makeNode(NodeKind::Attrs, lemma.loc));
+  fn->add(std::move(ret));
+  auto contracts = syntax::makeNode(NodeKind::Contracts, lemma.loc);
+  for (const NodePtr &cl : lemma.kids[2]->kids)
+    if (cl->kind == NodeKind::Requires)
+      contracts->add(syntax::clone(*cl));
+  fn->add(std::move(contracts));
+  fn->add(std::move(body));
+  return fn;
+}
+
+// The foreign model's externs, each as a plain function with `ensures
+// true` that a probe can call, and each probe's caller.
+void addLawCallers(Node &program, const std::vector<RunCase> &cases) {
+  std::map<std::string, ForeignModel> models = foreignModels(program);
+  std::set<std::string> declared;
+  std::vector<NodePtr> out;
   for (const RunCase &c : cases) {
-    if (!c.unrunnable.empty() || !c.lemma)
+    if (!c.law() || !c.unrunnable.empty() || !c.lemma)
+      continue;
+    std::string theory = c.function.substr(0, c.function.rfind('.'));
+    const ForeignModel &m = models.at(theory);
+    if (declared.insert(m.name).second)
+      for (const auto &[f, item] : m.functions) {
+        NodePtr decl = syntax::clone(*item);
+        decl->text = externName(m.name, f);
+        decl->flags.clear();
+        for (NodePtr &p : decl->kids[0]->kids)
+          p = carried(*p, m);
+        decl->kids[1] = carried(*decl->kids[1], m);
+        auto ensures = syntax::makeNode(NodeKind::Ensures, item->loc);
+        ensures->add(syntax::makeNode(NodeKind::BoolLit, item->loc, "true"));
+        decl->kids[2]->add(std::move(ensures));
+        out.push_back(std::move(decl));
+      }
+    for (const Probe &p : c.probes) {
+      NodePtr type = syntax::clone(*p.typeNode);
+      out.push_back(callerItem(*c.lemma, p.caller, std::move(type),
+                               syntax::clone(*p.body)));
+    }
+  }
+  for (NodePtr &item : out)
+    program.kids.push_back(std::move(item));
+}
+
+} // namespace
+
+void addCallers(Node &program, const std::vector<RunCase> &cases) {
+  addLawCallers(program, cases);
+  for (const RunCase &c : cases) {
+    if (!c.unrunnable.empty() || !c.lemma || c.law())
       continue;
     const Node &lemma = *c.lemma;
     auto fn = syntax::makeNode(NodeKind::LetItem, lemma.loc, c.caller);
@@ -534,9 +876,14 @@ void addCallers(Node &program, const std::vector<RunCase> &cases) {
 
 std::vector<std::string> callers(const std::vector<RunCase> &cases) {
   std::vector<std::string> out;
-  for (const RunCase &c : cases)
-    if (c.unrunnable.empty())
+  for (const RunCase &c : cases) {
+    if (!c.unrunnable.empty())
+      continue;
+    if (!c.law())
       out.push_back(c.caller);
+    for (const Probe &p : c.probes)
+      out.push_back(p.caller);
+  }
   return out;
 }
 
@@ -592,9 +939,23 @@ std::string harness(const std::vector<RunCase> &cases) {
         "  unsigned __int128 u = (unsigned __int128)a;\n"
         "  return __builtin_popcountll((unsigned long long)u) +\n"
         "         __builtin_popcountll((unsigned long long)(u >> 64));\n}\n\n";
+  auto declare = [&](const std::string &type, const std::string &caller,
+                     const RunCase &c) {
+    os << type << " " << caller << "(";
+    for (size_t i = 0; i < c.paramTypes.size(); ++i)
+      os << (i ? ", " : "") << c.paramTypes[i].name;
+    if (c.paramTypes.empty())
+      os << "void";
+    os << ");\n";
+  };
   for (const RunCase &c : cases) {
     if (!c.unrunnable.empty())
       continue;
+    if (c.law()) {
+      for (const Probe &p : c.probes)
+        declare(p.type.name, p.caller, c);
+      continue;
+    }
     os << c.result.name << " " << c.caller << "(";
     for (size_t i = 0; i < c.paramTypes.size(); ++i)
       os << (i ? ", " : "") << c.paramTypes[i].name;
@@ -612,10 +973,39 @@ std::string harness(const std::vector<RunCase> &cases) {
     for (size_t i = 0; i < c.params.size(); ++i)
       os << "    " << c.paramTypes[i].name << " v_" << c.params[i] << " = "
          << c.inputs[i] << ";\n";
-    os << "    " << c.result.name << " v_result = " << c.caller << "(";
+    std::string args;
     for (size_t i = 0; i < c.params.size(); ++i)
-      os << (i ? ", " : "") << "v_" << c.params[i];
-    os << ");\n";
+      args += (i ? ", v_" : "v_") + c.params[i];
+    if (c.law()) {
+      // Each probe calls the model's C; the instance is checked on what
+      // they returned, and the line prints each, comma-separated.
+      for (size_t j = 0; j < c.probes.size(); ++j)
+        os << "    " << c.probes[j].type.name << " v_probe_" << j + 1 << " = "
+           << c.probes[j].caller << "(" << args << ");\n";
+      os << "    bool bad = false, over = false, all_over = true;\n";
+      for (const std::string &check : c.checks)
+        os << "    pia_ovf = false;\n    { bool ok = " << check
+           << ";\n      if (pia_ovf) over = true;\n"
+              "      else { all_over = false; if (!ok) bad = true; } }\n";
+      os << "    failed |= bad;\n";
+      os << "    printf(\"" << n + 1
+         << " %s \", bad ? \"fail\" : all_over ? \"overflow\" : over ? "
+            "\"pass-overflow\" : \"pass\");\n";
+      for (size_t j = 0; j < c.probes.size(); ++j) {
+        const CType &t = c.probes[j].type;
+        os << "    printf(\"" << (j ? "," : "")
+           << (t.isSigned ? "%lld" : "%llu") << "\", ("
+           << (t.isSigned ? "long long" : "unsigned long long") << ")v_probe_"
+           << j + 1 << ");\n";
+      }
+      if (c.probes.empty())
+        os << "    printf(\"-\");\n";
+      os << "    printf(\" " << c.function << " law " << c.number
+         << "\\n\");\n    fflush(stdout);\n  }\n";
+      continue;
+    }
+    os << "    " << c.result.name << " v_result = " << c.caller << "(" << args
+       << ");\n";
     // Each clause on its own: one that overflows decides nothing, and the
     // rest still do.
     os << "    bool bad = false, over = false, all_over = true;\n";
@@ -659,6 +1049,8 @@ size_t readVerdicts(std::vector<RunCase> &cases, const std::string &output) {
     }
     c.verdict = v->second.first;
     c.observed = v->second.second;
+    if (c.law())
+      continue;
     if (c.result.isBool)
       c.observed = c.observed == "0" ? "false" : "true";
   }
