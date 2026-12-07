@@ -1,0 +1,14 @@
+(* Pia.Mem.NodeSparse (ADR 0092, step 6, node tables): the lemmas that
+   carry `linked` and `spare` across the flat sparse table's pair
+   relations are proved once for every hashed key type, and
+   sparse_hash_map and sparse_hash_set, records over a type parameter,
+   generically too, through the opaque `shaped` and `keys_shaped` facts
+   their `valid` holds (ADR 0043). tests/std/node_sparse_edges.pia proves
+   them at an instance.
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/node_sparse.goals
+*)
+
+(*
+// CHECK-NOT: failed
+// CHECK: 747 proved, 0 failed, 0 skipped
+*)

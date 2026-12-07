@@ -121,6 +121,18 @@
     "btree": {
       "pia": "bench/micro/btree/btree.pia",
       "cpp": "bench/micro/btree/btree.cpp",
+      "cpp_variants": {
+        "absl": {
+          "src": "bench/micro/btree/btree.cpp",
+          "defines": ["MICRO_ABSL"],
+          "includes": ["@abseil-cpp+"]
+        },
+        "boost_flat": {
+          "src": "bench/micro/btree/btree.cpp",
+          "defines": ["MICRO_BOOST_FLAT"],
+          "includes": ["@boost.container+/include", "@boost.config+/include", "@boost.move+/include", "@boost.intrusive+/include", "@boost.assert+/include"]
+        }
+      },
       "rust": "bench/micro/btree/btree.rs"
     },
     "btree_calls": {

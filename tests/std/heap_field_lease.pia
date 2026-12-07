@@ -1,0 +1,45 @@
+(* A lease taken from an allocator held in a field of a local record is
+   lent from the allocator's region, not from the record (#1067): it may
+   be stored beside the record, at an instance whose allocator owns its
+   slices (the default heap's typed allocator) as well as generically.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+
+(* An allocator and a lease it handed out, and a record holding that and
+   a second lease taken from the allocator in its field. *)
+let holder = let (a : type) (r : region) => type { a : a; k : Pia.Mem.Pool.lease u32 r }
+let pair = let (a : type) (r : region) => type { h : holder a r; l : Pia.Mem.Pool.lease u32 r }
+
+let make (r : region) (a : type where Pia.Mem.Pool.Freeing a u32 r) (am : moved a) : result (pair a r) Pia.Mem.Alloc.oom
+  requires ready am
+= let a1 : mutable a = am in
+  match take a1 4 with
+  | Err x -> (close a1; Err x)
+  | Ok k0 ->
+    let t : mutable holder a r = { a = a1; k = k0 } in
+    match take t.a 4 with
+    | Err x -> (match t with | { a = a0; k = k1 } -> (let a2 : mutable a = a0 in give a2 k1; close a2; Err x))
+    | Ok l -> Ok { h = t; l = l }
+
+let on_heap (r : region) (am : moved Pia.Mem.Heap.typed u32 r) : result (pair (Pia.Mem.Heap.typed u32 r) r) Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready am
+= make am
+
+(*
+// CHECK-NOT: error
+// CHECK-NOT: failed:
+// CHECK: proved, 0 failed, 0 skipped
+*)
