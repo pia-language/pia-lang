@@ -102,7 +102,14 @@ State whose initial value is not a constant gets it from the module's `@init`, w
 - `ok b` says `b`'s lease is live in `typed.default t` and owned by it. Heap's `take_default` and `give_default` keep the heap's invariant, which nothing else can break because only Heap writes its statics.
 - The interface exports `typed.default t` as `fixed`, with its invariant and its spec views (`blocks`, `spans`, `closing`), so a program can state and prove facts about the heap of one type: that every box of `node` it made was given back, or a cost bound in `closing (typed.default node)` ([ADR 0062](0062-cost-bounds-in-contracts.md)).
 - **A type may choose its boxes' allocator.** The module that defines `node` may give it a static allocator of any `Freeing` kind, such as a pool sized for `node`, and an instance of `Pia.Mem.Box.Home node` whose `take` and `give` are its own functions over that static. Then `box node` takes its slots there instead of from `typed.default node`: Box's functions are overloaded on `Home t` ([ADR 0034](0034-concepts-and-overload-resolution.md)), and the more constrained overload wins. Writes still go only through the module that owns the static, as section 1 requires, and the instance's contracts are what Box's proofs see.
-- A box over an explicit allocator stays available and owns it, as a `vec` owns its own: `make_in m v : result (owned_box t a r) oom` takes `m : moved a` where `Pia.Mem.Pool.Freeing a t r`, and its drop gives the slot back and closes `m`. The never-freeing `Allocator` form goes.
+- **A box can still carry its own allocator** (Dean, 2026-12-07): "use case is in a stackless routine where it wants an existing heap allocator that's dedicated to objects with a certain budget, like a request scoped allocator". So `box_in t a r` is a box over an allocator that already exists and that many boxes share, such as a heap or pool a request handler makes when the request starts, sized to the request's budget:
+    - **The box carries the allocator's address.** The allocator lives in a lease cell (the design Dean chose for ADR 0046's lease, 2026-11-30, issue [#638](https://github.com/pia-language/pia-lang/issues/638), pulled into 0.2.0 by this ADR), laid out at one address in the request's frame or a block. A `box_in t a r` is two words, the slot and the cell's address. It does not own the allocator, so a thousand boxes share one.
+    - **The region proves the allocator outlives its boxes.** The cell is in region `r`, and every `box_in t a r` is borrowed from `r`, so no box escapes the request, and the allocator's `close` at the end of the request type-checks only when every box of it is gone.
+    - **The cell's state is threaded like a static, scoped to its region.** Every function that takes boxes of region `r` has the cell in its footprint (section 1), so `take` and `give` through the cell are proved against the allocator's `Blocks` state, with the same owner check as the default heap. The budget is the allocator's own: a pool of n slots, or a heap whose tiers are capped, and `make_in c v` returns `Err OutOfMemory` once it is spent. A cost bound in the allocator's terms (ADR 0062) states the budget in the routine's contract.
+    - **A stackless routine** keeps the cell in its frame, which has a size known at compile time ([ADR 0027](0027-coroutines-and-race-freedom.md)), and its boxes are borrowed from the frame's region, so they live across its suspensions and die with it. The allocator is not `send`, so its boxes stay with the task that runs the routine.
+    - `make_in c v`, `drop`, `free` and the `box c` descriptor's drop work as for `box t`, through the cell's `take` and `give`. A `box_in` and a `box` of one type differ only in where the slot came from.
+    - What this needs from the compiler: a record field that holds a cell's address in a region, and calls through it that write the cell, which are refused today (`borrowed(r) inout` fields in `src/irgen/Regions.cpp`, and "only a field of a named record can be assigned" for writes through a `borrowed(r) mutable` field).
+- The never-freeing `Allocator` form goes.
 
 ### 7. The other containers
 
@@ -110,7 +117,7 @@ State whose initial value is not a constant gets it from the module's `@init`, w
 
 ### 8. Tasks
 
-The heap is for one thread (ADR 0100). A state used by a task belongs to that task until it finishes, as in the REPL (ADR 0031), so two tasks never use one type's heap at once: a program whose tasks both box `node` concurrently gets a race-freedom goal that fails, naming `heap node`. Such a program gives each task its own allocator with `make_in`. Per-task caches for the default heap are the later step of ADR 0100 and are not in this ADR.
+The heap is for one thread (ADR 0100). A state used by a task belongs to that task until it finishes, as in the REPL (ADR 0031), so two tasks never use one type's heap at once: a program whose tasks both box `node` concurrently gets a race-freedom goal that fails, naming `heap node`. Such a program gives each task its own allocator in a cell and boxes with `make_in` (section 6). Per-task caches for the default heap are the later step of ADR 0100 and are not in this ADR.
 
 ### 9. Checklist
 
@@ -130,13 +137,14 @@ The heap is for one thread (ADR 0100). A state used by a task belongs to that ta
 5. **Reclaim** (section 4a): release retired spans past the warm budget, tier 0 by page, `trim`, and unmapping a tier with no live block while the heap runs. Tests: a run that boxes and drops a million values ends with no more committed memory than the warm budget; the budget measured on the benchmarks, with build times.
 6. **Counters** (section 4b), proved exact against the `Blocks` theory, with their cost on the micro benchmarks.
 7. **`Pia.Rt.Mem`** (section 4c): `heaps`, `stats`, `trim`, `PIA_HEAP_STATS`, `pia heaps` for gdb and lldb, and `:heaps` in the REPL. Test: a run that pins spans with one live block each shows them in the lowest occupancy bucket.
-8. **`box t` on `typed.default t`** (section 6): `make`, `drop`, `free`, the `box c` descriptor's drop, `Home t`, `make_in`, cost bounds, and a migration rule (`box-takes-type-heap`) that drops the region and allocator arguments of `box t r` and `make`.
-9. **Containers' default constructors** on the type heap (section 7).
-10. **Docs and skills**: `docs/tour.md` (state, `box`), `docs/library.md`, `docs/init.md` status, `docs/features.md`, `pia-language`, `pia-porting` (static locals and `static` pools map to state).
+8. **`box t` on `typed.default t`** (section 6): `make`, `drop`, `free`, the `box c` descriptor's drop, `Home t`, cost bounds, and a migration rule (`box-takes-type-heap`) that drops the region and allocator arguments of `box t r` and `make`.
+9. **Boxes that carry an allocator** (section 6): lease cells and their regions (#638), cell fields written through, `box_in t a r`, `make_in`, and a test of a request-scoped pool whose boxes die with the request and whose budget is a cost bound.
+10. **Containers' default constructors** on the type heap (section 7).
+11. **Docs and skills**: `docs/tour.md` (state, `box`), `docs/library.md`, `docs/init.md` status, `docs/features.md`, `pia-language`, `pia-porting` (static locals and `static` pools map to state).
 
 ## Consequences
 
-- A box is one pointer, and frees.
+- A box is one pointer, and frees. A box that carries an allocator is two, and shares it with every other box of that allocator.
 - A heap holds memory only for what it lends, a measured warm budget, and the spans fragmentation pins, and the runtime shows which types pin how much.
 - A program can prove facts about the heap of one type, and those facts are untouched by other types' boxes.
 - Module state arrives in compiled programs, which other library work has waited for: registries' neighbours, caches, and Pia.Rt's own state.
