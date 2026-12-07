@@ -438,6 +438,21 @@ bool genericItem(const Node &item) {
   return false;
 }
 
+// Whether a model proves its theory's axioms: one whose spec functions are
+// `extern` is foreign, and leaves them trusted (ADR 0102, section 6).
+bool proves(const Node &model) {
+  for (size_t i = 1; i < model.kids.size(); ++i) {
+    const Node &m = *model.kids[i];
+    if (m.kind != N::LetItem || m.kids.size() < 4)
+      continue;
+    const Node &body = *m.kids[3];
+    if (body.kind == N::Apply && !body.kids.empty() &&
+        body.kids[0]->kind == N::Name && body.kids[0]->text == "extern")
+      return false;
+  }
+  return true;
+}
+
 bool hasWord(const std::string &flags, const std::string &word) {
   std::istringstream in(flags);
   std::string w;
@@ -870,7 +885,7 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
         axioms = true;
     for (const NodePtr &other : resolved.kids)
       if (other->kind == N::Model && !other->kids.empty() &&
-          other->kids[0]->text == item->text)
+          other->kids[0]->text == item->text && proves(*other))
         modelled = true;
     if (axioms && !modelled)
       theories.insert(item->text);
@@ -1281,7 +1296,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         if (other->kind == N::Theory && other->text == k->text)
           decl = other.get();
         if (other->kind == N::Model && !other->kids.empty() &&
-            other->kids[0]->text == k->text)
+            other->kids[0]->text == k->text && proves(*other))
           modelled = true;
       }
       if (!decl) {

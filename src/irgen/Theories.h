@@ -46,6 +46,10 @@ struct TheoryInfo {
   std::set<std::string> named;
   std::map<std::string, std::string> modelOf;   // a model's item -> model
   std::map<std::string, std::string> modelled;  // theory -> its model
+  // A theory whose model is foreign (its spec functions are `extern`) ->
+  // that model. Its axioms stay trusted, and its laws are run rather than
+  // proved (ADR 0093, section 2; ADR 0102, section 6).
+  std::map<std::string, std::string> foreignModelled;
   // A theory modelled in Lean (ADR 0061, section 2) -> its model, whose
   // proof is the Lean lemma of that name: there is nothing of it in Pia.
   std::map<std::string, std::string> leanModelled;

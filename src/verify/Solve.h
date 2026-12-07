@@ -29,6 +29,10 @@ constexpr llvm::StringLiteral kRecPrefix = "rec.";
 // proof used (ADR 0036). See Solve.cpp. Since only this clock stops it, what
 // it spends is counted in Stats::trackCost, never in the goal's cost.
 constexpr unsigned kTrackedTimeoutMs = 10000;
+// The resource limit of a trusted theory's consistency check when piac is
+// given none (#1027): a few seconds of Z3's work, where a consistent
+// theory's witness takes a fraction of it.
+constexpr unsigned kTheoryCheckRlimit = 5000000;
 
 struct Options {
   unsigned timeoutMs = 10000; // per query, wall clock

@@ -433,6 +433,9 @@ Some cases can only be decided by running code ([ADR 0093](adr/0093-theory-case-
 | `@case(run, f, k)` | an `extern`, which nothing proves, and an imported function, whose module proved it | `piac --test` |
 | `@case(compiled, f, k)` | a function proved in this file, to check what codegen made of it | `piac --test --run-proved` |
 | `@case(example, f, k)` | a row of `examples f rows` | `piac --test` |
+| `@case(law_run, T.axiom, k)` | an instance of an axiom of a theory whose model is foreign, from `laws T` ([theories](theories.md#laws-against-a-foreign-model)) | `piac --test` |
+
+A `law_run` case has no `f` and no result: its parameters are the axiom's other than its sorts', pinned to the row, and its `ensures` is the whole instance. piac compiles a caller, `pia_test_law_i_j`, for each call of the theory's spec functions in it, which calls the foreign model's `extern` through a plain declaration of it with `ensures true`, and the harness checks the instance on what they returned.
 
 An imported function gets only run cases. Its module's proof of its body already witnesses its specification check, and its oracle would only restate its contract. A run case is never proved, and `piac --verify` drops it.
 

@@ -1,0 +1,17 @@
+(* A library theory with a foreign model: its spec functions are C, so
+   its axioms stay trusted although the file is not @trusted, and an
+   importer must say it trusts them (ADR 0102, section 6). *)
+module Lib.Wire : Wires
+
+interface Wires = sig
+  let theory Wire
+end
+
+let theory Wire = sig
+  let spec size : (f : u8) -> u16
+  let axiom size_pos (f : u8) ensures size f >= 1
+end
+
+let model c_wire : Wire = struct
+  let spec size (f : u8) : u16 = extern "wire_size"
+end

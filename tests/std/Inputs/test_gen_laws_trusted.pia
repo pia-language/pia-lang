@@ -1,6 +1,6 @@
-(* A trusted theory's laws are not proved: they are meant to run against
-   the implementation, which is not built yet (#766), so laws refuses it.
-// TRUSTED: test_gen_laws_trusted.pia:[[@LINE+12]]:1: error: the metaprogram 'Pia.Test.Gen.laws' failed: laws: the theory 'Clock' has a trusted or foreign model
+(* A theory with no model has nothing to test its laws against: a model in
+   Pia proves them, and a foreign one runs them (#766), so laws refuses it.
+// TRUSTED: test_gen_laws_trusted.pia:[[@LINE+12]]:1: error: the metaprogram 'Pia.Test.Gen.laws' failed: laws: the theory 'Clock' has no model here to test its axioms against
 *)
 @trusted
 

@@ -1768,6 +1768,9 @@ class Gen {
         fn->setAttr("pia.modelled", b_.getStringAttr("widen"));
       else if (theoryInfo_.importModelled.count(theory))
         fn->setAttr("pia.modelled", b_.getStringAttr("imported"));
+      else if (auto f = theoryInfo_.foreignModelled.find(theory);
+               f != theoryInfo_.foreignModelled.end())
+        fn->setAttr("pia.foreign_model", b_.getStringAttr(f->second));
     }
     // A model's items, and the lemmas that check it, see its definitions;
     // nothing else does (sealing).
@@ -3350,6 +3353,9 @@ class Gen {
       std::string theory;
       for (const auto &[t, m] : theoryInfo_.modelled)
         if (m == model) theory = t;
+      for (const auto &[t, m] : theoryInfo_.foreignModelled)
+        if (m == model)
+          theory = t;
       abstract = module_.lookupSymbol<mlir::func::FuncOp>(theory + member);
       if (!abstract) continue;
       auto as = [&](Type t) -> Type {
