@@ -78,6 +78,7 @@ filegroup(
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:capacity",
+        "//lib/Pia/Mem:node_hash",
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Mem:rb_tree",
         "//lib/Pia/Mem:rb_link",
@@ -213,6 +214,7 @@ lit_tests(
         "//lib/Pia/Mem:HashMap.pia",
         "//lib/Pia/Mem:Heap.pia",
         "//lib/Pia/Mem:Map.pia",
+        "//lib/Pia/Mem:NodeHash.pia",
         "//lib/Pia/Mem:Pool.pia",
         "//lib/Pia/Mem:RbTree.pia",
         "//lib/Pia/Mem:RbLink.pia",
@@ -1028,6 +1030,36 @@ sh_test(
     srcs = ["map_run_test.sh"],
     args = ["$(rootpath :hash_map_run)"],
     data = [":hash_map_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "node_hash_run",
+    src = "Inputs/node_hash_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:node_hash",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "node_hash_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :node_hash_run)"],
+    data = [":node_hash_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

@@ -1,0 +1,151 @@
+(* Runs Pia.Mem.NodeHash's compiled code, linked by pia_binary: a node
+   hash map of u32 keys and u64 values on the default heaps, grown from a
+   capacity of 1 by 40 inserts, so both its table and its entries move to
+   new leases and the old ones are given back, then searched, read and
+   erased from, with an erased entry's id taken again by the next insert,
+   and a node hash set filled with a repeated key. Each frees what it
+   took. It exits 0 when every result is right, and otherwise with the
+   number of the first wrong one. *)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.HashMap.HashMaps
+import Pia.Mem.NodeHash.NodeHashes
+
+(* 1 when the key was added. *)
+let added_one (r : region) (m : inout mutable Pia.Mem.NodeHash.hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (k : u32) (v : u64) : int{0..1}
+  requires Pia.Mem.NodeHash.valid m
+  ensures Pia.Mem.NodeHash.valid m
+= match Pia.Mem.NodeHash.insert m k v with
+  | Ok (_, added) -> if added then 1 else 0
+  | Err _ -> 0
+
+(* Reads the filled map: 0 when it holds the 40 keys and their values,
+   and an erase then an insert leave it holding the right ones. *)
+let looks (r : region) (m : inout mutable Pia.Mem.NodeHash.hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (added : u32) : i32
+  requires Pia.Mem.NodeHash.valid m
+  ensures Pia.Mem.NodeHash.valid m
+= let again = added_one m 14 0 in
+  if added <> 40 then 2
+  else if again <> 0 then 3
+  else if Pia.Mem.NodeHash.size m <> 40 then 4
+  else if m.buckets <= 9 then 5
+  else if Pia.Mem.NodeHash.contains m 21 = false then 6
+  else if Pia.Mem.NodeHash.contains m 22 then 7
+  else
+    (match Pia.Mem.NodeHash.get m 70 with
+     | None -> 8
+     | Some v ->
+       if v <> 71 then 9
+       else if Pia.Mem.NodeHash.erase m 21 = false then 10
+       else if Pia.Mem.NodeHash.contains m 21 then 11
+       else if Pia.Mem.NodeHash.size m <> 39 then 12
+       else if Pia.Mem.NodeHash.contains m 273 = false then 13
+       else if added_one m 1000 1001 <> 1 then 14
+       else if m.hi <> 40 then 15
+       else
+         (match Pia.Mem.NodeHash.get m 1000 with
+          | None -> 16
+          | Some w ->
+            if w <> 1001 then 17
+            else
+              (match Pia.Mem.NodeHash.get m 14 with
+               | Some z -> if z <> 15 then 18 else 0
+               | None -> 19)))
+
+(* Four heaps over mapped pages, numbered from id, one per element type:
+   keys, values, ids and tags. *)
+let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (id : int{0..100}) : result (Pia.Mem.NodeHash.hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) Pia.Mem.Alloc.oom
+  ensures (match result with
+           | Ok m -> Pia.Mem.NodeHash.valid m
+           | Err _ -> true)
+= match Pia.Mem.Heap.make sp id 64 16 4 1 with
+  | Err e -> Err e
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp (id + 1) 64 16 4 1 with
+  | Err e -> (Pia.Mem.Heap.close hk; Err e)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp (id + 2) 64 16 4 1 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
+  | Ok hi ->
+  match Pia.Mem.Heap.make sp (id + 3) 64 16 4 1 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; Err e)
+  | Ok hg ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
+  let im : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hi in
+  let gm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hg in
+  Pia.Mem.NodeHash.with_capacity<u32, u64> km vm im gm 1
+
+let maps (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
+  match made sp 0 with
+  | Err _ -> 1
+  | Ok fresh ->
+    let m : mutable Pia.Mem.NodeHash.hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = fresh in
+    let added : mutable u32 = 0 in
+    for i in 0 .. 40
+      invariant Pia.Mem.NodeHash.valid m && added <= i
+    do (let k : u32 = i * 7 in added <- added + added_one m k (k + 1))
+    done;
+    let code = looks m added in
+    Pia.Mem.NodeHash.free m;
+    code
+
+(* 1 when the key was added to the set. *)
+let put_one (r : region) (t : inout mutable Pia.Mem.NodeHash.hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (k : u32) : int{0..1}
+  requires Pia.Mem.NodeHash.valid t
+  ensures Pia.Mem.NodeHash.valid t
+= match Pia.Mem.NodeHash.insert t k with
+  | Ok added -> if added then 1 else 0
+  | Err _ -> 0
+
+(* Puts 9, 2, 9, 5: 0 when the set holds each once. *)
+let checks (r : region) (t : inout mutable Pia.Mem.NodeHash.hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : i32
+  requires Pia.Mem.NodeHash.valid t
+  ensures Pia.Mem.NodeHash.valid t
+= let a : u32 = put_one t 9 in
+  let b : u32 = put_one t 2 in
+  let c : u32 = put_one t 9 in
+  let d : u32 = put_one t 5 in
+  if a + b + c + d <> 3 then 21
+  else if Pia.Mem.NodeHash.size t <> 3 then 22
+  else if Pia.Mem.NodeHash.contains t 2 = false then 23
+  else if Pia.Mem.NodeHash.contains t 3 then 24
+  else if Pia.Mem.NodeHash.erase t 9 = false then 25
+  else if Pia.Mem.NodeHash.contains t 9 || Pia.Mem.NodeHash.size t <> 2 then 26
+  else 0
+
+(* A set on heaps of its own. *)
+let sets (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
+  match Pia.Mem.Heap.make sp 10 64 16 4 1 with
+  | Err _ -> 20
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 11 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; 20)
+  | Ok hi ->
+  match Pia.Mem.Heap.make sp 12 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hi; 20)
+  | Ok hg ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let im : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hi in
+  let gm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hg in
+  match Pia.Mem.NodeHash.with_capacity<u32> km im gm 1 with
+  | Err _ -> 20
+  | Ok s ->
+    let t : mutable Pia.Mem.NodeHash.hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = s in
+    let code = checks t in
+    Pia.Mem.NodeHash.free t;
+    code
+
+let main () : i32 =
+  let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let a = maps sp in
+  if a <> 0 then a else sets sp
