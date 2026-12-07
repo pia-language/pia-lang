@@ -25,6 +25,9 @@ module Pia.Mem.BtreeWalk : Walks
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Btree.Btrees
 import Pia.Mem.BtreeSplit.Splits

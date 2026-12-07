@@ -1018,7 +1018,14 @@ pia_binary(
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
         "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
     ],
 )
 
@@ -1104,6 +1111,7 @@ pia_binary(
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Sys:pages",
@@ -1163,6 +1171,7 @@ pia_binary(
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Sys:pages",
@@ -1202,6 +1211,7 @@ pia_binary(
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Sys:posix",
         "//lib/Pia/Mem:btree_range",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:map",
     ],
 )
