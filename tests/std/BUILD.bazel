@@ -1053,6 +1053,39 @@ pia_binary(
     ],
 )
 
+# A flat hash map filled, erased down to ten keys and compacted (#1075):
+# hash_compact_run_test.c checks compact gives the table back to the
+# system, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "hash_compact_run",
+    src = "Inputs/hash_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "hash_compact_run_test",
+    srcs = [
+        "hash_compact_run_test.c",
+        ":hash_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 sh_test(
     name = "hash_map_run_test",
     srcs = ["map_run_test.sh"],
