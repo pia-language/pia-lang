@@ -3,6 +3,7 @@
 #include "codegen/Codegen.h"
 #include "codegen/Affine.h"
 #include "codegen/ArrayResults.h"
+#include "codegen/ByReference.h"
 #include "codegen/DebugInfo.h"
 #include "codegen/Lowerings.h"
 #include "codegen/Phases.h"
@@ -5167,6 +5168,9 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
       lowered = true;
   }
 
+  // Read before Pia's attributes are dropped below.
+  ThreadedArgs threaded = collectThreaded(module);
+
   std::vector<Entry> entries;
   struct Apart {
     mlir::func::FuncOp f;
@@ -5301,6 +5305,25 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   // read the IR.
   if (optLevel > 0 && mlir::failed(optimiseBeforeLLVM(module)))
     return mlir::failure();
+  // Large threaded values go by reference between the module's own
+  // functions (#1021); C and importers still call the entries by value.
+  if (optLevel > 0) {
+    llvm::StringSet<> fixed;
+    for (const Entry &e : entries)
+      fixed.insert(e.internal);
+    auto moved = passByReference(module, threaded, fixed);
+    for (Apart &a : apart) {
+      auto it = moved.find(a.f.getOperation());
+      if (it == moved.end())
+        continue;
+      llvm::SmallVector<unsigned> args;
+      for (unsigned i : a.args)
+        if (it->second[i] >= 0)
+          args.push_back(unsigned(it->second[i]));
+      a.args = std::move(args);
+      a.type = a.f.getFunctionType();
+    }
+  }
 
   mlir::PassManager pm(ctx);
   // A spread runs on MLIR's async runtime, a trusted v0 (ADR 0060): the

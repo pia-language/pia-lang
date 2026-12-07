@@ -1591,6 +1591,10 @@ class Gen {
       if (auto n = linkNames_.find(sig.name); n != linkNames_.end())
         fn->setAttr("pia.link_name", b_.getStringAttr(n->second));
     }
+    // The parameters the function hands back after its result, which
+    // codegen may pass by reference instead (codegen/ByReference.h).
+    for (size_t i : threaded(sig))
+      fn.setArgAttr(i, "pia.threaded", b_.getUnitAttr());
     for (size_t i = 0; i < sig.params.size(); ++i) {
       if (!sig.params[i].modifiers.empty())
         fn.setArgAttr(i, PiaDialect::getModifiersAttrName(),
