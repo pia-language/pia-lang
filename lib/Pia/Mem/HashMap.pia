@@ -12,7 +12,7 @@
      `valid` includes `held`, opaque, which says the allocators are ready
      and each lease is live in its allocator and owned by it. What the
      keys and values hold is not given back yet.
-   - Linear probing with no wrap. Key x's bucket is `hash x % buckets`, and
+   - Linear probing with no wrap. Key x's bucket is `bucket (hash x) buckets`, and
      a table of b buckets has `span b = b + b/4 + 16` slots, so a search
      that starts at the last bucket has room past it. A slot's tag is 0
      when it is empty, and otherwise the top seven bits of the hash plus
@@ -120,6 +120,10 @@ interface HashMaps = sig
   let lemma chain : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (j : usize) -> (i : usize) -> unit
   (** A search that met only other keys from x's bucket to an empty slot, or to the end, missed nothing: no slot holds x. *)
   let lemma miss : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> (p : usize) -> unit
+  (** bucket h m, computed. *)
+  let slot_of : (h : u64) -> (m : usize) -> usize
+    requires m > 0
+    ensures result = bucket h m && result < m
   (** Where x's key is, or the first empty slot from x's bucket when the table has no such key, or len ks when the search runs off the end. *)
   let probe : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> usize
   (** No two full slots hold keys that are the same. *)
@@ -672,9 +676,25 @@ interface HashMaps = sig
   let from_keys : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (km : moved ka) -> (gm : moved ga) -> (xs : [k]) -> result (flat_hash_set k ka ga r) Pia.Mem.Alloc.oom
 end
 
-(* The bucket of hash h in a table of m buckets. *)
-let spec bucket (h : u64) (m : usize) : usize
-= let w : u64 = h % m in let r : usize = w in r
+(* The bucket of hash h in a table of m buckets: the low 32 bits of h
+   scaled to m by a multiply and a shift, which costs a few cycles where
+   `h % m` is a division of tens (#1032). The tag takes the top bits, so
+   the two stay independent. Tables past 2^32 buckets divide. The scaled
+   value is always below m; the clamp says so without a nonlinear proof.
+   Opaque, so tables' goals see only `result < m`. *)
+let spec bucket (h : u64) (m : usize) : usize @opaque
+= if m <= 4294967296 then (let w : u64 = ((h & 4294967295) * m) >> 32 in if w < m then (let r : usize = w in r) else m - 1)
+  else (let w : u64 = h % m in let r : usize = w in r)
+
+(* bucket h m, computed. *)
+let slot_of (h : u64) (m : usize) : usize @overflow(wrap)
+  requires m > 0
+  ensures result = bucket h m && result < m
+  with bucket
+= if m <= 4294967296 then
+    (let w : u64 = ((h & 4294967295) * m) >> 32 in
+     if w < m then (let r : usize = w in r) else m - 1)
+  else (let w : u64 = h % m in let r : usize = w in r)
 
 (* The byte of a hash kept in a full slot: its top seven bits, and the
    high bit set, so it is never 0, the empty slot's. *)
@@ -792,8 +812,7 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : us
   ensures result = len ks || tags.[result] = 0 ==> forall (j in 0 .. len ks). tags.[j] = 0 || same ks.[j] x = false
   ensures forall (j in bucket (hash x) m .. result). tags.[j] <> 0
 = let h = hash x in
-  let w : u64 = h % m in
-  let b : usize = w in
+  let b = slot_of h m in
   let t0 : u64 = (h >> 57) + 128 in
   let t : u8 = t0 in
   let i : mutable usize = b in
@@ -1164,8 +1183,7 @@ let vacate (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout
     decreases len ks - i
   do
     (let h = hash ks.[i] in
-     let w : u64 = h % m in
-     let b : usize = w in
+     let b = slot_of h m in
      (if b <= hole then (shift_one ks vs tags m hole i; hole <- i) else ());
      i <- i + 1)
   done;
@@ -1381,8 +1399,7 @@ let vacate_key (k : type where Pia.Core.Hash.Hash k) (ks : borrowed inout mutabl
     decreases len ks - i
   do
     (let h = hash ks.[i] in
-     let w : u64 = h % m in
-     let b : usize = w in
+     let b = slot_of h m in
      (if b <= hole then (shift_key ks tags m hole i; hole <- i) else ());
      i <- i + 1)
   done;
