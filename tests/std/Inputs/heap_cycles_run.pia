@@ -1,0 +1,51 @@
+(* Makes, uses and closes heaps one after another, called from
+   heap_cycles_run_test.c, which counts the process's mappings before and
+   after (issue #1069). Each heap maps its tiers and their books, and
+   close must unmap all of it: before the fix, on Linux, close freed only
+   the 4 KiB pages each book covered of its 16 KiB slot, so every heap
+   left about 22 mappings and their committed pages behind. *)
+module HeapCycles : Run
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages as G
+import Pia.Mem.Heap.Heaps as H
+
+interface Run @abi(c) = sig
+  (** n heaps made, each lending a block in every tier and closed: 1 when every one was made and lent its blocks, otherwise 0. *)
+  let cycles : (n : int{0..100000}) -> i32
+end
+
+(* A block from tier 0 to 3, given back: 1 when the heap lent it. *)
+let lent (r : region) (h : inout mutable H.heap r) (n : usize) : int{0..1}
+  requires H.ok h
+  ensures H.ok h
+= match H.take h n with
+  | Err _ -> 0
+  | Ok b -> (H.give h b; 1)
+
+(* One heap, made, used in every tier and closed: 1 when it was made and
+   lent all four blocks. *)
+let once (r : region) (s : borrowed inout mutable G.space r) : int{0..1}
+= match H.make s 0 1 1 1 1 with
+  | Err _ -> 0
+  | Ok h0 ->
+    let h : mutable H.heap = h0 in
+    let a = lent h 24 in
+    let b = lent h 4096 in
+    let c = lent h 65536 in
+    let d = lent h 4194304 in
+    H.close h;
+    if a = 1 && b = 1 && c = 1 && d = 1 then 1 else 0
+
+let cycles (n : int{0..100000}) : i32
+= let s : mutable G.space = { maps = 0 } in
+  let made : mutable int{0..100000} = 0 in
+  for i in 0 .. n
+    invariant made <= i
+  do
+    made <- made + once s
+  done;
+  if made = n then 1 else 0
