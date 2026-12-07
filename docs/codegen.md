@@ -233,6 +233,24 @@ let size (s : shape) : u32
 
 This matters most for code LLVM cannot see into: a callee's contract that rules out an error, an arm a loop invariant rules out, or a program linked as one unit, where it is one more fact the proof carries to the optimiser.
 
+## Accesses that never meet
+
+Two accesses of one buffer that the proof shows never touch the same element get alias scopes, so LLVM need not check at run time that they overlap (#807). `noalias` on parameters (above) covers buffers passed apart; this covers the parts of one buffer, such as two rows of a matrix. When piac compiles at `-O1` and above, the verifier makes a probe for each pair of loads and stores of a buffer parameter, one of them a store, whose indices are computed from the parameters and the variables of the plain `for` loops around them: a function with the parameters, each access's loop variables, the `requires`, the loops' bounds, and the one goal that the two indices differ. Accesses at the same index, a load and the store back to its element, are one class and share a scope. The Presburger stage proves the linear probes; the rest go to Z3's int-blasting solver, then the bit-blaster, on a budget of 200,000 of Z3's resource units each. Like the arm probes above, a probe is not a goal: `--verify` asks none, one that fails costs a fact and never an error, and one whose query was given an `assume`, a theory axiom or the contract of an extern or of a lowering not proved is not asked. `--verify-stats` prints them on a line of their own, `verify-stats-accesses: probes=3 disjoint=2 cost=73878`.
+
+Each pair shown apart is a `disjoint` fact ([ADR 0098](adr/0098-optimising-from-proved-facts.md)), listed in `pia.resolved_facts` with its probe's goals, and rests on nothing else: the probe assumed only the `requires`, as every fact proved in the function does. Codegen gives each class of accesses an alias scope and the `noalias` scopes of the classes it never meets, and declares each scope at the function's entry with `llvm.experimental.noalias.scope.decl`, as LLVM's inliner does for C's `restrict`: inlined into a loop, the scopes are declared again in each iteration, so they hold within one call, which is what the probe showed. Here the store to row `i` and the load from row `k` never meet, since `k < i`, and LLVM vectorises the loop with no `vector.memcheck` (`tests/codegen/disjoint_accesses.pia`):
+
+```ocaml
+let eliminate (a : inout mutable [f32]) (n : usize) (k : usize) (i : usize) (f : f32) : unit
+  requires n > 0 && k < i && i < n && len a = n * n
+= for j in 0 .. n
+    invariant len a = n * n
+  do
+    a.[i * n + j] <- a.[i * n + j] - f * a.[k * n + j]
+  done
+```
+
+With `k <= i` the rows may be one, the probe finds that they meet, and LLVM checks at run time as before. A loop nest that MLIR's affine path takes (above) is analysed there already; this matters for subscripts it cannot read, such as a loop variable times a parameter, and for loops LLVM vectorises.
+
 ## Foreign functions
 
 `let f (x : i32) : i32 ensures ... = extern "sym"` declares a C function (#55). IRGen makes `f` a private function whose whole body is `pia.foreign "sym"(...)`, marked `pia.extern`, so callers see its contract like any other function's: preconditions are proved at each call and postconditions are assumed. The verifier never proves the stub itself; the contract is trusted, and `piac --verify --trust-report` lists it.

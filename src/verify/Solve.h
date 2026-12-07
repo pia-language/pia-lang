@@ -187,6 +187,10 @@ std::vector<std::string> coreAxioms(z3::solver &s);
 // Whether `script` is eligible for Z3's int-blasting solver (ADR 0066).
 bool canIntBlast(const std::string &script);
 
+// `script` with each shift by a literal written as a product, for the
+// int-blasting solver (#1005).
+std::string shiftsAsProducts(const std::string &script);
+
 } // namespace pia::verify::solve
 
 #endif // PIA_VERIFY_SOLVE_H
