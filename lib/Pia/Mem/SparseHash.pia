@@ -547,13 +547,14 @@ interface SparseHashes = sig
     ensures sep ks bs ids hole
     ensures forall (y : k) (w : t). held ks vs bs ids hole y w = held (old ks) (old vs) bs ids p y w
   (** Removes the entry of the full slot p, shifting back the entries after it that may sit at or before p (backward-shift deletion), so no tombstone is left. Returns the slot finally emptied, whose group alone lost a bit. *)
-  let vacate : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : [u32]) -> (m : usize) -> (p : usize) -> usize
+  let vacate : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : [u32]) -> (m : usize) -> (p : usize) -> (spec x : k) -> usize
     requires sound ks bs ids m && distinct ks bs ids && len vs = len ks
-    requires p < 64 * len bs && on (len ks) bs ids p
+    requires p < 64 * len bs && on (len ks) bs ids p && same (kat ks bs ids p) x
     ensures len ks = old (len ks) && len vs = old (len vs) && len bs = old (len bs)
     ensures sound ks bs ids m && distinct ks bs ids
     ensures forall (z : k). keyed ks bs ids z = (keyed (old ks) (old bs) ids z && same (kat (old ks) (old bs) ids p) z = false)
     ensures forall (y : k) (w : t). held ks vs bs ids (64 * len bs) y w = held (old ks) (old vs) (old bs) ids p y w
+    ensures cut_pairs ks vs bs ids (old ks) (old vs) (old bs) ids x
     ensures result < 64 * len bs
     ensures forall (h in 0 .. len bs). h <> result >> 6 || (bit (old (bs.[h])) (result & 63) && bs.[h] = clr (old (bs.[h])) result)
     ensures forall (h in 0 .. len bs). h = result >> 6 || bs.[h] = old (bs.[h])
@@ -798,7 +799,7 @@ interface SparseHashes = sig
     requires put_pairs ks vs bs ids ks2 vs2 bs2 ids2 x y && same_pairs ks2 vs2 bs2 ids2 ks3 vs3 bs3 ids3
     ensures put_pairs ks vs bs ids ks3 vs3 bs3 ids3 x y
   (** A cut of a key the same as x is a cut of x. *)
-  let lemma cut_same : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (x : k) -> (y : k) -> unit
+  let lemma cut_to : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (y : k) -> (x : k) -> unit
     requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
     requires cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 y && same y x
     ensures cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 x
@@ -899,6 +900,7 @@ interface SparseHashes = sig
     ensures lent m
     ensures m.buckets = old m.buckets && len m.t.kl.slot = old (len m.t.kl.slot) && len m.t.bl.slot = old (len m.t.bl.slot)
     ensures keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
+    ensures cut_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) x
     ensures result = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) x
     ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z ==> keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures forall (z : k). keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z && same x z = false ==> keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z
@@ -2243,13 +2245,14 @@ let shift_run (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed in
    it that may sit at or before p (backward-shift deletion), so no
    tombstone is left. Returns the slot finally emptied, whose group alone
    lost a bit. *)
-let vacate (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : [u32]) (m : usize) (p : usize) : usize
+let vacate (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : [u32]) (m : usize) (p : usize) (spec x : k) : usize
   requires sound ks bs ids m && distinct ks bs ids && len vs = len ks
-  requires p < 64 * len bs && on (len ks) bs ids p
+  requires p < 64 * len bs && on (len ks) bs ids p && same (kat ks bs ids p) x
   ensures len ks = old (len ks) && len vs = old (len vs) && len bs = old (len bs)
   ensures sound ks bs ids m && distinct ks bs ids
-  ensures forall (z : k). keyed ks bs ids z = (keyed (old ks) (old bs) ids z && same (kat (old ks) (old bs) ids p) z = false)
+  ensures forall (z : k). keyed ks bs ids z = (keyed (old ks) (old bs) ids z && same x z = false)
   ensures forall (y : k) (w : t). held ks vs bs ids (64 * len bs) y w = held (old ks) (old vs) (old bs) ids p y w
+  ensures cut_pairs ks vs bs ids (old ks) (old vs) (old bs) ids x
   ensures result < 64 * len bs
   ensures forall (h in 0 .. len bs). h <> result >> 6 || (bit (old (bs.[h])) (result & 63) && bs.[h] = clr (old (bs.[h])) result)
   ensures forall (h in 0 .. len bs). h = result >> 6 || bs.[h] = old (bs.[h])
@@ -2260,6 +2263,8 @@ let vacate (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout
   close ks vs bs ids m hole i;
   (with clr in assert (bs.[g] = clr b0 hole));
   dropped (old ks) (old vs) (old bs) ks vs bs ids p;
+  dropped_pairs (old ks) (old vs) (old bs) ks vs bs ids p;
+  cut_to ks vs bs ids (old ks) (old vs) (old bs) ids (kat (old ks) (old bs) ids p) x;
   hole
 
 (* A group that lost one entry tallies one less. *)
@@ -2798,7 +2803,7 @@ let lemma put_after (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) 
   with put_pairs, same_pairs
 = ()
 
-let lemma cut_same (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (x : k) (y : k) : unit
+let lemma cut_to (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (ks2 : [k]) (vs2 : [t]) (bs2 : [u64]) (ids2 : [u32]) (y : k) (x : k) : unit
   requires len bs <= 1099511627776 && len vs = len ks && len bs2 <= 1099511627776 && len vs2 = len ks2
   requires cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 y && same y x
   ensures cut_pairs ks vs bs ids ks2 vs2 bs2 ids2 x
@@ -2992,6 +2997,7 @@ let erase (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : ty
   ensures lent m
   ensures m.buckets = old m.buckets && len m.t.kl.slot = old (len m.t.kl.slot) && len m.t.bl.slot = old (len m.t.bl.slot)
   ensures keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
+  ensures cut_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) x
   ensures result = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) x
   ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z ==> keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
   ensures forall (z : k). keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z && same x z = false ==> keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z
@@ -3002,7 +3008,8 @@ let erase (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : ty
      inside (len m.t.kl.slot) m.t.bl.slot m.t.il.slot p;
      keyed_by m.t.kl.slot m.t.bl.slot m.t.il.slot p;
      ids_apart (len m.t.kl.slot) m.t.bl.slot m.t.il.slot;
-     let q = vacate m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.buckets p in
+     assert (same (kat m.t.kl.slot m.t.bl.slot m.t.il.slot p) x);
+     let q = vacate m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.buckets p x in
      let g = q >> 6 in
      clr_is (old m.t.bl.slot).[g] q;
      tally_cut (old m.t.bl.slot) m.t.bl.slot q;
@@ -3015,7 +3022,11 @@ let erase (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : ty
          unlend m.t.sb.sp m.t.nl.slot m.t.il.slot.[g])
       else ());
      true)
-  else (keyed_none m.t.kl.slot m.t.bl.slot m.t.il.slot x; false)
+  else
+    (keyed_none m.t.kl.slot m.t.bl.slot m.t.il.slot x;
+     same_pairs_refl m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot;
+     cut_absent m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x;
+     false)
 
 (* The keys of the first i slots. *)
 let spec seen (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (i : usize) (z : k) : bool @opaque
