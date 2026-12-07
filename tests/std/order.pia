@@ -32,7 +32,7 @@
 // OPS-NEXT:  {{^}}  let ordering = type | Less | Equal | Greater{{$}}
 // OPS-NEXT:  {{^}}  let compare : (t : type where Ord t) -> (a : t) -> (b : t) -> ordering{{$}}
 // OPS:       {{^}}  let spec lex_from : (t : type where Ord t) -> (xs : [t]) -> (ys : [t]) -> (i : usize) -> bool{{$}}
-// OPS:       {{^}}  let lexicographical_compare_three_way : (xs : [u8]) -> (ys : [u8]) -> ordering @trusted ensures result = Less <==> lex_from<u8> xs ys 0
+// OPS:       {{^}}  let lexicographical_compare_three_way : (xs : [u8]) -> (ys : [u8]) -> ordering ensures result = Less <==> lex_from<u8> xs ys 0
 // OPS-NEXT:  {{^}}end{{$}}
 // OPS-NEXT:  {{^}}@source "{{[^"]+}}" "{{[0-9: ]+}}"{{$}}
 // OPS-NEXT:  {{^}}let meta Eq (t : type) : concept = sig
@@ -40,5 +40,5 @@
 
 // CMP:       {{^}}interface Compare = sig{{$}}
 // CMP-NEXT:  {{^}}  let ordering = type | Less | Equal | Greater{{$}}
-// CMP-NEXT:  {{^}}  let compare : (a : u8) -> (b : u8) -> ordering @trusted ensures
+// CMP-NEXT:  {{^}}  let compare : (a : u8) -> (b : u8) -> ordering ensures
 *)

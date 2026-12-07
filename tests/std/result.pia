@@ -18,7 +18,7 @@
 // EXP-NEXT: {{^}}interface Expected = sig{{$}}
 // EXP-NEXT: {{^}}  let has_value : (r : result u8 u32) -> bool ensures
 // EXP:      {{^}}  let value : (r : result i64 u32) -> i64 requires (match r with | Ok _ -> true | Err _ -> false) ensures
-// EXP:      {{^}}  let same : (a : result i64 u32) -> (b : result i64 u32) -> bool @trusted ensures
+// EXP:      {{^}}  let same : (a : result i64 u32) -> (b : result i64 u32) -> bool ensures
 // EXP-NEXT: {{^}}  let has_value : (t : type) -> (e : type) -> (r : result t e) -> bool{{$}}
 // EXP:      {{^}}  let same : (t : type where Pia.Core.Order.Eq t) -> (e : type where Pia.Core.Order.Eq e) -> (a : result t e) -> (b : result t e) -> bool{{$}}
 // EXP-NEXT: {{^}}end{{$}}
