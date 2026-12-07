@@ -984,9 +984,11 @@ void printTrustReport(
         ++n;
       }
     }
-    if (!f->hasAttr(pia::PiaDialect::getAxiomAttrName())) continue;
-    // A theory with a model is proved consistent by it: nothing trusted.
-    if (f->hasAttr("pia.modelled")) continue;
+    // A theory with a model is proved consistent by it, and a concept's
+    // law or requirement contract in a generic's proof is proved at each
+    // type that meets it: nothing trusted.
+    if (!pia::verify::isTrustedAxiom(f))
+      continue;
     std::string theory;
     if (auto t = f->getAttrOfType<mlir::StringAttr>("pia.theory"))
       theory = t.getValue().str();

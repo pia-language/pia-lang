@@ -1543,9 +1543,17 @@ class Gen {
     if (!sig.typeArgs.empty() && !checking_) {
       bool concrete = true;
       for (auto &[n, t] : sig.typeArgs) concrete &= !standIns_.contains(t);
-      if (concrete)
+      if (concrete) {
         fn->setAttr("pia.instance_of",
                     b_.getStringAttr(llvm::StringRef(sig.name).split('<').first));
+        // Its types, by which the verifier finds the use checks it rests
+        // on (trustItems).
+        llvm::SmallVector<mlir::Attribute> args;
+        for (auto &[n, t] : sig.typeArgs)
+          if (t)
+            args.push_back(b_.getStringAttr(sema::typeName(t)));
+        fn->setAttr("pia.type_args", b_.getArrayAttr(args));
+      }
     }
     // A specialisation of a higher-order function proved once is an
     // instance of that proof (ADR 0044, step 6).
@@ -1570,6 +1578,8 @@ class Gen {
       fn->setAttr("pia.assert_claim", b_.getStringAttr(a->second));
     if (auto c = certified_.find(sig.name); c != certified_.end())
       fn->setAttr("pia.certified", b_.getStringAttr(c->second));
+    if (auto u = useChecks_.find(sig.name); u != useChecks_.end())
+      fn->setAttr("pia.use_check", b_.getStringAttr(u->second));
     // A function reference's wrapper: callers see only the arrow's
     // contract, not the body (ADR 0071, section 3).
     if (proxies_.count(sig.name))
@@ -10906,6 +10916,12 @@ class Gen {
     deciding_.erase(key);
     met_[key] = why;
     if (!why && !via) certify(fromModule(item), args, queued, matched);
+    // What the use check queued, its laws and requirement contracts at
+    // `args`, is what a generic's proof that took them as axioms rests on
+    // at these types (trustItems). An included concept's own keep its name.
+    if (!why)
+      for (size_t i = queued; i < queuedLog_.size(); ++i)
+        useChecks_.emplace(queuedLog_[i], key);
     return why;
   }
 
@@ -20745,6 +20761,9 @@ class Gen {
   std::vector<std::string> queuedLog_, matchedLog_;
   // Lemma symbol -> the module whose proof it is (ADR 0039, step 6).
   std::map<std::string, std::string> certified_;
+  // The functions the use check of a concept queued, by the concept and
+  // its types, `Pia.Core.Order.Eq<u32>`.
+  std::map<std::string, std::string> useChecks_;
   // Who requires a contract lemma's checks (`requirer_`, as "the interface
   // 'I'"), and the claim each lemma's assertions make (pia.assert_claim).
   std::string requirer_;
