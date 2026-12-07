@@ -28,6 +28,7 @@ exports_files([
     "HashMap.pia",
     "Heap.pia",
     "Map.pia",
+    "NodeHash.pia",
     "Pool.pia",
     "RbTree.pia",
     "RbLink.pia",
@@ -444,6 +445,30 @@ pia_library(
     deps = [
         ":alloc",
         ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":release",
+        ":slab",
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+# The node hash map and set, hash_map and hash_set: a table of keys and
+# entry ids over Pia.Mem.HashMap's kernels, and entries that never move:
+# tests/std/node_hash.pia checks its goals; tests/std/node_hash_edges.pia
+# and :node_hash_run test it through its interface.
+pia_library(
+    name = "node_hash",
+    src = "NodeHash.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":hash_map",
         ":heap",
         ":map",
         ":pool",

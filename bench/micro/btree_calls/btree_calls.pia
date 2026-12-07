@@ -1,0 +1,142 @@
+(* The B+ tree's insert called from more than one place (#1021), so that
+   LLVM does not inline it: bench/micro/btree's `insert` calls it from one
+   function only. Pia.Mem.BtreeMap on the default allocator, as
+   bench/micro/btree makes it. Each case takes the map's size n and the
+   iteration count the driver chose, builds what it needs, and times only
+   the operations: the driver's clock runs between `resume` and `pause`,
+   which bench/micro/driver.cc defines, and `fail` says memory ran out. Each returns a value made from every
+   operation it timed, which the driver keeps, and frees what it made.
+   btree_calls.cpp and btree_calls.rs are the same cases on std::map and
+   BTreeMap. *)
+module BtreeCalls : Api
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeRebalance.Rebalances
+import Pia.Mem.BtreeInner.Inners
+import Pia.Mem.BtreeErase.Erases
+import Pia.Mem.BtreeWalk.Walks
+import Pia.Mem.BtreeRange.Ranges
+import Pia.Mem.BtreeMap.BtreeMaps
+
+interface Api @abi(c) = sig
+  let mb_insert : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_insert_present : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+end
+
+(* The driver's clock: it runs from `resume` to `pause`. *)
+let resume (u : i32) : i32
+  ensures true
+= extern "micro_resume"
+
+let pause (u : i32) : i32
+  ensures true
+= extern "micro_pause"
+
+(* Tells the driver the case could not do its work, here because memory
+   ran out, so it reports an error rather than a time. *)
+let fail (code : i32) : i32
+  ensures true
+= extern "micro_fail"
+
+(* The i-th key: i times Knuth's multiplicative constant, mod 2^32, a
+   bijection, so keys 0 .. n are distinct and keys n .. 2n are none of
+   them. *)
+let key (i : int{0..20000000}) : u32
+= let w : u64 = i in
+  (w * 2654435761) % 4294967296
+
+(* A map whose arrays come from heaps over mapped pages, one heap per
+   element type, with room for one entry. *)
+let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok m -> Pia.Mem.BtreeMap.valid m | Err _ -> true)
+= match Pia.Mem.Heap.make sp 0 4096 1024 256 16 with
+  | Err e -> Err e
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 1 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Err e)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp 2 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
+  | Ok hu ->
+  match Pia.Mem.Heap.make sp 3 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hu; Err e)
+  | Ok hz ->
+  match Pia.Mem.Heap.make sp 4 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hu; Pia.Mem.Heap.close hz; Err e)
+  | Ok hb ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
+  let um : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hu in
+  let zm : Pia.Mem.Heap.typed usize r = Pia.Mem.Heap.of_heap<usize> hz in
+  let bm : Pia.Mem.Heap.typed bool r = Pia.Mem.Heap.of_heap<bool> hb in
+  Pia.Mem.BtreeMap.with_capacity<u32, u64> km vm um zm bm 1
+
+(* A map of keys 0 .. n, key i with value i, or Err when memory ran out. *)
+let filled (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{1..2000000}) : result (Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok m -> Pia.Mem.BtreeMap.valid m | Err _ -> true)
+= match made sp with
+  | Err e -> Err e
+  | Ok fresh ->
+    let m : mutable Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.typed u32) (Pia.Mem.Heap.typed u64) (Pia.Mem.Heap.typed u32) (Pia.Mem.Heap.typed usize) (Pia.Mem.Heap.typed bool) = fresh in
+    let ok : mutable bool = true in
+    for i in 0 .. n
+      invariant Pia.Mem.BtreeMap.valid m
+    do
+      let v : u64 = i in
+      match Pia.Mem.BtreeMap.insert m (key i) v with
+      | Ok _ -> ()
+      | Err _ -> ok <- false
+    done;
+    if ok then Ok m else (Pia.Mem.BtreeMap.free m; Err Pia.Mem.Alloc.OutOfMemory)
+
+(* insert: n inserts into an empty map, then the map is freed, both timed,
+   as std::map's and BTreeMap's destructors run inside their loops. *)
+let mb_insert (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let total : mutable u64 = 0 in
+  let r0 = resume 0 in
+  for it in 0 .. iters do
+    match filled sp n with
+    | Err _ -> (let f = fail 1 in ())
+    | Ok m -> (total <- total +| Pia.Mem.BtreeMap.size m; Pia.Mem.BtreeMap.free m)
+  done;
+  let p0 = pause 0 in
+  total
+
+(* insert_present: n inserts of keys the map already holds, which leave
+   it as it is, counting the ones that added a key (0). *)
+let mb_insert_present (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  match filled sp n with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok fresh ->
+    let m : mutable Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.typed u32) (Pia.Mem.Heap.typed u64) (Pia.Mem.Heap.typed u32) (Pia.Mem.Heap.typed usize) (Pia.Mem.Heap.typed bool) = fresh in
+    let added : mutable u64 = 0 in
+    let r0 = resume 0 in
+    for it in 0 .. iters
+      invariant Pia.Mem.BtreeMap.valid m
+    do
+      for i in 0 .. n
+        invariant Pia.Mem.BtreeMap.valid m
+      do
+        let v : u64 = i in
+        match Pia.Mem.BtreeMap.insert m (key i) v with
+        | Ok a -> (if a then added <- added +| 1 else ())
+        | Err _ -> ()
+      done
+    done;
+    let p0 = pause 0 in
+    Pia.Mem.BtreeMap.free m;
+    added

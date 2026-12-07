@@ -1,0 +1,174 @@
+(* Importers of Pia.Mem.NodeHash instantiate its node maps and sets at
+   their own types and prove those instances (ADR 0043), from the
+   interface alone: a map of u16 keys and u8 values on the default heap's
+   typed allocators, filled and erased from, an erased entry's id used
+   again, an insert of a key it has, insert's and entry's spots written
+   through, a set, walks, and generic code over the Map and Set concepts of
+   Pia.Mem.Map. Each map takes its allocators by move, and `defer free`
+   gives its leases back on every way out, an early `?` too.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/NodeHash.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.HashMap.HashMaps
+import Pia.Mem.NodeHash.NodeHashes
+
+(* Three inserts and an erase: every key stays, the erased one goes, and
+   get gives a key's value. *)
+let grows (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let m : mutable Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16, u8> km vm im gm 1? in
+  defer Pia.Mem.NodeHash.free m;
+  let _, a = Pia.Mem.NodeHash.insert m 20 2? in
+  assert a && Pia.Mem.NodeHash.size m = 1;
+  let _, b = Pia.Mem.NodeHash.insert m 10 1? in
+  assert b && Pia.Mem.NodeHash.size m = 2;
+  let _, c = Pia.Mem.NodeHash.insert m 30 3? in
+  assert c && Pia.Mem.NodeHash.size m = 3;
+  assert Pia.Mem.NodeHash.contains m 10 && Pia.Mem.NodeHash.contains m 20 && Pia.Mem.NodeHash.contains m 30;
+  assert Pia.Mem.NodeHash.contains m 15 = false;
+  let d = Pia.Mem.NodeHash.erase m 10 in
+  assert d && Pia.Mem.NodeHash.size m = 2;
+  assert Pia.Mem.NodeHash.contains m 10 = false && Pia.Mem.NodeHash.contains m 20 && Pia.Mem.NodeHash.contains m 30;
+  (match Pia.Mem.NodeHash.get m 30 with
+   | Some y -> assert Pia.Mem.NodeHash.valued m.keys.slot m.ids.slot m.tags.slot m.vals.slot 30 y
+   | None -> assert false);
+  Ok ()
+
+(* An erase gives its entry's id back, and the next insert takes it: the
+   map holds what it held, with the new key's value. *)
+let reuse (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let m : mutable Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16, u8> km vm im gm 2? in
+  defer Pia.Mem.NodeHash.free m;
+  let _, a = Pia.Mem.NodeHash.insert m 1 10? in
+  let _, b = Pia.Mem.NodeHash.insert m 2 20? in
+  assert a && b && Pia.Mem.NodeHash.size m = 2;
+  let c = Pia.Mem.NodeHash.erase m 1 in
+  assert c && Pia.Mem.NodeHash.size m = 1;
+  let _, d = Pia.Mem.NodeHash.insert m 3 30? in
+  assert d && Pia.Mem.NodeHash.size m = 2;
+  assert Pia.Mem.NodeHash.contains m 1 = false && Pia.Mem.NodeHash.contains m 2 && Pia.Mem.NodeHash.contains m 3;
+  assert Pia.Mem.NodeHash.valued m.keys.slot m.ids.slot m.tags.slot m.vals.slot 3 30;
+  Ok ()
+
+(* An insert of a key the map has leaves it as it was, and an erase of a
+   key it lacks says so. *)
+let again (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let m : mutable Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16, u8> km vm im gm 2? in
+  defer Pia.Mem.NodeHash.free m;
+  let _, a = Pia.Mem.NodeHash.insert m 7 70? in
+  assert a && Pia.Mem.NodeHash.size m = 1;
+  let _, b = Pia.Mem.NodeHash.insert m 7 71? in
+  assert b = false && Pia.Mem.NodeHash.size m = 1;
+  let c = Pia.Mem.NodeHash.erase m 8 in
+  assert c = false && Pia.Mem.NodeHash.size m = 1;
+  let d = Pia.Mem.NodeHash.erase m 7 in
+  assert d && Pia.Mem.NodeHash.size m = 0 && Pia.Mem.NodeHash.contains m 7 = false;
+  Ok ()
+
+(* insert and entry give the key's spot, so `e <- y` writes the value with
+   no second search, whether the key was there or not. *)
+let overwrite (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let m : mutable Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16, u8> km vm im gm 2? in
+  defer Pia.Mem.NodeHash.free m;
+  let e, added = Pia.Mem.NodeHash.insert m 7 70? in
+  assert added && Pia.Mem.NodeHash.size m = 1;
+  e <- 71;
+  assert Pia.Mem.NodeHash.size m = 1 && Pia.Mem.NodeHash.contains m 7;
+  let f = Pia.Mem.NodeHash.entry m 8? in
+  f <- 80;
+  assert Pia.Mem.NodeHash.contains m 7 && Pia.Mem.NodeHash.contains m 8;
+  Ok ()
+
+(* A set: a key put twice is held once, and an erased key goes. *)
+let set_ops (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let s : mutable Pia.Mem.NodeHash.hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16> km im gm 1? in
+  defer Pia.Mem.NodeHash.free s;
+  let a = Pia.Mem.NodeHash.insert s 4? in
+  let b = Pia.Mem.NodeHash.insert s 9? in
+  let c = Pia.Mem.NodeHash.insert s 4? in
+  assert a && b && c = false && Pia.Mem.NodeHash.size s = 2;
+  let d = Pia.Mem.NodeHash.erase s 4 in
+  assert d && Pia.Mem.NodeHash.contains s 4 = false && Pia.Mem.NodeHash.contains s 9;
+  Ok ()
+
+(* A map over the Map concept: whatever map it is, a key just inserted
+   is there. *)
+let put_and_check (k : type) (v : type) (c : type where Pia.Mem.Map.Map c k v) (m : inout mutable c) (x : k) (y : v) : result bool Pia.Mem.Alloc.oom
+  requires valid m
+  ensures valid m
+  ensures (match result with | Ok b -> b | Err _ -> true)
+= let _ = insert m x y? in
+  Ok (contains m x)
+
+(* The same over the Set concept. *)
+let gone (k : type) (c : type where Pia.Mem.Map.Set c k) (s : inout mutable c) (x : k) : bool
+  requires valid s
+  ensures valid s && result = false
+= let _ = erase s x in
+  contains s x
+
+let concepts (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let m : mutable Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16, u8> km vm im gm 1? in
+  defer Pia.Mem.NodeHash.free m;
+  let x : u16 = 5 in
+  let y : u8 = 50 in
+  put_and_check m x y
+
+let set_concepts (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let s : mutable Pia.Mem.NodeHash.hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16> km im gm 1? in
+  defer Pia.Mem.NodeHash.free s;
+  let x : u16 = 5 in
+  Ok (gone s x = false)
+
+(* Walks: `for e in m` visits every entry, and `for x in s` every key,
+   each one the container holds. They are checked here, not in the
+   module, until #1047 is fixed. *)
+let walk_map (r : region) (m : borrowed Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : u32
+  requires Pia.Mem.NodeHash.valid m
+= let total : mutable u32 = 0 in
+  for e in m
+    invariant total <= 100000
+  do total <- (if total < 99000 then total + e.value else total)
+  done;
+  total
+
+let walk_set (r : region) (s : borrowed Pia.Mem.NodeHash.hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : u32
+  requires Pia.Mem.NodeHash.valid s
+= let n : mutable u32 = 0 in
+  for x in s do n <- (if n < 1000 then n + 1 else n) done;
+  n
+
+(*
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

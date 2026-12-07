@@ -683,6 +683,23 @@ jobs:
           path: ~/.cache/pia-bazel-disk
           key: ${{ steps.key.outputs.key }}-partial-${{ github.run_id }}
 
+      # clang-tidy on the C++ lines this pull request changes (#729), as
+      # style.yml runs git clang-format on them. Last, so a finding never
+      # holds the benchmark's inputs or the cache. The reports come from the
+      # LLVM release the BuildBuddy toolchain compiles with, so a run with
+      # no remote execution (a fork) skips it.
+      - name: clang-tidy on changed lines
+        if: always() && github.event_name == 'pull_request' && steps.build.outcome == 'success'
+        timeout-minutes: 20
+        run: |
+          if ! grep -q 'config=rbe' user.bazelrc 2>/dev/null; then
+            echo "No BuildBuddy remote execution; clang-tidy skipped."
+            exit 0
+          fi
+          base=$(git merge-base "${{ github.event.pull_request.base.sha }}" HEAD)
+          env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME \
+            python3 tools/tidy/run.py --base "$base" -- --config=ci
+
       - name: Collect test logs
         if: failure()
         run: rsync -aL --include='*/' --include='test.log' --exclude='*' --prune-empty-dirs bazel-testlogs/ testlogs/ || true
