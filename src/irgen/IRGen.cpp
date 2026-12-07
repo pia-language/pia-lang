@@ -6767,6 +6767,30 @@ class Gen {
         c->add(syntax::makeNode(NodeKind::IntLit, ab.loc, std::to_string(op)));
         return genApply(*keep(std::move(c)), expected);
       }
+    // `splice m.[lo .. hi] d ?` and `m.[lo .. hi] ~> d`, which the prelude
+    // spells `move m.[lo .. hi] d`, move a key range of m into d: they
+    // call `splice m lo hi d` and `move m lo hi d` (ADR 0105, section 3).
+    // Only the two-argument form is rewritten, so `move m x d` of one key
+    // is left alone. The prelude's quote marks its `move`, so the name's
+    // flags are not checked.
+    if (const Node &f = *n.kids[0];
+        n.kids.size() == 3 && f.kind == NodeKind::Name &&
+        isRangeMove(f.text) && n.kids[1]->kind == NodeKind::Index &&
+        n.kids[1]->kids.size() == 2 &&
+        n.kids[1]->kids[1]->kind == NodeKind::Range) {
+      const Node &range = *n.kids[1]->kids[1];
+      if (range.kids.size() != 2 || range.kids[0]->kind == NodeKind::None ||
+          range.kids[1]->kind == NodeKind::None)
+        return fail(range, "moving a key range takes both bounds, "
+                           "'m.[lo .. hi]', for now");
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+      c->add(syntax::clone(f));
+      c->add(syntax::clone(*n.kids[1]->kids[0]));
+      c->add(syntax::clone(*range.kids[0]));
+      c->add(syntax::clone(*range.kids[1]));
+      c->add(syntax::clone(*n.kids[2]));
+      return genApply(*keep(std::move(c)), expected);
+    }
     if (const Node &f = *n.kids[0]; f.kind == NodeKind::Name &&
                                      f.flags.empty() && !lookup(f.text) &&
                                      overloadSet(f.text).empty()) {
@@ -17188,6 +17212,13 @@ class Gen {
       if (n.kids[0]->text == text)
         return code;
     return -1;
+  }
+
+  // A function that takes a key range view, `m.[lo .. hi]`, apart into
+  // its map and bounds: `splice` and `move` (`~>`), qualified or not.
+  static bool isRangeMove(llvm::StringRef f) {
+    return f == "splice" || f == "move" || f.ends_with(".splice") ||
+           f.ends_with(".move");
   }
 
   R genWalk(const Node &n) {
