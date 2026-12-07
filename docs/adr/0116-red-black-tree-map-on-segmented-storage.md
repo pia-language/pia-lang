@@ -2,7 +2,7 @@
 
 Date: 2026-12-06
 
-Status: Proposed
+Status: Accepted (Dean, 2026-12-07)
 
 Builds on [ADR 0092](0092-maps-and-sets.md) (maps and sets, and its step 6, segmented storage, [#665](https://github.com/pia-language/pia-lang/issues/665)), [ADR 0100](0100-freeing-allocators.md) (freeing allocators and the default heap), [ADR 0048](0048-buffers-whose-elements-hold-slices.md) (buffers whose elements own slices), [ADR 0103](0103-loans-end-at-writes-unless-kept.md) and [ADR 0105](0105-ranges-walks-and-set-operators.md) (access, spots, walks and ranges), [ADR 0112](0112-core-tuples-and-multiple-results.md) (insert returns a spot and a flag), [ADR 0061](0061-lean-proved-facts.md) (Lean-proved lemmas) and [ADR 0062](0062-cost-bounds-in-contracts.md) (cost bounds).
 
