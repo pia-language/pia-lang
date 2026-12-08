@@ -1240,8 +1240,15 @@ bool intBlastCounterexample(const Goal &job,
   std::vector<std::string> values;
   bool found = false;
   const std::string *tries[] = {&pinned, nullptr};
+  // The query alone only without quantifiers: with them, int-blasting can
+  // stall while barely counting resources, so no rlimit stops it (a true
+  // goal of tests/std/safetensors_edges.pia ran for minutes). The pinned
+  // query is decided by its constants.
+  bool quantified = job.script->find("(forall") != std::string::npos ||
+                    job.script->find("(exists") != std::string::npos ||
+                    job.script->find("(lambda") != std::string::npos;
   for (const std::string *extra : tries) {
-    if (extra && extra->empty())
+    if (extra ? extra->empty() : quantified)
       continue;
     try {
       z3::context ctx;
