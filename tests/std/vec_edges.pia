@@ -82,11 +82,14 @@ let pushes (r : region) (a : type where Pia.Mem.Pool.Freeing a u16 r) (v : inout
     (match Pia.Mem.Vec.push v 7 with | Ok () -> () | Err _ -> ())
   done
 
-(* A vector's life: made, n pushes, freed. Its own sum of the three
-   bounds, 39 + 2 closing m + 36n calls, holds but times out under
-   bit-blasting (#1043), so grow states none yet. *)
+(* A vector's life: made, n pushes, freed. Its bounds are the sum of
+   the three: `with_capacity` may add a span, which `closing` counts
+   and `free` pays for, so each counts `closing m` twice. The Presburger
+   stage decides the saturating sums (#1043). *)
 let grow (r : region) (a : type where Pia.Mem.Pool.Freeing a u16 r) (m : moved a) (n : usize) : result unit Pia.Mem.Alloc.oom @allow(range_requires)
   requires ready m && n <= 1000000
+  costs calls <= 40 + 2 * old (closing m) + 36 * n
+  costs iterations <= 2 + 2 * old (closing m) + 4 * n
 = let v : mutable Pia.Mem.Vec.vec u16 a r = Pia.Mem.Vec.with_capacity<u16> m 0? in
   pushes v n;
   Pia.Mem.Vec.free v;
@@ -99,5 +102,5 @@ let grow_on_heap (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result unit
 
 (*
 // CHECK-NOT: failed
-// CHECK: 161 proved, 0 failed, 0 skipped
+// CHECK: 168 proved, 0 failed, 0 skipped
 *)
