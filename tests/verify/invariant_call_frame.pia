@@ -1,0 +1,30 @@
+(* A loop invariant over a buffer's elements stays proved across a call
+   whose frame keeps an opaque spec at every value of its parameter's
+   type (#1111). The frame says `forall (x : usize). p a x = old (p a x)`,
+   and so says nothing of a value out of usize's range. After an
+   iteration, the invariant's goal assumes the range of each element it
+   passes to a call, as an `assert` of the same formula always did, so
+   `ids.[j]` meets the frame; before, only the assert proved.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let spec p (a : [u64]) (x : usize) : bool @opaque = len a > x
+
+let poke (a : inout mutable [u64]) (w : usize) : unit
+  requires p a w && w < len a
+  ensures len a = old (len a)
+  ensures forall (x : usize). p a x = old (p a x)
+  with p
+= a.[w] <- 1
+
+let touch (a : inout mutable [u64]) (ids : borrowed [usize]) (n : usize) : unit
+  requires len ids = n
+  requires forall (j in 0 .. n). p a ids.[j] && ids.[j] < len a
+= for i in 0 .. n
+    (* CHECK: invariant_call_frame.pia:[[@LINE+2]]:{{[0-9]+}}: proved: the loop invariant holds after each iteration
+    *)
+    invariant forall (j in 0 .. n). p a ids.[j] && ids.[j] < len a
+  do poke a ids.[i] done
+
+(* CHECK: 7 proved, 0 failed, 0 skipped
+*)

@@ -1729,8 +1729,7 @@ class Encoder {
     // hold at all, so it asserts them without the negated goal.
     goalAssert_ = create<mlir::smt::AssertOp>(
         vacuity_ ? andOf(pathCondition(), boolConst(true))
-                 : andOf(pathCondition(),
-                         notOf(afterIteration_ ? term : goalTerm(term))));
+                 : andOf(pathCondition(), notOf(goalTerm(term))));
     done_ = true;
   }
 
@@ -3926,7 +3925,8 @@ class Encoder {
           &arrays != &arrays_)
         loadRanges_.push_back(inRange(x, it));
       if (auto it = mlir::dyn_cast<IntType>(ld.getType());
-          it && bodyLoadBlock_ && b_.getInsertionBlock() == bodyLoadBlock_)
+          it && bodyLoadBlock_ && b_.getInsertionBlock() == bodyLoadBlock_ &&
+          (!afterIteration_ || feedsCall(ld)))
         if (Value r = elementRange(ld, x, it))
           bodyLoadRanges_.push_back(r);
       out.push_back(x);
@@ -4430,6 +4430,17 @@ class Encoder {
       return cmp(mlir::smt::BVCmpPredicate::sle, bv(0), x);
     return inRange(x, it);
   }
+  // Whether a load is an argument of a call. A callee's postcondition
+  // quantifies over its parameter's type, `forall (x : usize). p a x = old
+  // (p a x)`, so it says nothing of an element out of that range: after an
+  // iteration, such an element needs its range to meet the frame, where
+  // one only compared or computed with is bounded by the invariant assumed
+  // before the iteration (#1111).
+  static bool feedsCall(LoadOp ld) {
+    return llvm::any_of(ld->getUsers(), [](Operation *u) {
+      return mlir::isa<mlir::func::CallOp>(u);
+    });
+  }
   llvm::SmallVector<Value> bodyLoadRanges_;
   llvm::DenseMap<Value, Value> goalVersion_;
   llvm::DenseMap<Value, Value> plainVersion_; // goalVersion_ reversed
@@ -4451,11 +4462,12 @@ class Encoder {
     });
     op->erase();
   }
-  // An invariant after an iteration keeps its plain encoding, as it keeps
+  // An invariant after an iteration is a goal version that assumes the
+  // range only of the elements it passes to calls (feedsCall), as it keeps
   // its loads unclamped (demandInvariant): the invariant assumed before the
-  // iteration already says what it needs of the elements it reads, and the
-  // extra hypotheses made those goals cost ten times as much
-  // (sediment_order.pia's offsets).
+  // iteration already says what it needs of the elements it compares or
+  // computes with, and their ranges made those goals cost ten times as
+  // much (sediment_order.pia's offsets).
   bool afterIteration_ = false;
 
   // `t` as a goal: each `forall` in it where it is not negated is its goal
