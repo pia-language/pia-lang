@@ -12,7 +12,7 @@
 (*
 // CHECK-NOT: warning
 // CHECK-NOT: failed
-// CHECK: 504 proved, 0 failed, 0 skipped
+// CHECK: 505 proved, 0 failed, 0 skipped
 *)
 
 (*

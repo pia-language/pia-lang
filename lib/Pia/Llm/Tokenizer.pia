@@ -557,14 +557,17 @@ let best_pair (s : [u8]) (ps : [piece]) (v : vocab) (table : [u32]) (toks : [u32
     done;
     { idx = best_i; id = best_id })
 
-(* Tiles from first to i, at i, and from i + 1 to m are tiles from first to m. *)
+(* Tiles from first to i, at i, and from i + 1 to m are tiles from first to m.
+   The tile at i is first stated as a run of one: the join then only
+   splits q's range, and the one step that needs q = i from the bounds
+   i <= q < i + 1 is a small query of its own (#1122). *)
 let lemma tiles_join (s : [u8]) (ps : [piece]) (v : vocab) (text : [u8]) (toks : [u32]) (at : [usize]) (first : usize) (i : usize) (m : usize) : unit
   requires first <= i && i < m && m <= len toks && m < len at
   requires forall (q in first .. i). toks.[q] < v.count && covers s ps v text toks.[q] at.[q] at.[q + 1]
   requires toks.[i] < v.count && covers s ps v text toks.[i] at.[i] at.[i + 1]
   requires forall (q in i + 1 .. m). toks.[q] < v.count && covers s ps v text toks.[q] at.[q] at.[q + 1]
   ensures forall (q in first .. m). toks.[q] < v.count && covers s ps v text toks.[q] at.[q] at.[q + 1]
-= ()
+= assert (forall (q in i .. i + 1). toks.[q] < v.count && covers s ps v text toks.[q] at.[q] at.[q + 1])
 
 (* Replaces the pair at i with id, the piece their merge spells, and
    moves the tokens after it down one, as run.c does, keeping at the
