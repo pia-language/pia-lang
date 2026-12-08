@@ -12,7 +12,7 @@
      `valid` includes `held`, opaque, which says the allocators are ready
      and each lease is live in its allocator and owned by it. What the
      keys and values hold is not given back yet.
-   - Linear probing with no wrap. Key x's bucket is `hash x % buckets`, and
+   - Linear probing with no wrap. Key x's bucket is `bucket (hash x) buckets`, and
      a table of b buckets has `span b = b + b/4 + 16` slots, so a search
      that starts at the last bucket has room past it. A slot's tag is 0
      when it is empty, and otherwise the top seven bits of the hash plus
@@ -71,6 +71,54 @@ interface HashMaps = sig
   let spec bucket : (h : u64) -> (m : usize) -> usize
     requires m > 0
     ensures result < m
+  (** The eight tags from i as one word, tag i + k in byte k. *)
+  let word : (tags : [u8]) -> (i : usize) -> u64
+    requires i <= len tags && 8 <= len tags - i
+    ensures result & 255 = tags.[i]
+    ensures (result >> 8) & 255 = tags.[i + 1]
+    ensures (result >> 16) & 255 = tags.[i + 2]
+    ensures (result >> 24) & 255 = tags.[i + 3]
+    ensures (result >> 32) & 255 = tags.[i + 4]
+    ensures (result >> 40) & 255 = tags.[i + 5]
+    ensures (result >> 48) & 255 = tags.[i + 6]
+    ensures (result >> 56) & 255 = tags.[i + 7]
+  (** Bit 8k + 7 set where slot i + k of the eight from i is full. *)
+  let fulls : (tags : [u8]) -> (i : usize) -> u64
+    requires i <= len tags && 8 <= len tags - i
+    ensures result & 9187201950435737471 = 0
+    ensures ((result >> 7) & 1 = 1) = (tags.[i + 0] <> 0)
+    ensures ((result >> 15) & 1 = 1) = (tags.[i + 1] <> 0)
+    ensures ((result >> 23) & 1 = 1) = (tags.[i + 2] <> 0)
+    ensures ((result >> 31) & 1 = 1) = (tags.[i + 3] <> 0)
+    ensures ((result >> 39) & 1 = 1) = (tags.[i + 4] <> 0)
+    ensures ((result >> 47) & 1 = 1) = (tags.[i + 5] <> 0)
+    ensures ((result >> 55) & 1 = 1) = (tags.[i + 6] <> 0)
+    ensures ((result >> 63) & 1 = 1) = (tags.[i + 7] <> 0)
+  (** Where the lowest set bit of a word of byte high bits is. *)
+  let lemma lowest : (w : u64) -> unit
+    requires w <> 0 && w & 9187201950435737471 = 0
+    ensures ctz w >> 3 < 8
+    ensures ctz w >> 3 > 0 ==> (w >> 7) & 1 = 0
+    ensures ctz w >> 3 = 0 ==> (w >> 7) & 1 = 1
+    ensures ctz w >> 3 > 1 ==> (w >> 15) & 1 = 0
+    ensures ctz w >> 3 = 1 ==> (w >> 15) & 1 = 1
+    ensures ctz w >> 3 > 2 ==> (w >> 23) & 1 = 0
+    ensures ctz w >> 3 = 2 ==> (w >> 23) & 1 = 1
+    ensures ctz w >> 3 > 3 ==> (w >> 31) & 1 = 0
+    ensures ctz w >> 3 = 3 ==> (w >> 31) & 1 = 1
+    ensures ctz w >> 3 > 4 ==> (w >> 39) & 1 = 0
+    ensures ctz w >> 3 = 4 ==> (w >> 39) & 1 = 1
+    ensures ctz w >> 3 > 5 ==> (w >> 47) & 1 = 0
+    ensures ctz w >> 3 = 5 ==> (w >> 47) & 1 = 1
+    ensures ctz w >> 3 > 6 ==> (w >> 55) & 1 = 0
+    ensures ctz w >> 3 = 6 ==> (w >> 55) & 1 = 1
+    ensures ctz w >> 3 > 7 ==> (w >> 63) & 1 = 0
+    ensures ctz w >> 3 = 7 ==> (w >> 63) & 1 = 1
+  (** The first full slot of the eight from i, or i + 8 when all are empty. *)
+  let first_full : (tags : [u8]) -> (i : usize) -> usize
+    requires i <= len tags && 8 <= len tags - i
+    ensures i <= result && result <= i + 8
+    ensures result < i + 8 ==> tags.[result] <> 0
   (** The byte of a hash kept in a full slot: its top seven bits, and the high bit set, so it is never 0, the empty slot's. *)
   let spec tag : (h : u64) -> u8
     ensures result >= 128
@@ -120,6 +168,10 @@ interface HashMaps = sig
   let lemma chain : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (j : usize) -> (i : usize) -> unit
   (** A search that met only other keys from x's bucket to an empty slot, or to the end, missed nothing: no slot holds x. *)
   let lemma miss : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> (p : usize) -> unit
+  (** bucket h m, computed. *)
+  let slot_of : (h : u64) -> (m : usize) -> usize
+    requires m > 0
+    ensures result = bucket h m && result < m
   (** Where x's key is, or the first empty slot from x's bucket when the table has no such key, or len ks when the search runs off the end. *)
   let probe : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> usize
   (** No two full slots hold keys that are the same. *)
@@ -340,6 +392,8 @@ interface HashMaps = sig
   let rebuild : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (nb : usize) -> result bool Pia.Mem.Alloc.oom
   (** rebuild, false when an allocation failed. *)
   let widen : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (nb : usize) -> bool
+  (** Shrinks the table to the fewest buckets that hold the map's entries, giving the old table back; erase keeps capacity, as in C++, and compact is the explicit way to give it back. A failed allocation leaves the map as it was. *)
+  let compact : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> result unit Pia.Mem.Alloc.oom
   (** The empty slot where x, which the map lacks, goes, with room for one more entry under three quarters' load; the map grows to get it. *)
   let room : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (x : k) -> result usize Pia.Mem.Alloc.oom
   (** Adds x with value y, unless the map has a key the same as x, and gives x's slot and whether it added x: `let e, inserted = insert m x y ?` (ADR 0112, section 8). x is at e.at either way, so `e <- y2` overwrites. Every key stays, and a failed allocation leaves the map's keys as they were. *)
@@ -550,6 +604,8 @@ interface HashMaps = sig
   let rebuild : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable flat_hash_set k ka ga r) -> (nb : usize) -> result bool Pia.Mem.Alloc.oom
   (** rebuild, false when an allocation failed. *)
   let widen : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable flat_hash_set k ka ga r) -> (nb : usize) -> bool
+  (** Shrinks the table to the fewest buckets that hold the set's keys, giving the old table back. *)
+  let compact : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable flat_hash_set k ka ga r) -> result unit Pia.Mem.Alloc.oom
   (** The empty slot where x, which the set lacks, goes, with room for one more key under three quarters' load; the set grows to get it. *)
   let room : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable flat_hash_set k ka ga r) -> (x : k) -> result usize Pia.Mem.Alloc.oom
   (** Adds x, unless the set has a key the same as it; true when it added one. Every key stays, and a failed allocation leaves the set's keys as they were. *)
@@ -672,9 +728,108 @@ interface HashMaps = sig
   let from_keys : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (km : moved ka) -> (gm : moved ga) -> (xs : [k]) -> result (flat_hash_set k ka ga r) Pia.Mem.Alloc.oom
 end
 
-(* The bucket of hash h in a table of m buckets. *)
-let spec bucket (h : u64) (m : usize) : usize
-= let w : u64 = h % m in let r : usize = w in r
+(* The bucket of hash h in a table of m buckets: the low 32 bits of h
+   scaled to m by a multiply and a shift, which costs a few cycles where
+   `h % m` is a division of tens (#1032). The tag takes the top bits, so
+   the two stay independent. Tables past 2^32 buckets divide. The scaled
+   value is always below m; the clamp says so without a nonlinear proof.
+   Opaque, so tables' goals see only `result < m`. *)
+let spec bucket (h : u64) (m : usize) : usize @opaque
+= if m <= 4294967296 then (let w : u64 = ((h & 4294967295) * m) >> 32 in if w < m then (let r : usize = w in r) else m - 1)
+  else (let w : u64 = h % m in let r : usize = w in r)
+
+(* bucket h m, computed. *)
+let slot_of (h : u64) (m : usize) : usize @overflow(wrap)
+  requires m > 0
+  ensures result = bucket h m && result < m
+  with bucket
+= if m <= 4294967296 then
+    (let w : u64 = ((h & 4294967295) * m) >> 32 in
+     if w < m then (let r : usize = w in r) else m - 1)
+  else (let w : u64 = h % m in let r : usize = w in r)
+
+(* The eight tags from i as one word, tag i + k in byte k. *)
+let word (tags : [u8]) (i : usize) : u64
+  requires i <= len tags && 8 <= len tags - i
+  ensures result & 255 = tags.[i]
+  ensures (result >> 8) & 255 = tags.[i + 1]
+  ensures (result >> 16) & 255 = tags.[i + 2]
+  ensures (result >> 24) & 255 = tags.[i + 3]
+  ensures (result >> 32) & 255 = tags.[i + 4]
+  ensures (result >> 40) & 255 = tags.[i + 5]
+  ensures (result >> 48) & 255 = tags.[i + 6]
+  ensures (result >> 56) & 255 = tags.[i + 7]
+= let b0 : u64 = tags.[i] in
+  let b1 : u64 = tags.[i + 1] in
+  let b2 : u64 = tags.[i + 2] in
+  let b3 : u64 = tags.[i + 3] in
+  let b4 : u64 = tags.[i + 4] in
+  let b5 : u64 = tags.[i + 5] in
+  let b6 : u64 = tags.[i + 6] in
+  let b7 : u64 = tags.[i + 7] in
+  let r : u64 = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56)) in
+  r
+
+(* Where the lowest set bit of a word of byte high bits is. *)
+let lemma lowest (w : u64) : unit
+  requires w <> 0 && w & 9187201950435737471 = 0
+  ensures ctz w >> 3 < 8
+  ensures ctz w >> 3 > 0 ==> (w >> 7) & 1 = 0
+  ensures ctz w >> 3 = 0 ==> (w >> 7) & 1 = 1
+  ensures ctz w >> 3 > 1 ==> (w >> 15) & 1 = 0
+  ensures ctz w >> 3 = 1 ==> (w >> 15) & 1 = 1
+  ensures ctz w >> 3 > 2 ==> (w >> 23) & 1 = 0
+  ensures ctz w >> 3 = 2 ==> (w >> 23) & 1 = 1
+  ensures ctz w >> 3 > 3 ==> (w >> 31) & 1 = 0
+  ensures ctz w >> 3 = 3 ==> (w >> 31) & 1 = 1
+  ensures ctz w >> 3 > 4 ==> (w >> 39) & 1 = 0
+  ensures ctz w >> 3 = 4 ==> (w >> 39) & 1 = 1
+  ensures ctz w >> 3 > 5 ==> (w >> 47) & 1 = 0
+  ensures ctz w >> 3 = 5 ==> (w >> 47) & 1 = 1
+  ensures ctz w >> 3 > 6 ==> (w >> 55) & 1 = 0
+  ensures ctz w >> 3 = 6 ==> (w >> 55) & 1 = 1
+  ensures ctz w >> 3 > 7 ==> (w >> 63) & 1 = 0
+  ensures ctz w >> 3 = 7 ==> (w >> 63) & 1 = 1
+= ()
+
+(* Bit 8k + 7 set where the slot i + k is full, of the eight slots from
+   i: the high bit of each nonzero byte of their tags' word, with no
+   carry from one byte into the next. *)
+let fulls (tags : [u8]) (i : usize) : u64
+  requires i <= len tags && 8 <= len tags - i
+  ensures result & 9187201950435737471 = 0
+  ensures ((result >> 7) & 1 = 1) = (tags.[i + 0] <> 0)
+  ensures ((result >> 15) & 1 = 1) = (tags.[i + 1] <> 0)
+  ensures ((result >> 23) & 1 = 1) = (tags.[i + 2] <> 0)
+  ensures ((result >> 31) & 1 = 1) = (tags.[i + 3] <> 0)
+  ensures ((result >> 39) & 1 = 1) = (tags.[i + 4] <> 0)
+  ensures ((result >> 47) & 1 = 1) = (tags.[i + 5] <> 0)
+  ensures ((result >> 55) & 1 = 1) = (tags.[i + 6] <> 0)
+  ensures ((result >> 63) & 1 = 1) = (tags.[i + 7] <> 0)
+= let x = word tags i in
+  let lo : u64 = 9187201950435737471 in
+  let y : u64 = (((x & lo) + lo) | x) in
+  y & 9259542123273814144
+
+let first_full (tags : [u8]) (i : usize) : usize
+  requires i <= len tags && 8 <= len tags - i
+  ensures i <= result && result <= i + 8
+  ensures result < i + 8 ==> tags.[result] <> 0
+= let w = fulls tags i in
+  if w = 0 then i + 8
+  else
+    (lowest w;
+     let c : u64 = ctz w in
+     let d : usize = c >> 3 in
+     assert (d = 0 ==> tags.[i + 0] <> 0);
+     assert (d = 1 ==> tags.[i + 1] <> 0);
+     assert (d = 2 ==> tags.[i + 2] <> 0);
+     assert (d = 3 ==> tags.[i + 3] <> 0);
+     assert (d = 4 ==> tags.[i + 4] <> 0);
+     assert (d = 5 ==> tags.[i + 5] <> 0);
+     assert (d = 6 ==> tags.[i + 6] <> 0);
+     assert (d = 7 ==> tags.[i + 7] <> 0);
+     i + d)
 
 (* The byte of a hash kept in a full slot: its top seven bits, and the
    high bit set, so it is never 0, the empty slot's. *)
@@ -792,8 +947,7 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : us
   ensures result = len ks || tags.[result] = 0 ==> forall (j in 0 .. len ks). tags.[j] = 0 || same ks.[j] x = false
   ensures forall (j in bucket (hash x) m .. result). tags.[j] <> 0
 = let h = hash x in
-  let w : u64 = h % m in
-  let b : usize = w in
+  let b = slot_of h m in
   let t0 : u64 = (h >> 57) + 128 in
   let t : u8 = t0 in
   let i : mutable usize = b in
@@ -1164,8 +1318,7 @@ let vacate (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout
     decreases len ks - i
   do
     (let h = hash ks.[i] in
-     let w : u64 = h % m in
-     let b : usize = w in
+     let b = slot_of h m in
      (if b <= hole then (shift_one ks vs tags m hole i; hole <- i) else ());
      i <- i + 1)
   done;
@@ -1381,8 +1534,7 @@ let vacate_key (k : type where Pia.Core.Hash.Hash k) (ks : borrowed inout mutabl
     decreases len ks - i
   do
     (let h = hash ks.[i] in
-     let w : u64 = h % m in
-     let b : usize = w in
+     let b = slot_of h m in
      (if b <= hole then (shift_key ks tags m hole i; hole <- i) else ());
      i <- i + 1)
   done;
@@ -1913,6 +2065,39 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
   | Ok _ -> true
   | Err _ -> false
 
+(* Shrinks the table to the fewest buckets that hold the map's entries
+   under three quarters' load, as with_capacity would make for them, and
+   gives the old table back (#1075). An erase keeps its slot for the next
+   insert, as C++'s containers do; compact is the explicit way to give
+   capacity back. When a search would run off the smaller table, it tries
+   twice the buckets, and keeps the table it has once that is no smaller.
+   A failed allocation leaves the map as it was. *)
+let compact (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable flat_hash_map k v ka va ga r) : result unit Pia.Mem.Alloc.oom
+  requires valid m
+  ensures valid m && m.len = old m.len && m.buckets <= old m.buckets
+  ensures forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
+  ensures forall (z : k) (w : v). paired m.keys.slot m.vals.slot m.tags.slot z w = paired (old m.keys.slot) (old m.vals.slot) (old m.tags.slot) z w
+= if m.len > 274877906944 then Ok ()
+  else
+    (let nb : mutable usize = m.len + m.len / 3 + 8 in
+     let fin : mutable bool = false in
+     let bad : mutable bool = false in
+     let tries : mutable usize = 0 in
+     while fin = false && tries < 48
+       invariant valid m && m.len = old m.len && m.buckets <= old m.buckets && 0 < nb && tries <= 48
+       invariant forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
+       invariant forall (z : k) (w : v). paired m.keys.slot m.vals.slot m.tags.slot z w = paired (old m.keys.slot) (old m.vals.slot) (old m.tags.slot) z w
+       decreases 48 - tries
+     do
+       ((if nb >= m.buckets || nb > 549755813888 then fin <- true
+         else
+           (match rebuild m nb with
+            | Ok b -> if b then fin <- true else nb <- 2 * nb
+            | Err _ -> (bad <- true; fin <- true)));
+        tries <- tries + 1)
+     done;
+     if bad then Err OutOfMemory else Ok ())
+
 (* The empty slot where x, which the map lacks, goes, with room for one
    more entry under three quarters' load; the map grows to get it. *)
 let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable flat_hash_map k v ka va ga r) (x : k) : result usize Pia.Mem.Alloc.oom
@@ -1927,18 +2112,22 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
            | Err _ -> true)
 = let nb : mutable usize = m.buckets in
   let failed : mutable bool = false in
-  for tries in 0 .. 48
-    invariant valid m && m.len = old m.len && 0 < m.buckets && m.buckets <= nb && nb <= 1099511627776
+  let fit : mutable bool = false in
+  let tries : mutable usize = 0 in
+  (* Stops at the first probe that finds a slot under three quarters'
+     load, so an insert that does not grow probes once here (#1028). *)
+  while failed = false && fit = false && tries < 48
+    invariant valid m && m.len = old m.len && 0 < m.buckets && m.buckets <= nb && nb <= 1099511627776 && tries <= 48
     invariant forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
+    decreases 48 - tries
   do
-    (if failed then ()
-     else
-       (let p = probe m.keys.slot m.tags.slot m.buckets x in
-        if p < len m.keys.slot && (m.len + 1) * 4 <= m.buckets * 3 then ()
-        else if nb > 549755813888 then failed <- true
-        else
-          (nb <- 2 * nb;
-           if widen m nb then () else failed <- true)))
+    (let p = probe m.keys.slot m.tags.slot m.buckets x in
+     (if p < len m.keys.slot && (m.len + 1) * 4 <= m.buckets * 3 then fit <- true
+      else if nb > 549755813888 then failed <- true
+      else
+        (nb <- 2 * nb;
+         if widen m nb then () else failed <- true));
+     tries <- tries + 1)
   done;
   if failed then Err OutOfMemory
   else
@@ -1964,7 +2153,9 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (stored_by m.keys.slot m.tags.slot p; Ok ({ at = p; found = true }, false))
   else
     (stored_none m.keys.slot m.tags.slot x;
-     let q = room m x? in
+     (* p is already x's empty slot unless the table must grow (#1028). *)
+     let got : result usize Pia.Mem.Alloc.oom = if p < len m.keys.slot && (m.len + 1) * 4 <= m.buckets * 3 then Ok p else room m x in
+     let q = got? in
      let ks = m.keys.slot in
      let vs = m.vals.slot in
      let gs = m.tags.slot in
@@ -2109,11 +2300,20 @@ let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
   requires valid m && c <= len m.keys.slot
   ensures cursor m result && c <= result && result <= len m.keys.slot
 = let i : mutable usize = c in
-  while i < len m.keys.slot && m.tags.slot.[i] = 0
+  assert (len m.tags.slot = len m.keys.slot);
+  (* Eight slots at a time while a whole word of tags is left: one
+     branch a word, not one a slot, which mispredicts at random (#1032). *)
+  while 8 <= len m.tags.slot - i && first_full m.tags.slot i = i + 8
     invariant c <= i && i <= len m.keys.slot
     decreases len m.keys.slot - i
-  do i <- i + 1 done;
-  i
+  do i <- i + 8 done;
+  if 8 <= len m.tags.slot - i then first_full m.tags.slot i
+  else
+    (while i < len m.keys.slot && m.tags.slot.[i] = 0
+       invariant c <= i && i <= len m.keys.slot
+       decreases len m.keys.slot - i
+     do i <- i + 1 done;
+     i)
 
 (* Where a walk begins: the first full slot. *)
 let begin (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed flat_hash_map k v ka va ga r) : usize
@@ -2261,9 +2461,14 @@ let entry (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (assert (at_key m.keys.slot m.tags.slot p x); Ok { at = p; found = true })
   else
     (stored_none m.keys.slot m.tags.slot x;
-     let q = room m x? in
-     assert (vacant m.keys.slot m.tags.slot m.buckets m.len q x);
-     Ok { at = q; found = false })
+     (* p is already x's empty slot unless the table must grow (#1028). *)
+     if p < len m.keys.slot && (m.len + 1) * 4 <= m.buckets * 3 then
+       (assert (vacant m.keys.slot m.tags.slot m.buckets m.len p x);
+        Ok { at = p; found = false })
+     else
+       (let q = room m x? in
+        assert (vacant m.keys.slot m.tags.slot m.buckets m.len q x);
+        Ok { at = q; found = false }))
 
 (* Writes y as x's value at the place entry or insert found or made: x's
    slot when it is full, which is how an insert's spot is always left. *)
@@ -2949,6 +3154,32 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
   | Ok _ -> true
   | Err _ -> false
 
+(* Shrinks the table to the fewest buckets that hold the set's keys, as
+   the map's compact does (#1075). *)
+let compact (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable flat_hash_set k ka ga r) : result unit Pia.Mem.Alloc.oom
+  requires valid s
+  ensures valid s && s.len = old s.len && s.buckets <= old s.buckets
+  ensures forall (z : k). stored s.keys.slot s.tags.slot z = stored (old s.keys.slot) (old s.tags.slot) z
+= if s.len > 274877906944 then Ok ()
+  else
+    (let nb : mutable usize = s.len + s.len / 3 + 8 in
+     let fin : mutable bool = false in
+     let bad : mutable bool = false in
+     let tries : mutable usize = 0 in
+     while fin = false && tries < 48
+       invariant valid s && s.len = old s.len && s.buckets <= old s.buckets && 0 < nb && tries <= 48
+       invariant forall (z : k). stored s.keys.slot s.tags.slot z = stored (old s.keys.slot) (old s.tags.slot) z
+       decreases 48 - tries
+     do
+       ((if nb >= s.buckets || nb > 549755813888 then fin <- true
+         else
+           (match rebuild s nb with
+            | Ok b -> if b then fin <- true else nb <- 2 * nb
+            | Err _ -> (bad <- true; fin <- true)));
+        tries <- tries + 1)
+     done;
+     if bad then Err OutOfMemory else Ok ())
+
 (* The empty slot where x, which the set lacks, goes, with room for one
    more key under three quarters' load; the set grows to get it. *)
 let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable flat_hash_set k ka ga r) (x : k) : result usize Pia.Mem.Alloc.oom
@@ -2963,18 +3194,22 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
            | Err _ -> true)
 = let nb : mutable usize = s.buckets in
   let failed : mutable bool = false in
-  for tries in 0 .. 48
-    invariant valid s && s.len = old s.len && 0 < s.buckets && s.buckets <= nb && nb <= 1099511627776
+  let fit : mutable bool = false in
+  let tries : mutable usize = 0 in
+  (* Stops at the first probe that finds a slot under three quarters'
+     load, so an insert that does not grow probes once here (#1028). *)
+  while failed = false && fit = false && tries < 48
+    invariant valid s && s.len = old s.len && 0 < s.buckets && s.buckets <= nb && nb <= 1099511627776 && tries <= 48
     invariant forall (z : k). stored s.keys.slot s.tags.slot z = stored (old s.keys.slot) (old s.tags.slot) z
+    decreases 48 - tries
   do
-    (if failed then ()
-     else
-       (let p = probe s.keys.slot s.tags.slot s.buckets x in
-        if p < len s.keys.slot && (s.len + 1) * 4 <= s.buckets * 3 then ()
-        else if nb > 549755813888 then failed <- true
-        else
-          (nb <- 2 * nb;
-           if widen s nb then () else failed <- true)))
+    (let p = probe s.keys.slot s.tags.slot s.buckets x in
+     (if p < len s.keys.slot && (s.len + 1) * 4 <= s.buckets * 3 then fit <- true
+      else if nb > 549755813888 then failed <- true
+      else
+        (nb <- 2 * nb;
+         if widen s nb then () else failed <- true));
+     tries <- tries + 1)
   done;
   if failed then Err OutOfMemory
   else
@@ -2998,7 +3233,9 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
   if p < len s.keys.slot && s.tags.slot.[p] <> 0 then (stored_by s.keys.slot s.tags.slot p; Ok false)
   else
     (stored_none s.keys.slot s.tags.slot x;
-     let q = room s x? in
+     (* p is already x's empty slot unless the table must grow (#1028). *)
+     let got : result usize Pia.Mem.Alloc.oom = if p < len s.keys.slot && (s.len + 1) * 4 <= s.buckets * 3 then Ok p else room s x in
+     let q = got? in
      let ks = s.keys.slot in
      let gs = s.tags.slot in
      fill_key_kept ks gs s.buckets q x s.galloc s.tags.i;
@@ -3112,11 +3349,20 @@ let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (k
   requires valid s && c <= len s.keys.slot
   ensures cursor s result && c <= result && result <= len s.keys.slot
 = let i : mutable usize = c in
-  while i < len s.keys.slot && s.tags.slot.[i] = 0
+  assert (len s.tags.slot = len s.keys.slot);
+  (* Eight slots at a time while a whole word of tags is left: one
+     branch a word, not one a slot, which mispredicts at random (#1032). *)
+  while 8 <= len s.tags.slot - i && first_full s.tags.slot i = i + 8
     invariant c <= i && i <= len s.keys.slot
     decreases len s.keys.slot - i
-  do i <- i + 1 done;
-  i
+  do i <- i + 8 done;
+  if 8 <= len s.tags.slot - i then first_full s.tags.slot i
+  else
+    (while i < len s.keys.slot && s.tags.slot.[i] = 0
+       invariant c <= i && i <= len s.keys.slot
+       decreases len s.keys.slot - i
+     do i <- i + 1 done;
+     i)
 
 let begin (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed flat_hash_set k ka ga r) : usize
   requires valid s
@@ -3646,3 +3892,16 @@ let check_set_whole (r : region) (a : inout mutable flat_hash_set u32 (Pia.Mem.H
   let two = contains c 2 in
   free c;
   Ok two
+
+let check_map_compact (r : region) (m : inout mutable flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r) : result unit Pia.Mem.Alloc.oom
+  requires valid m && stored m.keys.slot m.tags.slot 1
+= let n = m.len in
+  compact m?;
+  assert m.len = n && stored m.keys.slot m.tags.slot 1;
+  Ok ()
+
+let check_set_compact (r : region) (s : inout mutable flat_hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : result unit Pia.Mem.Alloc.oom
+  requires valid s && stored s.keys.slot s.tags.slot 1
+= compact s?;
+  assert stored s.keys.slot s.tags.slot 1;
+  Ok ()

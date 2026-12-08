@@ -1,0 +1,21 @@
+(* A trusted theory's consistency check has a budget of its own (#1027).
+   Z3's model search over an axiom quantified over a u8 never stopped at
+   the timeout, so `piac --verify` ran for good; within the budget the
+   check ends, and the trust report says it is unchecked.
+// RUN: piac --verify --trust-report %s | FileCheck %s
+*)
+@trusted
+
+let theory Stack = sig
+  let sort stack
+  let spec push : (s : stack) -> (x : u8) -> stack
+  let spec depth : (s : stack) -> u8
+  let axiom push_depth (s : stack) (x : u8)
+    requires depth s < 255
+    ensures depth (push s x) = depth s + 1
+end
+
+(* CHECK: theory_check_budget.pia:[[@LINE-5]]:3: the theory 'Stack' is unchecked: the solver could not decide whether its axioms are consistent
+   CHECK: trusted: the axiom 'Stack.push_depth', since the theory 'Stack' has no model
+   CHECK: 0 proved, 0 failed, 0 skipped
+*)

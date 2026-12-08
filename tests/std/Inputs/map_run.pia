@@ -1,63 +1,87 @@
-(* Runs Pia.Mem.Map's compiled code, linked by pia_binary: a flat map of
-   u32 keys and u64 values grown from a capacity of 1, searched and erased
-   from, and a flat set built from a slice with a repeated key. It exits 0
-   when every result is right, and otherwise with the number of the first
-   wrong one. *)
+(* Runs Pia.Mem.Map's compiled code on the default heap, linked by
+   pia_binary: a flat map of u32 keys and u64 values grown from a capacity
+   of 1, whose growths give the old blocks back, searched and erased
+   from, then reclaimed, and a flat set built from a slice with a
+   repeated key on the key heap the map handed back, then freed. It exits
+   0 when every result is right, and otherwise with the number of the
+   first wrong one. *)
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 import Pia.Mem.Map.Maps
 
 (* 1 when the key was added. *)
-let added_one (m : inout mutable Pia.Mem.Map.flat_map u32 u64 (Pia.Mem.Alloc.bump u32) (Pia.Mem.Alloc.bump u64)) (k : u32) (v : u64) : int{0..1}
+let added_one (r : region) (m : inout mutable Pia.Mem.Map.flat_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) r) (k : u32) (v : u64) : int{0..1}
   requires Pia.Mem.Map.valid m
   ensures Pia.Mem.Map.valid m
 = match Pia.Mem.Map.insert m k v with
   | Ok (_, added) -> if added then 1 else 0
   | Err _ -> 0
 
-let maps (kmem : borrowed mutable [u32]) (vmem : borrowed mutable [u64]) : i32 =
-  let km : Pia.Mem.Alloc.bump u32 = { mem = kmem; used = 0 } in
-  let vm : Pia.Mem.Alloc.bump u64 = { mem = vmem; used = 0 } in
+let maps (r : region) (m : inout mutable Pia.Mem.Map.flat_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) r) : i32
+  requires Pia.Mem.Map.valid m
+  ensures Pia.Mem.Map.valid m
+= let added : mutable u32 = 0 in
+  added <- added + added_one m 40 41;
+  added <- added + added_one m 30 31;
+  added <- added + added_one m 20 21;
+  added <- added + added_one m 10 11;
+  added <- added + added_one m 0 1;
+  if added <> 5 then 2
+  else if Pia.Mem.Map.size m <> 5 then 3
+  else if Pia.Mem.Map.contains m 20 = false then 4
+  else if Pia.Mem.Map.contains m 25 then 5
+  else
+    (match Pia.Mem.Map.get m 30 with
+     | None -> 6
+     | Some v ->
+       if v <> 31 then 7
+       else if Pia.Mem.Map.erase m 20 = false then 8
+       else if Pia.Mem.Map.contains m 20 then 9
+       else if Pia.Mem.Map.size m <> 4 then 10
+       else if m.keys.slot.[0] <> 0 || m.keys.slot.[3] <> 40 then 11
+       else 0)
+
+let sets (r : region) (km : moved Pia.Mem.Heap.typed u32 r) (xs : [u32]) : i32
+  requires Pia.Mem.Heap.ready km && len xs = 4
+= match Pia.Mem.Map.from_keys<u32> km xs with
+  | Err _ -> 20
+  | Ok s ->
+    let res =
+      (if Pia.Mem.Map.size s <> 3 then 21
+       else if Pia.Mem.Map.contains s 2 = false then 22
+       else if Pia.Mem.Map.contains s 3 then 23
+       else if s.keys.slot.[0] <> 2 || s.keys.slot.[2] <> 9 then 24
+       else 0) in
+    Pia.Mem.Map.free s;
+    res
+
+let run (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (xs : [u32]) : i32
+  requires len xs = 4
+= match Pia.Mem.Heap.make sp 0 64 16 4 1 with
+  | Err _ -> 30
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 1 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; 31)
+  | Ok hv ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
   match Pia.Mem.Map.with_capacity<u32, u64> km vm 1 with
   | Err _ -> 1
   | Ok made ->
-    let m : mutable Pia.Mem.Map.flat_map u32 u64 (Pia.Mem.Alloc.bump u32) (Pia.Mem.Alloc.bump u64) = made in
-    let added : mutable u32 = 0 in
-    added <- added + added_one m 40 41;
-    added <- added + added_one m 30 31;
-    added <- added + added_one m 20 21;
-    added <- added + added_one m 10 11;
-    added <- added + added_one m 0 1;
-    if added <> 5 then 2
-    else if Pia.Mem.Map.size m <> 5 then 3
-    else if Pia.Mem.Map.contains m 20 = false then 4
-    else if Pia.Mem.Map.contains m 25 then 5
-    else
-      (match Pia.Mem.Map.get m 30 with
-       | None -> 6
-       | Some v ->
-         if v <> 31 then 7
-         else if Pia.Mem.Map.erase m 20 = false then 8
-         else if Pia.Mem.Map.contains m 20 then 9
-         else if Pia.Mem.Map.size m <> 4 then 10
-         else if m.keys.[0] <> 0 || m.keys.[3] <> 40 then 11
-         else 0)
-
-let sets (kmem : borrowed mutable [u32]) : i32 =
-  let km : Pia.Mem.Alloc.bump u32 = { mem = kmem; used = 0 } in
-  let xs : [u32; 4] = [9; 2; 9; 5] in
-  match Pia.Mem.Map.from_keys<u32> km xs with
-  | Err _ -> 20
-  | Ok s ->
-    if Pia.Mem.Map.size s <> 3 then 21
-    else if Pia.Mem.Map.contains s 2 = false then 22
-    else if Pia.Mem.Map.contains s 3 then 23
-    else if s.keys.[0] <> 2 || s.keys.[2] <> 9 then 24
-    else 0
+    let m : mutable Pia.Mem.Map.flat_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) r = made in
+    let a = maps m in
+    let ka, va = Pia.Mem.Map.reclaim m in
+    Pia.Mem.Heap.close va;
+    if a <> 0 then (Pia.Mem.Heap.close ka; a) else sets ka xs
 
 let main () : i32 =
-  let ks : mutable [u32; 32] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0] in
-  let vs : mutable [u64; 16] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0] in
-  let r = maps ks.[0 .. 16] vs.[0 .. 16] in
-  if r <> 0 then r else sets ks.[16 .. 32]
+  let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let xs : [u32; 4] = [9; 2; 9; 5] in
+  run sp xs

@@ -438,6 +438,21 @@ bool genericItem(const Node &item) {
   return false;
 }
 
+// Whether a model proves its theory's axioms: one whose spec functions are
+// `extern` is foreign, and leaves them trusted (ADR 0102, section 6).
+bool proves(const Node &model) {
+  for (size_t i = 1; i < model.kids.size(); ++i) {
+    const Node &m = *model.kids[i];
+    if (m.kind != N::LetItem || m.kids.size() < 4)
+      continue;
+    const Node &body = *m.kids[3];
+    if (body.kind == N::Apply && !body.kids.empty() &&
+        body.kids[0]->kind == N::Name && body.kids[0]->text == "extern")
+      return false;
+  }
+  return true;
+}
+
 bool hasWord(const std::string &flags, const std::string &word) {
   std::istringstream in(flags);
   std::string w;
@@ -870,7 +885,7 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
         axioms = true;
     for (const NodePtr &other : resolved.kids)
       if (other->kind == N::Model && !other->kids.empty() &&
-          other->kids[0]->text == item->text)
+          other->kids[0]->text == item->text && proves(*other))
         modelled = true;
     if (axioms && !modelled)
       theories.insert(item->text);
@@ -913,6 +928,8 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
   };
   std::map<std::string, std::string> why;
   std::map<std::string, std::set<std::string>> uses;
+  std::vector<std::string> walkers;
+  std::map<std::string, std::set<std::string>> constrained;
   for (const Node *item : defs) {
     std::string &w = why[keyOf(*item)];
     if (w.empty() && hasWord(item->flags, "trusted"))
@@ -923,17 +940,18 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
           body.kids[0]->kind == N::Name && body.kids[0]->text == "extern")
         w = "the extern '" + item->text + "'";
     }
-    // A generic's proof over sorts takes its concepts' laws as axioms no
-    // model proves, so the verifier counts it, and each instance it
-    // discharges, as trusted (ADR 0043, ADR 0098, as built): a generic
-    // with a `where` on a type parameter.
-    if (w.empty() && genericItem(*item))
+    // A generic's proof over sorts takes its concepts' laws and
+    // requirement contracts as axioms, which the use check proves at each
+    // type that meets them (ADR 0043): an instance rests on those proofs,
+    // and so on the functions that meet the requirements, which its text
+    // never names. Each `where` on a type parameter names its concepts.
+    if (genericItem(*item))
       for (const NodePtr &p : item->kids[0]->kids)
         if (p->kind == N::Param && !p->kids.empty() &&
             p->kids[0]->kids.size() > 2 &&
             p->kids[0]->kids[1]->kind == N::TypeKind &&
             p->kids[0]->kids[2]->kind != N::None)
-          w = "the generic proof of '" + item->text + "'";
+          namesIn(*p->kids[0]->kids[2], constrained[keyOf(*item)]);
     preorder(*item, [&](const Node &n) {
       if (!w.empty())
         return false;
@@ -954,6 +972,58 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
       return true;
     });
     namesIn(*item, uses[keyOf(*item)]);
+    // A walk over a container, `for x in m`, calls the functions that m's
+    // type's module gives it (ADR 0105), which its text never names.
+    if (containsNode(*item, [](const Node &n) {
+          return n.kind == N::For && n.kids.size() > 1 &&
+                 n.kids[1]->kind != N::Range;
+        }))
+      walkers.push_back(keyOf(*item));
+  }
+  // A name's last part, which is all that is matched where the module of
+  // what a program calls is not known from its text.
+  auto baseOf = [](const std::string &name) {
+    return name.substr(name.rfind('.') + 1);
+  };
+  // m's type is not known here, so a walk uses every definition of each
+  // walk function, local or imported: never fewer than it calls (#1047).
+  for (const std::string &key : walkers)
+    for (const Node *item : defs) {
+      std::string base = baseOf(item->text);
+      for (const char *walk : {"begin", "more", "item", "advance", "left"})
+        if (base == walk)
+          uses[key].insert(item->text);
+    }
+  // The requirements of each concept, its `include`s' too, by name.
+  std::map<std::string, const Node *> concepts;
+  for (const NodePtr &item : resolved.kids)
+    if (item->kind == N::LetItem && hasWord(item->flags, "meta") &&
+        item->kids.size() > 3 && item->kids[3]->kind == N::Sig)
+      concepts[baseOf(item->text)] = item.get();
+  std::function<void(const std::string &, std::set<std::string> &,
+                     std::set<std::string> &)>
+      requirements = [&](const std::string &concept,
+                         std::set<std::string> &seen,
+                         std::set<std::string> &out) {
+        auto c = concepts.find(baseOf(concept));
+        if (c == concepts.end() || !seen.insert(c->first).second)
+          return;
+        for (const NodePtr &r : c->second->kids[3]->kids) {
+          if (r->kind == N::SigVal)
+            out.insert(r->text);
+          else if (r->kind == N::SigInclude)
+            requirements(r->text, seen, out);
+        }
+      };
+  // The type a generic is used at is not known here either, so it uses
+  // every definition named as one of its concepts' requirements.
+  for (auto &[key, names] : constrained) {
+    std::set<std::string> seen, required;
+    for (const std::string &n : names)
+      requirements(n, seen, required);
+    for (const Node *item : defs)
+      if (required.count(baseOf(item->text)))
+        uses[key].insert(item->text);
   }
   // A type's `with` clause or `@derive` runs a metaprogram after the interfaces
   // are written, and what it makes, under names it computes, is not here to
@@ -1264,7 +1334,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         if (other->kind == N::Theory && other->text == k->text)
           decl = other.get();
         if (other->kind == N::Model && !other->kids.empty() &&
-            other->kids[0]->text == k->text)
+            other->kids[0]->text == k->text && proves(*other))
           modelled = true;
       }
       if (!decl) {

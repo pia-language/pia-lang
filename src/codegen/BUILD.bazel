@@ -9,6 +9,7 @@ cc_library(
     name = "codegen",
     srcs = [
         "ArrayResults.cpp",
+        "Backedges.cpp",
         "ByReference.cpp",
         "Codegen.cpp",
         "DebugInfo.cpp",
@@ -22,6 +23,7 @@ cc_library(
     ],
     hdrs = [
         "ArrayResults.h",
+        "Backedges.h",
         "ByReference.h",
         "Codegen.h",
         "DebugInfo.h",

@@ -535,10 +535,8 @@ jobs:
           for n, p in json.load(open("bench/codegen/problems.json")).items():
               for g in p["programs"]: print("bench/codegen/%s/%s_%s" % (n, n, g))')
           # The micro benchmarks' programs (ADR 0117), one per language.
-          micro=$(for d in bench/micro/*/; do n=$(basename "$d")
-            for l in pia cpp rust; do
-              [ -e "bazel-bin/bench/micro/$n/${n}_$l" ] && echo "bench/micro/$n/${n}_$l"
-            done; done)
+          micro=$(python3 tools/bench/micro_bench.py --list-programs | while read -r p; do
+              [ -e "bazel-bin/$p" ] && echo "$p"; done)
           tar -czf "${{ runner.temp }}/perf-inputs.tar.gz" -C bazel-bin --dereference \
             tools/piac/piac $programs $micro
 
@@ -784,7 +782,7 @@ jobs:
       # the nightly run also times each case, for the trend.
       - name: Micro benchmarks
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 40
         env:
           TIMES: ${{ github.event_name == 'schedule' && 'yes' || 'no' }}
         run: |
@@ -1108,6 +1106,24 @@ jobs:
           name: micro-bench-linux
           path: micro
 
+      # Peak RSS moves between runs of the same piac (#1098), so its drops
+      # lock in only when the previous nightly measured them too
+      # (`confirm` in gates.toml): ratchet.py reads that run's report.
+      - name: Download the previous nightly's compiler benchmark
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          for id in $(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=schedule&status=completed&per_page=10" \
+              --jq ".workflow_runs[] | select(.id != $RUN) | .id"); do
+            if gh run download "$id" -R "$REPO" -n compiler-bench-linux -D previous 2>/dev/null; then
+              echo "ratchet: confirming with run $id"
+              break
+            fi
+          done
+
       - name: Ratchet the baselines
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1129,6 +1145,7 @@ jobs:
           fi
           [ -f codegen/codegen-bench.json ] && set -- "$@" --codegen codegen/codegen-bench.json
           [ -f compiler/compiler-bench.json ] && set -- "$@" --compiler compiler/compiler-bench.json
+          [ -f previous/compiler-bench.json ] && set -- "$@" --confirm compiler=previous/compiler-bench.json
           [ -f micro/micro-bench.json ] && set -- "$@" --micro micro/micro-bench.json
           if [ $# -eq 0 ]; then echo "ratchet: nothing measured"; exit 0; fi
           python3 tools/bench/ratchet.py "$@" --accepts accepts.txt --write \

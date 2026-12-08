@@ -79,6 +79,7 @@ filegroup(
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:capacity",
         "//lib/Pia/Mem:node_hash",
+        "//lib/Pia/Mem:node_sparse",
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Mem:rb_tree",
         "//lib/Pia/Mem:rb_link",
@@ -215,6 +216,7 @@ lit_tests(
         "//lib/Pia/Mem:Heap.pia",
         "//lib/Pia/Mem:Map.pia",
         "//lib/Pia/Mem:NodeHash.pia",
+        "//lib/Pia/Mem:NodeSparse.pia",
         "//lib/Pia/Mem:Pool.pia",
         "//lib/Pia/Mem:RbTree.pia",
         "//lib/Pia/Mem:RbLink.pia",
@@ -972,7 +974,6 @@ pia_binary(
     deps = [
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:box",
-        "//lib/Pia/Mem:vec",
     ],
 )
 
@@ -985,6 +986,33 @@ sh_test(
 )
 
 pia_binary(
+    name = "vec_run",
+    src = "Inputs/vec_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:vec",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "vec_run_test",
+    srcs = ["mem_run_test.sh"],
+    args = ["$(rootpath :vec_run)"],
+    data = [":vec_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
     name = "map_run",
     src = "Inputs/map_run.pia",
     target_compatible_with = PIA_TARGETS,
@@ -992,7 +1020,14 @@ pia_binary(
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
         "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
     ],
 )
 
@@ -1025,11 +1060,170 @@ pia_binary(
     ],
 )
 
+# A flat hash map filled, erased down to ten keys and compacted (#1075):
+# hash_compact_run_test.c checks compact gives the table back to the
+# system, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "hash_compact_run",
+    src = "Inputs/hash_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "hash_compact_run_test",
+    srcs = [
+        "hash_compact_run_test.c",
+        ":hash_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 sh_test(
     name = "hash_map_run_test",
     srcs = ["map_run_test.sh"],
     args = ["$(rootpath :hash_map_run)"],
     data = [":hash_map_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1030: a flat hash map past the heap's largest size class, whose
+# tables over 128 MiB the heap maps on their own.
+pia_binary(
+    name = "hash_map_large_run",
+    src = "Inputs/hash_map_large_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "hash_map_large_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :hash_map_large_run)"],
+    data = [":hash_map_large_run"],
+    size = "medium",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1075: compact gives a flat (sorted) map's key and value blocks
+# back. flat_compact_run_test.c checks the process is charged for less
+# after it, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "flat_compact_run",
+    src = "Inputs/flat_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "flat_compact_run_test",
+    srcs = [
+        "flat_compact_run_test.c",
+        ":flat_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1075: compact gives a flat sparse map's table and slab back.
+# sparse_compact_run_test.c checks the process is charged for less after
+# it, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "sparse_compact_run",
+    src = "Inputs/sparse_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:sparse_hash",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "sparse_compact_run_test",
+    srcs = [
+        "sparse_compact_run_test.c",
+        ":sparse_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "sparse_hash_large_run",
+    src = "Inputs/sparse_hash_large_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:sparse_hash",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "sparse_hash_large_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :sparse_hash_large_run)"],
+    data = [":sparse_hash_large_run"],
+    size = "medium",
     target_compatible_with = PIA_TARGETS,
 )
 
@@ -1076,6 +1270,7 @@ pia_binary(
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Sys:pages",
@@ -1115,6 +1310,7 @@ pia_binary(
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Sys:posix",
         "//lib/Pia/Mem:btree_range",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:map",
     ],
 )
@@ -1322,6 +1518,60 @@ sh_test(
     srcs = ["map_run_test.sh"],
     args = ["$(rootpath :heap_unmap_run)"],
     data = [":heap_unmap_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1069: making and closing heaps, counted in mappings from C, which
+# stay level only if close unmaps every page make mapped, on Linux's 4 KiB
+# pages as well as macOS's 16 KiB ones.
+pia_library(
+    name = "heap_cycles_run",
+    src = "Inputs/heap_cycles_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "heap_cycles_run_test",
+    srcs = [
+        "heap_cycles_run_test.c",
+        ":heap_cycles_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1074: giving a 64 MiB block back to the heap stops the process
+# being charged for it, measured from C by footprint (macOS) or resident
+# set (Linux).
+pia_library(
+    name = "heap_release_run",
+    src = "Inputs/heap_release_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "heap_release_run_test",
+    srcs = [
+        "heap_release_run_test.c",
+        ":heap_release_run",
+    ],
     target_compatible_with = PIA_TARGETS,
 )
 
@@ -1602,5 +1852,34 @@ sh_test(
     srcs = ["test_gen_run_cases_test.sh"],
     args = ["$(rootpath :test_gen_run_cases)"],
     data = [":test_gen_run_cases"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# A theory's laws against a foreign model (#766): piac --test writes the
+# harness for test_gen_laws_foreign.pia's law_run cases, which call the
+# model's externs, defined in Inputs/test_gen_laws_foreign.c, whose push
+# breaks push_depth on purpose, so this is a binary that
+# test_gen_laws_foreign_cases_test reads.
+pia_test_harness(
+    name = "test_gen_laws_foreign_harness",
+    src = "test_gen_laws_foreign.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Test:gen"],
+)
+
+cc_binary(
+    name = "test_gen_laws_foreign_cases",
+    srcs = [
+        "Inputs/test_gen_laws_foreign.c",
+        ":test_gen_laws_foreign_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "test_gen_laws_foreign_cases_test",
+    srcs = ["test_gen_laws_foreign_cases_test.sh"],
+    args = ["$(rootpath :test_gen_laws_foreign_cases)"],
+    data = [":test_gen_laws_foreign_cases"],
     target_compatible_with = PIA_TARGETS,
 )

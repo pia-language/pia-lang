@@ -1,0 +1,83 @@
+(* Runs a flat sparse hash map past the default heap's largest size class
+   (issue #1030), linked by pia_binary: 10,000,000 u32 keys and u64
+   values, grown from a capacity of 1 on the heaps the issue's benchmark
+   makes. Its arrays over 128 MiB are blocks the heap now maps on their
+   own; before the fix the map stopped growing with OutOfMemory. It exits
+   0 when every key went in and reads back, and otherwise with the number
+   of the first wrong result. *)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.SparseHash.SparseHashes
+
+(* 1 when the key was added. *)
+let added_one (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) (k : u32) (v : u64) : int{0..1}
+  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+  ensures Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+= match Pia.Mem.SparseHash.insert m k v with
+  | Ok (_, inserted) -> if inserted then 1 else 0
+  | Err _ -> 0
+
+(* Five heaps: keys, values, bitmaps, block ids and slab bytes, with
+   sixteen 128 MiB spans in their largest tier. *)
+let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (Pia.Mem.SparseHash.flat_sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) Pia.Mem.Alloc.oom
+  ensures (match result with
+           | Ok m -> Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+           | Err _ -> true)
+= match Pia.Mem.Heap.make sp 0 4096 1024 256 16 with
+  | Err e -> Err e
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 1 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Err e)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp 2 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
+  | Ok hw ->
+  match Pia.Mem.Heap.make sp 3 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Err e)
+  | Ok hu ->
+  match Pia.Mem.Heap.make sp 4 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Pia.Mem.Heap.close hu; Err e)
+  | Ok hc ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
+  let wm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hw in
+  let um : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hu in
+  let cm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hc in
+  Pia.Mem.SparseHash.with_capacity<u32, u64> km vm wm um cm 1
+
+(* Reads the filled map: 0 when it holds every key with its value. *)
+let looks (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) (added : u32) : i32
+  requires Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+  ensures Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+= if added <> 10000000 then 2
+  else if Pia.Mem.SparseHash.size m <> 10000000 then 3
+  else if Pia.Mem.SparseHash.contains m 9999999 = false then 4
+  else if Pia.Mem.SparseHash.contains m 10000000 then 5
+  else 0
+
+let run (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
+  match made sp with
+  | Err _ -> 1
+  | Ok fresh ->
+    let m : mutable Pia.Mem.SparseHash.flat_sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) = fresh in
+    let added : mutable u32 = 0 in
+    for i in 0 .. 10000000
+      invariant Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m && added <= i
+    do (let k : u32 = i in added <- added + added_one m k (k + 1))
+    done;
+    let code = looks m added in
+    Pia.Mem.SparseHash.free m;
+    code
+
+let main () : i32 =
+  let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  run sp

@@ -4,6 +4,7 @@
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
@@ -27,7 +28,7 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 1909 proved, 0 failed, 0 skipped
+// CHECK: 1916 proved, 0 failed, 0 skipped
 *)
 
 import Pia.Core.Order.Ops
@@ -38,6 +39,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Segments.Segmented
 import Pia.Mem.RbTree.RbTrees

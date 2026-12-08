@@ -1,0 +1,12 @@
+# The quality gate's Python, for tests/bench. The benchmarks themselves run
+# outside Bazel (CI's perf job), on what Bazel built.
+filegroup(
+    name = "gate",
+    srcs = [
+        "gate.py",
+        "gates.toml",
+        "ratchet.py",
+        "records.py",
+    ],
+    visibility = ["//tests/bench:__pkg__"],
+)

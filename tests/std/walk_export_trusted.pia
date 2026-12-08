@@ -1,0 +1,88 @@
+(* An exported function that walks a record with `for x in b` calls the
+   record's `item`, which its text never names (#1047). Here `item` is a
+   generic whose proof takes a concept law (Eq's reflexivity, through
+   `same`) as an axiom. The use check proves that law at u32 (in
+   Pia.Core.Order, from `same`'s proved contract), so nothing is trusted:
+   the interface exports `check` as proved, and the export-mark check
+   agrees. A walk over a type whose `same` rests on a foreign function is
+   trusted: see generic_use_check_trusted.pia.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %s
+// RUN: FileCheck %s < %t/W.Ws.piai
+// RUN: piac --emit=obj -o %t/w.o --iface-path=%t %s
+*)
+module W : Ws
+
+import Pia.Core.Order.Ops
+import Pia.Core.Hash.Hash
+
+interface Ws = sig
+  let bag = let (k : type) => type { ks : [k] }
+  let spec cursor : (k : type where Pia.Core.Hash.Hash k) -> (b : bag k) -> (c : usize) -> bool
+  let spec has : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (x : k) -> bool
+  let begin : (k : type where Pia.Core.Hash.Hash k) -> (b : borrowed bag k) -> usize
+    ensures result = 0
+  let more : (k : type where Pia.Core.Hash.Hash k) -> (b : borrowed bag k) -> (c : usize) -> bool
+    ensures result <==> c < len b.ks
+  let item : (k : type where Pia.Core.Hash.Hash k) -> (b : borrowed bag k) -> (c : usize) -> k
+    requires c < len b.ks
+    ensures has b.ks result
+  let advance : (k : type where Pia.Core.Hash.Hash k) -> (b : borrowed bag k) -> (c : usize) -> usize
+    requires c < len b.ks
+    ensures result = c + 1
+  let left : (k : type where Pia.Core.Hash.Hash k) -> (b : borrowed bag k) -> (c : usize) -> usize
+    requires c <= len b.ks
+    ensures result = len b.ks - c
+  let check : (b : borrowed bag u32) -> u32
+  let count : (n : u32) -> u32
+end
+
+let bag = let (k : type) => type { ks : [k] }
+
+let spec cursor (k : type where Pia.Core.Hash.Hash k) (b : bag k) (c : usize) : bool = c <= len b.ks
+
+let spec has (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (x : k) : bool =
+  exists (i : usize). i < len ks && same ks.[i] x
+
+let begin (k : type where Pia.Core.Hash.Hash k) (b : borrowed bag k) : usize
+  ensures result = 0
+= 0
+
+let more (k : type where Pia.Core.Hash.Hash k) (b : borrowed bag k) (c : usize) : bool
+  ensures result <==> c < len b.ks
+= c < len b.ks
+
+let item (k : type where Pia.Core.Hash.Hash k) (b : borrowed bag k) (c : usize) : k
+  requires c < len b.ks
+  ensures has b.ks result
+= let x = b.ks.[c] in
+  assert same x x;
+  x
+
+let advance (k : type where Pia.Core.Hash.Hash k) (b : borrowed bag k) (c : usize) : usize
+  requires c < len b.ks
+  ensures result = c + 1
+= c + 1
+
+let left (k : type where Pia.Core.Hash.Hash k) (b : borrowed bag k) (c : usize) : usize
+  requires c <= len b.ks
+  ensures result = len b.ks - c
+= len b.ks - c
+
+let check (b : borrowed bag u32) : u32
+= let n : mutable u32 = 0 in
+  for x in b do n <- (if n < 1000 then n + 1 else n) done;
+  n
+
+(* A loop over a range calls nothing, so it stays proved. *)
+let count (n : u32) : u32
+= let s : mutable u32 = 0 in
+  for i in 0 .. n do s <- (if s < 1000 then s + 1 else s) done;
+  s
+
+(*
+// CHECK: let check : (b : borrowed bag u32) -> u32{{$}}
+// CHECK: let count : (n : u32) -> u32{{$}}
+*)

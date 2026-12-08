@@ -59,7 +59,7 @@ constants = [
   "POLLIN", "POLLOUT", "POLLERR", "POLLHUP", "POLLNVAL",
   "CLOCK_REALTIME", "CLOCK_MONOTONIC",
   "PROT_NONE", "PROT_READ", "PROT_WRITE", "MAP_SHARED", "MAP_PRIVATE",
-  "MAP_ANON", "MAP_NORESERVE", "MADV_DONTNEED",
+  "MAP_ANON", "MAP_NORESERVE", "MADV_NORMAL", "MADV_DONTNEED",
 ]
 structs = [
   "sockaddr", "sockaddr_in", "sockaddr_in6", "sockaddr_un",
@@ -96,6 +96,11 @@ structs = [
 
 [x86_64_linux.aliases]
 errno = "__errno_location"
+# Pages given back and taken again (#1074): Linux drops the pages at once,
+# and needs nothing before they are used again, which madv_reuse = 0,
+# MADV_NORMAL, says.
+madv_release = "MADV_DONTNEED"
+madv_reuse = "MADV_NORMAL"
 
 [arm64_macos]
 headers = [
@@ -109,6 +114,7 @@ constants = [
   "EVFILT_READ", "EVFILT_WRITE", "EVFILT_TIMER", "EVFILT_USER",
   "EV_ADD", "EV_DELETE", "EV_ENABLE", "EV_DISABLE", "EV_ONESHOT",
   "EV_CLEAR", "EV_EOF", "EV_ERROR", "NOTE_TRIGGER",
+  "MADV_FREE_REUSABLE", "MADV_FREE_REUSE",
 ]
 structs = [
   "kevent",
@@ -118,6 +124,11 @@ structs = [
 # section 5).
 [arm64_macos.aliases]
 errno = "__error"
+# macOS keeps pages given back with MADV_DONTNEED charged to the process;
+# MADV_FREE_REUSABLE uncharges them, and MADV_FREE_REUSE charges them
+# again before they are used (#1074), as macOS's own malloc does.
+madv_release = "MADV_FREE_REUSABLE"
+madv_reuse = "MADV_FREE_REUSE"
 
 # Interface rows whose names are not the C symbol they declare: one C
 # variadic function at another arity.

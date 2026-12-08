@@ -13,6 +13,9 @@ Three numbers are tracked per file:
 * cost: Z3's deterministic resource count over every query. It does not
   depend on the machine or on how busy it is, so it is gated tightly
   (--cost-threshold, 10% by default). A slower encoding shows up here first.
+  The tracked solves that find which axioms a proof used (ADR 0036) are
+  not in it: only the wall clock stops them (#716). The summary names the
+  files where it did.
 * clauses: the clauses Z3 made over every query (ADR 0113), as
   deterministic as cost. They count the circuits Z3 bit-blasts for a
   division during the search, which cost does not, so a goal that is slow
@@ -106,6 +109,11 @@ def run(piac, rel, jobs, cache=None):
     stats["cost"] += stats.get("cached_cost", 0)
     stats["clauses"] = stats.get("clauses", 0) + stats.get("cached_clauses", 0)
     stats["exit"] = p.returncode
+    # The tracked solves for unsat cores (ADR 0036) are not in the cost;
+    # the ones the wall clock stopped make the reported axioms depend on
+    # the machine (#716).
+    t = re.search(r"^verify-stats-track: .*stopped=(\d+)", p.stderr, re.M)
+    stats["track_stopped"] = int(t.group(1)) if t else 0
     return stats, wall_ms, p.stdout
 
 
@@ -175,6 +183,8 @@ def measure(piac, files, cores, passes, cache=None):
         # guardrail reads this.
         if many["exit"]:
             result[rel]["exit"] = many["exit"]
+        if many["track_stopped"]:
+            result[rel]["track_stopped"] = many["track_stopped"]
         if wall1 is not None:
             result[rel]["wall_ms_1"] = round(wall1, 1)
             result[rel]["solve_ms_1"] = one["solve_ms"]
@@ -341,6 +351,13 @@ def main():
     if not same_host:
         lines += ["", "Wall times are not gated: the baseline was recorded on %s."
                   % base.get("host")]
+    stopped = ["%s (%d)" % (rel, now["track_stopped"])
+               for rel, now in files.items() if now.get("track_stopped")]
+    if stopped:
+        lines += ["", "The wall clock stopped the tracked solves that find which "
+                  "axioms a proof used in %s; those goals list every axiom they "
+                  "were given, and on a faster machine they may not. Cost does "
+                  "not count these solves." % ", ".join(stopped)]
     text = "\n".join(lines) + "\n"
     print(text)
     if args.summary:

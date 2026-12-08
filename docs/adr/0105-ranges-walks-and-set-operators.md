@@ -47,6 +47,8 @@ The walk is a loan, so `insert`, `erase`, `take`, `put` and `entry` on `m` insid
 - `extend m v ?` inserts every entry of view `v`, reserving once from `v`'s size first, so it fails at most once, before it changes `m`.
 - `v ~> d` splices (Dean, 2026-12-02): it moves the entries of `v`, a view of its source, out of the source and into `d`. The prelude spells `~>` as `splice v d`. It reads source to sink, so a `|>` pipeline can end in it: `s.[lo ..] |> filter (let (x) => x.hot) ~> d`. The view must have one source to take from, so a range, or a range filtered: a view of several containers, as `a & b`, ends in `extend` instead, which copies. It cannot fail, so it needs no `?`. Node containers relink nodes and allocate nothing. A flat destination requires `room d (len v)`, which a `reserve d n ?` before it gives, as `entry` keeps its one fallible step apart from `<-` (ADR 0103).
 
+  Amended (Dean, 2026-12-07): the prelude spells `~>` as `move v d`, not `splice v d`, and `splice v d ?` is a separate fallible function. For the B+ tree map, `m.[lo .. hi] ~> d` is `move m lo hi d`, which requires `spare d (inside m lo hi)`, room in `d` for the range's keys, which `reserve d (count m lo hi) ?` gives; `splice m.[lo .. hi] d ?` reserves that room itself and then moves, and on `Err` neither container's keys have changed. IRGen takes the range view apart into the container and its bounds for both.
+
 Each states its effect on the model: `retain` keeps exactly the keys `f` accepts, and `v ~> d` moves exactly `v`'s keys, leaving every other key of both containers as it was.
 
 ### 4. Set operators are views, so they cannot fail

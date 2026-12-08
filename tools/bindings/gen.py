@@ -503,14 +503,22 @@ def emit(target, consts, layouts, fns, skipped, overlay):
     aliases.update(manifest.get(target, {}).get("aliases", {}))
     by_name = {f.name: f for f in fns}
     const_types = {n: t for n, t, _ in consts}
+    const_values = {n: v for n, _, v in consts}
     covered = set()
     row_lines = []
+    # A constant row with an alias is the target's own constant for it,
+    # such as the advice that gives pages back (MADV_DONTNEED on Linux,
+    # MADV_FREE_REUSABLE on macOS, #1074).
+    aliased = []
     for row in rows:
         if not row.is_fn:
-            if row.name not in const_types:
+            name = pia_name(aliases[row.name]) if row.name in aliases else row.name
+            if name not in const_types:
                 fail(f"row {row.name}: no such constant in the {target} headers")
-            if const_types[row.name] != row.result:
-                fail(f"row {row.name}: C's type is {const_types[row.name]}, not {row.result}")
+            if const_types[name] != row.result:
+                fail(f"row {row.name}: C's type is {const_types[name]}, not {row.result}")
+            if name != row.name:
+                aliased.append(f"let {row.name} : {row.result} = {const_values[name]}  \\ {aliases[row.name]}\n")
             continue
         symbol = aliases.get(row.name, row.name)
         if symbol not in by_name:
@@ -532,6 +540,7 @@ def emit(target, consts, layouts, fns, skipped, overlay):
     out = [header(target), "module Pia.Sys.Posix : Posix\n\n", interface]
     out.append(SECTION_CONSTANTS)
     out.extend(f"let {n} : {t} = {v}\n" for n, t, v in consts)
+    out.extend(aliased)
     out.append(SECTION_LAYOUTS)
     for n, size, align, fields in layouts:
         out.append(f"\n(* struct {n}: {size} bytes, aligned to {align}. *)\n")

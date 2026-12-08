@@ -27,6 +27,9 @@ module Pia.Mem.BtreeInner : Inners
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Btree.Btrees
 import Pia.Mem.BtreeSplit.Splits
@@ -1103,6 +1106,72 @@ interface Inners = sig
     ensures (let q : usize = old (kids.[g * 8 + j + 1]) in
              (forall (n in 0 .. len ipar). ipar.[n] = old (ipar.[n]) || old (ipar.[n]) = q)
              && (forall (n in 0 .. len lpar). lpar.[n] = old (lpar.[n]) || old (lpar.[n]) = q))
+  (** Not before is transitive: in a strict weak order, a key not before b, with b not before c, is not before c. *)
+  let lemma nlt : (k : type where Pia.Core.Order.Ord k) -> (a : k) -> (b : k) -> (c : k) -> unit
+    requires less a b = false && less b c = false
+    ensures less a c = false
+  (** Every live internal node's range is not empty. *)
+  let lemma spans : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> unit
+    requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
+    requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
+    requires len cnt <= 4294967295 && len keys = 8 * len cnt
+    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+    requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive
+    ensures forall (n in 0 .. len deg). ilive.[n] = false || Pia.Mem.Btree.span ilop.[n] ilo.[n] ihop.[n] ihi.[n]
+  (** A live node x at the height of adjacent siblings p and q, other than them, lies wholly before p or wholly after q: its range is not empty, so it cannot sit between them. *)
+  let lemma side : (k : type where Pia.Core.Order.Ord k) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ht : [usize]) -> (ilive : [bool]) -> (p : usize) -> (q : usize) -> (x : usize) -> unit
+    requires len ilop = len ilo && len ihi = len ilo && len ihop = len ilo && len ht = len ilo && len ilive = len ilo
+    requires Pia.Mem.Btree.levels ilo ilop ihi ihop ht ilive
+    requires p < len ilo && q < len ilo && x < len ilo && p <> q && x <> p && x <> q
+    requires ilive.[p] && ilive.[q] && ilive.[x] && ht.[p] = ht.[q] && ht.[x] = ht.[p]
+    requires ihop.[p] = false && ilop.[q] = false && ihi.[p] = ilo.[q]
+    requires Pia.Mem.Btree.span ilop.[x] ilo.[x] ihop.[x] ihi.[x]
+    ensures (ihop.[x] = false && ilop.[p] = false && less ilo.[p] ihi.[x] = false)
+            || (ihop.[q] = false && ilop.[x] = false && less ilo.[x] ihi.[q] = false)
+  (** Two live nodes of the same height stay apart after a borrow moves the bound between adjacent siblings p and q to w. *)
+  let lemma lv_pair_b : (k : type where Pia.Core.Order.Ord k) -> (iloa : [k]) -> (ilop : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ht : [usize]) -> (ilva : [bool]) -> (ilob : [k]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (p : usize) -> (q : usize) -> (w : k) -> (a : usize) -> (b : usize) -> unit
+    requires len ilop = len iloa && len ihia = len iloa && len ihopa = len iloa && len ht = len iloa && len ilva = len iloa && len ilob = len iloa && len ihib = len iloa && len ihopb = len iloa && len ilvb = len iloa
+    requires Pia.Mem.Btree.levels iloa ilop ihia ihopa ht ilva
+    requires forall (n in 0 .. len iloa). ilva.[n] = false || Pia.Mem.Btree.span ilop.[n] iloa.[n] ihopa.[n] ihia.[n]
+    requires p < len iloa && q < len iloa && p <> q && ilva.[p] && ilva.[q] && ht.[p] = ht.[q]
+    requires ihopa.[p] = false && ilop.[q] = false && ihia.[p] = iloa.[q]
+    requires ilob.[p] = iloa.[p] && ihib.[p] = w && ihopb.[p] = false && ilob.[q] = w && ihib.[q] = ihia.[q] && ihopb.[q] = ihopa.[q]
+    requires Pia.Mem.Btree.span ilop.[p] iloa.[p] false w && Pia.Mem.Btree.span false w ihopa.[q] ihia.[q]
+    requires bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q && (forall (n in 0 .. len iloa). ilvb.[n] = ilva.[n])
+    requires a < len iloa && b < len iloa && a <> b && ilva.[a] && ilva.[b] && ht.[a] = ht.[b]
+    ensures Pia.Mem.Btree.apart ilob ilop ihib ihopb a b
+  (** Live internal nodes of one height stay apart after a borrow between adjacent siblings p and q moves the bound between them to w. *)
+  let lemma lv_borrow : (k : type where Pia.Core.Order.Ord k) -> (iloa : [k]) -> (ilop : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ht : [usize]) -> (ilva : [bool]) -> (ilob : [k]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (p : usize) -> (q : usize) -> (w : k) -> unit
+    requires len ilop = len iloa && len ihia = len iloa && len ihopa = len iloa && len ht = len iloa && len ilva = len iloa && len ilob = len iloa && len ihib = len iloa && len ihopb = len iloa && len ilvb = len iloa
+    requires Pia.Mem.Btree.levels iloa ilop ihia ihopa ht ilva
+    requires forall (n in 0 .. len iloa). ilva.[n] = false || Pia.Mem.Btree.span ilop.[n] iloa.[n] ihopa.[n] ihia.[n]
+    requires p < len iloa && q < len iloa && p <> q && ilva.[p] && ilva.[q] && ht.[p] = ht.[q]
+    requires ihopa.[p] = false && ilop.[q] = false && ihia.[p] = iloa.[q]
+    requires ilob.[p] = iloa.[p] && ihib.[p] = w && ihopb.[p] = false && ilob.[q] = w && ihib.[q] = ihia.[q] && ihopb.[q] = ihopa.[q]
+    requires Pia.Mem.Btree.span ilop.[p] iloa.[p] false w && Pia.Mem.Btree.span false w ihopa.[q] ihia.[q]
+    requires bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q && (forall (n in 0 .. len iloa). ilvb.[n] = ilva.[n])
+    ensures Pia.Mem.Btree.levels ilob ilop ihib ihopb ht ilvb
+  (** Two live nodes of the same height stay apart after q merges into its left sibling p: p takes q's upper bound and q dies. *)
+  let lemma lv_pair_m : (k : type where Pia.Core.Order.Ord k) -> (iloa : [k]) -> (ilop : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ht : [usize]) -> (ilva : [bool]) -> (ilob : [k]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (p : usize) -> (q : usize) -> (a : usize) -> (b : usize) -> unit
+    requires len ilop = len iloa && len ihia = len iloa && len ihopa = len iloa && len ht = len iloa && len ilva = len iloa && len ilob = len iloa && len ihib = len iloa && len ihopb = len iloa && len ilvb = len iloa
+    requires Pia.Mem.Btree.levels iloa ilop ihia ihopa ht ilva
+    requires forall (n in 0 .. len iloa). ilva.[n] = false || Pia.Mem.Btree.span ilop.[n] iloa.[n] ihopa.[n] ihia.[n]
+    requires p < len iloa && q < len iloa && p <> q && ilva.[p] && ilva.[q] && ht.[p] = ht.[q]
+    requires ihopa.[p] = false && ilop.[q] = false && ihia.[p] = iloa.[q]
+    requires ihib.[p] = ihia.[q] && ihopb.[p] = ihopa.[q] && ilvb.[q] = false
+    requires bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q && ilvb.[p] = ilva.[p] && ilob.[p] = iloa.[p]
+    requires a < len iloa && b < len iloa && a <> b && ilvb.[a] && ilvb.[b] && ht.[a] = ht.[b]
+    ensures Pia.Mem.Btree.apart ilob ilop ihib ihopb a b
+  (** Live internal nodes of one height stay apart after q merges into its left sibling p. *)
+  let lemma lv_merge : (k : type where Pia.Core.Order.Ord k) -> (iloa : [k]) -> (ilop : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ht : [usize]) -> (ilva : [bool]) -> (ilob : [k]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (p : usize) -> (q : usize) -> unit
+    requires len ilop = len iloa && len ihia = len iloa && len ihopa = len iloa && len ht = len iloa && len ilva = len iloa && len ilob = len iloa && len ihib = len iloa && len ihopb = len iloa && len ilvb = len iloa
+    requires Pia.Mem.Btree.levels iloa ilop ihia ihopa ht ilva
+    requires forall (n in 0 .. len iloa). ilva.[n] = false || Pia.Mem.Btree.span ilop.[n] iloa.[n] ihopa.[n] ihia.[n]
+    requires p < len iloa && q < len iloa && p <> q && ilva.[p] && ilva.[q] && ht.[p] = ht.[q]
+    requires ihopa.[p] = false && ilop.[q] = false && ihia.[p] = iloa.[q]
+    requires ihib.[p] = ihia.[q] && ihopb.[p] = ihopa.[q] && ilvb.[q] = false
+    requires bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q && ilvb.[p] = ilva.[p] && ilob.[p] = iloa.[p]
+    ensures Pia.Mem.Btree.levels ilob ilop ihib ihopb ht ilvb
 end
 
 (* Nodes other than g, p and q keep their degree, separators and children
@@ -1881,6 +1950,154 @@ let lemma route_g_b (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u3
   Pia.Mem.BtreeGrow.ssorted_by sb g db.[g];
   Pia.Mem.BtreeGrow.routes_of sb kidb db ht ipb ilob ilop ihib ihopb ilvb keys cnt lpb llo llop lhi lhop llive g
 
+(* Not before is transitive: in a strict weak order, a key not before b,
+   with b not before c, is not before c. *)
+let lemma nlt (k : type where Pia.Core.Order.Ord k) (a : k) (b : k) (c : k) : unit
+  requires less a b = false && less b c = false
+  ensures less a c = false
+= if less b a then () else (if less c b then () else ())
+
+(* Every live internal node's range is not empty. *)
+let lemma spans (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) : unit
+  requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
+  requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
+  requires len cnt <= 4294967295 && len keys = 8 * len cnt
+  requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+  requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive
+  ensures forall (n in 0 .. len deg). ilive.[n] = false || Pia.Mem.Btree.span ilop.[n] ilo.[n] ihop.[n] ihi.[n]
+= for n in 0 .. len deg
+    invariant forall (e in 0 .. n). ilive.[e] = false || Pia.Mem.Btree.span ilop.[e] ilo.[e] ihop.[e] ihi.[e]
+  do
+    if ilive.[n] then (
+      assert (Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive n);
+      route_span seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive n)
+    else ()
+  done
+
+(* A live node x at the height of adjacent siblings p and q, other than
+   them, lies wholly before p or wholly after q: its range is not empty,
+   so it cannot sit between them. *)
+let lemma side (k : type where Pia.Core.Order.Ord k) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ht : [usize]) (ilive : [bool]) (p : usize) (q : usize) (x : usize) : unit
+  requires len ilop = len ilo && len ihi = len ilo && len ihop = len ilo && len ht = len ilo && len ilive = len ilo
+  requires Pia.Mem.Btree.levels ilo ilop ihi ihop ht ilive
+  requires p < len ilo && q < len ilo && x < len ilo && p <> q && x <> p && x <> q
+  requires ilive.[p] && ilive.[q] && ilive.[x] && ht.[p] = ht.[q] && ht.[x] = ht.[p]
+  requires ihop.[p] = false && ilop.[q] = false && ihi.[p] = ilo.[q]
+  requires Pia.Mem.Btree.span ilop.[x] ilo.[x] ihop.[x] ihi.[x]
+  ensures (ihop.[x] = false && ilop.[p] = false && less ilo.[p] ihi.[x] = false)
+          || (ihop.[q] = false && ilop.[x] = false && less ilo.[x] ihi.[q] = false)
+= Pia.Mem.Btree.level_at ilo ilop ihi ihop ht ilive p x;
+  Pia.Mem.Btree.level_at ilo ilop ihi ihop ht ilive q x;
+  if ihop.[x] = false && ilop.[p] = false && less ilo.[p] ihi.[x] = false then ()
+  else if ihop.[q] = false && ilop.[x] = false && less ilo.[x] ihi.[q] = false then ()
+  else (
+    (* x starts at or after p's end, and ends at or before q's start. *)
+    assert (ilop.[x] = false && less ilo.[x] ihi.[p] = false);
+    assert (ihop.[x] = false && less ilo.[q] ihi.[x] = false);
+    nlt ilo.[x] ihi.[p] ihi.[x];
+    (with Pia.Mem.Btree.span in assert (less ilo.[x] ihi.[x])))
+
+(* Two live nodes of the same height stay apart after a borrow moves the
+   bound between adjacent siblings p and q to w. *)
+let lemma lv_pair_b (k : type where Pia.Core.Order.Ord k) (iloa : [k]) (ilop : [bool]) (ihia : [k]) (ihopa : [bool]) (ht : [usize]) (ilva : [bool]) (ilob : [k]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (p : usize) (q : usize) (w : k) (a : usize) (b : usize) : unit
+  requires len ilop = len iloa && len ihia = len iloa && len ihopa = len iloa && len ht = len iloa && len ilva = len iloa && len ilob = len iloa && len ihib = len iloa && len ihopb = len iloa && len ilvb = len iloa
+  requires Pia.Mem.Btree.levels iloa ilop ihia ihopa ht ilva
+  requires forall (n in 0 .. len iloa). ilva.[n] = false || Pia.Mem.Btree.span ilop.[n] iloa.[n] ihopa.[n] ihia.[n]
+  requires p < len iloa && q < len iloa && p <> q && ilva.[p] && ilva.[q] && ht.[p] = ht.[q]
+  requires ihopa.[p] = false && ilop.[q] = false && ihia.[p] = iloa.[q]
+  requires ilob.[p] = iloa.[p] && ihib.[p] = w && ihopb.[p] = false && ilob.[q] = w && ihib.[q] = ihia.[q] && ihopb.[q] = ihopa.[q]
+  requires Pia.Mem.Btree.span ilop.[p] iloa.[p] false w && Pia.Mem.Btree.span false w ihopa.[q] ihia.[q]
+  requires bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q && (forall (n in 0 .. len iloa). ilvb.[n] = ilva.[n])
+  requires a < len iloa && b < len iloa && a <> b && ilva.[a] && ilva.[b] && ht.[a] = ht.[b]
+  ensures Pia.Mem.Btree.apart ilob ilop ihib ihopb a b
+= if (a = p && b = q) || (a = q && b = p) then ()
+  else if a = p || a = q || b = p || b = q then (
+    let x = if a = p || a = q then b else a in
+    side iloa ilop ihia ihopa ht ilva p q x;
+    bnd2_at iloa ihia ihopa ilva ilob ihib ihopb ilvb p q x;
+    if ihopa.[x] = false && ilop.[p] = false && less iloa.[p] ihia.[x] = false then (
+      (* x is before p, and so before q's new start w. *)
+      (with Pia.Mem.Btree.span in assert (less iloa.[p] w));
+      assert (less w ihia.[x] = false))
+    else (
+      (* x is after q, and so after p's new end w. *)
+      (with Pia.Mem.Btree.span in assert (less w ihia.[q]));
+      assert (less iloa.[x] w = false)))
+  else (
+    bnd2_at iloa ihia ihopa ilva ilob ihib ihopb ilvb p q a;
+    bnd2_at iloa ihia ihopa ilva ilob ihib ihopb ilvb p q b;
+    Pia.Mem.Btree.level_at iloa ilop ihia ihopa ht ilva a b)
+
+(* Live internal nodes of one height stay apart after a borrow between
+   adjacent siblings p and q moves the bound between them to w. *)
+let lemma lv_borrow (k : type where Pia.Core.Order.Ord k) (iloa : [k]) (ilop : [bool]) (ihia : [k]) (ihopa : [bool]) (ht : [usize]) (ilva : [bool]) (ilob : [k]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (p : usize) (q : usize) (w : k) : unit
+  requires len ilop = len iloa && len ihia = len iloa && len ihopa = len iloa && len ht = len iloa && len ilva = len iloa && len ilob = len iloa && len ihib = len iloa && len ihopb = len iloa && len ilvb = len iloa
+  requires Pia.Mem.Btree.levels iloa ilop ihia ihopa ht ilva
+  requires forall (n in 0 .. len iloa). ilva.[n] = false || Pia.Mem.Btree.span ilop.[n] iloa.[n] ihopa.[n] ihia.[n]
+  requires p < len iloa && q < len iloa && p <> q && ilva.[p] && ilva.[q] && ht.[p] = ht.[q]
+  requires ihopa.[p] = false && ilop.[q] = false && ihia.[p] = iloa.[q]
+  requires ilob.[p] = iloa.[p] && ihib.[p] = w && ihopb.[p] = false && ilob.[q] = w && ihib.[q] = ihia.[q] && ihopb.[q] = ihopa.[q]
+  requires Pia.Mem.Btree.span ilop.[p] iloa.[p] false w && Pia.Mem.Btree.span false w ihopa.[q] ihia.[q]
+  requires bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q && (forall (n in 0 .. len iloa). ilvb.[n] = ilva.[n])
+  ensures Pia.Mem.Btree.levels ilob ilop ihib ihopb ht ilvb
+= for a in 0 .. len iloa
+    invariant forall (e in 0 .. a). forall (b in 0 .. len iloa). e = b || ilva.[e] = false || ilva.[b] = false || ht.[e] <> ht.[b] || Pia.Mem.Btree.apart ilob ilop ihib ihopb e b
+  do
+    for b in 0 .. len iloa
+      invariant forall (f in 0 .. b). a = f || ilva.[a] = false || ilva.[f] = false || ht.[a] <> ht.[f] || Pia.Mem.Btree.apart ilob ilop ihib ihopb a f
+    do
+      if a = b || ilva.[a] = false || ilva.[b] = false || ht.[a] <> ht.[b] then ()
+      else lv_pair_b iloa ilop ihia ihopa ht ilva ilob ihib ihopb ilvb p q w a b
+    done
+  done;
+  Pia.Mem.Btree.levels_by ilob ilop ihib ihopb ht ilvb
+
+(* Two live nodes of the same height stay apart after q merges into its
+   left sibling p: p takes q's upper bound and q dies. *)
+let lemma lv_pair_m (k : type where Pia.Core.Order.Ord k) (iloa : [k]) (ilop : [bool]) (ihia : [k]) (ihopa : [bool]) (ht : [usize]) (ilva : [bool]) (ilob : [k]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (p : usize) (q : usize) (a : usize) (b : usize) : unit
+  requires len ilop = len iloa && len ihia = len iloa && len ihopa = len iloa && len ht = len iloa && len ilva = len iloa && len ilob = len iloa && len ihib = len iloa && len ihopb = len iloa && len ilvb = len iloa
+  requires Pia.Mem.Btree.levels iloa ilop ihia ihopa ht ilva
+  requires forall (n in 0 .. len iloa). ilva.[n] = false || Pia.Mem.Btree.span ilop.[n] iloa.[n] ihopa.[n] ihia.[n]
+  requires p < len iloa && q < len iloa && p <> q && ilva.[p] && ilva.[q] && ht.[p] = ht.[q]
+  requires ihopa.[p] = false && ilop.[q] = false && ihia.[p] = iloa.[q]
+  requires ihib.[p] = ihia.[q] && ihopb.[p] = ihopa.[q] && ilvb.[q] = false
+  requires bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q && ilvb.[p] = ilva.[p] && ilob.[p] = iloa.[p]
+  requires a < len iloa && b < len iloa && a <> b && ilvb.[a] && ilvb.[b] && ht.[a] = ht.[b]
+  ensures Pia.Mem.Btree.apart ilob ilop ihib ihopb a b
+= if a = p || b = p then (
+    let x = if a = p then b else a in
+    assert (x <> q);
+    bnd2_at iloa ihia ihopa ilva ilob ihib ihopb ilvb p q x;
+    side iloa ilop ihia ihopa ht ilva p q x;
+    Pia.Mem.Btree.level_at iloa ilop ihia ihopa ht ilva q x)
+  else (
+    bnd2_at iloa ihia ihopa ilva ilob ihib ihopb ilvb p q a;
+    bnd2_at iloa ihia ihopa ilva ilob ihib ihopb ilvb p q b;
+    Pia.Mem.Btree.level_at iloa ilop ihia ihopa ht ilva a b)
+
+(* Live internal nodes of one height stay apart after q merges into its
+   left sibling p. *)
+let lemma lv_merge (k : type where Pia.Core.Order.Ord k) (iloa : [k]) (ilop : [bool]) (ihia : [k]) (ihopa : [bool]) (ht : [usize]) (ilva : [bool]) (ilob : [k]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (p : usize) (q : usize) : unit
+  requires len ilop = len iloa && len ihia = len iloa && len ihopa = len iloa && len ht = len iloa && len ilva = len iloa && len ilob = len iloa && len ihib = len iloa && len ihopb = len iloa && len ilvb = len iloa
+  requires Pia.Mem.Btree.levels iloa ilop ihia ihopa ht ilva
+  requires forall (n in 0 .. len iloa). ilva.[n] = false || Pia.Mem.Btree.span ilop.[n] iloa.[n] ihopa.[n] ihia.[n]
+  requires p < len iloa && q < len iloa && p <> q && ilva.[p] && ilva.[q] && ht.[p] = ht.[q]
+  requires ihopa.[p] = false && ilop.[q] = false && ihia.[p] = iloa.[q]
+  requires ihib.[p] = ihia.[q] && ihopb.[p] = ihopa.[q] && ilvb.[q] = false
+  requires bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q && ilvb.[p] = ilva.[p] && ilob.[p] = iloa.[p]
+  ensures Pia.Mem.Btree.levels ilob ilop ihib ihopb ht ilvb
+= for a in 0 .. len iloa
+    invariant forall (e in 0 .. a). forall (b in 0 .. len iloa). e = b || ilvb.[e] = false || ilvb.[b] = false || ht.[e] <> ht.[b] || Pia.Mem.Btree.apart ilob ilop ihib ihopb e b
+  do
+    for b in 0 .. len iloa
+      invariant forall (f in 0 .. b). a = f || ilvb.[a] = false || ilvb.[f] = false || ht.[a] <> ht.[f] || Pia.Mem.Btree.apart ilob ilop ihib ihopb a f
+    do
+      if a = b || ilvb.[a] = false || ilvb.[b] = false || ht.[a] <> ht.[b] then ()
+      else lv_pair_m iloa ilop ihia ihopa ht ilva ilob ihib ihopb ilvb p q a b
+    done
+  done;
+  Pia.Mem.Btree.levels_by ilob ilop ihib ihopb ht ilvb
+
 (* Every live internal node routes after a borrow between p and q,
    children j and j + 1 of g, once p and q route: g does, and every other
    node keeps its slots and bounds and its children's. *)
@@ -1914,7 +2131,11 @@ let lemma inner_b (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]
         assert (Pia.Mem.Btree.routes sa kida da ht ipa iloa ilop ihia ihopa ilva keys cnt lpa llo llop lhi lhop llive n);
         route_other sa kida da ipa iloa ihia ihopa ilva lpa sb kidb db ipb ilob ihib ihopb ilvb lpb ht ilop keys cnt llo llop lhi lhop llive g p q n))
     else ()
-  done
+  done;
+  spans sa kida da ht ipa iloa ilop ihia ihopa ilva keys cnt lpa llo llop lhi lhop llive;
+  route_span sb kidb db ht ipb ilob ilop ihib ihopb ilvb keys cnt lpb llo llop lhi lhop llive p;
+  route_span sb kidb db ht ipb ilob ilop ihib ihopb ilvb keys cnt lpb llo llop lhi lhop llive q;
+  lv_borrow iloa ilop ihia ihopa ht ilva ilob ihib ihopb ilvb p q w
 
 (* Moves node q's separators and children 1 .. n - 1 down one slot, to
    0 .. n - 2. Only q's slots change. *)
@@ -2924,7 +3145,9 @@ let lemma inner_m (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]
         assert (Pia.Mem.Btree.routes sa kida da ht ipa iloa ilop ihia ihopa ilva keys cnt lpa llo llop lhi lhop llive n);
         route_other sa kida da ipa iloa ihia ihopa ilva lpa sb kidb db ipb ilob ihib ihopb ilvb lpb ht ilop keys cnt llo llop lhi lhop llive g p q n))
     else ()
-  done
+  done;
+  spans sa kida da ht ipa iloa ilop ihia ihopa ilva keys cnt lpa llo llop lhi lhop llive;
+  lv_merge iloa ilop ihia ihopa ht ilva ilob ihib ihopb ilvb p q
 
 (* Moves slots o + 1 .. o + n of seps and kids down one, to o ..
    o + n - 1. Nothing else changes. *)

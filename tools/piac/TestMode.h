@@ -9,6 +9,10 @@
 //   compiled  a row of a proved function's cases, run under --run-proved
 //             to check its compiled code
 //   example   a row of `G.examples`, the result expected at its inputs
+//   law_run   an instance of a theory's axiom over a foreign model (#766):
+//             its ensures is the whole instance, and each call of the
+//             theory's spec functions in it is a probe, which calls the
+//             model's C through a caller of its own
 //
 // piac --test adds a caller for each case to the program, a function that
 // calls f at the case's parameters under its requires, compiled with a C
@@ -52,6 +56,16 @@ struct CType {
   std::string pia; // the type as written, "u8", for the report
 };
 
+// A call of a theory's spec function in a law's instance, evaluated by
+// running the foreign model's C, whose result is a scalar.
+struct Probe {
+  std::string caller; // the C entry point that evaluates it
+  std::string text;   // the call as written, for the report
+  CType type;
+  syntax::NodePtr typeNode; // its type, with the model's carriers
+  syntax::NodePtr body;     // the call, with the model's externs in place
+};
+
 struct RunCase {
   std::string kind;     // "run", "compiled" or "example"
   std::string function; // f
@@ -67,6 +81,9 @@ struct RunCase {
   std::string unrunnable; // why the ensures has no C form, if it has none
   std::string partial;    // why some clause of the ensures is not checked
   std::string expected;   // an example's expected result
+  std::vector<Probe> probes; // a law_run's calls of the model
+  std::string model;         // a law_run's foreign model
+  std::string instance;      // a law_run's instance, as Pia writes it
   const syntax::Node *lemma = nullptr;
   syntax::SourceLoc loc;
   // What the run printed: "pass", "fail", "overflow" or "pass-overflow",
@@ -74,6 +91,7 @@ struct RunCase {
   std::string verdict, observed;
 
   std::string label() const { return kind == "example" ? "example" : "case"; }
+  bool law() const { return kind == "law_run"; }
 };
 
 // The run cases of the expanded program, without the `compiled` ones
@@ -83,8 +101,10 @@ std::vector<RunCase> runCases(const syntax::Node &program,
                               syntax::Diagnostics &diags, bool runProved);
 
 // Adds each runnable case's caller to the program: `let pia_test_case_i
-// (params) : result requires (the case's pins) = f params`. Call it before
-// dropRunCases, since the cases point at their lemmas.
+// (params) : result requires (the case's pins) = f params`, and for a
+// law_run, a caller per probe and a plain declaration of each extern of
+// the foreign model, with `ensures true`, which the probes call. Call it
+// before dropRunCases, since the cases point at their lemmas.
 void addCallers(syntax::Node &program, const std::vector<RunCase> &cases);
 
 // The callers' names, which IRGen gives C entry points.

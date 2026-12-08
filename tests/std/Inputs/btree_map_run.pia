@@ -8,6 +8,7 @@
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
@@ -30,7 +31,7 @@ let added_one (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u64
   requires Pia.Mem.BtreeMap.valid m
   ensures Pia.Mem.BtreeMap.valid m
 = match Pia.Mem.BtreeMap.insert m k v with
-  | Ok b -> if b then 1 else 0
+  | Ok (_, b) -> if b then 1 else 0
   | Err _ -> 0
 
 (* 0 when key k is there with value k + 1, or gone when k is 15. *)
@@ -44,8 +45,9 @@ let kept (r : region) (m : Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.type
 (* Erases every key the loop added, 0 to 597 by 3, but 15, which is gone
    already, in two passes, so leaves borrow from and merge with their
    neighbours: first every other one, checking each is gone and the rest
-   still hold their values, then the rest. 0, or 30 to 33 for the first
-   wrong step. *)
+   still hold their values, then the rest. The emptied tree is a single
+   leaf again: each root left with one child gave way to it. 0, or 30 to
+   34 for the first wrong step. *)
 let erased (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (z : u32) : i32
   requires Pia.Mem.BtreeMap.valid m
   ensures Pia.Mem.BtreeMap.valid m
@@ -70,7 +72,8 @@ let erased (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u64 (P
          let gone = Pia.Mem.BtreeMap.erase m k in
          if gone = (k <> 15) && Pia.Mem.BtreeMap.contains m k = false then () else bad <- 31)
      done;
-     if bad <> 0 then bad else if Pia.Mem.BtreeMap.size m <> z then 33 else 0)
+     if bad <> 0 then bad else if Pia.Mem.BtreeMap.size m <> z then 33
+     else if 1 < len m.st.slot && m.st.slot.[1] <> 1 then 34 else 0)
 
 (* 1 when o holds w. *)
 let off (o : Pia.Core.Option.option u32) (w : u32) : int{0..1} =
@@ -183,6 +186,52 @@ let maps (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 
     Pia.Mem.BtreeMap.free m;
     code
 
+(* How many keys each set operator gives for t, which is {2, 5}, and u,
+   {5, 7}: one for t & u, one for t - u, three for t | u and two for
+   t ^ u. 0, or 35 when a count is wrong and 36 when u could not be
+   made. *)
+let counts (r : region) (t : borrowed Pia.Mem.BtreeMap.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (u : borrowed Pia.Mem.BtreeMap.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : i32
+  requires Pia.Mem.BtreeMap.valid t && Pia.Mem.BtreeMap.valid u
+= let c : mutable [u32; 4] = zeros in
+  for x in t & u do c.[0] <- (if c.[0] < 1000 then c.[0] + 1 else c.[0]) done;
+  for x in t - u do c.[1] <- (if c.[1] < 1000 then c.[1] + 1 else c.[1]) done;
+  for x in t | u do c.[2] <- (if c.[2] < 1000 then c.[2] + 1 else c.[2]) done;
+  for x in t ^ u do c.[3] <- (if c.[3] < 1000 then c.[3] + 1 else c.[3]) done;
+  if c.[0] = 1 && c.[1] = 1 && c.[2] = 3 && c.[3] = 2 then 0 else 35
+
+let set_ops (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (t : borrowed Pia.Mem.BtreeMap.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : i32
+  requires Pia.Mem.BtreeMap.valid t
+=
+  match Pia.Mem.Heap.make sp 14 64 16 4 1 with
+  | Err _ -> 36
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 15 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; 36)
+  | Ok hu ->
+  match Pia.Mem.Heap.make sp 16 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hu; 36)
+  | Ok hz ->
+  match Pia.Mem.Heap.make sp 17 64 16 4 1 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hu; Pia.Mem.Heap.close hz; 36)
+  | Ok hb ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let um : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hu in
+  let zm : Pia.Mem.Heap.typed usize r = Pia.Mem.Heap.of_heap<usize> hz in
+  let bm : Pia.Mem.Heap.typed bool r = Pia.Mem.Heap.of_heap<bool> hb in
+  let ys : [u32; 2] = [7; 5] in
+  match Pia.Mem.BtreeMap.from_keys<u32> km um zm bm ys with
+  | Err _ -> 36
+  | Ok u ->
+    let v : mutable Pia.Mem.BtreeMap.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) = u in
+    let code : i32 = counts t v in
+    let code2 : i32 =
+      if code <> 0 then code
+      else (match Pia.Mem.BtreeMap.extend v t with
+            | Err _ -> 36
+            | Ok -> if Pia.Mem.BtreeMap.size v = 3 && Pia.Mem.BtreeMap.contains v 2 then 0 else 37) in
+    Pia.Mem.BtreeMap.free v;
+    code2
+
 let sets (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
   match Pia.Mem.Heap.make sp 10 64 16 4 1 with
   | Err _ -> 28
@@ -215,11 +264,41 @@ let sets (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 
        if Pia.Mem.BtreeMap.erase t 9 = false then 25
        else if Pia.Mem.BtreeMap.contains t 9 || Pia.Mem.BtreeMap.contains t 2 = false then 26
        else if off (Pia.Mem.BtreeMap.next t 2) 5 <> 0 || off (Pia.Mem.BtreeMap.last t) 5 <> 0 || full (Pia.Mem.BtreeMap.prev t 2) <> 0 then 27
-       else 0) in
+       else set_ops sp t) in
     Pia.Mem.BtreeMap.free t;
     code
+
+(* Moves key ranges between two maps: m holds 0 to 57 by 3; the keys
+   below 30 go to d with `~>` after `reserve`, then those from 30 up to 45
+   with `splice`. 0, or 42 to 46 for the first wrong step. *)
+let splices (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
+  match made sp with
+  | Err _ -> 42
+  | Ok fm ->
+    let m : mutable Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) = fm in
+    match made sp with
+    | Err _ -> (Pia.Mem.BtreeMap.free m; 42)
+    | Ok fd ->
+      let d : mutable Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) = fd in
+      for i in 0 .. 20
+        invariant Pia.Mem.BtreeMap.valid m
+      do (let k : u32 = i * 3 in let a = added_one m k (k + 1) in ())
+      done;
+      let code : i32 =
+        match Pia.Mem.BtreeMap.reserve d (Pia.Mem.BtreeMap.count m 0 30) with
+        | Err _ -> 43
+        | Ok -> (
+          m.[0 .. 30] ~> d;
+          if Pia.Mem.BtreeMap.size d <> 10 || Pia.Mem.BtreeMap.size m <> 10 || Pia.Mem.BtreeMap.contains m 27 || Pia.Mem.BtreeMap.contains d 27 = false then 44
+          else
+            (match Pia.Mem.BtreeMap.splice m.[30 .. 45] d with
+             | Err _ -> 45
+             | Ok -> if Pia.Mem.BtreeMap.size d = 15 && Pia.Mem.BtreeMap.size m = 5 && Pia.Mem.BtreeMap.contains m 45 && Pia.Mem.BtreeMap.contains d 42 then 0 else 46)) in
+      Pia.Mem.BtreeMap.free m;
+      Pia.Mem.BtreeMap.free d;
+      code
 
 let main () : i32 =
   let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
   let r = maps sp in
-  if r <> 0 then r else sets sp
+  if r <> 0 then r else (let q = sets sp in if q <> 0 then q else splices sp)

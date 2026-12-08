@@ -14,6 +14,8 @@ cc_library(
         "rules/KeepsLoans.cpp",
         "rules/RecordPatternRest.cpp",
         "rules/SparseTakesNoSlab.cpp",
+        "rules/VecTakesFreeing.cpp",
+        "rules/MapTakesFreeing.cpp",
         "rules/TypeMakesDistinct.cpp",
     ],
     hdrs = [

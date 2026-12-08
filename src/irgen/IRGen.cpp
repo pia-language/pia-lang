@@ -1009,6 +1009,18 @@ class Gen {
     const Node *fn = n.kids[0].get();
     if (fn->kind == NodeKind::Instantiate && !fn->kids.empty())
       fn = fn->kids[0].get();
+    // `move m.[lo .. hi] d` and `splice m.[lo .. hi] d`, as `~>` writes
+    // them, rebind both maps; genApply resolves the callee only once it
+    // has taken the range apart, so the call's arguments say it here.
+    if (fn->kind == NodeKind::Name && isRangeMove(fn->text) &&
+        n.kids.size() == 3 && n.kids[1]->kind == NodeKind::Index &&
+        n.kids[1]->kids.size() == 2 &&
+        n.kids[1]->kids[1]->kind == NodeKind::Range) {
+      if (n.kids[1]->kids[0]->kind == NodeKind::Name)
+        out.insert(n.kids[1]->kids[0]->text);
+      if (n.kids[2]->kind == NodeKind::Name)
+        out.insert(n.kids[2]->text);
+    }
     if (fn->kind == NodeKind::Name) {
       const std::string &callee = fn->text;
       auto it = byCallee.find(callee);
@@ -1543,9 +1555,17 @@ class Gen {
     if (!sig.typeArgs.empty() && !checking_) {
       bool concrete = true;
       for (auto &[n, t] : sig.typeArgs) concrete &= !standIns_.contains(t);
-      if (concrete)
+      if (concrete) {
         fn->setAttr("pia.instance_of",
                     b_.getStringAttr(llvm::StringRef(sig.name).split('<').first));
+        // Its types, by which the verifier finds the use checks it rests
+        // on (trustItems).
+        llvm::SmallVector<mlir::Attribute> args;
+        for (auto &[n, t] : sig.typeArgs)
+          if (t)
+            args.push_back(b_.getStringAttr(sema::typeName(t)));
+        fn->setAttr("pia.type_args", b_.getArrayAttr(args));
+      }
     }
     // A specialisation of a higher-order function proved once is an
     // instance of that proof (ADR 0044, step 6).
@@ -1570,6 +1590,8 @@ class Gen {
       fn->setAttr("pia.assert_claim", b_.getStringAttr(a->second));
     if (auto c = certified_.find(sig.name); c != certified_.end())
       fn->setAttr("pia.certified", b_.getStringAttr(c->second));
+    if (auto u = useChecks_.find(sig.name); u != useChecks_.end())
+      fn->setAttr("pia.use_check", b_.getStringAttr(u->second));
     // A function reference's wrapper: callers see only the arrow's
     // contract, not the body (ADR 0071, section 3).
     if (proxies_.count(sig.name))
@@ -1768,6 +1790,9 @@ class Gen {
         fn->setAttr("pia.modelled", b_.getStringAttr("widen"));
       else if (theoryInfo_.importModelled.count(theory))
         fn->setAttr("pia.modelled", b_.getStringAttr("imported"));
+      else if (auto f = theoryInfo_.foreignModelled.find(theory);
+               f != theoryInfo_.foreignModelled.end())
+        fn->setAttr("pia.foreign_model", b_.getStringAttr(f->second));
     }
     // A model's items, and the lemmas that check it, see its definitions;
     // nothing else does (sealing).
@@ -2811,10 +2836,23 @@ class Gen {
         types_.replaceTypeScopes({});
     if (!sig.typeArgs.empty())
       types_.pushTypeScope(sig.typeArgs);
+    // The bound names what the callee's module sees, as its body does
+    // (genFunction): its own functions, and at an instance, the functions
+    // of the records' modules that meet its requirements, such as a
+    // concept's `closing` met by Pia.Mem.Heap.closing in an importer that
+    // names it only qualified.
+    AdlScope adl(adlModule_, sig.item ? fromModule(*sig.item) : "");
+    std::vector<Type> typeArgs;
+    typeArgs.reserve(sig.typeArgs.size());
+    for (const auto &[name, t] : sig.typeArgs)
+      typeArgs.push_back(t);
+    std::vector<std::string> outerModules =
+        std::exchange(argModules_, recordModules(typeArgs));
     const Node *savedCallee = calleeBound_;
     calleeBound_ = clause.kids[0].get();
     R v = genBound(*clause.kids[0]);
     calleeBound_ = savedCallee;
+    argModules_ = std::move(outerModules);
     types_.replaceTypeScopes(std::move(savedTypes));
     scopes_ = std::move(savedScopes);
     if (!v)
@@ -3337,6 +3375,9 @@ class Gen {
       std::string theory;
       for (const auto &[t, m] : theoryInfo_.modelled)
         if (m == model) theory = t;
+      for (const auto &[t, m] : theoryInfo_.foreignModelled)
+        if (m == model)
+          theory = t;
       abstract = module_.lookupSymbol<mlir::func::FuncOp>(theory + member);
       if (!abstract) continue;
       auto as = [&](Type t) -> Type {
@@ -6751,6 +6792,41 @@ class Gen {
         c->add(syntax::makeNode(NodeKind::IntLit, ab.loc, std::to_string(op)));
         return genApply(*keep(std::move(c)), expected);
       }
+    // `splice m.[lo .. hi] d ?` and `m.[lo .. hi] ~> d`, which the prelude
+    // spells `move m.[lo .. hi] d`, move a key range of m into d: they
+    // call `splice m lo hi d` and `move m lo hi d` (ADR 0105, section 3).
+    // Only the two-argument form is rewritten, so `move m x d` of one key
+    // is left alone. The prelude's quote marks its `move`, so the name's
+    // flags are not checked.
+    if (const Node &f = *n.kids[0];
+        n.kids.size() == 3 && f.kind == NodeKind::Name && isRangeMove(f.text) &&
+        n.kids[1]->kind == NodeKind::Index && n.kids[1]->kids.size() == 2 &&
+        n.kids[1]->kids[1]->kind == NodeKind::Range) {
+      const Node &range = *n.kids[1]->kids[1];
+      if (range.kids.size() != 2 || range.kids[0]->kind == NodeKind::None ||
+          range.kids[1]->kind == NodeKind::None)
+        return fail(range, "moving a key range takes both bounds, "
+                           "'m.[lo .. hi]', for now");
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+      // An unqualified name, as `~>` writes it, is the function of the
+      // map's own module, as a walk's functions are.
+      syntax::NodePtr callee = syntax::clone(f);
+      if (const Node &m = *n.kids[1]->kids[0];
+          f.text.find('.') == std::string::npos && m.kind == NodeKind::Name)
+        if (BindingPtr mb = lookup(m.text))
+          if (auto rt = mlir::dyn_cast<RecordType>(mb->type))
+            if (std::string from = moduleOf(rt); !from.empty()) {
+              std::string q = from + "." + f.text;
+              if (!overloadSet(q).empty())
+                callee->text = q;
+            }
+      c->add(std::move(callee));
+      c->add(syntax::clone(*n.kids[1]->kids[0]));
+      c->add(syntax::clone(*range.kids[0]));
+      c->add(syntax::clone(*range.kids[1]));
+      c->add(syntax::clone(*n.kids[2]));
+      return genApply(*keep(std::move(c)), expected);
+    }
     if (const Node &f = *n.kids[0]; f.kind == NodeKind::Name &&
                                      f.flags.empty() && !lookup(f.text) &&
                                      overloadSet(f.text).empty()) {
@@ -7697,6 +7773,11 @@ class Gen {
       pushScope();
       for (size_t i = 0; i < sig.params.size() && i < operands.size(); ++i)
         bind(sig.params[i].name, operands[i], sig.params[i].type, false);
+      // The calls that state the precondition are marked, so that an
+      // instance, whose concrete callee checks its own precondition, is
+      // still matched call for call against this proof.
+      mlir::Block *at = b_.getInsertionBlock();
+      mlir::Operation *before = at->empty() ? nullptr : &at->back();
       for (const syntax::NodePtr &c : sig.item->kids[2]->kids) {
         if (c->kind != NodeKind::Requires) continue;
         R p = genPredicate(*c->kids[0]);
@@ -7706,6 +7787,11 @@ class Gen {
         }
         create<contract::AssertOp>(loc(n), p->value);
       }
+      for (auto it = before ? std::next(before->getIterator()) : at->begin();
+           it != at->end(); ++it)
+        it->walk([&](mlir::func::CallOp c) {
+          c->setAttr("pia.requirement_pre", b_.getUnitAttr());
+        });
       popScope();
     }
     R out = emitCall(n, sig, operands);
@@ -9559,10 +9645,23 @@ class Gen {
         // Made before a candidate is chosen, a linear name reads as
         // consumed, so a later argument could not borrow it (`has c c.n`,
         // #951). Where no candidate moves it, it is only borrowed; where
-        // one does, the winner's call moves it again (moveArgument).
+        // one does, the winner's call moves it again (moveArgument). A
+        // generic candidate has no parameters of its own until an instance
+        // is made, so its modifiers are read from its parameter nodes
+        // (`begin a a 0` over an imported set, #1063). A candidate that
+        // takes another number of arguments cannot be chosen.
         bool movedHere = llvm::any_of(set, [&](const sema::FuncSig *cand) {
-          return i >= cand->params.size() ||
-                 sema::hasModifier(cand->params[i].modifiers, "moved");
+          if (!cand->isGeneric())
+            return i >= cand->params.size() ||
+                   sema::hasModifier(cand->params[i].modifiers, "moved");
+          std::vector<const Node *> vps = valueParamsOf(*cand);
+          if (vps.size() != args.size())
+            return false;
+          const Node &p = *vps[i];
+          if (p.kids.empty() || p.kids[0]->kind != NodeKind::Annot ||
+              p.kids[0]->kids.empty())
+            return true;
+          return sema::hasModifier(p.kids[0]->kids[0]->text, "moved");
         });
         if (!movedHere)
           unconsume(*args[i]);
@@ -10906,6 +11005,12 @@ class Gen {
     deciding_.erase(key);
     met_[key] = why;
     if (!why && !via) certify(fromModule(item), args, queued, matched);
+    // What the use check queued, its laws and requirement contracts at
+    // `args`, is what a generic's proof that took them as axioms rests on
+    // at these types (trustItems). An included concept's own keep its name.
+    if (!why)
+      for (size_t i = queued; i < queuedLog_.size(); ++i)
+        useChecks_.emplace(queuedLog_[i], key);
     return why;
   }
 
@@ -16268,10 +16373,31 @@ class Gen {
     for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
       for (const std::string &r : sig.params[i].regions)
         if (llvm::is_contained(regions, r)) {
-          addLenders(out, lendersOf(*args[i]));
+          Lenders from = lendersOf(*args[i]);
+          // An inout field, such as the allocator in `take t.alloc n`, is
+          // a place, not a slice read from `t`: what the call hands out
+          // is lent from the region, as for a whole local allocator, not
+          // from the record that holds it (#1067).
+          if (sema::hasModifier(sig.params[i].modifiers, "inout"))
+            if (BindingPtr root = fieldRoot(*args[i]))
+              llvm::erase_if(from,
+                             [&](const BindingPtr &x) { return x == root; });
+          addLenders(out, from);
           break;
         }
     return out;
+  }
+
+  // The local a field path such as `t.a.b` starts from, if it is one.
+  BindingPtr fieldRoot(const Node &n) {
+    if (n.kind != NodeKind::Field)
+      return nullptr;
+    const Node *root = &n;
+    while (root->kind == NodeKind::Field && !root->kids.empty())
+      root = root->kids[0].get();
+    if (root->kind != NodeKind::Name || !root->flags.empty())
+      return nullptr;
+    return lookup(root->text);
   }
 
   Lenders lendersOf(const Node &n) {
@@ -17166,6 +17292,13 @@ class Gen {
       if (n.kids[0]->text == text)
         return code;
     return -1;
+  }
+
+  // A function that takes a key range view, `m.[lo .. hi]`, apart into
+  // its map and bounds: `splice` and `move` (`~>`), qualified or not.
+  static bool isRangeMove(llvm::StringRef f) {
+    return f == "splice" || f == "move" || f.ends_with(".splice") ||
+           f.ends_with(".move");
   }
 
   R genWalk(const Node &n) {
@@ -20745,6 +20878,9 @@ class Gen {
   std::vector<std::string> queuedLog_, matchedLog_;
   // Lemma symbol -> the module whose proof it is (ADR 0039, step 6).
   std::map<std::string, std::string> certified_;
+  // The functions the use check of a concept queued, by the concept and
+  // its types, `Pia.Core.Order.Eq<u32>`.
+  std::map<std::string, std::string> useChecks_;
   // Who requires a contract lemma's checks (`requirer_`, as "the interface
   // 'I'"), and the claim each lemma's assertions make (pia.assert_claim).
   std::string requirer_;

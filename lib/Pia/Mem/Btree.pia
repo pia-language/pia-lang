@@ -10,7 +10,10 @@
    - `routes n`: n's separators are in order, and child j covers from
      separator j to separator j + 1 (n's own bounds at the ends), is live,
      names n as its parent, and is a leaf when n has height 1, else one
-     lower. `inner_ok`: every live internal node routes. `leaves_ok`:
+     lower. `inner_ok`: every live internal node routes, and no two live
+     internal nodes of one height share a key of their ranges (`levels`),
+     so a node whose range is open at both ends is alone at its height.
+     `leaves_ok`:
      every live leaf is sorted inside its range, and no two live leaves'
      ranges meet. So every leaf is at the same depth.
    - `has keys cnt llive x`: some live leaf holds a key equivalent to x,
@@ -23,6 +26,9 @@ module Pia.Mem.Btree : Btrees
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 
 interface Btrees = sig
@@ -70,7 +76,7 @@ interface Btrees = sig
   let lemma cover_in : (k : type where Pia.Core.Order.Ord k) -> (lo : [k]) -> (lop : [bool]) -> (hi : [k]) -> (hop : [bool]) -> (m : usize) -> (ao : bool) -> (a : k) -> (bo : bool) -> (b : k) -> (x : k) -> unit
   (** The child of internal node n whose range holds x, when n's does. *)
   let child : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (n : usize) -> (x : k) -> usize
-  (** Every live internal node routes. *)
+  (** Every live internal node routes, and live nodes of the same height have apart ranges. *)
   let spec inner_ok : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> bool
   (** From internal node n down to the leaf whose range holds x. *)
   let seek : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (n : usize) -> (x : k) -> usize
@@ -80,6 +86,19 @@ interface Btrees = sig
   let spec apart : (k : type where Pia.Core.Order.Ord k) -> (lo : [k]) -> (lop : [bool]) -> (hi : [k]) -> (hop : [bool]) -> (a : usize) -> (b : usize) -> bool
   (** Keys in two apart ranges are not equivalent. *)
   let lemma clash : (k : type where Pia.Core.Order.Ord k) -> (lo : [k]) -> (lop : [bool]) -> (hi : [k]) -> (hop : [bool]) -> (a : usize) -> (b : usize) -> (x : k) -> (y : k) -> unit
+  (** No two live internal nodes of the same height share a key of their ranges. Opaque. *)
+  let spec levels : (k : type where Pia.Core.Order.Ord k) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ht : [usize]) -> (ilive : [bool]) -> bool
+    requires len ilo = len ilive && len ilop = len ilive && len ihi = len ilive && len ihop = len ilive && len ht = len ilive
+  (** Two live internal nodes of the same height are apart. *)
+  let lemma level_at : (k : type where Pia.Core.Order.Ord k) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ht : [usize]) -> (ilive : [bool]) -> (a : usize) -> (b : usize) -> unit
+    requires len ilo = len ilive && len ilop = len ilive && len ihi = len ilive && len ihop = len ilive && len ht = len ilive
+    requires levels ilo ilop ihi ihop ht ilive && a < len ilive && b < len ilive && a <> b && ilive.[a] && ilive.[b] && ht.[a] = ht.[b]
+    ensures apart ilo ilop ihi ihop a b
+  (** Every two live internal nodes of the same height apart: the levels hold. *)
+  let lemma levels_by : (k : type where Pia.Core.Order.Ord k) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ht : [usize]) -> (ilive : [bool]) -> unit
+    requires len ilo = len ilive && len ilop = len ilive && len ihi = len ilive && len ihop = len ilive && len ht = len ilive
+    requires forall (a in 0 .. len ilive). forall (b in 0 .. len ilive). a = b || ilive.[a] = false || ilive.[b] = false || ht.[a] <> ht.[b] || apart ilo ilop ihi ihop a b
+    ensures levels ilo ilop ihi ihop ht ilive
   (** No two live leaves share a key of their ranges. Opaque. *)
   let spec disjoint : (k : type where Pia.Core.Order.Ord k) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> bool
   (** Every live leaf is in order, and no two share any part of their ranges. Opaque. *)
@@ -384,13 +403,15 @@ let child (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg
    else cover_in ilo ilop ihi ihop m ao a bo b x);
   m
 
-(* Every live internal node routes. *)
+(* Every live internal node routes, and live nodes of the same height have
+   apart ranges. *)
 let spec inner_ok (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) : bool
   requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
   requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
   requires len cnt <= 4294967295 && len keys = 8 * len cnt
   requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-= forall (n in 0 .. len deg). ilive.[n] = false || routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive n
+= (forall (n in 0 .. len deg). ilive.[n] = false || routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive n)
+  && levels ilo ilop ihi ihop ht ilive
 
 (* From internal node n down to the leaf whose range holds x. *)
 let seek (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (n : usize) (x : k) : usize
@@ -435,6 +456,27 @@ let lemma clash (k : type where Pia.Core.Order.Ord k) (lo : [k]) (lop : [bool]) 
   requires b < len lo && b < len lop && b < len hi && b < len hop
   requires apart lo lop hi hop a b && within lo lop hi hop a x && within lo lop hi hop b y
   ensures Pia.Mem.Map.equiv x y = false
+= ()
+
+(* No two live internal nodes of the same height share a key of their
+   ranges: each height's nodes split the keys between them. Opaque. *)
+let spec levels (k : type where Pia.Core.Order.Ord k) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ht : [usize]) (ilive : [bool]) : bool @opaque
+  requires len ilo = len ilive && len ilop = len ilive && len ihi = len ilive && len ihop = len ilive && len ht = len ilive
+= forall (a in 0 .. len ilive). forall (b in 0 .. len ilive).
+    a = b || ilive.[a] = false || ilive.[b] = false || ht.[a] <> ht.[b] || apart ilo ilop ihi ihop a b
+
+let lemma level_at (k : type where Pia.Core.Order.Ord k) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ht : [usize]) (ilive : [bool]) (a : usize) (b : usize) : unit
+  requires len ilo = len ilive && len ilop = len ilive && len ihi = len ilive && len ihop = len ilive && len ht = len ilive
+  requires levels ilo ilop ihi ihop ht ilive && a < len ilive && b < len ilive && a <> b && ilive.[a] && ilive.[b] && ht.[a] = ht.[b]
+  ensures apart ilo ilop ihi ihop a b
+  with levels
+= ()
+
+let lemma levels_by (k : type where Pia.Core.Order.Ord k) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ht : [usize]) (ilive : [bool]) : unit
+  requires len ilo = len ilive && len ilop = len ilive && len ihi = len ilive && len ihop = len ilive && len ht = len ilive
+  requires forall (a in 0 .. len ilive). forall (b in 0 .. len ilive). a = b || ilive.[a] = false || ilive.[b] = false || ht.[a] <> ht.[b] || apart ilo ilop ihi ihop a b
+  ensures levels ilo ilop ihi ihop ht ilive
+  with levels
 = ()
 
 (* No two live leaves share a key of their ranges. Opaque. *)

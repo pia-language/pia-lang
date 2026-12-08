@@ -95,6 +95,7 @@ using solve::canIntBlast;
 using solve::coreAxioms;
 using solve::goalHash;
 using solve::keyed;
+using solve::kTheoryCheckRlimit;
 using solve::kTrackedTimeoutMs;
 using solve::rlimitCount;
 using solve::scriptOf;
@@ -7077,6 +7078,9 @@ struct Job {
   Query query;
   unsigned width;
   std::string script;  // the query's declarations and assertions
+  // Whether the goal was encoded: set with the script, since the query's
+  // text is released once the script is made from it (#907).
+  bool encoded = false;
   bool autoSlice = false;  // in a function with a buffer of records
   // With theories: the query with every axiom of the theories it uses,
   // solved when the relevance closure's query is not proved (ADR 0036).
@@ -7114,7 +7118,7 @@ solve::Options solveOptions(const Options &options) {
 // The job as the solving library sees it; it points into the job.
 solve::Goal goalOf(const Job &job) {
   solve::Goal g;
-  g.encoded = !job.query.smtlib.empty() && job.query.reached;
+  g.encoded = job.encoded;
   g.query = &job.query;
   g.script = &job.script;
   g.width = job.width;
@@ -7274,6 +7278,7 @@ void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
                    /*allAxioms=*/false, /*vacuity=*/false, options.presburger,
                    known, p.trackPremises);
     job.script = scriptOf(job.query.smtlib);
+    job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (!job.query.theories)
       return;
     if (p.witnessFn) {
@@ -7311,11 +7316,36 @@ void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
     t.join();
 }
 
+// Frees the text of a job's queries, which solving does not read: it
+// reads the scripts made from them. A query's text and its script are
+// each as large as the query, and a batch holds hundreds (#907).
+void releaseText(Job &job) {
+  std::string().swap(job.query.smtlib);
+  if (job.fallback)
+    std::string().swap(job.fallback->smtlib);
+  if (job.witness)
+    std::string().swap(job.witness->smtlib);
+}
+
 // Solves every job on a pool of threads. Each job writes only its own
 // outcome, so the outcomes keep the walk order whatever the schedule.
 // How many goals are encoded before they are solved and their queries
-// freed (verifyModule).
+// freed (verifyModule), and how many are encoded at once, so that a run
+// of large queries, such as a map's functions over its allocators, is
+// solved once its scripts pass kBatchBytes rather than held until 256
+// goals are encoded (#907).
 constexpr size_t kGoalBatch = 256;
+constexpr size_t kEncodeChunk = 32;
+constexpr size_t kBatchBytes = size_t(256) << 20;
+
+// The bytes of the scripts a batch holds.
+size_t scriptBytes(const std::vector<Job> &jobs) {
+  size_t n = 0;
+  for (const Job &j : jobs)
+    n += j.script.size() + j.fallbackScript.size() + j.witnessScript.size() +
+         j.query.plain.size() + (j.fallback ? j.fallback->plain.size() : 0);
+  return n;
+}
 
 unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
                   const Options &options, Stats &st) {
@@ -7377,6 +7407,10 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
     st.presburger += j.presburger;
     st.cost += j.cost;
     st.clauses += j.clauses;
+    st.tracked += j.tracked;
+    st.trackStopped += j.trackStopped;
+    st.trackCost += j.trackCost;
+    st.trackClauses += j.trackClauses;
     st.cachedCost += j.cachedCost;
     st.cachedClauses += j.cachedClauses;
   }
@@ -7493,6 +7527,7 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
         Job job{0, buildQuery(*copy, fn, width, static_cast<int>(g), unused),
                 width, ""};
         job.script = scriptOf(job.query.smtlib);
+        job.encoded = !job.query.smtlib.empty() && job.query.reached;
         job.strategy = strategyOf(fn);
         Outcome out;
         solve::Stats js;
@@ -7915,6 +7950,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
   struct Result {
     bool asked = false;
     bool found = false;
+    bool stopped = false; // by the wall clock: a result of the machine
     std::vector<std::string> premises;
     unsigned long long cost = 0;
   };
@@ -7980,8 +8016,13 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
         z3::check_result r = t->check();
         spent = solverCost(*t) - before;
         res.cost = spent.rlimit;
-        if (r != z3::unsat)
+        if (r != z3::unsat) {
+          // Out of budget or out of time: only the reason says which.
+          std::string why = r == z3::unknown ? t->reason_unknown() : "";
+          res.stopped = why.find("timeout") != std::string::npos ||
+                        why.find("canceled") != std::string::npos;
           return;
+        }
         core = coreAxioms(*t);
       } catch (const z3::exception &) {
         return;
@@ -8053,6 +8094,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
       Result &res = results[k];
       st.trustCores += res.asked;
       st.trustCoreCost += res.cost;
+      st.trackStopped += res.stopped;
       if (!res.found)
         continue;
       ++st.trustNarrowed;
@@ -8079,7 +8121,7 @@ void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
                   const Options &options, Stats &st) {
   std::set<std::string> trusted;
   for (auto fn : module.getOps<mlir::func::FuncOp>())
-    if (fn->hasAttr(PiaDialect::getAxiomAttrName()) && !fn->hasAttr("pia.modelled"))
+    if (isTrustedAxiom(fn))
       trusted.insert(fn.getSymName().str());
   auto isTrusted = [&](const std::string &item) {
     return trusted.count(item) || llvm::StringRef(item).starts_with("assume ");
@@ -8289,9 +8331,16 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     if (!callee || !callee->hasAttr("pia.structural_eq"))
       mine.push_back(c);
   });
+  // A requirement's precondition, which the proof states at each call
+  // because the requirement's uninterpreted function cannot (ADR 0044), is
+  // checked at the instance by its concrete callee instead, on a contract
+  // the use check proved weaker.
   proof.walk([&](mlir::func::CallOp c) {
+    if (c->hasAttr("pia.requirement_pre"))
+      return;
     auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
-    if (!callee || !callee->hasAttr("pia.generic_eq")) theirs.push_back(c);
+    if (!callee || !callee->hasAttr("pia.generic_eq"))
+      theirs.push_back(c);
   });
   if (mine.size() != theirs.size()) return false;
   for (size_t i = 0; i < mine.size(); ++i) {
@@ -8518,6 +8567,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         }
         proofs.push_back({job.outcome, p.fn, p.goal, p.width, std::move(kept)});
       }
+      releaseText(job);
     }
     pending.clear();
   };
@@ -8541,7 +8591,15 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       z3::context ctx;
       z3::params p(ctx);
       p.set("timeout", options.timeoutMs);
-      if (options.rlimit) p.set("rlimit", options.rlimit);
+      // Z3's model search over quantified axioms does not always stop at
+      // the timeout: an axiom over a u8, `scaled k = 2 * k`, ran for good
+      // (#1027). A budget of its own stops it, as a probe's does, and the
+      // check is reported unchecked: piac's own rlimit is a goal's, far
+      // more than a witness of consistent axioms takes.
+      unsigned budget = kTheoryCheckRlimit;
+      if (options.rlimit)
+        budget = std::min(budget, options.rlimit);
+      p.set("rlimit", budget);
       std::optional<z3::solver> made;
       try {
         made.emplace(solverFor(ctx, strategyOf(first)));
@@ -8897,10 +8955,12 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       // Encoded queries are large, a whole function's context each, so a
       // module with thousands of goals is encoded and solved in batches
       // and each batch's queries freed, rather than all held at once.
-      if (pending.size() >= kGoalBatch) {
+      if (pending.size() >= kEncodeChunk) {
         encodePending();
-        threads = std::max(threads, solveAll(jobs, outcomes, options, st));
-        jobs.clear();
+        if (jobs.size() >= kGoalBatch || scriptBytes(jobs) >= kBatchBytes) {
+          threads = std::max(threads, solveAll(jobs, outcomes, options, st));
+          jobs.clear();
+        }
       }
     }
   }
@@ -8934,6 +8994,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                          /*trackPremises=*/false, /*guards=*/true),
               sg.width, ""};
       job.script = scriptOf(job.query.smtlib);
+      job.encoded = !job.query.smtlib.empty() && job.query.reached;
       job.autoSlice = sg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
       job.strategy = strategyOf(sg.fn);
       std::vector<Goal> unused2;
@@ -9063,6 +9124,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   return outcomes;
 }
 
+bool isTrustedAxiom(Operation *fn) {
+  return fn->hasAttr(PiaDialect::getAxiomAttrName()) &&
+         !fn->hasAttr("pia.modelled") && !fn->hasAttr("pia.generic_proof");
+}
+
 // The trusted items each proved outcome may rest on (classifyTrust).
 std::vector<std::set<std::string>>
 trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
@@ -9083,8 +9149,66 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
     byGoal[{outcomes[i].function, outcomes[i].goal}].push_back(i);
   auto trustedAxiom = [&](const std::string &a) {
     auto f = module.lookupSymbol<mlir::func::FuncOp>(a);
-    return f && f->hasAttr(PiaDialect::getAxiomAttrName()) &&
-           !f->hasAttr("pia.modelled");
+    return f && isTrustedAxiom(f);
+  };
+  // The use checks of each concept, by its name without its module: the
+  // outcomes of those proved here, and those its module proved
+  // (`pia.certified`), which rest on the contracts they call.
+  auto conceptOf = [](llvm::StringRef name) {
+    return name.split('<').first.rsplit('.').second.empty()
+               ? name.split('<').first.str()
+               : name.split('<').first.rsplit('.').second.str();
+  };
+  std::map<std::string, std::vector<size_t>> checksOf;
+  std::map<std::string, std::vector<mlir::func::FuncOp>> certifiedOf;
+  std::map<std::string, std::string> keyOf; // a use check's key
+  {
+    std::map<std::string, std::string> conceptOfFn;
+    for (auto f : module.getOps<mlir::func::FuncOp>())
+      if (auto c = f->getAttrOfType<mlir::StringAttr>("pia.use_check")) {
+        conceptOfFn[f.getSymName().str()] = conceptOf(c.getValue());
+        keyOf[f.getSymName().str()] = c.getValue().str();
+        if (f->hasAttr("pia.certified"))
+          certifiedOf[conceptOf(c.getValue())].push_back(f);
+      }
+    for (size_t i = 0; i < outcomes.size(); ++i)
+      if (auto c = conceptOfFn.find(outcomes[i].function);
+          c != conceptOfFn.end())
+        checksOf[c->second].push_back(i);
+  }
+  // Whether the use check `check` may be one an instance with the types
+  // `args` rests on: a concept's arguments are built from the instance's
+  // types, so one of them is spelled in its key. Without its types, any.
+  auto atTypes = [&](const std::string &check, mlir::ArrayAttr args) {
+    if (!args)
+      return true;
+    llvm::StringRef key(keyOf[check]);
+    llvm::StringRef types = key.split('<').second;
+    for (mlir::Attribute a : args)
+      if (types.contains(mlir::cast<mlir::StringAttr>(a).getValue()))
+        return true;
+    return false;
+  };
+  // The concepts each generic's proof takes laws and requirement
+  // contracts of, as axioms (`pia.concepts`).
+  std::map<std::string, std::set<std::string>> conceptsOf;
+  for (auto f : module.getOps<mlir::func::FuncOp>())
+    if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+      if (auto cs = f->getAttrOfType<mlir::ArrayAttr>("pia.concepts"))
+        for (mlir::Attribute c : cs)
+          conceptsOf[g.getValue().str()].insert(
+              conceptOf(mlir::cast<mlir::StringAttr>(c).getValue()));
+  // A use check its concept's module proved rests on the contracts it
+  // calls, which that module's interface marks if they are trusted.
+  auto certifiedTrusted = [&](mlir::func::FuncOp u) {
+    bool found = false;
+    u.walk([&](mlir::func::CallOp c) {
+      auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
+      found |=
+          callee && (callee->hasAttr("pia.trusted_contract") ||
+                     callee->hasAttr("pia.extern") || isTrustedAxiom(callee));
+    });
+    return found;
   };
   auto itemsOf = [&](const Outcome &o) {
     std::set<std::string> out;
@@ -9132,14 +9256,27 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
       else if (f && f->hasAttr("pia.trusted_contract"))
         out.insert("the contract of '" + callee + "', trusted in its module");
     }
-    // An instance discharged by a generic's proof is as good as that proof.
+    // An instance discharged by a generic's proof is as good as that proof,
+    // and as the use checks that proved its laws and requirement contracts
+    // at the instance's types, which the proof took as axioms.
     if (o.goal < 0)
       if (auto f = module.lookupSymbol<mlir::func::FuncOp>(o.function))
-        if (auto inst = f->getAttrOfType<mlir::StringAttr>("pia.instance_of"))
-          for (const std::string &g : proofsOf[inst.getValue().str()])
+        if (auto inst = f->getAttrOfType<mlir::StringAttr>("pia.instance_of")) {
+          std::string generic = inst.getValue().str();
+          for (const std::string &g : proofsOf[generic])
             if (trusted.count(g))
-              out.insert("the generic proof of '" + inst.getValue().str() +
-                         "'");
+              out.insert("the generic proof of '" + generic + "'");
+          auto args = f->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+          for (const std::string &c : conceptsOf[generic]) {
+            for (size_t j : checksOf[c])
+              if (!items[j].empty() && atTypes(outcomes[j].function, args))
+                out.insert("the use check of '" + outcomes[j].function + "'");
+            for (mlir::func::FuncOp u : certifiedOf[c])
+              if (atTypes(u.getSymName().str(), args) && certifiedTrusted(u))
+                out.insert("the use check of '" + u.getSymName().str() +
+                           "', proved in its module");
+          }
+        }
     return out;
   };
   // Items only grow, so this ends.

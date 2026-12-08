@@ -19,6 +19,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Segments.Segmented
 import Pia.Mem.RbTree.RbTrees

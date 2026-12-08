@@ -736,6 +736,14 @@ void printStats(const pia::verify::Stats &st) {
   if (st.probes)
     std::cerr << "verify-stats-probes: probes=" << st.probes
               << " dead=" << st.deadArms << " cost=" << st.probeCost << "\n";
+  // The tracked solves for which axioms each proof used (ADR 0036),
+  // likewise: kept out of `cost`, since only the wall clock stops them, and
+  // `stopped` says how many it did, whose goals then list every axiom they
+  // were given (#716).
+  if (st.tracked || st.trackStopped)
+    std::cerr << "verify-stats-track: solved=" << st.tracked
+              << " stopped=" << st.trackStopped << " cost=" << st.trackCost
+              << " clauses=" << st.trackClauses << "\n";
   // The access probes (#807), likewise.
   if (st.accessProbes)
     std::cerr << "verify-stats-accesses: probes=" << st.accessProbes
@@ -922,7 +930,10 @@ void printTrustReport(
     ++n;
   }
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
-    if (auto sym = f->getAttrOfType<mlir::StringAttr>("pia.extern")) {
+    // A foreign model's extern has no contract of its own: the theory's
+    // axioms are its contract, and each is listed below.
+    if (auto sym = f->getAttrOfType<mlir::StringAttr>("pia.extern");
+        sym && !f->hasAttr("pia.model")) {
       os << pia::verify::formatLoc(f.getLoc())
          << ": trusted: the contract of the foreign function '"
          << f.getSymName().str() << "' (C symbol '" << sym.getValue().str()
@@ -976,16 +987,25 @@ void printTrustReport(
         ++n;
       }
     }
-    if (!f->hasAttr(pia::PiaDialect::getAxiomAttrName())) continue;
-    // A theory with a model is proved consistent by it: nothing trusted.
-    if (f->hasAttr("pia.modelled")) continue;
+    // A theory with a model is proved consistent by it, and a concept's
+    // law or requirement contract in a generic's proof is proved at each
+    // type that meets it: nothing trusted.
+    if (!pia::verify::isTrustedAxiom(f))
+      continue;
     std::string theory;
     if (auto t = f->getAttrOfType<mlir::StringAttr>("pia.theory"))
       theory = t.getValue().str();
     std::string name = f.getSymName().str();
     trustedAxioms.insert(name);
-    os << pia::verify::formatLoc(f.getLoc()) << ": trusted: the axiom '"
-       << name << "', since the theory '" << theory << "' has no model\n";
+    os << pia::verify::formatLoc(f.getLoc()) << ": trusted: the axiom '" << name
+       << "', since the theory '" << theory << "' has ";
+    // A foreign model's C is tested against the axioms by `G.laws`, which
+    // is evidence, never a proof (ADR 0102, section 6).
+    if (auto m = f->getAttrOfType<mlir::StringAttr>("pia.foreign_model"))
+      os << "a foreign model, '" << m.getValue().str()
+         << "', whose laws are run, not proved\n";
+    else
+      os << "no model\n";
     if (why) usedBy(name);
     ++n;
   }
@@ -2519,6 +2539,10 @@ int main(int argc, char **argv) {
         stats.intBlasted += s2.intBlasted;
         stats.presburger += s2.presburger;
         stats.cost += s2.cost;
+        stats.tracked += s2.tracked;
+        stats.trackStopped += s2.trackStopped;
+        stats.trackCost += s2.trackCost;
+        stats.trackClauses += s2.trackClauses;
         stats.encodeMs += s2.encodeMs;
         stats.solveMs += s2.solveMs;
         stats.contractGoals += s2.contractGoals;

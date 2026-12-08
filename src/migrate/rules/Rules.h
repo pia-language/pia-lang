@@ -34,6 +34,14 @@ Rule sparseTakesNoSlab();
 // Pia.Mem.Release.Release, so its importers import Pia.Mem.Release.
 Rule hashMapTakesRelease();
 
+// ADR 0100, steps 3 and 7: Pia.Mem.Vec's vector holds a Freeing
+// allocator, gives its old buffer back on growth, and is freed.
+Rule vecTakesFreeing();
+
+// ADR 0100, step 7 (#1076): Pia.Mem.Map's flat maps and sets hold
+// Freeing allocators, give their old buffers back, and are freed.
+Rule mapTakesFreeing();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H

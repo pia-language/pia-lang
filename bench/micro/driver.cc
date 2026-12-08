@@ -12,7 +12,9 @@
 //
 // The cases come from the header named by MICRO_CASES, a list of
 // MICRO_CASE(name, items) lines, where items is the operations one
-// iteration does at size n, and MICRO_SIZES(...), the sizes to run.
+// iteration does at size n, MICRO_SIZES(...), the sizes to run, and
+// optionally MICRO_LANGS(...), the programs tools/bench/micro_bench.py runs
+// (pia, cpp and rust when it is missing), which this file ignores.
 // MICRO_LANG names the language, which goes in each benchmark's name:
 // <case>/<lang>/<n>.
 //
@@ -21,6 +23,13 @@
 // resume and pause also turn cachegrind's instrumentation on and off, so
 // the count is the timed operations' alone (section 4). Outside Valgrind a
 // client request is a few instructions that do nothing.
+//
+// When it sets MICRO_PERF=1, resume and pause also start and stop the CPU's
+// hardware counters (counters.h), and each benchmark reports
+// `hw_<event>_per_item` counters (cycles, instructions, branch, L1 data, last
+// level cache and data TLB misses) over the same timed region.
+
+#include "bench/micro/counters.h"
 
 #include <benchmark/benchmark.h>
 #include <valgrind/cachegrind.h>
@@ -38,15 +47,18 @@
 extern "C" {
 #define MICRO_CASE(name, items) uint64_t mb_##name(int32_t n, int32_t iters);
 #define MICRO_SIZES(...)
+#define MICRO_LANGS(...)
 #include MICRO_STR(MICRO_CASES)
 #undef MICRO_CASE
 #undef MICRO_SIZES
+#undef MICRO_LANGS
 }
 
 namespace {
 
 benchmark::State *current = nullptr;
 bool counting = false;
+bool perf = false;
 bool failed = false;
 
 using CaseFn = uint64_t (*)(int32_t, int32_t);
@@ -60,6 +72,8 @@ void runCase(benchmark::State &state, CaseFn fn, int64_t itemsPerIter) {
   if (k > 1000000000)
     k = 1000000000;
   current = &state;
+  if (perf)
+    micro::resetCounters();
   while (state.KeepRunningBatch(k)) {
     state.PauseTiming();
     uint64_t kept = fn(n, static_cast<int32_t>(k));
@@ -71,6 +85,16 @@ void runCase(benchmark::State &state, CaseFn fn, int64_t itemsPerIter) {
   current = nullptr;
   state.SetItemsProcessed(state.iterations() * itemsPerIter);
   state.counters["items_per_iteration"] = static_cast<double>(itemsPerIter);
+  if (!perf)
+    return;
+  double items = static_cast<double>(state.iterations()) *
+                 static_cast<double>(itemsPerIter);
+  for (int e = 0; e < micro::NumEvents; ++e) {
+    int64_t total = micro::counterTotal(e);
+    if (total >= 0 && items > 0)
+      state.counters["hw_" + std::string(micro::eventName(e)) + "_per_item"] =
+          static_cast<double>(total) / items;
+  }
 }
 
 } // namespace
@@ -80,6 +104,8 @@ extern "C" int32_t micro_resume(int32_t) {
     current->ResumeTiming();
   if (counting)
     CACHEGRIND_START_INSTRUMENTATION;
+  if (perf)
+    micro::startCounters();
   return 0;
 }
 
@@ -96,6 +122,8 @@ extern "C" int32_t micro_fail(int32_t code) {
 }
 
 extern "C" int32_t micro_pause(int32_t) {
+  if (perf)
+    micro::stopCounters();
   if (counting)
     CACHEGRIND_STOP_INSTRUMENTATION;
   if (current)
@@ -110,9 +138,11 @@ static int check(int64_t n) {
 #define MICRO_CASE(name, items)                                                \
   std::printf("%s %" PRIu64 "\n", #name, mb_##name(static_cast<int32_t>(n), 1));
 #define MICRO_SIZES(...)
+#define MICRO_LANGS(...)
 #include MICRO_STR(MICRO_CASES)
 #undef MICRO_CASE
 #undef MICRO_SIZES
+#undef MICRO_LANGS
   return failed ? 1 : 0;
 }
 
@@ -121,12 +151,16 @@ int main(int argc, char **argv) {
     return check(std::atol(argv[2]));
   const char *count = std::getenv("MICRO_COUNT");
   counting = count && std::strcmp(count, "1") == 0;
+  const char *perfEnv = std::getenv("MICRO_PERF");
+  perf = perfEnv && std::strcmp(perfEnv, "1") == 0 && micro::openCounters();
   static const int64_t sizes[] = {
 #define MICRO_CASE(name, items)
 #define MICRO_SIZES(...) __VA_ARGS__
+#define MICRO_LANGS(...)
 #include MICRO_STR(MICRO_CASES)
 #undef MICRO_CASE
 #undef MICRO_SIZES
+#undef MICRO_LANGS
   };
 #define MICRO_CASE(name, items)                                                \
   for (int64_t n : sizes)                                                      \
@@ -138,9 +172,11 @@ int main(int argc, char **argv) {
                                  })                                            \
         ->Arg(n);
 #define MICRO_SIZES(...)
+#define MICRO_LANGS(...)
 #include MICRO_STR(MICRO_CASES)
 #undef MICRO_CASE
 #undef MICRO_SIZES
+#undef MICRO_LANGS
   benchmark::Initialize(&argc, argv);
   if (benchmark::ReportUnrecognizedArguments(argc, argv))
     return 1;

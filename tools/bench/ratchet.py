@@ -5,6 +5,7 @@ locked in (ADR 0099, section 4; Dean, 2026-12-02).
     python3 tools/bench/ratchet.py \\
         --proof bench-1.json --proof bench-2.json --proof bench-3.json \\
         --codegen codegen-bench.json --compiler compiler-bench.json \\
+        --confirm compiler=previous/compiler-bench.json \\
         --accepts accepts.txt --write --summary "$GITHUB_STEP_SUMMARY"
 
 It reads one run of main, as tools/bench/gate.py does, and for each metric
@@ -24,6 +25,13 @@ whose tier is `gate`:
   baseline is zero, takes main's value, so it gates from then on.
 * Anything else, including noise within the threshold, leaves the baseline
   as it is: the ratchet never drifts up on its own.
+
+A metric whose rule says `confirm = true` (peak RSS) drops only when
+another run agrees: --confirm names an earlier nightly's report, and the
+baseline drops only when that run is also cheaper by more than the ratchet,
+to the dearer of the two values. Without a confirming run, or when it
+disagrees, the drop is listed as unconfirmed and the baseline stays. One
+low reading must not become a baseline that every later run fails (#1098).
 
 --write rewrites the baseline files in place, changing only those values;
 without it, it prints what it would do. Each change is printed as a
@@ -49,10 +57,11 @@ def ratchet_of(rule):
     return rule["threshold"] / 2 if rule.get("threshold") is not None else None
 
 
-def plan(now, base, gates, accepts):
-    """(downs, ups, unaccepted, held, news): rows of {id, base, now,
-    change_pct}."""
-    downs, ups, unaccepted, news = [], [], [], []
+def plan(now, base, gates, accepts, confirm=None):
+    """(downs, ups, unaccepted, held, news, unconfirmed): rows of {id, base,
+    now, change_pct}. `confirm` is another run's records by id, which a
+    drop of a `confirm = true` metric must agree with."""
+    downs, ups, unaccepted, news, unconfirmed = [], [], [], [], []
     names = {(r["suite"], r["name"]) for r in base.values()}
     for ident, r in sorted(now.items()):
         b = base.get(ident)
@@ -80,6 +89,20 @@ def plan(now, base, gates, accepts):
                "change_pct": round(gate.pct(r["value"], b["value"]), 2)}
         down = ratchet_of(rule)
         if down is not None and r["value"] < b["value"] * (1 - down):
+            if not rule.get("confirm"):
+                downs.append(row)
+                continue
+            other = (confirm or {}).get(ident)
+            if other is None or other["value"] >= b["value"] * (1 - down):
+                if other is not None:
+                    row["other"] = other["value"]
+                unconfirmed.append(row)
+                continue
+            # Both runs are cheaper: lock in the dearer of the two, which
+            # either run would pass.
+            if other["value"] > r["value"]:
+                row["now"] = other["value"]
+                row["change_pct"] = round(gate.pct(other["value"], b["value"]), 2)
             downs.append(row)
         elif rule.get("threshold") is not None and r["value"] > b["value"] * (1 + rule["threshold"]):
             why = next((w for g, w in accepts.items() if fnmatch.fnmatch(ident, g)), None)
@@ -90,7 +113,7 @@ def plan(now, base, gates, accepts):
                 unaccepted.append(row)
     held = reshuffled(now, base, gates, downs, ups + unaccepted)
     downs = [r for r in downs if r["id"] not in held]
-    return downs, ups, unaccepted, list(held.values()), news
+    return downs, ups, unaccepted, list(held.values()), news, unconfirmed
 
 
 def reshuffled(now, base, gates, downs, rises):
@@ -159,7 +182,9 @@ def pr_body(report):
              "the baseline stays; fix them, or a PR accepts them"),
             ("Held", "held", "the suite's total barely moved while names moved both "
              "ways, so these drops are Z3's search order (#719), not gains"),
-            ("New", "new", "gated metrics the baseline did not have, set to main's value")):
+            ("New", "new", "gated metrics the baseline did not have, set to main's value"),
+            ("Unconfirmed", "unconfirmed", "drops of a noisy metric that the previous "
+             "nightly run did not also measure, so the baseline stays (#1098)")):
         rows = report.get(key, [])
         if rows:
             lines += ["## %s (%d): %s" % (title, len(rows), note), ""] + table(rows) + [""]
@@ -174,6 +199,9 @@ def main():
     ap.add_argument("--codegen", action="append", default=[])
     ap.add_argument("--compiler", action="append", default=[])
     ap.add_argument("--micro", action="append", default=[])
+    ap.add_argument("--confirm", action="append", default=[], metavar="SUITE=PATH",
+                    help="an earlier run's report that drops of `confirm = true` "
+                    "metrics must agree with (repeatable)")
     ap.add_argument("--gates", default=rec.GATES)
     ap.add_argument("--accepts", help="a file of merged PR descriptions to read "
                     "perf-accept lines from")
@@ -191,8 +219,17 @@ def main():
 
     gates = rec.load_gates(args.gates)
     accepts = gate.accepted_by(open(args.accepts).read() if args.accepts else "")
+    confirms = {}
+    for spec in args.confirm:
+        suite, sep, path = spec.partition("=")
+        if not sep or suite not in rec.READERS:
+            ap.error("--confirm wants SUITE=PATH, not %r" % spec)
+        if os.path.exists(path):
+            confirms.setdefault(suite, []).append(path)
+        else:
+            print("ratchet: no confirming run at %s" % path)
     report = {"down": [], "up": [], "unaccepted": [], "held": [], "new": [],
-              "files": []}
+              "unconfirmed": [], "files": []}
     for suite, paths in (("proof", args.proof), ("codegen", args.codegen),
                          ("compiler", args.compiler), ("micro", args.micro)):
         if not paths:
@@ -201,7 +238,10 @@ def main():
         data = json.load(open(path))
         base = rec.by_id(rec.READERS[suite](data, gates))
         now = rec.by_id(rec.read(suite, paths, gates))
-        downs, ups, unaccepted, held, news = plan(now, base, gates, accepts)
+        other = (rec.by_id(rec.read(suite, confirms[suite], gates))
+                 if suite in confirms else None)
+        downs, ups, unaccepted, held, news, unconfirmed = plan(
+            now, base, gates, accepts, other)
         for row in downs + ups + news:
             s, name, metric = rec.split_id(row["id"])
             set_value(data, s, name, metric, row["now"])
@@ -210,6 +250,7 @@ def main():
         report["unaccepted"] += unaccepted
         report["held"] += held
         report["new"] += news
+        report["unconfirmed"] += unconfirmed
         if (downs or ups or news) and args.write:
             with open(path, "w") as f:
                 json.dump(data, f, indent=2, sort_keys=True)
@@ -218,16 +259,16 @@ def main():
 
     for kind, rows in (("down", report["down"]), ("up", report["up"]),
                        ("unaccepted", report["unaccepted"]), ("held", report["held"]),
-                       ("new", report["new"])):
+                       ("new", report["new"]), ("unconfirmed", report["unconfirmed"])):
         for r in rows:
             why = (" accepted: " + r["reason"]) if r.get("reason") else ""
             print("ratchet: %s %s %s -> %s %+.1f%%%s"
                   % (kind, r["id"], gate.human(r["base"]), gate.human(r["now"]),
                      r["change_pct"], why))
     print("ratchet: %d down, %d up (accepted), %d unaccepted regressions, "
-          "%d drops held as a reshuffle, %d new%s"
+          "%d drops held as a reshuffle, %d new, %d unconfirmed%s"
           % (len(report["down"]), len(report["up"]), len(report["unaccepted"]),
-             len(report["held"]), len(report["new"]),
+             len(report["held"]), len(report["new"]), len(report["unconfirmed"]),
              "; wrote " + ", ".join(report["files"]) if report["files"] else ""))
 
     if args.out:
@@ -241,7 +282,9 @@ def main():
                             ("Unaccepted regressions on main (the baseline stays)",
                              report["unaccepted"]),
                             ("Held: a reshuffle, not a gain (#719)", report["held"]),
-                            ("New gated metrics, set to main's value", report["new"])):
+                            ("New gated metrics, set to main's value", report["new"]),
+                            ("Unconfirmed drops (the previous nightly disagrees or "
+                             "is missing; the baseline stays)", report["unconfirmed"])):
             if not rows:
                 continue
             lines += ["**%s**" % title, ""] + table(rows) + [""]

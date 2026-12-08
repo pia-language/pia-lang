@@ -1,0 +1,168 @@
+(* The sparse hash map's micro benchmark cases (ADR 0117, section 6):
+   Pia.Mem.SparseHash's flat_sparse_hash_map on the default allocator, one
+   case per operation, as bench/micro/hash_map does for the dense map.
+   Each case takes the map's size n and the iteration count the driver
+   chose, builds what it needs, and times only the operations between
+   `resume` and `pause`; `fail` says memory ran out. Each returns a value
+   made from every operation it timed, and frees what it made.
+   sparse_hash.cpp is the same cases on Google's sparse_hash_map. There is
+   no walk case: flat_sparse_hash_map has no walk yet. *)
+module SparseHashBench : Api
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.SparseHash.SparseHashes
+
+interface Api @abi(c) = sig
+  let mb_insert : (n : int{1..10000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_lookup_hit : (n : int{1..10000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_lookup_miss : (n : int{1..10000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_erase : (n : int{1..10000000}) -> (iters : int{1..1000000000}) -> u64
+end
+
+(* The driver's clock: it runs from `resume` to `pause`. *)
+let resume (u : i32) : i32
+  ensures true
+= extern "micro_resume"
+
+let pause (u : i32) : i32
+  ensures true
+= extern "micro_pause"
+
+(* Tells the driver the case could not do its work, here because memory
+   ran out, so it reports an error rather than a time. *)
+let fail (code : i32) : i32
+  ensures true
+= extern "micro_fail"
+
+(* The i-th key: i times Knuth's multiplicative constant, mod 2^32, a
+   bijection, so keys 0 .. n are distinct and keys n .. 2n are none of
+   them. The same keys as bench/micro/btree. *)
+let key (i : int{0..20000000}) : u32
+= let w : u64 = i in
+  (w * 2654435761) % 4294967296
+
+(* A map whose keys, values, bitmaps, block numbers and slab bytes come
+   from heaps over mapped pages, one heap per element type, with room for
+   one entry: it starts empty and is not presized. *)
+let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (Pia.Mem.SparseHash.flat_sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok m -> Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m | Err _ -> true)
+= match Pia.Mem.Heap.make sp 0 4096 1024 256 16 with
+  | Err e -> Err e
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 1 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Err e)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp 2 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
+  | Ok hw ->
+  match Pia.Mem.Heap.make sp 3 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Err e)
+  | Ok hu ->
+  match Pia.Mem.Heap.make sp 4 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Pia.Mem.Heap.close hu; Err e)
+  | Ok hc ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
+  let wm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hw in
+  let um : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hu in
+  let cm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hc in
+  Pia.Mem.SparseHash.with_capacity<u32, u64> km vm wm um cm 1
+
+(* A map of keys 0 .. n, key i with value i, or Err when memory ran out. *)
+let filled (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{1..10000000}) : result (Pia.Mem.SparseHash.flat_sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok m -> Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m | Err _ -> true)
+= match made sp with
+  | Err e -> Err e
+  | Ok fresh ->
+    let m : mutable Pia.Mem.SparseHash.flat_sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) = fresh in
+    let ok : mutable bool = true in
+    for i in 0 .. n
+      invariant Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+    do
+      let v : u64 = i in
+      match Pia.Mem.SparseHash.insert m (key i) v with
+      | Ok _ -> ()
+      | Err _ -> ok <- false
+    done;
+    if ok then Ok m else (Pia.Mem.SparseHash.free m; Err Pia.Mem.Alloc.OutOfMemory)
+
+(* insert: n inserts into an empty map, then the map is freed, both timed,
+   as sparse_hash_map's destructor runs inside its loop. *)
+let mb_insert (n : int{1..10000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let total : mutable u64 = 0 in
+  let r0 = resume 0 in
+  for it in 0 .. iters do
+    match filled sp n with
+    | Err _ -> (let f = fail 1 in ())
+    | Ok m -> (total <- total +| Pia.Mem.SparseHash.size m; Pia.Mem.SparseHash.free m)
+  done;
+  let p0 = pause 0 in
+  total
+
+(* lookup_hit: n lookups of keys the map holds, adding up their values. *)
+let mb_lookup_hit (n : int{1..10000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  match filled sp n with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok m ->
+    let hits : mutable u64 = 0 in
+    let r0 = resume 0 in
+    for it in 0 .. iters do
+      for i in 0 .. n do
+        match Pia.Mem.SparseHash.get m (key i) with
+        | Some v -> hits <- hits +| v
+        | None -> ()
+      done
+    done;
+    let p0 = pause 0 in
+    Pia.Mem.SparseHash.free m;
+    hits
+
+(* lookup_miss: n lookups of keys the map lacks, counting any found (0). *)
+let mb_lookup_miss (n : int{1..10000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  match filled sp n with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok m ->
+    let found : mutable u64 = 0 in
+    let r0 = resume 0 in
+    for it in 0 .. iters do
+      for i in 0 .. n do
+        if Pia.Mem.SparseHash.contains m (key (i + n)) then found <- found +| 1 else ()
+      done
+    done;
+    let p0 = pause 0 in
+    Pia.Mem.SparseHash.free m;
+    found
+
+(* erase: every key of a full map, in insertion order. The map is filled
+   and freed with the clock paused, so only the erases are timed. *)
+let mb_erase (n : int{1..10000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let erased : mutable u64 = 0 in
+  for it in 0 .. iters do
+    match filled sp n with
+    | Err _ -> (let f = fail 1 in ())
+    | Ok fresh ->
+      let m : mutable Pia.Mem.SparseHash.flat_sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32) (Pia.Mem.Heap.typed u64) (Pia.Mem.Heap.typed u64) (Pia.Mem.Heap.typed u32) (Pia.Mem.Heap.typed u8) = fresh in
+      let r0 = resume 0 in
+      for i in 0 .. n
+        invariant Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
+      do
+        if Pia.Mem.SparseHash.erase m (key i) then erased <- erased +| 1 else ()
+      done;
+      let p0 = pause 0 in
+      Pia.Mem.SparseHash.free m
+  done;
+  erased

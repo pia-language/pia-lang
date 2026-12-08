@@ -1,0 +1,35 @@
+(* Migration rule map-takes-freeing (ADR 0100, piac 0.1.0+1040, #1076):
+   Pia.Mem.Map's flat maps and sets hold Pia.Mem.Pool.Freeing allocators
+   and their keys and values meet Pia.Mem.Release.Release, so a file that
+   imports Pia.Mem.Map imports what its interface names before it, and an
+   item that makes a flat map or set over a bump is reported, with no
+   rewrite. The rule reads the syntax only, so this needs no interfaces.
+// RUN: cp %s %t.pia
+// RUN: not piac migrate --check --from=0.1.0+1035 %t.pia | FileCheck %s
+// RUN: piac migrate --from=0.1.0+1035 %t.pia | FileCheck %s --check-prefix=LEFT
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t.pia
+*)
+
+import Pia.Core.Order.Ops
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Map.Maps
+
+let bumped (km : Pia.Mem.Alloc.bump u16) : bool
+= match Pia.Mem.Map.with_capacity<u16> km 4 with
+  | Ok s -> let t : Pia.Mem.Map.flat_set u16 (Pia.Mem.Alloc.bump u16) = s in t.len = 0
+  | Err _ -> false
+
+let size (r : region) (s : borrowed Pia.Mem.Map.flat_set u16 (Pia.Mem.Heap.typed u16 r) r) : usize
+= s.len
+
+(* Expected: the imports, then bumped; size uses no bump.
+// CHECK: {{.*}}:15:1: [map-takes-freeing]
+// CHECK: {{.*}}:17:1: [map-takes-freeing] 'bumped'
+// CHECK-NOT: map-takes-freeing
+// LEFT: [map-takes-freeing] 'bumped'
+// MIGRATED: import Pia.Mem.Alloc.Allocators
+// MIGRATED-NEXT: import Pia.Mem.Blocks.Protocol
+// MIGRATED-NEXT: import Pia.Mem.Pool.Pools
+// MIGRATED-NEXT: import Pia.Mem.Release.Releases
+// MIGRATED-NEXT: import Pia.Mem.Map.Maps
+*)

@@ -1,0 +1,11 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+# tools/bench/ratchet.py: what moves a baseline, and a noisy metric's drop
+# waiting for a second run to agree (#1098).
+py_test(
+    name = "ratchet_test",
+    srcs = ["ratchet_test.py"],
+    data = ["//tools/bench:gate"],
+    main = "ratchet_test.py",
+    size = "small",
+)

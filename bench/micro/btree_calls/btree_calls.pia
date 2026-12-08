@@ -13,6 +13,7 @@ module BtreeCalls : Api
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
@@ -133,7 +134,7 @@ let mb_insert_present (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
       do
         let v : u64 = i in
         match Pia.Mem.BtreeMap.insert m (key i) v with
-        | Ok a -> (if a then added <- added +| 1 else ())
+        | Ok (_, a) -> (if a then added <- added +| 1 else ())
         | Err _ -> ()
       done
     done;
