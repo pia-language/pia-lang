@@ -1232,6 +1232,42 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Issue #1075: a node sparse map's and set's entries live in a node store,
+# which gives a segment's blocks back to the heaps when an erase empties
+# it. node_sparse_drain_test.c checks a refill after erasing 1M keys costs no
+# more than the first fill, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "node_sparse_drain",
+    src = "Inputs/node_sparse_drain.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:node_sparse",
+        "//lib/Pia/Mem:nodes",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:sparse_hash",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "node_sparse_drain_test",
+    srcs = [
+        "node_sparse_drain_test.c",
+        ":node_sparse_drain",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Issue #1075: compact gives a flat sparse map's table and slab back.
 # sparse_compact_run_test.c checks the process is charged for less after
 # it, by footprint (macOS) or resident set (Linux).
