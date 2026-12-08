@@ -103,7 +103,7 @@ level : mutable u16 = 10  (redefined, migrated from mutable u8)  (* 3 proved *)
 
 - `force` could take `level` past 10, so it fails at the invariant (the location is the invariant's line in cell 1).
 - `:redef` of a state restarts it from the new initial value, unless the value mentions `old level`. Then it is a migration, proved for every old value the old invariant allows. Here `old level * 10` is at most 100.
-- State is an integer or `bool` for now, and exists only in the REPL: `piac` refuses `invariant` on a definition.
+- State is an integer or `bool` for now. Compiled modules have the same state, proved the same way (module state, ADR 0120).
 
 ## Background tasks and live redefinition
 

@@ -1,0 +1,29 @@
+(* Module state compiled (ADR 0120, step 1): each state is one writable
+   global, which every call from C sees as the last call left it.
+   module_state_test.c calls these. *)
+module Counter : Counting
+
+interface Counting @abi(c) = sig
+  let bump : () -> unit
+  let start : () -> unit
+  let started : () -> bool
+  let get : () -> u32
+  let bump_by : (n : u32) -> unit
+end
+
+let count : mutable u32 invariant count <= 100 = 0
+let ready : mutable bool = false
+
+let bump () : unit = if count < 100 then count <- count + 1 else ()
+
+let start () : unit = ready <- true
+
+let started () : bool = ready
+
+let get () : u32 = count
+
+let bump_by (n : u32) : unit
+= for i in 0 .. n
+    invariant count <= 100
+  do bump ()
+  done

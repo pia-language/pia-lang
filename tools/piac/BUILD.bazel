@@ -27,6 +27,7 @@ cc_binary(
         "//src/irgen",
         "//src/meta",
         "//src/migrate",
+        "//src/sema",
         "//src/syntax",
         "//tools/pia-solve:signature",
         "//src/verify",

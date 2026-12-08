@@ -500,6 +500,15 @@ LogicalResult EmbedOp::verify() {
   return success();
 }
 
+LogicalResult StateOp::verify() {
+  if (getSymbol().empty())
+    return emitOpError("symbol name must not be empty");
+  for (mlir::Attribute a : getInit())
+    if (!mlir::isa<mlir::IntegerAttr>(a))
+      return emitOpError("initial value must be integer attributes");
+  return success();
+}
+
 LogicalResult SliceOp::verify() {
   if (getResult().getType().getElementType() !=
       elementTypeOf(getBuffer().getType()))
