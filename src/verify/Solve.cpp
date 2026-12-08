@@ -363,6 +363,39 @@ constexpr unsigned long long kAbstractRlimit = 500000;
 // counterexamples).
 constexpr unsigned long long kIntBlastRlimit = 5000000;
 
+// The budget of the attempt in `solve` without array extensionality
+// (#1135). The frames it is for, a spec of a record holding buffers of
+// slices kept across calls, take 0.25M to 2.7M there in Pia.Mem.Nodes and
+// time out with it. Of Nodes' 580 goals over buffers of slices, all but 3
+// prove there; each of those spends this before the full query.
+constexpr unsigned long long kNonExtensionalRlimit = 4000000;
+
+// Whether a term of `as` is an array of arrays, as a buffer of slices
+// is: the sort over which Z3's extensionality axioms multiply (#1135).
+bool nestsArrays(const z3::expr_vector &as) {
+  std::unordered_set<unsigned> seen;
+  std::vector<z3::expr> todo;
+  todo.reserve(as.size());
+  for (const z3::expr &a : as)
+    todo.push_back(a);
+  while (!todo.empty()) {
+    z3::expr e = todo.back();
+    todo.pop_back();
+    if (!seen.insert(e.id()).second)
+      continue;
+    z3::sort s = e.get_sort();
+    if (s.is_array() && s.array_range().is_array())
+      return true;
+    if (e.is_app()) {
+      for (unsigned i = 0; i < e.num_args(); ++i)
+        todo.push_back(e.arg(i));
+    } else if (e.is_quantifier()) {
+      todo.push_back(e.body());
+    }
+  }
+  return false;
+}
+
 // The wall-clock budget of the tracked solve that finds which axioms a
 // proof used (ADR 0036), kTrackedTimeoutMs in Solve.h. It only refines a
 // report, so giving up costs nothing but precision: the goal then lists every
@@ -912,6 +945,52 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         out.proved = true;
         out.method = "smt";
         report(spent);
+        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+          SolverCost total = spentSoFar();
+          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+                     /*presburger=*/false, &total);
+        }
+        return;
+      }
+    } catch (const z3::exception &) {
+    }
+  // A goal over buffers of slices is next tried without array
+  // extensionality, the axiom that two arrays with the same elements are
+  // equal. Frames carried across calls, such as a spec of a record that
+  // holds slices staying true, never need it, but Z3 instantiates it for
+  // every pair of the record's arrays it compares, tens of thousands of
+  // times, and runs out of time (#1135). Without the axiom a solver only
+  // has fewer facts, so unsat is still a proof; anything else is decided
+  // by the full query below, which also gives every counterexample. In a
+  // context of its own, as the attempts above, with a budget of its own.
+  if (last != &witness && first == &full && nestsArrays(full.assertions()))
+    try {
+      z3::context ectx;
+      z3::solver weak = solverFor(ectx, job.strategy);
+      z3::params ep(ectx);
+      ep.set("timeout", options.timeoutMs);
+      ep.set("rlimit",
+             static_cast<unsigned>(
+                 options.rlimit ? std::min<unsigned long long>(
+                                      options.rlimit, kNonExtensionalRlimit)
+                                : kNonExtensionalRlimit));
+      ep.set("smt.array.extensional", false);
+      if (q.quantifiesBuffers ||
+          (job.fallback && job.fallback->quantifiesBuffers)) {
+        ep.set("auto_config", false);
+        ep.set("smt.mbqi", false);
+      }
+      weak.set(ep);
+      weak.from_string(job.script->c_str());
+      SolverCost before = solverCost(weak);
+      z3::check_result r = weak.check();
+      SolverCost spent = charge(solverCost(weak) - before);
+      if (r == z3::unsat) {
+        out.proved = true;
+        out.method = "smt";
+        report(spent);
+        if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
+          out.axiomsUsed = used(full, q);
         if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
           cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,

@@ -1,0 +1,50 @@
+(* A block lent by a Pia.Mem.Nodes store stays lent across every other
+   call on the store (#1135): each mutator promises it, so a caller can
+   hold a lease from take_keys across take_ids, store or remove and give
+   it back after. Each of these used to give up after minutes: store and
+   remove did not promise it, and once they did, the frames carried from
+   call to call drowned Z3 in array extensionality.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Nodes.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Nodes.NodeStore as N
+
+(* A keys block held across a second lend.
+// CHECK-NOT: failed
+*)
+let two_blocks (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable N.nodes k v ka va ia r) (s : usize) : unit
+  requires N.ok g
+  ensures N.ok g
+= match N.take_keys g s with
+  | Err _ -> ()
+  | Ok a ->
+    match N.take_ids g s with
+    | Err _ -> N.give_keys g a
+    | Ok b -> (N.give_ids g b; N.give_keys g a)
+
+(* A keys block held across a store and a remove. *)
+let held_across_store (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable N.nodes k v ka va ia r) (s : usize) (x : k) (y : v) : unit
+  requires N.ok g
+  ensures N.ok g
+= match N.take_keys g s with
+  | Err _ -> ()
+  | Ok a ->
+    match N.store g x y with
+    | Err _ -> N.give_keys g a
+    | Ok w -> (N.remove g w; N.give_keys g a)
+
+(* An ids block held across a value rewrite.
+// CHECK: 17 proved, 0 failed, 0 skipped
+*)
+let held_across_set (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable N.nodes k v ka va ia r) (s : usize) (w : usize) (y : v) : unit
+  requires N.ok g && N.used g w
+  ensures N.ok g
+= match N.take_ids g s with
+  | Err _ -> ()
+  | Ok b -> (N.set_value g w y; N.give_ids g b)
