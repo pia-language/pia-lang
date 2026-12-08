@@ -185,6 +185,11 @@ let lemma md_round_trip (mp : int{0..11}) (d : int{1..31}) (leap : bool) : unit
   requires d <= mlen mp leap
   ensures doy_of mp d <= 365 && month_of (doy_of mp d) = mp && day_of (doy_of mp d) = d
 = ()
+(** Only a leap year's February 29 is day 365 of a March-based year. *)
+let lemma doy_fits (mp : int{0..11}) (d : int{1..31}) (leap : bool) : unit
+  requires d <= mlen mp leap
+  ensures doy_of mp d < 365 || leap
+= ()
 let lemma doy_round_trip (doy : int{0..365}) : unit
   ensures doy_of (month_of doy) (day_of doy) = doy
 = ()
@@ -251,6 +256,14 @@ let lemma years_unique (y : i64) (e : i64) (r : int{0..399}) : unit
 = split_years y
 let lemma doe_linear (yoe : int{0..399}) (doy : int{0..365}) : unit
   ensures doe_of yoe doy = doe_of yoe 0 + doy
+= ()
+(** civil_days's day of era, at i64, is doe_of's at u32: the divisions of
+    a year of era, a month and a day agree at both widths. Its own lemma,
+    so that callers compare the two by congruence instead of bit-blasting
+    64-bit divisions against 32-bit ones. *)
+let lemma doe_wide (yoe : int{0..399}) (mp : int{0..11}) (d : int{1..31}) : unit
+  requires doy_of mp d <= 365
+  ensures (let w : i64 = yoe in let q : i64 = mp in w * 365 + w / 4 - w / 100 + ((153 * q + 2) / 5 + d - 1)) = doe_of yoe (doy_of mp d)
 = ()
 let lemma unfits (y : int{-1000000..1000000}) (era : i64) (yoe : int{0..399}) (mp : int{0..11}) (m : int{1..12}) (d : int{1..31}) : unit
   requires m = (if mp < 10 then mp + 3 else mp - 9)
@@ -325,11 +338,13 @@ let lemma in_range (y0 : int{-1000000..1000000}) (m : int{1..12}) (d : int{1..31
   assert era = -2501 ==> y - era * 400 = 399 && m <= 2;
   assert era = 2500 ==> m > 2 || y - era * 400 = 0
 
-let lemma days_unique (s : i64) (e : int{-2502..2500}) (r : int{0..146096}) : unit
-  requires s >= -365243560 && s <= 365242805
-  requires s = (let w : i64 = e in w * 146097 + r)
-  ensures (if s >= 0 then s else s - 146096) / 146097 = e
-= split_days s
+(** Two eras and days of era with the same day number are the same. Linear
+    in the eras: they differ by a multiple of 146097 that two days of era
+    cannot make up, so no division is needed. *)
+let lemma era_unique (ea : int{-2502..2500}) (ra : int{0..146096}) (eb : int{-2502..2500}) (rb : int{0..146096}) : unit
+  requires (let w : i64 = ea in w * 146097 + ra) = (let w : i64 = eb in w * 146097 + rb)
+  ensures ea = eb && ra = rb
+= ()
 
 let lemma yd_unique (ya : int{0..399}) (da : int{0..365}) (yb : int{0..399}) (db : int{0..365}) : unit
   requires da < 365 || leap_yoe ya
@@ -367,8 +382,25 @@ let decompose (y0 : int{-1000000..1000000}) (m : int{1..12}) (d : int{1..31}) : 
   let mp : int{0..11} = if m > 2 then m - 3 else m + 9 in
   unfits y0 era yoe mp m d;
   md_round_trip mp d (leap_yoe yoe);
+  doy_fits mp d (leap_yoe yoe);
+  doe_wide yoe mp d;
   let doy : int{0..365} = doy_of mp d in
   { era = era; yoe = yoe; mp = mp; doy = doy }
+
+(** Two valid dates' parts with the same day number are the same parts.
+    Stated over the parts alone, so that civil_days, whose 64-bit
+    divisions every goal would otherwise carry, stays out of these goals;
+    injective proves only that its dates' parts meet these requirements. *)
+let lemma parts_unique (a : parts) (da : int{1..31}) (b : parts) (db : int{1..31}) : unit
+  requires da <= mlen a.mp (leap_yoe a.yoe) && db <= mlen b.mp (leap_yoe b.yoe)
+  requires a.doy = doy_of a.mp da && b.doy = doy_of b.mp db
+  requires a.doy < 365 || leap_yoe a.yoe
+  requires b.doy < 365 || leap_yoe b.yoe
+  requires (let w : i64 = a.era in w * 146097 + doe_of a.yoe a.doy) = (let w : i64 = b.era in w * 146097 + doe_of b.yoe b.doy)
+  ensures a.era = b.era && a.yoe = b.yoe && a.mp = b.mp && da = db
+= era_unique a.era (doe_of a.yoe a.doy) b.era (doe_of b.yoe b.doy);
+  yd_unique a.yoe a.doy b.yoe b.doy;
+  md_unique a.mp da b.mp db (leap_yoe a.yoe)
 
 (** Two valid dates with the same day number are the same date. *)
 let lemma injective (y1 : int{-1000000..1000000}) (m1 : int{1..12}) (d1 : int{1..31}) (y2 : int{-1000000..1000000}) (m2 : int{1..12}) (d2 : int{1..31}) : unit
@@ -378,20 +410,7 @@ let lemma injective (y1 : int{-1000000..1000000}) (m1 : int{1..12}) (d1 : int{1.
   ensures y1 = y2 && m1 = m2 && d1 = d2
 = let a : parts = decompose y1 m1 d1 in
   let b : parts = decompose y2 m2 d2 in
-  let ea : i64 = a.era in
-  let s : i64 = ea * 146097 + doe_of a.yoe a.doy in
-  days_unique s a.era (doe_of a.yoe a.doy);
-  days_unique s b.era (doe_of b.yoe b.doy);
-  yd_unique a.yoe a.doy b.yoe b.doy;
-  assert a.era = b.era;
-  assert a.yoe = b.yoe && a.doy = b.doy;
-  md_unique a.mp d1 b.mp d2 (leap_yoe a.yoe);
-  assert a.mp = b.mp && d1 = d2 && m1 = m2;
-  let sa : i64 = if m1 <= 2 then y1 - 1 else y1 in
-  let sb : i64 = if m2 <= 2 then y2 - 1 else y2 in
-  assert sa = a.era * 400 + a.yoe && sb = b.era * 400 + b.yoe;
-  assert sa = sb;
-  assert y1 = y2
+  parts_unique a d1 b d2
 
 (** C++'s round trip, from the other side: a valid date whose day number
     is that of y0-m-d is y0-m-d. So civil_from_days (days_from_civil y0 m
