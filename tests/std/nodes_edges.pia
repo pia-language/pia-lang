@@ -1,0 +1,50 @@
+(* Importers of Pia.Mem.Nodes prove their own instances from its
+   interface (ADR 0043): an entry stored, read, rewritten and removed on
+   the default heap, and a whole life from make to free.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Nodes.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Nodes.NodeStore as N
+
+(* An entry stored, read, rewritten and removed; an entry already there keeps its key and value. *)
+let cycle (r : region) (g : inout mutable N.nodes u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) r) (w0 : usize) : result bool Pia.Mem.Alloc.oom
+  requires N.ok g && N.used g w0 && N.key g w0 = 1 && N.value g w0 = 10
+  ensures N.ok g
+= let w = N.store g 7 70? in
+  let y = N.get_value g w in
+  N.set_value g w (y + 1);
+  let z = N.get_value g w in
+  let x = N.get_key g w in
+  N.remove g w;
+  let a = N.get_key g w0 in
+  let b = N.get_value g w0 in
+  assert (x = 7 && z = 71 && a = 1 && b = 10);
+  Ok (x = 7 && z = 71 && a = 1 && b = 10)
+
+(* A whole life: made empty, one entry, freed. *)
+let life (r : region) (a : moved Pia.Mem.Heap.typed u32 r) (b : moved Pia.Mem.Heap.typed u64 r) (c : moved Pia.Mem.Heap.typed u32 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready a && Pia.Mem.Heap.ready b && Pia.Mem.Heap.ready c
+= let g : mutable N.nodes u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) r = N.make<k = u32, v = u64> a b c 6? in
+  match N.store g 1 10 with
+  | Err e -> (N.free g; Err e)
+  | Ok w0 ->
+    let t = cycle g w0 in
+    N.free g;
+    t
+
+(* CHECK-NOT: failed
+// CHECK: 247 proved, 0 failed, 0 skipped
+*)
