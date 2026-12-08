@@ -1,0 +1,62 @@
+(* A metaprogram's `match` takes quoted patterns: `( ... ) matches code of
+   that shape, `$x` binds the code in its place and `$_` matches anything.
+   Names match whatever expansion has marked them as, so `( add $x $_ )
+   matches `x + y` once `+` has been expanded to `add`, and an operator in
+   a pattern is expanded as the code's was, so `( $x * 1 ) matches it too.
+// RUN: piac --dump-expanded %s | FileCheck %s
+// RUN: piac --verify %s | FileCheck %s --check-prefix=VERIFY
+*)
+
+let meta operator ( |? ) : prec 5 left =
+  let (a) (b) =>
+    match a with
+    | `( $x * 1 ) -> x
+    | `( -(-$x) ) -> x
+    | `( add $x $_ ) -> x
+    | `( $xs.[$_] ) -> `( $xs.[$b] )
+    | `( $!zero ) -> b
+    | _ -> a
+
+(* The left of a sum, so the sum, which could overflow, is gone.
+   CHECK:      (LetItem "left"
+   CHECK:        (Name "x")
+*)
+let left (x : u8) (y : u8) : u8 = (x + y) |? 7
+
+(* An identity, written with the operator: the pattern's `*` is expanded
+   as the code's was, so it meets `mul x 1`.
+   CHECK:      (LetItem "unit_mul"
+   CHECK:        (Contracts)
+   CHECK-NEXT:   (Name "x")
+*)
+let unit_mul (x : u8) : u8 = (x * 1) |? 9
+
+(* Negating twice undoes itself.
+   CHECK:      (LetItem "twice_neg"
+   CHECK:        (Name "x")
+*)
+let twice_neg (x : i8) : i8 = (-(-x)) |? 9
+
+(* The same buffer at another index.
+   CHECK:      (LetItem "pick"
+   CHECK:        (Index
+   CHECK-NEXT:     (Name "xs")
+   CHECK-NEXT:     (IntLit "2")
+*)
+let pick (xs : [u8; 4]) : u8 = xs.[1] |? 2
+
+(* `$!zero` matches the name `zero` itself.
+   CHECK:      (LetItem "named"
+   CHECK:        (IntLit "3")
+*)
+let named (zero : u8) : u8 = zero |? 3
+
+(* Nothing matches but the catch-all.
+   CHECK:      (LetItem "other"
+   CHECK:        (Contracts)
+   CHECK-NEXT:   (Name "x")
+*)
+let other (x : u8) : u8 = x |? 3
+
+(* VERIFY: 0 failed
+*)

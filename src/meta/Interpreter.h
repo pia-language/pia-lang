@@ -243,6 +243,13 @@ class Interpreter {
 
   // Lets metaprograms call ordinary functions, run compiled (ADR 0097).
   void setComptime(ComptimeHost host) { comptime_ = std::move(host); }
+  // Expands one binary operator node as the program's operators do, or
+  // gives null. A quoted pattern in a `match` is written with operators,
+  // and the code it meets has had them expanded.
+  void setOperatorExpander(
+      std::function<syntax::NodePtr(const syntax::Node &)> expand) {
+    expandOperator_ = std::move(expand);
+  }
 
   // The steps one expansion may take before it is stopped (design.md,
   // "Termination").
@@ -283,6 +290,9 @@ private:
   ValuePtr quote(const syntax::Node &n, const EnvPtr &env);
   ValuePtr match(const syntax::Node &n, const EnvPtr &env);
   bool matches(const syntax::Node &p, const ValuePtr &v, EnvPtr &env);
+  // Whether the code `v` has the shape of the quoted pattern `p`, binding
+  // each `$x` in `p` to the code in its place.
+  bool matchesCode(const syntax::Node &p, const syntax::Node &v, EnvPtr &env);
   // The code a value stands for when it is put into syntax: syntax itself,
   // a string as a name, a non-negative integer or a bool as a literal.
   syntax::NodePtr toCode(const ValuePtr &v, const std::string &who);
@@ -300,6 +310,7 @@ private:
   void leave();
 
   std::function<bool(const std::string &)> isTypeDefined_;
+  std::function<syntax::NodePtr(const syntax::Node &)> expandOperator_;
   std::map<std::string, const syntax::Node *> globals_;
   syntax::SourceLoc site_;
   std::vector<const syntax::Node *> listing_;

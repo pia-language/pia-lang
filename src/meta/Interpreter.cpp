@@ -749,6 +749,12 @@ bool Interpreter::matches(const Node &p, const ValuePtr &v, EnvPtr &env) {
   bool isType = v->kind == K::Type;
   TypeInfo info;
   if (isType && host_.info) info = host_.info(v->s);
+  // `( ... )` as a pattern matches code of that shape. A quote of several
+  // items is a pattern for none, since no value is a list of items in that
+  // form.
+  if (p.kind == NodeKind::Quote)
+    return v->kind == K::Syntax && v->syntax && p.kids.size() == 1 &&
+           matchesCode(*p.kids[0], *v->syntax, env);
   switch (p.kind) {
     case NodeKind::PAs:
       if (!matches(*p.kids[0], v, env)) return false;
@@ -806,6 +812,43 @@ bool Interpreter::matches(const Node &p, const ValuePtr &v, EnvPtr &env) {
                                          "metaprograms yet: ") +
                                  syntax::nodeKindName(p.kind)};
   }
+}
+
+// The pattern is the quote as written, not as a quote expression builds it:
+// its binders are not renamed, so `let t = ...` in a pattern matches a
+// binder named `t`, and a name matches the same name whether or not
+// expansion has marked it as a builtin or a top-level definition. Comments
+// and locations never count.
+bool Interpreter::matchesCode(const Node &p, const Node &v, EnvPtr &env) {
+  if (p.kind == NodeKind::Splice) {
+    if (!p.kids.empty())
+      throw MetaError{site_, "a pattern can splice only a name, as '$x' or "
+                             "'$_', not an expression"};
+    if (p.text == "$_")
+      return true;
+    // `$!x` matches the plain name `x`.
+    if (p.text.rfind("$!", 0) == 0)
+      return v.kind == NodeKind::Name && v.text == p.text.substr(2);
+    auto e = std::make_shared<Env>();
+    e->name = p.text.substr(1);
+    e->value = syntaxValue(clone(v));
+    e->parent = env;
+    env = e;
+    return true;
+  }
+  // `$a < $b` in a pattern meets code where `<` has become `lt a b`.
+  if (p.kind == NodeKind::Binary && v.kind != NodeKind::Binary &&
+      expandOperator_)
+    if (NodePtr e = expandOperator_(p))
+      return matchesCode(*e, v, env);
+  if (p.kind != v.kind || p.text != v.text || p.kids.size() != v.kids.size())
+    return false;
+  if (p.kind != NodeKind::Name && p.flags != v.flags)
+    return false;
+  for (size_t i = 0; i < p.kids.size(); ++i)
+    if (!matchesCode(*p.kids[i], *v.kids[i], env))
+      return false;
+  return true;
 }
 
 ValuePtr Interpreter::binary(const Node &n, const EnvPtr &env) {

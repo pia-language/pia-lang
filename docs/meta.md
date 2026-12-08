@@ -130,6 +130,27 @@ let meta small (t : type) : bool =
 - An arm's `requires` is not a guard: if a type reaches the arm and it does not hold, that is an error (or, during overload resolution, the candidate's reason). An arm's `ensures` is checked of the arm's value, `result`, when the arm is taken.
 - The same arm contracts work on a value `match` in ordinary code, where they are proof goals ([irgen.md](irgen.md#variants)).
 
+### Matching code
+
+`match` takes code too. A quote is a pattern: `` `( ... ) `` matches code of that shape, `$x` binds the code in its place, `$_` matches anything there, and `$!x` matches the plain name `x`. So an identity is one arm: a DSL can drop a sort of what is already sorted, or a negation of a negation, and a regular expression library can simplify its terms step by step as they expand.
+
+```ocaml
+let meta operator ( |? ) : prec 5 left =
+  let (a) (b) =>
+    match a with
+    | `( $x * 1 ) -> x                  (* x * 1 is x *)
+    | `( -(-$x) ) -> x                  (* negating twice undoes itself *)
+    | `( $xs.[$_] ) -> `( $xs.[$b] )    (* the same buffer at index b *)
+    | _ -> a
+```
+
+- An operator in a pattern is expanded as the code it meets was: by the time a metaprogram sees `x * 1`, it is `mul x 1`, and `` `( $x * 1 ) `` matches that, as does `` `( mul $x 1 ) ``. That holds for a program's own operators too.
+- A name matches the same name, whatever expansion has marked it as (a core builtin or a top-level definition). The pattern is the quote as written, so its binders are not renamed: `` `( let t = $e in $_ ) `` matches a `let` that binds `t`.
+- A splice in a pattern binds a name: `$x` or `$_`, not `$(expression)`. Each `$x` binds the code it meets, even if the name appears twice; compare the two with `=` in the arm when they must be the same.
+- There are no guards. Test in the arm, with `if`, and fall through by giving back the input.
+
+tests/meta/syntax_match.pia has these arms and what they expand to.
+
 A type-level metaprogram that returns a `usize` gives a type its value argument, and one that returns a `bool` may constrain a generic type's arguments in its `where`. That constraint is checked where an instance of the type is formed, for the target being compiled for, and the prover never sees it. So the width of a block of native vector lanes depends on the target, and a block wider than the target's vectors is a type error where it is used. A metaprogram that writes code may read the target the same way while it expands, as `tiled_matmul_simd` sizes its tile by `target_value "vector_bits" / 32` ([tests/codegen/target_meta.pia](../tests/codegen/target_meta.pia)); what it writes is then code for that target only.
 
 <!-- untested: its result depends on the target; tests/verify/target_queries.pia proves it on arm64 and x86, and tests/irgen/target_query_errors.pia has the errors -->
@@ -620,6 +641,7 @@ The loop stops when a pass changes nothing. A metaprogram still waiting then is 
 | --- | --- |
 | `derive.pia` | `@derive(eq)` and record `=`/`<>`, proved; deferral until a later pass defines a type |
 | `operators.pia` | a user operator's precedence, renaming and `[toplevel]` resolution |
+| `syntax_match.pia` | quoted patterns in a metaprogram's `match`: splices, `$_`, `$!x`, and operators in a pattern expanded as the code's were |
 | `errors.pia` | undeclared operators, unknown derives, failing metaprograms, operators for a type |
 | `waiting.pia` | a derive waiting for a type that is never defined |
 | `cycles.pia` | `--meta-cycles` and its default |
