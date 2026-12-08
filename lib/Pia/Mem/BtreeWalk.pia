@@ -265,6 +265,22 @@ interface Walks = sig
     ensures result < len keys ==> llive.[result / 8] && result % 8 < cnt.[result / 8] && less x keys.[result]
     ensures result < len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less x keys.[t] ==> less keys.[t] keys.[result] = false)
     ensures result = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less x keys.[t] = false)
+  (** The slot after c in c's leaf holds the next key after c's, when the leaf has one there. *)
+  let lemma next_slot : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (c : usize) -> unit
+    requires len cnt <= 4294967295 && len keys = 8 * len cnt
+    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+    requires Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
+    requires c < len keys && llive.[c / 8] && c % 8 + 1 < cnt.[c / 8]
+    ensures is_next keys cnt llive keys.[c] (c + 1)
+  (** C++: ++it on std::map. The slot of the next key after the one at live slot c. *)
+  let pool_succ : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (vals : [v]) -> (st : [usize]) -> (c : usize) -> usize
+    requires len st = 5
+    requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+    requires c < len keys && llive.[c / 8] && c % 8 < cnt.[c / 8]
+    ensures result <= len keys
+    ensures result < len keys ==> llive.[result / 8] && result % 8 < cnt.[result / 8] && less keys.[c] keys.[result]
+    ensures result < len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> less keys.[t] keys.[result] = false)
+    ensures result = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less keys.[c] keys.[t] = false)
   (** How many live keys of the first n slots are greater than x. *)
   let spec count_above : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (n : usize) -> usize
   (** Fewer live keys are greater than the key at slot w than greater than x, when it is greater than x. *)
@@ -975,6 +991,51 @@ let pool_next_at (k : type where Pia.Core.Order.Ord k) (v : type) (seps : [k]) (
     else walk_next seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st x x in
   is_next_at keys cnt llive x r;
   r
+
+(* The slot after c in c's leaf holds the next key after c's, when the
+   leaf has one there: its keys are sorted, and no other leaf's key falls
+   between two of its own. *)
+let lemma next_slot (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (c : usize) : unit
+  requires len cnt <= 4294967295 && len keys = 8 * len cnt
+  requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+  requires Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
+  requires c < len keys && llive.[c / 8] && c % 8 + 1 < cnt.[c / 8]
+  ensures is_next keys cnt llive keys.[c] (c + 1)
+= let m : usize = c / 8 in
+  let i : usize = c % 8 in
+  let x = keys.[c] in
+  Pia.Mem.Btree.leaf_of keys cnt lpar llo llop lhi lhop llive m;
+  Pia.Mem.Btree.leaf_parts keys cnt llo llop lhi lhop m;
+  gap_above_self keys cnt llive x;
+  let ks = keys.[m * 8 .. m * 8 + 8] in
+  assert (m * 8 + i = c);
+  assert (Pia.Mem.Map.nb ks i);
+  (with Pia.Mem.Map.nb in assert (less ks.[i] ks.[i + 1]));
+  (if i > 0 then (assert (Pia.Mem.Map.nb ks (i - 1)); (with Pia.Mem.Map.nb in assert (less ks.[i - 1] ks.[i]))) else ());
+  Pia.Mem.Map.below ks cnt.[m] i x;
+  assert (forall (j in 0 .. i + 1). less x keys.[m * 8 + j] = false);
+  assert (less x keys.[m * 8 + (i + 1)]);
+  assert (i < cnt.[m]);
+  assert (Pia.Mem.Btree.within llo llop lhi lhop m keys.[m * 8 + i]);
+  next_here keys cnt lpar llo llop lhi lhop llive m x x (i + 1)
+
+(* C++: ++it on std::map. The slot of the next key after the one at live
+   slot c: the next slot of c's leaf when it has one, else a walk from
+   c's leaf as pool_next_at. *)
+let pool_succ (k : type where Pia.Core.Order.Ord k) (v : type) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (vals : [v]) (st : [usize]) (c : usize) : usize
+  requires len st = 5
+  requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+  requires c < len keys && llive.[c / 8] && c % 8 < cnt.[c / 8]
+  ensures result <= len keys
+  ensures result < len keys ==> llive.[result / 8] && result % 8 < cnt.[result / 8] && less keys.[c] keys.[result]
+  ensures result < len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> less keys.[t] keys.[result] = false)
+  ensures result = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less keys.[c] keys.[t] = false)
+= Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
+  if c % 8 + 1 < cnt.[c / 8] then
+    (next_slot keys cnt lpar llo llop lhi lhop llive c;
+     is_next_at keys cnt llive keys.[c] (c + 1);
+     c + 1)
+  else pool_next_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st (c / 8) keys.[c]
 
 (* How many live keys of the first n slots are greater than x. *)
 let spec count_above (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (x : k) (n : usize) : usize
