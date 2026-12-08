@@ -189,6 +189,8 @@ class Expander {
     interp_.setTestSeed(options.testSeed);
     interp_.setComptime(options.comptime);
     interp_.setEmbedOptions(&options_.embeds);
+    interp_.setOperatorExpander(
+        [this](const Node &binary) { return expandPattern(binary); });
     if (options_.target) {
       TypeHost host;
       host.target = options_.target;
@@ -1460,6 +1462,26 @@ class Expander {
       for (NodePtr &k : n->kids)
         todo.push_back(&k);
     }
+  }
+
+  // A binary operator in a quoted pattern, expanded as code would be, with
+  // the pattern's own operands (splices included) put in place. Null when
+  // the operator is undeclared or does not make an expression; the pattern
+  // then matches only an unexpanded operator.
+  NodePtr expandPattern(const Node &binary) {
+    auto decl = operators_.find(binary.text);
+    if (decl == operators_.end())
+      return nullptr;
+    ValuePtr &fn = closures_[binary.text];
+    if (!fn)
+      fn = interp_.eval(*decl->second->kids[2]);
+    ValuePtr v =
+        interp_.apply(fn, {Interpreter::syntaxValue(clone(*binary.kids[0])),
+                           Interpreter::syntaxValue(clone(*binary.kids[1]))});
+    if (v->kind != Value::Kind::Syntax || !v->syntax ||
+        v->syntax->kind == NodeKind::Program)
+      return nullptr;
+    return clone(*v->syntax);
   }
 
   // Replaces `slot`, if it is a binary operator, by its expansion.
