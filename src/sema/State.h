@@ -13,8 +13,8 @@
 // The rewrite relies on the no-shadowing rule (ADR 0022): a name that is a
 // state's name means the state wherever it appears.
 
-#ifndef PIA_REPL_STATE_H
-#define PIA_REPL_STATE_H
+#ifndef PIA_SEMA_STATE_H
+#define PIA_SEMA_STATE_H
 
 #include <functional>
 #include <map>
@@ -24,7 +24,7 @@
 
 #include "syntax/Syntax.h"
 
-namespace pia::repl {
+namespace pia::sema {
 
 // The hidden function whose body is a state's initial value, and which
 // proves that value meets the invariant.
@@ -66,6 +66,6 @@ rewriteState(syntax::Node &program, const std::vector<syntax::Node *> &extra,
              const std::function<bool(const syntax::Node &)> &isNew,
              std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
 
-} // namespace pia::repl
+} // namespace pia::sema
 
-#endif // PIA_REPL_STATE_H
+#endif // PIA_SEMA_STATE_H

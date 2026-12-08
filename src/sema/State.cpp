@@ -1,9 +1,9 @@
-#include "repl/State.h"
+#include "sema/State.h"
 
 #include <algorithm>
 #include <functional>
 
-namespace pia::repl {
+namespace pia::sema {
 
 using syntax::makeNode;
 using syntax::Node;
@@ -479,4 +479,4 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
   return out;
 }
 
-} // namespace pia::repl
+} // namespace pia::sema

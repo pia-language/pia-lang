@@ -29,7 +29,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "repl/Guide.h"
-#include "repl/State.h"
+#include "sema/State.h"
 #include "sema/Sema.h"
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
@@ -48,6 +48,11 @@ namespace pia::repl {
 using syntax::Node;
 using syntax::NodeKind;
 using syntax::NodePtr;
+using sema::isStateItem;
+using sema::kInitPrefix;
+using sema::rewriteState;
+using sema::StateDecl;
+using sema::StateUse;
 
 namespace {
 
