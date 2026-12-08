@@ -1121,6 +1121,10 @@ std::vector<std::string> fplPremises(const Query &q) {
 // on. The cost bounds of #1043 take 15k to 70k.
 constexpr unsigned kLinearRlimit = 1000000;
 
+// The budget of the search for the model nearest 0. The false cost
+// bounds of #1120 take under 30k; past this, the first model stands.
+constexpr unsigned long long kNearestRlimit = 100000;
+
 // Z3's linear integer arithmetic on `problem`: unsat proves the goal, a
 // goal FPL translated whole but whose search stopped at a limit (#1043).
 // A cost bound summed over several calls clamps each sum, and branching on
@@ -1155,7 +1159,10 @@ z3::check_result solveLinear(const presburger::Problem &problem,
     // otherwise picks the extremes of the ranges.
     z3::model m = s.get_model();
     z3::optimize o(ctx);
-    o.set(p);
+    z3::params op(ctx);
+    op.set("timeout", options.timeoutMs);
+    op.set("rlimit", static_cast<unsigned>(kNearestRlimit));
+    o.set(op);
     o.from_string(presburger::smtlib(problem).c_str());
     z3::expr size = ctx.int_val(0);
     for (const presburger::Named &d : presburger::named(problem)) {
@@ -1197,24 +1204,24 @@ z3::check_result solveLinear(const presburger::Problem &problem,
   }
 }
 
-// The budget of each attempt at a counterexample by int-blasting (#1120).
-// The false cost bounds of #1120 take 1.7M with the linear model's values
-// and 10M without them, where bit-blasting their 132-bit sums ran out of
-// time.
-constexpr unsigned long long kCounterexampleRlimit = 20000000;
+// The budget of the attempt at a counterexample with a linear model's
+// values pinned (#1120). It runs on true goals too, whose stage problem
+// has a model that the query does not: those take about 10k, and an
+// attempt at the query alone took 20M on each of six goals of
+// Pia.Core.Charconv without deciding one, so there is none.
+constexpr unsigned long long kCounterexampleRlimit = 2000000;
 // The budget of the retry with every axiom, by instantiation alone, that
 // follows a counterexample (#1120): as the int-blasting attempt's in
 // `solve` (ADR 0066).
 constexpr unsigned long long kEveryAxiomRlimit = 5000000;
 
 // Whether a goal whose Presburger problem Z3's linear arithmetic found a
-// model of (#1120) is decided by int-blasting, which `out` then holds. That
-// problem only weakens the query, so its model is a lead, not a
-// counterexample: it is tried first, with the declared constants pinned to
-// its values, and then the query alone. Int-blasting is exact both ways
-// (ADR 0066), so its model is one of the query, and it decides the wide
-// saturating sums of a cost bound in seconds where the bit-blaster runs
-// out of time.
+// model of (#1120) is decided with the model's values, which `out` then
+// holds. That problem only weakens the query, so its model is a lead, not
+// a counterexample: the declared constants are pinned to its values, and
+// int-blasting decides the query, which is exact both ways (ADR 0066), so
+// its model is a counterexample. It decides the wide saturating sums of a
+// cost bound in seconds where the bit-blaster runs out of time.
 //
 // With theories, a failed goal's counterexample comes from the query with
 // every axiom (ADR 0036). Z3 cannot give one there for a theory whose
@@ -1250,47 +1257,46 @@ bool intBlastCounterexample(const Goal &job,
         std::string::npos)
       pinned += pin + "\n";
   }
-  std::vector<std::string> values;
-  bool found = false;
-  const std::string *tries[] = {&pinned, nullptr};
-  // The query alone only without quantifiers: with them, int-blasting can
-  // stall while barely counting resources, so no rlimit stops it (a true
-  // goal of tests/std/safetensors_edges.pia ran for minutes). The pinned
-  // query is decided by its constants.
+  if (pinned.empty())
+    return false;
+  // Int-blasting can stall on a query with quantifiers while barely
+  // counting resources, so no rlimit stops it (a true goal of
+  // tests/std/safetensors_edges.pia ran for minutes), as canIntBlast says;
+  // with the constants pinned, the bit-blaster mostly propagates them.
   bool quantified = job.script->find("(forall") != std::string::npos ||
                     job.script->find("(exists") != std::string::npos ||
                     job.script->find("(lambda") != std::string::npos;
-  for (const std::string *extra : tries) {
-    if (extra ? extra->empty() : quantified)
-      continue;
-    try {
-      z3::context ctx;
-      z3::solver blast =
-          (z3::tactic(ctx, "ackermannize_bv") & z3::tactic(ctx, "smt"))
-              .mk_solver();
-      z3::params p(ctx);
-      p.set("timeout", options.timeoutMs);
-      p.set("rlimit", rlimit);
+  std::vector<std::string> values;
+  bool found = false;
+  try {
+    z3::context ctx;
+    z3::solver solver =
+        quantified
+            ? z3::solver(ctx)
+            : (z3::tactic(ctx, "ackermannize_bv") & z3::tactic(ctx, "smt"))
+                  .mk_solver();
+    z3::params p(ctx);
+    p.set("timeout", options.timeoutMs);
+    p.set("rlimit", rlimit);
+    if (!quantified)
       p.set("smt.bv.solver", 2u);
-      if (q.quantifiesBuffers) {
-        p.set("auto_config", false);
-        p.set("smt.mbqi", false);
-      }
-      blast.set(p);
-      blast.from_string(
-          shiftsAsProducts(*job.script + (extra ? *extra : std::string()))
-              .c_str());
-      SolverCost before = solverCost(blast);
-      z3::check_result r = blast.check();
-      charge(blast, before);
-      if (r != z3::sat)
-        continue;
-      z3::model m = blast.get_model();
+    if (q.quantifiesBuffers) {
+      p.set("auto_config", false);
+      p.set("smt.mbqi", false);
+    }
+    solver.set(p);
+    std::string script = *job.script + pinned;
+    solver.from_string(
+        (quantified ? script : shiftsAsProducts(script)).c_str());
+    SolverCost before = solverCost(solver);
+    z3::check_result r = solver.check();
+    charge(solver, before);
+    if (r == z3::sat) {
+      z3::model m = solver.get_model();
       values = modelValues(ctx, m, q, job.width);
       found = true;
-      break;
-    } catch (const z3::exception &) {
     }
+  } catch (const z3::exception &) {
   }
   if (!found)
     return false;
