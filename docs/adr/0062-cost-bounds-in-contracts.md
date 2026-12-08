@@ -2,7 +2,7 @@
 
 Date: 2026-11-24
 
-Status: Accepted (2026-11-24, with Dean's answers below)
+Status: Accepted (2026-11-24, with Dean's answers below). Extended by [ADR 0121](0121-operation-count-bounds.md) (Accepted 2026-12-08): counters written as metaprograms over syntax, invariants piac writes, recurrences solved in Lean, and `@advisory` bounds.
 
 ## Context
 
