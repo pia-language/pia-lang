@@ -1,9 +1,13 @@
-#include "repl/State.h"
+#include "sema/State.h"
+
+#include "syntax/Embeds.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
+#include <optional>
 
-namespace pia::repl {
+namespace pia::sema {
 
 using syntax::makeNode;
 using syntax::Node;
@@ -14,6 +18,9 @@ bool isStateItem(const Node &item) {
   if (item.kind != NodeKind::LetItem || item.kids.size() < 4)
     return false;
   if (item.flags.find("meta") != std::string::npos)
+    return false;
+  // A mutable @embed binding is an error Sema reports, not state.
+  if (syntax::findEmbedAttr(item))
     return false;
   if (!item.kids[0]->kids.empty())
     return false; // parameters
@@ -479,4 +486,148 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
   return out;
 }
 
-} // namespace pia::repl
+namespace {
+
+// `name` becomes `name.[0]` wherever it means the state.
+void toValue(NodePtr &n, const std::string &name) {
+  if (n->kind == NodeKind::Quote)
+    return;
+  if (n->kind == NodeKind::Name && n->flags.empty() && n->text == name) {
+    syntax::SourceLoc at = n->loc;
+    NodePtr i = makeNode(NodeKind::Index, at);
+    i->add(std::move(n));
+    i->add(makeNode(NodeKind::IntLit, at, "0"));
+    n = std::move(i);
+    return;
+  }
+  for (NodePtr &k : n->kids)
+    toValue(k, name);
+}
+
+// The value of a literal initial value: an integer, a negated one, or a
+// bool.
+std::optional<int64_t> literal(const Node &n) {
+  if (n.kind == NodeKind::BoolLit)
+    return n.text == "true" ? 1 : 0;
+  std::string digits;
+  for (char c : n.text)
+    if (c != '_' && c != '\'')
+      digits += c;
+  if (n.kind == NodeKind::IntLit && !digits.empty()) {
+    char *end = nullptr;
+    long long v = std::strtoll(digits.c_str(), &end, 0);
+    if (end && *end == '\0')
+      return v;
+  }
+  if (n.kind == NodeKind::Neg && n.kids.size() == 1)
+    if (auto v = literal(*n.kids[0]))
+      return -*v;
+  return std::nullopt;
+}
+
+void renameCalls(Node &n, const std::map<std::string, std::string> &to) {
+  if (n.kind == NodeKind::Quote || n.kind == NodeKind::Interface)
+    return;
+  if (n.kind == NodeKind::Name && n.flags.empty())
+    if (auto r = to.find(n.text); r != to.end())
+      n.text = r->second;
+  for (NodePtr &k : n.kids)
+    renameCalls(*k, to);
+}
+
+bool namesAny(const Node &n,
+              const std::map<std::string, const StateDecl *> &s) {
+  if (n.kind == NodeKind::Name && n.flags.empty() && s.count(n.text))
+    return true;
+  for (const NodePtr &k : n.kids)
+    if (namesAny(*k, s))
+      return true;
+  return false;
+}
+
+} // namespace
+
+ModuleState moduleState(Node &program, Errors &errors) {
+  ModuleState out;
+  // The functions entered from outside: `main` and those an interface
+  // lists, as written, before their states are added.
+  std::set<std::string> listed{"main"};
+  for (const NodePtr &k : program.kids)
+    if (k->kind == NodeKind::Interface)
+      for (const NodePtr &sig : k->kids)
+        if (sig->kind == NodeKind::SigVal)
+          listed.insert(sig->text);
+  std::map<std::string, NodePtr> before;
+  for (const NodePtr &k : program.kids)
+    if (k->kind == NodeKind::LetItem && listed.count(k->text) &&
+        !isStateItem(*k))
+      before[k->text] = syntax::clone(*k);
+
+  out.use =
+      rewriteState(program, {}, [](const Node &) { return true; }, errors);
+  for (StateDecl &d : out.use.states) {
+    out.states[d.name] = &d;
+    if (d.invariant) {
+      d.entryInvariant = syntax::clone(*d.invariant);
+      toValue(d.entryInvariant, d.name);
+    }
+  }
+  for (NodePtr &k : program.kids) {
+    if (k->kind != NodeKind::LetItem || k->text.rfind(kInitPrefix, 0) != 0)
+      continue;
+    auto d = out.states.find(k->text.substr(std::string(kInitPrefix).size()));
+    if (d == out.states.end())
+      continue;
+    std::optional<int64_t> v = literal(*k->kids[3]);
+    if (!v)
+      errors.emplace_back(k->kids[3]->loc,
+                          "the initial value of the state '" + d->first +
+                              "' must be a literal for now; a value computed "
+                              "at run time needs the module's @init (ADR "
+                              "0033), which is not built yet");
+    else
+      const_cast<StateDecl *>(d->second)->init = {*v};
+  }
+
+  std::map<std::string, std::string> renamed;
+  for (auto &[name, item] : before)
+    if (out.use.uses.count(name))
+      renamed[name] = kStatefulPrefix + name;
+  if (renamed.empty())
+    return out;
+  for (NodePtr &k : program.kids) {
+    if (k->kind == NodeKind::LetItem && renamed.count(k->text))
+      k->text = renamed[k->text];
+    renameCalls(*k, renamed);
+  }
+  for (auto &[name, inner] : renamed) {
+    NodePtr w = std::move(before[name]);
+    for (const NodePtr &c : w->kids[2]->kids)
+      if (namesAny(*c, out.states))
+        errors.emplace_back(c->loc,
+                            "the contract of '" + name +
+                                "', which code outside the module calls, "
+                                "names the module's state; exporting state "
+                                "is not built yet (ADR 0039, section 7)");
+    syntax::SourceLoc at = w->kids[3]->loc;
+    NodePtr call = makeNode(NodeKind::Apply, at);
+    call->add(makeNode(NodeKind::Name, at, inner));
+    std::string flag = "state_entry:";
+    const std::vector<std::string> &states = out.use.uses.at(name);
+    for (size_t i = 0; i < states.size(); ++i) {
+      call->add(makeNode(NodeKind::Name, at, states[i]));
+      flag += (i ? "," : "") + states[i];
+    }
+    const Node &ps = *w->kids[0];
+    bool unit = ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit;
+    if (!unit)
+      for (const NodePtr &p : ps.kids)
+        call->add(makeNode(NodeKind::Name, p->loc, p->text));
+    w->kids[3] = std::move(call);
+    w->flags += (w->flags.empty() ? "" : " ") + flag;
+    program.kids.push_back(std::move(w));
+  }
+  return out;
+}
+
+} // namespace pia::sema

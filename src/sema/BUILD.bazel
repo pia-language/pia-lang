@@ -5,8 +5,14 @@ load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 # function signatures and parameter modifiers.
 cc_library(
     name = "sema",
-    srcs = ["Sema.cpp"],
-    hdrs = ["Sema.h"],
+    srcs = [
+        "Sema.cpp",
+        "State.cpp",
+    ],
+    hdrs = [
+        "Sema.h",
+        "State.h",
+    ],
     copts = PIA_MLIR_COPTS,
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],

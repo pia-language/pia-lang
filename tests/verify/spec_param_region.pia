@@ -1,0 +1,32 @@
+(* A generic function's spec parameter whose type takes a region meets its
+   interface entry (#1125). The interface's region erasure marked the
+   entry's parameter with the regions it mentions, which dropped its
+   "spec" flag, while the definition's spec parameter kept it, so the two
+   never matched. A spec parameter is erased, so it holds no loan and
+   keeps "spec" on both sides (ADR 0058).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+module Spec.Regions : S
+
+interface S = sig
+  let box = let (k : type) (r : region) => type { a : k }
+  let pair = let (k : type) (v : type) (r : region) (s : region) =>
+    type { a : k; b : v }
+  let f : (k : type) -> (r : region) -> (spec g : box k r) -> unit
+  let h : (k : type) -> (v : type) -> (r : region) -> (s : region) ->
+    (spec o : pair k v r s) -> (x : box k r) -> unit
+end
+
+let box = let (k : type) (r : region) => type { a : k }
+
+let pair = let (k : type) (v : type) (r : region) (s : region) =>
+  type { a : k; b : v }
+
+let f (k : type) (r : region) (spec g : box k r) : unit = ()
+
+let h (k : type) (v : type) (r : region) (s : region)
+    (spec o : pair k v r s) (x : box k r) : unit = ()
+
+(*
+// CHECK: 0 proved, 0 failed, 0 skipped
+*)

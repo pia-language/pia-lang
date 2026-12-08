@@ -1,0 +1,54 @@
+(* Module state in a compiled program (ADR 0120, step 1; ADR 0039,
+   section 7): a top-level `let` whose type is `mutable`, with an
+   `invariant`. Every function that uses a state takes it as a buffer, and
+   its contract requires and ensures the invariant; one that never writes
+   it ensures it is unchanged. Code outside the module enters through a
+   wrapper that binds the state's global and assumes the invariant, which
+   holds between calls because the initial value meets it and every
+   function of the module keeps it: `main`'s wrapper here. `force` can
+   break it, so it fails.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let count : mutable u32 invariant count <= 100 = 0
+let ready : mutable bool = false
+
+let bump () : unit = if count < 100 then count <- count + 1 else ()
+
+let start () : unit = ready <- true
+
+let get () : u32 @allow(range_ensures)
+  ensures result <= 100
+= count
+
+let twice () : unit = (bump (); bump ())
+
+let force () : unit = count <- count + 1
+
+let main () : i32 = (twice (); start (); if get () <= 100 then 0 else 1)
+
+(*
+// CHECK: module_state.pia:13:41: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:16:25: proved: the index is within bounds [intervals]
+// CHECK: module_state.pia:16:51: proved: the index is within bounds [intervals]
+// CHECK: module_state.pia:16:57: proved: '+' does not overflow u32 [presburger]
+// CHECK: module_state.pia:16:42: proved: the index is within bounds [intervals]
+// CHECK: module_state.pia:13:41: proved: the postcondition holds [smt]
+// CHECK: module_state.pia:18:23: proved: the index is within bounds [intervals]
+// CHECK: module_state.pia:22:3: proved: the index is within bounds [intervals]
+// CHECK: module_state.pia:21:3: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:13:41: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:20:1: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:24:24: proved: the precondition of 'bump' holds [presburger]
+// CHECK: module_state.pia:24:33: proved: the precondition of 'bump' holds [presburger]
+// CHECK: module_state.pia:13:41: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:26:32: proved: the index is within bounds [intervals]
+// CHECK: module_state.pia:26:38: proved: '+' does not overflow u32 [presburger]
+// CHECK: module_state.pia:26:23: proved: the index is within bounds [intervals]
+// CHECK: module_state.pia:13:41: failed: the postcondition holds
+// CHECK: module_state.pia:28:22: proved: the precondition of 'twice' holds [presburger]
+// CHECK: module_state.pia:28:45: proved: the precondition of 'get' holds [presburger]
+// CHECK: module_state.pia:13:41: proved: the postcondition holds [presburger]
+// CHECK: module_state.pia:28:22: proved: the precondition of 'main' holds [presburger]
+// CHECK: 21 proved, 1 failed, 0 skipped
+*)

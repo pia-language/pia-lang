@@ -189,6 +189,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
 #include "pia-solve/Signature.h"
+#include "sema/State.h"
 #include "verify/GoalFile.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
@@ -961,13 +962,17 @@ void printTrustReport(
     // An `assume` is trusted (ADR 0023): the goals whose proofs used it
     // are those whose unsat core names it.
     f.walk([&](pia::contract::AssumeOp a) {
+      // A fact of the language's rules, not the program's (ADR 0098).
+      if (a->hasAttr("pia.derived"))
+        return;
       std::string where = pia::verify::formatLoc(a.getLoc());
       std::string name = "assume " + where;
       trustedAxioms.insert(name);
       ++assumes;
       os << where << ": trusted: the 'assume' in '" << f.getSymName().str()
          << "'\n";
-      if (why) usedBy(name);
+      if (why)
+        usedBy(name);
       ++n;
     });
     // A Lean proof by `native_decide` trusts that Lean's compiler runs
@@ -2282,6 +2287,20 @@ int main(int argc, char **argv) {
       if (!diags.hasErrors())
         pia::syntax::inheritInterfaceContracts(*tree, diags);
     }
+    // Module state (ADR 0120): every function that uses a state takes it
+    // as a buffer, and the functions entered from outside get wrappers that
+    // bind the states' globals.
+    pia::sema::ModuleState moduleState;
+    if (!diags.hasErrors() && mode != "--dump-ast" &&
+        std::any_of(tree->kids.begin(), tree->kids.end(),
+                    [](const pia::syntax::NodePtr &k) {
+                      return pia::sema::isStateItem(*k);
+                    })) {
+      std::vector<std::pair<pia::syntax::SourceLoc, std::string>> errs;
+      moduleState = pia::sema::moduleState(*tree, errs);
+      for (auto &[at, msg] : errs)
+        diags.error(at, msg);
+    }
     if (!diags.hasErrors() && mode == "--dump-expanded")
       pia::syntax::dump(std::cout, *tree, showComments);
     // Run cases are checked by running, never proved (ADR 0093), so only
@@ -2329,6 +2348,7 @@ int main(int argc, char **argv) {
       irgenOptions.embeds = embedOptions;
       irgenOptions.resolvedEmbeds = &cg.embeds;
       irgenOptions.debugNames = cg.debugInfo;
+      irgenOptions.moduleState = &moduleState;
       if (test.enabled)
         irgenOptions.entryPoints = pia::testmode::callers(runCases);
       std::vector<pia::syntax::Diagnostic> explanations;

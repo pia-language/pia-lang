@@ -11,6 +11,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "sema/State.h"
 #include "syntax/Diagnostics.h"
 #include "syntax/Embeds.h"
 #include "syntax/Syntax.h"
@@ -47,6 +48,9 @@ struct Options {
   // Functions that get a C entry point under their own name, as `main`
   // does: the callers of `piac --test`'s run cases (ADR 0093).
   std::vector<std::string> entryPoints;
+  // The module's state (ADR 0120), from sema::moduleState: an entry
+  // wrapper (flag `state_entry:`) binds each state it names to its global.
+  const sema::ModuleState *moduleState = nullptr;
 };
 
 mlir::OwningOpRef<mlir::ModuleOp> generate(const syntax::Node &program,

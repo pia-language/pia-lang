@@ -1,0 +1,15 @@
+(* A module with state (ADR 0120, step 1), imported by
+   module_state_import.pia: its interface lists nullary functions (#1109),
+   whose wrappers bind the state's global. *)
+module Counter : Counting
+
+interface Counting = sig
+  let bump : () -> unit
+  let get : () -> u32
+end
+
+let count : mutable u32 invariant count <= 100 = 0
+
+let bump () : unit = if count < 100 then count <- count + 1 else ()
+
+let get () : u32 = count

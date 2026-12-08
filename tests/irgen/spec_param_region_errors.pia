@@ -1,0 +1,19 @@
+(* An interface entry whose parameter is a spec parameter does not match a
+   definition whose parameter is not, when the parameter's type takes a
+   region too (#1125): region erasure keeps the "spec" flag on both sides,
+   so the check still tells them apart (ADR 0058).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+module Spec.Mismatch : S
+
+interface S = sig
+  let box = let (k : type) (r : region) => type { a : k }
+  (*
+  // CHECK: spec_param_region_errors.pia:[[@LINE+2]]:3: error: the module 'Spec.Mismatch' does not meet 'S': no generic function 'f' with exactly this signature
+  *)
+  let f : (k : type) -> (r : region) -> (spec g : box k r) -> unit
+end
+
+let box = let (k : type) (r : region) => type { a : k }
+
+let f (k : type) (r : region) (g : box k r) : unit = ()

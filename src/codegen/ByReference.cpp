@@ -138,7 +138,7 @@ public:
     for (mlir::func::FuncOp f : funcs)
       if (auto c = candidate(f, threaded, fixed))
         found.push_back(std::move(*c));
-    dropWrappers(found);
+    dropWrappers(found, threaded);
     for (Callee &c : found) {
       byName_[c.f.getSymName()] = callees_.size();
       callees_.push_back(std::move(c));
@@ -260,6 +260,30 @@ private:
     return c;
   }
 
+  // The value `v` was before a loop it is carried by: a `for` loop's
+  // initial value, and a `while` loop's, which reaches its body and its
+  // results as what its condition hands on. Nothing for any other value.
+  static std::optional<Value> throughLoop(Value v) {
+    if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+      mlir::Operation *parent = arg.getOwner()->getParentOp();
+      unsigned n = arg.getArgNumber();
+      if (auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(parent))
+        return n == 0 ? std::nullopt
+                      : std::optional<Value>(loop.getInitArgs()[n - 1]);
+      if (auto loop = mlir::dyn_cast_or_null<mlir::scf::WhileOp>(parent))
+        return arg.getOwner() == loop.getBeforeBody()
+                   ? loop.getInits()[n]
+                   : loop.getConditionOp().getArgs()[n];
+      return std::nullopt;
+    }
+    auto r = mlir::cast<mlir::OpResult>(v);
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(r.getOwner()))
+      return loop.getInitArgs()[r.getResultNumber()];
+    if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(r.getOwner()))
+      return loop.getConditionOp().getArgs()[r.getResultNumber()];
+    return std::nullopt;
+  }
+
   // The threaded argument of `f` that `v` is, following a loop's values
   // to where they started and a branch's to its first arm.
   std::optional<unsigned> argOf(mlir::func::FuncOp f, Value v) {
@@ -267,18 +291,14 @@ private:
       if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
         if (arg.getOwner() == &f.getBody().front())
           return arg.getArgNumber();
-        auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
-            arg.getOwner()->getParentOp());
-        if (!loop || arg.getArgNumber() == 0)
-          return std::nullopt;
-        v = loop.getInitArgs()[arg.getArgNumber() - 1];
+      }
+      if (auto prior = throughLoop(v)) {
+        v = *prior;
         continue;
       }
-      auto r = mlir::cast<mlir::OpResult>(v);
-      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(r.getOwner())) {
-        v = loop.getInitArgs()[r.getResultNumber()];
-        continue;
-      }
+      auto r = mlir::dyn_cast<mlir::OpResult>(v);
+      if (!r)
+        return std::nullopt;
       if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(r.getOwner())) {
         v = branch.thenYield().getOperand(r.getResultNumber());
         continue;
@@ -289,11 +309,13 @@ private:
   }
 
   // A function that hands most of its threaded values to one call of a
-  // function that takes them by value, such as an allocator's wrapper
-  // around another module's export, would only load them all to pass
-  // them on and store them all back: it stays by value, and so, in turn,
-  // may a function that wraps it.
-  void dropWrappers(std::vector<Callee> &found) {
+  // function that takes them by value and hands them back, such as an
+  // allocator's wrapper around another module's export, would only load
+  // them all to pass them on and store them all back: it stays by value,
+  // and so, in turn, may a function that wraps it. A call that only reads
+  // them, such as a `borrowed` accessor, hands nothing back, and once it
+  // is inlined reads only what it needs (#1119).
+  void dropWrappers(std::vector<Callee> &found, const ThreadedArgs &threaded) {
     llvm::StringSet<> byRef;
     for (Callee &c : found)
       byRef.insert(c.f.getSymName());
@@ -307,11 +329,24 @@ private:
         c.f.walk([&](mlir::func::CallOp call) {
           if (wraps || byRef.contains(call.getCallee()))
             return;
+          // Which operands the callee hands back: those it threads, if
+          // this module defines it, or any, for another module's.
+          auto callee =
+              module_.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
+          const llvm::SmallVector<unsigned> *back = nullptr;
+          if (callee && !callee.isExternal()) {
+            auto it = threaded.find(callee.getOperation());
+            if (it == threaded.end())
+              return;
+            back = &it->second;
+          }
           int64_t bytes = 0;
           llvm::DenseSet<unsigned> seen;
-          for (Value v : call.getOperands())
+          for (auto [i, v] : llvm::enumerate(call.getOperands()))
             if (auto a = argOf(c.f, v);
-                a && mine.contains(*a) && seen.insert(*a).second)
+                a && mine.contains(*a) &&
+                (!back || llvm::is_contained(*back, i)) &&
+                seen.insert(*a).second)
               bytes += *bytesOf(v.getType());
           wraps = 2 * bytes >= c.size;
         });
@@ -438,19 +473,13 @@ private:
     for (int depth = 0; depth < 16; ++depth) {
       if (auto it = origin_.find(v); it != origin_.end())
         return it->second;
-      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
-        auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
-            arg.getOwner()->getParentOp());
-        if (!loop || arg.getArgNumber() == 0)
-          return std::nullopt;
-        v = loop.getInitArgs()[arg.getArgNumber() - 1];
+      if (auto prior = throughLoop(v)) {
+        v = *prior;
         continue;
       }
-      auto r = mlir::cast<mlir::OpResult>(v);
-      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(r.getOwner())) {
-        v = loop.getInitArgs()[r.getResultNumber()];
-        continue;
-      }
+      auto r = mlir::dyn_cast<mlir::OpResult>(v);
+      if (!r)
+        return std::nullopt;
       if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(r.getOwner())) {
         v = branch.thenYield().getOperand(r.getResultNumber());
         continue;
@@ -721,15 +750,86 @@ private:
       }
       return;
     }
+    if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(op);
+        loop && loop.getBefore().hasOneBlock() &&
+        loop.getAfter().hasOneBlock()) {
+      visitWhile(loop, s, mark);
+      return;
+    }
     if (op.getNumRegions() == 0 || !touches(op))
       return;
-    // Any other region, such as a `scf.while`: each block on its own.
+    // Any other region: each block on its own.
     for (mlir::Region &region : op.getRegions())
       for (mlir::Block &inner : region) {
         Contents fresh;
         analyse(inner, fresh, mark);
       }
     s.clear();
+  }
+
+  // `s` with each value that is one of `from` renamed to the matching
+  // value of `to`. With `inside`, a slot holding a value defined inside
+  // that operation and not renamed is forgotten: it is out of scope
+  // after it.
+  static Contents rename(const Contents &s, mlir::ValueRange from,
+                         mlir::ValueRange to, mlir::Operation *inside) {
+    Contents out;
+    for (auto &[key, held] : s) {
+      Value v = held.first;
+      bool renamed = false;
+      for (unsigned i = 0; i < from.size(); ++i)
+        if (from[i] == v) {
+          v = to[i];
+          renamed = true;
+          break;
+        }
+      if (inside && !renamed &&
+          inside->isAncestor(v.getParentRegion()->getParentOp()))
+        continue;
+      out[key] = {v, held.second};
+    }
+    return out;
+  }
+
+  // A `while` loop, as a `for` loop above: what the slots hold on entry
+  // to its condition is assumed, carried through the condition and the
+  // body, and checked against what the body hands back until nothing
+  // changes. On exit they hold what the condition handed on.
+  void visitWhile(mlir::scf::WhileOp loop, Contents &s, bool mark) {
+    mlir::Block &before = *loop.getBeforeBody();
+    mlir::Block &after = *loop.getAfterBody();
+    mlir::scf::ConditionOp cond = loop.getConditionOp();
+    mlir::scf::YieldOp yield = loop.getYieldOp();
+    Contents assumed =
+        rename(s, loop.getInits(), before.getArguments(), nullptr);
+    bool settled = false;
+    for (int round = 0; round < 8 && !settled; ++round) {
+      Contents mid = assumed;
+      analyse(before, mid, /*mark=*/false);
+      Contents end = rename(mid, cond.getArgs(), after.getArguments(), nullptr);
+      analyse(after, end, /*mark=*/false);
+      Contents next;
+      for (auto &[key, held] : assumed) {
+        auto it = end.find(key);
+        if (it == end.end() || it->second.second != held.second)
+          continue;
+        Value expected = held.first;
+        if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(expected);
+            arg && arg.getOwner() == &before)
+          expected = yield.getOperand(arg.getArgNumber());
+        if (it->second.first == expected)
+          next[key] = held;
+      }
+      settled = next.size() == assumed.size();
+      assumed = std::move(next);
+    }
+    if (!settled)
+      assumed.clear();
+    Contents mid = assumed;
+    analyse(before, mid, mark);
+    Contents body = rename(mid, cond.getArgs(), after.getArguments(), nullptr);
+    analyse(after, body, mark);
+    s = rename(mid, cond.getArgs(), loop.getResults(), loop);
   }
 };
 

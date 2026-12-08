@@ -707,7 +707,7 @@ let lemma vt_shift (text : [u8]) (a : usize) (m : usize) (d : usize) : unit
   ensures forall (j in 0 .. d). vt text (a + j) = text.[m + j]
 = ()
 
-let lemma decodes_as (s : [u8]) (ps : [piece]) (v : vocab) (text : [u8]) (prev : u32) (t : u32) (a : usize) (b : usize) (m : usize) : unit @solver(tactic = "(or-else (try-for (then simplify smt) 20000) (try-for default 20000))")
+let lemma decodes_as (s : [u8]) (ps : [piece]) (v : vocab) (text : [u8]) (prev : u32) (t : u32) (a : usize) (b : usize) (m : usize) : unit
   requires v.count <= len ps && 3 <= t && t < v.count
   requires covers s ps v text t a b
   requires b <= len text + 1
@@ -732,7 +732,7 @@ let lemma decodes_as (s : [u8]) (ps : [piece]) (v : vocab) (text : [u8]) (prev :
     vt_shift text a m (b - a))
 
 (* What decode wrote at m is text's bytes there. *)
-let lemma same_run (s : [u8]) (ps : [piece]) (prev : u32) (t : u32) (dst : [u8]) (text : [u8]) (m : usize) (d : usize) : unit @solver(tactic = "(or-else (try-for (then simplify smt) 20000) (try-for default 20000))")
+let lemma same_run (s : [u8]) (ps : [piece]) (prev : u32) (t : u32) (dst : [u8]) (text : [u8]) (m : usize) (d : usize) : unit
   requires 3 <= t && d = dlen s ps prev t
   requires m <= len dst && d <= len dst - m && m <= len text && d <= len text - m
   requires t < 259 ==> d = 1 && dst.[m] = t - 3 && t - 3 = text.[m]
@@ -742,7 +742,7 @@ let lemma same_run (s : [u8]) (ps : [piece]) (prev : u32) (t : u32) (dst : [u8])
 = ()
 
 (* Two runs of equal bytes, the first m and the d after them, make one. *)
-let lemma extend (dst : [u8]) (text : [u8]) (m : usize) (d : usize) : unit @solver(tactic = "(or-else (try-for (then simplify smt) 20000) (try-for default 20000))")
+let lemma extend (dst : [u8]) (text : [u8]) (m : usize) (d : usize) : unit
   requires m <= len dst && m <= len text && d <= len dst - m && d <= len text - m
   requires forall (k in 0 .. m). dst.[k] = text.[k]
   requires forall (j in 0 .. d). dst.[m + j] = text.[m + j]
