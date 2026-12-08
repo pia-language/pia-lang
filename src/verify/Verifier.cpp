@@ -1722,8 +1722,7 @@ class Encoder {
     // hold at all, so it asserts them without the negated goal.
     goalAssert_ = create<mlir::smt::AssertOp>(
         vacuity_ ? andOf(pathCondition(), boolConst(true))
-                 : andOf(pathCondition(),
-                         notOf(goalTerm(term))));
+                 : andOf(pathCondition(), notOf(goalTerm(term))));
     done_ = true;
   }
 
