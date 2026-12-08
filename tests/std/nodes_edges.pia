@@ -46,5 +46,5 @@ let life (r : region) (a : moved Pia.Mem.Heap.typed u32 r) (b : moved Pia.Mem.He
     t
 
 (* CHECK-NOT: failed
-// CHECK: 247 proved, 0 failed, 0 skipped
+// CHECK: 251 proved, 0 failed, 0 skipped
 *)
