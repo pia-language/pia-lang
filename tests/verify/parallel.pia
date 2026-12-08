@@ -19,7 +19,7 @@
 // SLICED: verify-stats: {{.*}} cached=0 sliced={{[1-9][0-9]*}}
 // COLD: verify-stats: {{.*}} cached=0 sliced=0 {{.*}} cached_cost=0 cached_clauses=0
 
-   On the second run every proved SMT goal comes from the cache, and only
+   On the second run every proved goal comes from the cache, and only
    the failing goal in `bad` reaches the solver again. The cached goals
    still count, at the cost they took on the first run (#867).
 // WARM: verify-stats: {{.*}} solved=1 cached={{[1-9][0-9]*}} {{.*}} cached_cost={{[1-9][0-9]*}} cached_clauses={{[0-9]+}}
@@ -40,8 +40,15 @@ let mix (b : u8) (x : u8) : u8
 
 let bad (a : u8) (b : u8) : u8 = a + b
 
+(* A product of two variables: Z3's goal, so the warm run has one to
+   take from the cache at the cost it took. *)
+let squares (a : u8) (b : u8) : unit
+  requires a <= b
+= assert (a * a <= b * b)
+
 (*
-// CHECK: proved: '+' does not overflow u8 [smt]
+// CHECK: proved: '+' does not overflow u8 [presburger]
 // CHECK: failed: '+' does not overflow u8
+// CHECK: proved: the assertion holds [smt]
 // CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
 *)

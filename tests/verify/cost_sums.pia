@@ -1,0 +1,47 @@
+(* A caller's cost bound sums its callees' bounds (ADR 0062), and each
+   counter saturates, so the sum is clamped to usize at every call: the
+   goal is linear, over 132-bit terms. The Presburger stage proves it
+   (#1043): a clamp whose range cannot reach usize's maximum is its sum,
+   one that can is bounded by both, and when FPL's search stops at a
+   limit, Z3's linear integer arithmetic decides the stage's problem.
+   Bit-blasting the sums took seconds, and through a Freeing allocator
+   timed out.
+// RUN: piac --verify --no-lint --solver-cost %s | FileCheck %s
+*)
+
+let oops = type | Oops
+
+let walk (n : usize) : unit
+  requires n <= 1000000
+  costs iterations <= 3 * n
+  costs calls <= 32 * n
+= for i in 0 .. n invariant spent iterations <= i && spent calls = 0 do () done
+
+(* What a fallible open spends depends on m, which may be any usize. *)
+let open_ (m : usize) : result usize oops
+  ensures (match result with | Ok c -> c <= m | Err e -> true)
+  costs iterations <= m
+  costs calls <= m
+= for i in 0 .. m invariant spent iterations <= i && spent calls = 0 do () done;
+  if m > 0 then Ok m else Err Oops
+
+let close_ (m : usize) : unit
+  costs iterations <= m
+  costs calls <= m
+= for i in 0 .. m invariant spent iterations <= i && spent calls = 0 do () done
+
+(* Three calls, one through `?`: each bound is the sum of the three. *)
+let life (m : usize) (n : usize) : result unit oops
+  requires n <= 1000000
+  costs iterations <= 2 * m + 3 * n
+  costs calls <= 3 + 2 * m + 32 * n
+= let c = open_ m? in
+  walk n;
+  close_ (if c <= m then c else 0);
+  Ok ()
+
+(*
+// CHECK: cost_sums.pia:36:3: proved: the cost on iterations is within its bound [presburger] (cost {{[0-9]+}})
+// CHECK: cost_sums.pia:37:3: proved: the cost on calls is within its bound [presburger] (cost {{[0-9]+}})
+// CHECK: 0 failed
+*)

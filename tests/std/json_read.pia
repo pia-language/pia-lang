@@ -12,7 +12,7 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK-DAG: Read.pia:186:5: proved: the measure decreases [smt]
+// CHECK-DAG: Read.pia:186:5: proved: the measure decreases [presburger]
 // CHECK: 101 proved, 0 failed, 0 skipped
 *)
 

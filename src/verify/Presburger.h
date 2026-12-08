@@ -47,6 +47,13 @@ struct Result {
   unsigned disjuncts = 0; // integer emptiness checks
   unsigned checks = 0;    // rational emptiness checks
   std::string why;        // for Outside: what stopped it
+  // The search stopped at its limit of checks before it reached a leaf
+  // whose rational relaxation holds a point: smtlib() hands the problem to
+  // a solver without that limit (#1043). A leaf with a rational point,
+  // whose integer emptiness was not asked, is not limited: Z3 would find
+  // the same point nearly always, and the attempts cost more than they
+  // proved.
+  bool limited = false;
 };
 
 // Decides whether the assertions of `block`, the body of an smt.solver op
@@ -74,10 +81,22 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block,
                                        const Limits &limits = {});
 Result solve(const Problem &problem);
 
+// Whether the problem's cone holds a clamp, a minimum or maximum the ranges
+// did not decide, such as a saturating counter's sum: what a search on the
+// rational relaxation branches on most, and what Z3's linear integer
+// arithmetic decides well.
+bool hasClamps(const Problem &problem);
+
 // A problem as text and back (ADR 0115), for goal files. deserialize()
 // returns null for text serialize() did not write.
 std::string serialize(const Problem &problem);
 std::shared_ptr<const Problem> deserialize(llvm::StringRef text);
+
+// The problem as an SMT-LIB script over integers, its atoms and its
+// disjunctions as they are, for Z3's linear integer arithmetic when FPL's
+// search stops at a limit (#1043). The problem only weakens the goal's
+// query, so unsat there proves the goal too.
+std::string smtlib(const Problem &problem);
 
 } // namespace pia::verify::presburger
 

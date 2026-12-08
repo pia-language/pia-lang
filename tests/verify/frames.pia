@@ -135,7 +135,7 @@ let poke_own (xs : borrowed inout mutable [u32]) (label : [usize]) (b : usize) (
 // CHECK: frames.pia:52:54: proved: the index is within bounds [presburger]
 // CHECK: frames.pia:52:83: proved: '-' does not overflow usize [presburger]
 // CHECK: frames.pia:52:77: proved: the index is within bounds [presburger]
-// CHECK: frames.pia:52:48: proved: '+' does not overflow usize [smt]
+// CHECK: frames.pia:52:48: proved: '+' does not overflow usize [presburger]
 // CHECK: frames.pia:50:3: proved: the postcondition holds [smt]
 // CHECK: frames.pia:52:43: proved: '-' does not overflow usize [presburger]
 // CHECK: frames.pia:52:24: proved: the precondition of 'bsum'frame' holds [presburger]

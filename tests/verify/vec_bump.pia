@@ -96,7 +96,7 @@ let demo (storage : borrowed [u8]) : result u8 oom =
 // CHECK: vec_bump.pia:16:3: proved: the postcondition holds [smt]
 // CHECK: vec_bump.pia:33:11: proved: the precondition of 'alloc' holds [presburger]
 // CHECK: vec_bump.pia:29:3: proved: the postcondition holds [presburger]
-// CHECK: vec_bump.pia:30:3: proved: the postcondition holds [smt]
+// CHECK: vec_bump.pia:30:3: proved: the postcondition holds [presburger]
 // CHECK: vec_bump.pia:48:26: proved: '*' does not overflow usize [presburger]
 // CHECK: vec_bump.pia:48:32: proved: '+' does not overflow usize [presburger]
 // CHECK: vec_bump.pia:48:15: proved: the precondition of 'alloc' holds [presburger]
