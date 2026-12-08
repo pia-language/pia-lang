@@ -1,0 +1,66 @@
+(* A false goal after calls on a flat hash map over three heaps fails with
+   a counterexample (#1092). The overflow below is of two results of an
+   extern, but the path to it carries the map's specs, each over the
+   heaps' 84 arrays, and Z3 split their pairs for extensionality until it
+   ran out of memory (over 9 GB) instead of giving the model it needs. The
+   solver passes such arrays, which the caller never reads, as opaque
+   values (src/verify/Opaque.cpp), and the counterexample comes in about a
+   second.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: not piac --verify --no-lint --solver-timeout=5000 --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.HashMap.HashMaps
+
+(* An extern: the goal knows nothing of its results. *)
+let probe (s : i32) : i32
+  ensures true
+= extern "probe"
+
+let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (Pia.Mem.HashMap.flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok m -> Pia.Mem.HashMap.valid m | Err _ -> true)
+= match Pia.Mem.Heap.make sp 0 4096 1024 256 16 with
+  | Err e -> Err e
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 1 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Err e)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp 2 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
+  | Ok hg ->
+  Pia.Mem.HashMap.with_capacity<u32, u64> (Pia.Mem.Heap.of_heap<u32> hk) (Pia.Mem.Heap.of_heap<u64> hv) (Pia.Mem.Heap.of_heap<u8> hg) 1
+
+let run (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{10..4000000}) : i32 =
+  match made sp with
+  | Err _ -> 1
+  | Ok fresh ->
+    let m : mutable Pia.Mem.HashMap.flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r = fresh in
+    Pia.Mem.HashMap.free m;
+    let before = probe 0 in
+    let after = probe 1 in
+    (* CHECK: hash_map_false_goal.pia:[[@LINE+3]]:{{[0-9]+}}: failed: '+' does not overflow i32{{$}}
+       CHECK-NEXT: counterexample: {{.*}}result =
+    *)
+    before + after

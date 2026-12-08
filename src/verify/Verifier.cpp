@@ -7404,6 +7404,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
     st.sliced += j.sliced;
     st.unsliced += j.unsliced;
     st.intBlasted += j.intBlasted;
+    st.opaque += j.opaque;
     st.presburger += j.presburger;
     st.cost += j.cost;
     st.clauses += j.clauses;
