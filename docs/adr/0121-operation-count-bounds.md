@@ -1,4 +1,4 @@
-# 121. Operation counts are bounds too: a counter is a metaprogram that matches the syntax it counts, piac works out bounds and invariants from the code, Lean solves the recurrences, and `@advisory` lets a bound warn instead of fail
+# 121. Operation counts are bounds too: a counter is a metaprogram that matches the syntax it counts, piac works out bounds and invariants from the code and writes the Lean proofs of their recurrences, and `@advisory` lets a bound warn instead of fail
 
 Date: 2026-12-08
 
@@ -70,7 +70,13 @@ piac **suggests bounds and writes invariants; it never writes a bound into an in
 
 For a recursive function with `decreases`, extraction writes its cost as a recursive spec function, such as `merge_sort.less n = if n < 2 then 0 else merge_sort.less (n / 2) + merge_sort.less (n - n / 2) + (n - 1)`. Z3 proves that the code follows it, one call at a time, as ADR 0062 section 4 does for a recurrence the author wrote.
 
-`piac --emit=lean` then writes, beside the recurrence, the statements its clauses need: a closed form, such as `merge_sort.less n <= n * clog2 n`, which callers' hard bounds can use, and an asymptotic claim, written `costs less in O(len xs * log2 (len xs))` and stated with Mathlib's `IsBigO` at infinity. The author or an agent proves them, by induction or with Mathlib's Akra–Bazzi theorem, and `pia_lean_proof` writes the receipts piac reads, as for any `by lean` lemma (ADR 0061, sections 1 and 4). An `O(...)` claim is published and proved, but no goal can use it, since contracts are about concrete runs. This is ADR 0061's step 5, built here.
+`piac --emit=lean` then writes, beside the recurrence, the statements its clauses need: a closed form, such as `merge_sort.less n <= n * clog2 n`, which callers' hard bounds can use, and an asymptotic claim, written `costs less in O(len xs * log2 (len xs))` and stated with Mathlib's `IsBigO` at infinity. **piac writes the proofs of the statements it generated, and drives Lean to check them** (Dean, 2026-12-08). A recurrence piac extracted has a known shape, so piac emits a proof beside each statement, `Costs.lean` next to `Statements.lean`:
+
+- a closed form by strong induction on the measure, each step closed by a ladder of tactics tried in order (`omega`, `simp` with the `Pia.Math.Log` lemmas, `nlinarith`, `grind`), with the induction hypothesis instantiated at each recursive call's argument;
+- an `O(...)` claim from Mathlib's Akra–Bazzi theorem, with its side conditions (the split sizes, the polynomial growth of the non-recursive term) discharged by the same ladder;
+- a linear or polynomial recurrence of a loop nest summed in closed form by `Finset.sum` lemmas.
+
+`pia_lean_proof` checks the generated proof first and writes the receipt from it, so a cost bound piac extracted needs no hand-written Lean. `piac --lean=<path to lean>` does the same outside Bazel, for a machine with the pinned toolchain, and still never runs inside `--verify`, the REPL or the language server: proving reads receipts, as ADR 0061 decided, so the edit loop does not wait on Lean. When a generated proof fails, the report names the step and the tactic that gave up, and the author or an agent writes that proof in a `Proofs.lean`, which `pia_lean_proof` then uses for that statement only; until then the bound is an error, or a `cost_advisory` warning on an `@advisory` clause. A proof piac writes is not trusted: Lean's kernel checks it like any other, and the receipt records the same axioms. An `O(...)` claim is published and proved, but no goal can use it, since contracts are about concrete runs. This is ADR 0061's step 5, built here.
 
 ### 4. `@advisory` lets a bound warn instead of fail
 
@@ -112,9 +118,9 @@ Advisory bounds are for bounds whose proof is on its way (a Lean lemma not writt
 
 - Any operation can be counted and bounded, by a counter the library or the program writes, and the compiler stays free of special cases.
 - Authors write bounds, not `spent` invariants, for loops whose trip counts are visible; the existing hand-written invariants in `Pia.Core.Algo` and `Pia.Mem.Vec` can be removed as extraction proves them.
-- Divide-and-conquer bounds get proved closed forms and `O(...)` claims, so `docs/cpp-std.md`'s complexity clauses become proved.
+- Divide-and-conquer bounds get proved closed forms and `O(...)` claims, with proofs piac writes, so `docs/cpp-std.md`'s complexity clauses become proved.
 - Advisory bounds give a way to publish a bound before its proof is finished, without weakening any proved one.
-- New syntax: the `counter` result type for metaprograms, `@advisory` on a `costs` clause, and `costs c in O(e)`. New flag: `--emit=costs`. New lint: `cost_advisory`. A migration rule is not needed: every program piac accepted means the same.
+- New syntax: the `counter` result type for metaprograms, `@advisory` on a `costs` clause, and `costs c in O(e)`. New flags: `--emit=costs`, and `--lean` to check generated Lean proofs outside Bazel. New lint: `cost_advisory`. A migration rule is not needed: every program piac accepted means the same.
 - The extraction pass is new code with no trust attached, but its quality decides how often an author still writes invariants by hand.
 - A counter that is not anchored makes every callee state a bound on it, which is the price of counting something any function can do.
 
@@ -128,9 +134,10 @@ Each step is a PR with tests, docs and skills.
 4. **`@advisory`**: the goal class and its budget, `cost_advisory`, the caller rule, `--verify-stats`, `--trust-report`, certificate lines, the REPL and the language server.
 5. **Extraction**: trip counts, sums, lockstep, the written invariants, `--emit=costs` and inlay hints; insertion sort and the searches lose their hand-written `spent` invariants.
 6. **Recurrences to Lean**: the extracted recurrence, the follows-recurrence goal, closed forms and `O(...)` statements (ADR 0061, step 5), with merge sort and heap sort first.
-7. **Library bounds**: `Pia.Core.Algo`'s sorts and searches in every counter, the hash maps' probes, and the B+ tree's insert with its height lemma in Lean; `docs/cpp-std.md` updated.
-8. **Measured**: contract-driven tests count at run time for unproved advisory bounds.
-9. **`iterations` and `calls` as prelude counters**, with no bound changing meaning.
+7. **Generated Lean proofs**: `Costs.lean` with the induction and Akra–Bazzi proofs and the tactic ladder, `pia_lean_proof` taking a generated proof before a hand-written one and `--proofs` optional, `piac --lean`, and the report naming the step that failed.
+8. **Library bounds**: `Pia.Core.Algo`'s sorts and searches in every counter, the hash maps' probes, and the B+ tree's insert with its height lemma in Lean; `docs/cpp-std.md` updated.
+9. **Measured**: contract-driven tests count at run time for unproved advisory bounds.
+10. **`iterations` and `calls` as prelude counters**, with no bound changing meaning.
 
 ## Answers to the open questions
 
@@ -141,3 +148,4 @@ Dean answered on decision cards and in the thread:
 3. **A counterexample to an advisory bound** (2026-12-07): always a warning.
 4. **Writing bounds** (2026-12-07): piac suggests bounds and writes the invariants; interfaces hold only written bounds.
 5. **Marking a bound advisory** (2026-12-08): `@advisory` on the clause.
+6. **Lean proofs** (2026-12-08): piac generates the Lean proofs of the statements it generated, as well as the statements, and drives Lean to check them and write the receipt; hand-written Lean is the fallback when a generated proof fails.
