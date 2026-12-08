@@ -1,0 +1,111 @@
+(* Over heaps with 65,536 spans in their smallest tier (2 MiB of 256 B key
+   segments need 8,000), stores n entries in a node store (Pia.Mem.Nodes, #1075), removes them
+   all, and stores them again. Removing the last entry of a segment gives
+   its two leases back to the allocators at once, and the second fill takes
+   them again, so it costs no more memory than the first. nodes_run_test.c
+   measures what the process is charged for at each probe. *)
+module NodesRun : Run
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Nodes.NodeStore as N
+
+interface Run @abi(c) = sig
+  (** 0 when every step worked, 1 when the heaps or store could not be made, 2 when a store failed, 3 when an entry read back wrong. *)
+  let drain : (n : int{10..4000000}) -> i32
+end
+
+(* Records what the process is charged for at step s. *)
+let probe (s : i32) : i32
+  ensures true
+= extern "probe"
+
+(* Stores i -> i for i below n, writing each id to ids; false when a
+   store failed. Entry ids.[j] has key j, so the ids are distinct. *)
+let fill (r : region) (g : inout mutable N.nodes u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) r) (ids : inout mutable Pia.Mem.Pool.lease usize r) (n : int{10..4000000}) : bool
+  requires N.ok g && len ids.slot = n
+  ensures N.ok g && len ids.slot = n && g.bits = old g.bits
+  ensures result ==> (forall (j in 0 .. n). N.used g ids.slot.[j] && N.key g ids.slot.[j] = j)
+= let ok : mutable bool = true in
+  for i in 0 .. n
+    invariant N.ok g && len ids.slot = n && g.bits = old g.bits
+    invariant ok ==> (forall (j in 0 .. i). N.used g ids.slot.[j] && N.key g ids.slot.[j] = j)
+  do
+    (if ok then
+       (let k : u32 = i in
+        match N.store g k 1 with
+        | Err _ -> ok <- false
+        | Ok w -> ids.slot.[i] <- w)
+     else ();
+     (* #1111: the invariant holds only once asserted here. *)
+     assert (ok ==> (forall (j in 0 .. i + 1). N.used g ids.slot.[j] && N.key g ids.slot.[j] = j)))
+  done;
+  ok
+
+(* Removes the n entries fill stored; 0, or 3 when one read back wrong. *)
+let empty (r : region) (g : inout mutable N.nodes u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) r) (ids : borrowed Pia.Mem.Pool.lease usize r) (n : int{10..4000000}) : i32
+  requires N.ok g && len ids.slot = n
+  requires forall (j in 0 .. n). N.used g ids.slot.[j] && N.key g ids.slot.[j] = j
+  ensures N.ok g && g.bits = old g.bits
+= let bad : mutable i32 = 0 in
+  for i in 0 .. n
+    invariant N.ok g && g.bits = old g.bits
+    invariant forall (j in i .. n). N.used g ids.slot.[j] && N.key g ids.slot.[j] = j
+  do
+    (let w = ids.slot.[i] in
+     let x : u32 = N.get_key g w in
+     if x <> i then bad <- 3 else ();
+     N.remove g w;
+     (* #1111: the invariant holds only once asserted here. *)
+     assert (forall (j in i + 1 .. n). N.used g ids.slot.[j] && N.key g ids.slot.[j] = j))
+  done;
+  bad
+
+let run (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{10..4000000}) : i32 =
+  match Pia.Mem.Heap.make sp 0 65536 1024 256 16 with
+  | Err _ -> 1
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 1 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; 1)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp 2 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; 1)
+  | Ok hi ->
+  match Pia.Mem.Heap.make sp 3 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; 1)
+  | Ok hd ->
+  let dm : mutable Pia.Mem.Heap.typed usize r = Pia.Mem.Heap.of_heap<usize> hd in
+  match Pia.Mem.Heap.take dm n with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; Pia.Mem.Heap.close dm; 1)
+  | Ok ids0 ->
+  let ids : mutable Pia.Mem.Pool.lease usize r = ids0 in
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
+  let im : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hi in
+  match N.make<k = u32, v = u64> km vm im 6 with
+  | Err _ -> (Pia.Mem.Heap.give dm ids; Pia.Mem.Heap.close dm; 1)
+  | Ok g0 ->
+    let g : mutable N.nodes u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) r = g0 in
+    let code : i32 =
+      if fill g ids n then
+        (let p0 = probe 0 in
+         let c = empty g ids n in
+         let p1 = probe 1 in
+         if c <> 0 then c
+         else if fill g ids n then
+           (let p2 = probe 2 in
+            empty g ids n)
+         else 2)
+      else 2 in
+    N.free g;
+    Pia.Mem.Heap.give dm ids;
+    Pia.Mem.Heap.close dm;
+    code
+
+let drain (n : int{10..4000000}) : i32 =
+  let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  run sp n

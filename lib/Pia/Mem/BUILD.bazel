@@ -30,6 +30,7 @@ exports_files([
     "Map.pia",
     "NodeHash.pia",
     "NodeSparse.pia",
+    "Nodes.pia",
     "Pool.pia",
     "RbTree.pia",
     "RbLink.pia",
@@ -164,6 +165,21 @@ pia_library(
         ":pool",
         ":slab",
         "//lib/Pia/Sys:pages",
+    ],
+)
+
+# The entry store under the node maps and sets (ADR 0092, amendment of
+# 2026-12-08, #1075): entries by id on segments of 2^bits, each given back
+# to its allocators when an erase empties it. tests/std/nodes.pia checks
+# its goals and tests/std/nodes_edges.pia imports it.
+pia_library(
+    name = "nodes",
+    src = "Nodes.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
     ],
 )
 
