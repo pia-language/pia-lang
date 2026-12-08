@@ -2648,6 +2648,9 @@ class Parser {
         return n;
       }
       case K::SpliceIdent: { auto n = makeNode(N::PSplice, start, text()); take(); return n; }
+      // Code of a shape, in a metaprogram's `match`.
+      case K::QuoteOpen:
+        return quote();
       case K::LParen: {
         if (kind(1) == K::RParen) {  // `()`, as in `Ok ()`
           take();
