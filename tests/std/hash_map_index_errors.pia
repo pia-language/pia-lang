@@ -66,7 +66,7 @@ let reinsert (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u
 
 (* CHECK: hash_map_index_errors.pia:[[@LINE+4]]:6: error: 'g' is a spot, and its container has no 'read' to read its value through it; 'g.found' says whether the key was there
 *)
-let counted (m : inout mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8)) : result bool Pia.Mem.Alloc.oom
+let counted (r : region) (m : inout mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r) : result bool Pia.Mem.Alloc.oom
 = let g, _ = Pia.Mem.Map.insert m 7 0 ? in
   Ok g
 

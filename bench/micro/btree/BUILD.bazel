@@ -39,6 +39,7 @@ micro_benchmark(
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Sys:posix",

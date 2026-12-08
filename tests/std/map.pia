@@ -1,13 +1,14 @@
 (* Pia.Mem.Map (ADR 0092, step 1): the sorted-run kernels are proved once
    for every ordered key type, and flat_map and flat_set, records over a
-   type parameter, at the u32 and u64 instances the module makes (ADR
-   0043). The module's interface lists every kernel, since its generic
-   functions are exported with their definitions.
+   type parameter, at the u32 and u64 instances the module makes over
+   any Freeing allocators (ADR 0043). The module's interface
+   lists every kernel, since its generic functions are exported with
+   their definitions.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/map.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
 *)
 
 (*
 // CHECK-NOT: failed
-// CHECK: 678 proved, 0 failed, 0 skipped
+// CHECK: 763 proved, 0 failed, 0 skipped
 *)

@@ -38,6 +38,10 @@ Rule hashMapTakesRelease();
 // allocator, gives its old buffer back on growth, and is freed.
 Rule vecTakesFreeing();
 
+// ADR 0100, step 7 (#1076): Pia.Mem.Map's flat maps and sets hold
+// Freeing allocators, give their old buffers back, and are freed.
+Rule mapTakesFreeing();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H
