@@ -69,7 +69,7 @@ let owner (x : u8) : u8
 // CHECK: lambda_results.pia:27:3: proved: the postcondition holds [presburger]
 // CHECK: lambda_results.pia:31:3: proved: the postcondition holds [presburger]
 // CHECK: lambda_results.pia:39:3: proved: the postcondition holds [presburger]
-// CHECK: lambda_results.pia:46:3: proved: the postcondition holds [smt]
+// CHECK: lambda_results.pia:46:3: proved: the postcondition holds [presburger]
 // CHECK: lambda_results.pia:55:3: proved: the postcondition holds [presburger]
 // CHECK: lambda_results.pia:9:1: proved: 'find[lambda@lambda_results.pia:24:12]' is an instance of the generic proof of 'find#proof' [generic]
 // CHECK: lambda_results.pia:9:1: proved: 'find[lambda@lambda_results.pia:28:12]' is an instance of the generic proof of 'find#proof' [generic]

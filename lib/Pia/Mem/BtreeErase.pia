@@ -381,6 +381,7 @@ let rebalance (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed 
   ensures len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals)
   ensures Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
   ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z
+  with Pia.Mem.Btree.inner_ok
 = Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
   dead.[0] <- len llive;
   if l < len cnt && cnt.[l] < 4 then
@@ -456,6 +457,7 @@ let fix_inner (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutab
   requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
   ensures len deg = old (len deg)
   ensures Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+  with Pia.Mem.Btree.inner_ok
 = Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
   let r = st.[0] in
   let nd = len deg in
@@ -536,6 +538,7 @@ let lemma lone (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32])
   requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive
   requires r < len deg && ilive.[r] && ht.[r] = 1 && Pia.Mem.BtreeGrow.tall ht ilive r
   ensures forall (q in 0 .. len deg). q = r || ilive.[q] = false
+  with Pia.Mem.Btree.inner_ok
 = for q in 0 .. len deg
     invariant forall (e in 0 .. q). e = r || ilive.[e] = false
   do
@@ -618,6 +621,7 @@ let collapse (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (
   requires Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
   ensures len ilive = old (len ilive) && len st = 5 && st.[2] = old (st.[2]) && st.[3] = old (st.[3]) && st.[4] = old (st.[4])
   ensures Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st
+  with Pia.Mem.Btree.inner_ok
 = Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
   if st.[1] = 0 then (
     let r = st.[0] in

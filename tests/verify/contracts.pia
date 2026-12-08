@@ -71,6 +71,6 @@ let avg (a : u8) (b : u8) : u8
 // CHECK: contracts.pia:41:3: proved: the postcondition holds [smt]
 // CHECK: contracts.pia:47:12: proved: the divisor is not zero [intervals]
 // CHECK: contracts.pia:47:12: proved: '/' does not overflow u8 [intervals]
-// CHECK: contracts.pia:46:3: proved: the postcondition holds [smt]
+// CHECK: contracts.pia:46:3: proved: the postcondition holds [presburger]
 // CHECK: 18 proved, 4 failed, 0 skipped
 *)

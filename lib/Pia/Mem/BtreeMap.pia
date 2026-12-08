@@ -1359,6 +1359,7 @@ let lemma inner_wl (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u
   requires wl keysa cnta lpara lloa llopa lhia lhopa llivea keysb cntb lparb llob llopb lhib lhopb lliveb
   requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keysa cnta lpara lloa llopa lhia lhopa llivea
   ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keysb cntb lparb llob llopb lhib lhopb lliveb
+  with Pia.Mem.Btree.inner_ok
 =
   for n in 0 .. len deg
     invariant forall (e in 0 .. n). ilive.[e] = false || Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keysb cntb lparb llob llopb lhib lhopb lliveb e
@@ -1551,6 +1552,7 @@ let lemma inner_wi (k : type where Pia.Core.Order.Ord k) (sepsa : [k]) (kidsa : 
   requires wi sepsa kidsa dega hta ipara iloa ilopa ihia ihopa ilivea sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb
   requires Pia.Mem.Btree.inner_ok sepsa kidsa dega hta ipara iloa ilopa ihia ihopa ilivea keys cnt lpar llo llop lhi lhop llive
   ensures Pia.Mem.Btree.inner_ok sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb keys cnt lpar llo llop lhi lhop llive
+  with Pia.Mem.Btree.inner_ok
 =
   for n in 0 .. len degb
     invariant forall (e in 0 .. n). iliveb.[e] = false || Pia.Mem.Btree.routes sepsb kidsb degb htb iparb ilob ilopb ihib ihopb iliveb keys cnt lpar llo llop lhi lhop llive e
@@ -3066,7 +3068,9 @@ let count (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
   let c : mutable usize = start m lo hi in
   let n : mutable usize = 0 in
   while c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi
-    invariant cursor m c && n + ahead m hi c = inside m lo hi && n + left m c <= len m.kp.keys.slot + 1
+    invariant cursor m c
+    invariant n + ahead m hi c = inside m lo hi
+    invariant n + left m c <= len m.kp.keys.slot + 1
     decreases left m c
   do
     let w = advance m c in

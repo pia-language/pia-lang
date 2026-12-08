@@ -99,7 +99,7 @@ Every goal on this page is proved:
 ```console
 $ piac --verify zlib-gzip-extra.pia.md
 ...
-zlib-gzip-extra.pia.md:89:3: proved: the postcondition holds [smt]
+zlib-gzip-extra.pia.md:89:3: proved: the postcondition holds [presburger]
 7 proved, 0 failed, 0 skipped
 ```
 

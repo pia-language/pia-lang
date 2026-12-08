@@ -61,6 +61,6 @@ let count (a : opt) (b : opt) : u8 =
 // CHECK: variants.pia:44:13: failed: 'abort' is never reached
 // CHECK-NEXT: counterexample: o.tag = {{-?[0-9]+}}, o.Some = {{-?[0-9]+}}
 // CHECK: variants.pia:49:36: proved: '+' does not overflow u8 [intervals]
-// CHECK: variants.pia:50:36: proved: '+' does not overflow u8 [smt]
+// CHECK: variants.pia:50:36: proved: '+' does not overflow u8 [presburger]
 // CHECK: 7 proved, 2 failed, 0 skipped
 *)
