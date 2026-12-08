@@ -1208,7 +1208,7 @@ constexpr unsigned long long kEveryAxiomRlimit = 5000000;
 // models are all infinite, such as Pia.Mem.Blocks, and searches for one
 // until the timeout. So that query is given a bounded attempt at a proof
 // by instantiation alone, and if it finds none, the counterexample is the
-// one that meets the axioms the goal uses, and says so (Dean 2026-12-08).
+// one that meets the axioms the goal uses, and says so.
 // Anything else leaves the goal to `solve`.
 bool intBlastCounterexample(const Goal &job,
                             const std::vector<std::string> &pins,
