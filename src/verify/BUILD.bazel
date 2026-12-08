@@ -47,10 +47,12 @@ cc_library(
     name = "solve",
     srcs = [
         "GoalFile.cpp",
+        "Opaque.cpp",
         "Solve.cpp",
     ],
     hdrs = [
         "GoalFile.h",
+        "Opaque.h",
         "Solve.h",
     ],
     copts = PIA_MLIR_COPTS,

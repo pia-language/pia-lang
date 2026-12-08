@@ -713,8 +713,8 @@ void printStats(const pia::verify::Stats &st) {
             << " unselected=" << st.unselected << " intervals=" << st.intervals
             << " skipped=" << st.skipped << " solved=" << st.solved
             << " cached=" << st.cached << " sliced=" << st.sliced
-            << " unsliced=" << st.unsliced << " threads=" << st.threads
-            << " cost=" << st.cost
+            << " unsliced=" << st.unsliced << " opaque=" << st.opaque
+            << " threads=" << st.threads << " cost=" << st.cost
             << " encode_ms=" << static_cast<long long>(st.encodeMs)
             << " solve_ms=" << static_cast<long long>(st.solveMs)
             << " type=" << st.typeGoals << " type_smt=" << st.typeSmt
@@ -2537,6 +2537,7 @@ int main(int argc, char **argv) {
         stats.solved += s2.solved;
         stats.cached += s2.cached;
         stats.intBlasted += s2.intBlasted;
+        stats.opaque += s2.opaque;
         stats.presburger += s2.presburger;
         stats.cost += s2.cost;
         stats.tracked += s2.tracked;

@@ -1,9 +1,9 @@
 (* `take` requires its key (ADR 0103), so taking the same key twice, with
-   no insert between, is a failed precondition: a compile error. With the
-   heaps' arrays in context the solver finds no counterexample and runs
-   on, so the run caps it at 2 seconds and the goal fails as given up
-   (#1006: every allocator array is an argument of the map's specs, and
-   array extensionality swamps the search for a model).
+   no insert between, is a failed precondition: a compile error, with a
+   counterexample. Every allocator array is an argument of the map's
+   specs, and they once swamped the search for a model with array
+   extensionality, so the goal gave up however long it ran (#1006); the
+   solver now passes them as opaque values (src/verify/Opaque.cpp).
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
@@ -17,7 +17,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
-// RUN: not piac --verify --no-lint --solver-timeout=2000 --iface-path=%t %s | FileCheck %s
+// RUN: not piac --verify --no-lint --solver-timeout=5000 --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
@@ -35,7 +35,8 @@ import Pia.Mem.HashMap.HashMaps
 let twice (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r)) : u8
   requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7
 = let x = Pia.Mem.HashMap.take m 7 in
-(* CHECK: hash_map_take_twice.pia:[[@LINE+2]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.HashMap.take{{.*}}' holds
+(* CHECK: hash_map_take_twice.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.HashMap.take{{.*}}' holds{{$}}
+   CHECK-NEXT: counterexample: {{.*}}m.len =
 *)
   let y = Pia.Mem.HashMap.take m 7 in
   x / 2 + y / 2

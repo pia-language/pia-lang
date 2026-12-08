@@ -134,6 +134,7 @@ struct Verdict {
 struct Stats {
   bool solved = false, cached = false, sliced = false, unsliced = false;
   bool intBlasted = false;
+  bool opaque = false;     // arrays were made opaque values (Opaque.h)
   bool presburger = false; // FPL proved it (ADR 0020)
   unsigned long long cost = 0;
   unsigned long long clauses = 0; // ADR 0113

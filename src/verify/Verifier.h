@@ -213,6 +213,7 @@ struct Stats {
   unsigned sliced = 0;       // queries slicing made smaller
   unsigned unsliced = 0;     // sliced queries solved again in full
   unsigned intBlasted = 0;   // goals int-blasting proved (ADR 0066)
+  unsigned opaque = 0;       // queries with arrays made opaque (#1006)
   unsigned threads = 0;
   unsigned long long cost = 0;  // Z3 resource count over every query
   unsigned long long clauses = 0; // the clauses Z3 made (ADR 0113)
