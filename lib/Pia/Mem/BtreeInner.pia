@@ -137,6 +137,14 @@ interface Inners = sig
     requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
     requires n < len deg && Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive n
     ensures Pia.Mem.Btree.span ilop.[n] ilo.[n] ihop.[n] ihi.[n]
+  (** The first d children of internal node n name n as their parent. Opaque. *)
+  let spec parented : (kids : [u32]) -> (ht : [usize]) -> (ipar : [u32]) -> (lpar : [u32]) -> (n : usize) -> (d : usize) -> bool
+    requires n < len ht && d <= 8 && n * 8 + 8 <= len kids
+  (** parented, from what it says. *)
+  let lemma parented_by : (kids : [u32]) -> (ht : [usize]) -> (ipar : [u32]) -> (lpar : [u32]) -> (n : usize) -> (d : usize) -> unit
+    requires n < len ht && d <= 8 && n * 8 + 8 <= len kids
+    requires forall (x in 0 .. d). (let y : usize = kids.[n * 8 + x] in (ht.[n] = 1 ==> y < len lpar && lpar.[y] = n) && (ht.[n] <> 1 ==> y < len ipar && ipar.[y] = n))
+    ensures parented kids ht ipar lpar n d
   (** Every child of internal node n names n as its parent. *)
   let lemma kids_par : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (n : usize) -> unit
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -145,8 +153,7 @@ interface Inners = sig
     requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
     requires n < len deg && Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive n
     ensures deg.[n] <= 8
-    ensures forall (x in 0 .. deg.[n]). (let y : usize = kids.[n * 8 + x] in
-              (ht.[n] = 1 ==> y < len lpar && lpar.[y] = n) && (ht.[n] <> 1 ==> y < len ipar && ipar.[y] = n))
+    ensures parented kids ht ipar lpar n deg.[n]
   (** Children j and j + 1 of the live node g of height 2 or more: internal nodes p and q, live, routing, g's, one lower, and meeting at separator j + 1. *)
   let lemma pq_at : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (g : usize) -> (j : usize) -> unit
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -1071,7 +1078,7 @@ interface Inners = sig
   (** Every child of q, an internal node of height ht.[q], names p as its parent; nothing else changes. *)
   let adopt : (kids : [u32]) -> (ht : [usize]) -> (ipar : borrowed inout mutable [u32]) -> (lpar : borrowed inout mutable [u32]) -> (p : usize) -> (q : usize) -> (dq : usize) -> unit
     requires q * 8 + 8 <= len kids && dq <= 8 && q < len ht && p < 4294967295
-    requires forall (x in 0 .. dq). (let y : usize = kids.[q * 8 + x] in (ht.[q] = 1 ==> y < len lpar && lpar.[y] = q) && (ht.[q] <> 1 ==> y < len ipar && ipar.[y] = q))
+    requires parented kids ht ipar lpar q dq
     ensures len ipar = old (len ipar) && len lpar = old (len lpar)
     ensures forall (t in q * 8 .. q * 8 + dq). (let y : usize = kids.[t] in (ht.[q] = 1 ==> y < len lpar && lpar.[y] = p) && (ht.[q] <> 1 ==> y < len ipar && ipar.[y] = p))
     ensures forall (n in 0 .. len ipar). ipar.[n] = old (ipar.[n]) || (ht.[q] <> 1 && old (ipar.[n]) = q)
@@ -1394,6 +1401,17 @@ let lemma route_span (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : 
     assert (Pia.Mem.Btree.span false seps.[n * 8 + e] ihop.[n] ihi.[n]);
     Pia.Mem.BtreeRebalance.span_join ilop.[n] ilo.[n] seps.[n * 8 + e] ihop.[n] ihi.[n])
 
+(* The first d children of internal node n name n as their parent. Opaque,
+   so inner_merge's call of adopt matches it whole instead of instantiating
+   the forall against everything else it knows. *)
+let spec parented (kids : [u32]) (ht : [usize]) (ipar : [u32]) (lpar : [u32]) (n : usize) (d : usize) : bool @opaque
+= forall (x in 0 .. d). (let y : usize = kids.[n * 8 + x] in (ht.[n] = 1 ==> y < len lpar && lpar.[y] = n) && (ht.[n] <> 1 ==> y < len ipar && ipar.[y] = n))
+
+(* parented, from what it says. *)
+let lemma parented_by (kids : [u32]) (ht : [usize]) (ipar : [u32]) (lpar : [u32]) (n : usize) (d : usize) : unit
+  with parented
+= ()
+
 (* Every child of internal node n names n as its parent. *)
 let lemma kids_par (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (n : usize) : unit
   requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -1402,15 +1420,15 @@ let lemma kids_par (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u
   requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
   requires n < len deg && Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive n
   ensures deg.[n] <= 8
-  ensures forall (x in 0 .. deg.[n]). (let y : usize = kids.[n * 8 + x] in
-            (ht.[n] = 1 ==> y < len lpar && lpar.[y] = n) && (ht.[n] <> 1 ==> y < len ipar && ipar.[y] = n))
+  ensures parented kids ht ipar lpar n deg.[n]
 = Pia.Mem.Btree.route_deg seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive n;
   for x in 0 .. deg.[n]
     invariant forall (e in 0 .. x). (let y : usize = kids.[n * 8 + e] in
             (ht.[n] = 1 ==> y < len lpar && lpar.[y] = n) && (ht.[n] <> 1 ==> y < len ipar && ipar.[y] = n))
   do
     Pia.Mem.Btree.route_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive n x
-  done
+  done;
+  parented_by kids ht ipar lpar n deg.[n]
 
 (* Children j and j + 1 of the live node g of height 2 or more: internal
    nodes p and q, live, routing, g's, one lower, and meeting at
@@ -1429,6 +1447,7 @@ let lemma pq_at (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]
            && ihi.[p] = seps.[g * 8 + j + 1] && ilo.[q] = seps.[g * 8 + j + 1]
            && Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive g && Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p && Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive q
            && 1 <= deg.[p] && deg.[p] <= 8 && 1 <= deg.[q] && deg.[q] <= 8)
+  with Pia.Mem.Btree.inner_ok
 = assert (Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive g);
   Pia.Mem.Btree.route_deg seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive g;
   Pia.Mem.Btree.route_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive g j;
@@ -1965,6 +1984,7 @@ let lemma spans (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]
   requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
   requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive
   ensures forall (n in 0 .. len deg). ilive.[n] = false || Pia.Mem.Btree.span ilop.[n] ilo.[n] ihop.[n] ihi.[n]
+  with Pia.Mem.Btree.inner_ok
 = for n in 0 .. len deg
     invariant forall (e in 0 .. n). ilive.[e] = false || Pia.Mem.Btree.span ilop.[e] ilo.[e] ihop.[e] ihi.[e]
   do
@@ -2118,6 +2138,7 @@ let lemma inner_b (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]
   requires same3 sa kida da sb kidb db g p q && bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q
   requires par2 ipa ipb p q && par2 lpa lpb p q
   ensures Pia.Mem.Btree.inner_ok sb kidb db ht ipb ilob ilop ihib ihopb ilvb keys cnt lpb llo llop lhi lhop llive
+  with Pia.Mem.Btree.inner_ok
 = pq_at sa kida da ht ipa iloa ilop ihia ihopa ilva keys cnt lpa llo llop lhi lhop llive g j;
   par2_at ipa ipb p q p;
   par2_at ipa ipb p q q;
@@ -3132,6 +3153,7 @@ let lemma inner_m (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]
   requires same3 sa kida da sb kidb db g p q && bnd2 iloa ihia ihopa ilva ilob ihib ihopb ilvb p q
   requires par2 ipa ipb p q && par2 lpa lpb p q
   ensures Pia.Mem.Btree.inner_ok sb kidb db ht ipb ilob ilop ihib ihopb ilvb keys cnt lpb llo llop lhi lhop llive
+  with Pia.Mem.Btree.inner_ok
 = pq_at sa kida da ht ipa iloa ilop ihia ihopa ilva keys cnt lpa llo llop lhi lhop llive g j;
   par2_at ipa ipb p q p;
   route_p_m sa kida da ipa iloa ihia ihopa ilva lpa sb kidb db ipb ilob ihib ihopb ilvb lpb ht ilop keys cnt llo llop lhi lhop llive g j p q;
@@ -3246,6 +3268,7 @@ let mg_slots (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutabl
 (* Every child of q, an internal node of height ht.[q], names p as its
    parent; nothing else changes. *)
 let adopt (kids : [u32]) (ht : [usize]) (ipar : borrowed inout mutable [u32]) (lpar : borrowed inout mutable [u32]) (p : usize) (q : usize) (dq : usize) : unit
+  with parented
 = let pu : u32 = p in
   for i in 0 .. dq
     invariant len ipar = old (len ipar) && len lpar = old (len lpar)

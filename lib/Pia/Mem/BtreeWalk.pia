@@ -500,6 +500,7 @@ let seek_below (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32])
   requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
   requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && ilive.[n] && reaches ilo ilop ihi ihop n x
   ensures result < len cnt && llive.[result] && reaches llo llop lhi lhop result x
+  with Pia.Mem.Btree.inner_ok
 = let at : mutable usize = n in
   while ht.[at] > 1
     invariant at < len deg && ilive.[at] && reaches ilo ilop ihi ihop at x

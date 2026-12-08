@@ -682,8 +682,6 @@ let lemma route_split (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [
   kids_split sa kida da sb kidb db ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva kb cb lpb lob lopb hib hopb lvb p j l m s;
   assert (1 <= db.[p] && db.[p] <= 8 && 1 <= ht.[p]);
   assert (Pia.Mem.Map.sorted sb.[p * 8 + 1 .. p * 8 + db.[p]] (db.[p] - 1));
-  assert (forall (c in 0 .. db.[p]). forall (e in 0 .. db.[p]). c = e || kidb.[p * 8 + c] <> kidb.[p * 8 + e]);
-  assert (forall (c in 0 .. db.[p]). Pia.Mem.Btree.kid_ok sb kidb db ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb p c);
   Pia.Mem.Btree.routes_by sb kidb db ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb p
 
 (* Internal nodes other than p keep their degree, separators and
@@ -1105,6 +1103,7 @@ let lemma inner_new (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u3
   requires Pia.Mem.Btree.inner_ok sa kida da ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva
   requires n < len db
   ensures ilive.[n] = false || Pia.Mem.Btree.routes sb kidb db ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb n
+  with Pia.Mem.Btree.inner_ok
 =
   Pia.Mem.Btree.route_at sa kida da ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva p j;
   if n = p then route_split sa kida da sb kidb db ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva kb cb lpb lob lopb hib hopb lvb p j l m s
@@ -1134,6 +1133,7 @@ let lemma inner_split (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [
   requires others sa kida da sb kidb db p && ilive.[p]
   requires Pia.Mem.Btree.inner_ok sa kida da ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva
   ensures Pia.Mem.Btree.inner_ok sb kidb db ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb
+  with Pia.Mem.Btree.inner_ok
 =
   for n in 0 .. len db
     invariant forall (t in 0 .. n). ilive.[t] = false || Pia.Mem.Btree.routes sb kidb db ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb t
