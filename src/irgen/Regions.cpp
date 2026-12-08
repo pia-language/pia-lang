@@ -180,6 +180,10 @@ class Eraser {
      Node *cur = sigVal.kids[0]->kids[1].get();
      for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get()) {
        Node &dom = *cur->kids[0];
+       // A spec parameter is erased, as in a definition: it keeps its
+       // "spec" flag so the entry still matches the definition (ADR 0058).
+       if (dom.flags == "spec")
+         continue;
        std::vector<std::string> m;
        if (dom.kids.size() > 1)
          mentionsOf(*dom.kids[1], m);
@@ -236,6 +240,9 @@ class Eraser {
       for (; cur && cur->kind == NodeKind::ArrowType;
            cur = cur->kids[1].get()) {
         Node &d = *cur->kids[0];
+        // A spec parameter is erased and keeps its flag (ADR 0058).
+        if (d.flags == "spec")
+          continue;
         if (d.kids.size() > 1 && namesAny(*d.kids[1], typeParams)) {
           d.flags = "regions:" + join(regions);
           any = true;
