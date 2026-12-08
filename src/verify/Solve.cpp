@@ -375,8 +375,9 @@ constexpr unsigned long long kNonExtensionalRlimit = 4000000;
 bool nestsArrays(const z3::expr_vector &as) {
   std::unordered_set<unsigned> seen;
   std::vector<z3::expr> todo;
-  for (unsigned i = 0; i < as.size(); ++i)
-    todo.push_back(as[i]);
+  todo.reserve(as.size());
+  for (const z3::expr &a : as)
+    todo.push_back(a);
   while (!todo.empty()) {
     z3::expr e = todo.back();
     todo.pop_back();
