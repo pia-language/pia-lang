@@ -450,7 +450,7 @@ let accumulate_topo (fill : [u16]) (down : [usize]) (order : [usize]) (pos : [us
 // CHECK: sediment_order.pia:147:86: proved: '+' does not overflow usize [presburger]
 // CHECK: sediment_order.pia:147:65: proved: the precondition of 'count_from' holds [presburger]
 // CHECK: sediment_order.pia:147:65: proved: the measure of 'count_from' decreases [presburger]
-// CHECK: sediment_order.pia:147:63: proved: '+' does not overflow usize [smt]
+// CHECK: sediment_order.pia:147:63: proved: '+' does not overflow usize [presburger]
 // CHECK: sediment_order.pia:145:3: proved: the postcondition holds [smt]
 // CHECK: sediment_order.pia:155:5: proved: the loop invariant holds on entry [smt]
 // CHECK: sediment_order.pia:156:6: proved: the index is within bounds [presburger]

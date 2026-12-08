@@ -594,8 +594,8 @@ tree.pia:13:48: proved: the index is within bounds [presburger]
 tree.pia:13:42: proved: the recursion terminates: 't' is smaller in each recursive call [presburger]
 tree.pia:14:34: proved: '+' does not overflow int{0..2000000} [intervals]
 tree.pia:15:42: proved: '-' does not overflow u32 [presburger]
-tree.pia:15:58: proved: '+' does not overflow u32 [smt]
-tree.pia:9:3: proved: the value fits in int{0..1000000} [smt]
+tree.pia:15:58: proved: '+' does not overflow u32 [presburger]
+tree.pia:9:3: proved: the value fits in int{0..1000000} [presburger]
 8 proved, 0 failed, 0 skipped
 ```
 

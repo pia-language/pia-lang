@@ -2088,6 +2088,7 @@ let lemma inner_at (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32
   requires pars kida ipa ipb c d && lpars kida lpa lpb c d && upper4 sa kida sb kidb c d && moved4 kida hta ipb lpb c d
   requires Pia.Mem.Btree.inner_ok sa kida da hta ipa iloa ilopa ihia ihopa ilva keys cnt lpa llo llop lhi lhop llive && n < len db
   ensures ilvb.[n] = false || Pia.Mem.Btree.routes sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpb llo llop lhi lhop llive n
+  with Pia.Mem.Btree.inner_ok
 =
   if n = p then route_p sa kida da hta ipa iloa ilopa ihia ihopa ilva sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpa lpb llo llop lhi lhop llive p j c d
   else if n = c || n = d then route_cd sa kida da hta ipa iloa ilopa ihia ihopa ilva sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpa lpb llo llop lhi lhop llive p j c d
@@ -2175,6 +2176,7 @@ let lemma inner_grows (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [
   requires pars kida ipa ipb c d && lpars kida lpa lpb c d && upper4 sa kida sb kidb c d && moved4 kida hta ipb lpb c d
   requires Pia.Mem.Btree.inner_ok sa kida da hta ipa iloa ilopa ihia ihopa ilva keys cnt lpa llo llop lhi lhop llive
   ensures Pia.Mem.Btree.inner_ok sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpb llo llop lhi lhop llive
+  with Pia.Mem.Btree.inner_ok
 =
   for n in 0 .. len db
     invariant forall (t in 0 .. n). ilvb.[t] = false || Pia.Mem.Btree.routes sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpb llo llop lhi lhop llive t
@@ -2544,9 +2546,9 @@ let inner_split (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mut
   ensures scal (old ht) (old ilo) (old ilop) (old ihi) (old ihop) (old ilive) ht ilo ilop ihi ihop ilive c d
   ensures old (ilive.[c]) ==> pot deg ilive (len deg) + 3 <= old (pot deg ilive (len deg))
 =
+  Pia.Mem.Btree.routes_of seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p;
   Pia.Mem.Btree.route_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p j;
-  assert (Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p);
-  assert (Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive c);
+  Pia.Mem.Btree.routes_of seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive c;
   sep_in seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive c;
   kids_of_c seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive c d;
   do_split seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p j c d;
@@ -2868,6 +2870,7 @@ let lemma rooted (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32])
   requires rframe da db hta htb iloa ilob ilopa ilopb ihia ihib ihopa ihopb ilva ilvb r && pframe ipa ipb c && sframe sa kida sb kidb r
   requires Pia.Mem.Btree.inner_ok sa kida da hta ipa iloa ilopa ihia ihopa ilva keys cnt lpar llo llop lhi lhop llive
   ensures Pia.Mem.Btree.inner_ok sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpar llo llop lhi lhop llive && tall htb ilvb r
+  with Pia.Mem.Btree.inner_ok
 =
   for n in 0 .. len db
     invariant forall (e in 0 .. n). ilvb.[e] = false || Pia.Mem.Btree.routes sb kidb db htb ipb ilob ilopb ihib ihopb ilvb keys cnt lpar llo llop lhi lhop llive e
@@ -2936,6 +2939,7 @@ let leaf_root (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutab
   ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive && tall ht ilive r
   ensures ilive.[r] && ht.[r] = 1 && ilop.[r] && ihop.[r] && deg.[r] = 1 && kids.[r * 8] = l && lpar.[l] = r
   ensures forall (n in 0 .. len ilive). n = r || ilive.[n] = old (ilive.[n])
+  with Pia.Mem.Btree.inner_ok
 =
   let lu : u32 = l in
   let ru : u32 = r in

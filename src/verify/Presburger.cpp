@@ -122,6 +122,9 @@ public:
   // Definitions of the fresh variables that stand for `ite` terms and wrap-
   // arounds: they hold in every model, so they join the goal's cone.
   std::vector<Dnf> defs;
+  // The variables that stand for a minimum or maximum the ranges did not
+  // decide: a clamp, such as a saturating add's.
+  std::set<unsigned> clamps;
 
   // The formula `v`, or its negation when `pos` is unset.
   Dnf formula(Value v, bool pos) {
@@ -279,6 +282,22 @@ private:
     return {};
   }
 
+  // The smallest interval holding `a` and `b`, within the range of `t`.
+  static Range hull(const Range &a, const Range &b, mlir::Type t) {
+    Range r = rangeOfType(t);
+    if (a.lo && b.lo) {
+      DynamicAPInt lo = std::min(*a.lo, *b.lo);
+      if (!r.lo || *r.lo < lo)
+        r.lo = lo;
+    }
+    if (a.hi && b.hi) {
+      DynamicAPInt hi = std::max(*a.hi, *b.hi);
+      if (!r.hi || *r.hi > hi)
+        r.hi = hi;
+    }
+    return r;
+  }
+
   // A variable for a value the stage does not model: it can be anything
   // its sort holds, which over-approximates the term.
   Lin opaque(Value v) {
@@ -426,9 +445,36 @@ private:
       return Lin::var(mlir::isa<smt::IntModOp>(op) ? r : q);
     }
     if (auto ite = mlir::dyn_cast<smt::IteOp>(op)) {
-      // A fresh t with (c and t = a) or (not c and t = b).
-      unsigned t = fresh(rangeOfType(v.getType()));
+      // A fresh t with (c and t = a) or (not c and t = b), within the
+      // hull of the branches' ranges.
       Lin a = term(ite.getThenValue()), b = term(ite.getElseValue());
+      // A condition the ranges decide, as a clamp of a sum that cannot
+      // reach the bound, picks its branch: no variable, no disjunction.
+      if (std::optional<bool> c = decided(ite.getCond()))
+        return *c ? a : b;
+      Range ra = rangeOf(a), rb = rangeOf(b);
+      // The minimum or maximum of two terms, as a saturating add clamps
+      // its sum, `ite(x > hi, hi, x)` (#1043): t is also bounded by both,
+      // as units. Those are what a bound on a sum of clamped counters
+      // needs, and without them the search branched on every clamp of a
+      // three-call cost bound and ran out of checks.
+      if (int m = minOrMax(ite.getCond(), a, b)) {
+        // m < 0: t = min(a, b); m > 0: t = max(a, b).
+        unsigned t = fresh(hull(ra, rb, v.getType()));
+        clamps.insert(t);
+        Lin x = Lin::var(t);
+        defs.push_back(atom({m < 0 ? minus(a, x) : minus(x, a), false}));
+        defs.push_back(atom({m < 0 ? minus(b, x) : minus(x, b), false}));
+        Dnf either = atom({minus(x, a), true});
+        Dnf other = atom({minus(x, b), true});
+        either.insert(either.end(), other.begin(), other.end());
+        defs.push_back(std::move(either));
+        return x;
+      }
+      // Without the hull a sum of two clamped counters, known only to lie
+      // in their sort's range, needed a wrap-around variable, whose
+      // rational relaxation lets the sum be anything.
+      unsigned t = fresh(hull(ra, rb, v.getType()));
       Dnf yes = conjoin(formula(ite.getCond(), true),
                         atom({minus(Lin::var(t), a), true}));
       Dnf no = conjoin(formula(ite.getCond(), false),
@@ -440,6 +486,59 @@ private:
       return Lin::var(t);
     }
     return opaque(v);
+  }
+
+  // The value of the signed comparison `c` when the ranges of its sides
+  // decide it.
+  std::optional<bool> decided(Value c) {
+    auto cmp = canon(c).getDefiningOp<smt::BVCmpOp>();
+    if (!cmp || !isSigned(cmp.getPred()))
+      return std::nullopt;
+    using P = smt::BVCmpPredicate;
+    Range l = rangeOf(term(cmp.getLhs())), r = rangeOf(term(cmp.getRhs()));
+    // Whether x < y (or x <= y) always, and whether never.
+    auto below = [](const Range &x, const Range &y,
+                    bool strict) -> std::optional<bool> {
+      if (x.hi && y.lo && (strict ? *x.hi < *y.lo : *x.hi <= *y.lo))
+        return true;
+      if (x.lo && y.hi && (strict ? *x.lo >= *y.hi : *x.lo > *y.hi))
+        return false;
+      return std::nullopt;
+    };
+    switch (cmp.getPred()) {
+    case P::slt:
+      return below(l, r, true);
+    case P::sle:
+      return below(l, r, false);
+    case P::sgt:
+      return below(r, l, true);
+    case P::sge:
+      return below(r, l, false);
+    default:
+      return std::nullopt;
+    }
+  }
+
+  // Whether `ite(c, a, b)` is the minimum of a and b (-1), their maximum
+  // (1), or neither (0): `c` compares a with b as signed integers.
+  int minOrMax(Value c, const Lin &a, const Lin &b) {
+    auto cmp = canon(c).getDefiningOp<smt::BVCmpOp>();
+    if (!cmp || !isSigned(cmp.getPred()))
+      return 0;
+    using P = smt::BVCmpPredicate;
+    Lin l = term(cmp.getLhs()), r = term(cmp.getRhs());
+    // c says `hi > lo` (or `>=`): rewrite `l < r` as `r > l`.
+    bool greater = cmp.getPred() == P::sgt || cmp.getPred() == P::sge;
+    const Lin &hi = greater ? l : r, &lo = greater ? r : l;
+    if (same(a, lo) && same(b, hi))
+      return -1; // the smaller when hi > lo, else hi, which is no larger
+    if (same(a, hi) && same(b, lo))
+      return 1;
+    return 0;
+  }
+
+  static bool same(const Lin &x, const Lin &y) {
+    return x.c == y.c && x.coef == y.coef;
   }
 
 public:
@@ -689,6 +788,7 @@ struct Problem {
   std::vector<Dnf> branch;
   Limits limits;
   unsigned variables = 0;
+  unsigned clamps = 0; // clamps in the cone
 };
 
 std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
@@ -801,6 +901,8 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
   prob->at = std::move(at);
   prob->limits = limits;
   prob->variables = res.variables;
+  for (unsigned v : cone)
+    prob->clamps += tr.clamps.count(v);
   for (unsigned v : cone) {
     const Range &r = tr.vars[v].range;
     Lin x = Lin::var(v);
@@ -909,11 +1011,14 @@ Result solve(const Problem &prob) {
     return res;
   case Leaf::Limit:
     res.why = "too many emptiness checks";
+    res.limited = true;
     return res;
   }
   res.kind = Result::Kind::Proved;
   return res;
 }
+
+bool hasClamps(const Problem &prob) { return prob.clamps > 0; }
 
 Result decide(mlir::Block &block, smt::AssertOp goal, const Limits &limits) {
   Result early;
@@ -929,8 +1034,9 @@ std::string serialize(const Problem &prob) {
   std::string out;
   llvm::raw_string_ostream os(out);
   const Limits &l = prob.limits;
-  os << "fpl 1\n"
-     << "n " << prob.n << " variables " << prob.variables << "\n"
+  os << "fpl 2\n"
+     << "n " << prob.n << " variables " << prob.variables << " clamps "
+     << prob.clamps << "\n"
      << "limits " << l.disjuncts << " " << l.variables << " " << l.checks << " "
      << l.integerVariables << " " << l.integerMagnitude << "\n";
   std::vector<std::pair<unsigned, unsigned>> at(prob.at.begin(), prob.at.end());
@@ -1020,15 +1126,59 @@ struct Reader {
 
 } // namespace
 
+std::string smtlib(const Problem &prob) {
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  // A negative constant as SMT-LIB writes it, `(- 5)`.
+  auto number = [&](const DynamicAPInt &v) {
+    if (v < 0)
+      os << "(- " << -v << ")";
+    else
+      os << v;
+  };
+  auto atom = [&](const Atom &a) {
+    os << (a.eq ? "(= (+ " : "(>= (+ ");
+    number(a.e.c);
+    for (const auto &[v, k] : a.e.coef) {
+      os << " (* ";
+      number(k);
+      os << " x" << prob.at.lookup(v) << ")";
+    }
+    os << ") 0)";
+  };
+  for (unsigned i = 0; i < prob.n; ++i)
+    os << "(declare-const x" << i << " Int)\n";
+  for (const Atom &a : prob.base) {
+    os << "(assert ";
+    atom(a);
+    os << ")\n";
+  }
+  for (const Dnf &d : prob.branch) {
+    os << "(assert (or";
+    for (const Conj &c : d) {
+      os << " (and true";
+      for (const Atom &a : c) {
+        os << " ";
+        atom(a);
+      }
+      os << ")";
+    }
+    os << "))\n";
+  }
+  return out;
+}
+
 std::shared_ptr<const Problem> deserialize(llvm::StringRef text) {
   Reader r{text};
   auto prob = std::make_shared<Problem>();
   r.expect("fpl");
-  r.expect("1");
+  r.expect("2");
   r.expect("n");
   prob->n = r.number<unsigned>();
   r.expect("variables");
   prob->variables = r.number<unsigned>();
+  r.expect("clamps");
+  prob->clamps = r.number<unsigned>();
   r.expect("limits");
   prob->limits.disjuncts = r.number<unsigned>();
   prob->limits.variables = r.number<unsigned>();
