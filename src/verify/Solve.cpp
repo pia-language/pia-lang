@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "verify/Opaque.h"
 #include "verify/Strategy.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/SmallString.h"
@@ -671,8 +672,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     out.method = std::string("the solver strategy is invalid: ") + e.what();
     return;
   }
-  z3::solver &full = *made;
-  full.set(p);
+  z3::solver &parsed = *made;
+  parsed.set(p);
   // What a finished query spent, added to the goal's totals.
   auto charge = [&](SolverCost spent) {
     js.cost += spent.rlimit;
@@ -696,12 +697,29 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   // What the goal has cost so far, recorded with its cache entry.
   auto spentSoFar = [&] { return SolverCost{js.cost, js.clauses}; };
   try {
-    full.from_string(job.script->c_str());
+    parsed.from_string(job.script->c_str());
   } catch (const z3::exception &e) {
     out.proved = false;
     out.method = std::string("the solver rejected the query: ") + e.msg();
     return;
   }
+  // Arrays the query only passes to spec functions, such as a container's
+  // allocators, become opaque values (#1006): the same answers, without
+  // Z3 deciding which of them are equal before it can give a model. A
+  // query with a strategy of its own is left as its strategy expects, and
+  // one with theory axioms or assumptions as its unsat core and fallback
+  // read it again.
+  std::optional<z3::solver> remade;
+  if (job.strategy.empty() && q.axioms.empty() && q.assumes.empty())
+    if (std::optional<z3::expr_vector> opaque =
+            opaqueArrays(ctx, parsed.assertions())) {
+      remade.emplace(ctx);
+      remade->set(p);
+      for (unsigned i = 0; i < opaque->size(); ++i)
+        remade->add((*opaque)[i]);
+      js.opaque = true;
+    }
+  z3::solver &full = remade ? *remade : parsed;
   z3::solver sliced = solverFor(ctx, job.strategy);
   sliced.set(p);
   z3::solver *first = &full;
