@@ -117,6 +117,10 @@ public:
 
   struct Var {
     Range range;
+    // For a declared bit-vector or Int constant: its SMT-LIB name and
+    // width (0 for Int), so a model of the problem can name it.
+    std::string name;
+    unsigned width = 0;
   };
   std::vector<Var> vars;
   // Definitions of the fresh variables that stand for `ite` terms and wrap-
@@ -268,7 +272,7 @@ private:
   }
 
   unsigned fresh(Range r) {
-    vars.push_back({std::move(r)});
+    vars.push_back({std::move(r), "", 0});
     return vars.size() - 1;
   }
 
@@ -372,6 +376,11 @@ private:
         return Lin::var(it->second);
       unsigned x = fresh(rangeOfType(d.getType()));
       declared_[v] = x;
+      if (std::optional<llvm::StringRef> name = d.getNamePrefix()) {
+        vars[x].name = name->str();
+        if (auto bv = mlir::dyn_cast<smt::BitVectorType>(d.getType()))
+          vars[x].width = bv.getWidth();
+      }
       return Lin::var(x);
     }
     auto bvWidth = [&]() -> unsigned {
@@ -789,6 +798,7 @@ struct Problem {
   Limits limits;
   unsigned variables = 0;
   unsigned clamps = 0; // clamps in the cone
+  std::vector<Named> named; // the declared constants in the cone
 };
 
 std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
@@ -901,8 +911,12 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
   prob->at = std::move(at);
   prob->limits = limits;
   prob->variables = res.variables;
-  for (unsigned v : cone)
+  for (unsigned v : cone) {
     prob->clamps += tr.clamps.count(v);
+    const Translator::Var &x = tr.vars[v];
+    if (!x.name.empty())
+      prob->named.push_back({prob->at[v], x.name, x.width});
+  }
   for (unsigned v : cone) {
     const Range &r = tr.vars[v].range;
     Lin x = Lin::var(v);
@@ -1020,6 +1034,8 @@ Result solve(const Problem &prob) {
 
 bool hasClamps(const Problem &prob) { return prob.clamps > 0; }
 
+const std::vector<Named> &named(const Problem &prob) { return prob.named; }
+
 Result decide(mlir::Block &block, smt::AssertOp goal, const Limits &limits) {
   Result early;
   std::shared_ptr<const Problem> p = prepare(block, goal, early, limits);
@@ -1034,7 +1050,7 @@ std::string serialize(const Problem &prob) {
   std::string out;
   llvm::raw_string_ostream os(out);
   const Limits &l = prob.limits;
-  os << "fpl 2\n"
+  os << "fpl 3\n"
      << "n " << prob.n << " variables " << prob.variables << " clamps "
      << prob.clamps << "\n"
      << "limits " << l.disjuncts << " " << l.variables << " " << l.checks << " "
@@ -1044,6 +1060,10 @@ std::string serialize(const Problem &prob) {
   os << "at " << at.size();
   for (auto [v, col] : at)
     os << " " << v << " " << col;
+  os << "\n";
+  os << "named " << prob.named.size();
+  for (const Named &d : prob.named)
+    os << " " << d.column << " " << d.name << " " << d.width;
   os << "\n";
   auto atom = [&](const Atom &a) {
     os << (a.eq ? "= " : ">= ") << a.e.c << " " << a.e.coef.size();
@@ -1172,7 +1192,7 @@ std::shared_ptr<const Problem> deserialize(llvm::StringRef text) {
   Reader r{text};
   auto prob = std::make_shared<Problem>();
   r.expect("fpl");
-  r.expect("2");
+  r.expect("3");
   r.expect("n");
   prob->n = r.number<unsigned>();
   r.expect("variables");
@@ -1190,6 +1210,15 @@ std::shared_ptr<const Problem> deserialize(llvm::StringRef text) {
   for (size_t i = 0; r.ok && i < at; ++i) {
     unsigned v = r.number<unsigned>();
     prob->at[v] = r.number<unsigned>();
+  }
+  r.expect("named");
+  size_t named = r.number<size_t>();
+  for (size_t i = 0; r.ok && i < named; ++i) {
+    Named d;
+    d.column = r.number<unsigned>();
+    d.name = r.word().str();
+    d.width = r.number<unsigned>();
+    prob->named.push_back(std::move(d));
   }
   r.expect("base");
   size_t base = r.number<size_t>();

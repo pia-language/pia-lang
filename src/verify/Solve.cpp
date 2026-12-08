@@ -675,6 +675,59 @@ std::string abstractArithmetic(const std::string &script, unsigned width) {
 // Decides one goal in a Z3 context of its own, so jobs can run on any
 // thread. The rlimit makes the result independent of which thread, and of
 // how busy the machine is.
+// The values a model gives the symbols a counterexample reports, with
+// bit-vectors of `width` bits read as signed.
+std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
+                                     const Query &answer, unsigned width) {
+  auto value = [&](const Symbol &d) -> std::string {
+    const char *name = d.exported.c_str();
+    if (d.sort == Sort::Uninterpreted) {
+      // A value of a theory's sort: Z3 names the model's elements, such as
+      // `Lip.layer!val!0`; two names that differ are different values.
+      for (unsigned i = 0; i < m.num_consts(); ++i)
+        if (m.get_const_decl(i).name().str() == d.exported)
+          return recValue(m.get_const_interp(m.get_const_decl(i)));
+      return "any";
+    }
+    if (d.sort == Sort::F32 || d.sort == Sort::F64) {
+      // A float is its bits (Encoder::floatSemantics): read back as one.
+      bool f32 = d.sort == Sort::F32;
+      z3::expr v = m.eval(ctx.bv_const(name, f32 ? 32 : 64),
+                          /*model_completion=*/true);
+      uint64_t bits = 0;
+      if (!v.is_numeral_u64(bits))
+        return v.to_string();
+      // The caller prints it as a float, which needs the front end's
+      // formatting.
+      return std::to_string(bits);
+    }
+    z3::expr c = d.sort == Sort::Bool   ? ctx.bool_const(name)
+                 : d.sort == Sort::Int  ? ctx.int_const(name)
+                 : d.sort == Sort::Real ? ctx.real_const(name)
+                                        : ctx.bv_const(name, width);
+    z3::expr v = m.eval(c, /*model_completion=*/true);
+    if (d.sort == Sort::Bool)
+      return v.is_true() ? "true" : "false";
+    if (d.sort == Sort::Int)
+      return v.get_decimal_string(0);
+    if (d.sort == Sort::Real) {
+      // A rational as n/d; an irrational root of a nonlinear model as a
+      // decimal approximation.
+      if (v.is_numeral())
+        return Z3_get_numeral_string(ctx, v);
+      if (v.is_algebraic())
+        return "~" + v.get_decimal_string(6);
+      return v.to_string();
+    }
+    return signedDecimal(v.get_decimal_string(0), width);
+  };
+  std::vector<std::string> values;
+  values.reserve(answer.symbols.size());
+  for (const Symbol &d : answer.symbols)
+    values.push_back(value(d));
+  return values;
+}
+
 void solveInContext(const Goal &job, const Options &options, Verdict &out,
                     Stats &js) {
   if (!job.encoded) {
@@ -1119,50 +1172,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     ctx.check_error();
   }
   z3::model m = last->get_model();
-  auto value = [&](const Symbol &d) -> std::string {
-    const char *name = d.exported.c_str();
-    if (d.sort == Sort::Uninterpreted) {
-      // A value of a theory's sort: Z3 names the model's elements, such as
-      // `Lip.layer!val!0`; two names that differ are different values.
-      for (unsigned i = 0; i < m.num_consts(); ++i)
-        if (m.get_const_decl(i).name().str() == d.exported)
-          return recValue(m.get_const_interp(m.get_const_decl(i)));
-      return "any";
-    }
-    if (d.sort == Sort::F32 || d.sort == Sort::F64) {
-      // A float is its bits (Encoder::floatSemantics): read back as one.
-      bool f32 = d.sort == Sort::F32;
-      z3::expr v = m.eval(ctx.bv_const(name, f32 ? 32 : 64),
-                          /*model_completion=*/true);
-      uint64_t bits = 0;
-      if (!v.is_numeral_u64(bits))
-        return v.to_string();
-      // The caller prints it as a float, which needs the front end's
-      // formatting.
-      return std::to_string(bits);
-    }
-    z3::expr c = d.sort == Sort::Bool   ? ctx.bool_const(name)
-                 : d.sort == Sort::Int  ? ctx.int_const(name)
-                 : d.sort == Sort::Real ? ctx.real_const(name)
-                                        : ctx.bv_const(name, width);
-    z3::expr v = m.eval(c, /*model_completion=*/true);
-    if (d.sort == Sort::Bool)
-      return v.is_true() ? "true" : "false";
-    if (d.sort == Sort::Int)
-      return v.get_decimal_string(0);
-    if (d.sort == Sort::Real) {
-      // A rational as n/d; an irrational root of a nonlinear model as a
-      // decimal approximation.
-      if (v.is_numeral())
-        return Z3_get_numeral_string(ctx, v);
-      if (v.is_algebraic())
-        return "~" + v.get_decimal_string(6);
-      return v.to_string();
-    }
-    return signedDecimal(v.get_decimal_string(0), width);
-  };
-  for (const Symbol &d : answer->symbols)
-    out.values.push_back(value(d));
+  out.values = modelValues(ctx, m, *answer, width);
 }
 
 // Z3 reports an internal error, such as an assertion of its own that
@@ -1190,7 +1200,11 @@ std::vector<std::string> fplPremises(const Query &q) {
 // on. The cost bounds of #1043 take 15k to 70k.
 constexpr unsigned kLinearRlimit = 1000000;
 
-// Whether Z3's linear integer arithmetic finds `problem` unsatisfiable: a
+// The budget of the search for the model nearest 0. The false cost
+// bounds of #1120 take under 30k; past this, the first model stands.
+constexpr unsigned long long kNearestRlimit = 100000;
+
+// Z3's linear integer arithmetic on `problem`: unsat proves the goal, a
 // goal FPL translated whole but whose search stopped at a limit (#1043).
 // A cost bound summed over several calls clamps each sum, and branching on
 // every clamp ran FPL out of checks, while bit-blasting the 132-bit sums
@@ -1198,9 +1212,12 @@ constexpr unsigned kLinearRlimit = 1000000;
 // milliseconds. The problem only weakens the goal's query, so unsat is a
 // proof; anything else leaves the goal to the query itself. Only a
 // problem with a clamp is tried: on others the attempt mostly found the
-// same point the search had, and cost more than the proofs it made.
-bool solveLinear(const presburger::Problem &problem, const Options &options,
-                 SolverCost &spent) {
+// same point the search had, and cost more than the proofs it made. On sat,
+// `pins` gets the model's value of each declared constant of the query
+// the problem names, as SMT-LIB assertions.
+z3::check_result solveLinear(const presburger::Problem &problem,
+                             const Options &options, SolverCost &spent,
+                             std::vector<std::string> &pins) {
   try {
     z3::context ctx;
     z3::solver s = z3::tactic(ctx, "smt").mk_solver();
@@ -1215,10 +1232,195 @@ bool solveLinear(const presburger::Problem &problem, const Options &options,
     SolverCost before = solverCost(s);
     z3::check_result r = s.check();
     spent = solverCost(s) - before;
-    return r == z3::unsat;
+    if (r != z3::sat)
+      return r;
+    // The model nearest 0 makes a counterexample a reader can follow: Z3
+    // otherwise picks the extremes of the ranges.
+    z3::model m = s.get_model();
+    z3::optimize o(ctx);
+    z3::params op(ctx);
+    op.set("timeout", options.timeoutMs);
+    op.set("rlimit", static_cast<unsigned>(kNearestRlimit));
+    o.set(op);
+    o.from_string(presburger::smtlib(problem).c_str());
+    z3::expr size = ctx.int_val(0);
+    for (const presburger::Named &d : presburger::named(problem)) {
+      z3::expr x = ctx.int_const(("x" + std::to_string(d.column)).c_str());
+      size = size + z3::ite(x >= 0, x, -x);
+    }
+    o.minimize(size);
+    if (o.check() == z3::sat)
+      m = o.get_model();
+    spent = solverCost(s) - before;
+    for (const presburger::Named &d : presburger::named(problem)) {
+      z3::expr v =
+          m.eval(ctx.int_const(("x" + std::to_string(d.column)).c_str()),
+                 /*model_completion=*/true);
+      std::string digits = v.get_decimal_string(0);
+      std::string n;
+      if (llvm::StringRef(digits).starts_with("-")) {
+        n += "(- ";
+        n += digits.substr(1);
+        n += ")";
+      } else {
+        n = digits;
+      }
+      // FPL reads a bit-vector as its signed value; int2bv takes it
+      // modulo 2^w, which is its bits.
+      if (d.width) {
+        std::string bv = "((_ int2bv ";
+        bv += std::to_string(d.width);
+        bv += ") ";
+        bv += n;
+        bv += ")";
+        n = std::move(bv);
+      }
+      pins.push_back("(assert (= " + d.name + " " + n + "))");
+    }
+    return r;
   } catch (const z3::exception &) {
-    return false;
+    return z3::unknown;
   }
+}
+
+// The budget of the attempt at a counterexample with a linear model's
+// values pinned (#1120). It runs on true goals too, whose stage problem
+// has a model that the query does not: those take about 10k, and an
+// attempt at the query alone took 20M on each of six goals of
+// Pia.Core.Charconv without deciding one, so there is none.
+constexpr unsigned long long kCounterexampleRlimit = 2000000;
+// The budget of the retry with every axiom, by instantiation alone, that
+// follows a counterexample (#1120): as the int-blasting attempt's in
+// `solve` (ADR 0066).
+constexpr unsigned long long kEveryAxiomRlimit = 5000000;
+
+// Whether a goal whose Presburger problem Z3's linear arithmetic found a
+// model of (#1120) is decided with the model's values, which `out` then
+// holds. That problem only weakens the query, so its model is a lead, not
+// a counterexample: the declared constants are pinned to its values, and
+// int-blasting decides the query, which is exact both ways (ADR 0066), so
+// its model is a counterexample. It decides the wide saturating sums of a
+// cost bound in seconds where the bit-blaster runs out of time.
+//
+// With theories, a failed goal's counterexample comes from the query with
+// every axiom (ADR 0036). Z3 cannot give one there for a theory whose
+// models are all infinite, such as Pia.Mem.Blocks, and searches for one
+// until the timeout. So that query is given a bounded attempt at a proof
+// by instantiation alone, and if it finds none, the counterexample is the
+// one that meets the axioms the goal uses, and says so.
+// Anything else leaves the goal to `solve`.
+bool intBlastCounterexample(const Goal &job,
+                            const std::vector<std::string> &pins,
+                            const Options &options, Verdict &out, Stats &js) {
+  const Query &q = *job.query;
+  if (!job.encoded || job.witness || !job.strategy.empty() ||
+      !q.assumes.empty())
+    return false;
+  unsigned rlimit = static_cast<unsigned>(
+      options.rlimit
+          ? std::min<unsigned long long>(options.rlimit, kCounterexampleRlimit)
+          : kCounterexampleRlimit);
+  auto charge = [&](z3::solver &s, SolverCost before) {
+    SolverCost spent = solverCost(s) - before;
+    js.cost += spent.rlimit;
+    js.clauses += spent.clauses;
+    js.solved = true;
+    return spent;
+  };
+  std::string pinned;
+  for (const std::string &pin : pins) {
+    // `(assert (= NAME ...`: only a constant this script declares.
+    llvm::StringRef name = llvm::StringRef(pin).drop_front(11);
+    name = name.take_until([](char c) { return c == ' '; });
+    if (job.script->find("(declare-const " + name.str() + " ") !=
+        std::string::npos)
+      pinned += pin + "\n";
+  }
+  if (pinned.empty())
+    return false;
+  // Int-blasting can stall on a query with quantifiers while barely
+  // counting resources, so no rlimit stops it (a true goal of
+  // tests/std/safetensors_edges.pia ran for minutes), as canIntBlast says;
+  // with the constants pinned, the bit-blaster mostly propagates them.
+  bool quantified = job.script->find("(forall") != std::string::npos ||
+                    job.script->find("(exists") != std::string::npos ||
+                    job.script->find("(lambda") != std::string::npos;
+  std::vector<std::string> values;
+  bool found = false;
+  try {
+    z3::context ctx;
+    z3::solver solver =
+        quantified
+            ? z3::solver(ctx)
+            : (z3::tactic(ctx, "ackermannize_bv") & z3::tactic(ctx, "smt"))
+                  .mk_solver();
+    z3::params p(ctx);
+    p.set("timeout", options.timeoutMs);
+    p.set("rlimit", rlimit);
+    if (!quantified)
+      p.set("smt.bv.solver", 2u);
+    if (q.quantifiesBuffers) {
+      p.set("auto_config", false);
+      p.set("smt.mbqi", false);
+    }
+    solver.set(p);
+    std::string script = *job.script + pinned;
+    solver.from_string(
+        (quantified ? script : shiftsAsProducts(script)).c_str());
+    SolverCost before = solverCost(solver);
+    z3::check_result r = solver.check();
+    charge(solver, before);
+    if (r == z3::sat) {
+      z3::model m = solver.get_model();
+      values = modelValues(ctx, m, q, job.width);
+      found = true;
+    }
+  } catch (const z3::exception &) {
+  }
+  if (!found)
+    return false;
+  bool own = false;
+  if (job.fallback) {
+    const Query &all = *job.fallback;
+    try {
+      z3::context ctx;
+      z3::solver f = solverFor(ctx, job.strategy);
+      z3::params p(ctx);
+      p.set("timeout", options.timeoutMs);
+      p.set("rlimit", static_cast<unsigned>(std::min<unsigned long long>(
+                          rlimit, kEveryAxiomRlimit)));
+      p.set("auto_config", false);
+      p.set("smt.mbqi", false);
+      f.set(p);
+      f.from_string(job.fallbackScript->c_str());
+      SolverCost before = solverCost(f);
+      z3::check_result r = f.check();
+      SolverCost spent = charge(f, before);
+      if (r == z3::unsat) {
+        // Proved with every axiom; which ones it used is not tracked.
+        out.proved = true;
+        out.method = "smt";
+        out.fallback = true;
+        if (options.reportCost) {
+          out.cost = spent.rlimit;
+          out.clauses = spent.clauses;
+        }
+        std::set<std::string> used(all.axioms.begin(), all.axioms.end());
+        out.axiomsUsed.assign(used.begin(), used.end());
+        return true;
+      }
+      own = true;
+    } catch (const z3::exception &) {
+      return false;
+    }
+  }
+  out.proved = false;
+  out.method = "counterexample";
+  out.undecided = true;
+  out.answer = Answer::Goal;
+  out.ownAxioms = own;
+  out.values = std::move(values);
+  return true;
 }
 
 // The Presburger stage, then Z3 (ADR 0020). With --presburger-check, Z3
@@ -1257,15 +1459,22 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
   }
   bool proved = q.fpl.kind == presburger::Result::Kind::Proved;
   SolverCost linear;
+  std::vector<std::string> pins;
+  bool sat = false; // Z3 found a model of the Presburger problem
   if (!proved && q.fplProblem) {
     presburger::Result r = presburger::solve(*q.fplProblem);
     proved = r.kind == presburger::Result::Kind::Proved;
-    if (!proved && r.limited && presburger::hasClamps(*q.fplProblem))
-      proved = solveLinear(*q.fplProblem, options, linear);
+    if (!proved && r.limited && presburger::hasClamps(*q.fplProblem)) {
+      z3::check_result l = solveLinear(*q.fplProblem, options, linear, pins);
+      proved = l == z3::unsat;
+      sat = l == z3::sat;
+    }
     js.cost += linear.rlimit;
     js.clauses += linear.clauses;
   }
   if (!proved) {
+    if (sat && intBlastCounterexample(job, pins, options, out, js))
+      return;
     solve(job, options, out, js);
     return;
   }

@@ -125,6 +125,9 @@ struct Verdict {
   // Every query was tried and none proved the goal: it has a
   // counterexample, or the solver gave up.
   bool undecided = false;
+  // The counterexample meets the axioms the goal uses, but the query with
+  // every axiom was neither proved nor given a model (#1120).
+  bool ownAxioms = false;
   // A counterexample's values, one for each of the answer's symbols. A
   // float is its bits, as a decimal number, when the model gives them.
   std::vector<std::string> values;
