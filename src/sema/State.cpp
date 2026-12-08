@@ -1,5 +1,7 @@
 #include "sema/State.h"
 
+#include "syntax/Embeds.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <functional>
@@ -16,6 +18,9 @@ bool isStateItem(const Node &item) {
   if (item.kind != NodeKind::LetItem || item.kids.size() < 4)
     return false;
   if (item.flags.find("meta") != std::string::npos)
+    return false;
+  // A mutable @embed binding is an error Sema reports, not state.
+  if (syntax::findEmbedAttr(item))
     return false;
   if (!item.kids[0]->kids.empty())
     return false; // parameters
