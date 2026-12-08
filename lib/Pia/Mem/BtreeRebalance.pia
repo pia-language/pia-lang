@@ -2412,6 +2412,7 @@ let lemma pair_at (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u3
            let m : usize = kids.[p * 8 + j + 1] in
            l < len cnt && m < len cnt && l <> m && llive.[l] && llive.[m] && lpar.[l] = p && lpar.[m] = p
            && lhop.[l] = false && llop.[m] = false && lhi.[l] = seps.[p * 8 + j + 1] && llo.[m] = seps.[p * 8 + j + 1])
+  with Pia.Mem.Btree.inner_ok
 = assert (Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p);
   Pia.Mem.Btree.route_deg seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p;
   Pia.Mem.Btree.route_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p j;
@@ -2556,6 +2557,7 @@ let lemma inner_b (k : type where Pia.Core.Order.Ord k) (sa : [k]) (sb : [k]) (k
   requires forall (n in 0 .. len ca). n = l || hib.[n] = hia.[n]
   requires Pia.Mem.Btree.span llop.[l] lob.[l] lhop.[l] hib.[l] && Pia.Mem.Btree.span llop.[m] lob.[m] lhop.[m] hib.[m]
   ensures Pia.Mem.Btree.inner_ok sb kids deg ht ipar ilo ilop ihi ihop ilive kb cb lpar lob llop hib lhop llive
+  with Pia.Mem.Btree.inner_ok
 = assert (Pia.Mem.Btree.routes sa kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpar loa llop hia lhop llive p);
   pair_at sa kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpar loa llop hia lhop llive p j;
   div8 p (j + 1);
@@ -2784,6 +2786,7 @@ let lemma inner_m (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]
   requires forall (n in 0 .. len da). n = p || db.[n] = da.[n]
   requires forall (t in 0 .. len sa). t / 8 = p || (sb.[t] = sa.[t] && kidb.[t] = kida.[t])
   ensures Pia.Mem.Btree.inner_ok sb kidb db ht ipar ilo ilop ihi ihop ilive kb cb lpar llo llop hib hopb lvb
+  with Pia.Mem.Btree.inner_ok
 = assert (Pia.Mem.Btree.routes sa kida da ht ipar ilo ilop ihi ihop ilive ka ca lpar llo llop hia hopa lva p);
   pair_at sa kida da ht ipar ilo ilop ihi ihop ilive ka ca lpar llo llop hia hopa lva p j;
   others_by sa kida da sb kidb db p;
