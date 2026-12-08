@@ -276,17 +276,36 @@ let lemma unfits (y : int{-1000000..1000000}) (era : i64) (yoe : int{0..399}) (m
 let spec civil_days (y0 : int{-1000000..1000000}) (m : int{1..12}) (d : int{1..31}) : i64
 = (let y : i64 = (if m <= 2 then y0 - 1 else y0) in let era : i64 = (if y >= 0 then y else y - 399) / 400 in let mp : i64 = (if m > 2 then m - 3 else m + 9) in let yoe : i64 = y - era * 400 in era * 146097 + (yoe * 365 + yoe / 4 - yoe / 100 + ((153 * mp + 2) / 5 + d - 1)) - 719468)
 
-(** The days from 1970-01-01 to y0-m-d, as C++'s sys_days of it. *)
-let days_from_civil (y0 : int{-1000000..1000000}) (m : int{1..12}) (d : int{1..31}) : i64
+let parts = type { era : int{-2502..2500}; yoe : int{0..399}; mp : int{0..11}; doy : int{0..365} }
+
+(** A valid date's era, year of era, March-based month and day of year. *)
+let decompose (y0 : int{-1000000..1000000}) (m : int{1..12}) (d : int{1..31}) : parts
+  requires d <= last_day y0 m
+  ensures result.mp = (if m > 2 then m - 3 else m + 9)
+  ensures (if m <= 2 then y0 - 1 else y0) = result.era * 400 + result.yoe
+  ensures d <= mlen result.mp (leap_yoe result.yoe)
+  ensures result.doy = doy_of result.mp d
+  ensures result.doy < 365 || leap_yoe result.yoe
+  ensures civil_days y0 m d = (let w : i64 = result.era in w * 146097 + doe_of result.yoe result.doy - 719468)
 = let y : i64 = if m <= 2 then y0 - 1 else y0 in
   split_years y;
-  let era : i64 = (if y >= 0 then y else y - 399) / 400 in
-  let yoe : int{0..399} = y - era * 400 in
+  let e : i64 = (if y >= 0 then y else y - 399) / 400 in
+  let era : int{-2502..2500} = e in
+  let yoe : int{0..399} = y - e * 400 in
   let mp : int{0..11} = if m > 2 then m - 3 else m + 9 in
   unfits y0 era yoe mp m d;
   md_round_trip mp d (leap_yoe yoe);
+  doy_fits mp d (leap_yoe yoe);
+  doe_wide yoe mp d;
   let doy : int{0..365} = doy_of mp d in
-  era * 146097 + doe_of yoe doy - 719468
+  { era = era; yoe = yoe; mp = mp; doy = doy }
+
+(** The days from 1970-01-01 to y0-m-d, as C++'s sys_days of it. From
+    decompose's parts, so that the divisions are proved once, there. *)
+let days_from_civil (y0 : int{-1000000..1000000}) (m : int{1..12}) (d : int{1..31}) : i64
+= let p : parts = decompose y0 m d in
+  let era : i64 = p.era in
+  era * 146097 + doe_of p.yoe p.doy - 719468
 (** C++: year_month_day::ok, for years -1000000 to 1000000. *)
 let spec valid (c : ymd) : bool
 = c.day <= last_day c.year c.month
@@ -306,13 +325,28 @@ let doy_of_doe (doe : int{0..146096}) : int{0..365}
 = doe_round_trip doe;
   doe - doe_of (yoe_of doe) 0
 
-let civil_from_days (z : int{-365962028..364523337}) : ymd
-= let w : i64 = z in
-  let s : i64 = w + 719468 in
-  split_days s;
+(** A day number s counted from 0000-03-01, as a 400-year era and a day of
+    that era. *)
+let era_days = type { era : int{-2502..2500}; doe : int{0..146096} }
+
+(** s's era and day of era. Its own function, so that civil_from_days
+    reasons from s = era * 146097 + doe alone, and not through the 64-bit
+    division by 146097 in every goal. *)
+let split_era (s : i64) : era_days
+  requires s >= -365242560 && s <= 365242805
+  ensures (let w : i64 = result.era in w * 146097 + result.doe) = s
+= split_days s;
   let era : i64 = (if s >= 0 then s else s - 146096) / 146097 in
   assert era >= -2502 && era <= 2500;
   let doe : int{0..146096} = s - era * 146097 in
+  { era = era; doe = doe }
+
+let civil_from_days (z : int{-365962028..364523337}) : ymd
+= let w : i64 = z in
+  let s : i64 = w + 719468 in
+  let p : era_days = split_era s in
+  let era : i64 = p.era in
+  let doe : int{0..146096} = p.doe in
   let yoe : int{0..399} = yoe_of doe in
   let doy : int{0..365} = doy_of_doe doe in
   let mp : int{0..11} = month_of doy in
@@ -327,6 +361,7 @@ let civil_from_days (z : int{-365962028..364523337}) : ymd
   fits yy era yoe mp m d;
   years_unique (y - (if m <= 2 then 1 else 0)) era yoe;
   doe_linear yoe doy;
+  doe_wide yoe mp d;
   { year = yy; month = m; day = d }
 
 (** A valid date's day number is one that civil_from_days takes. *)
@@ -362,30 +397,6 @@ let lemma md_unique (pa : int{0..11}) (da : int{1..31}) (pb : int{0..11}) (db : 
   ensures pa = pb && da = db
 = md_round_trip pa da leap;
   md_round_trip pb db leap
-
-let parts = type { era : int{-2502..2500}; yoe : int{0..399}; mp : int{0..11}; doy : int{0..365} }
-
-(** A valid date's era, year of era, March-based month and day of year. *)
-let decompose (y0 : int{-1000000..1000000}) (m : int{1..12}) (d : int{1..31}) : parts
-  requires d <= last_day y0 m
-  ensures result.mp = (if m > 2 then m - 3 else m + 9)
-  ensures (if m <= 2 then y0 - 1 else y0) = result.era * 400 + result.yoe
-  ensures d <= mlen result.mp (leap_yoe result.yoe)
-  ensures result.doy = doy_of result.mp d
-  ensures result.doy < 365 || leap_yoe result.yoe
-  ensures civil_days y0 m d = (let w : i64 = result.era in w * 146097 + doe_of result.yoe result.doy - 719468)
-= let y : i64 = if m <= 2 then y0 - 1 else y0 in
-  split_years y;
-  let e : i64 = (if y >= 0 then y else y - 399) / 400 in
-  let era : int{-2502..2500} = e in
-  let yoe : int{0..399} = y - e * 400 in
-  let mp : int{0..11} = if m > 2 then m - 3 else m + 9 in
-  unfits y0 era yoe mp m d;
-  md_round_trip mp d (leap_yoe yoe);
-  doy_fits mp d (leap_yoe yoe);
-  doe_wide yoe mp d;
-  let doy : int{0..365} = doy_of mp d in
-  { era = era; yoe = yoe; mp = mp; doy = doy }
 
 (** Two valid dates' parts with the same day number are the same parts.
     Stated over the parts alone, so that civil_days, whose 64-bit
