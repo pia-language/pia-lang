@@ -23,6 +23,13 @@
 // resume and pause also turn cachegrind's instrumentation on and off, so
 // the count is the timed operations' alone (section 4). Outside Valgrind a
 // client request is a few instructions that do nothing.
+//
+// When it sets MICRO_PERF=1, resume and pause also start and stop the CPU's
+// hardware counters (counters.h), and each benchmark reports
+// `hw_<event>_per_item` counters (cycles, instructions, branch, L1 data, last
+// level cache and data TLB misses) over the same timed region.
+
+#include "bench/micro/counters.h"
 
 #include <benchmark/benchmark.h>
 #include <valgrind/cachegrind.h>
@@ -51,6 +58,7 @@ namespace {
 
 benchmark::State *current = nullptr;
 bool counting = false;
+bool perf = false;
 bool failed = false;
 
 using CaseFn = uint64_t (*)(int32_t, int32_t);
@@ -64,6 +72,8 @@ void runCase(benchmark::State &state, CaseFn fn, int64_t itemsPerIter) {
   if (k > 1000000000)
     k = 1000000000;
   current = &state;
+  if (perf)
+    micro::resetCounters();
   while (state.KeepRunningBatch(k)) {
     state.PauseTiming();
     uint64_t kept = fn(n, static_cast<int32_t>(k));
@@ -75,6 +85,16 @@ void runCase(benchmark::State &state, CaseFn fn, int64_t itemsPerIter) {
   current = nullptr;
   state.SetItemsProcessed(state.iterations() * itemsPerIter);
   state.counters["items_per_iteration"] = static_cast<double>(itemsPerIter);
+  if (!perf)
+    return;
+  double items = static_cast<double>(state.iterations()) *
+                 static_cast<double>(itemsPerIter);
+  for (int e = 0; e < micro::NumEvents; ++e) {
+    int64_t total = micro::counterTotal(e);
+    if (total >= 0 && items > 0)
+      state.counters["hw_" + std::string(micro::eventName(e)) + "_per_item"] =
+          static_cast<double>(total) / items;
+  }
 }
 
 } // namespace
@@ -84,6 +104,8 @@ extern "C" int32_t micro_resume(int32_t) {
     current->ResumeTiming();
   if (counting)
     CACHEGRIND_START_INSTRUMENTATION;
+  if (perf)
+    micro::startCounters();
   return 0;
 }
 
@@ -100,6 +122,8 @@ extern "C" int32_t micro_fail(int32_t code) {
 }
 
 extern "C" int32_t micro_pause(int32_t) {
+  if (perf)
+    micro::stopCounters();
   if (counting)
     CACHEGRIND_STOP_INSTRUMENTATION;
   if (current)
@@ -127,6 +151,8 @@ int main(int argc, char **argv) {
     return check(std::atol(argv[2]));
   const char *count = std::getenv("MICRO_COUNT");
   counting = count && std::strcmp(count, "1") == 0;
+  const char *perfEnv = std::getenv("MICRO_PERF");
+  perf = perfEnv && std::strcmp(perfEnv, "1") == 0 && micro::openCounters();
   static const int64_t sizes[] = {
 #define MICRO_CASE(name, items)
 #define MICRO_SIZES(...) __VA_ARGS__

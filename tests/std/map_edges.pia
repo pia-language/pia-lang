@@ -1,26 +1,42 @@
 (* Importers of Pia.Mem.Map instantiate its maps and sets at their own
    types and prove those instances (ADR 0043), from the interface alone:
-   a map of u16 keys and u8 values grown past its first capacity and
-   erased from, an insert of a key it has, an erase of one it lacks, an
-   insert that cannot grow, a set built from a slice with a repeated
-   key, and generic code over the Map and Set concepts.
+   a map of u16 keys and u8 values on the default heap's typed
+   allocators, grown past its first capacity, whose growths give the old
+   blocks back, and erased from, an insert of a key it has, an erase of
+   one it lacks, an insert that cannot grow, a set built from a slice
+   with a repeated key, a map's allocators reclaimed for the next map,
+   and generic code over the Map and Set concepts. Each container takes
+   its allocators by move and is freed on every way out.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 import Pia.Mem.Map.Maps
 
 (* Three inserts from a capacity of 1: the second grows to 3, the third
    fits, and every key stays. *)
-let grows (kmem : borrowed mutable [u16]) (vmem : borrowed mutable [u8]) : result unit Pia.Mem.Alloc.oom =
-  let km : Pia.Mem.Alloc.bump u16 = { mem = kmem; used = 0 } in
-  let vm : Pia.Mem.Alloc.bump u8 = { mem = vmem; used = 0 } in
-  let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) = Pia.Mem.Map.with_capacity<u16, u8> km vm 1? in
+let grows (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm
+= let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.Map.with_capacity<u16, u8> km vm 1? in
+  defer Pia.Mem.Map.free m;
   let _, a = Pia.Mem.Map.insert m 20 2? in
   assert a && Pia.Mem.Map.size m = 1;
   let _, b = Pia.Mem.Map.insert m 10 1? in
@@ -32,10 +48,10 @@ let grows (kmem : borrowed mutable [u16]) (vmem : borrowed mutable [u8]) : resul
 
 (* An insert of a key the map has leaves it as it was, and an erase of a
    key it lacks says so. *)
-let again (kmem : borrowed mutable [u16]) (vmem : borrowed mutable [u8]) : result unit Pia.Mem.Alloc.oom =
-  let km : Pia.Mem.Alloc.bump u16 = { mem = kmem; used = 0 } in
-  let vm : Pia.Mem.Alloc.bump u8 = { mem = vmem; used = 0 } in
-  let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) = Pia.Mem.Map.with_capacity<u16, u8> km vm 2? in
+let again (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm
+= let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.Map.with_capacity<u16, u8> km vm 2? in
+  defer Pia.Mem.Map.free m;
   let _, a = Pia.Mem.Map.insert m 7 70? in
   assert a && Pia.Mem.Map.size m = 1;
   let _, b = Pia.Mem.Map.insert m 7 71? in
@@ -47,10 +63,10 @@ let again (kmem : borrowed mutable [u16]) (vmem : borrowed mutable [u8]) : resul
   Ok ()
 
 (* An insert that cannot grow leaves the map as it was. *)
-let full (kmem : borrowed mutable [u16]) (vmem : borrowed mutable [u8]) : result unit Pia.Mem.Alloc.oom =
-  let km : Pia.Mem.Alloc.bump u16 = { mem = kmem; used = 0 } in
-  let vm : Pia.Mem.Alloc.bump u8 = { mem = vmem; used = 0 } in
-  let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) = Pia.Mem.Map.with_capacity<u16, u8> km vm 1? in
+let full (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm
+= let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.Map.with_capacity<u16, u8> km vm 1? in
+  defer Pia.Mem.Map.free m;
   let _, a = Pia.Mem.Map.insert m 1 1? in
   assert a;
   (match Pia.Mem.Map.insert m 2 2 with
@@ -59,12 +75,24 @@ let full (kmem : borrowed mutable [u16]) (vmem : borrowed mutable [u8]) : result
   Ok ()
 
 (* A set from a slice with 4 twice holds each key once. *)
-let repeats (kmem : borrowed mutable [u16]) : result unit Pia.Mem.Alloc.oom =
-  let km : Pia.Mem.Alloc.bump u16 = { mem = kmem; used = 0 } in
-  let xs : [u16; 3] = [4; 9; 4] in
-  let s = Pia.Mem.Map.from_keys<u16> km xs? in
+let repeats (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (xs : [u16]) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && len xs = 3 && xs.[0] = 4 && xs.[1] = 9 && xs.[2] = 4
+= let s : mutable Pia.Mem.Map.flat_set u16 (Pia.Mem.Heap.typed u16 r) r = Pia.Mem.Map.from_keys<u16> km xs? in
+  defer Pia.Mem.Map.free s;
   assert Pia.Mem.Map.contains s 4 && Pia.Mem.Map.contains s 9;
   assert Pia.Mem.Map.size s <= 3;
+  Ok ()
+
+(* A map's allocators, reclaimed, make the next map: its blocks are
+   given back, and the allocators come back ready. *)
+let reused (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm
+= let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.Map.with_capacity<u16, u8> km vm 1? in
+  Pia.Mem.Map.put m 5 50;
+  let ka, va = Pia.Mem.Map.reclaim m in
+  let n : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.Map.with_capacity<u16, u8> ka va 4? in
+  defer Pia.Mem.Map.free n;
+  assert Pia.Mem.Map.size n = 0 && Pia.Mem.Map.contains n 5 = false;
   Ok ()
 
 (* A map over the Map concept: whatever map it is, a key just inserted
@@ -79,18 +107,22 @@ let put_and_check (k : type) (v : type) (c : type where Pia.Mem.Map.Map c k v) (
 (* The same over the Set concept. *)
 let gone (k : type) (c : type where Pia.Mem.Map.Set c k) (s : inout mutable c) (x : k) : bool
   requires valid s
-  ensures result = false
+  ensures valid s && result = false
 = let _ = erase s x in
   contains s x
 
-let concepts (kmem : borrowed mutable [u16]) (vmem : borrowed mutable [u8]) : result bool Pia.Mem.Alloc.oom =
-  let km : Pia.Mem.Alloc.bump u16 = { mem = kmem; used = 0 } in
-  let vm : Pia.Mem.Alloc.bump u8 = { mem = vmem; used = 0 } in
-  let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) = Pia.Mem.Map.with_capacity<u16, u8> km vm 1? in
+let concepts (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (sm : moved Pia.Mem.Heap.typed u16 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready sm
+= match Pia.Mem.Map.with_capacity<u16, u8> km vm 1 with
+  | Err e -> (Pia.Mem.Heap.close sm; Err e)
+  | Ok made ->
+  let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = made in
+  defer Pia.Mem.Map.free m;
+  let s : mutable Pia.Mem.Map.flat_set u16 (Pia.Mem.Heap.typed u16 r) r = Pia.Mem.Map.with_capacity<u16> sm 1? in
+  defer Pia.Mem.Map.free s;
   let x : u16 = 5 in
   let y : u8 = 50 in
   let a = put_and_check m x y? in
-  let s : mutable Pia.Mem.Map.flat_set u16 (Pia.Mem.Alloc.bump u16) = Pia.Mem.Map.with_capacity<u16> km 1? in
   let b = gone s x in
   Ok (a && b = false)
 

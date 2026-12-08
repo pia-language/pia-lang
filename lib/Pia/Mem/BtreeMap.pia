@@ -25,6 +25,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Btree.Btrees
 import Pia.Mem.BtreeSplit.Splits
@@ -529,6 +530,72 @@ interface BtreeMaps = sig
     ensures Pia.Mem.Map.sorted dst result
     ensures forall (i in 0 .. result). less dst.[i] lo = false && less dst.[i] hi && holds m dst.[i]
     ensures result < len dst ==> (forall (z : k). holds m z && less z lo = false && less z hi ==> (exists (i in 0 .. result). Pia.Mem.Map.equiv dst.[i] z))
+  (** The room numbers: s3 leaves used of c, s4 of them on the free stack; s2 internal nodes used of d, the root's height h and the potential p. How many inserts fit: the fewer of the free leaves and the node budget. Plain integers, so the arithmetic stays out of the map's facts. *)
+  let spec headroom_of : (s3 : int) -> (c : int) -> (s4 : int) -> (s2 : int) -> (h : int) -> (p : int) -> (d : int) -> int
+  (** How many inserts m has room for with no allocation: free leaves, and internal nodes for every split those inserts can make. Each insert raises the first free node, the root's height and the pool's potential (BtreeGrow.pot) by one at most, together. *)
+  let spec headroom : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> int
+    requires valid m
+  (** Room in m for n more inserts with no allocation. *)
+  let spec spare : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (n : usize) -> bool
+    requires valid m
+  (** Room for n inserts is room for fewer. *)
+  let lemma spare_less : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (n : usize) -> (j : usize) -> unit
+    requires valid m && spare m n && j <= n
+    ensures spare m j
+  (** The headroom, in numbers. *)
+  let lemma spare_imp : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> unit
+    requires valid m
+    ensures len m.st.slot = 5 && headroom m = headroom_of (int m.st.slot.[3]) (int (len m.zp.cnt.slot)) (int m.st.slot.[4]) (int m.st.slot.[2]) (int (if m.st.slot.[1] = 1 then 2 else (if m.st.slot.[0] < len m.zp.ht.slot then m.zp.ht.slot.[m.st.slot.[0]] else 0))) (int (Pia.Mem.BtreeGrow.pot m.zp.deg.slot m.bp.ilive.slot (len m.zp.deg.slot))) (int (len m.zp.deg.slot))
+  (** The numbers fits checks give room for n inserts: past the first free node the potential is at most four for each node before it. *)
+  let lemma roomy_fits : (s3 : usize) -> (c : usize) -> (s4 : usize) -> (s2 : usize) -> (h : usize) -> (p : usize) -> (d : usize) -> (n : usize) -> unit
+    requires d <= 4294967296 && s2 <= d && h <= d && n <= 4294967296 && c <= 4294967296 && s3 <= c && s4 <= c && p <= 4 * s2
+    requires s3 + n <= c + s4 && 5 * s2 + h + n + 2 <= d
+    ensures int n <= headroom_of (int s3) (int c) (int s4) (int s2) (int h) (int p) (int d)
+  (** Room for one insert, in the kernels' terms. *)
+  let lemma roomy_room : (deg : [usize]) -> (ht : [usize]) -> (cnt : [usize]) -> (root : usize) -> (one : usize) -> (fi : usize) -> (s3 : usize) -> (s4 : usize) -> (fl : usize) -> (p : usize) -> unit
+    requires len deg <= 4294967295 && len ht = len deg && s3 <= len cnt && fi <= len deg && one <= 1
+    requires one = 0 ==> root < len ht
+    requires (s4 = 0 && fl = s3) || (0 < s4 && fl < s3)
+    ensures 1 <= headroom_of (int s3) (int (len cnt)) (int s4) (int fi) (int (if one = 1 then 2 else (if root < len ht then ht.[root] else 0))) (int p) (int (len deg))
+            ==> Pia.Mem.BtreeInsert.room deg ht cnt root (one = 1) fi fl
+  (** What a valid map's tree state says: its pools are ok and its stack of free leaves is one. *)
+  let lemma pool_of : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> unit
+    requires valid m
+    ensures len m.st.slot = 5 && len m.vals.slot = len m.kp.keys.slot && Pia.Mem.BtreeInsert.pool_ok m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot
+    ensures Pia.Mem.BtreeInsert.stack_ok m.bp.llive.slot m.up.lstk.slot m.up.lpos.slot m.st.slot.[4] m.st.slot.[3]
+  (** Room for one insert is room in the kernels' sense: insert need not grow the pools. *)
+  let lemma spare_room : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> unit
+    requires valid m
+    ensures spare m 1 ==> Pia.Mem.BtreeInsert.room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.picks m.up.lstk.slot m.st.slot.[4] m.st.slot.[3])
+  (** An insert spends at most one of the room: one leaf, and one of the node budget. *)
+  let lemma spare_put : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (a : btree_map k v ka va ua za ba r) -> (b : btree_map k v ka va ua za ba r) -> unit
+    requires valid a && valid b
+    ensures (len b.zp.deg.slot = len a.zp.deg.slot && len b.zp.cnt.slot = len a.zp.cnt.slot && len a.st.slot = 5 && len b.st.slot = 5
+             && len a.zp.deg.slot <= 4294967295 && len a.bp.ilive.slot = len a.zp.deg.slot && len b.bp.ilive.slot = len b.zp.deg.slot
+             && int b.st.slot.[3] + int a.st.slot.[4] <= int a.st.slot.[3] + int b.st.slot.[4] + 1
+             && int b.st.slot.[2] + int (if b.st.slot.[1] = 1 then 2 else (if b.st.slot.[0] < len b.zp.ht.slot then b.zp.ht.slot.[b.st.slot.[0]] else 0)) + int (Pia.Mem.BtreeGrow.pot b.zp.deg.slot b.bp.ilive.slot (len b.zp.deg.slot)) <= int a.st.slot.[2] + int (if a.st.slot.[1] = 1 then 2 else (if a.st.slot.[0] < len a.zp.ht.slot then a.zp.ht.slot.[a.st.slot.[0]] else 0)) + int (Pia.Mem.BtreeGrow.pot a.zp.deg.slot a.bp.ilive.slot (len a.zp.deg.slot)) + 1)
+            ==> headroom a <= headroom b + 1
+  (** Whether m has room for n more inserts, by a cheap test: past the first free node every node is dead, so the potential is at most four for each node before it. *)
+  let fits : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (n : usize) -> bool
+    requires valid m
+    ensures result ==> spare m n
+  (** A walk step from c to the next key w visits c's key, one of those still ahead of it below hi. Its own goal, so the counting facts stay out of the walks' loops. *)
+  let lemma ahead_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (hi : k) -> (c : usize) -> (w : usize) -> unit
+    requires valid m && cursor m c && c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi && cursor m w
+    requires w < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] m.kp.keys.slot.[w]
+    requires forall (t in 0 .. len m.kp.keys.slot). cursor m t && t < len m.kp.keys.slot && less m.kp.keys.slot.[c] m.kp.keys.slot.[t] ==> w < len m.kp.keys.slot && less m.kp.keys.slot.[t] m.kp.keys.slot.[w] = false
+    ensures ahead m hi w + 1 = ahead m hi c
+  (** How many keys m holds from lo up to hi. *)
+  let spec inside : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> usize
+    requires valid m
+  (** How many keys a walk at c, stopping at hi, has still to visit. *)
+  let spec ahead : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (hi : k) -> (c : usize) -> usize
+    requires valid m
+  (** Moves the map into pools of ni internal nodes and nl leaves, at least as many as it has, keeping its entries. *)
+  let resize : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (ni : usize) -> (nl : usize) -> result unit Pia.Mem.Alloc.oom
+    requires valid m && len m.zp.deg.slot <= ni && ni <= 268435456 && len m.zp.cnt.slot <= nl && nl <= 268435456
+    ensures valid m
+    ensures forall (z : k). holds m z = holds (old m) z
   (** Doubles the map's pools, keeping its entries; true when it did. *)
   let widen : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> result bool Pia.Mem.Alloc.oom
     requires valid m
@@ -544,6 +611,9 @@ interface BtreeMaps = sig
                        && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
                        && ((b || over) ==> holds_value m x y)
              | Err _ -> forall (z : k). holds m z = holds (old m) z)
+    ensures spare (old m) 1 ==> (match result with
+             | Ok _ -> headroom (old m) <= headroom m + 1
+             | Err _ -> false)
   (** Adds x with value y, when the map has no key equivalent to x; x's spot, and true when it did not. C++: std::map::insert. *)
   let insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
     requires valid m
@@ -554,6 +624,9 @@ interface BtreeMaps = sig
                        && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
                        && (b ==> holds_value m x y)
              | Err _ -> forall (z : k). holds m z = holds (old m) z)
+    ensures spare (old m) 1 ==> (match result with
+             | Ok _ -> headroom (old m) <= headroom m + 1
+             | Err _ -> false)
   (** Gives x the value y, adding x when the map has no key equivalent to it; true when it did not. C++: std::map::insert_or_assign. *)
   let assign : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result bool Pia.Mem.Alloc.oom
     requires valid m
@@ -563,6 +636,64 @@ interface BtreeMaps = sig
                        && (forall (z : k). holds (old m) z ==> holds m z)
                        && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
              | Err _ -> forall (z : k). holds m z = holds (old m) z)
+    ensures spare (old m) 1 ==> (match result with
+             | Ok _ -> headroom (old m) <= headroom m + 1
+             | Err _ -> false)
+  (** Where a walk of m's keys from lo begins: the least key not below lo, or the end. Every live key not below lo is at or above it. *)
+  let start : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> usize
+    requires valid m
+    ensures cursor m result && (result < len m.kp.keys.slot ==> less m.kp.keys.slot.[result] lo = false)
+    ensures forall (t in 0 .. len m.kp.keys.slot). cursor m t && t < len m.kp.keys.slot && less m.kp.keys.slot.[t] lo = false ==> result < len m.kp.keys.slot && less m.kp.keys.slot.[t] m.kp.keys.slot.[result] = false
+    ensures inside m lo hi <= ahead m hi result && ahead m hi result <= inside m lo hi
+  (** How many keys m holds from lo up to hi, visiting only those. What `splice` reserves room for. *)
+  let count : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> usize
+    requires valid m
+    ensures result = inside m lo hi
+  (** What a key range's walk over a's slots has covered: every live slot of a from lo up to hi below c's key, or all of them at the end, holds a key b has (when has) or lacks. *)
+  let spec covered : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (a : btree_map k v ka va ua za ba r) -> (b : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (c : usize) -> (has : bool) -> bool
+    requires valid a && valid b
+  (** A walk from the least key not below lo has covered nothing yet. *)
+  let lemma covered_none : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (a : btree_map k v ka va ua za ba r) -> (b : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (c : usize) -> (has : bool) -> unit
+    requires valid a && valid b && c <= len a.kp.keys.slot
+    requires forall (t in 0 .. len a.kp.keys.slot). cursor a t && t < len a.kp.keys.slot && less a.kp.keys.slot.[t] lo = false ==> c < len a.kp.keys.slot && less a.kp.keys.slot.[t] a.kp.keys.slot.[c] = false
+    ensures covered a b lo hi c has
+  (** A step from c to the next key w covers c's key, once b has it (or lacks it) and everything equivalent to it. *)
+  let lemma covered_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (a : btree_map k v ka va ua za ba r) -> (b : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (c : usize) -> (w : usize) -> (has : bool) -> unit
+    requires valid a && valid b && c < len a.kp.keys.slot && covered a b lo hi c has
+    requires forall (z : k). Pia.Mem.Map.equiv a.kp.keys.slot.[c] z ==> holds b z = has
+    requires forall (t in 0 .. len a.kp.keys.slot). cursor a t && t < len a.kp.keys.slot && less a.kp.keys.slot.[c] a.kp.keys.slot.[t] ==> w < len a.kp.keys.slot && less a.kp.keys.slot.[t] a.kp.keys.slot.[w] = false
+    ensures covered a b lo hi w has
+  (** A finished walk, at the end or at a key not below hi, covered every key of a from lo up to hi. *)
+  let lemma covered_all : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (a : btree_map k v ka va ua za ba r) -> (b : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (c : usize) -> (has : bool) -> unit
+    requires valid a && valid b && covered a b lo hi c has && cursor a c
+    requires c < len a.kp.keys.slot ==> less a.kp.keys.slot.[c] hi = false
+    ensures forall (z : k). holds a z && less z lo = false && less z hi ==> holds b z = has
+  (** A walk step that spends one of the room keeps the rest. Plain numbers, so the walk's counting facts stay out of it. *)
+  let lemma step_room : (aw : usize) -> (ac : usize) -> (h : int) -> unit
+    requires 1 <= ac && aw <= ac - 1 && int ac <= h + 1
+    ensures int aw <= h
+  (** Moves m's entries from lo up to hi into d, which has room for them, so it cannot fail: `m.[lo .. hi] ~> d` after `reserve d n ?` with n at least `count m lo hi`. Where d has a key, it takes m's entry. Nothing is allocated. C++: std::map::extract then insert, for each key. *)
+  let move : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (d : inout mutable btree_map k v ka va ua za ba r) -> unit
+    requires valid m && valid d && spare d (inside m lo hi)
+    ensures valid m && valid d
+    ensures forall (z : k). holds m z = (holds (old m) z && (less z lo || less z hi = false))
+    ensures forall (z : k). holds d z = (holds (old d) z || (holds (old m) z && less z lo = false && less z hi))
+  (** Makes room in m for n more inserts, growing its pools when it must, so that n inserts after it cannot fail: `reserve d n ?` before `m.[lo .. hi] ~> d`. *)
+  let reserve : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (n : usize) -> result unit Pia.Mem.Alloc.oom
+    requires valid m
+    ensures valid m
+    ensures forall (z : k). holds m z = holds (old m) z
+    ensures (match result with
+             | Ok -> spare m n
+             | Err _ -> true)
+  (** `splice m.[lo .. hi] d ?`: moves m's entries from lo up to hi into d, first making room in d for them. When there is no room to be had, it gives Err and neither map's keys have changed. *)
+  let splice : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (d : inout mutable btree_map k v ka va ua za ba r) -> result unit Pia.Mem.Alloc.oom
+    requires valid m && valid d
+    ensures valid m && valid d
+    ensures (match result with
+             | Ok -> (forall (z : k). holds m z = (holds (old m) z && (less z lo || less z hi = false)))
+                       && (forall (z : k). holds d z = (holds (old d) z || (holds (old m) z && less z lo = false && less z hi)))
+             | Err _ -> (forall (z : k). holds m z = holds (old m) z) && (forall (z : k). holds d z = holds (old d) z))
   (** `e <- y` for `let e, inserted = insert m x y0 ?`: writes y as x's value in the slot insert found or made, with no second search. No key moves. *)
   let put_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (@keeps m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (e : Pia.Mem.Map.spot) -> (y : v) -> unit
     requires valid m && at_key m e.at x
@@ -2624,21 +2755,134 @@ let keys_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pi
 = Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
   Pia.Mem.BtreeRange.pool_range m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.vals.slot m.st.slot lo hi dst
 
-(* Doubles the map's pools, keeping its entries; true when it did. *)
-let widen (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) : result bool Pia.Mem.Alloc.oom
+(* The room numbers: s3 leaves used of c, s4 of them on the free stack;
+   s2 internal nodes used of d, the root's height h and the potential p.
+   How many inserts fit: the fewer of the free leaves and the node budget.
+   Plain integers, so the arithmetic stays out of the map's facts. *)
+let spec headroom_of (s3 : int) (c : int) (s4 : int) (s2 : int) (h : int) (p : int) (d : int) : int
+= if c + s4 - s3 <= d - s2 - h - p - 2 then c + s4 - s3 else d - s2 - h - p - 2
+
+(* How many inserts m has room for with no allocation: free leaves, and
+   internal nodes for every split those inserts can make. Each insert
+   raises the first free node, the root's height and the pool's potential
+   (BtreeGrow.pot) by one at most, together. *)
+let spec headroom (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : int @opaque
   requires valid m
+  with valid, shaped
+= headroom_of (int m.st.slot.[3]) (int (len m.zp.cnt.slot)) (int m.st.slot.[4]) (int m.st.slot.[2]) (int (if m.st.slot.[1] = 1 then 2 else (if m.st.slot.[0] < len m.zp.ht.slot then m.zp.ht.slot.[m.st.slot.[0]] else 0))) (int (Pia.Mem.BtreeGrow.pot m.zp.deg.slot m.bp.ilive.slot (len m.zp.deg.slot))) (int (len m.zp.deg.slot))
+
+(* Room in m for n more inserts with no allocation. *)
+let spec spare (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (n : usize) : bool
+  requires valid m
+= int n <= headroom m
+
+(* Room for n inserts is room for fewer. *)
+let lemma spare_less (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (n : usize) (j : usize) : unit
+  requires valid m && spare m n && j <= n
+  ensures spare m j
+= ()
+
+(* The headroom, in numbers. *)
+let lemma spare_imp (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : unit
+  requires valid m
+  ensures len m.st.slot = 5 && headroom m = headroom_of (int m.st.slot.[3]) (int (len m.zp.cnt.slot)) (int m.st.slot.[4]) (int m.st.slot.[2]) (int (if m.st.slot.[1] = 1 then 2 else (if m.st.slot.[0] < len m.zp.ht.slot then m.zp.ht.slot.[m.st.slot.[0]] else 0))) (int (Pia.Mem.BtreeGrow.pot m.zp.deg.slot m.bp.ilive.slot (len m.zp.deg.slot))) (int (len m.zp.deg.slot))
+  with headroom, valid, shaped
+= ()
+
+(* The numbers fits checks give room for n inserts: past the first free
+   node the potential is at most four for each node before it. *)
+let lemma roomy_fits (s3 : usize) (c : usize) (s4 : usize) (s2 : usize) (h : usize) (p : usize) (d : usize) (n : usize) : unit
+  requires d <= 4294967296 && s2 <= d && h <= d && n <= 4294967296 && c <= 4294967296 && s3 <= c && s4 <= c && p <= 4 * s2
+  requires s3 + n <= c + s4 && 5 * s2 + h + n + 2 <= d
+  ensures int n <= headroom_of (int s3) (int c) (int s4) (int s2) (int h) (int p) (int d)
+= ()
+
+(* Room for one insert, in the kernels' terms. *)
+let lemma roomy_room (deg : [usize]) (ht : [usize]) (cnt : [usize]) (root : usize) (one : usize) (fi : usize) (s3 : usize) (s4 : usize) (fl : usize) (p : usize) : unit
+  requires len deg <= 4294967295 && len ht = len deg && s3 <= len cnt && fi <= len deg && one <= 1
+  requires one = 0 ==> root < len ht
+  requires (s4 = 0 && fl = s3) || (0 < s4 && fl < s3)
+  ensures 1 <= headroom_of (int s3) (int (len cnt)) (int s4) (int fi) (int (if one = 1 then 2 else (if root < len ht then ht.[root] else 0))) (int p) (int (len deg))
+          ==> Pia.Mem.BtreeInsert.room deg ht cnt root (one = 1) fi fl
+= let h : usize = if one = 1 then 2 else ht.[root] in
+  assert (int h = int (if one = 1 then 2 else (if root < len ht then ht.[root] else 0)));
+  assert (1 <= headroom_of (int s3) (int (len cnt)) (int s4) (int fi) (int h) (int p) (int (len deg)) ==> int s3 + 1 <= int (len cnt) + int s4 && int fi + int h + int p + 3 <= int (len deg));
+  assert (1 <= headroom_of (int s3) (int (len cnt)) (int s4) (int fi) (int h) (int p) (int (len deg)) ==> fl < len cnt && fi + h + 3 <= len deg);
+  ()
+
+(* What a valid map's tree state says: its pools are ok and its stack of
+   free leaves is one. *)
+let lemma pool_of (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : unit
+  requires valid m
+  ensures len m.st.slot = 5 && len m.vals.slot = len m.kp.keys.slot && Pia.Mem.BtreeInsert.pool_ok m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot
+  ensures Pia.Mem.BtreeInsert.stack_ok m.bp.llive.slot m.up.lstk.slot m.up.lpos.slot m.st.slot.[4] m.st.slot.[3]
+  with valid, shaped
+= ()
+
+(* Room for one insert is room in the kernels' sense: insert need not
+   grow the pools. *)
+let lemma spare_room (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : unit
+  requires valid m
+  ensures spare m 1 ==> Pia.Mem.BtreeInsert.room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.picks m.up.lstk.slot m.st.slot.[4] m.st.slot.[3])
+= pool_of m;
+  spare_imp m;
+  Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  Pia.Mem.BtreeInsert.stack_lens m.bp.llive.slot m.up.lstk.slot m.up.lpos.slot m.st.slot.[4] m.st.slot.[3];
+  (if 0 < m.st.slot.[4] then Pia.Mem.BtreeInsert.stack_at m.bp.llive.slot m.up.lstk.slot m.up.lpos.slot m.st.slot.[4] m.st.slot.[3] else ());
+  roomy_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] m.st.slot.[1] m.st.slot.[2] m.st.slot.[3] m.st.slot.[4] (Pia.Mem.BtreeInsert.picks m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) (Pia.Mem.BtreeGrow.pot m.zp.deg.slot m.bp.ilive.slot (len m.zp.deg.slot))
+
+(* An insert spends at most one of the room: one leaf, and one of the
+   node budget. *)
+let lemma spare_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : btree_map k v ka va ua za ba r) (b : btree_map k v ka va ua za ba r) : unit
+  requires valid a && valid b
+  ensures (len b.zp.deg.slot = len a.zp.deg.slot && len b.zp.cnt.slot = len a.zp.cnt.slot && len a.st.slot = 5 && len b.st.slot = 5
+           && len a.zp.deg.slot <= 4294967295 && len a.bp.ilive.slot = len a.zp.deg.slot && len b.bp.ilive.slot = len b.zp.deg.slot
+           && int b.st.slot.[3] + int a.st.slot.[4] <= int a.st.slot.[3] + int b.st.slot.[4] + 1
+           && int b.st.slot.[2] + int (if b.st.slot.[1] = 1 then 2 else (if b.st.slot.[0] < len b.zp.ht.slot then b.zp.ht.slot.[b.st.slot.[0]] else 0)) + int (Pia.Mem.BtreeGrow.pot b.zp.deg.slot b.bp.ilive.slot (len b.zp.deg.slot)) <= int a.st.slot.[2] + int (if a.st.slot.[1] = 1 then 2 else (if a.st.slot.[0] < len a.zp.ht.slot then a.zp.ht.slot.[a.st.slot.[0]] else 0)) + int (Pia.Mem.BtreeGrow.pot a.zp.deg.slot a.bp.ilive.slot (len a.zp.deg.slot)) + 1)
+          ==> headroom a <= headroom b + 1
+= spare_imp a;
+  spare_imp b
+
+(* Whether m has room for n more inserts, by a cheap test: past the first
+   free node every node is dead, so the potential is at most four for
+   each node before it. *)
+let fits (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (n : usize) : bool
+  requires valid m
+  ensures result ==> spare m n
+= pool_of m;
+  Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  Pia.Mem.BtreeInsert.stack_lens m.bp.llive.slot m.up.lstk.slot m.up.lpos.slot m.st.slot.[4] m.st.slot.[3];
+  Pia.Mem.BtreeInsert.pot_free m.zp.deg.slot m.bp.ilive.slot m.st.slot.[2] (len m.zp.deg.slot);
+  assert (Pia.Mem.BtreeGrow.pot m.zp.deg.slot m.bp.ilive.slot m.st.slot.[2] <= 4 * m.st.slot.[2]);
+  let st = m.st.slot in
+  let h : usize = if st.[1] = 1 then 2 else (if st.[0] < len m.zp.ht.slot then m.zp.ht.slot.[st.[0]] else 0) in
+  let ok = n <= 4294967296 && h <= len m.zp.deg.slot && st.[3] + n <= len m.zp.cnt.slot + st.[4] && 5 * st.[2] + h + n + 2 <= len m.zp.deg.slot in
+  (if ok then (
+     roomy_fits st.[3] (len m.zp.cnt.slot) st.[4] st.[2] h (Pia.Mem.BtreeGrow.pot m.zp.deg.slot m.bp.ilive.slot (len m.zp.deg.slot)) (len m.zp.deg.slot) n;
+     spare_imp m)
+   else ());
+  ok
+
+(* How many keys m holds from lo up to hi. *)
+let spec inside (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (lo : k) (hi : k) : usize
+  requires valid m
+  with valid, shaped
+= Pia.Mem.BtreeWalk.count_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot lo hi (len m.kp.keys.slot)
+
+(* How many keys a walk at c, stopping at hi, has still to visit. *)
+let spec ahead (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (hi : k) (c : usize) : usize
+  requires valid m
+  with valid, shaped
+= if c < len m.kp.keys.slot then Pia.Mem.BtreeWalk.count_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot m.kp.keys.slot.[c] hi (len m.kp.keys.slot) else 0
+
+(* Moves the map into pools of ni internal nodes and nl leaves, at least
+   as many as it has, keeping its entries. *)
+let resize (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (ni : usize) (nl : usize) : result unit Pia.Mem.Alloc.oom
+  requires valid m && len m.zp.deg.slot <= ni && ni <= 268435456 && len m.zp.cnt.slot <= nl && nl <= 268435456
   ensures valid m
   ensures forall (z : k). holds m z = holds (old m) z
   with valid, shaped, holds, holds_value
-= if len m.zp.deg.slot > 134217728 || len m.zp.cnt.slot > 134217728 then Err Pia.Mem.Alloc.OutOfMemory else (
-  (* Only the pool that is short doubles: the internal nodes are about a
-     seventh of the leaves, so doubling both together would keep the
-     internal pool at its first ratio to the leaves, eight times, and run
-     out of address space early. *)
-  let fl = Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3] in
-  let inner = len m.zp.cnt.slot > 0 && Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] 0 in
-  let ni = if inner then len m.zp.deg.slot else 2 * len m.zp.deg.slot in
-  let nl = if fl < len m.zp.cnt.slot then len m.zp.cnt.slot else 2 * len m.zp.cnt.slot in
+= (
   match m with
   | { kalloc = a0; valloc = b0; ualloc = u0; zalloc = z0; balloc = c0; kp = kp; vals = vals; up = up; zp = zp; bp = bp; st = st; len = n } ->
     let a : mutable ka = a0 in
@@ -2676,7 +2920,25 @@ let widen (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : ty
               give_z z zp;
               give_b c bp;
               m <- { kalloc = a; valloc = b; ualloc = u; zalloc = z; balloc = c; kp = kn; vals = vn; up = un; zp = zn; bp = bn; st = st; len = n };
-              Ok true)
+              Ok ())
+
+(* Doubles the map's pools, keeping its entries; true when it did. *)
+let widen (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) : result bool Pia.Mem.Alloc.oom
+  requires valid m
+  ensures valid m
+  ensures forall (z : k). holds m z = holds (old m) z
+  with valid, shaped, holds, holds_value
+= if len m.zp.deg.slot > 134217728 || len m.zp.cnt.slot > 134217728 then Err Pia.Mem.Alloc.OutOfMemory else (
+  (* Only the pool that is short doubles: the internal nodes are about a
+     seventh of the leaves, so doubling both together would keep the
+     internal pool at its first ratio to the leaves, eight times, and run
+     out of address space early. *)
+  let fl = Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3] in
+  let inner = len m.zp.cnt.slot > 0 && Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] 0 in
+  let ni = if inner then len m.zp.deg.slot else 2 * len m.zp.deg.slot in
+  let nl = if fl < len m.zp.cnt.slot then len m.zp.cnt.slot else 2 * len m.zp.cnt.slot in
+  resize m ni nl ?;
+  Ok true)
 
 (* Adds x with value y when the map has no key equivalent to x, and sets
    x's value to y when over; true when x is new. *)
@@ -2689,8 +2951,12 @@ let place (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : ty
                      && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
                      && ((b || over) ==> holds_value m x y)
            | Err _ -> forall (z : k). holds m z = holds (old m) z)
+  ensures spare (old m) 1 ==> (match result with
+           | Ok _ -> headroom (old m) <= headroom m + 1
+           | Err _ -> false)
   with valid, shaped, holds, holds_value
 =
+  spare_room m;
   let w : result bool Pia.Mem.Alloc.oom = if Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) then Ok false else widen m in
   let grew = w? in
   let seps = m.kp.seps.slot in
@@ -2723,6 +2989,7 @@ let place (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : ty
     assert (Pia.Mem.BtreeInsert.room deg ht cnt st.[0] (st.[1] = 1) st.[2] (Pia.Mem.BtreeInsert.picks lstk st.[4] st.[3]));
     let a = Pia.Mem.BtreeInsert.pool_put seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st lstk lpos x y over in
     (if a.0 && m.len < 18446744073709551615 then m.len <- m.len + 1 else ());
+    (if grew then () else spare_put (old m) m);
     Ok a)
   else Err Pia.Mem.Alloc.OutOfMemory
 
@@ -2737,6 +3004,9 @@ let insert (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : t
                      && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
                      && (b ==> holds_value m x y)
            | Err _ -> forall (z : k). holds m z = holds (old m) z)
+  ensures spare (old m) 1 ==> (match result with
+           | Ok _ -> headroom (old m) <= headroom m + 1
+           | Err _ -> false)
 = let b, at = place m x y false ? in
   Ok ({ at = at; found = true }, b)
 
@@ -2750,8 +3020,207 @@ let assign (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : t
                      && (forall (z : k). holds (old m) z ==> holds m z)
                      && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
            | Err _ -> forall (z : k). holds m z = holds (old m) z)
+  ensures spare (old m) 1 ==> (match result with
+           | Ok _ -> headroom (old m) <= headroom m + 1
+           | Err _ -> false)
 = let b, _ = place m x y true ? in
   Ok b
+
+
+(* Where a walk of m's keys from lo begins: the least key not below lo,
+   or the end. Every live key not below lo is at or above it. *)
+let start (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (lo : k) (hi : k) : usize
+  requires valid m
+  ensures cursor m result && (result < len m.kp.keys.slot ==> less m.kp.keys.slot.[result] lo = false)
+  ensures forall (t in 0 .. len m.kp.keys.slot). cursor m t && t < len m.kp.keys.slot && less m.kp.keys.slot.[t] lo = false ==> result < len m.kp.keys.slot && less m.kp.keys.slot.[t] m.kp.keys.slot.[result] = false
+  ensures inside m lo hi <= ahead m hi result && ahead m hi result <= inside m lo hi
+  with valid, shaped
+= Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  let c = Pia.Mem.BtreeRange.pool_ceil m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.vals.slot m.st.slot lo in
+  Pia.Mem.BtreeWalk.ceil_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot c lo hi (len m.kp.keys.slot);
+  (if c < len m.kp.keys.slot then Pia.Mem.BtreeWalk.count_mono m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot m.kp.keys.slot.[c] lo hi (len m.kp.keys.slot) else ());
+  c
+
+(* A walk step from c to the next key w visits c's key, one of those
+   still ahead of it below hi. Its own goal, so the counting facts stay
+   out of the walks' loops. *)
+let lemma ahead_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (hi : k) (c : usize) (w : usize) : unit
+  requires valid m && cursor m c && c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi && cursor m w
+  requires w < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] m.kp.keys.slot.[w]
+  requires forall (t in 0 .. len m.kp.keys.slot). cursor m t && t < len m.kp.keys.slot && less m.kp.keys.slot.[c] m.kp.keys.slot.[t] ==> w < len m.kp.keys.slot && less m.kp.keys.slot.[t] m.kp.keys.slot.[w] = false
+  ensures ahead m hi w + 1 = ahead m hi c
+= pool_of m;
+  Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  Pia.Mem.BtreeWalk.uniq_all m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot c;
+  Pia.Mem.BtreeWalk.one_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot c hi (len m.kp.keys.slot);
+  (if w < len m.kp.keys.slot then (Pia.Mem.BtreeWalk.fewer_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot c m.kp.keys.slot.[w] hi (len m.kp.keys.slot)) else ());
+  Pia.Mem.BtreeWalk.more_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot c w hi (len m.kp.keys.slot)
+
+(* How many keys m holds from lo up to hi, visiting only those. What
+   `splice` reserves room for. *)
+let count (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (lo : k) (hi : k) : usize
+  requires valid m
+  ensures result = inside m lo hi
+= pool_of m;
+  Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  let c : mutable usize = start m lo hi in
+  let n : mutable usize = 0 in
+  while c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi
+    invariant cursor m c && n + ahead m hi c = inside m lo hi && n + left m c <= len m.kp.keys.slot + 1
+    decreases left m c
+  do
+    let w = advance m c in
+    ahead_step m hi c w;
+    n <- n + 1;
+    c <- w
+  done;
+  (if c < len m.kp.keys.slot then Pia.Mem.BtreeWalk.none_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot m.kp.keys.slot.[c] hi (len m.kp.keys.slot) else ());
+  n
+
+(* What a key range's walk over a's slots has covered: every live slot
+   of a from lo up to hi below c's key, or all of them at the end, holds
+   a key b has (when has) or lacks. *)
+let spec covered (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : btree_map k v ka va ua za ba r) (b : btree_map k v ka va ua za ba r) (lo : k) (hi : k) (c : usize) (has : bool) : bool
+  requires valid a && valid b
+= forall (t in 0 .. len a.kp.keys.slot). cursor a t && t < len a.kp.keys.slot && less a.kp.keys.slot.[t] lo = false && less a.kp.keys.slot.[t] hi && (c < len a.kp.keys.slot ==> less a.kp.keys.slot.[t] a.kp.keys.slot.[c]) ==> holds b a.kp.keys.slot.[t] = has
+
+(* A walk from the least key not below lo has covered nothing yet. *)
+let lemma covered_none (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : btree_map k v ka va ua za ba r) (b : btree_map k v ka va ua za ba r) (lo : k) (hi : k) (c : usize) (has : bool) : unit
+  requires valid a && valid b && c <= len a.kp.keys.slot
+  requires forall (t in 0 .. len a.kp.keys.slot). cursor a t && t < len a.kp.keys.slot && less a.kp.keys.slot.[t] lo = false ==> c < len a.kp.keys.slot && less a.kp.keys.slot.[t] a.kp.keys.slot.[c] = false
+  ensures covered a b lo hi c has
+= ()
+
+(* A step from c to the next key w covers c's key, once b has it (or
+   lacks it) and everything equivalent to it. *)
+let lemma covered_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : btree_map k v ka va ua za ba r) (b : btree_map k v ka va ua za ba r) (lo : k) (hi : k) (c : usize) (w : usize) (has : bool) : unit
+  requires valid a && valid b && c < len a.kp.keys.slot && covered a b lo hi c has
+  requires forall (z : k). Pia.Mem.Map.equiv a.kp.keys.slot.[c] z ==> holds b z = has
+  requires forall (t in 0 .. len a.kp.keys.slot). cursor a t && t < len a.kp.keys.slot && less a.kp.keys.slot.[c] a.kp.keys.slot.[t] ==> w < len a.kp.keys.slot && less a.kp.keys.slot.[t] a.kp.keys.slot.[w] = false
+  ensures covered a b lo hi w has
+= ()
+
+(* A finished walk, at the end or at a key not below hi, covered every
+   key of a from lo up to hi. *)
+let lemma covered_all (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : btree_map k v ka va ua za ba r) (b : btree_map k v ka va ua za ba r) (lo : k) (hi : k) (c : usize) (has : bool) : unit
+  requires valid a && valid b && covered a b lo hi c has && cursor a c
+  requires c < len a.kp.keys.slot ==> less a.kp.keys.slot.[c] hi = false
+  ensures forall (z : k). holds a z && less z lo = false && less z hi ==> holds b z = has
+  with Pia.Mem.Btree.has
+= flat a;
+  holds_same b
+
+(* A walk step that spends one of the room keeps the rest. Plain
+   numbers, so the walk's counting facts stay out of it. *)
+let lemma step_room (aw : usize) (ac : usize) (h : int) : unit
+  requires 1 <= ac && aw <= ac - 1 && int ac <= h + 1
+  ensures int aw <= h
+= ()
+
+(* Moves m's entries from lo up to hi into d, which has room for them, so
+   it cannot fail: `m.[lo .. hi] ~> d` after `reserve d n ?` with n at
+   least `count m lo hi`. Where d has a key, it takes m's entry. Nothing
+   is allocated. C++: std::map::extract then insert, for each key. *)
+let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (lo : k) (hi : k) (d : inout mutable btree_map k v ka va ua za ba r) : unit
+  requires valid m && valid d && spare d (inside m lo hi)
+  ensures valid m && valid d
+  ensures forall (z : k). holds m z = (holds (old m) z && (less z lo || less z hi = false))
+  ensures forall (z : k). holds d z = (holds (old d) z || (holds (old m) z && less z lo = false && less z hi))
+= flat m;
+  flat d;
+  holds_same m;
+  holds_same d;
+  let c0 = start m lo hi in
+  spare_less d (inside m lo hi) (ahead m hi c0);
+  covered_none m d lo hi c0 true;
+  let c : mutable usize = c0 in
+  while c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi
+    invariant valid m && valid d && cursor m c && (c < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] lo = false)
+    invariant spare d (ahead m hi c) && covered m d lo hi c true
+    invariant forall (z : k). holds (old d) z ==> holds d z
+    invariant forall (z : k). holds d z ==> holds (old d) z || (holds m z && less z lo = false && less z hi)
+    decreases left m c
+  do
+    let it = item m c in
+    let x = it.key in
+    let y = it.value in
+    let w = advance m c in
+    ahead_step m hi c w;
+    assert (1 <= ahead m hi c);
+    spare_less d (ahead m hi c) 1;
+    holds_at m c x;
+    assert (ahead m hi w <= ahead m hi c - 1);
+    match assign d x y with
+    | Ok _ -> (
+        holds_same d;
+        assert (int (ahead m hi c) <= headroom d + 1);
+        step_room (ahead m hi w) (ahead m hi c) (headroom d);
+        covered_step m d lo hi c w true;
+        c <- w)
+    | Err _ -> ()
+  done;
+  covered_all m d lo hi c true;
+  holds_same d;
+  let e0 = start d lo hi in
+  covered_none d m lo hi e0 false;
+  let e : mutable usize = e0 in
+  while e < len d.kp.keys.slot && less d.kp.keys.slot.[e] hi
+    invariant valid m && valid d && cursor d e && (e < len d.kp.keys.slot ==> less d.kp.keys.slot.[e] lo = false)
+    invariant covered d m lo hi e false
+    invariant forall (z : k). holds m z ==> holds (old m) z
+    invariant forall (z : k). holds (old m) z && (less z lo || less z hi = false) ==> holds m z
+    decreases left d e
+  do
+    let x = d.kp.keys.slot.[e] in
+    let _ = erase m x in
+    holds_same m;
+    let w = advance d e in
+    covered_step d m lo hi e w false;
+    e <- w
+  done;
+  covered_all d m lo hi e false
+
+(* Makes room in m for n more inserts, growing its pools when it must, so
+   that n inserts after it cannot fail: `reserve d n ?` before
+   `m.[lo .. hi] ~> d`. *)
+let reserve (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (n : usize) : result unit Pia.Mem.Alloc.oom
+  requires valid m
+  ensures valid m
+  ensures forall (z : k). holds m z = holds (old m) z
+  ensures (match result with
+           | Ok -> spare m n
+           | Err _ -> true)
+= pool_of m;
+  if fits m n then Ok () else (
+    Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+    Pia.Mem.BtreeInsert.stack_lens m.bp.llive.slot m.up.lstk.slot m.up.lpos.slot m.st.slot.[4] m.st.slot.[3];
+    let st = m.st.slot in
+    let h : usize = if st.[1] = 1 then 2 else m.zp.ht.slot.[st.[0]] in
+    if n > 4294967296 || h > len m.zp.deg.slot then Err Pia.Mem.Alloc.OutOfMemory else (
+      let need_i = 5 * st.[2] + h + n + 2 in
+      let need_l = if st.[3] + n > len m.zp.cnt.slot + st.[4] then st.[3] + n - st.[4] else len m.zp.cnt.slot in
+      let ni = if need_i <= len m.zp.deg.slot then len m.zp.deg.slot else (if need_i < 2 * len m.zp.deg.slot then 2 * len m.zp.deg.slot else need_i) in
+      let nl = if need_l <= len m.zp.cnt.slot then len m.zp.cnt.slot else (if need_l < 2 * len m.zp.cnt.slot then 2 * len m.zp.cnt.slot else need_l) in
+      if ni > 268435456 || nl > 268435456 then Err Pia.Mem.Alloc.OutOfMemory else (
+        resize m ni nl ?;
+        if fits m n then Ok () else Err Pia.Mem.Alloc.OutOfMemory)))
+
+(* `splice m.[lo .. hi] d ?`: moves m's entries from lo up to hi into d,
+   first making room in d for them. When there is no room to be had, it
+   gives Err and neither map's keys have changed. *)
+let splice (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (lo : k) (hi : k) (d : inout mutable btree_map k v ka va ua za ba r) : result unit Pia.Mem.Alloc.oom
+  requires valid m && valid d
+  ensures valid m && valid d
+  ensures (match result with
+           | Ok -> (forall (z : k). holds m z = (holds (old m) z && (less z lo || less z hi = false)))
+                     && (forall (z : k). holds d z = (holds (old d) z || (holds (old m) z && less z lo = false && less z hi)))
+           | Err _ -> (forall (z : k). holds m z = holds (old m) z) && (forall (z : k). holds d z = holds (old d) z))
+= let n = count m lo hi in
+  reserve d n ?;
+  assert (inside m lo hi <= n && spare d n);
+  spare_less d n (inside m lo hi);
+  move m lo hi d;
+  Ok ()
 
 (* `e <- y` for `let e, inserted = insert m x y0 ?`: writes y as x's
    value in the slot insert found or made, with no second search. No key

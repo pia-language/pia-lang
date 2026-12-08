@@ -170,7 +170,16 @@ interface Posix = sig
   let map_noreserve : i32
     costs calls <= 0
     costs iterations <= 0
+  let madv_normal : i32
+    costs calls <= 0
+    costs iterations <= 0
   let madv_dontneed : i32
+    costs calls <= 0
+    costs iterations <= 0
+  let madv_release : i32
+    costs calls <= 0
+    costs iterations <= 0
+  let madv_reuse : i32
     costs calls <= 0
     costs iterations <= 0
 end

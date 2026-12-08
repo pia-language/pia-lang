@@ -1,0 +1,66 @@
+(* Fills a flat (sorted) map with n keys, erases all but ten, and
+   compacts it (#1075): an erase keeps its room for the next insert, as
+   C++'s containers do, so the key and value blocks stay as large as they
+   grew until compact gives them back. flat_compact_run_test.c measures
+   what the process is charged for at each probe. Keys go in ascending
+   and come out descending, so neither loop shifts the blocks. *)
+module FlatCompactRun : Run
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Map.Maps
+
+interface Run @abi(c) = sig
+  (** 0 when every step worked, 1 when the heaps or map could not be made, 2 when the map lost a key, 3 when compact failed. *)
+  let shrink : (n : int{10..4000000}) -> i32
+end
+
+(* Records what the process is charged for at step s. *)
+let probe (s : i32) : i32
+  ensures true
+= extern "probe"
+
+(* Two heaps, for keys and values, with sixteen 128 MiB spans in their
+   largest tier. *)
+let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (Pia.Mem.Map.flat_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) r) Pia.Mem.Alloc.oom
+  ensures (match result with
+           | Ok m -> Pia.Mem.Map.valid m
+           | Err _ -> true)
+= match Pia.Mem.Heap.make sp 0 4096 1024 256 16 with
+  | Err e -> Err e
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 1 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Err e)
+  | Ok hv ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
+  Pia.Mem.Map.with_capacity<u32, u64> km vm 1
+
+let run (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{10..4000000}) : i32 =
+  match made sp with
+  | Err _ -> 1
+  | Ok fresh ->
+    let m : mutable Pia.Mem.Map.flat_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) r = fresh in
+    for i in 0 .. n invariant Pia.Mem.Map.valid m
+    do (let k : u32 = i in let y : u64 = i in match Pia.Mem.Map.insert m k y with | Ok _ -> () | Err _ -> ())
+    done;
+    for j in 10 .. n invariant Pia.Mem.Map.valid m
+    do (let a : u32 = n in let b : u32 = j in let k : u32 = a + 9 - b in if Pia.Mem.Map.erase m k then () else ())
+    done;
+    let p0 = probe 0 in
+    let shrunk = (match Pia.Mem.Map.compact m with | Ok () -> true | Err _ -> false) in
+    let p1 = probe 1 in
+    let code : i32 = if shrunk = false then 3 else if Pia.Mem.Map.contains m 3 then 0 else 2 in
+    Pia.Mem.Map.free m;
+    code
+
+let shrink (n : int{10..4000000}) : i32 =
+  let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  run sp n

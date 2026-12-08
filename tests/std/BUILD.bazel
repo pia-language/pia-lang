@@ -79,6 +79,7 @@ filegroup(
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:capacity",
         "//lib/Pia/Mem:node_hash",
+        "//lib/Pia/Mem:node_sparse",
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Mem:rb_tree",
         "//lib/Pia/Mem:rb_link",
@@ -215,6 +216,7 @@ lit_tests(
         "//lib/Pia/Mem:Heap.pia",
         "//lib/Pia/Mem:Map.pia",
         "//lib/Pia/Mem:NodeHash.pia",
+        "//lib/Pia/Mem:NodeSparse.pia",
         "//lib/Pia/Mem:Pool.pia",
         "//lib/Pia/Mem:RbTree.pia",
         "//lib/Pia/Mem:RbLink.pia",
@@ -1018,7 +1020,14 @@ pia_binary(
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
         "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
     ],
 )
 
@@ -1049,6 +1058,39 @@ pia_binary(
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Sys:posix",
     ],
+)
+
+# A flat hash map filled, erased down to ten keys and compacted (#1075):
+# hash_compact_run_test.c checks compact gives the table back to the
+# system, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "hash_compact_run",
+    src = "Inputs/hash_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "hash_compact_run_test",
+    srcs = [
+        "hash_compact_run_test.c",
+        ":hash_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
 )
 
 sh_test(
@@ -1091,6 +1133,70 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Issue #1075: compact gives a flat (sorted) map's key and value blocks
+# back. flat_compact_run_test.c checks the process is charged for less
+# after it, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "flat_compact_run",
+    src = "Inputs/flat_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "flat_compact_run_test",
+    srcs = [
+        "flat_compact_run_test.c",
+        ":flat_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1075: compact gives a flat sparse map's table and slab back.
+# sparse_compact_run_test.c checks the process is charged for less after
+# it, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "sparse_compact_run",
+    src = "Inputs/sparse_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:sparse_hash",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "sparse_compact_run_test",
+    srcs = [
+        "sparse_compact_run_test.c",
+        ":sparse_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 pia_binary(
     name = "sparse_hash_large_run",
     src = "Inputs/sparse_hash_large_run.pia",
@@ -1104,6 +1210,7 @@ pia_binary(
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Sys:pages",
@@ -1163,6 +1270,7 @@ pia_binary(
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Sys:pages",
@@ -1202,6 +1310,7 @@ pia_binary(
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Sys:posix",
         "//lib/Pia/Mem:btree_range",
+        "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:map",
     ],
 )
@@ -1409,6 +1518,60 @@ sh_test(
     srcs = ["map_run_test.sh"],
     args = ["$(rootpath :heap_unmap_run)"],
     data = [":heap_unmap_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1069: making and closing heaps, counted in mappings from C, which
+# stay level only if close unmaps every page make mapped, on Linux's 4 KiB
+# pages as well as macOS's 16 KiB ones.
+pia_library(
+    name = "heap_cycles_run",
+    src = "Inputs/heap_cycles_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "heap_cycles_run_test",
+    srcs = [
+        "heap_cycles_run_test.c",
+        ":heap_cycles_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1074: giving a 64 MiB block back to the heap stops the process
+# being charged for it, measured from C by footprint (macOS) or resident
+# set (Linux).
+pia_library(
+    name = "heap_release_run",
+    src = "Inputs/heap_release_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "heap_release_run_test",
+    srcs = [
+        "heap_release_run_test.c",
+        ":heap_release_run",
+    ],
     target_compatible_with = PIA_TARGETS,
 )
 

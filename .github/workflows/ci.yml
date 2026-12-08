@@ -1106,6 +1106,24 @@ jobs:
           name: micro-bench-linux
           path: micro
 
+      # Peak RSS moves between runs of the same piac (#1098), so its drops
+      # lock in only when the previous nightly measured them too
+      # (`confirm` in gates.toml): ratchet.py reads that run's report.
+      - name: Download the previous nightly's compiler benchmark
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          for id in $(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=schedule&status=completed&per_page=10" \
+              --jq ".workflow_runs[] | select(.id != $RUN) | .id"); do
+            if gh run download "$id" -R "$REPO" -n compiler-bench-linux -D previous 2>/dev/null; then
+              echo "ratchet: confirming with run $id"
+              break
+            fi
+          done
+
       - name: Ratchet the baselines
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1127,6 +1145,7 @@ jobs:
           fi
           [ -f codegen/codegen-bench.json ] && set -- "$@" --codegen codegen/codegen-bench.json
           [ -f compiler/compiler-bench.json ] && set -- "$@" --compiler compiler/compiler-bench.json
+          [ -f previous/compiler-bench.json ] && set -- "$@" --confirm compiler=previous/compiler-bench.json
           [ -f micro/micro-bench.json ] && set -- "$@" --micro micro/micro-bench.json
           if [ $# -eq 0 ]; then echo "ratchet: nothing measured"; exit 0; fi
           python3 tools/bench/ratchet.py "$@" --accepts accepts.txt --write \

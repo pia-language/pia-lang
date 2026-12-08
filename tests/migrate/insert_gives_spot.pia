@@ -8,6 +8,13 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
 // RUN: cp %s %t/old.pia
 // RUN: not piac migrate --check %t/old.pia | FileCheck %s
@@ -20,12 +27,18 @@
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 import Pia.Mem.Map.Maps
 
-let added (kmem : borrowed mutable [u16]) (vmem : borrowed mutable [u8]) : result bool Pia.Mem.Alloc.oom =
-  let km : Pia.Mem.Alloc.bump u16 = { mem = kmem; used = 0 } in
-  let vm : Pia.Mem.Alloc.bump u8 = { mem = vmem; used = 0 } in
-  let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Alloc.bump u16) (Pia.Mem.Alloc.bump u8) = Pia.Mem.Map.with_capacity<u16, u8> km vm 2? in
+let added (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm
+= let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.Map.with_capacity<u16, u8> km vm 2? in
+  defer Pia.Mem.Map.free m;
   let _ = Pia.Mem.Map.insert m 1 10? in
   let a = Pia.Mem.Map.insert m 2 20? in
   let e, inserted = Pia.Mem.Map.insert m 3 30? in
@@ -34,9 +47,9 @@ let added (kmem : borrowed mutable [u16]) (vmem : borrowed mutable [u8]) : resul
 
 (* Expected: three rewrites, for a's insert, the match arm, and the one
    read in place.
-// CHECK: old.pia:30:3: [insert-gives-spot] a map's 'insert m k v' gives k's spot and whether it added k, '(e, inserted)', since ADR 0112, not that bool alone (piac migrate rewrites it)
-// CHECK: old.pia:32:54: [insert-gives-spot]
-// CHECK: old.pia:33:12: [insert-gives-spot]
+// CHECK: old.pia:43:3: [insert-gives-spot] a map's 'insert m k v' gives k's spot and whether it added k, '(e, inserted)', since ADR 0112, not that bool alone (piac migrate rewrites it)
+// CHECK: old.pia:45:54: [insert-gives-spot]
+// CHECK: old.pia:46:12: [insert-gives-spot]
 // CHECK-NOT: insert-gives-spot
 // REJECTED: error:
 // NONE-NOT: {{.}}

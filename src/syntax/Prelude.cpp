@@ -45,6 +45,13 @@ let meta operator ( | ) : prec 6.3 left = let (a) (b) => `( bor $a $b )
 let meta operator ( ^ ) : prec 6.4 left = let (a) (b) => `( bxor $a $b )
 let meta operator ( & ) : prec 6.5 left = let (a) (b) => `( band $a $b )
 
+(* `v ~> d` moves the entries of v, a key range of one container, out of
+   it and into d (ADR 0105, section 3): `m.[lo .. hi] ~> d` is
+   `move m lo hi d`. It binds looser than everything but `==>` and
+   `<==>`, so both sides are whole expressions. It cannot fail:
+   `reserve d n ?` first. *)
+let meta operator ( ~> ) : prec 1.5 left = let (a) (b) => `( move $a $b )
+
 (* The conjunction of a list of conditions, `true` when it is empty. *)
 let meta fold_and (xs : list) : expr =
   fold (let (acc) (x) => `( $acc && $x )) `( true ) xs
