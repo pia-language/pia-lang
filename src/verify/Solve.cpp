@@ -689,6 +689,7 @@ std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
     return signedDecimal(v.get_decimal_string(0), width);
   };
   std::vector<std::string> values;
+  values.reserve(answer.symbols.size());
   for (const Symbol &d : answer.symbols)
     values.push_back(value(d));
   return values;
@@ -1169,13 +1170,25 @@ z3::check_result solveLinear(const presburger::Problem &problem,
       z3::expr v =
           m.eval(ctx.int_const(("x" + std::to_string(d.column)).c_str()),
                  /*model_completion=*/true);
-      std::string n = v.get_decimal_string(0);
-      if (llvm::StringRef(n).consume_front("-"))
-        n = "(- " + n + ")";
+      std::string digits = v.get_decimal_string(0);
+      std::string n;
+      if (llvm::StringRef(digits).starts_with("-")) {
+        n += "(- ";
+        n += digits.substr(1);
+        n += ")";
+      } else {
+        n = digits;
+      }
       // FPL reads a bit-vector as its signed value; int2bv takes it
       // modulo 2^w, which is its bits.
-      if (d.width)
-        n = "((_ int2bv " + std::to_string(d.width) + ") " + n + ")";
+      if (d.width) {
+        std::string bv = "((_ int2bv ";
+        bv += std::to_string(d.width);
+        bv += ") ";
+        bv += n;
+        bv += ")";
+        n = std::move(bv);
+      }
       pins.push_back("(assert (= " + d.name + " " + n + "))");
     }
     return r;
