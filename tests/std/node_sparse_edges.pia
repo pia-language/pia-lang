@@ -1,8 +1,8 @@
 (* Importers of Pia.Mem.NodeSparse instantiate its node sparse maps and
    sets at their own types and prove those instances (ADR 0043), from the
    interface alone: a map of u16 keys and u8 values on the default heap's
-   typed allocators, filled and erased from, an erased entry's id used
-   again, an insert of a key it has, insert's and entry's spots written
+   typed allocators, filled and erased from, an erased key's store slot
+   used again, an insert of a key it has, insert's and entry's spots written
    through, take and consume, and a set. Each map takes its allocators by
    move, and `defer free` gives its leases back on every way out, an
    early `?` too.
@@ -19,6 +19,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/SparseHash.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Nodes.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/NodeSparse.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
@@ -34,6 +35,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.SparseHash.SparseHashes
+import Pia.Mem.Nodes.NodeStore
 import Pia.Mem.NodeSparse.NodeSparses
 
 
@@ -66,7 +68,7 @@ let grows (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem
   erased m;
   Ok ()
 
-(* An erased key's id is used again by the next insert. *)
+(* An insert after an erase that emptied the store works. *)
 let reused (r : region) (m : inout mutable Pia.Mem.NodeSparse.sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) : result unit Pia.Mem.Alloc.oom
   requires Pia.Mem.NodeSparse.valid m && Pia.Mem.NodeSparse.holds m 5 && Pia.Mem.NodeSparse.holds m 7 = false && Pia.Mem.NodeSparse.size m = 1
   ensures Pia.Mem.NodeSparse.valid m
@@ -142,9 +144,9 @@ let takes (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem
   Ok ()
 
 (* A set: inserts, an insert of a key it has, and an erase. *)
-let sets (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (im : moved Pia.Mem.Heap.typed u32 r) (wm : moved Pia.Mem.Heap.typed u64 r) (um : moved Pia.Mem.Heap.typed u32 r) (cm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
-  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready wm && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready cm
-= let m : mutable Pia.Mem.NodeSparse.sparse_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeSparse.with_capacity<u16> km im wm um cm 1? in
+let sets (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (wm : moved Pia.Mem.Heap.typed u64 r) (um : moved Pia.Mem.Heap.typed u32 r) (cm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready wm && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready cm
+= let m : mutable Pia.Mem.NodeSparse.sparse_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeSparse.with_capacity<u16> km vm im wm um cm 1? in
   defer Pia.Mem.NodeSparse.free m;
   let a = Pia.Mem.NodeSparse.insert m 7? in
   let b = Pia.Mem.NodeSparse.insert m 9? in
