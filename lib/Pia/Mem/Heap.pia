@@ -690,9 +690,9 @@ let take_leases (t : type) (r : region) (m : inout mutable typed t r) (n : usize
            | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
   ensures closing m <= old (closing m) + 1
   with ready, closing
-= if n > 65536 then Err Pia.Mem.Alloc.OutOfMemory
+= if n > 268435456 then Err Pia.Mem.Alloc.OutOfMemory
   else
-    (let k : int{0..65536} = n in
+    (let k : int{0..268435456} = n in
      let z : usize = k * size_of (Pia.Mem.Pool.lease t r) in
      whole k (size_of (Pia.Mem.Pool.lease t r));
      match take m.bytes z with

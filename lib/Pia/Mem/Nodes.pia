@@ -1,0 +1,1416 @@
+(* Pia.Mem.Nodes: the entry store under the node maps and sets (ADR 0092,
+   amendment of 2026-12-08, #1075). Entries never move, and an erase that
+   empties a segment gives it back to the allocators at once.
+
+   - `nodes k v ka va ia r`: entry w's key and value sit at offset
+     `w & (2^bits - 1)` of segment `w >> bits`, in two directories of
+     leases, `kd` from `ka` and `vd` from `va`. `bits` (0 to 6) is taken
+     once, when the store is made: at 0 each entry is its own segment, as
+     a C++ node is; at 6, 64 share one.
+   - `st` holds three words per segment, from `ia`: the low and high
+     halves of a mask of its free slots, and whether it is on the `opn`
+     stack. `opn` is a stack of segments that may have a free slot, and
+     `hls` a stack of holes: segments given back, whose directory entries
+     are empty leases. Both are hints, checked when popped, so the proofs
+     carry no fact about what is on them.
+   - `add` takes the lowest free slot of the segment on top of `opn`, or
+     refills a hole, or adds a segment (doubling the directories when they
+     are full); `remove` frees a slot and, when that empties its segment,
+     gives the segment's two leases back and leaves a hole.
+   - The model is `used g w`, `key g w` and `value g w`, opaque, so a
+     table's goals never see the directories or the masks. *)
+module Pia.Mem.Nodes : NodeStore
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+
+interface NodeStore = sig
+  (** Entries by id, on segments of `2^bits` entries: `kd` and `vd` are the key and value segments, `st` three words per segment (free mask low and high halves, queued), `opn` and `hls` stacks of segments that may have room and of holes. *)
+  let nodes = let (k : type) (v : type) (ka : type) (va : type) (ia : type) (r : region) => type { kalloc : ka; valloc : va; ialloc : ia; kd : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease k r) r; vd : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease v r) r; st : Pia.Mem.Pool.lease u32 r; opn : Pia.Mem.Pool.lease u32 r; hls : Pia.Mem.Pool.lease u32 r; nopen : usize; nholes : usize; held : usize; bits : int{0..6} }
+  (** The store's books, opaque: ready allocators, live directories and stacks, every segment a hole or two live leases. *)
+  let spec books : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> bool @opaque
+  (** The store is well formed: ready allocators, live directories and stacks, every segment a hole or two live leases of `2^bits` entries. *)
+  let spec ok : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> bool
+  (** Id w names an entry. *)
+  let spec used : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> (w : usize) -> bool @opaque
+    requires ok g
+  (** Entry w's key. *)
+  let spec key : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> (w : usize) -> k @opaque
+    requires ok g && used g w
+  (** Entry w's value. *)
+  let spec value : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> (w : usize) -> v @opaque
+    requires ok g && used g w
+  (** Reads entry w's key. *)
+  let get_key : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> (w : usize) -> k
+    requires ok g && used g w
+    ensures result = key g w
+  (** Reads entry w's value. *)
+  let get_value : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> (w : usize) -> v
+    requires ok g && used g w
+    ensures result = value g w
+  (** Writes entry w's value; nothing else changes. *)
+  let set_value : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (w : usize) -> (y : v) -> unit
+    requires ok g && used g w
+    ensures ok g && g.held = old g.held && g.bits = old g.bits
+    ensures used g w && value g w = y
+    ensures forall (x : usize). used g x = old (used g x)
+    ensures forall (x : usize). used g x ==> key g x = old (key g x)
+    ensures forall (x : usize). (used g x && x <> w) ==> value g x = old (value g x)
+  (** Frees id w; when that empties its segment, the segment's two leases go back to the allocators at once. *)
+  let remove : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (w : usize) -> unit
+    requires ok g && used g w
+    ensures ok g && g.held = old g.held && g.bits = old g.bits
+    ensures used g w = false
+    ensures forall (x : usize). x <> w ==> used g x = old (used g x)
+    ensures forall (x : usize). used g x ==> (key g x = old (key g x) && value g x = old (value g x))
+  (** Stores x and y under a free id and returns it; every other entry stays. OutOfMemory changes no entry. *)
+  let store : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (x : k) -> (y : v) -> result usize Pia.Mem.Alloc.oom
+    requires ok g
+    ensures ok g && g.bits = old g.bits
+    ensures (match result with | Ok w -> w < 4294967296 && used g w && key g w = x && value g w = y | Err _ -> true)
+    ensures forall (z : usize). old (used g z) ==> (used g z && key g z = old (key g z) && value g z = old (value g z) && (match result with | Ok w -> z <> w | Err _ -> true))
+    ensures forall (z : usize). used g z ==> (old (used g z) || (match result with | Ok w -> z = w | Err _ -> false))
+  (** Closes the three allocators. *)
+  let close_all : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (a : moved ka) -> (c : moved va) -> (d : moved ia) -> unit
+    requires ready a && ready c && ready d
+  (** An empty store over the three allocators, taken by move, with segments of `2^bits` entries; they are closed when that fails. *)
+  let make : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (km : moved ka) -> (vm : moved va) -> (im : moved ia) -> (bits : int{0..6}) -> result (nodes k v ka va ia r) Pia.Mem.Alloc.oom
+    requires ready km && ready vm && ready im
+    ensures (match result with | Ok g -> ok g && g.bits = bits && (forall (w : usize). used g w = false) | Err _ -> true)
+  (** Gives every segment, directory and stack back and returns the allocators, ready. *)
+  let reclaim : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : moved nodes k v ka va ia r) -> borrowed(r) (ka, va, ia)
+    requires ok g
+    ensures ready result.0 && ready result.1 && ready result.2
+  (** Gives everything back and closes the allocators. *)
+  let free : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : moved nodes k v ka va ia r) -> unit
+    requires ok g
+  (** full, in code. *)
+  let full_mask : (b : int{0..6}) -> u64
+    ensures result = full b
+  (** Segment j's free mask. *)
+  let spec mask_at : (st : [u32]) -> (j : usize) -> u64
+    requires 3 * j + 2 < len st
+  (** Below held, a segment is a hole (two empty leases) or live (two leases of span entries, live in their allocators, apart from the directories, with a free mask inside full); above, a hole. *)
+  let spec seg_ok : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> (j : usize) -> bool
+    requires j < len g.kd.slot && j < len g.vd.slot && 3 * j + 2 < len g.st.slot
+  (** Element w's segment and offset; opaque so frames never see the bits. *)
+  let spec seg : (b : int{0..6}) -> (w : usize) -> usize @opaque
+  (** off *)
+  let spec off : (b : int{0..6}) -> (w : usize) -> usize @opaque
+  (** pos *)
+  let lemma pos : (b : int{0..6}) -> (w : usize) -> unit
+    ensures seg b w = w >> b && off b w = w & ((1 << b) - 1)
+  (** Two ids with the same segment and offset are the same id. *)
+  let lemma apart : (b : int{0..6}) -> (w : usize) -> unit
+    ensures forall (x : usize). x <> w ==> (seg b x <> seg b w || off b x <> off b w)
+  (** An id below h segments is in one of them, at an offset inside it. *)
+  let lemma inside : (b : int{0..6}) -> (h : usize) -> unit
+    requires h <= 67108864
+    ensures forall (x : usize). x < h << b ==> (seg b x < h && off b x < 1 << b)
+  (** Gives every live segment back. *)
+  let drain : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> unit
+    requires ok g
+    ensures ok g && g.held = old g.held && len g.kd.slot = old (len g.kd.slot)
+    ensures forall (j in 0 .. len g.kd.slot). len g.kd.slot.[j].slot = 0
+  (** Fills the lowest free slot of live segment s with x and y and returns its id, which was free; every other id keeps its entry. *)
+  let claim : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (s : usize) -> (x : k) -> (y : v) -> usize
+    requires ok g && roomy g s
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+    ensures result < cap g && old (used g result) = false
+    ensures used g result && key g result = x && value g result = y
+    ensures forall (w : usize). w <> result ==> used g w = old (used g w)
+    ensures forall (w : usize). (w <> result && used g w) ==> (key g w = old (key g w) && value g w = old (value g w))
+  (** A live segment's two leases hold span entries each. *)
+  let lemma shapes : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> unit
+    requires ok g
+    ensures g.held <= len g.kd.slot && g.held <= 67108864 && len g.vd.slot = len g.kd.slot && len g.st.slot = 3 * len g.kd.slot
+    ensures g.held << g.bits <= 4294967296 && cap g <= 4294967296
+    ensures forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot > 0 ==> (len g.kd.slot.[h].slot = 1 << g.bits && len g.vd.slot.[h].slot = 1 << g.bits)
+  (** Puts segment s on the open stack, unless it is there or the stack is full; the model does not change. *)
+  let push_open : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (s : usize) -> unit
+    requires ok g && s < g.held
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nholes = old g.nholes
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures forall (j : usize). roomy g j = old (roomy g j)
+  (** Puts hole s on the holes stack, unless the stack is full. *)
+  let push_hole : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (s : usize) -> unit
+    requires ok g && s < g.held
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures forall (j : usize). roomy g j = old (roomy g j)
+  (** vacate, for a segment with every slot free: the model stays. *)
+  let vacate_free : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (j : usize) -> unit
+    requires ok g && empty_seg g j
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  (** Segment w's number, which is below held, for a used id. *)
+  let seg_of : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> (w : usize) -> usize
+    requires ok g && used g w
+    ensures result < g.held && result = seg g.bits w
+  (** Segment s's free mask. *)
+  let seg_mask : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> (s : usize) -> u64
+    requires ok g && s < g.held
+    ensures s < len g.kd.slot && 3 * s + 2 < len g.st.slot && result = mask_at g.st.slot s
+  (** Whether segment s is live. *)
+  let seg_live : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> (s : usize) -> bool
+    requires ok g && s < g.held
+    ensures s < len g.kd.slot && result = (len g.kd.slot.[s].slot > 0)
+  (** Sets id w's free bit; its segment stays live, and no other id changes. *)
+  let free_slot : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (w : usize) -> unit
+    requires ok g && used g w
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+    ensures used g w = false
+    ensures forall (x : usize). x <> w ==> used g x = old (used g x)
+    ensures forall (x : usize). used g x ==> (key g x = old (key g x) && value g x = old (value g x))
+  (** A live segment whose mask is full is empty. *)
+  let lemma empty_at : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> (s : usize) -> unit
+    requires ok g && s < g.held && s < len g.kd.slot && 3 * s + 2 < len g.st.slot && len g.kd.slot.[s].slot > 0 && mask_at g.st.slot s = full g.bits
+    ensures empty_seg g s
+
+  (** Entries in a segment of b bits. *)
+  let spec span : (b : int{0..6}) -> usize
+  (** The mask with a bit for each of a segment's slots. *)
+  let spec full : (b : int{0..6}) -> u64
+  (** The ids the store can name: every slot of every segment below held. *)
+  let spec cap : (k : type) -> (v : type) -> (ka : type) -> (va : type) -> (ia : type) -> (r : region) -> (g : nodes k v ka va ia r) -> usize
+    requires g.held <= 67108864
+  (** Segment s, offset o is id (s << b) | o. *)
+  let lemma compose : (b : int{0..6}) -> (s : usize) -> (o : usize) -> unit
+    requires s <= 67108864 && o < 1 << b
+    ensures seg b ((s << b) | o) = s && off b ((s << b) | o) = o
+  (** Gives live segment j back to the allocators, leaving a hole; no other segment, mask or entry changes. *)
+  let vacate : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (j : usize) -> unit
+    requires ok g && j < g.held && len g.kd.slot.[j].slot > 0
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+    ensures len g.kd.slot = old (len g.kd.slot) && len g.kd.slot.[j].slot = 0
+    ensures g.st.slot = old g.st.slot && g.opn.slot = old g.opn.slot && g.hls.slot = old g.hls.slot
+    ensures len g.vd.slot = old (len g.vd.slot) && len g.vd.slot.[j].slot = 0 && len g.st.slot = old (len g.st.slot)
+    ensures len g.st.slot = 3 * len g.kd.slot && (forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at (old g.st.slot) h)
+    ensures forall (h in 0 .. len g.kd.slot). h <> j ==> (len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o])))
+    ensures forall (h in 0 .. len g.vd.slot). h <> j ==> (len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o])))
+    ensures blocks g.kalloc = Pia.Mem.Blocks.Blocks.give (old (blocks g.kalloc)) (old g.kd.slot.[j].i) && blocks g.valloc = Pia.Mem.Blocks.Blocks.give (old (blocks g.valloc)) (old g.vd.slot.[j].i)
+  (** Segment j's free mask, from its two words. *)
+  let get_mask : (st : [u32]) -> (j : usize) -> u64
+    requires 3 * j + 2 < len st
+    ensures result = mask_at st j
+  (** Sets segment j's free mask; every other word of st stays. *)
+  let set_mask : (st : borrowed inout mutable [u32]) -> (j : usize) -> (m : u64) -> unit
+    requires 3 * j + 2 < len st
+    ensures len st = old (len st) && mask_at st j = m
+    ensures forall (i in 0 .. len st). (i <> 3 * j && i <> 3 * j + 1) ==> st.[i] = old (st.[i])
+  (** Every segment's mask but j's is as it was. *)
+  let lemma masks_kept : (st0 : [u32]) -> (st : [u32]) -> (j : usize) -> unit
+    requires len st = len st0
+    requires forall (i in 0 .. len st). (i <> 3 * j && i <> 3 * j + 1) ==> st.[i] = st0.[i]
+    ensures forall (h : usize). (h <> j && 3 * h + 2 < len st) ==> mask_at st h = mask_at st0 h
+  (** Segment s is live and has a free slot. *)
+  let spec roomy : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> (s : usize) -> bool @opaque
+    requires ok g
+  (** Changing only segment s's queued word keeps every mask. *)
+  let lemma queue_kept : (st0 : [u32]) -> (st : [u32]) -> (s : usize) -> unit
+    requires len st = len st0
+    requires forall (i in 0 .. len st). i <> 3 * s + 2 ==> st.[i] = st0.[i]
+    ensures forall (h : usize). 3 * h + 2 < len st ==> mask_at st h = mask_at st0 h
+  (** The model reads only the segments and the masks: when g has g0's segments and masks, it has g0's entries and room. *)
+  let lemma model_kept : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> unit
+    requires ok g0 && ok g && g.held = g0.held && g.bits = g0.bits && g.held <= len g.kd.slot && g.held <= 67108864
+    requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g.kd.slot && len g0.vd.slot = len g.kd.slot && len g.st.slot = len g0.st.slot
+    requires forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = g0.kd.slot.[h].slot.[o])
+    requires forall (h in 0 .. len g.vd.slot). len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = g0.vd.slot.[h].slot.[o])
+    requires forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at g0.st.slot h
+    requires forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot > 0 ==> (len g.kd.slot.[h].slot = 1 << g.bits && len g.vd.slot.[h].slot = 1 << g.bits)
+    ensures forall (w : usize). used g w = used g0 w
+    ensures forall (w : usize). used g w ==> key g w = key g0 w
+    ensures forall (w : usize). used g w ==> value g w = value g0 w
+    ensures forall (j : usize). roomy g j = roomy g0 j
+  (** Emptying segment j, every slot of which is free, keeps the model. *)
+  let lemma model_vacated : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> (j : usize) -> unit
+    requires ok g0 && ok g && g.held = g0.held && g.bits = g0.bits && g.held <= len g.kd.slot && g.held <= 67108864 && j < g.held
+    requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g.kd.slot && len g0.vd.slot = len g.kd.slot && len g.st.slot = len g0.st.slot && len g.st.slot = 3 * len g.kd.slot
+    requires mask_at g0.st.slot j = full g.bits && len g.kd.slot.[j].slot = 0
+    requires forall (h in 0 .. len g.kd.slot). h <> j ==> (len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = g0.kd.slot.[h].slot.[o]))
+    requires forall (h in 0 .. len g.vd.slot). h <> j ==> (len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = g0.vd.slot.[h].slot.[o]))
+    requires forall (h in 0 .. len g.kd.slot). h <> j ==> mask_at g.st.slot h = mask_at g0.st.slot h
+    requires forall (h in 0 .. len g.kd.slot). len g0.kd.slot.[h].slot > 0 ==> (len g0.kd.slot.[h].slot = 1 << g.bits && len g0.vd.slot.[h].slot = 1 << g.bits)
+    ensures forall (w : usize). used g w = used g0 w
+    ensures forall (w : usize). used g w ==> key g w = key g0 w
+    ensures forall (w : usize). used g w ==> value g w = value g0 w
+  (** Segment j is live and every slot of it is free. *)
+  let spec empty_seg : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> (j : usize) -> bool @opaque
+    requires ok g
+  (** Takes a segment into hole j, every slot free, so it has room; or OutOfMemory with nothing changed. The model does not change. *)
+  let refill : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (j : usize) -> result unit Pia.Mem.Alloc.oom
+    requires ok g && j < g.held && len g.kd.slot.[j].slot = 0
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures (match result with | Ok () -> roomy g j | Err _ -> true)
+  (** Adds a segment with every slot free and returns its number; or OutOfMemory with the model unchanged. *)
+  let grow : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result usize Pia.Mem.Alloc.oom
+    requires ok g
+    ensures ok g && g.bits = old g.bits
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures (match result with | Ok s -> roomy g s | Err _ -> true)
+  (** The open stack's top segment, if the stack has one. *)
+  let top_open : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> usize
+    requires ok g && g.nopen > 0
+  (** Whether segment s has room. *)
+  let has_room : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> (s : usize) -> bool
+    requires ok g
+    ensures result = roomy g s
+  (** Drops the open stack's top segment, marking it not queued. *)
+  let pop_open : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> unit
+    requires ok g && g.nopen > 0
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nholes = old g.nholes && g.nopen = old g.nopen - 1
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures forall (j : usize). roomy g j = old (roomy g j)
+  (** Takes the holes stack's top segment off it. *)
+  let pop_hole : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> usize
+    requires ok g && g.nholes > 0
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes - 1
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures forall (j : usize). roomy g j = old (roomy g j)
+  (** Whether segment s, below held, is a hole. *)
+  let is_hole : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> (s : usize) -> bool
+    requires ok g && s < g.held
+    ensures s < len g.kd.slot && result = (len g.kd.slot.[s].slot = 0)
+
+  (** Gives entry h of directory d back to m. `borrowed(d)` on m and `len ... >= 0`: #961 and #962, as in Pia.Mem.Segments.give_seg. *)
+  let give_seg : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : borrowed(d) inout mutable a) -> (@keeps d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (h : usize) -> unit
+    requires ready m && h < len d.slot && len d.slot.[h].slot >= 0
+    requires d.slot.[h].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) d.slot.[h].i
+    ensures ready m && owner m = old (owner m)
+    ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) (old d.slot.[h].i)
+    ensures len d.slot = old (len d.slot) && len d.slot.[h].slot = 0 && d.i = old d.i && d.owner = old d.owner
+    ensures forall (j in 0 .. len d.slot). j <> h ==> (d.slot.[j].i = old d.slot.[j].i && d.slot.[j].owner = old d.slot.[j].owner && len d.slot.[j].slot = old (len d.slot.[j].slot))
+    ensures forall (j in 0 .. len d.slot). j <> h ==> (forall (o in 0 .. len d.slot.[j].slot). d.slot.[j].slot.[o] = old (d.slot.[j].slot.[o]))
+  (** books survives giving live segment j back: g is g0 with segment j's two leases emptied and given back to their allocators. *)
+  let lemma vacated : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> (j : usize) -> unit
+    requires books g0 && j < g0.held && len g0.kd.slot.[j].slot > 0
+    requires g.held = g0.held && g.bits = g0.bits && g.nopen = g0.nopen && g.nholes = g0.nholes
+    requires g.kd.i = g0.kd.i && g.kd.owner = g0.kd.owner && g.vd.i = g0.vd.i && g.vd.owner = g0.vd.owner
+    requires g.st.i = g0.st.i && g.st.owner = g0.st.owner && g.opn.i = g0.opn.i && g.opn.owner = g0.opn.owner && g.hls.i = g0.hls.i && g.hls.owner = g0.hls.owner
+    requires g.st.slot = g0.st.slot && len g.opn.slot = len g0.opn.slot && len g.hls.slot = len g0.hls.slot
+    requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g0.vd.slot
+    requires len g.kd.slot.[j].slot = 0 && len g.vd.slot.[j].slot = 0
+    requires forall (h in 0 .. len g.kd.slot). h <> j ==> (g.kd.slot.[h].i = g0.kd.slot.[h].i && g.kd.slot.[h].owner = g0.kd.slot.[h].owner && len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot)
+    requires forall (h in 0 .. len g.vd.slot). h <> j ==> (g.vd.slot.[h].i = g0.vd.slot.[h].i && g.vd.slot.[h].owner = g0.vd.slot.[h].owner && len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot)
+    requires ready g.kalloc && owner g.kalloc = owner g0.kalloc && blocks g.kalloc = Pia.Mem.Blocks.Blocks.give (blocks g0.kalloc) g0.kd.slot.[j].i
+    requires ready g.valloc && owner g.valloc = owner g0.valloc && blocks g.valloc = Pia.Mem.Blocks.Blocks.give (blocks g0.valloc) g0.vd.slot.[j].i
+    requires ready g.ialloc && owner g.ialloc = owner g0.ialloc && blocks g.ialloc = blocks g0.ialloc
+    ensures books g
+  (** Takes a segment into hole j, every slot free; or OutOfMemory with nothing changed. The books' half of refill. *)
+  let install : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (j : usize) -> result unit Pia.Mem.Alloc.oom
+    requires ok g && j < g.held && len g.kd.slot.[j].slot = 0
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+    ensures len g.kd.slot = old (len g.kd.slot) && len g.vd.slot = old (len g.vd.slot) && len g.st.slot = old (len g.st.slot)
+    ensures forall (h in 0 .. len g.kd.slot). h <> j ==> (len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o])))
+    ensures forall (h in 0 .. len g.vd.slot). h <> j ==> (len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o])))
+    ensures (match result with
+             | Ok () -> len g.kd.slot.[j].slot > 0 && mask_at g.st.slot j = full g.bits && (forall (h in 0 .. len g.kd.slot). h <> j ==> mask_at g.st.slot h = mask_at (old g.st.slot) h)
+             | Err _ -> len g.kd.slot.[j].slot = 0 && len g.vd.slot.[j].slot = 0 && (forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at (old g.st.slot) h)
+                        && (forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o])))
+                        && (forall (h in 0 .. len g.vd.slot). len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o]))))
+  (** A live segment with a nonzero mask has room. *)
+  let lemma roomy_at : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : nodes k v ka va ia r) -> (s : usize) -> unit
+    requires ok g && s < g.held && s < len g.kd.slot && 3 * s + 2 < len g.st.slot && len g.kd.slot.[s].slot > 0 && mask_at g.st.slot s = full g.bits
+    ensures roomy g s
+  (** Moves the store to directories and stacks twice as long, giving the old ones back; or OutOfMemory with nothing changed. *)
+  let widen : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result unit Pia.Mem.Alloc.oom
+    requires ok g
+    ensures ok g && g.held = old g.held && g.bits = old g.bits
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
+    ensures forall (j : usize). roomy g j = old (roomy g j)
+  (** One more segment below held, a hole; or OutOfMemory when the ids would pass 2^32 or the directories cannot double. *)
+  let bump : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (s : usize) -> unit
+    requires ok g && s = g.held && g.held < len g.kd.slot && (g.held + 1) << g.bits <= 4294967296
+    ensures ok g && g.held = old g.held + 1 && g.bits = old g.bits && s < len g.kd.slot && len g.kd.slot.[s].slot = 0
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+
+  (** books survives filling hole j: g is g0 with segment j's two leases new blocks of span entries, taken from the allocators, and its mask full. *)
+  let lemma installed : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> (j : usize) -> unit
+    requires books g0 && j < g0.held && len g0.kd.slot.[j].slot = 0
+    requires g.held = g0.held && g.bits = g0.bits && g.nopen = g0.nopen && g.nholes = g0.nholes
+    requires g.kd.i = g0.kd.i && g.kd.owner = g0.kd.owner && g.vd.i = g0.vd.i && g.vd.owner = g0.vd.owner
+    requires g.st.i = g0.st.i && g.st.owner = g0.st.owner && g.opn.i = g0.opn.i && g.opn.owner = g0.opn.owner && g.hls.i = g0.hls.i && g.hls.owner = g0.hls.owner
+    requires len g.st.slot = len g0.st.slot && len g.opn.slot = len g0.opn.slot && len g.hls.slot = len g0.hls.slot
+    requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g0.vd.slot && len g.st.slot = 3 * len g.kd.slot && len g0.st.slot = 3 * len g.kd.slot && j < len g.kd.slot
+    requires forall (h in 0 .. len g.kd.slot). h <> j ==> mask_at g.st.slot h = mask_at g0.st.slot h
+    requires mask_at g.st.slot j = full g.bits
+    requires len g.kd.slot.[j].slot = 1 << g.bits && len g.vd.slot.[j].slot = 1 << g.bits
+    requires g.kd.slot.[j].owner = owner g.kalloc && g.vd.slot.[j].owner = owner g.valloc
+    requires forall (h in 0 .. len g.kd.slot). h <> j ==> (g.kd.slot.[h].i = g0.kd.slot.[h].i && g.kd.slot.[h].owner = g0.kd.slot.[h].owner && len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot)
+    requires forall (h in 0 .. len g.vd.slot). h <> j ==> (g.vd.slot.[h].i = g0.vd.slot.[h].i && g.vd.slot.[h].owner = g0.vd.slot.[h].owner && len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot)
+    requires ready g.kalloc && owner g.kalloc = owner g0.kalloc && Pia.Mem.Blocks.Blocks.live (blocks g0.kalloc) g.kd.slot.[j].i = false && blocks g.kalloc = Pia.Mem.Blocks.Blocks.take (blocks g0.kalloc) g.kd.slot.[j].i
+    requires ready g.valloc && owner g.valloc = owner g0.valloc && Pia.Mem.Blocks.Blocks.live (blocks g0.valloc) g.vd.slot.[j].i = false && blocks g.valloc = Pia.Mem.Blocks.Blocks.take (blocks g0.valloc) g.vd.slot.[j].i
+    requires ready g.ialloc && owner g.ialloc = owner g0.ialloc && blocks g.ialloc = blocks g0.ialloc
+    ensures books g
+  (** The model reads only the first held segments and their masks. *)
+  let lemma model_moved : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> unit
+    requires ok g0 && ok g && g.held = g0.held && g.bits = g0.bits && g.held <= 67108864
+    requires g.held <= len g.kd.slot && g.held <= len g0.kd.slot && g.held <= len g.vd.slot && g.held <= len g0.vd.slot
+    requires 3 * g.held <= len g.st.slot && 3 * g.held <= len g0.st.slot
+    requires forall (h in 0 .. g.held). len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = g0.kd.slot.[h].slot.[o])
+    requires forall (h in 0 .. g.held). len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = g0.vd.slot.[h].slot.[o])
+    requires forall (h in 0 .. g.held). mask_at g.st.slot h = mask_at g0.st.slot h
+    requires forall (h in 0 .. g.held). len g.kd.slot.[h].slot > 0 ==> (len g.kd.slot.[h].slot = 1 << g.bits && len g.vd.slot.[h].slot = 1 << g.bits)
+    ensures forall (w : usize). used g w = used g0 w
+    ensures forall (w : usize). used g w ==> key g w = key g0 w
+    ensures forall (w : usize). used g w ==> value g w = value g0 w
+    ensures forall (j : usize). roomy g j = roomy g0 j
+  (** Moves the store to directories and stacks twice as long, giving the old ones back; or OutOfMemory with nothing changed. *)
+  let widen_books : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result unit Pia.Mem.Alloc.oom
+    requires ok g && g.held <= len g.kd.slot && 3 * len g.kd.slot = len g.st.slot && len g.vd.slot = len g.kd.slot
+    ensures ok g && g.held = old g.held && g.bits = old g.bits
+    ensures g.held <= len g.kd.slot && g.held <= len g.vd.slot && 3 * g.held <= len g.st.slot
+    ensures forall (h in 0 .. g.held). len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o]))
+    ensures forall (h in 0 .. g.held). len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o]))
+    ensures forall (h in 0 .. g.held). mask_at g.st.slot h = mask_at (old g.st.slot) h
+    ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
+  (** Adding a hole past the last segment keeps the model: g is g0 with held one more, every old segment as it was, and the new one a hole. *)
+  let lemma model_bumped : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> unit
+    requires ok g0 && ok g && g.held = g0.held + 1 && g.bits = g0.bits && g.held <= 67108864
+    requires g.held <= len g.kd.slot && g.held <= len g0.kd.slot && len g.vd.slot = len g.kd.slot && len g0.vd.slot = len g0.kd.slot
+    requires 3 * g.held <= len g.st.slot && 3 * g.held <= len g0.st.slot
+    requires len g.kd.slot.[g0.held].slot = 0
+    requires forall (h in 0 .. g0.held). len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = g0.kd.slot.[h].slot.[o])
+    requires forall (h in 0 .. g0.held). len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = g0.vd.slot.[h].slot.[o])
+    requires forall (h in 0 .. g0.held). mask_at g.st.slot h = mask_at g0.st.slot h
+    requires forall (h in 0 .. g.held). len g.kd.slot.[h].slot > 0 ==> (len g.kd.slot.[h].slot = 1 << g.bits && len g.vd.slot.[h].slot = 1 << g.bits)
+    ensures forall (w : usize). used g w = used g0 w
+    ensures forall (w : usize). used g w ==> key g w = key g0 w
+    ensures forall (w : usize). used g w ==> value g w = value g0 w
+  (** held one more; the books' half of bump. *)
+  let stepped : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> unit
+    requires ok g && g.held < len g.kd.slot && (g.held + 1) << g.bits <= 4294967296
+    ensures ok g && g.held = old g.held + 1 && g.bits = old g.bits && len g.kd.slot.[old g.held].slot = 0
+    ensures len g.kd.slot = old (len g.kd.slot) && len g.vd.slot = old (len g.vd.slot) && len g.st.slot = old (len g.st.slot)
+    ensures forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o]))
+    ensures forall (h in 0 .. len g.vd.slot). len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o]))
+    ensures g.st.slot = old g.st.slot && (forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at (old g.st.slot) h)
+
+  (** An id past h segments but below h + 1 is in segment h. *)
+  let lemma last_seg : (b : int{0..6}) -> (h : usize) -> unit
+    requires h < 67108864
+    ensures forall (x : usize). (x < (h + 1) << b && x >= h << b) ==> seg b x = h
+  (** Moves the first n leases of src into dst's empty entries, leaving src's empty; as Pia.Mem.Segments.move_all. *)
+  let move_all : (t : type) -> (r : region) -> (dst : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (src : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (n : usize) -> unit
+    requires n <= len src.slot && n <= len dst.slot
+    requires forall (j in 0 .. len dst.slot). len dst.slot.[j].slot = 0
+    requires forall (j in 0 .. len src.slot). len src.slot.[j].slot >= 0
+    ensures len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+    ensures len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
+    ensures forall (j in 0 .. len dst.slot). (if j < n then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
+    ensures forall (j in 0 .. n). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+    ensures forall (j in 0 .. n). len src.slot.[j].slot = 0
+  (** Copies the first n words of src into dst. *)
+  let copy_words : (dst : borrowed inout mutable [u32]) -> (src : [u32]) -> (n : usize) -> unit
+    requires n <= len src && n <= len dst
+    ensures len dst = old (len dst)
+    ensures forall (i in 0 .. n). dst.[i] = src.[i]
+  (** books survives moving to directories and stacks twice as long: g has g0's segments, masks and counts, new books live in the allocators, and the old books given back. *)
+  let lemma widened : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> unit
+    requires books g0 && len g0.kd.slot <= 33554432
+    requires g.held = g0.held && g.bits = g0.bits && g.nopen = g0.nopen && g.nholes = g0.nholes
+    requires len g.kd.slot = 2 * len g0.kd.slot && len g.vd.slot = len g.kd.slot && len g.st.slot = 3 * len g.kd.slot && len g.opn.slot = len g.kd.slot && len g.hls.slot = len g.kd.slot
+    requires ready g.kalloc && ready g.valloc && ready g.ialloc
+    requires owner g.kalloc = owner g0.kalloc && owner g.valloc = owner g0.valloc
+    requires g.kd.owner = owner g.kalloc && g.vd.owner = owner g.valloc && g.st.owner = owner g.ialloc && g.opn.owner = owner g.ialloc && g.hls.owner = owner g.ialloc
+    requires Pia.Mem.Blocks.Blocks.live (blocks g0.kalloc) g.kd.i = false && Pia.Mem.Blocks.Blocks.live (blocks g0.valloc) g.vd.i = false
+    requires forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.kalloc) c = (c = g.kd.i || (c <> g0.kd.i && Pia.Mem.Blocks.Blocks.live (blocks g0.kalloc) c))
+    requires forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.valloc) c = (c = g.vd.i || (c <> g0.vd.i && Pia.Mem.Blocks.Blocks.live (blocks g0.valloc) c))
+    requires Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) g.st.i && Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) g.opn.i && Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) g.hls.i
+    requires g.st.i <> g.opn.i && g.st.i <> g.hls.i && g.opn.i <> g.hls.i
+    requires forall (h in 0 .. len g0.kd.slot). g.kd.slot.[h].i = g0.kd.slot.[h].i && g.kd.slot.[h].owner = g0.kd.slot.[h].owner && len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot
+    requires forall (h in 0 .. len g0.vd.slot). g.vd.slot.[h].i = g0.vd.slot.[h].i && g.vd.slot.[h].owner = g0.vd.slot.[h].owner && len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot
+    requires forall (h in len g0.kd.slot .. len g.kd.slot). len g.kd.slot.[h].slot = 0 && len g.vd.slot.[h].slot = 0
+    requires forall (h in 0 .. len g0.kd.slot). mask_at g.st.slot h = mask_at g0.st.slot h
+    ensures books g
+  (** books holds again when only the allocators changed, each still ready, with the same owner and the same blocks live. *)
+  let lemma restored : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g0 : nodes k v ka va ia r) -> (g : nodes k v ka va ia r) -> unit
+    requires books g0
+    requires g.held = g0.held && g.bits = g0.bits && g.nopen = g0.nopen && g.nholes = g0.nholes
+    requires g.kd.i = g0.kd.i && g.kd.owner = g0.kd.owner && g.vd.i = g0.vd.i && g.vd.owner = g0.vd.owner
+    requires g.st.i = g0.st.i && g.st.owner = g0.st.owner && g.opn.i = g0.opn.i && g.opn.owner = g0.opn.owner && g.hls.i = g0.hls.i && g.hls.owner = g0.hls.owner
+    requires len g.st.slot = len g0.st.slot && len g.opn.slot = len g0.opn.slot && len g.hls.slot = len g0.hls.slot
+    requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g0.vd.slot
+    requires forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at g0.st.slot h
+    requires forall (h in 0 .. len g.kd.slot). g.kd.slot.[h].i = g0.kd.slot.[h].i && g.kd.slot.[h].owner = g0.kd.slot.[h].owner && len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot
+    requires forall (h in 0 .. len g.vd.slot). g.vd.slot.[h].i = g0.vd.slot.[h].i && g.vd.slot.[h].owner = g0.vd.slot.[h].owner && len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot
+    requires ready g.kalloc && owner g.kalloc = owner g0.kalloc && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.kalloc) c = Pia.Mem.Blocks.Blocks.live (blocks g0.kalloc) c)
+    requires ready g.valloc && owner g.valloc = owner g0.valloc && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.valloc) c = Pia.Mem.Blocks.Blocks.live (blocks g0.valloc) c)
+    requires ready g.ialloc && owner g.ialloc = owner g0.ialloc && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) c = Pia.Mem.Blocks.Blocks.live (blocks g0.ialloc) c)
+    ensures books g
+
+  (** A segment with room: the top of the open stack once segments without room are dropped, else a hole refilled, else a new segment. *)
+  let pick : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result usize Pia.Mem.Alloc.oom
+    requires ok g
+    ensures ok g && g.bits = old g.bits
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures (match result with | Ok s -> roomy g s | Err _ -> true)
+
+  (** The hole on top of the hole stack. *)
+  let top_hole : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> usize
+    requires ok g && g.nholes > 0
+  (** s is no hole any more, so popping it changes nothing. *)
+  let stale_hole : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> (s : usize) -> bool
+    requires ok g
+
+end
+
+let nodes = let (k : type) (v : type) (ka : type) (va : type) (ia : type) (r : region) => type { kalloc : ka; valloc : va; ialloc : ia; kd : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease k r) r; vd : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease v r) r; st : Pia.Mem.Pool.lease u32 r; opn : Pia.Mem.Pool.lease u32 r; hls : Pia.Mem.Pool.lease u32 r; nopen : usize; nholes : usize; held : usize; bits : int{0..6} }
+
+(* Entries in a segment of b bits. *)
+let spec span (b : int{0..6}) : usize = 1 << b
+
+(* The mask with a bit for each of a segment's slots. *)
+let spec full (b : int{0..6}) : u64 = if b = 6 then 18446744073709551615 else (1 << (1 << b)) - 1
+
+(* full, in code. *)
+let full_mask (b : int{0..6}) : u64
+  ensures result = full b
+= if b = 6 then 18446744073709551615 else (1 << (1 << b)) - 1
+
+(* Segment j's free mask. *)
+let spec mask_at (st : [u32]) (j : usize) : u64
+  requires 3 * j + 2 < len st
+= let lo : u64 = st.[3 * j] in
+  let hi : u64 = st.[3 * j + 1] in
+  (lo | (hi << 32))
+
+(* Segment j is live: both its leases hold a segment. *)
+let spec live_seg (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) (j : usize) : bool
+  requires j < len g.kd.slot && j < len g.vd.slot
+= len g.kd.slot.[j].slot > 0
+
+(* Below held, a segment is a hole (two empty leases) or live (two leases
+   of span entries, live in their allocators, apart from the directories,
+   with a free mask inside full); above, a hole. *)
+let spec seg_ok (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) (j : usize) : bool
+  requires j < len g.kd.slot && j < len g.vd.slot && 3 * j + 2 < len g.st.slot
+= if j < g.held && len g.kd.slot.[j].slot > 0 then
+    len g.kd.slot.[j].slot = span g.bits && len g.vd.slot.[j].slot = span g.bits
+    && g.kd.slot.[j].owner = owner g.kalloc && Pia.Mem.Blocks.Blocks.live (blocks g.kalloc) g.kd.slot.[j].i && g.kd.slot.[j].i <> g.kd.i
+    && g.vd.slot.[j].owner = owner g.valloc && Pia.Mem.Blocks.Blocks.live (blocks g.valloc) g.vd.slot.[j].i && g.vd.slot.[j].i <> g.vd.i
+    && (mask_at g.st.slot j & ~(full g.bits)) = 0
+  else len g.kd.slot.[j].slot = 0 && len g.vd.slot.[j].slot = 0
+
+(* The store's books: ready allocators, live directories of one length d,
+   three words of st per segment, stacks of d, every segment ok, and
+   live segments' leases apart. Opaque: an importer sees `ok`. *)
+let spec books (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) : bool @opaque =
+  ready g.kalloc && ready g.valloc && ready g.ialloc
+  && len g.kd.slot >= 1 && len g.kd.slot <= 67108864 && len g.vd.slot = len g.kd.slot
+  && len g.st.slot = 3 * len g.kd.slot && len g.opn.slot = len g.kd.slot && len g.hls.slot = len g.kd.slot
+  && g.held <= len g.kd.slot && g.nopen <= len g.kd.slot && g.nholes <= len g.kd.slot
+  && g.held << g.bits <= 4294967296
+  && g.kd.owner = owner g.kalloc && Pia.Mem.Blocks.Blocks.live (blocks g.kalloc) g.kd.i
+  && g.vd.owner = owner g.valloc && Pia.Mem.Blocks.Blocks.live (blocks g.valloc) g.vd.i
+  && g.st.owner = owner g.ialloc && Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) g.st.i
+  && g.opn.owner = owner g.ialloc && Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) g.opn.i
+  && g.hls.owner = owner g.ialloc && Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) g.hls.i
+  && g.st.i <> g.opn.i && g.st.i <> g.hls.i && g.opn.i <> g.hls.i
+  && (forall (j in 0 .. len g.kd.slot). seg_ok g j)
+  && (forall (j in 0 .. g.held). forall (h in 0 .. g.held). (j <> h && len g.kd.slot.[j].slot > 0 && len g.kd.slot.[h].slot > 0) ==> (g.kd.slot.[j].i <> g.kd.slot.[h].i && g.vd.slot.[j].i <> g.vd.slot.[h].i))
+
+let spec ok (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) : bool = books g
+
+(* The ids the store can name: every slot of every segment below held. *)
+let spec cap (k : type) (v : type) (ka : type) (va : type) (ia : type) (r : region) (g : nodes k v ka va ia r) : usize
+  requires g.held <= 67108864
+= g.held << g.bits
+
+(* Element w's segment and offset; opaque so frames never see the bits. *)
+let spec seg (b : int{0..6}) (w : usize) : usize @opaque = w >> b
+
+let spec off (b : int{0..6}) (w : usize) : usize @opaque = w & ((1 << b) - 1)
+
+let lemma pos (b : int{0..6}) (w : usize) : unit
+  ensures seg b w = w >> b && off b w = w & ((1 << b) - 1)
+  with seg, off
+= ()
+
+(* Two ids with the same segment and offset are the same id. *)
+let lemma apart (b : int{0..6}) (w : usize) : unit
+  ensures forall (x : usize). x <> w ==> (seg b x <> seg b w || off b x <> off b w)
+  with seg, off
+= ()
+
+(* An id below h segments is in one of them, at an offset inside it. *)
+let lemma inside (b : int{0..6}) (h : usize) : unit
+  requires h <= 67108864
+  ensures forall (x : usize). x < h << b ==> (seg b x < h && off b x < 1 << b)
+  with seg, off
+= ()
+
+(* Segment s, offset o is id (s << b) | o. *)
+let lemma compose (b : int{0..6}) (s : usize) (o : usize) : unit
+  requires s <= 67108864 && o < 1 << b
+  ensures seg b ((s << b) | o) = s && off b ((s << b) | o) = o
+  with seg, off
+= ()
+
+(* An id past h segments but below h + 1 is in segment h. *)
+let lemma last_seg (b : int{0..6}) (h : usize) : unit
+  requires h < 67108864
+  ensures forall (x : usize). (x < (h + 1) << b && x >= h << b) ==> seg b x = h
+  with seg
+= ()
+
+(* Id w is an entry: inside a live segment, with its slot's bit clear. *)
+let spec used (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) (w : usize) : bool @opaque
+  requires ok g
+  with books, seg, off
+= if w < g.held << g.bits then
+    len g.kd.slot.[seg g.bits w].slot > 0 && ((mask_at g.st.slot (seg g.bits w) >> off g.bits w) & 1) = 0
+  else false
+
+(* Entry w's key and value. *)
+let spec key (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) (w : usize) : k @opaque
+  requires ok g && used g w
+  with books, used, seg, off
+= g.kd.slot.[seg g.bits w].slot.[off g.bits w]
+
+let spec value (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) (w : usize) : v @opaque
+  requires ok g && used g w
+  with books, used, seg, off
+= g.vd.slot.[seg g.bits w].slot.[off g.bits w]
+
+(* Reads entry w's key. *)
+let get_key (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) (w : usize) : k
+  requires ok g && used g w
+  ensures result = key g w
+  with books, used, key
+= pos g.bits w;
+  inside g.bits g.held;
+  g.kd.slot.[w >> g.bits].slot.[w & ((1 << g.bits) - 1)]
+
+(* Reads entry w's value. *)
+let get_value (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) (w : usize) : v
+  requires ok g && used g w
+  ensures result = value g w
+  with books, used, value
+= pos g.bits w;
+  inside g.bits g.held;
+  g.vd.slot.[w >> g.bits].slot.[w & ((1 << g.bits) - 1)]
+
+(* Writes entry w's value; nothing else changes. *)
+let set_value (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (w : usize) (y : v) : unit
+  requires ok g && used g w
+  ensures ok g && g.held = old g.held && g.bits = old g.bits
+  ensures used g w && value g w = y
+  ensures forall (x : usize). used g x = old (used g x)
+  ensures forall (x : usize). used g x ==> key g x = old (key g x)
+  ensures forall (x : usize). (used g x && x <> w) ==> value g x = old (value g x)
+  with books, used, key, value
+= pos g.bits w;
+  inside g.bits g.held;
+  apart g.bits w;
+  g.vd.slot.[w >> g.bits].slot.[w & ((1 << g.bits) - 1)] <- y
+
+(* Gives entry h of directory d back to m. `borrowed(d)` on m and
+   `len ... >= 0`: #961 and #962, as in Pia.Mem.Segments.give_seg. *)
+let give_seg (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : borrowed(d) inout mutable a) (@keeps d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (h : usize) : unit
+  requires ready m && h < len d.slot && len d.slot.[h].slot >= 0
+  requires d.slot.[h].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) d.slot.[h].i
+  ensures ready m && owner m = old (owner m)
+  ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) (old d.slot.[h].i)
+  ensures len d.slot = old (len d.slot) && len d.slot.[h].slot = 0 && d.i = old d.i && d.owner = old d.owner
+  ensures forall (j in 0 .. len d.slot). j <> h ==> (d.slot.[j].i = old d.slot.[j].i && d.slot.[j].owner = old d.slot.[j].owner && len d.slot.[j].slot = old (len d.slot.[j].slot))
+  ensures forall (j in 0 .. len d.slot). j <> h ==> (forall (o in 0 .. len d.slot.[j].slot). d.slot.[j].slot.[o] = old (d.slot.[j].slot.[o]))
+= give m d.slot.[h]
+
+(* books survives giving live segment j back: g is g0 with segment j's
+   two leases emptied and given back to their allocators. *)
+let lemma vacated (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) (j : usize) : unit
+  requires books g0 && j < g0.held && len g0.kd.slot.[j].slot > 0
+  requires g.held = g0.held && g.bits = g0.bits && g.nopen = g0.nopen && g.nholes = g0.nholes
+  requires g.kd.i = g0.kd.i && g.kd.owner = g0.kd.owner && g.vd.i = g0.vd.i && g.vd.owner = g0.vd.owner
+  requires g.st.i = g0.st.i && g.st.owner = g0.st.owner && g.opn.i = g0.opn.i && g.opn.owner = g0.opn.owner && g.hls.i = g0.hls.i && g.hls.owner = g0.hls.owner
+  requires g.st.slot = g0.st.slot && len g.opn.slot = len g0.opn.slot && len g.hls.slot = len g0.hls.slot
+  requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g0.vd.slot
+  requires len g.kd.slot.[j].slot = 0 && len g.vd.slot.[j].slot = 0
+  requires forall (h in 0 .. len g.kd.slot). h <> j ==> (g.kd.slot.[h].i = g0.kd.slot.[h].i && g.kd.slot.[h].owner = g0.kd.slot.[h].owner && len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot)
+  requires forall (h in 0 .. len g.vd.slot). h <> j ==> (g.vd.slot.[h].i = g0.vd.slot.[h].i && g.vd.slot.[h].owner = g0.vd.slot.[h].owner && len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot)
+  requires ready g.kalloc && owner g.kalloc = owner g0.kalloc && blocks g.kalloc = Pia.Mem.Blocks.Blocks.give (blocks g0.kalloc) g0.kd.slot.[j].i
+  requires ready g.valloc && owner g.valloc = owner g0.valloc && blocks g.valloc = Pia.Mem.Blocks.Blocks.give (blocks g0.valloc) g0.vd.slot.[j].i
+  requires ready g.ialloc && owner g.ialloc = owner g0.ialloc && blocks g.ialloc = blocks g0.ialloc
+  ensures books g
+  with books
+= assert (seg_ok g0 j);
+  assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+
+(* Gives live segment j back to the allocators, leaving a hole; no other
+   segment, mask or entry changes. *)
+let vacate (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (j : usize) : unit
+  requires ok g && j < g.held && len g.kd.slot.[j].slot > 0
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+  ensures len g.kd.slot = old (len g.kd.slot) && len g.kd.slot.[j].slot = 0
+  ensures g.st.slot = old g.st.slot && g.opn.slot = old g.opn.slot && g.hls.slot = old g.hls.slot
+  ensures len g.vd.slot = old (len g.vd.slot) && len g.vd.slot.[j].slot = 0 && len g.st.slot = old (len g.st.slot)
+  ensures len g.st.slot = 3 * len g.kd.slot && (forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at (old g.st.slot) h)
+  ensures forall (h in 0 .. len g.kd.slot). h <> j ==> (len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o])))
+  ensures forall (h in 0 .. len g.vd.slot). h <> j ==> (len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o])))
+  ensures blocks g.kalloc = Pia.Mem.Blocks.Blocks.give (old (blocks g.kalloc)) (old g.kd.slot.[j].i) && blocks g.valloc = Pia.Mem.Blocks.Blocks.give (old (blocks g.valloc)) (old g.vd.slot.[j].i)
+  with books
+= assert (seg_ok g j);
+  give_seg<k> g.kalloc g.kd j;
+  give_seg<v> g.valloc g.vd j;
+  vacated (old g) g j
+
+(* Gives every live segment back. *)
+let drain (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : unit
+  requires ok g
+  ensures ok g && g.held = old g.held && len g.kd.slot = old (len g.kd.slot)
+  ensures forall (j in 0 .. len g.kd.slot). len g.kd.slot.[j].slot = 0
+  with books
+= for j in 0 .. g.held
+    invariant ok g && g.held = old g.held && len g.kd.slot = old (len g.kd.slot)
+    invariant forall (h in 0 .. j). len g.kd.slot.[h].slot = 0
+  do (if len g.kd.slot.[j].slot > 0 then vacate g j else ())
+  done;
+  assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+
+(* Segment j's free mask, from its two words. *)
+let get_mask (st : [u32]) (j : usize) : u64
+  requires 3 * j + 2 < len st
+  ensures result = mask_at st j
+= let lo : u64 = st.[3 * j] in
+  let hi : u64 = st.[3 * j + 1] in
+  (lo | (hi << 32))
+
+(* Sets segment j's free mask; every other word of st stays. *)
+let set_mask (st : borrowed inout mutable [u32]) (j : usize) (m : u64) : unit
+  requires 3 * j + 2 < len st
+  ensures len st = old (len st) && mask_at st j = m
+  ensures forall (i in 0 .. len st). (i <> 3 * j && i <> 3 * j + 1) ==> st.[i] = old (st.[i])
+= let lo : u32 = m & 4294967295 in
+  let hi : u32 = m >> 32 in
+  st.[3 * j] <- lo;
+  st.[3 * j + 1] <- hi
+
+(* Every segment's mask but j's is as it was. *)
+let lemma masks_kept (st0 : [u32]) (st : [u32]) (j : usize) : unit
+  requires len st = len st0
+  requires forall (i in 0 .. len st). (i <> 3 * j && i <> 3 * j + 1) ==> st.[i] = st0.[i]
+  ensures forall (h : usize). (h <> j && 3 * h + 2 < len st) ==> mask_at st h = mask_at st0 h
+= ()
+
+(* Segment s is live and has a free slot. *)
+let spec roomy (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) (s : usize) : bool @opaque
+  requires ok g
+  with books
+= if s < g.held then len g.kd.slot.[s].slot > 0 && mask_at g.st.slot s <> 0 else false
+
+(* Fills the lowest free slot of live segment s with x and y and returns
+   its id, which was free; every other id keeps its entry. *)
+let claim (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (s : usize) (x : k) (y : v) : usize
+  requires ok g && roomy g s
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+  ensures result < cap g && old (used g result) = false
+  ensures used g result && key g result = x && value g result = y
+  ensures forall (w : usize). w <> result ==> used g w = old (used g w)
+  ensures forall (w : usize). (w <> result && used g w) ==> (key g w = old (key g w) && value g w = old (value g w))
+  with books, used, key, value, roomy
+= assert (seg_ok g s);
+  let m = get_mask g.st.slot s in
+  let o : usize = ctz m in
+  assert (o < 1 << g.bits);
+  g.kd.slot.[s].slot.[o] <- x;
+  g.vd.slot.[s].slot.[o] <- y;
+  let n : u64 = m & ~(1 << o) in
+  set_mask g.st.slot s n;
+  masks_kept (old g.st.slot) g.st.slot s;
+  let w = ((s << g.bits) | o) in
+  compose g.bits s o;
+  apart g.bits w;
+  inside g.bits g.held;
+  assert (forall (h in 0 .. len g.kd.slot). seg_ok g h);
+  w
+
+(* Changing only segment s's queued word keeps every mask. *)
+let lemma queue_kept (st0 : [u32]) (st : [u32]) (s : usize) : unit
+  requires len st = len st0
+  requires forall (i in 0 .. len st). i <> 3 * s + 2 ==> st.[i] = st0.[i]
+  ensures forall (h : usize). 3 * h + 2 < len st ==> mask_at st h = mask_at st0 h
+= ()
+
+(* A live segment's two leases hold span entries each. *)
+let lemma shapes (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) : unit
+  requires ok g
+  ensures g.held <= len g.kd.slot && g.held <= 67108864 && len g.vd.slot = len g.kd.slot && len g.st.slot = 3 * len g.kd.slot
+  ensures g.held << g.bits <= 4294967296 && cap g <= 4294967296
+  ensures forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot > 0 ==> (len g.kd.slot.[h].slot = 1 << g.bits && len g.vd.slot.[h].slot = 1 << g.bits)
+  with books
+= assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+
+(* The model reads only the segments and the masks: when g has g0's
+   segments and masks, it has g0's entries and room. *)
+let lemma model_kept (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) : unit
+  requires ok g0 && ok g && g.held = g0.held && g.bits = g0.bits && g.held <= len g.kd.slot && g.held <= 67108864
+  requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g.kd.slot && len g0.vd.slot = len g.kd.slot && len g.st.slot = len g0.st.slot
+  requires forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = g0.kd.slot.[h].slot.[o])
+  requires forall (h in 0 .. len g.vd.slot). len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = g0.vd.slot.[h].slot.[o])
+  requires forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at g0.st.slot h
+  requires forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot > 0 ==> (len g.kd.slot.[h].slot = 1 << g.bits && len g.vd.slot.[h].slot = 1 << g.bits)
+  ensures forall (w : usize). used g w = used g0 w
+  ensures forall (w : usize). used g w ==> key g w = key g0 w
+  ensures forall (w : usize). used g w ==> value g w = value g0 w
+  ensures forall (j : usize). roomy g j = roomy g0 j
+  with used, key, value, roomy
+= inside g.bits g.held;
+  assert (forall (w : usize). used g w ==> (seg g.bits w < len g.kd.slot && off g.bits w < len g.kd.slot.[seg g.bits w].slot && off g.bits w < len g.vd.slot.[seg g.bits w].slot))
+
+(* Puts segment s on the open stack, unless it is there or the stack is
+   full; the model does not change. *)
+let push_open (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (s : usize) : unit
+  requires ok g && s < g.held
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nholes = old g.nholes
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  ensures forall (j : usize). roomy g j = old (roomy g j)
+  with books
+= if g.st.slot.[3 * s + 2] = 0 && g.nopen < len g.opn.slot then
+    (let q : u32 = s in
+     g.opn.slot.[g.nopen] <- q;
+     g.nopen <- g.nopen + 1;
+     g.st.slot.[3 * s + 2] <- 1;
+     queue_kept (old g.st.slot) g.st.slot s;
+     assert (forall (h in 0 .. len g.kd.slot). seg_ok g h);
+     shapes g;
+     model_kept (old g) g)
+  else ()
+
+(* Puts hole s on the holes stack, unless the stack is full. *)
+let push_hole (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (s : usize) : unit
+  requires ok g && s < g.held
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  ensures forall (j : usize). roomy g j = old (roomy g j)
+  with books
+= if g.nholes < len g.hls.slot then
+    (let q : u32 = s in
+     g.hls.slot.[g.nholes] <- q;
+     g.nholes <- g.nholes + 1;
+     shapes g;
+     model_kept (old g) g)
+  else ()
+
+(* Emptying segment j, every slot of which is free, keeps the model. *)
+let lemma model_vacated (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) (j : usize) : unit
+  requires ok g0 && ok g && g.held = g0.held && g.bits = g0.bits && g.held <= len g.kd.slot && g.held <= 67108864 && j < g.held
+  requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g.kd.slot && len g0.vd.slot = len g.kd.slot && len g.st.slot = len g0.st.slot && len g.st.slot = 3 * len g.kd.slot
+  requires mask_at g0.st.slot j = full g.bits && len g.kd.slot.[j].slot = 0
+  requires forall (h in 0 .. len g.kd.slot). h <> j ==> (len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = g0.kd.slot.[h].slot.[o]))
+  requires forall (h in 0 .. len g.vd.slot). h <> j ==> (len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = g0.vd.slot.[h].slot.[o]))
+  requires forall (h in 0 .. len g.kd.slot). h <> j ==> mask_at g.st.slot h = mask_at g0.st.slot h
+  requires forall (h in 0 .. len g.kd.slot). len g0.kd.slot.[h].slot > 0 ==> (len g0.kd.slot.[h].slot = 1 << g.bits && len g0.vd.slot.[h].slot = 1 << g.bits)
+  ensures forall (w : usize). used g w = used g0 w
+  ensures forall (w : usize). used g w ==> key g w = key g0 w
+  ensures forall (w : usize). used g w ==> value g w = value g0 w
+  with used, key, value
+= inside g.bits g.held;
+  assert (forall (w : usize). seg g.bits w = j ==> (w < g.held << g.bits ==> ((full g.bits >> off g.bits w) & 1) = 1))
+
+(* Segment j is live and every slot of it is free. *)
+let spec empty_seg (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) (j : usize) : bool @opaque
+  requires ok g
+  with books
+= if j < g.held then len g.kd.slot.[j].slot > 0 && mask_at g.st.slot j = full g.bits else false
+
+(* vacate, for a segment with every slot free: the model stays. *)
+let vacate_free (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (j : usize) : unit
+  requires ok g && empty_seg g j
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  with empty_seg
+= shapes g;
+  assert (j < g.held && mask_at g.st.slot j = full g.bits && len g.kd.slot.[j].slot > 0);
+  vacate g j;
+  shapes g;
+  assert (forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at (old g.st.slot) h);
+  assert (mask_at (old g.st.slot) j = full g.bits);
+  model_vacated (old g) g j
+
+(* Segment w's number, which is below held, for a used id. *)
+let seg_of (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) (w : usize) : usize
+  requires ok g && used g w
+  ensures result < g.held && result = seg g.bits w
+  with books, used
+= pos g.bits w;
+  inside g.bits g.held;
+  w >> g.bits
+
+(* Segment s's free mask. *)
+let seg_mask (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) (s : usize) : u64
+  requires ok g && s < g.held
+  ensures s < len g.kd.slot && 3 * s + 2 < len g.st.slot && result = mask_at g.st.slot s
+  with books
+= get_mask g.st.slot s
+
+(* Whether segment s is live. *)
+let seg_live (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) (s : usize) : bool
+  requires ok g && s < g.held
+  ensures s < len g.kd.slot && result = (len g.kd.slot.[s].slot > 0)
+  with books
+= len g.kd.slot.[s].slot > 0
+
+(* Sets id w's free bit; its segment stays live, and no other id changes. *)
+let free_slot (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (w : usize) : unit
+  requires ok g && used g w
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+  ensures used g w = false
+  ensures forall (x : usize). x <> w ==> used g x = old (used g x)
+  ensures forall (x : usize). used g x ==> (key g x = old (key g x) && value g x = old (value g x))
+  with books, used, key, value
+= pos g.bits w;
+  inside g.bits g.held;
+  apart g.bits w;
+  let s = w >> g.bits in
+  let o = w & ((1 << g.bits) - 1) in
+  assert (seg_ok g s);
+  let m = get_mask g.st.slot s in
+  let n : u64 = (m | (1 << o)) in
+  set_mask g.st.slot s n;
+  masks_kept (old g.st.slot) g.st.slot s;
+  assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+
+(* A live segment whose mask is full is empty. *)
+let lemma empty_at (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) (s : usize) : unit
+  requires ok g && s < g.held && s < len g.kd.slot && 3 * s + 2 < len g.st.slot && len g.kd.slot.[s].slot > 0 && mask_at g.st.slot s = full g.bits
+  ensures empty_seg g s
+  with empty_seg
+= ()
+
+(* Frees id w. When that frees its segment's last slot, the segment goes
+   back to the allocators and becomes a hole. *)
+let remove (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (w : usize) : unit
+  requires ok g && used g w
+  ensures ok g && g.held = old g.held && g.bits = old g.bits
+  ensures used g w = false
+  ensures forall (x : usize). x <> w ==> used g x = old (used g x)
+  ensures forall (x : usize). used g x ==> (key g x = old (key g x) && value g x = old (value g x))
+= let s = seg_of g w in
+  let m = seg_mask g s in
+  free_slot g w;
+  (if m = 0 then push_open g s else ());
+  let n = seg_mask g s in
+  if n = full_mask g.bits && seg_live g s then
+    (empty_at g s;
+     vacate_free g s;
+     push_hole g s)
+  else ()
+
+(* books survives filling hole j: g is g0 with segment j's two leases
+   new blocks of span entries, taken from the allocators, and its mask
+   full. *)
+let lemma installed (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) (j : usize) : unit
+  requires books g0 && j < g0.held && len g0.kd.slot.[j].slot = 0
+  requires g.held = g0.held && g.bits = g0.bits && g.nopen = g0.nopen && g.nholes = g0.nholes
+  requires g.kd.i = g0.kd.i && g.kd.owner = g0.kd.owner && g.vd.i = g0.vd.i && g.vd.owner = g0.vd.owner
+  requires g.st.i = g0.st.i && g.st.owner = g0.st.owner && g.opn.i = g0.opn.i && g.opn.owner = g0.opn.owner && g.hls.i = g0.hls.i && g.hls.owner = g0.hls.owner
+  requires len g.st.slot = len g0.st.slot && len g.opn.slot = len g0.opn.slot && len g.hls.slot = len g0.hls.slot
+  requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g0.vd.slot && len g.st.slot = 3 * len g.kd.slot && len g0.st.slot = 3 * len g.kd.slot && j < len g.kd.slot
+  requires forall (h in 0 .. len g.kd.slot). h <> j ==> mask_at g.st.slot h = mask_at g0.st.slot h
+  requires mask_at g.st.slot j = full g.bits
+  requires len g.kd.slot.[j].slot = 1 << g.bits && len g.vd.slot.[j].slot = 1 << g.bits
+  requires g.kd.slot.[j].owner = owner g.kalloc && g.vd.slot.[j].owner = owner g.valloc
+  requires forall (h in 0 .. len g.kd.slot). h <> j ==> (g.kd.slot.[h].i = g0.kd.slot.[h].i && g.kd.slot.[h].owner = g0.kd.slot.[h].owner && len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot)
+  requires forall (h in 0 .. len g.vd.slot). h <> j ==> (g.vd.slot.[h].i = g0.vd.slot.[h].i && g.vd.slot.[h].owner = g0.vd.slot.[h].owner && len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot)
+  requires ready g.kalloc && owner g.kalloc = owner g0.kalloc && Pia.Mem.Blocks.Blocks.live (blocks g0.kalloc) g.kd.slot.[j].i = false && blocks g.kalloc = Pia.Mem.Blocks.Blocks.take (blocks g0.kalloc) g.kd.slot.[j].i
+  requires ready g.valloc && owner g.valloc = owner g0.valloc && Pia.Mem.Blocks.Blocks.live (blocks g0.valloc) g.vd.slot.[j].i = false && blocks g.valloc = Pia.Mem.Blocks.Blocks.take (blocks g0.valloc) g.vd.slot.[j].i
+  requires ready g.ialloc && owner g.ialloc = owner g0.ialloc && blocks g.ialloc = blocks g0.ialloc
+  ensures books g
+  with books
+= assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+
+(* Takes a segment into hole j, every slot free; or OutOfMemory with
+   nothing changed. The books' half of refill. *)
+let install (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (j : usize) : result unit Pia.Mem.Alloc.oom
+  requires ok g && j < g.held && len g.kd.slot.[j].slot = 0
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+  ensures len g.kd.slot = old (len g.kd.slot) && len g.vd.slot = old (len g.vd.slot) && len g.st.slot = old (len g.st.slot)
+  ensures forall (h in 0 .. len g.kd.slot). h <> j ==> (len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o])))
+  ensures forall (h in 0 .. len g.vd.slot). h <> j ==> (len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o])))
+  ensures (match result with
+           | Ok () -> len g.kd.slot.[j].slot > 0 && mask_at g.st.slot j = full g.bits && (forall (h in 0 .. len g.kd.slot). h <> j ==> mask_at g.st.slot h = mask_at (old g.st.slot) h)
+           | Err _ -> len g.kd.slot.[j].slot = 0 && len g.vd.slot.[j].slot = 0 && (forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at (old g.st.slot) h)
+                      && (forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o])))
+                      && (forall (h in 0 .. len g.vd.slot). len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o]))))
+  with books
+= assert (seg_ok g j);
+  let z : usize = 1 << g.bits in
+  match take g.kalloc z with
+  | Err e ->
+    (assert (forall (h in 0 .. len g.kd.slot). seg_ok g h);
+     Err e)
+  | Ok ks ->
+    match take g.valloc z with
+    | Err e ->
+      (give g.kalloc ks;
+       assert (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.kalloc) c = Pia.Mem.Blocks.Blocks.live (old (blocks g.kalloc)) c);
+       assert (forall (h in 0 .. len g.kd.slot). seg_ok g h);
+       assert (forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at (old g.st.slot) h);
+       Err e)
+    | Ok vs ->
+      g.kd.slot.[j] <- ks;
+      g.vd.slot.[j] <- vs;
+      set_mask g.st.slot j (full_mask g.bits);
+      masks_kept (old g.st.slot) g.st.slot j;
+      installed (old g) g j;
+      Ok ()
+
+(* Takes a segment into hole j, every slot free, so it has room; or
+   OutOfMemory with nothing changed. The model does not change. *)
+let refill (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (j : usize) : result unit Pia.Mem.Alloc.oom
+  requires ok g && j < g.held && len g.kd.slot.[j].slot = 0
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  ensures (match result with | Ok () -> roomy g j | Err _ -> true)
+= shapes g;
+  match install g j with
+  | Err e -> (shapes g; model_kept g (old g); Err e)
+  | Ok () ->
+    shapes g;
+    model_vacated g (old g) j;
+    roomy_at g j;
+    Ok ()
+
+(* A live segment with a nonzero mask has room. *)
+let lemma roomy_at (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : nodes k v ka va ia r) (s : usize) : unit
+  requires ok g && s < g.held && s < len g.kd.slot && 3 * s + 2 < len g.st.slot && len g.kd.slot.[s].slot > 0 && mask_at g.st.slot s = full g.bits
+  ensures roomy g s
+  with roomy
+= ()
+
+(* The model reads only the first held segments and their masks. *)
+let lemma model_moved (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) : unit
+  requires ok g0 && ok g && g.held = g0.held && g.bits = g0.bits && g.held <= 67108864
+  requires g.held <= len g.kd.slot && g.held <= len g0.kd.slot && g.held <= len g.vd.slot && g.held <= len g0.vd.slot
+  requires 3 * g.held <= len g.st.slot && 3 * g.held <= len g0.st.slot
+  requires forall (h in 0 .. g.held). len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = g0.kd.slot.[h].slot.[o])
+  requires forall (h in 0 .. g.held). len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = g0.vd.slot.[h].slot.[o])
+  requires forall (h in 0 .. g.held). mask_at g.st.slot h = mask_at g0.st.slot h
+  requires forall (h in 0 .. g.held). len g.kd.slot.[h].slot > 0 ==> (len g.kd.slot.[h].slot = 1 << g.bits && len g.vd.slot.[h].slot = 1 << g.bits)
+  ensures forall (w : usize). used g w = used g0 w
+  ensures forall (w : usize). used g w ==> key g w = key g0 w
+  ensures forall (w : usize). used g w ==> value g w = value g0 w
+  ensures forall (j : usize). roomy g j = roomy g0 j
+  with used, key, value, roomy
+= inside g.bits g.held;
+  assert (forall (w : usize). used g w ==> (seg g.bits w < g.held && off g.bits w < len g.kd.slot.[seg g.bits w].slot && off g.bits w < len g.vd.slot.[seg g.bits w].slot))
+
+(* Moves the first n leases of src into dst's empty entries, leaving
+   src's empty; as Pia.Mem.Segments.move_all. *)
+let move_all (t : type) (r : region) (dst : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (src : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (n : usize) : unit
+  requires n <= len src.slot && n <= len dst.slot
+  requires forall (j in 0 .. len dst.slot). len dst.slot.[j].slot = 0
+  requires forall (j in 0 .. len src.slot). len src.slot.[j].slot >= 0
+  ensures len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+  ensures len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
+  ensures forall (j in 0 .. len dst.slot). (if j < n then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
+  ensures forall (j in 0 .. n). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+  ensures forall (j in 0 .. n). len src.slot.[j].slot = 0
+= for k in 0 .. n
+    invariant len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+    invariant len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
+    invariant forall (j in 0 .. len dst.slot). (if j < k then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
+    invariant forall (j in 0 .. k). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+    invariant forall (j in 0 .. len src.slot). (if j < k then len src.slot.[j].slot = 0 else src.slot.[j].i = old (src.slot.[j].i) && src.slot.[j].owner = old (src.slot.[j].owner) && len src.slot.[j].slot = old (len src.slot.[j].slot))
+    invariant forall (j in k .. len src.slot). forall (o in 0 .. len src.slot.[j].slot). src.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+  do dst.slot.[k] <- src.slot.[k] done
+
+(* Copies the first n words of src into dst. *)
+let copy_words (dst : borrowed inout mutable [u32]) (src : [u32]) (n : usize) : unit
+  requires n <= len src && n <= len dst
+  ensures len dst = old (len dst)
+  ensures forall (i in 0 .. n). dst.[i] = src.[i]
+= for i in 0 .. n
+    invariant len dst = old (len dst)
+    invariant forall (h in 0 .. i). dst.[h] = src.[h]
+  do dst.[i] <- src.[i] done
+
+(* books survives moving to directories and stacks twice as long: g has
+   g0's segments, masks and counts, new books live in the allocators, and
+   the old books given back. *)
+let lemma widened (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) : unit
+  requires books g0 && len g0.kd.slot <= 33554432
+  requires g.held = g0.held && g.bits = g0.bits && g.nopen = g0.nopen && g.nholes = g0.nholes
+  requires len g.kd.slot = 2 * len g0.kd.slot && len g.vd.slot = len g.kd.slot && len g.st.slot = 3 * len g.kd.slot && len g.opn.slot = len g.kd.slot && len g.hls.slot = len g.kd.slot
+  requires ready g.kalloc && ready g.valloc && ready g.ialloc
+  requires owner g.kalloc = owner g0.kalloc && owner g.valloc = owner g0.valloc
+  requires g.kd.owner = owner g.kalloc && g.vd.owner = owner g.valloc && g.st.owner = owner g.ialloc && g.opn.owner = owner g.ialloc && g.hls.owner = owner g.ialloc
+  requires Pia.Mem.Blocks.Blocks.live (blocks g0.kalloc) g.kd.i = false && Pia.Mem.Blocks.Blocks.live (blocks g0.valloc) g.vd.i = false
+  requires forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.kalloc) c = (c = g.kd.i || (c <> g0.kd.i && Pia.Mem.Blocks.Blocks.live (blocks g0.kalloc) c))
+  requires forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.valloc) c = (c = g.vd.i || (c <> g0.vd.i && Pia.Mem.Blocks.Blocks.live (blocks g0.valloc) c))
+  requires Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) g.st.i && Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) g.opn.i && Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) g.hls.i
+  requires g.st.i <> g.opn.i && g.st.i <> g.hls.i && g.opn.i <> g.hls.i
+  requires forall (h in 0 .. len g0.kd.slot). g.kd.slot.[h].i = g0.kd.slot.[h].i && g.kd.slot.[h].owner = g0.kd.slot.[h].owner && len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot
+  requires forall (h in 0 .. len g0.vd.slot). g.vd.slot.[h].i = g0.vd.slot.[h].i && g.vd.slot.[h].owner = g0.vd.slot.[h].owner && len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot
+  requires forall (h in len g0.kd.slot .. len g.kd.slot). len g.kd.slot.[h].slot = 0 && len g.vd.slot.[h].slot = 0
+  requires forall (h in 0 .. len g0.kd.slot). mask_at g.st.slot h = mask_at g0.st.slot h
+  ensures books g
+  with books
+= assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+
+(* books holds again when only the allocators changed, each still ready,
+   with the same owner and the same blocks live. *)
+let lemma restored (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) : unit
+  requires books g0
+  requires g.held = g0.held && g.bits = g0.bits && g.nopen = g0.nopen && g.nholes = g0.nholes
+  requires g.kd.i = g0.kd.i && g.kd.owner = g0.kd.owner && g.vd.i = g0.vd.i && g.vd.owner = g0.vd.owner
+  requires g.st.i = g0.st.i && g.st.owner = g0.st.owner && g.opn.i = g0.opn.i && g.opn.owner = g0.opn.owner && g.hls.i = g0.hls.i && g.hls.owner = g0.hls.owner
+  requires len g.st.slot = len g0.st.slot && len g.opn.slot = len g0.opn.slot && len g.hls.slot = len g0.hls.slot
+  requires len g.kd.slot = len g0.kd.slot && len g.vd.slot = len g0.vd.slot
+  requires forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at g0.st.slot h
+  requires forall (h in 0 .. len g.kd.slot). g.kd.slot.[h].i = g0.kd.slot.[h].i && g.kd.slot.[h].owner = g0.kd.slot.[h].owner && len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot
+  requires forall (h in 0 .. len g.vd.slot). g.vd.slot.[h].i = g0.vd.slot.[h].i && g.vd.slot.[h].owner = g0.vd.slot.[h].owner && len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot
+  requires ready g.kalloc && owner g.kalloc = owner g0.kalloc && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.kalloc) c = Pia.Mem.Blocks.Blocks.live (blocks g0.kalloc) c)
+  requires ready g.valloc && owner g.valloc = owner g0.valloc && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.valloc) c = Pia.Mem.Blocks.Blocks.live (blocks g0.valloc) c)
+  requires ready g.ialloc && owner g.ialloc = owner g0.ialloc && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g.ialloc) c = Pia.Mem.Blocks.Blocks.live (blocks g0.ialloc) c)
+  ensures books g
+  with books
+= assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+
+(* Moves the store to directories and stacks twice as long, giving the
+   old ones back; or OutOfMemory with nothing changed. *)
+let widen_books (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : result unit Pia.Mem.Alloc.oom
+  requires ok g && g.held <= len g.kd.slot && 3 * len g.kd.slot = len g.st.slot && len g.vd.slot = len g.kd.slot
+  ensures ok g && g.held = old g.held && g.bits = old g.bits
+  ensures g.held <= len g.kd.slot && g.held <= len g.vd.slot && 3 * g.held <= len g.st.slot
+  ensures forall (h in 0 .. g.held). len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o]))
+  ensures forall (h in 0 .. g.held). len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o]))
+  ensures forall (h in 0 .. g.held). mask_at g.st.slot h = mask_at (old g.st.slot) h
+  ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
+  with books
+= let n = len g.kd.slot in
+  if n > 33554432 then Err Pia.Mem.Alloc.OutOfMemory else (
+  shapes g;
+  match g with
+  | { kalloc = a0; valloc = c0; ialloc = d0; kd = kd0; vd = vd0; st = st0; opn = op0; hls = hl0; nopen = no; nholes = nh; held = h0; bits = b0 } ->
+    let a : mutable ka = a0 in
+    let c : mutable va = c0 in
+    let d : mutable ia = d0 in
+    let okd : mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease k r) r = kd0 in
+    let ovd : mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease v r) r = vd0 in
+    match take_leases a (2 * n) with
+    | Err e ->
+      (g <- { kalloc = a; valloc = c; ialloc = d; kd = okd; vd = ovd; st = st0; opn = op0; hls = hl0; nopen = no; nholes = nh; held = h0; bits = b0 };
+       restored (old g) g; Err e)
+    | Ok nk ->
+      match take_leases c (2 * n) with
+      | Err e ->
+        (give_leases a nk;
+         g <- { kalloc = a; valloc = c; ialloc = d; kd = okd; vd = ovd; st = st0; opn = op0; hls = hl0; nopen = no; nholes = nh; held = h0; bits = b0 };
+         restored (old g) g; Err e)
+      | Ok nv ->
+        match take d (6 * n) with
+        | Err e ->
+          (give_leases c nv; give_leases a nk;
+           g <- { kalloc = a; valloc = c; ialloc = d; kd = okd; vd = ovd; st = st0; opn = op0; hls = hl0; nopen = no; nholes = nh; held = h0; bits = b0 };
+           restored (old g) g; Err e)
+        | Ok ns ->
+          match take d (2 * n) with
+          | Err e ->
+            (give d ns; give_leases c nv; give_leases a nk;
+             g <- { kalloc = a; valloc = c; ialloc = d; kd = okd; vd = ovd; st = st0; opn = op0; hls = hl0; nopen = no; nholes = nh; held = h0; bits = b0 };
+             restored (old g) g; Err e)
+          | Ok no2 ->
+            match take d (2 * n) with
+            | Err e ->
+              (give d no2; give d ns; give_leases c nv; give_leases a nk;
+               g <- { kalloc = a; valloc = c; ialloc = d; kd = okd; vd = ovd; st = st0; opn = op0; hls = hl0; nopen = no; nholes = nh; held = h0; bits = b0 };
+               restored (old g) g; Err e)
+            | Ok nh2 ->
+              let mk : mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease k r) r = nk in
+              let mv : mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease v r) r = nv in
+              let ms : mutable Pia.Mem.Pool.lease u32 r = ns in
+              let mo : mutable Pia.Mem.Pool.lease u32 r = no2 in
+              let mh : mutable Pia.Mem.Pool.lease u32 r = nh2 in
+              move_all<k> mk okd n;
+              move_all<v> mv ovd n;
+              copy_words ms.slot st0.slot (3 * n);
+              copy_words mo.slot op0.slot n;
+              copy_words mh.slot hl0.slot n;
+              give_leases a okd;
+              give_leases c ovd;
+              give d st0;
+              give d op0;
+              give d hl0;
+              g <- { kalloc = a; valloc = c; ialloc = d; kd = mk; vd = mv; st = ms; opn = mo; hls = mh; nopen = no; nholes = nh; held = h0; bits = b0 };
+              widened (old g) g;
+              Ok ())
+
+(* Moves the store to directories and stacks twice as long, giving the
+   old ones back; or OutOfMemory with nothing changed. *)
+let widen (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : result unit Pia.Mem.Alloc.oom
+  requires ok g
+  ensures ok g && g.held = old g.held && g.bits = old g.bits
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
+  ensures forall (j : usize). roomy g j = old (roomy g j)
+= shapes g;
+  let res = widen_books g in
+  shapes g;
+  model_moved g (old g);
+  res
+
+(* Adding a hole past the last segment keeps the model: g is g0 with held
+   one more, every old segment as it was, and the new one a hole. *)
+let lemma model_bumped (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g0 : nodes k v ka va ia r) (g : nodes k v ka va ia r) : unit
+  requires ok g0 && ok g && g.held = g0.held + 1 && g.bits = g0.bits && g.held <= 67108864
+  requires g.held <= len g.kd.slot && g.held <= len g0.kd.slot && len g.vd.slot = len g.kd.slot && len g0.vd.slot = len g0.kd.slot
+  requires 3 * g.held <= len g.st.slot && 3 * g.held <= len g0.st.slot
+  requires len g.kd.slot.[g0.held].slot = 0
+  requires forall (h in 0 .. g0.held). len g.kd.slot.[h].slot = len g0.kd.slot.[h].slot && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = g0.kd.slot.[h].slot.[o])
+  requires forall (h in 0 .. g0.held). len g.vd.slot.[h].slot = len g0.vd.slot.[h].slot && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = g0.vd.slot.[h].slot.[o])
+  requires forall (h in 0 .. g0.held). mask_at g.st.slot h = mask_at g0.st.slot h
+  requires forall (h in 0 .. g.held). len g.kd.slot.[h].slot > 0 ==> (len g.kd.slot.[h].slot = 1 << g.bits && len g.vd.slot.[h].slot = 1 << g.bits)
+  ensures forall (w : usize). used g w = used g0 w
+  ensures forall (w : usize). used g w ==> key g w = key g0 w
+  ensures forall (w : usize). used g w ==> value g w = value g0 w
+  with used, key, value
+= inside g.bits g.held;
+  inside g.bits g0.held;
+  last_seg g.bits g0.held;
+  assert (forall (w : usize). used g w ==> (seg g.bits w < g0.held && off g.bits w < len g.kd.slot.[seg g.bits w].slot && off g.bits w < len g.vd.slot.[seg g.bits w].slot))
+
+(* held one more; the books' half of bump. *)
+let stepped (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : unit
+  requires ok g && g.held < len g.kd.slot && (g.held + 1) << g.bits <= 4294967296
+  ensures ok g && g.held = old g.held + 1 && g.bits = old g.bits && len g.kd.slot.[old g.held].slot = 0
+  ensures len g.kd.slot = old (len g.kd.slot) && len g.vd.slot = old (len g.vd.slot) && len g.st.slot = old (len g.st.slot)
+  ensures forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o]))
+  ensures forall (h in 0 .. len g.vd.slot). len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o]))
+  ensures g.st.slot = old g.st.slot && (forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at (old g.st.slot) h)
+  with books
+= assert (seg_ok g g.held);
+  g.held <- g.held + 1;
+  assert (forall (h in 0 .. len g.kd.slot). seg_ok g h)
+
+(* One more segment below held, a hole; or OutOfMemory when the ids
+   would pass 2^32 or the directories cannot double. *)
+let bump (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (s : usize) : unit
+  requires ok g && s = g.held && g.held < len g.kd.slot && (g.held + 1) << g.bits <= 4294967296
+  ensures ok g && g.held = old g.held + 1 && g.bits = old g.bits && s < len g.kd.slot && len g.kd.slot.[s].slot = 0
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+= shapes g;
+  stepped g;
+  shapes g;
+  model_bumped (old g) g
+
+(* Adds a segment with every slot free and returns its number; or
+   OutOfMemory with the model unchanged. *)
+let grow (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : result usize Pia.Mem.Alloc.oom
+  requires ok g
+  ensures ok g && g.bits = old g.bits
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  ensures (match result with | Ok s -> roomy g s | Err _ -> true)
+= shapes g;
+  if (g.held + 1) << g.bits > 4294967296 then Err Pia.Mem.Alloc.OutOfMemory
+  else
+    (match (if g.held = len g.kd.slot then widen g else Ok ()) with
+     | Err e -> Err e
+     | Ok () ->
+       shapes g;
+       if g.held < len g.kd.slot then
+         (let s = g.held in
+          bump g s;
+          match refill g s with
+          | Err e -> (push_hole g s; Err e)
+          | Ok () -> (push_open g s; Ok s))
+       else Err Pia.Mem.Alloc.OutOfMemory)
+
+(* The open stack's top segment, if the stack has one. *)
+let top_open (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) : usize
+  requires ok g && g.nopen > 0
+  with books
+= g.opn.slot.[g.nopen - 1]
+
+(* Whether segment s has room. *)
+let has_room (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) (s : usize) : bool
+  requires ok g
+  ensures result = roomy g s
+  with books, roomy
+= if s < g.held then len g.kd.slot.[s].slot > 0 && get_mask g.st.slot s <> 0 else false
+
+(* Drops the open stack's top segment, marking it not queued. *)
+let pop_open (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : unit
+  requires ok g && g.nopen > 0
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nholes = old g.nholes && g.nopen = old g.nopen - 1
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  ensures forall (j : usize). roomy g j = old (roomy g j)
+  with books
+= let s : usize = g.opn.slot.[g.nopen - 1] in
+  g.nopen <- g.nopen - 1;
+  (if s < len g.kd.slot then
+     (g.st.slot.[3 * s + 2] <- 0;
+      queue_kept (old g.st.slot) g.st.slot s)
+   else ());
+  assert (forall (h in 0 .. len g.kd.slot). seg_ok g h);
+  shapes g;
+  model_kept (old g) g
+
+(* Takes the holes stack's top segment off it. *)
+let pop_hole (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : usize
+  requires ok g && g.nholes > 0
+  ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nopen = old g.nopen && g.nholes = old g.nholes - 1
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  ensures forall (j : usize). roomy g j = old (roomy g j)
+  with books
+= let s : usize = g.hls.slot.[g.nholes - 1] in
+  g.nholes <- g.nholes - 1;
+  shapes g;
+  model_kept (old g) g;
+  s
+
+(* Whether segment s, below held, is a hole. *)
+let is_hole (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) (s : usize) : bool
+  requires ok g && s < g.held
+  ensures s < len g.kd.slot && result = (len g.kd.slot.[s].slot = 0)
+  with books
+= len g.kd.slot.[s].slot = 0
+
+(* A segment with room: the open stack's top that has one, dropping those
+   that do not; else a hole refilled; else a new segment. *)
+(* The hole on top of the hole stack. *)
+let top_hole (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) : usize
+  requires ok g && g.nholes > 0
+  with books
+= g.hls.slot.[g.nholes - 1]
+
+(* s is no hole any more, so popping it changes nothing. *)
+let stale_hole (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : borrowed nodes k v ka va ia r) (s : usize) : bool
+  requires ok g
+  with books
+= if s < g.held then len g.kd.slot.[s].slot <> 0 else true
+
+(* A segment with room: the top of the open stack once segments without
+   room are dropped, else a hole refilled, else a new segment. *)
+let pick (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : result usize Pia.Mem.Alloc.oom
+  requires ok g
+  ensures ok g && g.bits = old g.bits
+  ensures forall (w : usize). used g w = old (used g w)
+  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+  ensures (match result with | Ok s -> roomy g s | Err _ -> true)
+= (* A loop, not a recursion: emptying a table leaves every segment it
+     emptied on the open stack, and the next store drops them all. *)
+  while g.nopen > 0 && has_room g (top_open g) = false
+    invariant ok g && g.bits = old g.bits
+    invariant forall (w : usize). used g w = old (used g w)
+    invariant forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    decreases g.nopen
+  do pop_open g done;
+  if g.nopen > 0 then Ok (top_open g)
+  else
+    (while g.nholes > 0 && stale_hole g (top_hole g)
+       invariant ok g && g.bits = old g.bits
+       invariant forall (w : usize). used g w = old (used g w)
+       invariant forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+       decreases g.nholes
+     do (let _ = pop_hole g in ()) done;
+     if g.nholes > 0 then
+       (let s = pop_hole g in
+        if s < g.held && is_hole g s then
+          (match refill g s with
+           | Err e -> (push_hole g s; Err e)
+           | Ok () -> (push_open g s; Ok s))
+        else grow g)
+     else grow g)
+
+(* Stores x and y under a free id and returns it; every other id keeps its
+   entry. OutOfMemory leaves the model as it was. *)
+let store (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (x : k) (y : v) : result usize Pia.Mem.Alloc.oom
+  requires ok g
+  ensures ok g && g.bits = old g.bits
+  ensures (match result with | Ok w -> w < 4294967296 && used g w && key g w = x && value g w = y | Err _ -> true)
+  ensures forall (z : usize). old (used g z) ==> (used g z && key g z = old (key g z) && value g z = old (value g z) && (match result with | Ok w -> z <> w | Err _ -> true))
+  ensures forall (z : usize). used g z ==> (old (used g z) || (match result with | Ok w -> z = w | Err _ -> false))
+= match pick g with
+  | Err e -> Err e
+  | Ok s ->
+    let w = claim g s x y in
+    shapes g;
+    Ok w
+
+(* Closes the three allocators. *)
+let close_all (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (a : moved ka) (c : moved va) (d : moved ia) : unit
+  requires ready a && ready c && ready d
+= close a;
+  close c;
+  close d
+
+(* An empty store over the three allocators, with segments of 2^bits
+   entries; the allocators are closed when that fails. *)
+let make (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (km : moved ka) (vm : moved va) (im : moved ia) (bits : int{0..6}) : result (nodes k v ka va ia r) Pia.Mem.Alloc.oom
+  requires ready km && ready vm && ready im
+  ensures (match result with | Ok g -> ok g && g.bits = bits && (forall (w : usize). used g w = false) | Err _ -> true)
+  with books, used
+= let a : mutable ka = km in
+  let c : mutable va = vm in
+  let d : mutable ia = im in
+  match take_leases a 1 with
+  | Err e -> (close_all<k, v> a c d; Err e)
+  | Ok kd ->
+    match take_leases c 1 with
+    | Err e -> (give_leases a kd; close_all<k, v> a c d; Err e)
+    | Ok vd ->
+      match take d 3 with
+      | Err e -> (give_leases c vd; give_leases a kd; close_all<k, v> a c d; Err e)
+      | Ok st ->
+        match take d 1 with
+        | Err e -> (give d st; give_leases c vd; give_leases a kd; close_all<k, v> a c d; Err e)
+        | Ok op ->
+          match take d 1 with
+          | Err e -> (give d op; give d st; give_leases c vd; give_leases a kd; close_all<k, v> a c d; Err e)
+          | Ok hl ->
+            let g : nodes k v ka va ia r = { kalloc = a; valloc = c; ialloc = d; kd = kd; vd = vd; st = st; opn = op; hls = hl; nopen = 0; nholes = 0; held = 0; bits = bits } in
+            assert (forall (h in 0 .. len g.kd.slot). seg_ok g h);
+            Ok g
+
+(* Gives every segment, directory and stack back; the allocators stay
+   open and are returned, ready. *)
+let reclaim (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : moved nodes k v ka va ia r) : borrowed(r) (ka, va, ia)
+  requires ok g
+  ensures ready result.0 && ready result.1 && ready result.2
+  with books
+= let x : mutable nodes k v ka va ia r = g in
+  drain x;
+  assert (forall (h in 0 .. len x.kd.slot). seg_ok x h);
+  match x with
+  | { kalloc = a0; valloc = c0; ialloc = d0; kd = kd0; vd = vd0; st = st0; opn = op0; hls = hl0; _ } ->
+    let a : mutable ka = a0 in
+    let c : mutable va = c0 in
+    let d : mutable ia = d0 in
+    give_leases a kd0;
+    give_leases c vd0;
+    give d st0;
+    give d op0;
+    give d hl0;
+    (a, c, d)
+
+(* Gives everything back and closes the allocators. *)
+let free (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : moved nodes k v ka va ia r) : unit
+  requires ok g
+= let a, c, d = reclaim g in
+  close_all<k, v> a c d
+

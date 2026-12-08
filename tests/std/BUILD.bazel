@@ -79,6 +79,7 @@ filegroup(
         "//lib/Pia/Mem:map",
         "//lib/Pia/Mem:capacity",
         "//lib/Pia/Mem:node_hash",
+        "//lib/Pia/Mem:nodes",
         "//lib/Pia/Mem:node_sparse",
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Mem:rb_tree",
@@ -228,6 +229,7 @@ lit_tests(
         "//lib/Pia/Mem:RbSnip.pia",
         "//lib/Pia/Mem:RbRename.pia",
         "//lib/Pia/Mem:RbErase.pia",
+        "//lib/Pia/Mem:Nodes.pia",
         "//lib/Pia/Mem:Segments.pia",
         "//lib/Pia/Mem:Release.pia",
         "//lib/Pia/Mem:Slab.pia",
@@ -1160,6 +1162,36 @@ cc_test(
     srcs = [
         "flat_compact_run_test.c",
         ":flat_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Issue #1075: a node store (Pia.Mem.Nodes) gives a segment's blocks back
+# to its heaps when its last entry is removed, and takes them again when
+# entries return. nodes_run_test.c checks a refill after emptying 1M
+# entries costs no more than the first fill, by footprint (macOS) or
+# resident set (Linux).
+pia_library(
+    name = "nodes_run",
+    src = "Inputs/nodes_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:nodes",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "nodes_run_test",
+    srcs = [
+        "nodes_run_test.c",
+        ":nodes_run",
     ],
     target_compatible_with = PIA_TARGETS,
 )

@@ -1,0 +1,10 @@
+(* Pia.Mem.Nodes (ADR 0092, amendment of 2026-12-08, #1075): the entry
+   store under the node maps and sets, proved once for every key and value
+   type and every Freeing allocator.
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/nodes.goals
+*)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: 817 proved, 0 failed, 0 skipped
+*)
