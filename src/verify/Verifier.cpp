@@ -6132,9 +6132,21 @@ class Encoder {
           return Value();
         args.arrays[formal] = arr;
         args.lengths[formal] = len;
+        // `old xs` of a buffer of slices passes its elements' lengths as
+        // they were too, or the call cannot be made and stands for an
+        // unknown: `used (old g) z` after a call writing g did not meet
+        // the callee's frame `old (used g z)` (#1130).
         if (auto o = actual.getDefiningOp<contract::OldOp>();
-            o && d.oldArrays && o.getValue() == rootBuffer(o.getValue()))
+            o && d.oldArrays && o.getValue() == rootBuffer(o.getValue())) {
+          if (holdsSlices(actual.getType())) {
+            Value lens = d.oldInner ? d.oldInner->lookup(o.getValue())
+                                    : entryInner_.lookup(o.getValue());
+            if (!lens)
+              return Value();
+            args.inner[formal] = lens;
+          }
           continue;
+        }
         Value root = rootBuffer(actual);
         if (holdsSlices(actual.getType())) {
           Value lens = d.inner.lookup(root);

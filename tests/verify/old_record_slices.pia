@@ -1,0 +1,36 @@
+(* `old g` of a record holding a buffer of slices, passed to a spec
+   function, is the same value as `old` of that spec call (#1130). A spec
+   call on `old` of a buffer of slices once dropped its elements' lengths
+   on entry, so it could not be made and stood for an unknown: after a
+   call writing g, `used g z ==> old (used g z)` proved from the callee's
+   frame while `used g z ==> used (old g) z` failed.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let bag = type { a : [[u32]]; n : usize }
+
+let spec used (g : bag) (w : usize) : bool @opaque =
+  w < len g.a && len g.a.[w] = 0
+
+let poke (g : inout mutable bag) : unit
+  ensures forall (z : usize). used g z ==> old (used g z)
+= ()
+
+let f (g : inout mutable bag) : unit
+= poke g;
+  (* CHECK: old_record_slices.pia:[[@LINE+2]]:3: proved: the assertion holds
+  *)
+  assert (forall (z : usize). used g z ==> old (used g z));
+  (* CHECK: old_record_slices.pia:[[@LINE+2]]:3: proved: the assertion holds
+  *)
+  assert (forall (z : usize). used g z ==> used (old g) z)
+
+(* The frame says nothing the other way, and neither form proves it.
+   CHECK: old_record_slices.pia:[[@LINE+4]]:3: failed: the assertion holds
+*)
+let h (g : inout mutable bag) : unit
+= poke g;
+  assert (forall (z : usize). used (old g) z ==> used g z)
+
+(* CHECK: 4 proved, 1 failed, 0 skipped
+*)
