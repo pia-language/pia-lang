@@ -7193,6 +7193,12 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
                  "function or the lemma, or prove the fact by induction in a "
                  "lemma";
   }
+  if (v.ownAxioms) {
+    std::string own = "the counterexample meets the axioms this goal uses; "
+                      "with every axiom of its theories, the solver found "
+                      "no proof and no counterexample (ADR 0036)";
+    out.hint = out.hint.empty() ? own : out.hint + "; " + own;
+  }
   size_t k = 0;
   for (const auto *list : {&answer.decls, &answer.witnesses})
     for (const Encoder::Decl &d : *list) {

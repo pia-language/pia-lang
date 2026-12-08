@@ -1,0 +1,62 @@
+@trusted
+(* A cost bound false by one fails at once, with a counterexample (#1120).
+   The bound is summed over three calls, each sum clamped at usize's
+   maximum, so the Presburger stage's search stops at its limit and Z3's
+   linear arithmetic finds a model of its problem: m = 0 and n = 0, the
+   one nearest 0. That problem only weakens the query, so the model is a
+   lead: its values are pinned in the goal's query, which int-blasting
+   decides, as it does the wide sums the bit-blaster could not.
+
+   The goal uses a theory, so its counterexample would come from the query
+   with every axiom (ADR 0036). Marks, like Pia.Mem.Blocks, has only
+   infinite models (each `take` can make a new heap), so Z3 can never give
+   one there and searched until the timeout. Now that query gets a short
+   attempt at a proof by instantiation, and when it finds none, the
+   counterexample is the one that meets the axioms the goal uses, and the
+   hint says so.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let theory Marks = sig
+  let sort heap
+  let spec none : heap
+  let spec live : (h : heap) -> (b : u32) -> bool
+  let spec take : (h : heap) -> (b : u32) -> heap
+  let axiom none_live (b : u32) ensures live none b = false
+  let axiom take_live (h : heap) (b : u32) (c : u32)
+    ensures live (take h b) c = (c = b || live h c)
+end
+
+let oops = type | Oops
+
+let walk (n : usize) : unit
+  requires n <= 1000000
+  costs calls <= 32 * n
+= for i in 0 .. n invariant spent calls = 0 do () done
+
+let open_ (h : Marks.heap) (m : usize) : result usize oops
+  requires Marks.live h 0 = false
+  ensures (match result with | Ok c -> c <= m | Err e -> true)
+  costs calls <= m
+= for i in 0 .. m invariant spent calls = 0 do () done;
+  if m > 0 then Ok m else Err Oops
+
+let close_ (m : usize) : unit
+  costs calls <= m
+= for i in 0 .. m invariant spent calls = 0 do () done
+
+(* Short by one: its callees' bounds sum to 3 + 2 m + 32 n. *)
+let life (h : Marks.heap) (m : usize) (n : usize) : result unit oops
+  requires Marks.live h 0 = false && n <= 1000000
+  costs calls <= 2 + 2 * m + 32 * n
+= let c = open_ h m? in
+  walk n;
+  close_ (if c <= m then c else 0);
+  Ok ()
+
+(*
+// CHECK: cost_counterexample.pia:51:3: failed: the cost on calls is within its bound
+// CHECK-NEXT: counterexample: h = any, m = 0, n = 0
+// CHECK-NEXT: hint: the counterexample meets the axioms this goal uses; with every axiom of its theories, the solver found no proof and no counterexample (ADR 0036)
+// CHECK: 13 proved, 1 failed, 0 skipped
+*)

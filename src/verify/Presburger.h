@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "mlir/Dialect/SMT/IR/SMTOps.h"
 #include "mlir/IR/Block.h"
@@ -86,6 +87,16 @@ Result solve(const Problem &problem);
 // rational relaxation branches on most, and what Z3's linear integer
 // arithmetic decides well.
 bool hasClamps(const Problem &problem);
+
+// A declared constant of the query that a column of the problem stands
+// for: its SMT-LIB name, and its width, or 0 for an Int. A model of the
+// problem gives each a value to try in the query itself (#1120).
+struct Named {
+  unsigned column = 0;
+  std::string name;
+  unsigned width = 0;
+};
+const std::vector<Named> &named(const Problem &problem);
 
 // A problem as text and back (ADR 0115), for goal files. deserialize()
 // returns null for text serialize() did not write.

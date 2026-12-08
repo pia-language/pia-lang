@@ -306,6 +306,7 @@ std::string writeVerdict(const Verdict &v, llvm::StringRef signature) {
                    : v.answer == Answer::Fallback ? "fallback"
                                                   : "goal");
   w.number("undecided", v.undecided);
+  w.number("own-axioms", v.ownAxioms);
   for (const std::string &value : v.values)
     w.blob("value", value);
   return std::move(w.out);
