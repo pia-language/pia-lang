@@ -21,7 +21,9 @@
      hold nothing, as every number does.
    - `with_capacity`, `size`, `contains`, `get`, `insert` (true when it
      added the key; an equivalent key already there keeps its value),
-     `erase`, `free`, `reclaim`, and construction from a slice:
+     `erase`, `compact` (blocks just big enough for the entries, the
+     old ones given back; an erase keeps its room, as in C++), `free`,
+     `reclaim`, and construction from a slice:
      `from_entries` and `from_keys`, where a key that comes twice keeps
      its first value, and `from_sorted`, a copy with no search when the
      keys are already in order. A failed allocation leaves the container as it was, and every
@@ -181,6 +183,12 @@ interface Maps = sig
   let grow : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (m : inout mutable flat_map k v ka va r) -> result unit Pia.Mem.Alloc.oom
   (** Room for one more entry. *)
   let room : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (m : inout mutable flat_map k v ka va r) -> result unit Pia.Mem.Alloc.oom
+  (** Shrinks both blocks to the map's entries, giving the old blocks back (#1075). An erase keeps its room for the next insert, as C++'s containers do; compact is the explicit way to give it back. A failed take leaves the map as it was. *)
+  let compact : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (m : inout mutable flat_map k v ka va r) -> result unit Pia.Mem.Alloc.oom
+    requires valid m
+    ensures valid m && m.len = old m.len && len m.keys.slot <= old (len m.keys.slot)
+    ensures forall (i in 0 .. m.len). m.keys.slot.[i] = old (m.keys.slot.[i]) && m.vals.slot.[i] = old (m.vals.slot.[i])
+    ensures forall (z : k). has m.keys.slot m.len z = has (old m.keys.slot) (old m.len) z
   (** Adds x, which the map has no key equivalent to, with value y, in the room the map has. *)
   let put : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (m : inout mutable flat_map k v ka va r) -> (x : k) -> (y : v) -> unit
   (** Adds x, which the map has no key equivalent to, with value y. *)
@@ -217,6 +225,12 @@ interface Maps = sig
   let contains : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : borrowed flat_set k ka r) -> (x : k) -> bool
   (** Room for one more key: a full block grows to twice its size plus one, and the old one is given back. *)
   let room : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (s : inout mutable flat_set k ka r) -> result unit Pia.Mem.Alloc.oom
+  (** Shrinks the set's block to its keys, giving the old block back (#1075), as the map's compact does. *)
+  let compact : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (s : inout mutable flat_set k ka r) -> result unit Pia.Mem.Alloc.oom
+    requires valid s
+    ensures valid s && s.len = old s.len && len s.keys.slot <= old (len s.keys.slot)
+    ensures forall (i in 0 .. s.len). s.keys.slot.[i] = old (s.keys.slot.[i])
+    ensures forall (z : k). has s.keys.slot s.len z = has (old s.keys.slot) (old s.len) z
   (** Adds x, which the set has no key equivalent to, in the room it has. *)
   let put : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (s : inout mutable flat_set k ka r) -> (x : k) -> unit
   (** Adds x, unless the set has a key equivalent to it; true when it added one. Every key stays, and a failed allocation leaves the set as it was. x holds nothing. *)
@@ -785,6 +799,46 @@ let room (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (v
 = if m.len = len m.keys.slot then grow m
   else (sub_refl m.keys.slot m.len; sub_all m.keys.slot m.len m.keys.slot m.len; Ok ())
 
+(* Shrinks both blocks to the map's entries: takes two blocks of len
+   entries, copies them, and gives the old blocks back (#1075). An erase
+   keeps its room for the next insert, as C++'s containers do; compact is
+   the explicit way to give it back. A failed take gives back what it
+   took and leaves the map as it was. *)
+let compact (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (m : inout mutable flat_map k v ka va r) : result unit Pia.Mem.Alloc.oom
+  requires valid m
+  ensures valid m && m.len = old m.len && len m.keys.slot <= old (len m.keys.slot)
+  ensures forall (i in 0 .. m.len). m.keys.slot.[i] = old (m.keys.slot.[i]) && m.vals.slot.[i] = old (m.vals.slot.[i])
+  ensures forall (z : k). has m.keys.slot m.len z = has (old m.keys.slot) (old m.len) z
+  with leased
+= sub_refl m.keys.slot m.len;
+  sub_all m.keys.slot m.len m.keys.slot m.len;
+  if m.len = len m.keys.slot then Ok ()
+  else
+    (match m with
+     | { kalloc = a0; valloc = b0; keys = k0; vals = v0; len = n } ->
+       let a : mutable ka = a0 in
+       let b : mutable va = b0 in
+       match take a n with
+       | Err e -> (m <- { kalloc = a; valloc = b; keys = k0; vals = v0; len = n }; Err e)
+       | Ok k1 ->
+         match take b n with
+         | Err e -> (give a k1; m <- { kalloc = a; valloc = b; keys = k0; vals = v0; len = n }; Err e)
+         | Ok v1 ->
+           let nk : mutable Pia.Mem.Pool.lease k r = k1 in
+           let nv : mutable Pia.Mem.Pool.lease v r = v1 in
+           copy nk.slot k0.slot n;
+           copy nv.slot v0.slot n;
+           copied k0.slot nk.slot n;
+           sub_same k0.slot nk.slot n;
+           sub_all k0.slot n nk.slot n;
+           sub_all nk.slot n k0.slot n;
+           inert_copied<k> k0.slot nk.slot n;
+           inert_copied<v> v0.slot nv.slot n;
+           give a k0;
+           give b v0;
+           m <- { kalloc = a; valloc = b; keys = nk; vals = nv; len = n };
+           Ok ())
+
 (* Adds x, which the map has no key equivalent to, with value y, in the
    room the map has. *)
 let put (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (m : inout mutable flat_map k v ka va r) (x : k) (y : v) : unit
@@ -1103,6 +1157,35 @@ let room (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r
          s <- { kalloc = a; keys = nk; len = n };
          Ok ())
 
+(* Shrinks the set's block to its keys, giving the old block back
+   (#1075), as the map's compact does. *)
+let compact (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (s : inout mutable flat_set k ka r) : result unit Pia.Mem.Alloc.oom
+  requires valid s
+  ensures valid s && s.len = old s.len && len s.keys.slot <= old (len s.keys.slot)
+  ensures forall (i in 0 .. s.len). s.keys.slot.[i] = old (s.keys.slot.[i])
+  ensures forall (z : k). has s.keys.slot s.len z = has (old s.keys.slot) (old s.len) z
+  with leased
+= sub_refl s.keys.slot s.len;
+  sub_all s.keys.slot s.len s.keys.slot s.len;
+  if s.len = len s.keys.slot then Ok ()
+  else
+    (match s with
+     | { kalloc = a0; keys = k0; len = n } ->
+       let a : mutable ka = a0 in
+       match take a n with
+       | Err e -> (s <- { kalloc = a; keys = k0; len = n }; Err e)
+       | Ok k1 ->
+         let nk : mutable Pia.Mem.Pool.lease k r = k1 in
+         copy nk.slot k0.slot n;
+         copied k0.slot nk.slot n;
+         sub_same k0.slot nk.slot n;
+         sub_all k0.slot n nk.slot n;
+         sub_all nk.slot n k0.slot n;
+         inert_copied<k> k0.slot nk.slot n;
+         give a k0;
+         s <- { kalloc = a; keys = nk; len = n };
+         Ok ())
+
 (* Adds x, which the set has no key equivalent to, in the room it has. *)
 let put (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (s : inout mutable flat_set k ka r) (x : k) : unit
   requires valid s && has s.keys.slot s.len x = false && s.len < len s.keys.slot && holding x = false
@@ -1319,6 +1402,9 @@ let check_map (r : region) (ka : type where Pia.Mem.Pool.Freeing ka u32 r) (va :
   | Err e -> (free m; Err e)
   | Ok b ->
   let c = erase m 3 in
+  match compact m with
+  | Err e -> (free m; Err e)
+  | Ok () ->
   let ok = a.1 && b.1 && c && contains m 1 && (match get m 1 with | Some _ -> true | None -> false) in
   let k1, v1 = reclaim m in
   let es : [entry u32 u64; 2] = [{ key = 1; value = 10 }; { key = 2; value = 20 }] in
@@ -1338,6 +1424,9 @@ let check_set (r : region) (ka : type where Pia.Mem.Pool.Freeing ka u32 r) (km :
   | Err e -> (free s; Err e)
   | Ok d ->
   let gone = erase s 5 in
+  match compact s with
+  | Err e -> (free s; Err e)
+  | Ok () ->
   let ok = d && gone && contains s 6 in
   let k1 = reclaim s in
   let t : mutable flat_set u32 ka r = from_sorted<u32> k1 ks? in

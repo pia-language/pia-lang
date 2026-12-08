@@ -1133,6 +1133,37 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Issue #1075: compact gives a flat (sorted) map's key and value blocks
+# back. flat_compact_run_test.c checks the process is charged for less
+# after it, by footprint (macOS) or resident set (Linux).
+pia_library(
+    name = "flat_compact_run",
+    src = "Inputs/flat_compact_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "flat_compact_run_test",
+    srcs = [
+        "flat_compact_run_test.c",
+        ":flat_compact_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Issue #1075: compact gives a flat sparse map's table and slab back.
 # sparse_compact_run_test.c checks the process is charged for less after
 # it, by footprint (macOS) or resident set (Linux).
