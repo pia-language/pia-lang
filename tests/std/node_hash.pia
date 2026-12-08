@@ -1,9 +1,10 @@
 (* Pia.Mem.NodeHash (ADR 0092, step 4, node tables): the kernels that link
-   the table's entry ids to entries and keep the free ids are proved once
-   for every hashed key type, and hash_map and hash_set, records over a
-   type parameter, generically too, through the opaque `shaped` fact their
-   `valid` holds (ADR 0043). The u32 and u64 instances the module makes
-   over the default heap's typed allocators check every record function.
+   the table's entry ids to entries in a Pia.Mem.Nodes store are proved
+   once for every hashed key type, and hash_map and hash_set, records over
+   a type parameter, generically too, through the opaque `shaped` fact
+   their `valid` holds (ADR 0043). tests/std/node_hash_edges.pia checks
+   every record function at u32 and u64 over the default heap's typed
+   allocators.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/node_hash.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
@@ -18,10 +19,11 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Nodes.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/NodeHash.pia
 *)
 
 (*
 // CHECK-NOT: failed
-// CHECK: 1541 proved, 0 failed, 0 skipped
+// CHECK: 695 proved, 0 failed, 0 skipped
 *)

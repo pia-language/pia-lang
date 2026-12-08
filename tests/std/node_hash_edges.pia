@@ -19,6 +19,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Nodes.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/NodeHash.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
@@ -34,6 +35,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.HashMap.HashMaps
+import Pia.Mem.Nodes.NodeStore
 import Pia.Mem.NodeHash.NodeHashes
 
 (* Three inserts and an erase: every key stays, the erased one goes, and
@@ -54,7 +56,7 @@ let grows (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem
   assert d && Pia.Mem.NodeHash.size m = 2;
   assert Pia.Mem.NodeHash.contains m 10 = false && Pia.Mem.NodeHash.contains m 20 && Pia.Mem.NodeHash.contains m 30;
   (match Pia.Mem.NodeHash.get m 30 with
-   | Some y -> assert Pia.Mem.NodeHash.valued m.keys.slot m.ids.slot m.tags.slot m.vals.slot 30 y
+   | Some y -> assert Pia.Mem.NodeHash.valued m.keys.slot m.ids.slot m.tags.slot m.g 30 y
    | None -> assert false);
   Ok ()
 
@@ -72,7 +74,7 @@ let reuse (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem
   let _, d = Pia.Mem.NodeHash.insert m 3 30? in
   assert d && Pia.Mem.NodeHash.size m = 2;
   assert Pia.Mem.NodeHash.contains m 1 = false && Pia.Mem.NodeHash.contains m 2 && Pia.Mem.NodeHash.contains m 3;
-  assert Pia.Mem.NodeHash.valued m.keys.slot m.ids.slot m.tags.slot m.vals.slot 3 30;
+  assert Pia.Mem.NodeHash.valued m.keys.slot m.ids.slot m.tags.slot m.g 3 30;
   Ok ()
 
 (* An insert of a key the map has leaves it as it was, and an erase of a
@@ -167,6 +169,26 @@ let walk_set (r : region) (s : borrowed Pia.Mem.NodeHash.hash_set u16 (Pia.Mem.H
 = let n : mutable u32 = 0 in
   for x in s do n <- (if n < 1000 then n + 1 else n) done;
   n
+
+(* reclaim hands the allocators back ready, and a second map is made from
+   them: a program that makes and frees many maps makes its heaps once. *)
+let again_map (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let m : mutable Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16, u8> km vm im gm 1? in
+  let _ = Pia.Mem.NodeHash.put m 1 10 in
+  let a, c, d, g = Pia.Mem.NodeHash.reclaim m in
+  let n : mutable Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16, u8> a c d g 4? in
+  Pia.Mem.NodeHash.free n;
+  Ok ()
+
+let again_set (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let s : mutable Pia.Mem.NodeHash.hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16> km im gm 1? in
+  let _ = Pia.Mem.NodeHash.put s 7 in
+  let a, d, g = Pia.Mem.NodeHash.reclaim s in
+  let u : mutable Pia.Mem.NodeHash.hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16> a d g 4? in
+  Pia.Mem.NodeHash.free u;
+  Ok ()
 
 (*
 // CHECK-NOT: failed
