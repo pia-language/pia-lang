@@ -56,6 +56,16 @@ Each case is a C function, `mb_<case>(n, iters)`, written in Pia, C++ or Rust. I
 
 With `MICRO_PERF=1`, or `micro_bench.py --counters`, the driver also reads the CPU's hardware counters over the same timed operations: cycles, instructions, branch misses, L1 data cache, last-level cache and data TLB misses per operation, through `perf_event_open` on Linux and the kperf framework on macOS, which needs `sudo`. They explain a time (a lookup that misses the cache, or a probe that mispredicts) but depend on the machine, so they are reported and never gate. Most cloud machines expose no counters to a guest; the driver then says so and reports time alone.
 
+The macOS path builds in CI but has not been measured automatically yet ([#1102](https://github.com/pia-language/pia-lang/issues/1102)): nothing runs it under `sudo`, so its Apple silicon event names are unconfirmed. To run it by hand on a Mac:
+
+```sh
+bazel build -c opt //bench/micro/hash_map:hash_map_pia
+sudo MICRO_PERF=1 bazel-bin/bench/micro/hash_map/hash_map_pia \
+    --benchmark_filter='lookup_hit/pia/65536$'
+```
+
+Each benchmark line should then carry `hw_cycles_per_item`, `hw_instructions_per_item` and the miss counters. The driver prints `micro: <event> is not counted here` for any event this CPU's database does not name, and says so when it is not run as root. For a whole report, run `sudo python3 tools/bench/micro_bench.py --counters --no-count --only hash_map`.
+
 `bench/micro/hash_map` measures `Pia.Mem.HashMap`'s `flat_hash_map` against `std::unordered_map`, Abseil's `flat_hash_map`, `ankerl::unordered_dense::map` and Rust's `HashMap`, and `bench/micro/sparse_hash` measures `Pia.Mem.SparseHash`'s `flat_sparse_hash_map` against Google's `sparse_hash_map`, at 1,000 to 10,000,000 keys, with the same cases (the sparse map has no walk yet). Every map uses its library's default allocator, starts empty and is not presized, and Pia's frees what it took. `std::unordered_map` and `sparse_hash_map` are compared with Pia's hash, since their default, `std::hash`, is the identity, which these keys flatter, and each is also reported with `std::hash`. Their READMEs ([hash_map](https://github.com/pia-language/pia-lang/blob/main/bench/micro/hash_map/README.md), [sparse_hash](https://github.com/pia-language/pia-lang/blob/main/bench/micro/sparse_hash/README.md)) have the numbers and the gaps they found.
 
 ## Designed, not built yet
