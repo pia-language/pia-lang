@@ -56,6 +56,24 @@ let count_up (n : u8) : u8 =
   i
 ```
 
+### Module state
+
+A top-level `let` whose type is `mutable` is *module state*: one value that lives as long as the program, which the module's functions read and change, with an `invariant` every one of them must keep ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), [ADR 0039](adr/0039-module-and-interface-syntax.md#7-module-state-is-a-symbol-and-importers-cannot-write-it)):
+
+```ocaml
+let count : mutable u32 invariant count <= 100 = 0
+
+let bump () : unit = if count < 100 then count <- count + 1 else ()
+
+let get () : u32 = count
+
+let main () : i32 = (bump (); bump (); if get () = 2 then 0 else 1)
+```
+
+- **How it is proved.** It is proved as the [REPL's state](repl.md#state) is: every function that uses a state, directly or through a call, takes it as a one-element buffer, requires the invariant and ensures it, and keeps it at every loop, and one that never writes the state ensures it is unchanged. The initial value is proved to meet the invariant. A function that could break it, such as `count <- count + 1`, fails at the invariant.
+- **How it runs.** Each state is one global in the object, holding its initial value when the program starts. `main` and the functions an interface lists are entered from outside, so each gets a wrapper under its own name that binds the globals and assumes the invariants, which hold between calls since only the module's own functions write its state. Importers see only the interface: nothing of the state ([tests/modules/module_state_import.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/module_state_import.pia)).
+- **For now** a state is private, an integer or a `bool`, and starts at a literal. Exported `fixed` state, records, statics that belong to a type and values computed by an `@init` are the next steps of ADR 0120.
+
 ## Integers
 
 Integers are bounded, and there are no implicit narrowing conversions. The types are `u8` `u16` `u32` `u64` `i8` `i16` `i32` `i64`, `usize` and `isize`, `bool`, and range types such as `int{0..255}`. A range type is an integer whose bounds are part of its type, and it is stored in the smallest machine integer that holds the range.

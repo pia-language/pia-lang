@@ -16,6 +16,7 @@
 #ifndef PIA_SEMA_STATE_H
 #define PIA_SEMA_STATE_H
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <set>
@@ -39,6 +40,10 @@ struct StateDecl {
   // replaces, which its `__pia_init_` function then takes as a buffer, under
   // the old invariant, and migrates to the new type and invariant.
   bool migrates = false;
+  // In a module (ADR 0120): the initial value's scalars, when it is a
+  // literal, and the invariant over `name.[0]`, for the entry wrappers.
+  std::vector<int64_t> init;
+  syntax::NodePtr entryInvariant;
 };
 
 struct StateUse {
@@ -65,6 +70,25 @@ StateUse
 rewriteState(syntax::Node &program, const std::vector<syntax::Node *> &extra,
              const std::function<bool(const syntax::Node &)> &isNew,
              std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
+
+// Module state in a compiled program (ADR 0120, step 1). After
+// rewriteState, every function that takes states and is entered from
+// outside the module (`main`, or one an interface lists) is renamed
+// `__pia_stateful_<name>`, with its calls, and a wrapper under its old
+// name, with its old parameters and contract, binds each state's global
+// and calls it. The wrapper item carries the flag `state_entry:<a,b>`,
+// naming the states IRGen binds before its body; IRGen assumes each
+// state's invariant there, the module invariant every function keeps.
+struct ModuleState {
+  StateUse use;
+  std::map<std::string, const StateDecl *> states; // by name
+};
+
+inline constexpr const char *kStatefulPrefix = "__pia_stateful_";
+
+ModuleState
+moduleState(syntax::Node &program,
+            std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
 
 } // namespace pia::sema
 

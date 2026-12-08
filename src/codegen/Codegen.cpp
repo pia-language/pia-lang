@@ -1119,6 +1119,42 @@ struct ConstArrayLowering : mlir::OpConversionPattern<ConstArrayOp> {
   }
 };
 
+// Module state (ADR 0120): one writable global per state, made once and
+// shared by every entry wrapper that binds it. It is private to the
+// object, since importers never name another module's state.
+struct StateLowering : mlir::OpConversionPattern<StateOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(StateOp op, OpAdaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Location loc = op.getLoc();
+    auto type = mlir::dyn_cast_or_null<mlir::MemRefType>(
+        getTypeConverter()->convertType(op.getType()));
+    if (!type)
+      return mlir::failure();
+    auto elem = mlir::dyn_cast<mlir::IntegerType>(type.getElementType());
+    if (!elem || op.getInit().size() != 1)
+      return op.emitError() << "a module state holds an integer or bool for "
+                               "now";
+    APInt v = mlir::cast<mlir::IntegerAttr>(op.getInit()[0])
+                  .getValue()
+                  .sextOrTrunc(elem.getWidth());
+    auto init = mlir::DenseIntElementsAttr::get(
+        mlir::RankedTensorType::get({type.getDimSize(0)}, elem), {v});
+    auto module = op->getParentOfType<mlir::ModuleOp>();
+    llvm::StringRef name = op.getSymbol();
+    if (!module.lookupSymbol<mlir::memref::GlobalOp>(name)) {
+      mlir::OpBuilder::InsertionGuard guard(rw);
+      rw.setInsertionPointToStart(module.getBody());
+      make<mlir::memref::GlobalOp>(
+          rw, loc, name, rw.getStringAttr("private"), type, init,
+          /*constant=*/false, /*alignment=*/mlir::IntegerAttr());
+    }
+    rw.replaceOpWithNewOp<mlir::memref::GetGlobalOp>(op, type, name);
+    return mlir::success();
+  }
+};
+
 // `xs.[lo .. hi]`: the same storage, from the buffer's offset plus lo, with
 // hi - lo elements.
 struct SliceLowering : mlir::OpConversionPattern<SliceOp> {
@@ -3868,8 +3904,8 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       FromIndexLowering, LenLowering, LoadLowering, StoreLowering,
       SliceLowering, EmptyLowering, ErasedLowering, RegionLowering,
       CopyLowering, ViewLowering, AtAddressLowering, AddressLowering,
-      AbortLowering, ConstArrayLowering, EmbedLowering, ForeignLowering,
-      RecMakeLowering, RecTagLowering, RecPayloadLowering,
+      AbortLowering, ConstArrayLowering, StateLowering, EmbedLowering,
+      ForeignLowering, RecMakeLowering, RecTagLowering, RecPayloadLowering,
       FunctionConstantLowering, CallIndirectLowering, ClosureEnvLowering,
       ClosureUnpackLowering, ClosureStoreLowering, ReferenceEnvLowering,
       EnvReferenceLowering, ToOneAddressLowering, FromOneAddressLowering,

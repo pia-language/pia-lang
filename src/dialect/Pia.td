@@ -624,6 +624,24 @@ def Pia_EmbedOp : Pia_Op<"embed", [Pure]> {
   let hasVerifier = 1;
 }
 
+def Pia_StateOp : Pia_Op<"state"> {
+  let summary = "a module state's storage: a one-element array in a writable global";
+  let description = [{
+    Module state (ADR 0039 section 7, ADR 0120): `let s : mutable t
+    invariant P = e` in a module is one writable global `symbol`, holding
+    `init` when the program starts: the element's scalars in layout order,
+    each an integer attribute (a `bool` is 0 or 1).
+    Functions that use the state take it as a one-element buffer
+    (sema::rewriteState); only an entry wrapper, which binds the global to
+    that parameter, makes this op. The verifier sees an unknown element,
+    and the wrapper assumes the state's invariant of it.
+  }];
+  let arguments = (ins StrAttr:$symbol, ArrayAttr:$init);
+  let results = (outs Pia_ArrayType:$result);
+  let assemblyFormat = "$symbol `=` $init attr-dict `:` type($result)";
+  let hasVerifier = 1;
+}
+
 def Pia_SliceOp : Pia_Op<"slice", [Pure]> {
   let summary = "a view of elements [lo, hi) of a buffer";
   let description = [{

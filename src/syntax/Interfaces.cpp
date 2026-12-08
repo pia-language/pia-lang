@@ -330,6 +330,14 @@ NodePtr importedFunction(const Node &val, const std::string &module,
   std::set<std::string> names;
   for (; type->kind == N::ArrowType; type = type->kids[1].get()) {
     const Node &dom = *type->kids[0];
+    // `() -> t` takes nothing, as the module's `let f () : t` does
+    // (#1109): its importers call it `f ()`.
+    if (dom.text.empty() && params->kids.empty() && dom.kids.size() > 1 &&
+        dom.kids[1]->kind == N::UnitType && dom.kids[0]->text.empty() &&
+        type->kids[1]->kind != N::ArrowType) {
+      params->add(makeNode(N::ParamUnit, at));
+      continue;
+    }
     if (dom.text.empty()) {
       diags.error(at, "'" + val.text + "' in " + where +
                           " has an unnamed parameter; an interface names "

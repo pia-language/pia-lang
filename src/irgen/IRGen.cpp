@@ -1494,6 +1494,65 @@ class Gen {
            });
   }
 
+  // An entry wrapper of module state (ADR 0120): each state it names is
+  // its global, bound under the state's name as the one-element buffer the
+  // function it calls takes. Between calls into the module every state
+  // meets its invariant, since its initial value was proved to and every
+  // function of the module keeps it, and only they write it, so the
+  // wrapper assumes it.
+  bool bindStates(const Node &item) {
+    llvm::StringRef flags(item.flags);
+    size_t at = flags.find("state_entry:");
+    if (at == llvm::StringRef::npos)
+      return true;
+    const sema::ModuleState *ms = options_.moduleState;
+    if (!ms) {
+      fail(item, "module state needs piac's state pass");
+      return false;
+    }
+    llvm::StringRef list = flags.substr(at + 12).split(' ').first;
+    llvm::SmallVector<llvm::StringRef> names;
+    list.split(names, ',', -1, false);
+    std::string prefix = moduleName_;
+    std::replace(prefix.begin(), prefix.end(), '.', '$');
+    for (llvm::StringRef n : names) {
+      auto d = ms->states.find(n.str());
+      if (d == ms->states.end()) {
+        fail(item, "unknown state '" + n.str() + "'");
+        return false;
+      }
+      const sema::StateDecl &decl = *d->second;
+      syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, decl.loc);
+      annot->add(syntax::makeNode(NodeKind::Modifiers, decl.loc,
+                                  "borrowed inout mutable"));
+      syntax::NodePtr arr = syntax::makeNode(NodeKind::ArrayType, decl.loc);
+      arr->add(syntax::clone(*decl.type));
+      arr->add(syntax::makeNode(NodeKind::IntLit, decl.loc, "1"));
+      annot->add(std::move(arr));
+      annot->add(syntax::makeNode(NodeKind::None, decl.loc));
+      Type t = types_.resolveAnnot(*keep(std::move(annot)));
+      if (!t)
+        return false;
+      llvm::SmallVector<mlir::Attribute> init;
+      for (int64_t v : decl.init)
+        init.push_back(b_.getI64IntegerAttr(v));
+      std::string symbol =
+          "__pia_state_" + (prefix.empty() ? "" : prefix + "$") + n.str();
+      auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
+                                b_.getArrayAttr(init));
+      BindingPtr b = bind(n.str(), op.getResult(), t, true);
+      b->modifiers = "borrowed inout mutable";
+      b->entry = op.getResult();
+      if (decl.entryInvariant) {
+        R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
+        if (!p)
+          return false;
+        derivedAssume(loc(item), p->value);
+      }
+    }
+    return true;
+  }
+
   void genFunction(const std::string &name) {
     auto it = sigs_.find(name);
     if (it == sigs_.end() || it->second.isGeneric()) return;
@@ -2221,6 +2280,8 @@ class Gen {
     // A function with `@owns(buf, owner, b)` checks every access to `buf`
     // as a spread iteration `b` would (ADR 0060).
     if (!owns_.empty() && !footprintScope(item))
+      return;
+    if (!bindStates(item))
       return;
     BoxOp box = boxOp(item);
     R body = closureUnpacks_.count(sig.name)
@@ -11164,6 +11225,12 @@ class Gen {
     const Node *cur = r->kids[0]->kids[1].get();
     for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get()) {
       const Node &d = *cur->kids[0];
+      // `() -> t` takes nothing, as `let f () : t` does: a definition's
+      // `()` is no parameter of its signature (#1109).
+      if (d.text.empty() && d.kids[1]->kind == NodeKind::UnitType &&
+          d.kids[0]->text.empty() &&
+          cur->kids[1]->kind != NodeKind::ArrowType && names.empty())
+        continue;
       names.push_back(d.text);
       mods.push_back(d.kids[0]->text);
       Type t = types_.resolve(*d.kids[1]);

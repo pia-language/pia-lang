@@ -205,7 +205,7 @@ count : mutable u16 = 20  (redefined, migrated from mutable u8)  (* 3 proved *)
 - **Tasks.** A state that a running task uses belongs to the task until it finishes. Reading it, writing it, redefining it or forgetting it waits for the task, so a task and the session never race on it. Functions that use it can still be redefined while the task runs, as above: a new body that keeps the old contract, and with it the invariant, is swapped into the task.
 - **Cells.** A cell can be a statement, such as `count <- 7`, and its result is checked against the invariant like any definition's.
 
-A state is an integer or a `bool` for now. State belongs to the REPL until modules ([M8](https://github.com/pia-language/pia-lang/issues/9)) bring module state to compiled programs, so `piac` refuses an `invariant` on a definition.
+A state is an integer or a `bool` for now. Compiled programs have the same state, proved the same way, as [module state](tour.md#module-state) ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md)).
 
 ## Commands
 

@@ -1,0 +1,20 @@
+(* An importer of a module with state (ADR 0120, step 1) sees only its
+   interface: nullary functions (#1109), called by name, and nothing of
+   the state. The module's own goals include its entry wrappers'.
+// RUN: piac --verify %S/Inputs/counter_state.pia | FileCheck --check-prefix=MOD %s
+// RUN: piac --emit=interface -o %t %S/Inputs/counter_state.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Counter.Counting.piai
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Counter.Counting
+
+let main () : i32 = (Counter.bump; Counter.bump; if Counter.get <= 100 then 0 else 1)
+
+(*
+// PIAI: let bump : () -> unit
+// PIAI: let get : () -> u32
+// MOD: counter_state.pia:13:22: proved: the precondition of 'bump' holds
+// MOD: counter_state.pia:15:20: proved: the precondition of 'get' holds
+// MOD: 11 proved, 0 failed, 0 skipped
+// CHECK: 0 proved, 0 failed, 0 skipped
+*)
