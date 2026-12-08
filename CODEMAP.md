@@ -117,6 +117,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 ### src/sema: semantic analysis
 
 - `src/sema/Sema.{h,cpp}` handles type resolution, `FuncSig`, range types and their joins, variants as tagged records, `isCoreBuiltin`, concepts and overload ranking.
+- `src/sema/State.{h,cpp}` is state with invariants (ADR 0031, ADR 0120): `rewriteState` turns every definition that uses a state into one that takes it as a one-element buffer, with the invariant as its contract, and handles `old` migration in the REPL. The REPL and piac both run it.
 
 ### src/irgen: AST to MLIR (the largest area)
 
@@ -174,7 +175,6 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 ### src/repl, src/lsp: tools on top of the pipeline
 
 - `src/repl/Session.{h,cpp}` (2.1k lines) holds the persistent verified environment, `:redef`, the JIT and background tasks.
-- `src/repl/State.{h,cpp}` holds REPL state with invariants and `old` migration.
 - `src/repl/Kernel.{h,cpp}` is an asynchronous job front for a session. `src/repl/Mcp.{h,cpp}` is the MCP server with the two tools `execute` and `poll`.
 - `src/repl/Guide.{h,cpp}` is the language guide `pia mcp` teaches with: its instructions, `:help <topic>`, `pia://guide/` resources and hints on failed cells. `src/repl/embed_guide.py` cuts it from the skills at build time, with the primer in `skills/pia-mcp/instructions.md`.
 - `src/repl/LineEditor.{h,cpp}` is the terminal line editor.

@@ -82,6 +82,13 @@ std::string formatLoc(Location loc) {
 
 namespace {
 
+// A callee as the program names it: a function that takes module state is
+// `__pia_stateful_<name>` behind its entry wrapper (ADR 0120).
+std::string shownCallee(llvm::StringRef callee) {
+  callee.consume_front("__pia_stateful_");
+  return callee.str();
+}
+
 constexpr unsigned kBoundWidth = 128;
 
 // The SMT-LIB sort of `real` (see Encoder::realType).
@@ -1835,8 +1842,8 @@ class Encoder {
           for (auto r : callee.getBody().front().getOps<contract::RequiresOp>()) {
             (void)r;
             out.push_back({ObligationKind::requires_,
-                           "the precondition of '" + call.getCallee().str() +
-                               "' holds"});
+                           "the precondition of '" +
+                               shownCallee(call.getCallee()) + "' holds"});
           }
     return out;
   }
@@ -4030,6 +4037,19 @@ class Encoder {
       out.push_back(bv(0)); // a placeholder: buffers are not terms
       return true;
     }
+    // Module state (ADR 0120): an entry wrapper's state is whatever the
+    // last call into the module left, an unknown array of one element,
+    // which the wrapper then assumes meets the state's invariant.
+    if (auto st = mlir::dyn_cast<StateOp>(op)) {
+      auto sort =
+          mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(st.getType()));
+      if (!sort)
+        return false;
+      arrays[st.getResult()] = declare(sort, "", false);
+      lengths[st.getResult()] = bv(1);
+      out.push_back(bv(0)); // a placeholder: buffers are not terms
+      return true;
+    }
     // A slice is its buffer's storage from an offset: its length and that
     // offset are tracked, and its elements are read and written in the
     // root buffer. The result term is a placeholder; buffers are not terms.
@@ -5083,8 +5103,9 @@ class Encoder {
         if (!p) p = declare(boolType(), "", false);
         if (guard) p = implies(guard, p);
         goal(ObligationKind::requires_, call,
-             "the precondition of '" + call.getCallee().str() + "' holds", p,
-             false);
+             "the precondition of '" + shownCallee(call.getCallee()) +
+                 "' holds",
+             p, false);
         if (done_) return false;
       }
     }
