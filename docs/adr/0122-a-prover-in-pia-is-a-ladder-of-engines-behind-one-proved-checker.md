@@ -40,7 +40,15 @@ Each function's goals are built once into one hash-consed term graph, shared by 
 5. **Bits**: a bit-blaster, a CDCL core and LRAT proofs.
 6. **Quantifier instantiation** by triggers, driving engines 2 to 5.
 
-Z3 stays behind the ladder as the fallback, and as a source of hints (an unsat core or an instantiation the ladder can replay and check). Lean stays for what needs Mathlib ([ADR 0061](0061-lean-proved-facts.md)). Every engine's cost is a count of its own steps, so cost is deterministic and has no blind spot.
+The ladder implements what Pia's goals need and nothing more (Dean, 2026-12-09). It reads the `smt` dialect operations `piac` emits, not SMT-LIB: no general front end, no logics Pia does not use, and no tuning for other tools' benchmarks. That is what keeps it small enough to live in the core.
+
+Z3's place shrinks in three steps, each useful without the next:
+
+1. **Not trusted** (phase 2): an answer from Z3 counts as checked only when the proved checker accepts a certificate for it. A Z3 bug can then lose a proof, never grant one.
+2. **Not in the process** (phase 7): Z3 runs behind the solving interface of [ADR 0115](0115-proofs-keyed-by-their-queries.md) as an external verifier, so a crash in it is a failed goal, not a failed compiler.
+3. **Not shipped** (phase 8): `piac` works without Z3 installed. Z3 becomes an optional second opinion (`--solver=both`) and the fallback for goals the ladder does not decide, which the report names.
+
+Until step 3, Z3 stays behind the ladder as the fallback, and as a source of hints (an unsat core or an instantiation the ladder can replay and check). Lean stays for what needs Mathlib ([ADR 0061](0061-lean-proved-facts.md)). Every engine's cost is a count of its own steps, so cost is deterministic and has no blind spot.
 
 ### 2. Only the checker is proved (Dean, 2026-12-09)
 
@@ -65,8 +73,8 @@ Sizes compare the phases with each other (S, M, L); they are not durations.
 | 4 | Equality, arrays and products in Pia | M | Pia |
 | 5 | Quantifier instantiation and the search core | L | Pia |
 | 6 | Bits: bit-blaster, CDCL, LRAT | M/L | Pia |
-| 7 | The Pia ladder first, Z3 behind it | M | Pia, C++ |
-| 8 | Z3 optional | L | Pia |
+| 7 | The Pia ladder first, Z3 behind it and out of the process | M | Pia, C++ |
+| 8 | Z3 optional: not shipped as a core dependency | L | Pia |
 
 Phase 5 is the largest unknown, because 81% of the load sits there and the hard tail lives there. Phase 8 may never finish, and nothing before it depends on it.
 
