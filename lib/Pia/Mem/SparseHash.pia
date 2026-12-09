@@ -694,6 +694,52 @@ interface SparseHashes = sig
     ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> t.bl.i && x <> t.sb.st.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
     ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && x <> t.il.i && x <> t.sb.pt.i && x <> t.sb.qt.i && x <> t.sb.tt.i && x <> t.sb.nt.i ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
     ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> t.nl.i && x <> t.sb.mt.i && x <> t.sb.ct.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
+  (** The leases a table takes from its bitmap, block-id and slab allocators, apart from its keys and values: what a node map takes for a table whose keys and values another store lends (#1075). *)
+  let parts = let (r : region) => type { wq : wpart r; uq : upart r; cq : cpart r; nl : Pia.Mem.Pool.lease u8 r }
+  (** A table's parts are live in w, u and c, which are ready, and the parts of one allocator are distinct. *)
+  let spec pheld : (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : wa) -> (u : ua) -> (c : ca) -> (p : parts r) -> bool
+  (** theld without the keys' and values' allocators: what a node map, whose store lends those, holds of its table. *)
+  let spec rheld : (k : type) -> (v : type) -> (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : wa) -> (u : ua) -> (c : ca) -> (t : table k v r) -> bool
+  (** Takes a table's parts for nb buckets and a slab of n spans, or none, every allocator as it was. *)
+  let take_parts : (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : inout mutable wa) -> (u : inout mutable ua) -> (c : inout mutable ca) -> (nb : int{1..1099511627776}) -> (n : int{1..8388608}) -> result (parts r) Pia.Mem.Alloc.oom
+    requires ready w && ready u && ready c
+    ensures ready w && ready u && ready c
+    ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
+    ensures (match result with
+             | Ok p -> pheld w u c p
+                       && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x ==> Pia.Mem.Blocks.Blocks.live (blocks w) x && x <> p.wq.bits.i && x <> p.wq.sbits.i)
+                       && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x && uapart p.uq x)
+                       && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x ==> Pia.Mem.Blocks.Blocks.live (blocks c) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i)
+                       && len p.wq.bits.slot = groups nb && len p.wq.sbits.slot = n && len p.uq.ids.slot = groups nb && len p.uq.pos.slot = n && len p.uq.lst.slot = 8 * n && len p.uq.tops.slot = 7 && len p.uq.cnt.slot = 7 && len p.cq.mem.slot = 64 * n && len p.cq.cls.slot = n
+             | Err _ -> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks w) x = Pia.Mem.Blocks.Blocks.live (old (blocks w)) x) && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks u) x = Pia.Mem.Blocks.Blocks.live (old (blocks u)) x) && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks c) x = Pia.Mem.Blocks.Blocks.live (old (blocks c)) x))
+  (** Gives a table's parts back, when its keys or values could not be had. *)
+  let drop_parts : (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : inout mutable wa) -> (u : inout mutable ua) -> (c : inout mutable ca) -> (p : moved parts r) -> unit
+    requires pheld w u c p
+    ensures ready w && ready u && ready c
+    ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
+    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> p.wq.bits.i && x <> p.wq.sbits.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
+    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && uapart p.uq x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
+    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
+  (** An empty table of nb buckets and a slab of n spans over keys kl, values vl and parts p, which it holds. *)
+  let assemble : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : borrowed wa) -> (u : borrowed ua) -> (c : borrowed ca) -> (kl : moved Pia.Mem.Pool.lease k r) -> (vl : moved Pia.Mem.Pool.lease v r) -> (p : moved parts r) -> (nb : int{1..1099511627776}) -> (n : int{1..8388608}) -> table k v r
+    requires len kl.slot = 64 * n && len vl.slot = 64 * n && pheld w u c p
+    ensures rheld w u c result
+    requires len p.wq.bits.slot = groups nb && len p.wq.sbits.slot = n && len p.uq.ids.slot = groups nb && len p.uq.pos.slot = n && len p.uq.lst.slot = 8 * n && len p.uq.tops.slot = 7 && len p.uq.cnt.slot = 7 && len p.cq.mem.slot = 64 * n && len p.cq.cls.slot = n
+    ensures result.kl.i = kl.i && result.kl.owner = kl.owner && result.vl.i = vl.i && result.vl.owner = vl.owner
+  ensures result.bl.i = p.wq.bits.i && result.sb.st.i = p.wq.sbits.i && result.il.i = p.uq.ids.i && result.sb.pt.i = p.uq.pos.i && result.sb.qt.i = p.uq.lst.i && result.sb.tt.i = p.uq.tops.i && result.sb.nt.i = p.uq.cnt.i && result.nl.i = p.nl.i && result.sb.mt.i = p.cq.mem.i && result.sb.ct.i = p.cq.cls.i
+    ensures len result.kl.slot = 64 * n && len result.vl.slot = len result.kl.slot && len result.sb.sp.mem = len result.kl.slot && len result.il.slot = len result.bl.slot && len result.bl.slot = groups nb
+    ensures Pia.Mem.Slab.ok result.sb.sp && result.sb.sp.n = n && sound result.kl.slot result.bl.slot result.il.slot nb && distinct result.kl.slot result.bl.slot result.il.slot && tally result.bl.slot (len result.bl.slot) = 0
+    ensures (forall (h in 0 .. len result.bl.slot). result.bl.slot.[h] = 0) && (forall (z : k). keyed result.kl.slot result.bl.slot result.il.slot z = false)
+  (** Gives every lease of table t back to its allocators but its keys and values, which it returns, for a node map to give back to the store that lent them. *)
+  let drop_rest : (k : type) -> (v : type) -> (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : inout mutable wa) -> (u : inout mutable ua) -> (c : inout mutable ca) -> (t : moved table k v r) -> (Pia.Mem.Pool.lease k r, Pia.Mem.Pool.lease v r)
+    requires rheld w u c t
+    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> t.bl.i && x <> t.sb.st.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
+    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && x <> t.il.i && x <> t.sb.pt.i && x <> t.sb.qt.i && x <> t.sb.tt.i && x <> t.sb.nt.i ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
+    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> t.nl.i && x <> t.sb.mt.i && x <> t.sb.ct.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
+    ensures ready w && ready u && ready c
+    ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
+    ensures result.0.i = t.kl.i && result.0.owner = t.kl.owner && result.1.i = t.vl.i && result.1.owner = t.vl.owner
+    ensures len result.0.slot = len t.kl.slot && len result.1.slot = len t.vl.slot
   (** Gives block d back to the slab sp, with nil as its slice, since the slab keeps no slice of a block. *)
   let unlend : (r : region) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (d : u32) -> unit
     requires Pia.Mem.Slab.ok sp && Pia.Mem.Blocks.Blocks.live sp.heap d
@@ -2670,6 +2716,158 @@ let drop_table (k : type) (v : type) (r : region) (ka : type where Pia.Mem.Pool.
       give u { slot = cnt; i = nt.i; owner = nt.owner };
       give c { slot = mem; i = mt.i; owner = mt.owner };
       give c { slot = cls; i = ct.i; owner = ct.owner }
+
+(* The leases a table takes from its bitmap, block-id and slab
+   allocators, apart from its keys and values: what a node map takes
+   for a table whose keys and values another store lends (#1075). *)
+let parts = let (r : region) => type { wq : wpart r; uq : upart r; cq : cpart r; nl : Pia.Mem.Pool.lease u8 r }
+
+(* A table's parts are live in w, u and c, which are ready, and the
+   parts of one allocator are distinct. *)
+let spec pheld (r : region) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (w : wa) (u : ua) (c : ca) (p : parts r) : bool =
+  ready w && ready u && ready c
+  && p.wq.bits.owner = owner w && Pia.Mem.Blocks.Blocks.live (blocks w) p.wq.bits.i && p.wq.sbits.owner = owner w && Pia.Mem.Blocks.Blocks.live (blocks w) p.wq.sbits.i && p.wq.bits.i <> p.wq.sbits.i
+  && uheld u p.uq
+  && p.cq.mem.owner = owner c && Pia.Mem.Blocks.Blocks.live (blocks c) p.cq.mem.i && p.cq.cls.owner = owner c && Pia.Mem.Blocks.Blocks.live (blocks c) p.cq.cls.i && p.nl.owner = owner c && Pia.Mem.Blocks.Blocks.live (blocks c) p.nl.i
+  && p.cq.mem.i <> p.cq.cls.i && p.nl.i <> p.cq.mem.i && p.nl.i <> p.cq.cls.i
+
+(* theld without the keys' and values' allocators: what a node map, whose
+   store lends those, holds of its table. *)
+let spec rheld (k : type) (v : type) (r : region) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (w : wa) (u : ua) (c : ca) (t : table k v r) : bool =
+  ready w && ready u && ready c
+  && t.bl.owner = owner w && Pia.Mem.Blocks.Blocks.live (blocks w) t.bl.i
+  && t.sb.st.owner = owner w && Pia.Mem.Blocks.Blocks.live (blocks w) t.sb.st.i && t.bl.i <> t.sb.st.i
+  && t.il.owner = owner u && Pia.Mem.Blocks.Blocks.live (blocks u) t.il.i
+  && t.sb.pt.owner = owner u && Pia.Mem.Blocks.Blocks.live (blocks u) t.sb.pt.i
+  && t.sb.qt.owner = owner u && Pia.Mem.Blocks.Blocks.live (blocks u) t.sb.qt.i
+  && t.sb.tt.owner = owner u && Pia.Mem.Blocks.Blocks.live (blocks u) t.sb.tt.i
+  && t.sb.nt.owner = owner u && Pia.Mem.Blocks.Blocks.live (blocks u) t.sb.nt.i
+  && t.il.i <> t.sb.pt.i && t.il.i <> t.sb.qt.i && t.il.i <> t.sb.tt.i && t.il.i <> t.sb.nt.i
+  && t.sb.pt.i <> t.sb.qt.i && t.sb.pt.i <> t.sb.tt.i && t.sb.pt.i <> t.sb.nt.i
+  && t.sb.qt.i <> t.sb.tt.i && t.sb.qt.i <> t.sb.nt.i && t.sb.tt.i <> t.sb.nt.i
+  && t.nl.owner = owner c && Pia.Mem.Blocks.Blocks.live (blocks c) t.nl.i
+  && t.sb.mt.owner = owner c && Pia.Mem.Blocks.Blocks.live (blocks c) t.sb.mt.i
+  && t.sb.ct.owner = owner c && Pia.Mem.Blocks.Blocks.live (blocks c) t.sb.ct.i
+  && t.nl.i <> t.sb.mt.i && t.nl.i <> t.sb.ct.i && t.sb.mt.i <> t.sb.ct.i
+
+(* Takes a table's parts for nb buckets and a slab of n spans, or none,
+   every allocator as it was. *)
+let take_parts (r : region) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (w : inout mutable wa) (u : inout mutable ua) (c : inout mutable ca) (nb : int{1..1099511627776}) (n : int{1..8388608}) : result (parts r) Pia.Mem.Alloc.oom
+  requires ready w && ready u && ready c
+  ensures ready w && ready u && ready c
+  ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
+  ensures (match result with
+           | Ok p -> pheld w u c p
+                     && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x ==> Pia.Mem.Blocks.Blocks.live (blocks w) x && x <> p.wq.bits.i && x <> p.wq.sbits.i)
+                     && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x && uapart p.uq x)
+                     && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x ==> Pia.Mem.Blocks.Blocks.live (blocks c) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i)
+                     && len p.wq.bits.slot = groups nb && len p.wq.sbits.slot = n && len p.uq.ids.slot = groups nb && len p.uq.pos.slot = n && len p.uq.lst.slot = 8 * n && len p.uq.tops.slot = 7 && len p.uq.cnt.slot = 7 && len p.cq.mem.slot = 64 * n && len p.cq.cls.slot = n
+           | Err _ -> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks w) x = Pia.Mem.Blocks.Blocks.live (old (blocks w)) x) && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks u) x = Pia.Mem.Blocks.Blocks.live (old (blocks u)) x) && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks c) x = Pia.Mem.Blocks.Blocks.live (old (blocks c)) x))
+= let s : usize = groups nb in
+  match take_w w s n with
+  | Err e -> Err e
+  | Ok wq ->
+    match take_u u s n with
+    | Err e -> ((match wq with | { bits = w0; sbits = w1 } -> (give w w0; give w w1)); Err e)
+    | Ok uq ->
+      match take_c c n with
+      | Err e -> ((match uq with | { ids = i0; pos = i1; lst = i2; tops = i3; cnt = i4 } -> (give u i0; give u i1; give u i2; give u i3; give u i4)); (match wq with | { bits = w0; sbits = w1 } -> (give w w0; give w w1)); Err e)
+      | Ok cq ->
+        match take c 1 with
+        | Err e -> ((match cq with | { mem = c0; cls = c1 } -> (give c c0; give c c1)); (match uq with | { ids = i0; pos = i1; lst = i2; tops = i3; cnt = i4 } -> (give u i0; give u i1; give u i2; give u i3; give u i4)); (match wq with | { bits = w0; sbits = w1 } -> (give w w0; give w w1)); Err e)
+        | Ok nl -> Ok { wq = wq; uq = uq; cq = cq; nl = nl }
+
+(* Gives a table's parts back, when its keys or values could not be had. *)
+let drop_parts (r : region) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (w : inout mutable wa) (u : inout mutable ua) (c : inout mutable ca) (p : moved parts r) : unit
+  requires pheld w u c p
+  ensures ready w && ready u && ready c
+  ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
+  ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> p.wq.bits.i && x <> p.wq.sbits.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
+  ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && uapart p.uq x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
+  ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
+= match p with
+  | { wq; uq; cq; nl } ->
+    give c nl;
+    (match cq with | { mem = c0; cls = c1 } -> (give c c0; give c c1));
+    (match uq with | { ids = i0; pos = i1; lst = i2; tops = i3; cnt = i4 } -> (give u i0; give u i1; give u i2; give u i3; give u i4));
+    (match wq with | { bits = w0; sbits = w1 } -> (give w w0; give w w1))
+
+(* An empty table of nb buckets and a slab of n spans over keys kl,
+   values vl and parts p, which it holds. *)
+let assemble (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (w : borrowed wa) (u : borrowed ua) (c : borrowed ca) (kl : moved Pia.Mem.Pool.lease k r) (vl : moved Pia.Mem.Pool.lease v r) (p : moved parts r) (nb : int{1..1099511627776}) (n : int{1..8388608}) : table k v r
+  requires len kl.slot = 64 * n && len vl.slot = 64 * n && pheld w u c p
+  ensures rheld w u c result
+  requires len p.wq.bits.slot = groups nb && len p.wq.sbits.slot = n && len p.uq.ids.slot = groups nb && len p.uq.pos.slot = n && len p.uq.lst.slot = 8 * n && len p.uq.tops.slot = 7 && len p.uq.cnt.slot = 7 && len p.cq.mem.slot = 64 * n && len p.cq.cls.slot = n
+  ensures result.kl.i = kl.i && result.kl.owner = kl.owner && result.vl.i = vl.i && result.vl.owner = vl.owner
+  ensures result.bl.i = p.wq.bits.i && result.sb.st.i = p.wq.sbits.i && result.il.i = p.uq.ids.i && result.sb.pt.i = p.uq.pos.i && result.sb.qt.i = p.uq.lst.i && result.sb.tt.i = p.uq.tops.i && result.sb.nt.i = p.uq.cnt.i && result.nl.i = p.nl.i && result.sb.mt.i = p.cq.mem.i && result.sb.ct.i = p.cq.cls.i
+  ensures len result.kl.slot = 64 * n && len result.vl.slot = len result.kl.slot && len result.sb.sp.mem = len result.kl.slot && len result.il.slot = len result.bl.slot && len result.bl.slot = groups nb
+  ensures Pia.Mem.Slab.ok result.sb.sp && result.sb.sp.n = n && sound result.kl.slot result.bl.slot result.il.slot nb && distinct result.kl.slot result.bl.slot result.il.slot && tally result.bl.slot (len result.bl.slot) = 0
+  ensures (forall (h in 0 .. len result.bl.slot). result.bl.slot.[h] = 0) && (forall (z : k). keyed result.kl.slot result.bl.slot result.il.slot z = false)
+= match p with
+  | { wq; uq; cq; nl } ->
+  match uq with
+  | { ids = il; pos = po; lst; tops; cnt } ->
+  let plt : tag = { i = po.i; owner = po.owner } in
+  match po with
+  | { slot = ps; _ } ->
+  let llt : tag = { i = lst.i; owner = lst.owner } in
+  match lst with
+  | { slot = ls; _ } ->
+  let tlt : tag = { i = tops.i; owner = tops.owner } in
+  match tops with
+  | { slot = tps; _ } ->
+  let nlt : tag = { i = cnt.i; owner = cnt.owner } in
+  match cnt with
+  | { slot = cns; _ } ->
+  match wq with
+  | { bits = bl; sbits = sl } ->
+  let slt : tag = { i = sl.i; owner = sl.owner } in
+  match sl with
+  | { slot = sbs; _ } ->
+  match cq with
+  | { mem = ml; cls = cl } ->
+  let mlt : tag = { i = ml.i; owner = ml.owner } in
+  match ml with
+  | { slot = ms; _ } ->
+  let clt : tag = { i = cl.i; owner = cl.owner } in
+  match cl with
+  | { slot = cs; _ } ->
+    let sp : mutable Pia.Mem.Slab.slab u8 = { mem = ms; bits = sbs; cls = cs; pos = ps; lst = ls; tops = tps; cnt = cns; n = n; used = 0; idle = 0; heap = Pia.Mem.Blocks.Blocks.none; id = 0 } in
+    Pia.Mem.Slab.reset sp;
+    blank bl.slot;
+    blank_table kl.slot vl.slot bl.slot il.slot nb;
+    { kl = kl; vl = vl; bl = bl; il = il; nl = nl;
+      sb = { sp = sp; mt = mlt; st = slt; ct = clt; pt = plt; qt = llt; tt = tlt; nt = nlt } }
+
+(* Gives every lease of table t back to its allocators but its keys and
+   values, which it returns, for a node map to give back to the store
+   that lent them. *)
+let drop_rest (k : type) (v : type) (r : region) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (w : inout mutable wa) (u : inout mutable ua) (c : inout mutable ca) (t : moved table k v r) : (Pia.Mem.Pool.lease k r, Pia.Mem.Pool.lease v r)
+  requires rheld w u c t
+  ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> t.bl.i && x <> t.sb.st.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
+  ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && x <> t.il.i && x <> t.sb.pt.i && x <> t.sb.qt.i && x <> t.sb.tt.i && x <> t.sb.nt.i ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
+  ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> t.nl.i && x <> t.sb.mt.i && x <> t.sb.ct.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
+  ensures ready w && ready u && ready c
+  ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
+  ensures result.0.i = t.kl.i && result.0.owner = t.kl.owner && result.1.i = t.vl.i && result.1.owner = t.vl.owner
+  ensures len result.0.slot = len t.kl.slot && len result.1.slot = len t.vl.slot
+= match t with
+  | { kl; vl; bl; il; nl; sb } ->
+    give w bl;
+    give u il;
+    give c nl;
+    match sb with
+    | { sp; mt; st; ct; pt; qt; tt; nt } ->
+    match sp with
+    | { mem; bits = sbits; cls; pos = po; lst; tops; cnt; _ } ->
+      give w { slot = sbits; i = st.i; owner = st.owner };
+      give u { slot = po; i = pt.i; owner = pt.owner };
+      give u { slot = lst; i = qt.i; owner = qt.owner };
+      give u { slot = tops; i = tt.i; owner = tt.owner };
+      give u { slot = cnt; i = nt.i; owner = nt.owner };
+      give c { slot = mem; i = mt.i; owner = mt.owner };
+      give c { slot = cls; i = ct.i; owner = ct.owner };
+      (kl, vl)
 
 (* Gives block d back to the slab sp, with nil as its slice, since the
    slab keeps no slice of a block. *)

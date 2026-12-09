@@ -1729,8 +1729,7 @@ class Encoder {
     // hold at all, so it asserts them without the negated goal.
     goalAssert_ = create<mlir::smt::AssertOp>(
         vacuity_ ? andOf(pathCondition(), boolConst(true))
-                 : andOf(pathCondition(),
-                         notOf(afterIteration_ ? term : goalTerm(term))));
+                 : andOf(pathCondition(), notOf(goalTerm(term))));
     done_ = true;
   }
 
@@ -3926,7 +3925,8 @@ class Encoder {
           &arrays != &arrays_)
         loadRanges_.push_back(inRange(x, it));
       if (auto it = mlir::dyn_cast<IntType>(ld.getType());
-          it && bodyLoadBlock_ && b_.getInsertionBlock() == bodyLoadBlock_)
+          it && bodyLoadBlock_ && b_.getInsertionBlock() == bodyLoadBlock_ &&
+          (!afterIteration_ || feedsCall(ld)))
         if (Value r = elementRange(ld, x, it))
           bodyLoadRanges_.push_back(r);
       out.push_back(x);
@@ -4430,6 +4430,17 @@ class Encoder {
       return cmp(mlir::smt::BVCmpPredicate::sle, bv(0), x);
     return inRange(x, it);
   }
+  // Whether a load is an argument of a call. A callee's postcondition
+  // quantifies over its parameter's type, `forall (x : usize). p a x = old
+  // (p a x)`, so it says nothing of an element out of that range: after an
+  // iteration, such an element needs its range to meet the frame, where
+  // one only compared or computed with is bounded by the invariant assumed
+  // before the iteration (#1111).
+  static bool feedsCall(LoadOp ld) {
+    return llvm::any_of(ld->getUsers(), [](Operation *u) {
+      return mlir::isa<mlir::func::CallOp>(u);
+    });
+  }
   llvm::SmallVector<Value> bodyLoadRanges_;
   llvm::DenseMap<Value, Value> goalVersion_;
   llvm::DenseMap<Value, Value> plainVersion_; // goalVersion_ reversed
@@ -4451,11 +4462,12 @@ class Encoder {
     });
     op->erase();
   }
-  // An invariant after an iteration keeps its plain encoding, as it keeps
+  // An invariant after an iteration is a goal version that assumes the
+  // range only of the elements it passes to calls (feedsCall), as it keeps
   // its loads unclamped (demandInvariant): the invariant assumed before the
-  // iteration already says what it needs of the elements it reads, and the
-  // extra hypotheses made those goals cost ten times as much
-  // (sediment_order.pia's offsets).
+  // iteration already says what it needs of the elements it compares or
+  // computes with, and their ranges made those goals cost ten times as
+  // much (sediment_order.pia's offsets).
   bool afterIteration_ = false;
 
   // `t` as a goal: each `forall` in it where it is not negated is its goal
@@ -6120,9 +6132,21 @@ class Encoder {
           return Value();
         args.arrays[formal] = arr;
         args.lengths[formal] = len;
+        // `old xs` of a buffer of slices passes its elements' lengths as
+        // they were too, or the call cannot be made and stands for an
+        // unknown: `used (old g) z` after a call writing g did not meet
+        // the callee's frame `old (used g z)` (#1130).
         if (auto o = actual.getDefiningOp<contract::OldOp>();
-            o && d.oldArrays && o.getValue() == rootBuffer(o.getValue()))
+            o && d.oldArrays && o.getValue() == rootBuffer(o.getValue())) {
+          if (holdsSlices(actual.getType())) {
+            Value lens = d.oldInner ? d.oldInner->lookup(o.getValue())
+                                    : entryInner_.lookup(o.getValue());
+            if (!lens)
+              return Value();
+            args.inner[formal] = lens;
+          }
           continue;
+        }
         Value root = rootBuffer(actual);
         if (holdsSlices(actual.getType())) {
           Value lens = d.inner.lookup(root);
@@ -7214,6 +7238,12 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
                  "function or the lemma, or prove the fact by induction in a "
                  "lemma";
   }
+  if (v.ownAxioms) {
+    std::string own = "the counterexample meets the axioms this goal uses; "
+                      "with every axiom of its theories, the solver found "
+                      "no proof and no counterexample (ADR 0036)";
+    out.hint = out.hint.empty() ? own : out.hint + "; " + own;
+  }
   size_t k = 0;
   for (const auto *list : {&answer.decls, &answer.witnesses})
     for (const Encoder::Decl &d : *list) {
@@ -7553,7 +7583,11 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
         job.strategy = strategyOf(fn);
         Outcome out;
         solve::Stats js;
-        solveJob(job, solveOptions(budget), out, js, /*staged=*/false);
+        // The cache is read, not written: this query can be the goal's
+        // own, which the Presburger stage may decide at no cost (#1144).
+        solve::Options so = solveOptions(budget);
+        so.cacheWrites = false;
+        solveJob(job, so, out, js, /*staged=*/false);
         all = out.status == Status::Proved;
       }
       if (all) chosen = s.candidates[k];

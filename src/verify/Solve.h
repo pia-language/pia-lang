@@ -41,6 +41,12 @@ struct Options {
   enum class Slice { Auto, On, Off };
   Slice slice = Slice::Auto;
   std::string cacheDir; // the proof cache (ADR 0032), or empty
+  // Whether what is proved is written to the cache. A question that is not
+  // a goal, such as overload resolution's probe (ADR 0034), only reads it:
+  // its query can be a goal's, and an entry it wrote would decide that
+  // goal by its own route, Z3 where the goal takes the Presburger stage,
+  // and change the goal's report (#1144).
+  bool cacheWrites = true;
   bool trackAxioms = true;
   bool intBlast = true;
   bool presburgerCheck = false;
@@ -125,6 +131,9 @@ struct Verdict {
   // Every query was tried and none proved the goal: it has a
   // counterexample, or the solver gave up.
   bool undecided = false;
+  // The counterexample meets the axioms the goal uses, but the query with
+  // every axiom was neither proved nor given a model (#1120).
+  bool ownAxioms = false;
   // A counterexample's values, one for each of the answer's symbols. A
   // float is its bits, as a decimal number, when the model gives them.
   std::vector<std::string> values;

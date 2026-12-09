@@ -1,0 +1,67 @@
+(* A record passed `inout` stays by reference through `while` loops and
+   beside calls that only read it (#1119, codegen/ByReference.h). Before,
+   `settle`'s `while` loop lost track of where the record's fields were,
+   so each call in it copied the whole record to a block in the frame
+   and back; and `scan`, which hands the record to a `borrowed` accessor,
+   counted as a wrapper and took it by value. by_reference_while_test.c
+   runs `run` against the same program in C.
+// RUN: piac -O2 --emit=llvm --no-lint %s 2>/dev/null | FileCheck %s
+// CHECK-LABEL: define internal {{.*}} @settle(
+// CHECK-SAME: ptr noalias
+// CHECK-NOT: alloca
+// CHECK: ret
+// CHECK-LABEL: define internal {{.*}} @scan(
+// CHECK-SAME: ptr noalias
+*)
+module ByReferenceWhile : Api
+
+interface Api @abi(c) = sig
+  let run : (x : u64) -> (n : u8) -> u64
+end
+
+(* Twelve words, more than registers carry. *)
+let book = type { n : u64; top : u64; sum : u64; a : u64; b : u64; c : u64; d : u64; e : u64; f : u64; g : u64; h : u64; i : u64 }
+
+(* Only reads the record. *)
+let peek (k : borrowed book) : u64 = k.top % 7
+
+(* Recursion keeps `pop` and `push` out of line. *)
+let pop (k : inout mutable book) (d : u8) : unit
+  requires k.n > 0
+  ensures k.n = old k.n - 1
+  decreases d
+= if d = 0 then (k.n <- k.n - 1; k.top <- k.top / 2)
+  else (k.sum <- k.sum +| 1; pop k (d - 1))
+
+let push (k : inout mutable book) (v : u64) (d : u8) : unit
+  decreases d
+= if d = 0 then (k.n <- k.n +| 1; k.top <- v; k.a <- k.a +| v)
+  else (k.i <- k.i +| 1; push k v (d - 1))
+
+(* A `while` loop that calls `pop` until the top is right, then `push`. *)
+let settle (k : inout mutable book) (v : u64) (d : u8) : u64
+  decreases d
+= while k.n > 0 && peek k <> 3
+    decreases k.n
+  do pop k 1 done;
+  push k v 1;
+  if d = 0 then k.top else (let r = settle k (v / 3) (d - 1) in r +| k.sum)
+
+(* A `for` loop of reads and calls. *)
+let scan (k : inout mutable book) (m : u8) (d : u8) : u64
+  decreases d
+= let t : mutable u64 = 0 in
+  for j in 0 .. m do
+    t <- t +| peek k;
+    if k.n > 0 then pop k 1 else ()
+  done;
+  if d = 0 then t else (let r = scan k m (d - 1) in r +| t +| k.n)
+
+let run (x : u64) (n : u8) : u64
+= let k : mutable book = { n = 0; top = 0; sum = 0; a = 1; b = 2; c = 3; d = 4; e = 5; f = 6; g = 7; h = 8; i = 9 } in
+  let acc : mutable u64 = 0 in
+  for j in 0 .. n do
+    acc <- acc +| settle k (x +| j) 2;
+    acc <- acc +| scan k 3 n
+  done;
+  acc +| k.n +| k.top +| k.sum +| k.a +| k.b +| k.i

@@ -1,0 +1,190 @@
+(* Fills a node sparse map and a node sparse set (Pia.Mem.NodeSparse, #1075)
+   with n keys, erases every one, and fills them again. Their entries live
+   in a Pia.Mem.Nodes store, which gives a segment's blocks back to the
+   heaps as soon as an erase empties it, and the second fill takes them
+   again, so it costs no more memory than the first. The table keeps its
+   capacity, as a flat table does. node_sparse_drain_test.c measures what
+   the process is charged for at each probe. *)
+module NodeSparseDrain : Run
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.SparseHash.SparseHashes
+import Pia.Mem.Nodes.NodeStore
+import Pia.Mem.NodeSparse.NodeSparses
+
+interface Run @abi(c) = sig
+  (** 0 when every step worked, 1 when the heaps or map could not be made, 2 when an insert failed, 3 when an erase missed or the map was not empty after. *)
+  let drain_map : (n : int{10..4000000}) -> i32
+  (** The same for a set, with 11, 12 and 13. *)
+  let drain_set : (n : int{10..4000000}) -> i32
+end
+
+(* Records what the process is charged for at step s. *)
+let probe (s : i32) : i32
+  ensures true
+= extern "probe"
+
+(* Inserts i -> i for i below n; false when an insert failed or found its
+   key already there. *)
+let fill_map (r : region) (m : inout mutable Pia.Mem.NodeSparse.sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (n : int{10..4000000}) : bool
+  requires Pia.Mem.NodeSparse.valid m
+  ensures Pia.Mem.NodeSparse.valid m
+= let ok : mutable bool = true in
+  for i in 0 .. n
+    invariant Pia.Mem.NodeSparse.valid m
+  do
+    (let k : u32 = i in
+     let w : u64 = i in
+     match Pia.Mem.NodeSparse.insert m k w with
+     | Ok (_, added) -> if added then () else ok <- false
+     | Err _ -> ok <- false)
+  done;
+  ok
+
+(* Erases every key below n; false when one was missing or the map is not
+   empty after. *)
+let empty_map (r : region) (m : inout mutable Pia.Mem.NodeSparse.sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (n : int{10..4000000}) : bool
+  requires Pia.Mem.NodeSparse.valid m
+  ensures Pia.Mem.NodeSparse.valid m
+= let ok : mutable bool = true in
+  for i in 0 .. n
+    invariant Pia.Mem.NodeSparse.valid m
+  do
+    (let k : u32 = i in
+     if Pia.Mem.NodeSparse.erase m k then () else ok <- false)
+  done;
+  ok && Pia.Mem.NodeSparse.size m = 0
+
+let run_map (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{10..4000000}) : i32 =
+  match Pia.Mem.Heap.make sp 0 65536 1024 256 16 with
+  | Err _ -> 1
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 1 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; 1)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp 2 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; 1)
+  | Ok hi ->
+  match Pia.Mem.Heap.make sp 3 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; 1)
+  | Ok hw ->
+  match Pia.Mem.Heap.make sp 4 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; Pia.Mem.Heap.close hw; 1)
+  | Ok hu ->
+  match Pia.Mem.Heap.make sp 5 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; Pia.Mem.Heap.close hw; Pia.Mem.Heap.close hu; 1)
+  | Ok hc ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
+  let im : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hi in
+  let wm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hw in
+  let um : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hu in
+  let cm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hc in
+  match Pia.Mem.NodeSparse.with_capacity<u32, u64> km vm im wm um cm 1 with
+  | Err _ -> 1
+  | Ok fresh ->
+    let m : mutable Pia.Mem.NodeSparse.sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = fresh in
+    let code : i32 =
+      if fill_map m n then
+        (let p0 = probe 0 in
+         let e = empty_map m n in
+         let p1 = probe 1 in
+         if e = false then 3
+         else if fill_map m n then
+           (let p2 = probe 2 in
+            if empty_map m n then 0 else 3)
+         else 2)
+      else 2 in
+    Pia.Mem.NodeSparse.free m;
+    code
+
+(* Puts every key below n in the set; false when a put failed or found
+   its key already there. *)
+let fill_set (r : region) (t : inout mutable Pia.Mem.NodeSparse.sparse_hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (n : int{10..4000000}) : bool
+  requires Pia.Mem.NodeSparse.valid t
+  ensures Pia.Mem.NodeSparse.valid t
+= let ok : mutable bool = true in
+  for i in 0 .. n
+    invariant Pia.Mem.NodeSparse.valid t
+  do
+    (let k : u32 = i in
+     match Pia.Mem.NodeSparse.insert t k with
+     | Ok added -> if added then () else ok <- false
+     | Err _ -> ok <- false)
+  done;
+  ok
+
+(* Erases every key below n; false when one was missing or the set is not
+   empty after. *)
+let empty_set (r : region) (t : inout mutable Pia.Mem.NodeSparse.sparse_hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r) (n : int{10..4000000}) : bool
+  requires Pia.Mem.NodeSparse.valid t
+  ensures Pia.Mem.NodeSparse.valid t
+= let ok : mutable bool = true in
+  for i in 0 .. n
+    invariant Pia.Mem.NodeSparse.valid t
+  do
+    (let k : u32 = i in
+     if Pia.Mem.NodeSparse.erase t k then () else ok <- false)
+  done;
+  ok && Pia.Mem.NodeSparse.size t = 0
+
+let run_set (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{10..4000000}) : i32 =
+  match Pia.Mem.Heap.make sp 10 65536 1024 256 16 with
+  | Err _ -> 11
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 11 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; 11)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp 12 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; 11)
+  | Ok hi ->
+  match Pia.Mem.Heap.make sp 13 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; 11)
+  | Ok hw ->
+  match Pia.Mem.Heap.make sp 14 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; Pia.Mem.Heap.close hw; 11)
+  | Ok hu ->
+  match Pia.Mem.Heap.make sp 15 65536 1024 256 16 with
+  | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; Pia.Mem.Heap.close hw; Pia.Mem.Heap.close hu; 11)
+  | Ok hc ->
+  let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
+  let vm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hv in
+  let im : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hi in
+  let wm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hw in
+  let um : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hu in
+  let cm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hc in
+  match Pia.Mem.NodeSparse.with_capacity<u32> km vm im wm um cm 1 with
+  | Err _ -> 11
+  | Ok s ->
+    let t : mutable Pia.Mem.NodeSparse.sparse_hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = s in
+    let code : i32 =
+      if fill_set t n then
+        (let p0 = probe 3 in
+         let e = empty_set t n in
+         let p1 = probe 4 in
+         if e = false then 13
+         else if fill_set t n then
+           (let p2 = probe 5 in
+            if empty_set t n then 0 else 13)
+         else 12)
+      else 12 in
+    Pia.Mem.NodeSparse.free t;
+    code
+
+let drain_map (n : int{10..4000000}) : i32 =
+  let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  run_map sp n
+
+let drain_set (n : int{10..4000000}) : i32 =
+  let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  run_set sp n

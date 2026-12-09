@@ -6,5 +6,5 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 817 proved, 0 failed, 0 skipped
+// CHECK: 1195 proved, 0 failed, 0 skipped
 *)
