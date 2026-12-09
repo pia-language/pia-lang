@@ -1,0 +1,37 @@
+(* Statics of generic types (ADR 0120, section 2): `box.count t` is one
+   state per type `t`, as a C++ `static` member of a class template is one
+   per instance. A function takes the instances its body and its calls
+   reach, which piac finds through the calls' type arguments, so `bump`
+   at `u8` leaves `box.count u16` as it was, and `main` proves it. The
+   initial value meets each instance's invariant, proved once for every
+   `t`; `spill` breaks it and fails, and so does `box.over`'s initial
+   value.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let box = let (t : type) => type { v : t }
+
+let box.count (t : type) : mutable u32 invariant box.count t <= 100 = 0
+let box.over (t : type) : mutable u8 invariant box.over t <= 3 = 9
+
+let bump (t : type) (x : t) : unit =
+  if box.count t < 100 then box.count t <- box.count t + 1 else ()
+
+let get (t : type) (x : t) : u32 = box.count t
+
+let spill (t : type) (x : t) : unit = box.count t <- 101
+
+let main () : i32 =
+  let before = box.count u16 in
+  bump 7u8;
+  assert box.count u16 = before;
+  assert box.count u8 <= 100;
+  0
+
+(*
+// CHECK: statics_generic.pia:15:59: failed: the postcondition holds [generic]
+// CHECK: statics_generic.pia:14:62: failed: the postcondition holds [generic]
+// CHECK: statics_generic.pia:27:3: proved: the assertion holds
+// CHECK: statics_generic.pia:28:3: proved: the assertion holds
+// CHECK: 17 proved, 2 failed, 0 skipped
+*)

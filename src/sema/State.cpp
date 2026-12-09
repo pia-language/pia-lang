@@ -550,6 +550,57 @@ bool namesAny(const Node &n,
 
 namespace {
 
+// Whether a function takes a type parameter, `(t : type)`.
+bool isGenericItem(const Node &item) {
+  for (const NodePtr &p : item.kids[0]->kids)
+    if (p->kind == NodeKind::Param && !p->kids.empty() &&
+        p->kids[0]->kind == NodeKind::Annot &&
+        p->kids[0]->kids[1]->kind == NodeKind::TypeKind)
+      return true;
+  return false;
+}
+
+// `box.cache X` is an Apply of a Field on the Name `box`; where
+// `box.cache` is a generic static, it becomes `r.[0]`, with `r` the Name
+// `box.cache` flagged `static_ref` over the type arguments.
+void nameFamilies(NodePtr &n, const std::map<std::string, StaticFamily> &fams) {
+  if (n->kind == NodeKind::Quote)
+    return;
+  if (n->kind == NodeKind::Apply && n->kids.size() >= 2 &&
+      n->kids[0]->kind == NodeKind::Field && n->kids[0]->kids.size() == 1 &&
+      n->kids[0]->kids[0]->kind == NodeKind::Name &&
+      n->kids[0]->kids[0]->flags.empty()) {
+    std::string name = n->kids[0]->kids[0]->text + "." + n->kids[0]->text;
+    auto f = fams.find(name);
+    if (f != fams.end() && n->kids.size() - 1 == f->second.params.size()) {
+      NodePtr ref = makeNode(NodeKind::Name, n->loc, name);
+      ref->flags = kStaticRefFlag;
+      for (size_t i = 1; i < n->kids.size(); ++i) {
+        nameFamilies(n->kids[i], fams);
+        ref->add(std::move(n->kids[i]));
+      }
+      NodePtr at = makeNode(NodeKind::Index, n->loc);
+      at->add(std::move(ref));
+      at->add(makeNode(NodeKind::IntLit, n->loc, "0"));
+      n = std::move(at);
+      return;
+    }
+  }
+  for (NodePtr &k : n->kids)
+    nameFamilies(k, fams);
+}
+
+// In a family's invariant, its own uses, `box.cache t`, become `result`.
+void resultFor(NodePtr &n, const std::string &family) {
+  if (n->kind == NodeKind::Index && n->kids[0]->kind == NodeKind::Name &&
+      n->kids[0]->flags == kStaticRefFlag && n->kids[0]->text == family) {
+    n = makeNode(NodeKind::Name, n->loc, "result");
+    return;
+  }
+  for (NodePtr &k : n->kids)
+    resultFor(k, family);
+}
+
 // `node.count` in an expression is a Field on the Name `node`; where
 // `node.count` is a static, it becomes the one Name the state rewrite
 // threads (ADR 0120, section 2).
@@ -576,7 +627,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   // module must define.
   std::set<std::string> types, statics;
   for (const NodePtr &k : program.kids)
-    if (k->kind == NodeKind::LetItem && isTypeItem(*k))
+    if (k->kind == NodeKind::LetItem &&
+        (isTypeItem(*k) || isGenericTypeItem(*k)))
       types.insert(k->text);
   for (const NodePtr &k : program.kids) {
     if (k->kind != NodeKind::LetItem || !declared.count(k->text))
@@ -590,14 +642,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
                                       "of its own module (ADR 0120)");
       continue;
     }
-    if (!k->kids[0]->kids.empty()) {
-      errors.emplace_back(k->loc,
-                          "the static '" + k->text +
-                              "' takes parameters; a static of a generic "
-                              "type, one per instance, is not built yet "
-                              "(ADR 0120, step 2)");
-      continue;
-    }
+    if (!k->kids[0]->kids.empty())
+      continue; // a generic static: below
     if (!isStateItem(*k)) {
       errors.emplace_back(k->loc, "a static such as '" + k->text +
                                       "' is state: declare it 'mutable' with a "
@@ -609,6 +655,103 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   }
   if (!statics.empty())
     nameStatics(program, statics);
+
+  // Statics of generic types, one state per instance: each family's
+  // item goes, and its uses become `static_ref` names IRGen threads.
+  for (auto it = program.kids.begin(); it != program.kids.end();) {
+    Node &k = **it;
+    if (k.kind != NodeKind::LetItem || !declared.count(k.text) ||
+        k.kids[0]->kids.empty() ||
+        !types.count(k.text.substr(0, k.text.find('.')))) {
+      ++it;
+      continue;
+    }
+    StaticFamily f;
+    f.name = k.text;
+    f.loc = k.loc;
+    bool ok = true;
+    for (const NodePtr &p : k.kids[0]->kids) {
+      const Node *annot = p->kids.empty() ? nullptr : p->kids[0].get();
+      if (p->kind != NodeKind::Param || !annot ||
+          annot->kind != NodeKind::Annot ||
+          annot->kids[1]->kind != NodeKind::TypeKind) {
+        errors.emplace_back(p->loc, "a static of a generic type takes only "
+                                    "type parameters, as '(t : type)'");
+        ok = false;
+        break;
+      }
+      f.params.push_back(p->text);
+    }
+    const Node &ret = *k.kids[1];
+    if (ok &&
+        (ret.kind != NodeKind::RetAnnot || ret.kids.empty() ||
+         ret.kids[0]->kind != NodeKind::Annot ||
+         ret.kids[0]->kids[0]->text.find("mutable") == std::string::npos)) {
+      errors.emplace_back(k.loc, "a static such as '" + k.text +
+                                     "' is state: declare it 'mutable' with "
+                                     "a value");
+      ok = false;
+    }
+    if (ok) {
+      f.type = syntax::clone(*ret.kids[0]->kids[1]);
+      for (const NodePtr &c : k.kids[2]->kids) {
+        if (c->kind == NodeKind::Invariant && !f.invariant)
+          f.invariant = syntax::clone(*c->kids[0]);
+        else
+          errors.emplace_back(
+              c->loc, "a state takes one 'invariant', and no other contract");
+      }
+      std::optional<int64_t> v = literal(*k.kids[3]);
+      if (!v)
+        errors.emplace_back(k.kids[3]->loc,
+                            "the initial value of the static '" + k.text +
+                                "' must be a literal for now; a value "
+                                "computed at run time needs the module's "
+                                "@init (ADR 0033), which is not built yet");
+      else
+        f.init = {*v};
+    }
+    if (!ok) {
+      it = program.kids.erase(it);
+      continue;
+    }
+    // The initial value meets the invariant at every instance: a generic
+    // function over the family's parameters, proved once, whose result is
+    // the value and whose postcondition is the invariant.
+    NodePtr init = makeNode(NodeKind::LetItem, k.loc, kInitPrefix + f.name);
+    init->add(syntax::clone(*k.kids[0]));
+    NodePtr result = makeNode(NodeKind::RetAnnot, k.loc);
+    NodePtr annot = makeNode(NodeKind::Annot, k.loc);
+    annot->add(makeNode(NodeKind::Modifiers, k.loc));
+    annot->add(syntax::clone(*f.type));
+    annot->add(makeNode(NodeKind::None, k.loc));
+    result->add(std::move(annot));
+    result->add(makeNode(NodeKind::Attrs, k.loc));
+    init->add(std::move(result));
+    init->add(makeNode(NodeKind::Contracts, k.loc));
+    init->add(std::move(k.kids[3]));
+    std::string name = f.name;
+    out.families[name] = std::move(f);
+    *it = std::move(init);
+    ++it;
+  }
+  if (!out.families.empty()) {
+    for (NodePtr &k : program.kids)
+      nameFamilies(k, out.families);
+    for (auto &[name, f] : out.families) {
+      if (!f.invariant)
+        continue;
+      nameFamilies(f.invariant, out.families);
+      for (NodePtr &k : program.kids)
+        if (k->kind == NodeKind::LetItem && k->text == kInitPrefix + name) {
+          NodePtr e = makeNode(NodeKind::Ensures, f.invariant->loc);
+          NodePtr inv = syntax::clone(*f.invariant);
+          resultFor(inv, name);
+          e->add(std::move(inv));
+          k->kids[2]->add(std::move(e));
+        }
+    }
+  }
   // The functions entered from outside: `main` and those an interface
   // lists, as written, before their states are added.
   std::set<std::string> listed{"main"};
@@ -649,9 +792,12 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       const_cast<StateDecl *>(d->second)->init = {*v};
   }
 
+  // With statics of generic types, any entered function may reach one
+  // through a call, which only IRGen can tell, so each gets a wrapper.
   std::map<std::string, std::string> renamed;
   for (auto &[name, item] : before)
-    if (out.use.uses.count(name))
+    if (out.use.uses.count(name) ||
+        (!out.families.empty() && !isGenericItem(*item)))
       renamed[name] = kStatefulPrefix + name;
   if (renamed.empty())
     return out;
@@ -673,7 +819,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     NodePtr call = makeNode(NodeKind::Apply, at);
     call->add(makeNode(NodeKind::Name, at, inner));
     std::string flag = "state_entry:";
-    const std::vector<std::string> &states = out.use.uses.at(name);
+    static const std::vector<std::string> none;
+    auto u = out.use.uses.find(name);
+    const std::vector<std::string> &states =
+        u == out.use.uses.end() ? none : u->second;
     for (size_t i = 0; i < states.size(); ++i) {
       call->add(makeNode(NodeKind::Name, at, states[i]));
       flag += (i ? "," : "") + states[i];
@@ -683,11 +832,29 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     if (!unit)
       for (const NodePtr &p : ps.kids)
         call->add(makeNode(NodeKind::Name, p->loc, p->text));
-    w->kids[3] = std::move(call);
+    // A function that takes nothing is called by its bare name.
+    if (call->kids.size() == 1)
+      w->kids[3] = std::move(call->kids[0]);
+    else
+      w->kids[3] = std::move(call);
     w->flags += (w->flags.empty() ? "" : " ") + flag;
     program.kids.push_back(std::move(w));
   }
   return out;
+}
+
+void addLoopInvariant(Node &n, const Node &pred) {
+  if (n.kind == NodeKind::Quote)
+    return;
+  if (n.kind == NodeKind::For || n.kind == NodeKind::While)
+    for (NodePtr &k : n.kids)
+      if (k->kind == NodeKind::LoopAnnots) {
+        NodePtr i = makeNode(NodeKind::Invariant, pred.loc);
+        i->add(syntax::clone(pred));
+        k->kids.insert(k->kids.begin(), std::move(i));
+      }
+  for (NodePtr &k : n.kids)
+    addLoopInvariant(*k, pred);
 }
 
 } // namespace pia::sema

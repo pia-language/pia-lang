@@ -2053,6 +2053,12 @@ class Parser {
       switch (e->kind) {
         case N::Name: case N::Field: case N::Index: case N::Splice:
           break;
+        // `box.cache t <- v`: a static of a generic type (ADR 0120).
+        case N::Apply:
+          if (e->kids[0]->kind == N::Field &&
+              e->kids[0]->kids[0]->kind == N::Name)
+            break;
+          [[fallthrough]];
         default:
           fail("the left of '<-' must be a name, a field or an index");
       }

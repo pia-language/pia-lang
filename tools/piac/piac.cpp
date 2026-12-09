@@ -2372,6 +2372,22 @@ int main(int argc, char **argv) {
         irgenOptions.explanations = &explanations;
       }
       mlir::OwningOpRef<mlir::ModuleOp> module;
+      // Statics of generic types (ADR 0120, section 2): a first run finds
+      // which instances each function reaches, through the type arguments
+      // of its calls; the second threads their buffers.
+      pia::irgen::Options::StaticFootprints footprints;
+      if (!moduleState.families.empty()) {
+        pia::piac::stats::Phase phase("irgen_footprints");
+        pia::irgen::Options first = irgenOptions;
+        first.collect = &footprints;
+        first.explanations = nullptr;
+        first.explainLine = 0;
+        first.resolvedEmbeds = nullptr;
+        pia::syntax::Diagnostics ignored;
+        pia::irgen::generate(*tree, file, ctx, ignored, first);
+        footprints.close();
+        irgenOptions.footprints = &footprints;
+      }
       {
         pia::piac::stats::Phase phase("irgen");
         module = pia::irgen::generate(*tree, file, ctx, diags, irgenOptions);

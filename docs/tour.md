@@ -90,7 +90,24 @@ let main () : i32 =
   0
 ```
 
-- **For now** a state is private, an integer or a `bool`, and starts at a literal, and a static belongs to a type that takes no arguments. Exported `fixed` state, records, statics of generic types (one per instance, such as one heap per element type) and values computed by an `@init` are the next steps of ADR 0120. The REPL does not take statics yet.
+- **Statics of generic types** are one state per instance, as a C++ `static` member of a class template is one per instantiation. `box.count u8` and `box.count u16` are apart. A function takes the instances its body and its calls reach, which piac finds through each call's type arguments, so `bump 7u8` is proved to leave `box.count u16` as it was. The initial value is proved to meet the invariant once, for every type ([tests/verify/statics_generic.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/statics_generic.pia)):
+
+```ocaml
+let box = let (t : type) => type { v : t }
+
+let box.count (t : type) : mutable u32 invariant box.count t <= 100 = 0
+
+let bump (t : type) (x : t) : unit =
+  if box.count t < 100 then box.count t <- box.count t + 1 else ()
+
+let main () : i32 =
+  let before = box.count u16 in
+  bump 7u8;
+  assert box.count u16 = before;
+  0
+```
+
+- **For now** a state is private, an integer or a `bool`, and starts at a literal. Exported `fixed` state, records, a generic function that another module instantiates reaching a static, instances shared between images, and values computed by an `@init` are the next steps of ADR 0120. The REPL does not take statics yet.
 
 ## Integers
 
