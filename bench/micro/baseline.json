@@ -26,10 +26,10 @@
         "instructions_per_item": 530.735
       },
       "insert/pia/1000": {
-        "instructions_per_item": 1277.626
+        "instructions_per_item": 1365.664
       },
       "insert/pia/65536": {
-        "instructions_per_item": 812.92
+        "instructions_per_item": 802.2321395874023
       },
       "insert/rust/1000": {
         "instructions_per_item": 357.755
@@ -80,10 +80,10 @@
         "instructions_per_item": 21.503
       },
       "walk/pia/1000": {
-        "instructions_per_item": 145.617
+        "instructions_per_item": 41.92475
       },
       "walk/pia/65536": {
-        "instructions_per_item": 165.377
+        "instructions_per_item": 45.85248565673828
       },
       "walk/rust/1000": {
         "instructions_per_item": 21.857
