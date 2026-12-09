@@ -2,7 +2,7 @@
 
 Date: 2026-12-10
 
-Status: Proposed. The design was reviewed as a visual document first: [Pia type of operator](https://claude.ai/artifact/F1BeTc2GjcCHzsSytxWNAx). Dean's answers so far are below; section 6 waits on his answer.
+Status: Accepted (2026-12-10, Dean, with his answers below). Planned for the next minor release. The design was reviewed as a visual document first: [Pia type of operator](https://claude.ai/artifact/F1BeTc2GjcCHzsSytxWNAx).
 
 ## Context
 
@@ -80,11 +80,11 @@ A type-level metaprogram or a `where` predicate matches on it, as in `where writ
 
 Expansion-time metaprograms already read modifiers as written, through `param_types` and the other builtins in [meta.md](../meta.md); `modes of` answers for resolved bindings: locals, field paths and deduced results.
 
-### 6. A function's type keeps its contract (waiting on Dean)
+### 6. A function's type keeps its contract
 
-Recommended, by [ADR 0004](0004-strongest-guarantee-by-default.md): `type of step`, for `let step (x : u8) : u8 requires x < 255 ensures result > x`, is the arrow with its contract, `(x : u8) -> u8 requires x < 255 ensures result > x`, so a parameter `(f : type of step)` takes only functions that meet it. The bare arrow is the explicit relaxation, through `shape of step`. The alternative is the bare arrow by default. This section changes if Dean picks it.
+Recommended, by [ADR 0004](0004-strongest-guarantee-by-default.md): `type of step`, for `let step (x : u8) : u8 requires x < 255 ensures result > x`, is the arrow with its contract, `(x : u8) -> u8 requires x < 255 ensures result > x`, so a parameter `(f : type of step)` takes only functions that meet it. The bare arrow is the explicit relaxation, through `shape of step`. Dean accepted this with the ADR (2026-12-10); the bare arrow by default was rejected.
 
-### 6a. `contract of f` gives a contract on its own (proposed, for Dean's reaction)
+### 6a. `contract of f` gives a contract on its own, and `shape of f` the bare arrow
 
 Dean asked (2026-12-10) whether contracts can be queried apart from types, and whether they mean anything alone. They do: a precondition is a predicate over the inputs, and a postcondition a relation between the inputs and the result (with `old`, between two states), which is what spec functions already state. `contract of f` is that pair over `f`'s parameter list, with its cost (`costs`) and frame (`reads`) clauses, and the names of any module state it reads. It completes the split: `type of f` is the arrow with its contract, `shape of f` the bare arrow (its parameter and result types, no contract; for a value that is not a function, `shape of x` is `type of x`), and `contract of f` the predicates.
 
