@@ -2,7 +2,7 @@
 
 Date: 2026-12-10
 
-Status: Proposed. Questions 1 to 3 below were answered by Dean on decision cards (2026-12-10). The design was reviewed as a visual document first: [Safety guarantees beyond contracts](https://claude.ai/artifact/4Zv8fPiPQgVYTW214LdvSQ).
+Status: Accepted (Dean, 2026-12-10), with questions 1 to 3 below answered on decision cards. Implementation is parked until after the release being cut now (0.2.0): every step goes to the next minor release or a later one. The design was reviewed as a visual document first: [Safety guarantees beyond contracts](https://claude.ai/artifact/4Zv8fPiPQgVYTW214LdvSQ).
 
 ## Context
 
@@ -87,7 +87,7 @@ Each enters the summary as `unchecked` from the first step, so its absence is vi
 | 7 | Richer candidates from ADR 0122's goal graph and ADR 0121's invariant extraction | M |
 | 8 | Lock order and deadlock, by its own ADR; then the other group B guarantees, one ADR each | L each |
 
-Sizes are relative work. Steps 0, 1 and 3 read what the verifier already decided and change no proof. All of it is low priority and none of it is in the release being cut now: steps go to the next minor release or a later one.
+Sizes are relative work. Steps 0, 1 and 3 read what the verifier already decided and change no proof. All of it is parked until 0.2.0 has shipped (Dean, 2026-12-10): no step is in the release being cut now, and each goes to the next minor release or a later one.
 
 ## Before you propose an ADR
 
