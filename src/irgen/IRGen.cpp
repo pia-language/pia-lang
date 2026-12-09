@@ -534,6 +534,8 @@ class Gen {
   TV unit() { return {Value(), unitType()}; }
 
   std::string typeName(Type t) { return sema::typeName(t); }
+  // The functions whose instance buffers are added (ensureStaticParams).
+  std::set<std::string> staticParamsAdded_;
 
   // Spec-only state in code (ADR 0041): a value whose type is spec-only
   // (`int`, `real` or a theory's sort), or a record holding one. The
@@ -1542,9 +1544,232 @@ class Gen {
                                 b_.getArrayAttr(init));
       BindingPtr b = bind(n.str(), op.getResult(), t, true);
       b->modifiers = "borrowed inout mutable";
+      b->writable = true;
       b->entry = op.getResult();
       if (decl.entryInvariant) {
         R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
+        if (!p)
+          return false;
+        derivedAssume(loc(item), p->value);
+      }
+    }
+    return true;
+  }
+
+  // --- Statics of generic types (ADR 0120, section 2) -------------------
+  // One state per instance, `box.cache u8` apart from `box.cache node`.
+  // A use is a Name flagged `static_ref` (sema::moduleState); a function's
+  // copy names each instance's buffer by its key, `box.cache<u8>`.
+  using StaticInstance = Options::StaticFootprints::Instance;
+
+  std::string staticKey(const StaticInstance &i) {
+    std::string k = i.family + "<";
+    for (size_t j = 0; j < i.args.size(); ++j)
+      k += (j ? ", " : "") + typeName(i.args[j]);
+    return k + ">";
+  }
+
+  const sema::StaticFamily *staticFamily(const std::string &n) const {
+    const sema::ModuleState *ms = options_.moduleState;
+    if (!ms)
+      return nullptr;
+    auto f = ms->families.find(n);
+    return f == ms->families.end() ? nullptr : &f->second;
+  }
+
+  static bool hasStaticRef(const Node &n) {
+    if (n.kind == NodeKind::Name && n.flags == sema::kStaticRefFlag)
+      return true;
+    for (const syntax::NodePtr &k : n.kids)
+      if (hasStaticRef(*k))
+        return true;
+    return false;
+  }
+
+  static bool isStateEntry(const Node &item) {
+    return item.flags.find("state_entry:") != std::string::npos;
+  }
+
+  // Each static ref in `n` becomes the name of its instance's buffer, its
+  // type arguments resolved in the current type scopes.
+  bool nameInstances(syntax::NodePtr &n,
+                     std::map<std::string, StaticInstance> &found) {
+    if (n->kind == NodeKind::Quote)
+      return true;
+    if (n->kind == NodeKind::Name && n->flags == sema::kStaticRefFlag) {
+      StaticInstance inst{n->text, {}};
+      for (const syntax::NodePtr &a : n->kids) {
+        syntax::NodePtr tn = typeNodeOf(*a);
+        Type t = tn ? types_.resolve(*keep(std::move(tn))) : Type();
+        if (!t) {
+          fail(*a, "the static '" + n->text +
+                       "' takes types, and this is "
+                       "not one");
+          return false;
+        }
+        inst.args.push_back(t);
+      }
+      std::string key = staticKey(inst);
+      found.emplace(key, inst);
+      n = syntax::makeNode(NodeKind::Name, n->loc, key);
+      return true;
+    }
+    for (syntax::NodePtr &k : n->kids)
+      if (!nameInstances(k, found))
+        return false;
+    return true;
+  }
+
+  // The family's invariant at one instance: its uses, at the family's own
+  // parameters, name that instance's buffer.
+  syntax::NodePtr instanceInvariant(const sema::StaticFamily &f,
+                                    const std::string &key) {
+    syntax::NodePtr p = syntax::clone(*f.invariant);
+    std::function<void(syntax::NodePtr &)> go = [&](syntax::NodePtr &n) {
+      if (n->kind == NodeKind::Name && n->flags == sema::kStaticRefFlag &&
+          n->text == f.name) {
+        n = syntax::makeNode(NodeKind::Name, n->loc, key);
+        return;
+      }
+      for (syntax::NodePtr &k : n->kids)
+        go(k);
+    };
+    go(p);
+    return p;
+  }
+
+  // `borrowed inout mutable [T; 1]`, T the family's type at the instance.
+  Type instanceType(const sema::StaticFamily &f, const StaticInstance &inst) {
+    std::map<std::string, Type> scope;
+    for (size_t i = 0; i < f.params.size() && i < inst.args.size(); ++i)
+      scope[f.params[i]] = inst.args[i];
+    auto saved = types_.replaceTypeScopes({});
+    types_.pushTypeScope(scope);
+    syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, f.loc);
+    annot->add(
+        syntax::makeNode(NodeKind::Modifiers, f.loc, "borrowed inout mutable"));
+    syntax::NodePtr arr = syntax::makeNode(NodeKind::ArrayType, f.loc);
+    arr->add(syntax::clone(*f.type));
+    arr->add(syntax::makeNode(NodeKind::IntLit, f.loc, "1"));
+    annot->add(std::move(arr));
+    annot->add(syntax::makeNode(NodeKind::None, f.loc));
+    Type t = types_.resolveAnnot(*keep(std::move(annot)));
+    types_.replaceTypeScopes(std::move(saved));
+    return t;
+  }
+
+  // In the second run, a function that reaches instances takes their
+  // buffers after its written parameters; an entry wrapper binds their
+  // globals instead.
+  void ensureStaticParams(const sema::FuncSig &csig) {
+    const Options::StaticFootprints *fp = options_.footprints;
+    if (!fp || csig.isGeneric() || !csig.item ||
+        !staticParamsAdded_.insert(csig.name).second ||
+        isStateEntry(*csig.item))
+      return;
+    auto it = fp->footprint.find(csig.name);
+    if (it == fp->footprint.end())
+      return;
+    auto &sig = const_cast<sema::FuncSig &>(csig);
+    for (auto &[key, inst] : it->second) {
+      const sema::StaticFamily *f = staticFamily(inst.family);
+      Type t = f ? instanceType(*f, inst) : Type();
+      if (!t)
+        continue;
+      sema::Param p;
+      p.name = key;
+      p.type = t;
+      p.modifiers = "borrowed inout mutable";
+      p.loc = csig.item->loc;
+      p.isStatic = true;
+      sig.params.push_back(std::move(p));
+    }
+  }
+
+  // The copy of `sig`'s item that IRGen generates when the module has
+  // statics of generic types: each use names its instance's buffer, and a
+  // function that takes buffers requires and ensures each instance's
+  // invariant and keeps it at every loop. `entry` gets the instances whose
+  // globals to bind: in the first run, those the function names; in the
+  // second, an entry wrapper's footprint.
+  bool prepareStatics(sema::FuncSig &sig,
+                      std::map<std::string, StaticInstance> &entry) {
+    const Node &orig = *sig.item;
+    const std::map<std::string, StaticInstance> *fp = nullptr;
+    if (options_.footprints)
+      if (auto f = options_.footprints->footprint.find(sig.name);
+          f != options_.footprints->footprint.end())
+        fp = &f->second;
+    if (!fp && !hasStaticRef(orig))
+      return true;
+    auto saved = types_.replaceTypeScopes({});
+    if (!sig.typeArgs.empty())
+      types_.pushTypeScope(sig.typeArgs);
+    syntax::NodePtr copy = syntax::clone(orig);
+    std::map<std::string, StaticInstance> direct;
+    bool ok = nameInstances(copy, direct);
+    types_.replaceTypeScopes(std::move(saved));
+    if (!ok)
+      return false;
+    if (options_.collect) {
+      for (auto &[k, i] : direct)
+        options_.collect->direct[sig.name].emplace(k, i);
+      entry = direct;
+    } else if (fp && isStateEntry(orig)) {
+      entry = *fp;
+    } else if (fp) {
+      Node &contracts = *copy->kids[2];
+      for (auto &[key, inst] : *fp) {
+        const sema::StaticFamily *f = staticFamily(inst.family);
+        if (!f || !f->invariant)
+          continue;
+        syntax::NodePtr p = instanceInvariant(*f, key);
+        syntax::NodePtr r = syntax::makeNode(NodeKind::Requires, p->loc);
+        r->add(syntax::clone(*p));
+        contracts.kids.insert(contracts.kids.begin(), std::move(r));
+        syntax::NodePtr e = syntax::makeNode(NodeKind::Ensures, p->loc);
+        e->add(syntax::clone(*p));
+        contracts.add(std::move(e));
+        if (copy->kids.size() > 3)
+          sema::addLoopInvariant(*copy->kids[3], *p);
+      }
+    }
+    sig.item = keep(std::move(copy));
+    return true;
+  }
+
+  // Binds each instance to its global, whose value between calls into the
+  // module meets the family's invariant (the initial value was proved to,
+  // and every function that takes the buffer keeps it).
+  bool bindInstances(const Node &item,
+                     const std::map<std::string, StaticInstance> &insts) {
+    std::string prefix = moduleName_;
+    std::replace(prefix.begin(), prefix.end(), '.', '$');
+    for (auto &[key, inst] : insts) {
+      if (lookup(key))
+        continue;
+      const sema::StaticFamily *f = staticFamily(inst.family);
+      Type t = f ? instanceType(*f, inst) : Type();
+      if (!t)
+        return false;
+      llvm::SmallVector<mlir::Attribute> init;
+      for (int64_t v : f->init)
+        init.push_back(b_.getI64IntegerAttr(v));
+      std::string symbol =
+          "__pia_state_" + (prefix.empty() ? "" : prefix + "$");
+      for (char c : key)
+        symbol += std::isalnum(static_cast<unsigned char>(c)) || c == '.' ||
+                          c == '_' || c == '$'
+                      ? c
+                      : '_';
+      auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
+                                b_.getArrayAttr(init));
+      BindingPtr b = bind(key, op.getResult(), t, true);
+      b->modifiers = "borrowed inout mutable";
+      b->writable = true;
+      b->entry = op.getResult();
+      if (f->invariant) {
+        R p = genPredicate(*keep(instanceInvariant(*f, key)));
         if (!p)
           return false;
         derivedAssume(loc(item), p->value);
@@ -1557,6 +1782,16 @@ class Gen {
     auto it = sigs_.find(name);
     if (it == sigs_.end() || it->second.isGeneric()) return;
     sema::FuncSig &sig = it->second;
+    ensureStaticParams(sig);
+    struct ItemScope {
+      sema::FuncSig &sig;
+      const Node *saved;
+      ~ItemScope() { sig.item = saved; }
+    } itemScope{sig, sig.item};
+    std::map<std::string, StaticInstance> entryInstances;
+    if (options_.moduleState && !options_.moduleState->families.empty() &&
+        !prepareStatics(sig, entryInstances))
+      return;
     const Node &item = *sig.item;
     // A generic function from another module's interface sees that
     // module's functions, as its own body did there (ADR 0039).
@@ -2281,7 +2516,7 @@ class Gen {
     // as a spread iteration `b` would (ADR 0060).
     if (!owns_.empty() && !footprintScope(item))
       return;
-    if (!bindStates(item))
+    if (!bindStates(item) || !bindInstances(item, entryInstances))
       return;
     BoxOp box = boxOp(item);
     R body = closureUnpacks_.count(sig.name)
@@ -4060,6 +4295,11 @@ class Gen {
       sema::FuncSig &sig = *set[0];
       if (sig.isGeneric())
         return genGenericCall(n, sig, nullptr, {}, expected);
+      // A function that takes only statics' buffers is still called by its
+      // bare name, which passes them (ADR 0120, section 2).
+      ensureStaticParams(sig);
+      if (!sig.params.empty() && sig.params[0].isStatic)
+        return genCall(n, sig, {});
       // `Some succ` for an `option (u8 -> u8)`: a reference checked
       // against the bare arrow (ADR 0071).
       if (auto ft = mlir::dyn_cast_or_null<mlir::FunctionType>(expected);
@@ -7632,8 +7872,22 @@ class Gen {
   }
 
   R genCall(const Node &n, const sema::FuncSig &sig,
-            const std::vector<const Node *> &args,
+            const std::vector<const Node *> &written,
             const std::vector<std::optional<TV>> *early = nullptr) {
+    // A callee that reaches statics' instances takes their buffers after
+    // its written parameters; the caller passes its own, by the same names
+    // (ADR 0120, section 2).
+    ensureStaticParams(sig);
+    std::vector<const Node *> withStatics;
+    if (written.size() < sig.params.size() &&
+        sig.params[written.size()].isStatic) {
+      withStatics = written;
+      for (size_t i = written.size(); i < sig.params.size(); ++i)
+        withStatics.push_back(
+            keep(syntax::makeNode(NodeKind::Name, n.loc, sig.params[i].name)));
+    }
+    const std::vector<const Node *> &args =
+        withStatics.empty() ? written : withStatics;
     // A requirement a box over a concept cannot forward (ADR 0046).
     if (sig.item)
       if (std::string why = boxUncallable(*sig.item); !why.empty())
@@ -13461,6 +13715,8 @@ class Gen {
     for (size_t i : through) results.push_back(sig.params[i].type);
     auto call = create<mlir::func::CallOp>(loc(n), sig.name, results,
                                               operands);
+    if (options_.collect && !costSymbol_.empty())
+      options_.collect->calls[costSymbol_].insert(sig.name);
     threadedResults_.clear();
     for (size_t k = 0; k < through.size(); ++k)
       threadedResults_.push_back(
@@ -21068,6 +21324,22 @@ bool claimsOwnInterface(const syntax::Node &program) {
   return header && iface;
 }
 }  // namespace
+
+void Options::StaticFootprints::close() {
+  footprint = direct;
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (auto &[f, callees] : calls)
+      for (const std::string &c : callees) {
+        auto it = footprint.find(c);
+        if (it == footprint.end() || c == f)
+          continue;
+        std::map<std::string, Instance> add = it->second;
+        for (auto &[k, i] : add)
+          changed |= footprint[f].emplace(k, i).second;
+      }
+  }
+}
 
 mlir::OwningOpRef<mlir::ModuleOp> generate(const syntax::Node &programIn,
                                            std::string_view filename,

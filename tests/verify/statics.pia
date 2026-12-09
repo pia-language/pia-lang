@@ -1,0 +1,36 @@
+(* Statics (ADR 0120, section 2): state that belongs to a type, written
+   with the type's name before its own and declared only in the module
+   that defines the type. Each static is its own state: `node.count` and
+   `leaf.count` are apart, so `tick`, which writes only `node.count`,
+   leaves `leaf.count` as it was, and `main` proves it. `spill` breaks
+   `leaf.count`'s invariant, so it fails.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let node = type { v : u32 }
+let leaf = type { w : u8 }
+
+let node.count : mutable u32 invariant node.count <= 100 = 0
+let leaf.count : mutable u32 invariant leaf.count <= 5 = 0
+
+let tick () : unit = if node.count < 100 then node.count <- node.count + 1 else ()
+
+let grow () : unit = if leaf.count < 5 then leaf.count <- leaf.count + 1 else ()
+
+let spill () : unit = leaf.count <- 6
+
+let main () : i32 =
+  let before = leaf.count in
+  tick ();
+  assert leaf.count = before;
+  grow ();
+  assert leaf.count <= 5;
+  0
+
+
+(*
+// CHECK: statics.pia:14:51: failed: the postcondition holds
+// CHECK: statics.pia:25:3: proved: the assertion holds
+// CHECK: statics.pia:27:3: proved: the assertion holds
+// CHECK: 21 proved, 1 failed, 0 skipped
+*)

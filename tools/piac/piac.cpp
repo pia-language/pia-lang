@@ -2177,6 +2177,14 @@ int main(int argc, char **argv) {
                        : pia::syntax::parseProgram(source, diags, literate);
     }
     pia::piac::stats::count("source_bytes", source.size());
+    // Statics (ADR 0120, section 2), `let node.count ...`, read before
+    // imports add their own dotted items, `M.f`.
+    std::set<std::string> statics;
+    if (tree)
+      for (const pia::syntax::NodePtr &k : tree->kids)
+        if (k->kind == pia::syntax::NodeKind::LetItem && k->flags.empty() &&
+            k->text.find('.') != std::string::npos)
+          statics.insert(k->text);
     if (!diags.hasErrors() && mode == "--dump-ast")
       pia::syntax::dump(std::cout, *tree, showComments);
     // An interface artifact is the interface as written (ADR 0039), so it
@@ -2331,12 +2339,12 @@ int main(int argc, char **argv) {
     // bind the states' globals.
     pia::sema::ModuleState moduleState;
     if (!diags.hasErrors() && mode != "--dump-ast" &&
-        std::any_of(tree->kids.begin(), tree->kids.end(),
-                    [](const pia::syntax::NodePtr &k) {
-                      return pia::sema::isStateItem(*k);
-                    })) {
+        (!statics.empty() || std::any_of(tree->kids.begin(), tree->kids.end(),
+                                         [](const pia::syntax::NodePtr &k) {
+                                           return pia::sema::isStateItem(*k);
+                                         }))) {
       std::vector<std::pair<pia::syntax::SourceLoc, std::string>> errs;
-      moduleState = pia::sema::moduleState(*tree, errs);
+      moduleState = pia::sema::moduleState(*tree, statics, errs);
       for (auto &[at, msg] : errs)
         diags.error(at, msg);
     }
@@ -2403,6 +2411,22 @@ int main(int argc, char **argv) {
         irgenOptions.explanations = &explanations;
       }
       mlir::OwningOpRef<mlir::ModuleOp> module;
+      // Statics of generic types (ADR 0120, section 2): a first run finds
+      // which instances each function reaches, through the type arguments
+      // of its calls; the second threads their buffers.
+      pia::irgen::Options::StaticFootprints footprints;
+      if (!moduleState.families.empty()) {
+        pia::piac::stats::Phase phase("irgen_footprints");
+        pia::irgen::Options first = irgenOptions;
+        first.collect = &footprints;
+        first.explanations = nullptr;
+        first.explainLine = 0;
+        first.resolvedEmbeds = nullptr;
+        pia::syntax::Diagnostics ignored;
+        pia::irgen::generate(*tree, file, ctx, ignored, first);
+        footprints.close();
+        irgenOptions.footprints = &footprints;
+      }
       {
         pia::piac::stats::Phase phase("irgen");
         module = pia::irgen::generate(*tree, file, ctx, diags, irgenOptions);

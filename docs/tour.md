@@ -72,7 +72,42 @@ let main () : i32 = (bump (); bump (); if get () = 2 then 0 else 1)
 
 - **How it is proved.** It is proved as the [REPL's state](repl.md#state) is: every function that uses a state, directly or through a call, takes it as a one-element buffer, requires the invariant and ensures it, and keeps it at every loop, and one that never writes the state ensures it is unchanged. The initial value is proved to meet the invariant. A function that could break it, such as `count <- count + 1`, fails at the invariant.
 - **How it runs.** Each state is one global in the object, holding its initial value when the program starts. `main` and the functions an interface lists are entered from outside, so each gets a wrapper under its own name that binds the globals and assumes the invariants, which hold between calls since only the module's own functions write its state. Importers see only the interface: nothing of the state ([tests/modules/module_state_import.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/module_state_import.pia)).
-- **For now** a state is private, an integer or a `bool`, and starts at a literal. Exported `fixed` state, records, statics that belong to a type and values computed by an `@init` are the next steps of ADR 0120.
+- **Statics.** State can belong to a type, as a C++ `static` data member belongs to its class. It is written with the type's name before its own, needs no keyword, and is declared only in the module that defines the type. Each static is a state of its own, so a function that writes `node.count` is proved to leave `leaf.count` as it was ([tests/verify/statics.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/statics.pia)):
+
+```ocaml
+let node = type { v : u32 }
+let leaf = type { w : u8 }
+
+let node.count : mutable u32 invariant node.count <= 100 = 0
+let leaf.count : mutable u32 = 0
+
+let tick () : unit = if node.count < 100 then node.count <- node.count + 1 else ()
+
+let main () : i32 =
+  let before = leaf.count in
+  tick ();
+  assert leaf.count = before;
+  0
+```
+
+- **Statics of generic types** are one state per instance, as a C++ `static` member of a class template is one per instantiation. `box.count u8` and `box.count u16` are apart. A function takes the instances its body and its calls reach, which piac finds through each call's type arguments, so `bump 7u8` is proved to leave `box.count u16` as it was. The initial value is proved to meet the invariant once, for every type ([tests/verify/statics_generic.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/statics_generic.pia)):
+
+```ocaml
+let box = let (t : type) => type { v : t }
+
+let box.count (t : type) : mutable u32 invariant box.count t <= 100 = 0
+
+let bump (t : type) (x : t) : unit =
+  if box.count t < 100 then box.count t <- box.count t + 1 else ()
+
+let main () : i32 =
+  let before = box.count u16 in
+  bump 7u8;
+  assert box.count u16 = before;
+  0
+```
+
+- **For now** a state is private, an integer or a `bool`, and starts at a literal. Exported `fixed` state, records, a generic function that another module instantiates reaching a static, instances shared between images, and values computed by an `@init` are the next steps of ADR 0120. The REPL does not take statics yet.
 
 ## Integers
 
