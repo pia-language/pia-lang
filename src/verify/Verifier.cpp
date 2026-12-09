@@ -2843,8 +2843,8 @@ class Encoder {
     bool spec = reuse || viewSpec_;
     for (const View &m : viewArrays_)
       if ((spec || m.spec || (viewCall_ && m.call == viewCall_)) &&
-          encloses(m.block, block) && m.root == root && sameTerm(m.off, off) &&
-          sameTerm(m.len, len))
+          encloses(m.block, block) && sameTerm(m.root, root) &&
+          sameTerm(m.off, off) && sameTerm(m.len, len))
         return m.array;
     Value v = declare(root.getType(), "", false);
     Type elem = mlir::cast<mlir::smt::ArrayType>(root.getType()).getRangeType();
@@ -3890,14 +3890,13 @@ class Encoder {
         if (&arrays == &arrays_) {
           parent_[ld.getResult()] = {root, at};
           children_[root].push_back(ld.getResult());
-          // An element is a slice, whose length is never negative: the
-          // element lengths array does not say so itself (#962). Only on
-          // the walk, where `at` names no bound variable, and only for an
-          // element something reads. The lower bound alone is what a
-          // slice's bounds goal needs; the upper one cost 16% more on
-          // tests/verify/spec_buffers.pia for nothing.
+          // An element is a slice, whose length is an index, 0 to the
+          // usize max: the element lengths array does not say so itself
+          // (#962). Only on the walk, where `at` names no bound variable,
+          // and only for an element something reads. The upper bound is
+          // what `o + 8 <= len d.[s]` needs to show `o + 8` fits (#1155).
           if (!ld.getResult().use_empty())
-            assertTerm(cmp(mlir::smt::BVCmpPredicate::sge, len, bv(0)));
+            assertTerm(inRange(len, indexRange()));
         }
         out.push_back(bv(0));  // a placeholder: buffers are not terms
         return true;
