@@ -44,6 +44,10 @@ struct StateDecl {
   // literal, and the invariant over `name.[0]`, for the entry wrappers.
   std::vector<int64_t> init;
   syntax::NodePtr entryInvariant;
+  // Its initial value is computed when the program starts (ADR 0033): the
+  // global starts as zero, and `main`'s entry wrapper stores the value of
+  // its `__pia_init_` function before anything reads it.
+  bool dynamic = false;
 };
 
 struct StateUse {

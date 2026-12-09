@@ -1515,6 +1515,13 @@ class Gen {
     llvm::StringRef list = flags.substr(at + 12).split(' ').first;
     llvm::SmallVector<llvm::StringRef> names;
     list.split(names, ',', -1, false);
+    // `main`'s wrapper stores the states whose values are computed at run
+    // time before it reads them (ADR 0033): they meet their invariants by
+    // proof, so it assumes nothing of them.
+    llvm::SmallVector<llvm::StringRef> fresh;
+    size_t fat = flags.find("state_fresh:");
+    if (fat != llvm::StringRef::npos)
+      flags.substr(fat + 12).split(' ').first.split(fresh, ',', -1, false);
     std::string prefix = moduleName_;
     std::replace(prefix.begin(), prefix.end(), '.', '$');
     for (llvm::StringRef n : names) {
@@ -1546,7 +1553,7 @@ class Gen {
       b->modifiers = "borrowed inout mutable";
       b->writable = true;
       b->entry = op.getResult();
-      if (decl.entryInvariant) {
+      if (decl.entryInvariant && !llvm::is_contained(fresh, n)) {
         R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
         if (!p)
           return false;

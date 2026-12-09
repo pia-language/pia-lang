@@ -781,15 +781,33 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     auto d = out.states.find(k->text.substr(std::string(kInitPrefix).size()));
     if (d == out.states.end())
       continue;
+    StateDecl &decl = *const_cast<StateDecl *>(d->second);
     std::optional<int64_t> v = literal(*k->kids[3]);
-    if (!v)
-      errors.emplace_back(k->kids[3]->loc,
-                          "the initial value of the state '" + d->first +
-                              "' must be a literal for now; a value computed "
-                              "at run time needs the module's @init (ADR "
-                              "0033), which is not built yet");
-    else
-      const_cast<StateDecl *>(d->second)->init = {*v};
+    if (v) {
+      decl.init = {*v};
+      continue;
+    }
+    // A value computed at run time: `main` stores it before anything
+    // reads the state (ADR 0033), so only `main` may reach it until the
+    // launch sequence runs the inits of library modules (#102).
+    decl.dynamic = true;
+    decl.init = {0};
+    for (auto &[name, item] : before) {
+      auto u = out.use.uses.find(name);
+      if (name == "main" || u == out.use.uses.end() ||
+          std::find(u->second.begin(), u->second.end(), decl.name) ==
+              u->second.end())
+        continue;
+      errors.emplace_back(item->loc,
+                          "'" + name +
+                              "', which code outside the module "
+                              "calls, reaches the state '" +
+                              decl.name +
+                              "', whose initial value is computed when the "
+                              "program starts; only 'main' may reach such a "
+                              "state until the launch sequence runs the inits "
+                              "of library modules (ADR 0033)");
+    }
   }
 
   // With statics of generic types, any entered function may reach one
@@ -823,9 +841,12 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     auto u = out.use.uses.find(name);
     const std::vector<std::string> &states =
         u == out.use.uses.end() ? none : u->second;
+    std::vector<std::string> fresh;
     for (size_t i = 0; i < states.size(); ++i) {
       call->add(makeNode(NodeKind::Name, at, states[i]));
       flag += (i ? "," : "") + states[i];
+      if (name == "main" && out.states.at(states[i])->dynamic)
+        fresh.push_back(states[i]);
     }
     const Node &ps = *w->kids[0];
     bool unit = ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit;
@@ -833,10 +854,28 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       for (const NodePtr &p : ps.kids)
         call->add(makeNode(NodeKind::Name, p->loc, p->text));
     // A function that takes nothing is called by its bare name.
-    if (call->kids.size() == 1)
-      w->kids[3] = std::move(call->kids[0]);
-    else
-      w->kids[3] = std::move(call);
+    NodePtr body =
+        call->kids.size() == 1 ? std::move(call->kids[0]) : std::move(call);
+    // `main` first stores each state whose value is computed at run
+    // time, `s.[0] <- __pia_init_s`, so the invariant its call requires
+    // is proved from the init's ensures, not assumed.
+    if (!fresh.empty()) {
+      NodePtr seq = makeNode(NodeKind::Sequence, at);
+      flag += " state_fresh:";
+      for (size_t i = 0; i < fresh.size(); ++i) {
+        NodePtr cell = makeNode(NodeKind::Index, at);
+        cell->add(makeNode(NodeKind::Name, at, fresh[i]));
+        cell->add(makeNode(NodeKind::IntLit, at, "0"));
+        NodePtr store = makeNode(NodeKind::Assign, at);
+        store->add(std::move(cell));
+        store->add(makeNode(NodeKind::Name, at, kInitPrefix + fresh[i]));
+        seq->add(std::move(store));
+        flag += (i ? "," : "") + fresh[i];
+      }
+      seq->add(std::move(body));
+      body = std::move(seq);
+    }
+    w->kids[3] = std::move(body);
     w->flags += (w->flags.empty() ? "" : " ") + flag;
     program.kids.push_back(std::move(w));
   }

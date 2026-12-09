@@ -107,7 +107,20 @@ let main () : i32 =
   0
 ```
 
-- **For now** a state is private, an integer or a `bool`, and starts at a literal. Exported `fixed` state, records, a generic function that another module instantiates reaching a static, instances shared between images, and values computed by an `@init` are the next steps of ADR 0120. The REPL does not take statics yet.
+- **Initial values computed when the program starts.** A state's initial value may be any expression, such as a call. Its global then starts as zero, and `main`'s wrapper stores the value before anything reads the state, so the invariant is proved from the initial value's contract instead of assumed ([ADR 0033](adr/0033-module-initialisation-and-registries.md), [tests/codegen/state_init_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/state_init_run.pia)):
+
+```ocaml
+let square (x : int{0..1000}) : u32
+  ensures result = x * x
+= x * x
+
+let limit : mutable u32 invariant limit <= 1'000'000 = square 1000
+
+let main () : i32 = if limit = 1'000'000 then 0 else 1
+```
+
+  Until the launch sequence runs the inits of library modules, only `main` may reach such a state: a function an interface lists that reaches one is an error.
+- **For now** a state is private and an integer or a `bool`, and a static of a generic type starts at a literal. Exported `fixed` state, records, a generic function that another module instantiates reaching a static, instances shared between images, and the inits of library modules run by the launch sequence are the next steps of ADR 0120. The REPL does not take statics yet.
 
 ## Integers
 
