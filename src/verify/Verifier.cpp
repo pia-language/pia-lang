@@ -8757,12 +8757,73 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     if (!fn->hasAttr("pia.generic_proof")) fnOrder.push_back(fn);
   std::set<std::string> provedOnce;
   unsigned threads = 0;
+  // A spec function where a goal under a guard failed: that goal, and every
+  // later one, which assumed it without the guard, is asked again with the
+  // guards (#973). The earlier goals stand, since they assumed only goals
+  // proved without the guards, which hold with them too. A generic's proof
+  // is asked again before settleGenerics reads its outcomes, so that a goal
+  // the guards prove does not stop the proof (#1165), and before it drops
+  // outcomes, which would move the ones specGoals names.
+  auto askGuarded = [&]() {
+    std::map<Operation *, size_t> firstFailed;
+    for (const SpecGoal &sg : specGoals)
+      if (sg.guarded && outcomes[sg.outcome].status == Status::Failed) {
+        auto [it, fresh] = firstFailed.try_emplace(sg.fn, sg.goal);
+        if (!fresh)
+          it->second = std::min(it->second, sg.goal);
+      }
+    std::vector<Job> again;
+    for (const SpecGoal &sg : specGoals) {
+      auto first = firstFailed.find(sg.fn);
+      if (first == firstFailed.end() || sg.goal < first->second)
+        continue;
+      std::vector<Goal> unused;
+      Job job{sg.outcome,
+              buildQuery(module, scan, sg.fn, sg.width,
+                         static_cast<int>(sg.goal), unused, /*allAxioms=*/false,
+                         /*vacuity=*/false,
+                         /*presburgerStage=*/false, nullptr,
+                         /*trackPremises=*/false, /*guards=*/true),
+              sg.width, ""};
+      job.script = scriptOf(job.query.smtlib);
+      job.encoded = !job.query.smtlib.empty() && job.query.reached;
+      job.autoSlice = sg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
+      job.strategy = strategyOf(sg.fn);
+      std::vector<Goal> unused2;
+      Query all = buildQuery(module, scan, sg.fn, sg.width,
+                             static_cast<int>(sg.goal), unused2,
+                             /*allAxioms=*/true, /*vacuity=*/false,
+                             /*presburgerStage=*/false, nullptr,
+                             /*trackPremises=*/false, /*guards=*/true);
+      if (all.axioms.size() > job.query.axioms.size()) {
+        job.fallbackScript = scriptOf(all.smtlib);
+        job.fallback = std::move(all);
+      }
+      Outcome &out = outcomes[sg.outcome];
+      Outcome fresh;
+      fresh.kind = out.kind;
+      fresh.where = out.where;
+      fresh.function = out.function;
+      fresh.claim = out.claim;
+      fresh.generic = out.generic;
+      fresh.axioms = job.query.axioms;
+      fresh.premises = job.query.assumes;
+      for (const std::string &c : job.query.contracts)
+        fresh.premises.push_back("contract " + c);
+      out = std::move(fresh);
+      again.push_back(std::move(job));
+    }
+    if (!again.empty())
+      solveAll(again, outcomes, options, st);
+    specGoals.clear();
+  };
   auto settleGenerics = [&]() {
     encodePending();
     if (!jobs.empty()) {
       threads = std::max(threads, solveAll(jobs, outcomes, options, st));
       jobs.clear();
     }
+    askGuarded();
     std::map<std::string, bool> held;
     for (size_t k = 0; k < firstPass; ++k)
       if (auto g = fnOrder[k]->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
@@ -9048,62 +9109,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   st.encodeMs = msSince(start);
   auto solving = std::chrono::steady_clock::now();
   st.threads = std::max(threads, solveAll(jobs, outcomes, options, st));
-  // A spec function where a goal under a guard failed: that goal, and every
-  // later one, which assumed it without the guard, is asked again with the
-  // guards (#973). The earlier goals stand, since they assumed only goals
-  // proved without the guards, which hold with them too.
-  {
-    std::map<Operation *, size_t> firstFailed;
-    for (const SpecGoal &sg : specGoals)
-      if (sg.guarded && outcomes[sg.outcome].status == Status::Failed) {
-        auto [it, fresh] = firstFailed.try_emplace(sg.fn, sg.goal);
-        if (!fresh)
-          it->second = std::min(it->second, sg.goal);
-      }
-    std::vector<Job> again;
-    for (const SpecGoal &sg : specGoals) {
-      auto first = firstFailed.find(sg.fn);
-      if (first == firstFailed.end() || sg.goal < first->second)
-        continue;
-      std::vector<Goal> unused;
-      Job job{sg.outcome,
-              buildQuery(module, scan, sg.fn, sg.width,
-                         static_cast<int>(sg.goal), unused, /*allAxioms=*/false,
-                         /*vacuity=*/false,
-                         /*presburgerStage=*/false, nullptr,
-                         /*trackPremises=*/false, /*guards=*/true),
-              sg.width, ""};
-      job.script = scriptOf(job.query.smtlib);
-      job.encoded = !job.query.smtlib.empty() && job.query.reached;
-      job.autoSlice = sg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
-      job.strategy = strategyOf(sg.fn);
-      std::vector<Goal> unused2;
-      Query all = buildQuery(module, scan, sg.fn, sg.width,
-                             static_cast<int>(sg.goal), unused2,
-                             /*allAxioms=*/true, /*vacuity=*/false,
-                             /*presburgerStage=*/false, nullptr,
-                             /*trackPremises=*/false, /*guards=*/true);
-      if (all.axioms.size() > job.query.axioms.size()) {
-        job.fallbackScript = scriptOf(all.smtlib);
-        job.fallback = std::move(all);
-      }
-      Outcome &out = outcomes[sg.outcome];
-      Outcome fresh;
-      fresh.kind = out.kind;
-      fresh.where = out.where;
-      fresh.function = out.function;
-      fresh.claim = out.claim;
-      fresh.generic = out.generic;
-      fresh.axioms = job.query.axioms;
-      fresh.premises = job.query.assumes;
-      for (const std::string &c : job.query.contracts)
-        fresh.premises.push_back("contract " + c);
-      out = std::move(fresh);
-      again.push_back(std::move(job));
-    }
-    if (!again.empty())
-      solveAll(again, outcomes, options, st);
-  }
+  askGuarded();
   st.solveMs = msSince(solving);
   for (const Outcome &o : outcomes) {
     bool smt = o.method != "intervals" && o.method != "presburger" &&
