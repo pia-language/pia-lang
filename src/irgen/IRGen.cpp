@@ -8079,6 +8079,26 @@ class Gen {
                            typeName(sig.params[i].type) + " = ...'");
       rebind.push_back({b, std::move(path)});
     }
+    // An `out` or `inout` buffer is written in place, not rebound, so its
+    // argument must be a buffer the caller may write itself: the same rule
+    // as `a.[i] <- v` (#1166). Otherwise a read-only parameter, or a 'cast'
+    // view, could be written through the callee.
+    if (!contract_ && !ghost_)
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        bool out = sema::hasModifier(p.modifiers, "out");
+        if (!(out || sema::hasModifier(p.modifiers, "inout")) || !p.type ||
+            !mlir::isa<ArrayType, SliceType>(p.type))
+          continue;
+        const Node &a = *args[i];
+        if (writableArgument(a))
+          continue;
+        return fail(a, "'" + p.name + "' of '" + sig.name + "' is '" +
+                           (out ? "out" : "inout") +
+                           "', so the call writes its elements: pass a "
+                           "buffer you may write, an 'out' or 'inout' "
+                           "parameter or a 'mutable' local");
+      }
     if (!contract_ && !ghost_ &&
         !(sig.item &&
           (hasFlag(*sig.item, "spec") || hasFlag(*sig.item, "lemma"))) &&
@@ -16965,6 +16985,31 @@ class Gen {
     return false;
   }
 
+  // Whether the buffer argument `n` may be written by the callee: a
+  // writable buffer, as `writablePath` says; a range of one,
+  // `m.[lo .. hi]`; a `mutable` parameter, which its caller lends for
+  // writing (`borrowed mutable`); or a field of a `mutable` record. A
+  // read-only parameter, a local array that is not `mutable` and a 'cast'
+  // view are not (#1166).
+  bool writableArgument(const Node &n) {
+    if (writable(n) || writablePath(n))
+      return true;
+    if (n.kind == NodeKind::Index && n.kids.size() > 1 &&
+        n.kids[1]->kind == NodeKind::Range)
+      return writableArgument(*n.kids[0]);
+    const Node *root = &n;
+    while (root->kind == NodeKind::Field && !root->kids.empty())
+      root = root->kids[0].get();
+    if (root->kind != NodeKind::Name || !root->flags.empty())
+      return false;
+    BindingPtr b = lookup(root->text);
+    if (!b)
+      return false;
+    if (b->isParam && sema::hasModifier(b->modifiers, "mutable"))
+      return true;
+    return root != &n && b->isMutable;
+  }
+
   // Whether the buffer `b` names may be written: an `out` or `inout`
   // parameter, or a local holding a borrow whose result type lets it be
   // written, as `alloc`'s does.
@@ -20876,6 +20921,13 @@ class Gen {
     if (holdsBuffer(v->type))
       b->holds = heldBy(valueNode);
     b->writable = writable(valueNode);
+    // A range of a writable buffer, `let o = xs.[1 .. 4]`, is too: a call
+    // may write it, so a direct write may as well (#1166).
+    if (!contract_ && !ghost_ && valueNode.kind == NodeKind::Index &&
+        valueNode.kids.size() > 1 &&
+        valueNode.kids[1]->kind == NodeKind::Range &&
+        mlir::isa<SliceType>(v->type) && writableArgument(valueNode))
+      b->writable = true;
     b->closure = valueNode.kind == NodeKind::Lambda;
     // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2) is a
     // loan of its source and of each part on the way to its element, and
