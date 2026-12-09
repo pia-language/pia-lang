@@ -1,0 +1,29 @@
+(* A generic spec function's goal under a `&&` guard is asked again with the
+   guard before the generic's proof is settled, so the proof holds once
+   over its type parameter, and a lemma that reveals it is proved once too,
+   not again at each instance (#1165). Before, the first, unguarded try's
+   failure stopped the generic proof without being reported, while the
+   report showed the goal proved by the second try.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let spec copied (k : type) (bs : [k]) (i : usize) : bool @opaque =
+  if len bs <= 1099511627776 && i <= 64 * len bs then true else false
+
+let lemma copied_none (k : type) (bs : [k]) : unit
+  requires len bs <= 1099511627776
+  ensures copied bs 0
+  with copied
+= ()
+
+let check (bs : [u16]) : unit
+  requires len bs <= 1099511627776
+= copied_none bs
+
+(*
+// CHECK-NOT: not proved generically
+// CHECK: spec_short_circuit_generic.pia:10:{{[0-9]+}}: proved: '*' does not overflow usize [generic]
+// CHECK-NOT: not proved generically
+// CHECK-NOT: 10:{{[0-9]+}}: proved: '*' does not overflow usize [smt]
+// CHECK-NOT: not proved generically
+// CHECK: 0 failed, 0 skipped
+*)

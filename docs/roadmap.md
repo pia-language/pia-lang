@@ -85,7 +85,7 @@ The demo is Pia code that builds an MLIR module, runs a pass pipeline and emits 
 
 The prover Pia trusts can itself be written in Pia, proved, and fast enough to run beside Z3 on the goals `piac` emits.
 
-The demo is a CDCL SAT solver whose `unsat` answers carry checkable proofs, using threads, SIMD and the GPU, then an SMT layer for the theories Pia's own code uses most. Certificates name the engines that proved them, and Z3 stays alongside. [ADR 0084](adr/0084-release-0-5-0-gates.md) gives the definition of done.
+The demo is a CDCL SAT solver whose `unsat` answers carry checkable proofs, using threads, SIMD and the GPU, then an SMT layer for the theories Pia's own code uses most. Certificates name the engines that proved them, and Z3 stays alongside. [ADR 0084](adr/0084-release-0-5-0-gates.md) gives the definition of done. [ADR 0122](adr/0122-a-prover-in-pia-is-a-ladder-of-engines-behind-one-proved-checker.md) gives the design and its order: a ladder of small engines over one goal graph, trusted through one proved checker, built in the order a survey of Pia's own goals ranks them, which puts quantifiers over arrays ahead of the SAT core.
 
 Three more demos build on the solver, none of them part of its definition of done:
 

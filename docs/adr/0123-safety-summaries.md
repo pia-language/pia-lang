@@ -50,7 +50,7 @@ The group A guarantees of each exported function are written in its interface en
 
 ### 3. A derived fact is used inside its module only, until accepted (Dean, card 2)
 
-Group C facts are candidates found from the body: intervals and the Presburger stage first, the goal graph of [ADR 0122](https://github.com/pia-language/pia-lang/pull/1143) and the invariants of [ADR 0121](0121-operation-count-bounds.md) later. Each is proved before it is shown. Inside its module, where the body is visible anyway, a proved derived fact may be used by callers. An importer sees only the contract: a derived fact becomes a promise only when the author accepts it into the contract, as an `ensures`, after which it is in the interface and binds every later body. So a refactor that loses a derived fact breaks nothing outside the module, and every promise is one the author chose.
+Group C facts are candidates found from the body: intervals and the Presburger stage first, the goal graph of [ADR 0122](0122-a-prover-in-pia-is-a-ladder-of-engines-behind-one-proved-checker.md) and the invariants of [ADR 0121](0121-operation-count-bounds.md) later. Each is proved before it is shown. Inside its module, where the body is visible anyway, a proved derived fact may be used by callers. An importer sees only the contract: a derived fact becomes a promise only when the author accepts it into the contract, as an `ensures`, after which it is in the interface and binds every later body. So a refactor that loses a derived fact breaks nothing outside the module, and every promise is one the author chose.
 
 An author who means a fact to stay free marks it `@free`, and tools stop proposing it.
 
