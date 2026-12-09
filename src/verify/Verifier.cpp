@@ -1578,6 +1578,18 @@ public:
     return false;
   }
 
+  // Element `at` of a buffer of slices. When the buffer was last written at
+  // the same index, the element is the slice written there, the same term:
+  // a call's ensures about a piece of `d.[s]`, `d.[s].[o .. o + 8]`, is
+  // then about the piece a later `d.[s]` reads, not an equal-element copy
+  // a spec function could tell apart (#1156).
+  Value selectElement(Type sort, Value arr, Value at) {
+    if (auto st = arr.getDefiningOp<mlir::smt::ArrayStoreOp>())
+      if (sameTerm(st.getIndex(), at))
+        return st.getValue();
+    return create<mlir::smt::ArraySelectOp>(sort, arr, at);
+  }
+
   // Sets a root buffer's contents. When it is a slice loaded from a buffer
   // of slices, the write goes back into that buffer's element, and every
   // other slice loaded from the buffer is read again from it.
@@ -1609,7 +1621,7 @@ public:
       if (c == except) continue;
       Value at = parent_.lookup(c).second;
       auto at2 = mlir::cast<mlir::smt::ArrayType>(parr.getType());
-      arrays_[c] = create<mlir::smt::ArraySelectOp>(at2.getRangeType(), parr, at);
+      arrays_[c] = selectElement(at2.getRangeType(), parr, at);
       refreshChildren(c, Value());
     }
   }
@@ -2849,8 +2861,8 @@ public:
     bool spec = reuse || viewSpec_;
     for (const View &m : viewArrays_)
       if ((spec || m.spec || (viewCall_ && m.call == viewCall_)) &&
-          encloses(m.block, block) && m.root == root && sameTerm(m.off, off) &&
-          sameTerm(m.len, len))
+          encloses(m.block, block) && sameTerm(m.root, root) &&
+          sameTerm(m.off, off) && sameTerm(m.len, len))
         return m.array;
     Value v = declare(root.getType(), "", false);
     Type elem = mlir::cast<mlir::smt::ArrayType>(root.getType()).getRangeType();
@@ -3890,20 +3902,19 @@ public:
         Value lens = inner ? inner->lookup(root) : Value();
         if (!lens) lens = innerLengths_.lookup(root);
         if (!lens) return false;
-        arrays[ld.getResult()] = create<mlir::smt::ArraySelectOp>(sort, arr, at);
+        arrays[ld.getResult()] = selectElement(sort, arr, at);
         Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
         lengths[ld.getResult()] = len;
         if (&arrays == &arrays_) {
           parent_[ld.getResult()] = {root, at};
           children_[root].push_back(ld.getResult());
-          // An element is a slice, whose length is never negative: the
-          // element lengths array does not say so itself (#962). Only on
-          // the walk, where `at` names no bound variable, and only for an
-          // element something reads. The lower bound alone is what a
-          // slice's bounds goal needs; the upper one cost 16% more on
-          // tests/verify/spec_buffers.pia for nothing.
+          // An element is a slice, whose length is an index, 0 to the
+          // usize max: the element lengths array does not say so itself
+          // (#962). Only on the walk, where `at` names no bound variable,
+          // and only for an element something reads. The upper bound is
+          // what `o + 8 <= len d.[s]` needs to show `o + 8` fits (#1155).
           if (!ld.getResult().use_empty())
-            assertTerm(cmp(mlir::smt::BVCmpPredicate::sge, len, bv(0)));
+            assertTerm(inRange(len, indexRange()));
         }
         out.push_back(bv(0));  // a placeholder: buffers are not terms
         return true;
