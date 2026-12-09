@@ -944,7 +944,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
           out.proved = true;
           out.method = "smt";
           report(spent);
-          if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+          if (!key.empty() && options.cacheWrites &&
+              (options.trackAxioms || out.axiomsUsed.empty())) {
             SolverCost total = spentSoFar();
             cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
                        /*presburger=*/false, &total);
@@ -998,7 +999,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         out.proved = true;
         out.method = "smt";
         report(spent);
-        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+        if (!key.empty() && options.cacheWrites &&
+            (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
           cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
@@ -1044,7 +1046,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         report(spent);
         if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
           out.axiomsUsed = used(full, q);
-        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+        if (!key.empty() && options.cacheWrites &&
+            (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
           cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
@@ -1065,7 +1068,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         report(spent);
         if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
           out.axiomsUsed = used(full, q);
-        if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+        if (!key.empty() && options.cacheWrites &&
+            (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
           cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
@@ -1085,7 +1089,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
           report(spent);
           if (!q.assumes.empty())
             out.axiomsUsed = used(full, q);
-          if (!key.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+          if (!key.empty() && options.cacheWrites &&
+              (options.trackAxioms || out.axiomsUsed.empty())) {
             SolverCost total = spentSoFar();
             cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
                        /*presburger=*/false, &total);
@@ -1132,7 +1137,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         out.method = "smt";
         report(spent);
         out.axiomsUsed = used(fallback, *job.fallback);
-        if (!fkey.empty() && (options.trackAxioms || out.axiomsUsed.empty())) {
+        if (!fkey.empty() && options.cacheWrites &&
+            (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
           cacheStore(options.cacheDir, fkey, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
@@ -1491,7 +1497,7 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
   out.cost = options.reportCost ? linear.rlimit : 0;
   out.values.clear();
   out.axiomsUsed = fplPremises(q);
-  if (!key.empty())
+  if (!key.empty() && options.cacheWrites)
     cacheStore(options.cacheDir, key, linear, nullptr, /*presburger=*/true);
 }
 
