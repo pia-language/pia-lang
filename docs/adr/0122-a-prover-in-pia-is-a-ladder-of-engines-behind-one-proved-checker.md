@@ -76,6 +76,8 @@ Sizes compare the phases with each other (S, M, L); they are not durations.
 | 7 | The Pia ladder first, Z3 behind it and out of the process | M | Pia, C++ |
 | 8 | Z3 optional: not shipped as a core dependency | L | Pia |
 
+Phases 2 and 3 need one library first (Dean, 2026-12-09): **proved arbitrary-size integers and rationals in Pia** (#1147). Goals are stated at 68 or 132 bits, but deciding them is exact arithmetic that outgrows any fixed width: simplex pivots and cuts, int-blasted goals, and above all the checker, which adds up a Farkas certificate's scaled rows and could otherwise only reject on overflow. The Presburger stage uses LLVM's `DynamicAPInt` for the same reason. The library has a one-word fast path and limbs on an allocator beyond it, and is written in Pia; GMP's licence rules it out.
+
 Phase 5 is the largest unknown, because 81% of the load sits there and the hard tail lives there. Phase 8 may never finish, and nothing before it depends on it.
 
 ### 4. Phases 0 and 1 come forward (Dean, 2026-12-09)
