@@ -186,9 +186,12 @@ public:
       }
   }
 
-  llvm::StringSet<> forced_;
+  // Functions that go by reference whatever they wrap: the exporting
+  // module's by-reference entries (#1153).
+  void force(llvm::StringRef name) { forced_.insert(name); }
 
 private:
+  llvm::StringSet<> forced_;
   mlir::ModuleOp module_;
   std::vector<Callee> callees_;
   llvm::StringMap<size_t> byName_;
@@ -894,7 +897,7 @@ passByReference(mlir::ModuleOp module, const ThreadedArgs &threaded,
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int>> moved;
   Rewriter r(module);
   for (const auto &name : forced)
-    r.forced_.insert(name.getKey());
+    r.force(name.getKey());
   r.run(threaded, fixed, moved);
   return moved;
 }
