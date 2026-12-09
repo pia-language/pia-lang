@@ -1,0 +1,20 @@
+(* A state whose initial value is computed when the program starts (ADR
+   0033, ADR 0120): `limit`'s global starts as zero, and `main` stores
+   `square 1000` in it before anything reads it, so its invariant is
+   proved from `square`'s contract rather than assumed. The exit status is
+   the verdict: 0 when `main` saw the value and `bump` kept it. *)
+
+let square (x : int{0..1000}) : u32
+  ensures result = x * x
+= x * x
+
+let limit : mutable u32 invariant limit <= 1'000'000 = square 1000
+let bumps : mutable u32 invariant bumps <= 10 = 0
+
+let bump () : unit =
+  if limit < 1'000'000 then limit <- limit + 1
+  else if bumps < 10 then bumps <- bumps + 1
+  else ()
+
+let main () : i32 =
+  (bump (); bump (); if limit = 1'000'000 && bumps = 2 then 0 else 1)
