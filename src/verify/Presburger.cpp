@@ -1069,6 +1069,7 @@ Result solve(const Problem &prob) {
   // integer point. Integer emptiness (generalised basis reduction) can be
   // slow on wide ranges, so it is only asked of small polyhedra.
   auto integerEmpty = [&]() {
+    res.unasked = true;
     if (n > limits.integerVariables)
       return false;
     for (const Atom &a : path) {
@@ -1078,6 +1079,7 @@ Result solve(const Problem &prob) {
         if (k > limits.integerMagnitude || k < -limits.integerMagnitude)
           return false;
     }
+    res.unasked = false;
     fpl::IntegerPolyhedron p(fpl::PresburgerSpace::getSetSpace(n));
     for (const Atom &a : path)
       addAtom(p, a, at, n);

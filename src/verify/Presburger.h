@@ -55,6 +55,9 @@ struct Result {
   // the same point nearly always, and the attempts cost more than they
   // proved.
   bool limited = false;
+  // The search stopped at a leaf whose rational relaxation holds a point,
+  // without asking whether it holds an integer one: the leaf was too large.
+  bool unasked = false;
 };
 
 // Decides whether the assertions of `block`, the body of an smt.solver op
