@@ -57,7 +57,9 @@ Sizes compare the phases with each other (S, M, L); they are not durations.
 | Phase | What | Size | Language |
 | --- | --- | --- | --- |
 | 0 | The goal survey as a standing tool and report | S | Python, C++ |
-| 1 | The goal graph: one term graph per function, no text round trip | M | C++ |
+| 1a | Per-module and per-function facts computed once, not once a goal (#1146) | S | C++ |
+| 1b | A direct bridge from the `smt` dialect to Z3's API, with no text between | S/M | C++ |
+| 1c | The goal graph: one term graph per function, shared by its goals | M | C++ |
 | 2 | Certificates for today's engines, and the proved checker | M/L | Pia, C++ |
 | 3 | Ranges and linear arithmetic in Pia | M | Pia |
 | 4 | Equality, arrays and products in Pia | M | Pia |
@@ -73,7 +75,10 @@ Phase 5 is the largest unknown, because 81% of the load sits there and the hard 
 Phases 0 and 1 are verifier speed work that pays whether or not any engine is ever written in Pia, so they leave the solver milestone and become ordinary `performance` work for the next minor release, at low priority:
 
 - **Phase 0**: `tools/bench` gains a survey that classifies every corpus goal by the engine that decided it and, for Z3's goals, by kind (quantified, arrays, bits, linear, products, reals), with counts, cost and time. It becomes ADR 0084's recurring survey (#1142), and before any engine is written it gives the projection of how many goals that engine would take.
-- **Phase 1**: the goal graph, which is the fix #978 and #1086 ask for; #978 tracks it.
+- **Phase 1** is split in three (Dean, 2026-12-09), smallest first, each measured before the next. Stack samples of `BtreeMap.pia` proving on 4 threads put 34% of running thread time in the `Encoder` constructor's two walks of the whole module for every goal, 28% in Z3, 13% in the Presburger stage, and about 10% in printing the SMT-LIB text and Z3 parsing it back.
+    - **1a**: compute the facts that depend only on the module or the function once (#1146).
+    - **1b**: a bridge that walks the `smt` dialect's operations and builds Z3 terms through Z3's API, so solving needs no text. MLIR has only a text exporter (`ExportSMTLIB`), so the bridge is written here, in a shape that can be offered upstream to MLIR as an optional Z3 back end. Text is still written where it is the product: goal files ([ADR 0115](0115-proofs-keyed-by-their-queries.md)) and `--dump-smt`. A proof's cache key must not change with the route, so the key stays the text's hash until a hash taken from the operations is shown to be equivalent.
+    - **1c**: the goal graph, which is the rest of what #978 and #1086 ask for.
 
 Phases 2 to 8 stay at the milestone [a solver in Pia](../roadmap.md#a-solver-in-pia), in the order above. ADR 0084's libraries keep their gates, in this order: the survey, the proved checker, the SMT layer by engine as the survey ranks them, the SAT core, then parallel search. `--solver=pia` and `--solver=both` are unchanged. The SAT competition demo, and the incremental interface and models that [ADR 0095](0095-ui-components-laid-out-by-the-pia-solver-in-wasm.md) needs, are unchanged and arrive with phase 6.
 
