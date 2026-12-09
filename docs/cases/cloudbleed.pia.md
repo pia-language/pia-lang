@@ -184,7 +184,7 @@ Every goal on this page is proved:
 ```console
 $ piac --verify cloudbleed.pia.md
 ...
-cloudbleed.pia.md:173:5: proved: the loop invariant holds after each iteration [smt]
+cloudbleed.pia.md:173:5: proved: the loop invariant holds after each iteration [presburger]
 ...
 cloudbleed.pia.md:168:3: proved: the postcondition holds [presburger]
 9 proved, 0 failed, 0 skipped

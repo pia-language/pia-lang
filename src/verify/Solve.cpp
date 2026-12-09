@@ -1470,7 +1470,13 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
   if (!proved && q.fplProblem) {
     presburger::Result r = presburger::solve(*q.fplProblem);
     proved = r.kind == presburger::Result::Kind::Proved;
-    if (!proved && r.limited && presburger::hasClamps(*q.fplProblem)) {
+    // A leaf with a point also goes to Z3 on a problem with clamps: since
+    // the search takes the facts the path leaves one disjunct of without a
+    // check (#1070), it reaches such leaves where it used to stop at its
+    // limit, and Z3's model is still what pins a counterexample (#1120).
+    bool open = r.kind == presburger::Result::Kind::Open;
+    if (!proved && (r.limited || open) &&
+        presburger::hasClamps(*q.fplProblem)) {
       z3::check_result l = solveLinear(*q.fplProblem, options, linear, pins);
       proved = l == z3::unsat;
       sat = l == z3::sat;

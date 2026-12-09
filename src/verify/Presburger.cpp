@@ -934,6 +934,97 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
   return prob;
 }
 
+// The atoms known to hold, kept so that a disjunct one of them refutes on
+// its face is dropped without an emptiness check: `e >= 0` against a known
+// `-e + u >= 0` with `e`'s constant plus `u` below 0. An implication under
+// a branch, `if c then ...`, reads `not c or ...`, and the goal itself, or
+// the path the search took, says `c`. Without this every call's ensures
+// under that branch is a fact to branch on, which costs a check or more
+// each, and a function that calls a few callees with long contracts ran
+// the search out of checks and left the goal to the bit-blaster (#1070: an
+// assert after two calls, 24 s at 132 bits, where the linear facts alone
+// are unsatisfiable).
+class Known {
+public:
+  void add(const Atom &a) {
+    push(keyOf(a.e, false), a.e.c);
+    if (a.eq)
+      push(keyOf(a.e, true), -a.e.c);
+  }
+  bool refutes(const Atom &a) const {
+    if (a.e.coef.empty())
+      return false;
+    return clashes(a.e, false) || (a.eq && clashes(a.e, true));
+  }
+  bool refutes(const Conj &c) const {
+    return llvm::any_of(c, [&](const Atom &a) { return refutes(a); });
+  }
+  size_t mark() const { return undo_.size(); }
+  void rollback(size_t m) {
+    while (undo_.size() > m) {
+      units_[undo_.back()].pop_back();
+      undo_.pop_back();
+    }
+  }
+
+private:
+  using Key = std::vector<std::pair<unsigned, DynamicAPInt>>;
+  static Key keyOf(const Lin &e, bool negated) {
+    Key k;
+    for (const auto &[v, a] : e.coef)
+      k.emplace_back(v, negated ? -a : a);
+    return k;
+  }
+  void push(Key k, const DynamicAPInt &c) {
+    units_[k].push_back(c);
+    undo_.push_back(std::move(k));
+  }
+  // `L + c >= 0` (or, negated, `-L - c >= 0`) against `-L + u >= 0`.
+  bool clashes(const Lin &e, bool negated) const {
+    auto it = units_.find(keyOf(e, !negated));
+    if (it == units_.end())
+      return false;
+    DynamicAPInt c = negated ? -e.c : e.c;
+    return llvm::any_of(it->second,
+                        [&](const DynamicAPInt &u) { return c + u < 0; });
+  }
+  // For each linear part L, the constants u of the known L + u >= 0.
+  std::map<Key, std::vector<DynamicAPInt>> units_;
+  std::vector<Key> undo_;
+};
+
+// Drops the disjuncts the base refutes on its face, to a fixed point: a
+// fact left with one disjunct joins the base. Returns false when a fact
+// has no disjunct left, so the base refutes it.
+bool dropRefuted(std::vector<Atom> &base, std::vector<Dnf> &branch,
+                 Known &known) {
+  for (const Atom &a : base)
+    known.add(a);
+  for (bool grew = true; grew;) {
+    grew = false;
+    std::vector<Dnf> left;
+    for (Dnf &d : branch) {
+      Dnf kept;
+      for (Conj &c : d)
+        if (!known.refutes(c))
+          kept.push_back(std::move(c));
+      if (kept.empty())
+        return false;
+      if (kept.size() > 1) {
+        left.push_back(std::move(kept));
+        continue;
+      }
+      for (const Atom &a : kept[0]) {
+        known.add(a);
+        base.push_back(a);
+      }
+      grew = true;
+    }
+    branch = std::move(left);
+  }
+  return true;
+}
+
 Result solve(const Problem &prob) {
   Result res;
   res.variables = prob.variables;
@@ -945,6 +1036,7 @@ Result solve(const Problem &prob) {
   // relaxation is empty has no integer point either, and is cut there.
   fpl::Simplex simplex(n);
   std::vector<Atom> path;
+  Known known;
   auto add = [&](const Atom &a) {
     auto r = row(a.e, at, n);
     if (a.eq)
@@ -952,9 +1044,21 @@ Result solve(const Problem &prob) {
     else
       simplex.addInequality(r);
     path.push_back(a);
+    known.add(a);
   };
-  for (const Atom &a : prob.base)
-    add(a);
+  std::vector<Atom> base = prob.base;
+  std::vector<Dnf> branch = prob.branch;
+  if (!dropRefuted(base, branch, known)) {
+    res.kind = Result::Kind::Proved;
+    return res;
+  }
+  {
+    // `known` holds the base already.
+    size_t m = known.mark();
+    for (const Atom &a : base)
+      add(a);
+    known.rollback(m);
+  }
   unsigned checks = 1;
   if (simplex.isEmpty()) {
     res.kind = Result::Kind::Proved;
@@ -980,13 +1084,53 @@ Result solve(const Problem &prob) {
     ++res.disjuncts;
     return p.isIntegerEmpty();
   };
-  const std::vector<Dnf> &branch = prob.branch;
+  // Whether the path since the last check may have emptied the tableau: a
+  // fact the path leaves one disjunct of is taken without a check.
+  bool unchecked = false;
   std::function<Leaf(size_t)> search = [&](size_t i) -> Leaf {
-    if (i == branch.size())
+    if (i == branch.size()) {
+      if (unchecked) {
+        if (++checks > limits.checks)
+          return Leaf::Limit;
+        if (simplex.isEmpty())
+          return Leaf::Empty;
+      }
       return integerEmpty() ? Leaf::Empty : Leaf::Open;
+    }
+    // The disjuncts the path does not refute on its face.
+    llvm::SmallVector<const Conj *, 4> open;
+    for (const Conj &c : branch[i])
+      if (!known.refutes(c))
+        open.push_back(&c);
+    if (open.empty())
+      return Leaf::Empty;
+    if (open.size() == 1) {
+      unsigned snap = simplex.getSnapshot();
+      size_t depth = path.size(), m = known.mark();
+      bool was = unchecked;
+      for (const Atom &a : *open[0])
+        add(a);
+      unchecked = true;
+      Leaf r = search(i + 1);
+      unchecked = was;
+      simplex.rollback(snap);
+      path.resize(depth);
+      known.rollback(m);
+      return r;
+    }
+    // Before a real choice, whether the facts taken unchecked emptied the
+    // tableau already: one check here saves one for each disjunct below.
+    if (unchecked) {
+      if (++checks > limits.checks)
+        return Leaf::Limit;
+      if (simplex.isEmpty())
+        return Leaf::Empty;
+      unchecked = false;
+    }
     // A fact one of whose single-atom disjuncts the path already implies
     // holds wherever the path does: no branch on it.
-    for (const Conj &c : branch[i]) {
+    for (const Conj *o : open) {
+      const Conj &c = *o;
       if (c.size() != 1 || c[0].eq)
         continue;
       if (++checks > limits.checks)
@@ -1000,16 +1144,20 @@ Result solve(const Problem &prob) {
       if (implied)
         return search(i + 1);
     }
-    for (const Conj &c : branch[i]) {
+    for (const Conj *c : open) {
       if (++checks > limits.checks)
         return Leaf::Limit;
       unsigned snap = simplex.getSnapshot();
-      size_t depth = path.size();
-      for (const Atom &a : c)
+      size_t depth = path.size(), m = known.mark();
+      bool was = unchecked;
+      for (const Atom &a : *c)
         add(a);
+      unchecked = false;
       Leaf r = simplex.isEmpty() ? Leaf::Empty : search(i + 1);
+      unchecked = was;
       simplex.rollback(snap);
       path.resize(depth);
+      known.rollback(m);
       if (r != Leaf::Empty)
         return r;
     }

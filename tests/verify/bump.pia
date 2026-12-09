@@ -35,7 +35,7 @@ let pair (storage : borrowed [u8]) : result u8 oom =
 // CHECK: bump.pia:20:22: proved: '+' does not overflow usize [presburger]
 // CHECK: bump.pia:21:31: proved: '+' does not overflow usize [presburger]
 // CHECK: bump.pia:21:9: proved: the slice is within bounds [presburger]
-// CHECK: bump.pia:14:3: proved: the postcondition holds [smt]
+// CHECK: bump.pia:14:3: proved: the postcondition holds [presburger]
 // CHECK: bump.pia:15:3: proved: the postcondition holds [smt]
 // CHECK: bump.pia:27:11: proved: the precondition of 'alloc' holds [presburger]
 // CHECK: bump.pia:28:11: proved: the precondition of 'alloc' holds [presburger]
