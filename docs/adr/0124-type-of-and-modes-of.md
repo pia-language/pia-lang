@@ -132,6 +132,8 @@ Sema's type resolution meets `type of e` and asks IRGen for `e`'s type: IRGen ge
 
 ## Steps
 
+Tracked by [#1175](https://github.com/pia-language/pia-lang/issues/1175), labelled `release: next`.
+
 1. Parse `type of e` and `modes of e`; resolve `type of` in Sema through IRGen's throwaway generation; signatures, generics, cycles and the errors in section 4. Tests: `tests/verify/type_of.pia`, `tests/irgen/type_of_errors.pia`.
 2. `modes of`, the prelude `modes` record, and a modes value before a type in an annotation; `contract of`, `shape of`, `with contract of` on an arrow, and `refines`. Tests: `tests/verify/modes_of.pia`, `tests/verify/contract_of.pia`.
 3. Interfaces store resolved types; `:type` and hover share the resolver. Tests: `tests/modules/type_of.pia`, a REPL session test.
