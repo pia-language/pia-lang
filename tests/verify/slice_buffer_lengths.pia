@@ -1,7 +1,9 @@
 (* Element lengths of buffers whose elements hold slices (ADR 0048).
    An element's length is an index like any slice's, never negative
    (#962), and `old` of such a buffer reads its elements' lengths as
-   they were on entry (#971).
+   they were on entry (#971). An element's length is at most the usize
+   max (#1155), and a piece of an element is one view in a precondition
+   at the call that passes it on, and after a call that wrote it (#1156).
 // RUN: not piac --verify %s | FileCheck %s
 *)
 
@@ -42,16 +44,57 @@ let wrong (xs : inout mutable [inner]) : unit
   requires len xs.[0].ys = 2
 = assert (len (old xs).[0].ys = 3)
 
-(* Expected report, in order.
-// CHECK: slice_buffer_lengths.pia:21:12: proved: the index is within bounds [presburger]
-// CHECK: slice_buffer_lengths.pia:21:12: proved: the index is within bounds [presburger]
-// CHECK: slice_buffer_lengths.pia:26:8: proved: the index is within bounds [presburger]
-// CHECK: slice_buffer_lengths.pia:26:8: proved: the slice is within bounds [presburger]
-// CHECK: slice_buffer_lengths.pia:35:3: proved: the assertion holds [presburger]
-// CHECK: slice_buffer_lengths.pia:36:3: proved: the assertion holds [presburger]
+(* An element's length is at most the usize max, so an offset bounded
+   by it fits (#1155). *)
+let past (d : [[u8]]) (s : usize) (o : usize) : usize
+  requires s < len d && o + 8 <= len d.[s]
+= o + 8
+
+let spec nb (t : type) (ks : [t]) (j : usize) : bool @opaque
+  requires j < len ks
+= ks.[j] = ks.[0]
+
+let spec all (t : type) (ks : [t]) (n : usize) : bool
+  requires n <= len ks
+= forall (j in 0 .. n). nb ks j
+
+let need (t : type) (ks : [t]) (n : usize) : unit
+  requires n <= len ks && all ks n
+= ()
+
+(* A fact about a piece of an element, stated in the precondition, is the
+   callee's precondition about the same piece: one view (#1156). *)
+let piece (t : type) (d : [[t]]) (s : usize) (o : int{0..1000}) (n : int{0..8}) : unit
+  requires s < len d && o + 8 <= len d.[s]
+  requires all d.[s].[o .. o + 8] n
+= need d.[s].[o .. o + 8] n
+
+(* A call's ensures about a piece of an element is about the piece read
+   from the element afterwards (#1156). *)
+let keep (t : type) (sg : borrowed inout mutable [t]) (o : int{0..1000}) (n : int{0..8}) : unit
+  requires o + 8 <= len sg && all sg.[o .. o + 8] n
+  ensures len sg = old (len sg)
+  ensures all sg.[o .. o + 8] n
+= ()
+
+let after (t : type) (d : borrowed inout mutable [[t]]) (s : usize) (o : int{0..1000}) (n : int{0..8}) : unit
+  requires s < len d && o + 8 <= len d.[s] && all d.[s].[o .. o + 8] n
+= keep d.[s] o n;
+  need d.[s].[o .. o + 8] n
+
+(* Expected report, in order: the generic proofs first.
+// CHECK: slice_buffer_lengths.pia:70:3: proved: the precondition of 'need<t>' holds [generic]
+// CHECK: slice_buffer_lengths.pia:83:3: proved: the precondition of 'need<t>' holds [generic]
+// CHECK: slice_buffer_lengths.pia:23:12: proved: the index is within bounds [presburger]
+// CHECK: slice_buffer_lengths.pia:23:12: proved: the index is within bounds [presburger]
+// CHECK: slice_buffer_lengths.pia:28:8: proved: the index is within bounds [presburger]
+// CHECK: slice_buffer_lengths.pia:28:8: proved: the slice is within bounds [presburger]
 // CHECK: slice_buffer_lengths.pia:37:3: proved: the assertion holds [presburger]
-// CHECK: slice_buffer_lengths.pia:34:3: proved: the postcondition holds [presburger]
-// CHECK: slice_buffer_lengths.pia:43:3: failed: the assertion holds
+// CHECK: slice_buffer_lengths.pia:38:3: proved: the assertion holds [presburger]
+// CHECK: slice_buffer_lengths.pia:39:3: proved: the assertion holds [presburger]
+// CHECK: slice_buffer_lengths.pia:36:3: proved: the postcondition holds [presburger]
+// CHECK: slice_buffer_lengths.pia:45:3: failed: the assertion holds
 // CHECK-NEXT: counterexample: lens xs.ys = {{-?[0-9]+}}, len xs.ys = {{-?[0-9]+}}
-// CHECK: 8 proved, 1 failed, 0 skipped
+// CHECK: slice_buffer_lengths.pia:51:5: proved: '+' does not overflow usize
+// CHECK: 28 proved, 1 failed, 0 skipped
 *)
