@@ -3423,8 +3423,10 @@ let lemma same_pairs_open (k : type where Pia.Core.Hash.Hash k) (t : type) (ks :
 (* The new table pairs keys with values as the old one's first i slots
    do: opaque, so a refill's loop sees one fact, not a quantifier. *)
 let spec copied (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (i : usize) : bool @opaque =
-  if len bs <= 1099511627776 && len vs = len ks && len obs <= 1099511627776 && i <= 64 * len obs && len ovs = len oks then
-    (forall (z : k) (w : t). pairs ks vs bs ids z w = seenp oks ovs obs oids i z w)
+  if len bs <= 1099511627776 && len vs = len ks && len obs <= 1099511627776 then
+    (if i <= 64 * len obs && len ovs = len oks then
+       (forall (z : k) (w : t). pairs ks vs bs ids z w = seenp oks ovs obs oids i z w)
+     else false)
   else false
 
 let lemma copied_none (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) : unit
