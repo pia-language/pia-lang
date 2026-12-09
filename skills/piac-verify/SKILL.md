@@ -68,7 +68,7 @@ A failed goal can never be accepted. A skipped one can, narrowly:
 | `--allow-unproved=f.pia:30` | the unproved goals on line 30 |
 | `--allow-unproved=f.pia:30:37` | the one at line 30, column 37 |
 
-The flag repeats. Accepted goals still print as warnings, and a flag that accepts nothing is reported, so stale ones show up. Prefer adding a `decreases` measure to accepting a termination goal.
+The flag repeats. Accepted goals still print as warnings, and a flag that accepts nothing is reported, so stale ones show up. Each accepted goal is a trusted item: `--trust-report` lists it, and the object's certificate flags the module `allowed_unproved`, which `pia-cert check --require-proved` refuses. Prefer adding a `decreases` measure to accepting a termination goal.
 
 ## Other modes
 

@@ -1,5 +1,6 @@
 #include "cert/Certificate.h"
 
+#include <algorithm>
 #include <array>
 #include <map>
 #include <sstream>
@@ -127,6 +128,24 @@ bool readTrustedFact(std::istringstream &words, const std::string &kind,
   return true;
 }
 
+// The rest of a `trusted unproved <line>:<col> in <function>: <claim>`
+// line, whose first two words are already read and whose third, the place,
+// is `at`. A claim may hold `: `, a function's name does not.
+bool readUnproved(std::istringstream &words, const std::string &at,
+                  Certificate &c) {
+  std::string in, rest;
+  words >> in;
+  std::getline(words >> std::ws, rest);
+  auto [function, claim] = llvm::StringRef(rest).split(": ");
+  auto [line, column] = llvm::StringRef(at).split(':');
+  Unproved u{0, 0, function.str(), claim.str()};
+  if (in != "in" || function.empty() || claim.empty() ||
+      line.getAsInteger(10, u.line) || column.getAsInteger(10, u.column))
+    return false;
+  c.unproved.push_back(std::move(u));
+  return true;
+}
+
 std::string joined(const std::vector<std::string> &items) {
   std::string out;
   for (const std::string &i : items)
@@ -169,6 +188,8 @@ std::string encode(const Certificate &c) {
         list += (list.empty() ? "" : ",") + e;
     body += "engines " + (list.empty() ? "-" : list) + "\n";
   }
+  if (c.allowedUnproved())
+    body += "flags allowed_unproved\n";
   for (const Interface &i : c.provides)
     body += "provides " + i.name + " " + i.hash + "\n";
   for (const Interface &i : c.requires_)
@@ -187,6 +208,14 @@ std::string encode(const Certificate &c) {
             (f.subject.empty() ? "-" : f.subject) + " in " + f.function +
             " by " + joinList(f.goals) + " rests on " + joinList(f.items) +
             "\n";
+  // One line each, so a newline in a claim would end it early.
+  for (const Unproved &u : c.unproved) {
+    std::string claim = u.claim;
+    std::replace(claim.begin(), claim.end(), '\n', ' ');
+    body += "trusted unproved " + std::to_string(u.line) + ":" +
+            std::to_string(u.column) + " in " + u.function + ": " + claim +
+            "\n";
+  }
   std::string out(kMagic, 4);
   putU32(out, kFormat);
   putU32(out, uint32_t(body.size()));
@@ -213,7 +242,7 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
   Certificate c;
   std::istringstream lines(std::string(bytes.substr(kHeader, size)));
   std::string line;
-  bool sawModule = false;
+  bool sawModule = false, flagged = false;
   while (std::getline(lines, line)) {
     std::istringstream words(line);
     std::string kind, name, hash;
@@ -243,6 +272,12 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
                (name == "proved" || name == "trusted") && hash.empty() &&
                c.optimiseFrom.empty()) {
       c.optimiseFrom = name;
+    } else if (kind == "flags" && format >= 5 && name == "allowed_unproved" &&
+               hash.empty() && !flagged) {
+      flagged = true;
+    } else if (kind == "trusted" && name == "unproved" && format >= 5 &&
+               readUnproved(words, hash, c)) {
+      continue;
     } else if (kind == "trusted" && name == "fact" && format >= 4 &&
                readTrustedFact(words, hash, c)) {
       continue;
@@ -259,6 +294,14 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
   }
   if (!sawModule) {
     error = "the certificate names no module";
+    return std::nullopt;
+  }
+  // The flag says what the lines say, so neither can hide the other.
+  if (flagged != c.allowedUnproved()) {
+    error = flagged ? "the certificate is flagged allowed_unproved but lists "
+                      "no unproved obligation"
+                    : "the certificate lists unproved obligations but is not "
+                      "flagged allowed_unproved";
     return std::nullopt;
   }
   return c;
