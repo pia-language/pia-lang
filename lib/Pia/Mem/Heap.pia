@@ -484,7 +484,7 @@ let tier_bytes (m : int{0..281474976710656}) (n : int{0..2097152}) : usize
    the memory and the six arrays of books are unmapped. Otherwise a lease
    still views it, the program's bug, and the pages go back to the system
    but stay mapped, so the lease's slice is still memory. *)
-let end_tier (r : region) (p : moved Pia.Mem.Slab.slab u8 r) (vacant : bool) : unit
+let end_tier (r : region) (p : moved mutable Pia.Mem.Slab.slab u8 r) (vacant : bool) : unit
   requires vacant ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
   costs calls <= 21
   costs iterations <= 0
@@ -508,7 +508,7 @@ let end_tier (r : region) (p : moved Pia.Mem.Slab.slab u8 r) (vacant : bool) : u
 (* Ends a heap whose four tiers lend no block. They are one mapping, the
    four tiers in order from s0's memory, each as long as tier_bytes says,
    so it goes back in one call (#1072). *)
-let end_heap (r : region) (s0 : moved Pia.Mem.Slab.slab u8 r) (s1 : moved Pia.Mem.Slab.slab u8 r) (s2 : moved Pia.Mem.Slab.slab u8 r) (s3 : moved Pia.Mem.Slab.slab u8 r) : unit
+let end_heap (r : region) (s0 : moved mutable Pia.Mem.Slab.slab u8 r) (s1 : moved Pia.Mem.Slab.slab u8 r) (s2 : moved Pia.Mem.Slab.slab u8 r) (s3 : moved Pia.Mem.Slab.slab u8 r) : unit
   requires forall (x : u32). Pia.Mem.Blocks.Blocks.live s0.heap x = false
   requires forall (x : u32). Pia.Mem.Blocks.Blocks.live s1.heap x = false
   requires forall (x : u32). Pia.Mem.Blocks.Blocks.live s2.heap x = false

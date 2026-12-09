@@ -20921,12 +20921,14 @@ class Gen {
     if (holdsBuffer(v->type))
       b->holds = heldBy(valueNode);
     b->writable = writable(valueNode);
-    // A range of a writable buffer, `let o = xs.[1 .. 4]`, is too: a call
-    // may write it, so a direct write may as well (#1166).
-    if (!contract_ && !ghost_ && valueNode.kind == NodeKind::Index &&
-        valueNode.kids.size() > 1 &&
-        valueNode.kids[1]->kind == NodeKind::Range &&
-        mlir::isa<SliceType>(v->type) && writableArgument(valueNode))
+    // A slice bound to a buffer a call may write, such as a range of a
+    // writable buffer, `let o = xs.[1 .. 4]`, or a field of a `mutable`
+    // record, `let ks = s.keys.slot`, may be written too, directly or by a
+    // call (#1166).
+    if (!contract_ && !ghost_ && mlir::isa<SliceType>(v->type) &&
+        (valueNode.kind == NodeKind::Index ||
+         valueNode.kind == NodeKind::Field) &&
+        writableArgument(valueNode))
       b->writable = true;
     b->closure = valueNode.kind == NodeKind::Lambda;
     // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2) is a
