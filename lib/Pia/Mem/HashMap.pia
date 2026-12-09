@@ -951,17 +951,17 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : us
   let t0 : u64 = (h >> 57) + 128 in
   let t : u8 = t0 in
   let i : mutable usize = b in
-  let go : mutable bool = true in
-  while go && i < len ks
+  (* The loop's test is its only exit, and the body only steps i, so the
+     slot found is i itself, known before the key is compared. With a
+     flag that stops the loop, the result is computed from the compare,
+     and a caller's read of the value waits for the key's cache miss
+     before it can start its own (#1032). *)
+  while i < len ks && tags.[i] <> 0 && (tags.[i] <> t || same ks.[i] x = false)
     invariant b <= i && i <= len ks
     invariant forall (j in b .. i). tags.[j] <> 0 && same ks.[j] x = false
-    invariant go = false ==> i < len ks && (tags.[i] = 0 || same ks.[i] x)
-    decreases len ks - i + (if go then 1 else 0)
+    decreases len ks - i
   do
-    (let g = tags.[i] in
-     if g = 0 then go <- false
-     else if g = t && same ks.[i] x then go <- false
-     else ((if g <> t then (tagged ks tags m i; assert (hash ks.[i] <> hash x)) else ()); i <- i + 1))
+    ((if tags.[i] <> t then (tagged ks tags m i; assert (hash ks.[i] <> hash x)) else ()); i <- i + 1)
   done;
   (if i = len ks || tags.[i] = 0 then miss ks tags m x i else ());
   i

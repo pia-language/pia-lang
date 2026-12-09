@@ -256,4 +256,5 @@ nav:
       - adr/0119-coroutines-on-stacks-proved-big-enough.md
       - adr/0120-one-default-heap-per-type-in-module-state.md
       - adr/0121-operation-count-bounds.md
+      - adr/0122-a-prover-in-pia-is-a-ladder-of-engines-behind-one-proved-checker.md
       - adr/0124-type-of-and-modes-of.md

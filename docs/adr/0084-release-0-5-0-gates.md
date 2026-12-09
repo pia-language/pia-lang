@@ -6,6 +6,8 @@ Status: Proposed
 
 Amended by [ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md) (Dean, 2026-12-06): this is now the milestone **a solver in Pia**, with no version number. Its gates are the milestone's definition of done, and its demo no longer gates a release. Where this ADR names a release, read the milestone.
 
+Amended by [ADR 0122](0122-a-prover-in-pia-is-a-ladder-of-engines-behind-one-proved-checker.md) (Dean, 2026-12-09): the goal survey was run, and 81% of what Z3 solves for Pia is quantified goals over arrays and spec functions, with 5% bit-level. So the libraries below are built in the survey's order (the checker, then the SMT layer engine by engine, then the SAT core), and only the checker of library 3 is proved; the engines are untrusted and emit certificates. The survey and the verifier's goal graph come forward as verifier speed work.
+
 ## Context
 
 The [roadmap](../roadmap.md) (Dean, 2026-11-27, agreed 2026-11-28) makes 0.5.0 the release where the prover Pia trusts can itself be written in Pia, proved, and fast enough to run beside Z3 on the goals `piac` emits. It follows the C++ FFI, which lets a self-hosted front end call Z3 and MLIR first, so the solver is not on the self-hosting critical path.
