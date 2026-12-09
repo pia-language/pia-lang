@@ -15,5 +15,5 @@ let lend (p : borrowed pool) : borrowed(p) mutable [u8]
 *)
 let poke (p : borrowed pool) : unit
   requires len p.mem > 0
-= let w = lend p in
+= let w : mutable = lend p in
   w.[0] <- 1

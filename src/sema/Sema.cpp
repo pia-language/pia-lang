@@ -776,6 +776,12 @@ mlir::Type TypeResolver::resolveAtomic(const Node &type) {
 }
 
 mlir::Type TypeResolver::resolveAnnot(const Node &annot) {
+  if (annot.kids.size() > 1 && annot.kids[1]->kind == NodeKind::None) {
+    diags_.error(annot.loc, "only a local 'let' deduces its type after its "
+                            "modifiers, as in 'let x : mutable = e'; "
+                            "write the type here");
+    return {};
+  }
   if (annot.kids.size() > 2 && annot.kids[2]->kind != NodeKind::None) {
     diags_.error(annot.kids[2]->loc, "refinements ('where') are not supported yet");
     return {};

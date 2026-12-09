@@ -439,10 +439,10 @@ let land (k : type where Pia.Core.Hash.Hash k) (r : region) (@keeps t : inout mu
   requires Pia.Mem.SparseHash.same_pairs t.kl.slot t.vl.slot t.bl.slot t.il.slot ks0 vs0 bs0 ids0
   ensures (match result with | Ok -> Pia.Mem.SparseHash.put_pairs t.kl.slot t.vl.slot t.bl.slot t.il.slot ks0 vs0 bs0 ids0 x y | Err _ -> Pia.Mem.SparseHash.same_pairs t.kl.slot t.vl.slot t.bl.slot t.il.slot ks0 vs0 bs0 ids0)
   ensures t.kl.i = old t.kl.i && t.kl.owner = old t.kl.owner && t.vl.i = old t.vl.i && t.vl.owner = old t.vl.owner && t.bl.i = old t.bl.i && t.bl.owner = old t.bl.owner && t.il.i = old t.il.i && t.il.owner = old t.il.owner && t.nl.i = old t.nl.i && t.nl.owner = old t.nl.owner && t.sb.mt.i = old t.sb.mt.i && t.sb.mt.owner = old t.sb.mt.owner && t.sb.st.i = old t.sb.st.i && t.sb.st.owner = old t.sb.st.owner && t.sb.ct.i = old t.sb.ct.i && t.sb.ct.owner = old t.sb.ct.owner && t.sb.pt.i = old t.sb.pt.i && t.sb.pt.owner = old t.sb.pt.owner && t.sb.qt.i = old t.sb.qt.i && t.sb.qt.owner = old t.sb.qt.owner && t.sb.tt.i = old t.sb.tt.i && t.sb.tt.owner = old t.sb.tt.owner && t.sb.nt.i = old t.sb.nt.i && t.sb.nt.owner = old t.sb.nt.owner
-= let ks = t.kl.slot in
-  let vs = t.vl.slot in
-  let bs = t.bl.slot in
-  let ids = t.il.slot in
+= let ks : mutable = t.kl.slot in
+  let vs : mutable = t.vl.slot in
+  let bs : mutable = t.bl.slot in
+  let ids : mutable = t.il.slot in
   match Pia.Mem.SparseHash.lodge ks vs bs ids b t.sb.sp t.nl.slot p x y with
   | Ok -> (n <- n + 1; Pia.Mem.SparseHash.put_pairs_intro t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) x y; Pia.Mem.SparseHash.put_before t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) ks0 vs0 bs0 ids0 x y; Ok ())
   | Err e -> (Pia.Mem.SparseHash.same_pairs_intro t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot); Pia.Mem.SparseHash.same_after t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) ks0 vs0 bs0 ids0; Err e)

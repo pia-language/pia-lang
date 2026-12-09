@@ -24,8 +24,8 @@ let alloc (@keeps m : borrowed inout mutable bump) (n : usize) : result (borrowe
 (* Two loans at once, each written and read back. *)
 let pair (storage : borrowed [u8]) : result u8 oom =
   let m : mutable bump = { mem = storage; used = 0 } in
-  let a = alloc m 4? in
-  let b = alloc m 4? in
+  let a : mutable = alloc m 4? in
+  let b : mutable = alloc m 4? in
   a.[0] <- 1;
   b.[0] <- 2;
   Ok (a.[0] + b.[0])
@@ -37,8 +37,8 @@ let pair (storage : borrowed [u8]) : result u8 oom =
 // CHECK: bump.pia:21:9: proved: the slice is within bounds [presburger]
 // CHECK: bump.pia:14:3: proved: the postcondition holds [presburger]
 // CHECK: bump.pia:15:3: proved: the postcondition holds [smt]
-// CHECK: bump.pia:27:11: proved: the precondition of 'alloc' holds [presburger]
-// CHECK: bump.pia:28:11: proved: the precondition of 'alloc' holds [presburger]
+// CHECK: bump.pia:27:21: proved: the precondition of 'alloc' holds [presburger]
+// CHECK: bump.pia:28:21: proved: the precondition of 'alloc' holds [presburger]
 // CHECK: bump.pia:29:3: proved: the index is within bounds [presburger]
 // CHECK: bump.pia:30:3: proved: the index is within bounds [presburger]
 // CHECK: bump.pia:31:7: proved: the index is within bounds [presburger]

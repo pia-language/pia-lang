@@ -1203,6 +1203,13 @@ class Parser {
   NodePtr annot() {
     auto a = makeNode(N::Annot, loc());
     NodePtr mods = modifiers();
+    // `let x : mutable = e`: a local whose type is deduced from `e` (#453).
+    if (mods->text == "mutable" && at(K::Eq)) {
+      a->add(std::move(mods));
+      a->add(makeNode(N::None, loc()));
+      a->add(makeNode(N::None, loc()));
+      return a;
+    }
     parenArrow_ = nullptr;
     NodePtr t = type();
     // `mutable (u8 -> u8)` is a mutable place holding a function reference

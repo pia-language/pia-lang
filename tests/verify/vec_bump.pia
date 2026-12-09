@@ -45,7 +45,7 @@ let grow (@keeps m : borrowed inout mutable bump) (v : borrowed(m) inout mutable
 = let cap = len v.buf in
   if cap > 1000000 then Err OutOfMemory
   else
-    (let nb = alloc m (2 * cap + 1)? in
+    (let nb : mutable = alloc m (2 * cap + 1)? in
      let old_buf = v.buf in
      for i in 0 .. v.len
        invariant forall (j in 0 .. i). nb.[j] = old_buf.[j]
@@ -73,7 +73,7 @@ let push (@keeps m : borrowed inout mutable bump) (v : borrowed(m) inout mutable
            | Err _ -> v.len = old v.len)
   ensures forall (i in 0 .. old v.len). v.buf.[i] = old (v.buf.[i])
 = reserve m v?;
-  let b = v.buf in
+  let b : mutable = v.buf in
   b.[v.len] <- x;
   v.len <- v.len + 1;
   Ok ()
@@ -97,9 +97,9 @@ let demo (storage : borrowed [u8]) : result u8 oom =
 // CHECK: vec_bump.pia:33:11: proved: the precondition of 'alloc' holds [presburger]
 // CHECK: vec_bump.pia:29:3: proved: the postcondition holds [presburger]
 // CHECK: vec_bump.pia:30:3: proved: the postcondition holds [presburger]
-// CHECK: vec_bump.pia:48:26: proved: '*' does not overflow usize [presburger]
-// CHECK: vec_bump.pia:48:32: proved: '+' does not overflow usize [presburger]
-// CHECK: vec_bump.pia:48:15: proved: the precondition of 'alloc' holds [presburger]
+// CHECK: vec_bump.pia:48:36: proved: '*' does not overflow usize [presburger]
+// CHECK: vec_bump.pia:48:42: proved: '+' does not overflow usize [presburger]
+// CHECK: vec_bump.pia:48:25: proved: the precondition of 'alloc' holds [presburger]
 // CHECK: vec_bump.pia:51:8: proved: the loop invariant holds on entry [smt]
 // CHECK: vec_bump.pia:52:19: proved: the index is within bounds [presburger]
 // CHECK: vec_bump.pia:52:9: proved: the index is within bounds [presburger]

@@ -48,7 +48,7 @@ let shared_element (d : inout mutable [[u64]]) : unit
    A writable buffer, a slice of one and a mutable local array pass. *)
 let writable (m : inout mutable [u64]) : unit
   requires len m = 16
-= g m; g m.[0 .. 8]; let a = m in g a.[8 .. 16]
+= g m; g m.[0 .. 8]; let a : mutable = m in g a.[8 .. 16]
 
 let mutable_array (v : u8) : unit =
   let a : mutable [u8; 4] = [v; v; v; v] in put a

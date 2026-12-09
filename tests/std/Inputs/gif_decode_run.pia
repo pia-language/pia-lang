@@ -44,12 +44,12 @@ let decode_in (s : [u8]) (i : D.gif_info) (k : usize) (m : borrowed inout mutabl
   let c4 : usize = i.w * i.h * 4 in
   if sz > 1024 || c4 > 4096 || len s > 1024 then Err (D.TooLarge 0)
   else (
-    let canvas = m.[0 .. c4] in
-    let save = m.[4096 .. 4096 + c4] in
-    let idx = m.[8192 .. 8192 + sz] in
-    let data = m.[9216 .. 9216 + len s] in
-    let t = m.[10240 .. 22528] in
-    let pal = m.[22528 .. 23296] in
+    let canvas : mutable = m.[0 .. c4] in
+    let save : mutable = m.[4096 .. 4096 + c4] in
+    let idx : mutable = m.[8192 .. 8192 + sz] in
+    let data : mutable = m.[9216 .. 9216 + len s] in
+    let t : mutable = m.[10240 .. 22528] in
+    let pal : mutable = m.[22528 .. 23296] in
     D.decode_frame s i k canvas save idx data t pal)
 
 (* Frame k of s composites to exactly e, and info agrees with w, h, the
