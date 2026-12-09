@@ -522,7 +522,7 @@ interface SparseHashes = sig
   (** x's bucket among m, in code. *)
   let bucket_of : (h : u64) -> (m : usize) -> usize
     requires m > 0
-    ensures result = bucket h m
+    ensures result = bucket h m && result < m
   (** One step of the backward shift: the entry at i, full, moves back to the hole when its bucket is at or before it. Returns the new hole. *)
   let shift_step : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (hole : usize) -> (i : usize) -> usize
     requires laid (len ks) bs ids && len vs = len ks && len bs <= 1099511627776 && 0 < m
@@ -1704,8 +1704,10 @@ let put (k : type) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed i
   assert (on (len ks) bs ids p);
   put_all (old ks) (old vs) (old bs) (old ids) ks vs bs ids p nid o
 
-(* x's bucket among m. *)
-let spec bucket (h : u64) (m : usize) : usize
+(* x's bucket among m. Opaque, as Pia.Mem.HashMap's is, so the table's
+   goals see bucket_of's `result < m` and not a remainder that Z3
+   bit-blasts in every goal over seat or sound (#1077). *)
+let spec bucket (h : u64) (m : usize) : usize @opaque
 = let w : u64 = h % m in let r : usize = w in r
 
 (* Slot j is empty, or holds a key at or after its bucket with no empty
@@ -1805,14 +1807,14 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [
   ensures result < 64 * len bs && on (len ks) bs ids result ==> same (kat ks bs ids result) x
   ensures result = 64 * len bs || on (len ks) bs ids result = false ==> forall (j in 0 .. 64 * len bs). on (len ks) bs ids j = false || same (kat ks bs ids j) x = false
   ensures forall (j in bucket (hash x) m .. result). on (len ks) bs ids j
-= let h = hash x in
-  let w : u64 = h % m in
-  let b : usize = w in
+= let b = bucket_of (hash x) m in
   let n = 64 * len bs in
   (* The next slot never waits on the key compare: i steps past every
      full slot and hit says whether the last one held x. A step chosen
      by the compare made each probe wait for its key's cache miss before
-     the next began: misses ran 2.6x slower at 10M keys (#1073). *)
+     the next began: misses ran 2.6x slower at 10M keys (#1073). The
+     measure is n + 1 - i while go holds: n - i + (if go then 1 else 0)
+     cost 5x more to prove (#1077). *)
   let i : mutable usize = b in
   let go : mutable bool = true in
   let hit : mutable bool = false in
@@ -1821,7 +1823,7 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [
     invariant hit ==> go = false && b < i && on (len ks) bs ids (i - 1) && same (kat ks bs ids (i - 1)) x
     invariant forall (j in b .. i). on (len ks) bs ids j && (same (kat ks bs ids j) x = false || (hit && j + 1 = i))
     invariant go = false && hit = false ==> i < n && on (len ks) bs ids i = false
-    decreases n - i + (if go then 1 else 0)
+    decreases (if go then n + 1 - i else 0)
   do
     (if full_at bs i then
        (laid_elim (len ks) bs ids;
@@ -2307,6 +2309,9 @@ let lemma pick (bs0 : [u64]) (bs : [u64]) (g : usize) : unit
 
 (* x's bucket among m, in code. *)
 let bucket_of (h : u64) (m : usize) : usize
+  requires m > 0
+  ensures result = bucket h m && result < m
+  with bucket
 = let w : u64 = h % m in let r : usize = w in r
 
 (* One step of the backward shift: the entry at i, full, moves back to
@@ -3418,8 +3423,10 @@ let lemma same_pairs_open (k : type where Pia.Core.Hash.Hash k) (t : type) (ks :
 (* The new table pairs keys with values as the old one's first i slots
    do: opaque, so a refill's loop sees one fact, not a quantifier. *)
 let spec copied (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (i : usize) : bool @opaque =
-  if len bs <= 1099511627776 && len vs = len ks && len obs <= 1099511627776 && i <= 64 * len obs && len ovs = len oks then
-    (forall (z : k) (w : t). pairs ks vs bs ids z w = seenp oks ovs obs oids i z w)
+  if len bs <= 1099511627776 && len vs = len ks && len obs <= 1099511627776 then
+    (if i <= 64 * len obs && len ovs = len oks then
+       (forall (z : k) (w : t). pairs ks vs bs ids z w = seenp oks ovs obs oids i z w)
+     else false)
   else false
 
 let lemma copied_none (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) : unit
