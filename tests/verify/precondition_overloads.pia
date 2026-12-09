@@ -2,7 +2,18 @@
    to the most specific overload whose precondition is proved there, from
    the caller's own contract and the branches it is under. The choice is
    static: it never adds a test at run time.
-// RUN: piac --verify %s | FileCheck %s
+// RUN: piac --verify %s > "$TEST_TMPDIR/plain"
+// RUN: FileCheck %s < "$TEST_TMPDIR/plain"
+
+   The proof cache never changes a goal's report, engine or cost (#1144):
+   choosing an overload asks whether its precondition holds at the call,
+   which is the call's own goal, and only reads the cache. A cold cache
+   answers nothing, and a warm one gives back what was proved.
+// RUN: rm -rf "$TEST_TMPDIR/cache"
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" --verify-stats %s 2>&1 > "$TEST_TMPDIR/cold" | FileCheck %s --check-prefix=COLD
+// RUN: diff "$TEST_TMPDIR/plain" "$TEST_TMPDIR/cold"
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" %s | diff "$TEST_TMPDIR/plain" -
+// COLD: verify-stats: {{.*}} cached=0 {{.*}} cached_cost=0
 *)
 
 let pick (x : u8) : u8
@@ -43,19 +54,19 @@ let five () : u8
 = pick 5
 
 (* Expected report, in order.
-// CHECK: precondition_overloads.pia:9:3: proved: the postcondition holds [presburger]
-// CHECK: precondition_overloads.pia:14:3: proved: the postcondition holds [presburger]
 // CHECK: precondition_overloads.pia:20:3: proved: the postcondition holds [presburger]
-// CHECK: precondition_overloads.pia:24:3: proved: the postcondition holds [presburger]
-// CHECK: precondition_overloads.pia:30:3: proved: the precondition of 'pick(u8)#2' holds [presburger]
-// CHECK: precondition_overloads.pia:29:3: proved: the postcondition holds [presburger]
-// CHECK: precondition_overloads.pia:35:3: proved: the precondition of 'pick(u8)#3' holds [presburger]
-// CHECK: precondition_overloads.pia:35:3: proved: the precondition of 'pick(u8)#3' holds [presburger]
-// CHECK: precondition_overloads.pia:34:3: proved: the postcondition holds [presburger]
-// CHECK: precondition_overloads.pia:39:18: proved: the precondition of 'pick(u8)#2' holds [presburger]
-// CHECK: precondition_overloads.pia:38:3: proved: the postcondition holds [presburger]
-// CHECK: precondition_overloads.pia:43:3: proved: the precondition of 'pick(u8)#3' holds [presburger]
-// CHECK: precondition_overloads.pia:43:3: proved: the precondition of 'pick(u8)#3' holds [presburger]
-// CHECK: precondition_overloads.pia:42:3: proved: the postcondition holds [presburger]
+// CHECK: precondition_overloads.pia:25:3: proved: the postcondition holds [presburger]
+// CHECK: precondition_overloads.pia:31:3: proved: the postcondition holds [presburger]
+// CHECK: precondition_overloads.pia:35:3: proved: the postcondition holds [presburger]
+// CHECK: precondition_overloads.pia:41:3: proved: the precondition of 'pick(u8)#2' holds [presburger]
+// CHECK: precondition_overloads.pia:40:3: proved: the postcondition holds [presburger]
+// CHECK: precondition_overloads.pia:46:3: proved: the precondition of 'pick(u8)#3' holds [presburger]
+// CHECK: precondition_overloads.pia:46:3: proved: the precondition of 'pick(u8)#3' holds [presburger]
+// CHECK: precondition_overloads.pia:45:3: proved: the postcondition holds [presburger]
+// CHECK: precondition_overloads.pia:50:18: proved: the precondition of 'pick(u8)#2' holds [presburger]
+// CHECK: precondition_overloads.pia:49:3: proved: the postcondition holds [presburger]
+// CHECK: precondition_overloads.pia:54:3: proved: the precondition of 'pick(u8)#3' holds [presburger]
+// CHECK: precondition_overloads.pia:54:3: proved: the precondition of 'pick(u8)#3' holds [presburger]
+// CHECK: precondition_overloads.pia:53:3: proved: the postcondition holds [presburger]
 // CHECK: 14 proved, 0 failed, 0 skipped
 *)

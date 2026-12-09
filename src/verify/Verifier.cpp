@@ -7583,7 +7583,11 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
         job.strategy = strategyOf(fn);
         Outcome out;
         solve::Stats js;
-        solveJob(job, solveOptions(budget), out, js, /*staged=*/false);
+        // The cache is read, not written: this query can be the goal's
+        // own, which the Presburger stage may decide at no cost (#1144).
+        solve::Options so = solveOptions(budget);
+        so.cacheWrites = false;
+        solveJob(job, so, out, js, /*staged=*/false);
         all = out.status == Status::Proved;
       }
       if (all) chosen = s.candidates[k];

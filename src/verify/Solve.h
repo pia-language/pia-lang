@@ -41,6 +41,12 @@ struct Options {
   enum class Slice { Auto, On, Off };
   Slice slice = Slice::Auto;
   std::string cacheDir; // the proof cache (ADR 0032), or empty
+  // Whether what is proved is written to the cache. A question that is not
+  // a goal, such as overload resolution's probe (ADR 0034), only reads it:
+  // its query can be a goal's, and an entry it wrote would decide that
+  // goal by its own route, Z3 where the goal takes the Presburger stage,
+  // and change the goal's report (#1144).
+  bool cacheWrites = true;
   bool trackAxioms = true;
   bool intBlast = true;
   bool presburgerCheck = false;
