@@ -1572,6 +1572,18 @@ class Encoder {
     return false;
   }
 
+  // Element `at` of a buffer of slices. When the buffer was last written at
+  // the same index, the element is the slice written there, the same term:
+  // a call's ensures about a piece of `d.[s]`, `d.[s].[o .. o + 8]`, is
+  // then about the piece a later `d.[s]` reads, not an equal-element copy
+  // a spec function could tell apart (#1156).
+  Value selectElement(Type sort, Value arr, Value at) {
+    if (auto st = arr.getDefiningOp<mlir::smt::ArrayStoreOp>())
+      if (sameTerm(st.getIndex(), at))
+        return st.getValue();
+    return create<mlir::smt::ArraySelectOp>(sort, arr, at);
+  }
+
   // Sets a root buffer's contents. When it is a slice loaded from a buffer
   // of slices, the write goes back into that buffer's element, and every
   // other slice loaded from the buffer is read again from it.
@@ -1603,7 +1615,7 @@ class Encoder {
       if (c == except) continue;
       Value at = parent_.lookup(c).second;
       auto at2 = mlir::cast<mlir::smt::ArrayType>(parr.getType());
-      arrays_[c] = create<mlir::smt::ArraySelectOp>(at2.getRangeType(), parr, at);
+      arrays_[c] = selectElement(at2.getRangeType(), parr, at);
       refreshChildren(c, Value());
     }
   }
@@ -3884,7 +3896,7 @@ class Encoder {
         Value lens = inner ? inner->lookup(root) : Value();
         if (!lens) lens = innerLengths_.lookup(root);
         if (!lens) return false;
-        arrays[ld.getResult()] = create<mlir::smt::ArraySelectOp>(sort, arr, at);
+        arrays[ld.getResult()] = selectElement(sort, arr, at);
         Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
         lengths[ld.getResult()] = len;
         if (&arrays == &arrays_) {

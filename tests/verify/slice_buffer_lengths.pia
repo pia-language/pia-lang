@@ -3,7 +3,7 @@
    (#962), and `old` of such a buffer reads its elements' lengths as
    they were on entry (#971). An element's length is at most the usize
    max (#1155), and a piece of an element is one view in a precondition
-   and at the call that passes it on (#1156).
+   at the call that passes it on, and after a call that wrote it (#1156).
 // RUN: not piac --verify %s | FileCheck %s
 *)
 
@@ -69,8 +69,22 @@ let piece (t : type) (d : [[t]]) (s : usize) (o : int{0..1000}) (n : int{0..8}) 
   requires all d.[s].[o .. o + 8] n
 = need d.[s].[o .. o + 8] n
 
+(* A call's ensures about a piece of an element is about the piece read
+   from the element afterwards (#1156). *)
+let keep (t : type) (sg : borrowed inout mutable [t]) (o : int{0..1000}) (n : int{0..8}) : unit
+  requires o + 8 <= len sg && all sg.[o .. o + 8] n
+  ensures len sg = old (len sg)
+  ensures all sg.[o .. o + 8] n
+= ()
+
+let after (t : type) (d : borrowed inout mutable [[t]]) (s : usize) (o : int{0..1000}) (n : int{0..8}) : unit
+  requires s < len d && o + 8 <= len d.[s] && all d.[s].[o .. o + 8] n
+= keep d.[s] o n;
+  need d.[s].[o .. o + 8] n
+
 (* Expected report, in order: the generic proofs first.
 // CHECK: slice_buffer_lengths.pia:70:3: proved: the precondition of 'need<t>' holds [generic]
+// CHECK: slice_buffer_lengths.pia:83:3: proved: the precondition of 'need<t>' holds [generic]
 // CHECK: slice_buffer_lengths.pia:23:12: proved: the index is within bounds [presburger]
 // CHECK: slice_buffer_lengths.pia:23:12: proved: the index is within bounds [presburger]
 // CHECK: slice_buffer_lengths.pia:28:8: proved: the index is within bounds [presburger]
@@ -82,5 +96,5 @@ let piece (t : type) (d : [[t]]) (s : usize) (o : int{0..1000}) (n : int{0..8}) 
 // CHECK: slice_buffer_lengths.pia:45:3: failed: the assertion holds
 // CHECK-NEXT: counterexample: lens xs.ys = {{-?[0-9]+}}, len xs.ys = {{-?[0-9]+}}
 // CHECK: slice_buffer_lengths.pia:51:5: proved: '+' does not overflow usize
-// CHECK: 17 proved, 1 failed, 0 skipped
+// CHECK: 28 proved, 1 failed, 0 skipped
 *)
