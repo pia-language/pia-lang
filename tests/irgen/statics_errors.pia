@@ -1,0 +1,17 @@
+(* Statics that ADR 0120 refuses: one of a type another module defines
+   (or no type at all), one that is not state, and one that takes a
+   parameter that is not a type.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let node = type { v : u32 }
+
+let other.count : mutable u32 = 0
+let node.size : u32 = 4
+let node.cache (n : u8) : mutable u32 = 0
+
+(*
+// CHECK: statics_errors.pia:9:1: error: 'other.count' names 'other', which is not a type this module defines; a static belongs to a type of its own module (ADR 0120)
+// CHECK: statics_errors.pia:10:1: error: a static such as 'node.size' is state: declare it 'mutable' with a value, as 'let node.size : mutable t = e'
+// CHECK: statics_errors.pia:11:17: error: a static of a generic type takes only type parameters, as '(t : type)'
+*)

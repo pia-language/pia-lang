@@ -485,6 +485,9 @@ struct Param {
   // before the call is still valid after it, which the callee proves
   // (ADR 0103). A lent value may be passed only to such a parameter.
   bool keeps = false;
+  // The buffer of a static's instance (ADR 0120, section 2), which IRGen
+  // adds after the written parameters and every call passes by its name.
+  bool isStatic = false;
 };
 
 struct FuncSig {

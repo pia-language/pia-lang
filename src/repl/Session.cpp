@@ -1146,6 +1146,20 @@ struct Session::Impl {
     if (!r.ok)
       return r;
 
+    // Statics (ADR 0120, section 2) are built by piac, not yet here.
+    for (const NodePtr &k : a.tree->kids)
+      if (k->kind == NodeKind::LetItem && k->flags.empty() &&
+          k->text.find('.') != std::string::npos) {
+        error(r.events,
+              "'" + k->text +
+                  "' is a static, state that belongs to a type; piac builds "
+                  "statics, the REPL does not yet",
+              Where{cellNo, where(a, k->loc.line, k->loc.column).line, 1});
+        r.ok = false;
+      }
+    if (!r.ok)
+      return r;
+
     // State: every definition that uses one takes it as a buffer.
     std::vector<Node *> oldList;
     for (auto &[n, item] : oldItems)
