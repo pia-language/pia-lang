@@ -1,0 +1,37 @@
+(* An obligation accepted with --allow-unproved is a trusted item, like an
+   `assume` (docs/abi.md, "Trusted items"; #1150): the trust report lists
+   and counts it, and the certificate flags the module `allowed_unproved`
+   with a line for each, so `pia-cert check` lists it as trusted, and
+   --require-proved refuses it. A build that accepts nothing has neither.
+// RUN: piac --verify --no-lint --trust-report --allow-unproved=spin %s | FileCheck %s --check-prefix=REPORT
+// RUN: piac --emit=obj --no-lint --allow-unproved=spin -o %t.o %s 2>/dev/null
+// RUN: pia-cert dump %t.o | FileCheck %s --check-prefix=CERT
+// RUN: pia-cert check %t.o | FileCheck %s --check-prefix=LINK
+// RUN: not pia-cert check --require-proved %t.o 2>&1 | FileCheck %s --check-prefix=REFUSED
+// RUN: sed 's/while i < n do () done/i <- n/' %s > %t-proved.pia
+// RUN: piac --emit=obj --no-lint -o %t-proved.o %t-proved.pia
+// RUN: pia-cert dump %t-proved.o | FileCheck %s --check-prefix=PROVED
+// RUN: pia-cert check --require-proved %t-proved.o | FileCheck %s --check-prefix=STRICT
+*)
+
+let spin (n : u32) : u32
+= let i : mutable u32 = 0 in
+  while i < n do () done;
+  i
+
+(* REPORT: allowed_unproved.pia:19:3: trusted: the obligation 'the loop terminates' in 'spin', accepted by --allow-unproved
+   REPORT-NEXT: 1 trusted item
+
+   CERT: flags allowed_unproved
+   CERT: trusted unproved at 19:3 in 'spin': the loop terminates
+
+   LINK: pia-cert: trusted unproved {{.*}}.o (1 obligation accepted by --allow-unproved)
+   LINK-NEXT: pia-cert: 1 object links
+
+   REFUSED: pia-cert: '{{.*}}.o' has 1 obligation accepted by --allow-unproved, and --require-proved refuses those
+
+   PROVED-NOT: allowed_unproved
+   PROVED-NOT: trusted unproved
+
+   STRICT: pia-cert: 1 object links
+*)

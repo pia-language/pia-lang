@@ -76,6 +76,21 @@
 // A binary built with the opt-in says so in its own certificate, so whoever
 // links it can see what it trusts beyond its proofs. Formats 1 to 3 do not
 // say, and read with no policy.
+//
+// Format 5 adds the obligations accepted unproved with `--allow-unproved`
+// (docs/abi.md, "Trusted items"; #1150), which are trusted items like an
+// `assume`. The module is flagged, after the `engines` line, and each
+// obligation has a line with its line and column in the module's source,
+// its function and its claim, in the goal report's words. The function
+// runs up to the first `: `, since a claim may hold one:
+//
+//   flags allowed_unproved
+//   trusted unproved 3:3 in spin: the loop terminates
+//
+// The flag is there when and only when such a line is, so a reader that
+// wants only "does this module have unproved goals" need not read further.
+// Formats 1 to 4 have neither: piac then accepted unproved goals without
+// recording them, so an older certificate does not say.
 
 #ifndef PIA_CERT_CERTIFICATE_H
 #define PIA_CERT_CERTIFICATE_H
@@ -88,7 +103,7 @@
 namespace pia::cert {
 
 // The newest format this code reads and writes.
-inline constexpr unsigned kFormat = 4;
+inline constexpr unsigned kFormat = 5;
 
 // The Pia ABI version (docs/abi.md, ADR 0073): the calling convention, the
 // canonical interface serialisation and what a certificate means. Bump it
@@ -137,6 +152,13 @@ struct TrustedFact {
   std::vector<std::string> items; // the trusted items its goals used
 };
 
+// An obligation accepted unproved by `--allow-unproved` (format 5).
+struct Unproved {
+  unsigned line = 0, column = 0;
+  std::string function; // the function it is in
+  std::string claim;    // what was not proved, as the goal report says it
+};
+
 struct Certificate {
   std::string module; // empty for a program without a header
   unsigned abi = 0;   // the Pia ABI version; 0 in formats 1 and 2
@@ -152,6 +174,11 @@ struct Certificate {
   // certificate does not say (formats 1 to 3).
   std::string optimiseFrom;
   std::vector<TrustedFact> trustedFacts;
+  std::vector<Unproved> unproved;
+
+  // The `allowed_unproved` flag (docs/abi.md): some obligation of the
+  // module was accepted unproved.
+  bool allowedUnproved() const { return !unproved.empty(); }
 };
 
 // The SHA-256 of an interface artifact's text, in lowercase hex.

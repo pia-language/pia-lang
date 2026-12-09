@@ -20,6 +20,8 @@
 //       --require-proved-facts     refuse objects whose code was optimised
 //                                  from facts resting on trusted items
 //                                  (piac --optimise-from=trusted)
+//       --require-proved           refuse objects with obligations accepted
+//                                  unproved (piac --allow-unproved)
 //   pia-cert advisories [--advisories=<dir>]
 //                                  list the advisories this check applies
 //   pia-cert facts <file>...       list the facts a `piac -g` build wrote
@@ -53,7 +55,8 @@ int usage() {
                "       pia-cert check [--stamp=<file>] [--advisories=<dir>]\n"
                "                      [--accept-advisory=<id>:<module>]\n"
                "                      [--require-released]\n"
-               "                      [--require-proved-facts] <object>...\n"
+               "                      [--require-proved-facts] "
+               "[--require-proved] <object>...\n"
                "       pia-cert advisories [--advisories=<dir>]\n"
                "       pia-cert facts <file>...\n";
   return 2;
@@ -74,6 +77,8 @@ void dump(const Certificate &c) {
       std::cout << (i ? "," : " ") << (*c.engines)[i];
     std::cout << (c.engines->empty() ? " -\n" : "\n");
   }
+  if (c.allowedUnproved())
+    std::cout << "flags allowed_unproved\n";
   for (const pia::cert::Interface &i : c.provides)
     std::cout << "provides " << i.name << " " << i.hash << "\n";
   for (const pia::cert::Interface &i : c.requires_)
@@ -110,6 +115,9 @@ void dump(const Certificate &c) {
       std::cout << (i ? "; " : "") << f.items[i];
     std::cout << (f.items.empty() ? "nothing named\n" : "\n");
   }
+  for (const pia::cert::Unproved &u : c.unproved)
+    std::cout << "trusted unproved at " << u.line << ":" << u.column << " in '"
+              << u.function << "': " << u.claim << "\n";
 }
 
 std::string range(const pia::cert::Range &r) {
@@ -153,6 +161,7 @@ int main(int argc, char **argv) {
   std::string stamp;
   bool requireReleased = false;
   bool requireProvedFacts = false;
+  bool requireProved = false;
   std::vector<std::string> paths;
   std::vector<Advisory> advisories = pia::cert::builtinAdvisories();
   // Each accepted (advisory, module) pair, and whether it was used.
@@ -188,6 +197,8 @@ int main(int argc, char **argv) {
       requireReleased = true;
     } else if (arg == "--require-proved-facts" && command == "check") {
       requireProvedFacts = true;
+    } else if (arg == "--require-proved" && command == "check") {
+      requireProved = true;
     } else {
       return usage();
     }
@@ -270,6 +281,19 @@ int main(int argc, char **argv) {
       else
         trusted.push_back("trusted facts " + name + " (" + std::to_string(n) +
                           ", by --optimise-from=trusted)");
+    }
+    // An obligation accepted unproved is a trusted item, which a policy of
+    // proofs only refuses (docs/abi.md, "Trusted items"; #1150).
+    if (cert.allowedUnproved()) {
+      size_t n = cert.unproved.size();
+      std::string count = std::to_string(n) +
+                          (n == 1 ? " obligation" : " obligations") +
+                          " accepted by --allow-unproved";
+      if (requireProved)
+        problems.push_back("'" + path + "' has " + count +
+                           ", and --require-proved refuses those");
+      else
+        trusted.push_back("trusted unproved " + name + " (" + count + ")");
     }
     for (const Advisory &a : advisories) {
       std::optional<std::string> why = pia::cert::matches(cert, a);
