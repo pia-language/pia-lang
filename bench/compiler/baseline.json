@@ -17,16 +17,16 @@
         "source_bytes": 5618
       },
       "instructions": {
-        "emit": 25224588,
-        "expand": 84077218,
-        "irgen": 67799586,
-        "llvm": 428191826,
-        "lower": 118231882,
-        "parse": 130904617,
-        "total": 2027206283,
-        "verify": 938968651
+        "emit": 3114401,
+        "expand": 3935725,
+        "irgen": 7159720,
+        "llvm": 23648099,
+        "lower": 6819996,
+        "parse": 6666711,
+        "total": 116918553,
+        "verify": 42782784
       },
-      "peak_rss_kib": 404320
+      "peak_rss_kib": 66144
     },
     "long_body": {
       "counts": {
@@ -43,16 +43,16 @@
         "source_bytes": 9271
       },
       "instructions": {
-        "emit": 171716774,
-        "expand": 115490052,
-        "irgen": 237453920,
-        "llvm": 163555764,
-        "lower": 406670573,
-        "parse": 130874315,
-        "total": 2539425778,
-        "verify": 1142801029
+        "emit": 6239719,
+        "expand": 7673334,
+        "irgen": 24894463,
+        "llvm": 9041059,
+        "lower": 29572872,
+        "parse": 13959771,
+        "total": 298914884,
+        "verify": 174648808
       },
-      "peak_rss_kib": 178244
+      "peak_rss_kib": 72528
     },
     "loops": {
       "counts": {
@@ -69,16 +69,16 @@
         "source_bytes": 1369
       },
       "instructions": {
-        "emit": 3610745951,
-        "expand": 82428374,
-        "irgen": 32110845,
-        "llvm": 3825129922,
-        "lower": 95157631,
-        "parse": 130900697,
-        "total": 8687551733,
-        "verify": 798051756
+        "emit": 225633369,
+        "expand": 3734081,
+        "irgen": 3469915,
+        "llvm": 163040782,
+        "lower": 5165200,
+        "parse": 6665305,
+        "total": 464107469,
+        "verify": 38482847
       },
-      "peak_rss_kib": 184004
+      "peak_rss_kib": 79756
     },
     "many_functions": {
       "counts": {
@@ -95,16 +95,16 @@
         "source_bytes": 3905
       },
       "instructions": {
-        "emit": 3077836716,
-        "expand": 90440728,
-        "irgen": 92385604,
-        "llvm": 1468978465,
-        "lower": 180474828,
-        "parse": 130903502,
-        "total": 6210220243,
-        "verify": 890081105
+        "emit": 73868310,
+        "expand": 4430258,
+        "irgen": 9592744,
+        "llvm": 95809602,
+        "lower": 11522054,
+        "parse": 8679411,
+        "total": 273057589,
+        "verify": 39571369
       },
-      "peak_rss_kib": 177652
+      "peak_rss_kib": 72132
     },
     "nested_if": {
       "counts": {
@@ -121,20 +121,20 @@
         "source_bytes": 1556
       },
       "instructions": {
-        "emit": 417244979,
-        "expand": 83992839,
-        "irgen": 99219797,
-        "llvm": 1664949998,
-        "lower": 436665704,
-        "parse": 130893620,
-        "total": 2916490769,
-        "verify": 87090395
+        "emit": 20842271,
+        "expand": 4041870,
+        "irgen": 5833869,
+        "llvm": 99045337,
+        "lower": 25993158,
+        "parse": 6658546,
+        "total": 178229406,
+        "verify": 2922500
       },
-      "peak_rss_kib": 180400
+      "peak_rss_kib": 73484
     }
   },
   "piac": {
-    "bytes": 1054977832,
-    "startup_instructions": 10778643
+    "bytes": 409071832,
+    "startup_instructions": 5824837
   }
 }
