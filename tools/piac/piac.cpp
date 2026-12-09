@@ -586,6 +586,23 @@ std::vector<const pia::verify::Outcome *> unaccepted(
   return out;
 }
 
+// The unproved obligations some `--allow-unproved` accepts, which are
+// trusted items (docs/abi.md, "Trusted items"; #1150). A goal written to
+// its file by --emit=goals is pia-solve's to decide, not unproved.
+std::vector<const pia::verify::Outcome *>
+allowedUnproved(const std::vector<pia::verify::Outcome> &outcomes,
+                const std::vector<std::string> &allowUnproved) {
+  std::vector<const pia::verify::Outcome *> out;
+  for (const pia::verify::Outcome &o : outcomes) {
+    if (o.status != pia::verify::Status::Skipped || !o.goalFile.empty())
+      continue;
+    if (std::any_of(allowUnproved.begin(), allowUnproved.end(),
+                    [&](const std::string &spec) { return allows(spec, o); }))
+      out.push_back(&o);
+  }
+  return out;
+}
+
 // The default --costly-clauses (ADR 0113). See its measurement in
 // docs/adr/0113-count-the-clauses-z3-makes.md.
 constexpr unsigned long long kCostlyClauses = 20000000;
@@ -784,10 +801,10 @@ void printGoalAxioms(const std::vector<pia::verify::Outcome> &outcomes) {
 
 // `--trust-report`: what the program's proofs rest on without proof: the
 // axioms of theories with no model (ADR 0036), with each such theory's
-// consistency check, foreign functions' contracts, `unsafe` calls (#55)
-// and `assume`s (ADR 0023). Lemmas proved in Lean are not trusted, but
-// they rest on Lean and on piac's translation, so they have a section of
-// their own (ADR 0061, section 4).
+// consistency check, foreign functions' contracts, `unsafe` calls (#55),
+// `assume`s (ADR 0023) and the obligations `--allow-unproved` accepts. Lemmas
+// proved in Lean are not trusted, but they rest on Lean and on piac's
+// translation, so they have a section of their own (ADR 0061, section 4).
 // Whether the refinement goal of `l` was stated and every goal of it was
 // proved, so the lowering is not a trusted item (ADR 0065, section 3).
 bool loweringProved(const pia::codegen::Lowering &l,
@@ -809,7 +826,8 @@ void printTrustReport(
     mlir::ModuleOp module, const pia::verify::Stats &stats,
     const std::vector<pia::verify::Outcome> &outcomes,
     const std::map<std::string, pia::verify::Options::LeanProof> &leanProofs,
-    bool why, bool lower, bool trustedFacts, std::ostream &os) {
+    const std::vector<std::string> &allowUnproved, bool why, bool lower,
+    bool trustedFacts, std::ostream &os) {
   // Each trusted theory's consistency check.
   std::map<std::string, const pia::verify::TheoryCheck *> checks;
   for (const pia::verify::TheoryCheck &c : stats.theories) {
@@ -1012,6 +1030,14 @@ void printTrustReport(
     else
       os << "no model\n";
     if (why) usedBy(name);
+    ++n;
+  }
+  // An obligation accepted unproved is trusted as an `assume` is: nothing
+  // shows it holds (docs/abi.md, "Trusted items"; #1150).
+  for (const pia::verify::Outcome *o :
+       allowedUnproved(outcomes, allowUnproved)) {
+    os << o->where << ": trusted: the obligation '" << o->claim << "' in '"
+       << o->function << "', accepted by --allow-unproved\n";
     ++n;
   }
   os << n << (n == 1 ? " trusted item\n" : " trusted items\n");
@@ -1227,7 +1253,8 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
                  const std::string &output, pia::codegen::Options options,
                  const pia::verify::Options &verifyOptions, bool lower,
                  const std::vector<pia::verify::Outcome> &outcomes,
-                 const pia::verify::Stats &stats) {
+                 const pia::verify::Stats &stats,
+                 const std::vector<std::string> &allowUnproved) {
   // Only facts whose goals were proved reach LLVM, and with
   // --optimise-from=trusted those that rest on a trusted item (ADR 0098).
   pia::verify::classifyTrust(module, outcomes);
@@ -1302,6 +1329,18 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
     // 0098, section 5), so whoever links the object can see it.
     cert->optimiseFrom = options.trustedFacts ? "trusted" : "proved";
     cert->trustedFacts = std::move(usedTrusted);
+    // Each obligation accepted unproved, which flags the module (#1150).
+    // The line and column only, as for a trusted fact.
+    for (const pia::verify::Outcome *o :
+         allowedUnproved(outcomes, allowUnproved)) {
+      pia::cert::Unproved u{0, 0, o->function, o->claim};
+      auto [rest, column] = llvm::StringRef(o->where).rsplit(':');
+      auto [path, line] = rest.rsplit(':');
+      (void)path;
+      if (line.getAsInteger(10, u.line) || column.getAsInteger(10, u.column))
+        u.line = u.column = 0;
+      cert->unproved.push_back(std::move(u));
+    }
     options.certificate = pia::cert::encode(*cert);
   }
 
@@ -1447,7 +1486,7 @@ int compile(mlir::ModuleOp module, const std::string &mode,
   }
 
   return generateCode(module, mode, output, std::move(options), verifyOptions,
-                      lower, outcomes, stats);
+                      lower, outcomes, stats, allowUnproved);
 }
 #endif
 
@@ -2138,6 +2177,14 @@ int main(int argc, char **argv) {
                        : pia::syntax::parseProgram(source, diags, literate);
     }
     pia::piac::stats::count("source_bytes", source.size());
+    // Statics (ADR 0120, section 2), `let node.count ...`, read before
+    // imports add their own dotted items, `M.f`.
+    std::set<std::string> statics;
+    if (tree)
+      for (const pia::syntax::NodePtr &k : tree->kids)
+        if (k->kind == pia::syntax::NodeKind::LetItem && k->flags.empty() &&
+            k->text.find('.') != std::string::npos)
+          statics.insert(k->text);
     if (!diags.hasErrors() && mode == "--dump-ast")
       pia::syntax::dump(std::cout, *tree, showComments);
     // An interface artifact is the interface as written (ADR 0039), so it
@@ -2292,12 +2339,12 @@ int main(int argc, char **argv) {
     // bind the states' globals.
     pia::sema::ModuleState moduleState;
     if (!diags.hasErrors() && mode != "--dump-ast" &&
-        std::any_of(tree->kids.begin(), tree->kids.end(),
-                    [](const pia::syntax::NodePtr &k) {
-                      return pia::sema::isStateItem(*k);
-                    })) {
+        (!statics.empty() || std::any_of(tree->kids.begin(), tree->kids.end(),
+                                         [](const pia::syntax::NodePtr &k) {
+                                           return pia::sema::isStateItem(*k);
+                                         }))) {
       std::vector<std::pair<pia::syntax::SourceLoc, std::string>> errs;
-      moduleState = pia::sema::moduleState(*tree, errs);
+      moduleState = pia::sema::moduleState(*tree, statics, errs);
       for (auto &[at, msg] : errs)
         diags.error(at, msg);
     }
@@ -2364,6 +2411,22 @@ int main(int argc, char **argv) {
         irgenOptions.explanations = &explanations;
       }
       mlir::OwningOpRef<mlir::ModuleOp> module;
+      // Statics of generic types (ADR 0120, section 2): a first run finds
+      // which instances each function reaches, through the type arguments
+      // of its calls; the second threads their buffers.
+      pia::irgen::Options::StaticFootprints footprints;
+      if (!moduleState.families.empty()) {
+        pia::piac::stats::Phase phase("irgen_footprints");
+        pia::irgen::Options first = irgenOptions;
+        first.collect = &footprints;
+        first.explanations = nullptr;
+        first.explainLine = 0;
+        first.resolvedEmbeds = nullptr;
+        pia::syntax::Diagnostics ignored;
+        pia::irgen::generate(*tree, file, ctx, ignored, first);
+        footprints.close();
+        irgenOptions.footprints = &footprints;
+      }
       {
         pia::piac::stats::Phase phase("irgen");
         module = pia::irgen::generate(*tree, file, ctx, diags, irgenOptions);
@@ -2602,7 +2665,8 @@ int main(int argc, char **argv) {
         }
         if (trustReport)
           printTrustReport(*module, stats, outcomes, options.leanProofs,
-                           trustWhy, lower, cg.trustedFacts, std::cout);
+                           allowUnproved, trustWhy, lower, cg.trustedFacts,
+                           std::cout);
         if (checkVacuity && stats.vacuityUnknown)
           std::cerr << "piac: note: --check-vacuity could not decide "
                     << stats.vacuityUnknown << " of " << stats.vacuityChecks
@@ -2649,7 +2713,7 @@ int main(int argc, char **argv) {
               runCases, test, file,
               [&](const std::string &path) {
                 return generateCode(*module, "--emit=obj", path, cg, options,
-                                    lower, outcomes, stats);
+                                    lower, outcomes, stats, allowUnproved);
               },
               llvm::outs(), llvm::errs());
         }

@@ -4,6 +4,8 @@
 #ifndef PIA_IRGEN_IRGEN_H
 #define PIA_IRGEN_IRGEN_H
 
+#include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +53,24 @@ struct Options {
   // The module's state (ADR 0120), from sema::moduleState: an entry
   // wrapper (flag `state_entry:`) binds each state it names to its global.
   const sema::ModuleState *moduleState = nullptr;
+  // Statics of generic types (ADR 0120, section 2) are threaded one buffer
+  // per instance, and which instances a function reaches depends on the
+  // type arguments of its calls, which only IRGen deduces. So piac runs
+  // IRGen twice: the first run fills `collect` with what each function
+  // names and calls, `close` takes the closure, and the second reads it
+  // as `footprints`.
+  struct StaticFootprints {
+    struct Instance {
+      std::string family;
+      std::vector<mlir::Type> args;
+    };
+    std::map<std::string, std::map<std::string, Instance>> direct;
+    std::map<std::string, std::set<std::string>> calls;
+    std::map<std::string, std::map<std::string, Instance>> footprint;
+    void close();
+  };
+  StaticFootprints *collect = nullptr;
+  const StaticFootprints *footprints = nullptr;
 };
 
 mlir::OwningOpRef<mlir::ModuleOp> generate(const syntax::Node &program,
