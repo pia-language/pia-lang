@@ -256,3 +256,4 @@ nav:
       - adr/0119-coroutines-on-stacks-proved-big-enough.md
       - adr/0120-one-default-heap-per-type-in-module-state.md
       - adr/0121-operation-count-bounds.md
+      - adr/0124-by-reference-entries-for-exports.md

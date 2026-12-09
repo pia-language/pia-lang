@@ -2,7 +2,7 @@ load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tests/lit:lit.bzl", "lit_tests")
 load("//tools/piac:pia.bzl", "pia_binary", "pia_library")
-load("//tools/piac:targets.bzl", "PIA_TARGETS")
+load("//tools/piac:targets.bzl", "PIAC_TARGET_FLAGS", "PIA_TARGETS")
 
 # Modules across files (ADR 0039, step 2): interface artifacts, imports
 # resolved through --iface-path, and link symbols.
@@ -103,5 +103,57 @@ sh_test(
     srcs = ["shapes_run_test.sh"],
     args = ["$(rootpath :own_overloads_run)"],
     data = [":own_overloads_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# An export that takes a large record `inout` gets a by-reference entry
+# beside its by-value one, which optimised importers call (#1153). The
+# importer runs against the same program in C, built optimised and, linked
+# to the same optimised Stats.Tally, built with -O0, which calls the
+# by-value entries.
+pia_library(
+    name = "tally",
+    src = "Inputs/stats_tally.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "by_reference_import",
+    src = "by_reference_import.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":tally"],
+)
+
+cc_test(
+    name = "by_reference_import_run_test",
+    srcs = [
+        "by_reference_import_test.c",
+        ":by_reference_import",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+genrule(
+    name = "by_reference_import_o0_obj",
+    srcs = [
+        "by_reference_import.pia",
+        "Inputs/stats_tally.pia",
+    ],
+    outs = ["by_reference_import_o0.o"],
+    cmd = ("d=$(@D)/by_reference_import_o0_iface && mkdir -p $$d && " +
+           "$(location //tools/piac) --emit=interface -o $$d $(location Inputs/stats_tally.pia) && " +
+           "$(location //tools/piac) --emit=obj -O0 --iface-path=$$d " + PIAC_TARGET_FLAGS +
+           " -o $@ $(location by_reference_import.pia)"),
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "by_reference_import_o0_run_test",
+    srcs = [
+        "by_reference_import_test.c",
+        ":by_reference_import_o0_obj",
+        ":tally",
+    ],
     target_compatible_with = PIA_TARGETS,
 )
