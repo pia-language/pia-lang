@@ -86,8 +86,10 @@ struct ModuleState {
 
 inline constexpr const char *kStatefulPrefix = "__pia_stateful_";
 
+// `statics` names the program's own `let type.name` items (ADR 0120,
+// section 2), read before imports add their `M.f` items.
 ModuleState
-moduleState(syntax::Node &program,
+moduleState(syntax::Node &program, const std::set<std::string> &statics,
             std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
 
 } // namespace pia::sema

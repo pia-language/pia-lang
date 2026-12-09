@@ -506,6 +506,14 @@ class Parser {
     auto n = makeNode(N::LetItem, start, text());
     n->flags = flags;
     take();
+    // `let node.count : mutable u32 = 0`: a static, state that belongs to
+    // the type `node` (ADR 0120, section 2). Only an item can be one.
+    if (allowItem && !allowIn && flags.empty() && at(K::Dot) &&
+        kind(1) == K::Ident) {
+      take(); // .
+      n->text += "." + text();
+      take();
+    }
     n->add(params());
     std::vector<std::pair<std::string, NodePtr>> patterns;
     patterns.swap(paramPatterns_);

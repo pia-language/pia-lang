@@ -1,5 +1,6 @@
 #include "sema/State.h"
 
+#include "sema/Sema.h"
 #include "syntax/Embeds.h"
 
 #include <algorithm>
@@ -547,8 +548,67 @@ bool namesAny(const Node &n,
 
 } // namespace
 
-ModuleState moduleState(Node &program, Errors &errors) {
+namespace {
+
+// `node.count` in an expression is a Field on the Name `node`; where
+// `node.count` is a static, it becomes the one Name the state rewrite
+// threads (ADR 0120, section 2).
+void nameStatics(Node &n, const std::set<std::string> &statics) {
+  for (NodePtr &k : n.kids) {
+    if (k->kind == NodeKind::Field && k->kids.size() == 1 &&
+        k->kids[0]->kind == NodeKind::Name && k->kids[0]->flags.empty() &&
+        statics.count(k->kids[0]->text + "." + k->text)) {
+      NodePtr name =
+          makeNode(NodeKind::Name, k->loc, k->kids[0]->text + "." + k->text);
+      k = std::move(name);
+      continue;
+    }
+    nameStatics(*k, statics);
+  }
+}
+
+} // namespace
+
+ModuleState moduleState(Node &program, const std::set<std::string> &declared,
+                        Errors &errors) {
   ModuleState out;
+  // Statics: `let node.count ...` belongs to the type `node`, which this
+  // module must define.
+  std::set<std::string> types, statics;
+  for (const NodePtr &k : program.kids)
+    if (k->kind == NodeKind::LetItem && isTypeItem(*k))
+      types.insert(k->text);
+  for (const NodePtr &k : program.kids) {
+    if (k->kind != NodeKind::LetItem || !declared.count(k->text))
+      continue; // imported items are named `M.f` too
+    size_t dot = k->text.find('.');
+    std::string owner = k->text.substr(0, dot);
+    if (!types.count(owner)) {
+      errors.emplace_back(k->loc, "'" + k->text + "' names '" + owner +
+                                      "', which is not a type this module "
+                                      "defines; a static belongs to a type "
+                                      "of its own module (ADR 0120)");
+      continue;
+    }
+    if (!k->kids[0]->kids.empty()) {
+      errors.emplace_back(k->loc,
+                          "the static '" + k->text +
+                              "' takes parameters; a static of a generic "
+                              "type, one per instance, is not built yet "
+                              "(ADR 0120, step 2)");
+      continue;
+    }
+    if (!isStateItem(*k)) {
+      errors.emplace_back(k->loc, "a static such as '" + k->text +
+                                      "' is state: declare it 'mutable' with a "
+                                      "value, as 'let " +
+                                      k->text + " : mutable t = e'");
+      continue;
+    }
+    statics.insert(k->text);
+  }
+  if (!statics.empty())
+    nameStatics(program, statics);
   // The functions entered from outside: `main` and those an interface
   // lists, as written, before their states are added.
   std::set<std::string> listed{"main"};

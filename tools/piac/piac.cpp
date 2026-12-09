@@ -2138,6 +2138,14 @@ int main(int argc, char **argv) {
                        : pia::syntax::parseProgram(source, diags, literate);
     }
     pia::piac::stats::count("source_bytes", source.size());
+    // Statics (ADR 0120, section 2), `let node.count ...`, read before
+    // imports add their own dotted items, `M.f`.
+    std::set<std::string> statics;
+    if (tree)
+      for (const pia::syntax::NodePtr &k : tree->kids)
+        if (k->kind == pia::syntax::NodeKind::LetItem && k->flags.empty() &&
+            k->text.find('.') != std::string::npos)
+          statics.insert(k->text);
     if (!diags.hasErrors() && mode == "--dump-ast")
       pia::syntax::dump(std::cout, *tree, showComments);
     // An interface artifact is the interface as written (ADR 0039), so it
@@ -2292,12 +2300,12 @@ int main(int argc, char **argv) {
     // bind the states' globals.
     pia::sema::ModuleState moduleState;
     if (!diags.hasErrors() && mode != "--dump-ast" &&
-        std::any_of(tree->kids.begin(), tree->kids.end(),
-                    [](const pia::syntax::NodePtr &k) {
-                      return pia::sema::isStateItem(*k);
-                    })) {
+        (!statics.empty() || std::any_of(tree->kids.begin(), tree->kids.end(),
+                                         [](const pia::syntax::NodePtr &k) {
+                                           return pia::sema::isStateItem(*k);
+                                         }))) {
       std::vector<std::pair<pia::syntax::SourceLoc, std::string>> errs;
-      moduleState = pia::sema::moduleState(*tree, errs);
+      moduleState = pia::sema::moduleState(*tree, statics, errs);
       for (auto &[at, msg] : errs)
         diags.error(at, msg);
     }
