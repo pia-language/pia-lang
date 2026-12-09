@@ -44,6 +44,10 @@ struct StateDecl {
   // literal, and the invariant over `name.[0]`, for the entry wrappers.
   std::vector<int64_t> init;
   syntax::NodePtr entryInvariant;
+  // Its initial value is computed when the program starts (ADR 0033): the
+  // global starts as zero, and `main`'s entry wrapper stores the value of
+  // its `__pia_init_` function before anything reads it.
+  bool dynamic = false;
 };
 
 struct StateUse {
@@ -79,15 +83,38 @@ rewriteState(syntax::Node &program, const std::vector<syntax::Node *> &extra,
 // and calls it. The wrapper item carries the flag `state_entry:<a,b>`,
 // naming the states IRGen binds before its body; IRGen assumes each
 // state's invariant there, the module invariant every function keeps.
+// A static of a generic type (ADR 0120, section 2), `let box.cache (t :
+// type) : mutable T invariant P = e`: one state per instance. Each use,
+// `box.cache X`, becomes `n.[0]` where `n` is a Name with the flag
+// `static_ref`, the family's name as its text, and the type arguments as
+// its kids. IRGen threads one buffer per instance (its key is
+// `box.cache<X>`), since only it knows the type arguments of a call.
+struct StaticFamily {
+  std::string name;
+  std::vector<std::string> params;
+  syntax::NodePtr type;      // the element type, over `params`
+  syntax::NodePtr invariant; // null for none; its uses are at `params`
+  std::vector<int64_t> init;
+  syntax::SourceLoc loc;
+};
+
+inline constexpr const char *kStaticRefFlag = "static_ref";
+
 struct ModuleState {
   StateUse use;
   std::map<std::string, const StateDecl *> states; // by name
+  std::map<std::string, StaticFamily> families;    // by name
 };
+
+// Adds `invariant pred` to every loop in `body`.
+void addLoopInvariant(syntax::Node &body, const syntax::Node &pred);
 
 inline constexpr const char *kStatefulPrefix = "__pia_stateful_";
 
+// `statics` names the program's own `let type.name` items (ADR 0120,
+// section 2), read before imports add their `M.f` items.
 ModuleState
-moduleState(syntax::Node &program,
+moduleState(syntax::Node &program, const std::set<std::string> &statics,
             std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
 
 } // namespace pia::sema

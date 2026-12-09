@@ -556,6 +556,52 @@ llvm::DenseSet<Operation *> specOps(mlir::func::FuncOp fn) {
   return spec;
 }
 
+// What an encoding reads of the whole module rather than of one function.
+// Each goal builds its own Encoder, so finding these in its constructor
+// walked the whole module twice per goal, which on a large module cost more
+// than solving (#1146). They are found once, before the goals are listed,
+// and again only after the module's calls or functions change.
+struct ModuleScan {
+  explicit ModuleScan(mlir::ModuleOp module) {
+    // A float's real value (ADR 0038) costs real arithmetic in every query
+    // that sees a float operation, so the facts that give floats their
+    // real meaning are added only where some contract in the module asks
+    // for one with `to_real`. Other float code keeps the bit encoding
+    // alone.
+    module.walk([&](ExactConvertOp c) {
+      if (!mlir::isa<mlir::FloatType>(c.getInput().getType()))
+        return mlir::WalkResult::advance();
+      floatReals = true;
+      return mlir::WalkResult::interrupt();
+    });
+    // The functions called, directly or through other functions, from a
+    // loop placed on the GPU (ADR 0068, section 7). Such a function runs
+    // on the device as well as on the CPU, so its float operations are
+    // proved from what both guarantee (Encoder::deviceOp).
+    llvm::SmallVector<mlir::func::FuncOp> work;
+    auto callees = [&](Operation *root) {
+      root->walk([&](mlir::func::CallOp call) {
+        auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+        if (callee && deviceFns.insert(callee.getOperation()).second)
+          work.push_back(callee);
+      });
+    };
+    module.walk([&](mlir::scf::ForOp f) {
+      if (f->hasAttr("pia.place"))
+        callees(f.getOperation());
+    });
+    while (!work.empty())
+      callees(work.pop_back_val().getOperation());
+  }
+
+  bool runsOnDevice(mlir::func::FuncOp fn) const {
+    return deviceFns.contains(fn.getOperation());
+  }
+
+  bool floatReals = false;
+  llvm::DenseSet<Operation *> deviceFns;
+};
+
 // The function at the heart of the verifier: a symbolic walk of one
 // function that encodes its ops in the smt dialect.
 // Whether `t` is, or holds, a value of a recursive type (ADR 0047).
@@ -670,64 +716,24 @@ std::optional<std::string> recursiveAliasing(mlir::ModuleOp module,
 }
 
 class Encoder {
- public:
+public:
   // Lists the goals when `target` is negative; otherwise stops at goal
   // `target` and asserts its negation.
-  Encoder(mlir::ModuleOp module, mlir::func::FuncOp fn, unsigned width,
-          int target, OpBuilder &builder, std::vector<Goal> &goals)
-      : module_(module),
-        fn_(fn),
-        width_(width),
-        target_(target),
-        b_(builder),
-        goals_(goals),
-        ctx_(builder.getContext()),
-        loc_(builder.getUnknownLoc()),
-        spec_(specOps(fn)),
+  Encoder(mlir::ModuleOp module, const ModuleScan &scan, mlir::func::FuncOp fn,
+          unsigned width, int target, OpBuilder &builder,
+          std::vector<Goal> &goals)
+      : module_(module), fn_(fn), width_(width), target_(target), b_(builder),
+        goals_(goals), ctx_(builder.getContext()),
+        loc_(builder.getUnknownLoc()), spec_(specOps(fn)),
         solverBlock_(builder.getInsertionBlock()) {
     // `@fuel(n)` on a lemma, written or from a tactic's fuel hint,
     // unfolds every spec function at least n levels in its proof.
     if (fn->hasAttr(PiaDialect::getLemmaAttrName()))
-      if (auto a = fn->getAttrOfType<mlir::IntegerAttr>(PiaDialect::getFuelAttrName()))
+      if (auto a = fn->getAttrOfType<mlir::IntegerAttr>(
+              PiaDialect::getFuelAttrName()))
         minFuel_ = static_cast<unsigned>(a.getInt());
-    // A float's real value (ADR 0038) costs real arithmetic in every query
-    // that sees a float operation, so the facts that give floats their real
-    // meaning are added only where some contract in the module asks for
-    // one with `to_real`. Other float code keeps the bit encoding alone.
-    module_.walk([&](ExactConvertOp c) {
-      if (!mlir::isa<mlir::FloatType>(c.getInput().getType()))
-        return mlir::WalkResult::advance();
-      floatReals_ = true;
-      return mlir::WalkResult::interrupt();
-    });
-    deviceFn_ = runsOnDevice(module, fn);
-  }
-
-  // Whether `fn` is called, directly or through other functions, from a
-  // loop placed on the GPU (ADR 0068, section 7). Such a function runs on
-  // the device as well as on the CPU, so its float operations are proved
-  // from what both guarantee (deviceOp).
-  static bool runsOnDevice(mlir::ModuleOp module, mlir::func::FuncOp fn) {
-    llvm::SmallVector<mlir::func::FuncOp> work;
-    llvm::DenseSet<Operation *> seen;
-    auto callees = [&](Operation *root) {
-      root->walk([&](mlir::func::CallOp call) {
-        auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
-        if (callee && seen.insert(callee.getOperation()).second)
-          work.push_back(callee);
-      });
-    };
-    module.walk([&](mlir::scf::ForOp f) {
-      if (f->hasAttr("pia.place"))
-        callees(f.getOperation());
-    });
-    while (!work.empty()) {
-      mlir::func::FuncOp f = work.pop_back_val();
-      if (f == fn)
-        return true;
-      callees(f.getOperation());
-    }
-    return false;
+    floatReals_ = scan.floatReals;
+    deviceFn_ = scan.runsOnDevice(fn);
   }
 
   // Whether the float operation `op` may run on the GPU: it is in a loop
@@ -6732,7 +6738,7 @@ class Encoder {
   // real value of each float term made outside a quantifier.
   bool floatReals_ = false;
   // Whether the function being proved is called from a loop placed on the
-  // GPU (runsOnDevice).
+  // GPU (ModuleScan).
   bool deviceFn_ = false;
   llvm::DenseMap<Value, Value> floatReal_;
   // Active `@fp(reassoc)` additive loop reductions (ADR 0038, step 4): maps
@@ -6950,9 +6956,9 @@ std::string nameAxioms(const std::string &smtlib,
 }
 
 Query buildQuery(
-    mlir::ModuleOp module, mlir::func::FuncOp fn, unsigned width, int target,
-    std::vector<Goal> &goals, bool allAxioms = false, bool vacuity = false,
-    bool presburgerStage = false,
+    mlir::ModuleOp module, const ModuleScan &scan, mlir::func::FuncOp fn,
+    unsigned width, int target, std::vector<Goal> &goals,
+    bool allAxioms = false, bool vacuity = false, bool presburgerStage = false,
     const std::function<bool(const std::string &)> &known = nullptr,
     bool trackPremises = false, bool guards = false) {
   mlir::MLIRContext *ctx = module.getContext();
@@ -6969,7 +6975,7 @@ Query buildQuery(
 #endif
   mlir::Block *block = b.createBlock(&solver.getBodyRegion());
   b.setInsertionPointToEnd(block);
-  Encoder enc(module, fn, width, target, b, goals);
+  Encoder enc(module, scan, fn, width, target, b, goals);
   enc.setVacuity(vacuity);
   enc.setGuards(guards);
   enc.setTrackPremises(trackPremises);
@@ -7039,8 +7045,8 @@ Query buildQuery(
 
 // The consistency check's query for a trusted theory: its axioms and those
 // they bring, encoded as a goal's axioms are.
-Query buildTheoryQuery(mlir::ModuleOp module, mlir::func::FuncOp axiom,
-                       const std::string &theory) {
+Query buildTheoryQuery(mlir::ModuleOp module, const ModuleScan &scan,
+                       mlir::func::FuncOp axiom, const std::string &theory) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -7056,7 +7062,7 @@ Query buildTheoryQuery(mlir::ModuleOp module, mlir::func::FuncOp axiom,
   mlir::Block *block = b.createBlock(&solver.getBodyRegion());
   b.setInsertionPointToEnd(block);
   std::vector<Goal> goals;
-  Encoder enc(module, axiom, encodingWidth(module, axiom), -1, b, goals);
+  Encoder enc(module, scan, axiom, encodingWidth(module, axiom), -1, b, goals);
   enc.assertTheory(theory);
   b.setInsertionPointToEnd(block);
 #if LLVM_VERSION_MAJOR >= 21
@@ -7301,8 +7307,9 @@ struct PendingJob {
 // threads and the queries are the same as on one. The module is only
 // read; the one thing reading it may write, a block's cached order of its
 // ops (Operation::isBeforeInBlock), is computed for every block first.
-void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
-                std::vector<Job> &jobs, const Options &options) {
+void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
+                const std::vector<PendingJob> &pending, std::vector<Job> &jobs,
+                const Options &options) {
   unsigned threads = options.jobs
                          ? options.jobs
                          : std::max(1u, std::thread::hardware_concurrency());
@@ -7324,18 +7331,18 @@ void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
                    std::string(pia::solver::signature()));
       return llvm::sys::fs::exists(cachePath(options.cacheDir, key));
     };
-    job.query =
-        buildQuery(module, p.fn, p.width, static_cast<int>(p.goal), unused,
-                   /*allAxioms=*/false, /*vacuity=*/false, options.presburger,
-                   known, p.trackPremises);
+    job.query = buildQuery(module, scan, p.fn, p.width,
+                           static_cast<int>(p.goal), unused,
+                           /*allAxioms=*/false, /*vacuity=*/false,
+                           options.presburger, known, p.trackPremises);
     job.script = scriptOf(job.query.smtlib);
     job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (!job.query.theories)
       return;
     if (p.witnessFn) {
       std::vector<Goal> unused3;
-      Query wq = buildQuery(module, p.witnessFn, p.witnessWidth, p.witnessGoal,
-                            unused3);
+      Query wq = buildQuery(module, scan, p.witnessFn, p.witnessWidth,
+                            p.witnessGoal, unused3);
       if (!wq.smtlib.empty() && wq.reached) {
         job.witnessScript = scriptOf(wq.smtlib);
         job.witnessWidth = p.witnessWidth;
@@ -7347,8 +7354,9 @@ void encodeJobs(mlir::ModuleOp module, const std::vector<PendingJob> &pending,
       }
     }
     std::vector<Goal> unused2;
-    Query all = buildQuery(module, p.fn, p.width, static_cast<int>(p.goal),
-                           unused2, /*allAxioms=*/true);
+    Query all =
+        buildQuery(module, scan, p.fn, p.width, static_cast<int>(p.goal),
+                   unused2, /*allAxioms=*/true);
     if (all.axioms.size() > job.query.axioms.size()) {
       job.fallbackScript = scriptOf(all.smtlib);
       job.fallback = std::move(all);
@@ -7556,6 +7564,9 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
     bool boxDirect = false;
     for (size_t k = 0; k + 1 < s.candidates.size() && chosen.empty(); ++k) {
       target.setCallee(s.candidates[k]);
+      // The choice changes the call graph, so which functions run on the
+      // device.
+      ModuleScan scan(*copy);
       auto callee = copy->lookupSymbol<mlir::func::FuncOp>(s.candidates[k]);
       bool direct = callee && callee->hasAttr("pia.box_direct");
       boxDirect |= direct;
@@ -7564,7 +7575,7 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
         budget.rlimit =
             o.rlimit ? std::min(o.rlimit, kBoxDirectBudget) : kBoxDirectBudget;
       std::vector<Goal> goals;
-      buildQuery(*copy, fn, width, -1, goals);
+      buildQuery(*copy, scan, fn, width, -1, goals);
       bool all = true;
       for (size_t g = 0; g < goals.size() && all; ++g) {
         if (goals[g].op != target.getOperation() ||
@@ -7576,14 +7587,19 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
           continue;
         }
         std::vector<Goal> unused;
-        Job job{0, buildQuery(*copy, fn, width, static_cast<int>(g), unused),
+        Job job{0,
+                buildQuery(*copy, scan, fn, width, static_cast<int>(g), unused),
                 width, ""};
         job.script = scriptOf(job.query.smtlib);
         job.encoded = !job.query.smtlib.empty() && job.query.reached;
         job.strategy = strategyOf(fn);
         Outcome out;
         solve::Stats js;
-        solveJob(job, solveOptions(budget), out, js, /*staged=*/false);
+        // The cache is read, not written: this query can be the goal's
+        // own, which the Presburger stage may decide at no cost (#1144).
+        solve::Options so = solveOptions(budget);
+        so.cacheWrites = false;
+        solveJob(job, so, out, js, /*staged=*/false);
         all = out.status == Status::Proved;
       }
       if (all) chosen = s.candidates[k];
@@ -7639,6 +7655,7 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
                const Options &options, Stats &st) {
   if (probes.empty())
     return;
+  const ModuleScan scan(module);
   // Whether each probe was asked, showed its arm cannot run, and its cost.
   struct Result {
     bool asked = false;
@@ -7648,8 +7665,8 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
   std::vector<Result> results(probes.size());
   auto probe = [&](const Probe &pr, Result &res) {
     std::vector<Goal> unused;
-    Query q =
-        buildQuery(module, pr.fn, pr.width, static_cast<int>(pr.goal), unused);
+    Query q = buildQuery(module, scan, pr.fn, pr.width,
+                         static_cast<int>(pr.goal), unused);
     if (q.smtlib.empty() || !q.reached || !q.assumes.empty() ||
         !q.axioms.empty())
       return;
@@ -7773,6 +7790,8 @@ void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
   std::vector<AccessProbe> probes = raiseAccessProbes(module);
   if (probes.empty())
     return;
+  // After the probes are made: they are functions of the module.
+  const ModuleScan scan(module);
   mlir::SymbolTable symbols(module);
   std::vector<unsigned> widths;
   for (const AccessProbe &p : probes)
@@ -7788,7 +7807,7 @@ void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
     const AccessProbe &p = probes[k];
     Result &res = results[k];
     std::vector<Goal> goals;
-    buildQuery(module, p.probe, widths[k], -1, goals);
+    buildQuery(module, scan, p.probe, widths[k], -1, goals);
     if (goals.empty())
       return;
     for (const Goal &g : goals)
@@ -7798,8 +7817,9 @@ void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
       if (goals[i].byIntervals)
         continue;
       std::vector<Goal> unused;
-      Query q = buildQuery(module, p.probe, widths[k], static_cast<int>(i),
-                           unused, false, false, options.presburger);
+      Query q =
+          buildQuery(module, scan, p.probe, widths[k], static_cast<int>(i),
+                     unused, false, false, options.presburger);
       if (!restsOnProofs(module, q))
         return;
       bool proved = q.fpl.kind == presburger::Result::Kind::Proved ||
@@ -7965,6 +7985,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
                  const std::map<Operation *, std::vector<Operation *>> &goalOps,
                  std::vector<Outcome> &outcomes, const Options &options,
                  Stats &st) {
+  const ModuleScan scan(module);
   std::vector<std::set<std::string>> items = trustItems(module, outcomes, {});
   // The proof of each trusted goal, by function and goal id.
   std::map<std::pair<std::string, int64_t>, std::vector<const Proof *>> trusted;
@@ -8023,7 +8044,8 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
       q = *pr.tracked;
     } else {
       std::vector<Goal> unused;
-      q = buildQuery(module, fn, pr.width, static_cast<int>(pr.goal), unused,
+      q = buildQuery(module, scan, fn, pr.width, static_cast<int>(pr.goal),
+                     unused,
                      /*allAxioms=*/o.fallback, /*vacuity=*/false,
                      /*presburgerStage=*/false, nullptr,
                      /*trackPremises=*/true);
@@ -8171,6 +8193,7 @@ template <typename Proof>
 void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
                   std::vector<Outcome> &outcomes, std::vector<Operation *> &opOf,
                   const Options &options, Stats &st) {
+  const ModuleScan scan(module);
   std::set<std::string> trusted;
   for (auto fn : module.getOps<mlir::func::FuncOp>())
     if (isTrustedAxiom(fn))
@@ -8184,8 +8207,9 @@ void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
     if (o.status != Status::Proved) continue;
     if (std::none_of(o.axiomsUsed.begin(), o.axiomsUsed.end(), isTrusted)) continue;
     std::vector<Goal> unused;
-    Query q = buildQuery(module, pr.fn, pr.width, static_cast<int>(pr.goal),
-                         unused, /*allAxioms=*/false, /*vacuity=*/true);
+    Query q =
+        buildQuery(module, scan, pr.fn, pr.width, static_cast<int>(pr.goal),
+                   unused, /*allAxioms=*/false, /*vacuity=*/true);
     if (q.smtlib.empty() || !q.reached) continue;
     ++st.vacuityChecks;
     // A contradiction is usually found fast, while showing the hypotheses
@@ -8257,11 +8281,11 @@ void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
 // --check-vacuity asks them) being satisfiable. SMT sorts are never empty,
 // so without this a model over a type with no values meets any axioms
 // (#741). `unsat` and `unknown` both fail the model.
-void checkCarrier(mlir::ModuleOp module, mlir::func::FuncOp fn, unsigned width,
-                  size_t goal, const Options &options, Stats &st,
-                  Outcome &out) {
+void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
+                  mlir::func::FuncOp fn, unsigned width, size_t goal,
+                  const Options &options, Stats &st, Outcome &out) {
   std::vector<Goal> unused;
-  Query q = buildQuery(module, fn, width, static_cast<int>(goal), unused,
+  Query q = buildQuery(module, scan, fn, width, static_cast<int>(goal), unused,
                        /*allAxioms=*/false, /*vacuity=*/true);
   out.status = Status::Failed;
   if (q.smtlib.empty() || !q.reached) {
@@ -8532,6 +8556,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   // Every function's encoding width looks up the functions it reaches;
   // the verifier adds and erases none, so one index serves them all.
   mlir::SymbolTable symbols(module);
+  // What every goal's encoding reads of the whole module, found once: the
+  // verifier changes no call and adds no function until probeAccesses.
+  const ModuleScan scan(module);
   // Goals are listed on this thread, function by function; their queries
   // are encoded and solved on --jobs threads (encodeJobs, solveAll).
   std::vector<Outcome> outcomes;
@@ -8579,7 +8606,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   auto encodePending = [&]() {
     if (pending.empty())
       return;
-    encodeJobs(module, pending, jobs, options);
+    encodeJobs(module, scan, pending, jobs, options);
     for (const PendingJob &p : pending) {
       Job &job = jobs[p.job];
       Outcome &out = outcomes[job.outcome];
@@ -8638,7 +8665,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       TheoryCheck c;
       c.theory = theory;
       c.where = formatLoc(first.getLoc());
-      Query q = buildTheoryQuery(module, first, theory);
+      Query q = buildTheoryQuery(module, scan, first, theory);
       std::string script = scriptOf(q.smtlib);
       z3::context ctx;
       z3::params p(ctx);
@@ -8930,7 +8957,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       }
     unsigned width = encodingWidth(module, fn, &symbols);
     std::vector<Goal> goals;
-    buildQuery(module, fn, width, -1, goals);
+    buildQuery(module, scan, fn, width, -1, goals);
     if (options.narrowTrust) {
       std::vector<Operation *> &ops = goalOps[fn.getOperation()];
       for (const Goal &g : goals)
@@ -8962,7 +8989,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       ++st.goals;
       if (fn->hasAttr("pia.carrier") && g.kind == ObligationKind::ensures &&
           !g.skipped) {
-        checkCarrier(module, fn, width, i, options, st, out);
+        checkCarrier(module, scan, fn, width, i, options, st, out);
       } else if (g.skipped) {
         ++st.skipped;
         out.status = Status::Skipped;
@@ -8983,7 +9010,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           auto &wgoals = witnessGoals[wf.getOperation()];
           unsigned wwidth = encodingWidth(module, wf, &symbols);
           if (wgoals.empty())
-            buildQuery(module, wf, wwidth, -1, wgoals);
+            buildQuery(module, scan, wf, wwidth, -1, wgoals);
           for (size_t k = 0; k < wgoals.size(); ++k)
             if (wgoals[k].kind == g.kind && !wgoals[k].skipped &&
                 wgoals[k].probeArm == g.probeArm &&
@@ -9040,8 +9067,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         continue;
       std::vector<Goal> unused;
       Job job{sg.outcome,
-              buildQuery(module, sg.fn, sg.width, static_cast<int>(sg.goal),
-                         unused, /*allAxioms=*/false, /*vacuity=*/false,
+              buildQuery(module, scan, sg.fn, sg.width,
+                         static_cast<int>(sg.goal), unused, /*allAxioms=*/false,
+                         /*vacuity=*/false,
                          /*presburgerStage=*/false, nullptr,
                          /*trackPremises=*/false, /*guards=*/true),
               sg.width, ""};
@@ -9050,8 +9078,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       job.autoSlice = sg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
       job.strategy = strategyOf(sg.fn);
       std::vector<Goal> unused2;
-      Query all = buildQuery(module, sg.fn, sg.width, static_cast<int>(sg.goal),
-                             unused2,
+      Query all = buildQuery(module, scan, sg.fn, sg.width,
+                             static_cast<int>(sg.goal), unused2,
                              /*allAxioms=*/true, /*vacuity=*/false,
                              /*presburgerStage=*/false, nullptr,
                              /*trackPremises=*/false, /*guards=*/true);

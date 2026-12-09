@@ -710,13 +710,16 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
     span_ok p s;
     let nb = (p.bits.[s] | (1u64 << j)) in
     set_bit p.cls.[s] p.bits.[s] j;
+    (* The heap goes back first, while the arrays are as core p last saw
+       them: re-proving core after refill and retire for a record that
+       differs only in its heap cost 55M (#1077). refill and retire then
+       say listed, placed_in and masks of the final p. *)
+    p.heap <- Pia.Mem.Blocks.Blocks.give p.heap i;
+    (with listed, placed_in, masks in assert (core p));
     refill p s nb;
     let c : int{0..6} = p.cls.[s] in
     full_bits p.cls.[s];
     (if nb = mask c && p.idle < p.n then retire p s else ());
-    (with listed, placed_in, masks in assert (core p));
-    p.heap <- Pia.Mem.Blocks.Blocks.give p.heap i;
-    (with listed, placed_in, masks in assert (core p));
     assert (forall (x : u32). taken p x = (x <> i && taken (old p) x));
     gave p (old p) i
 

@@ -629,6 +629,12 @@ class StateTest(unittest.TestCase):
         self.assertFalse(r["ok"], r)
         self.assertIn("belongs to a state", kinds(r, "error")[0]["text"])
 
+    def test_statics_are_piac_only(self):
+        self.assertTrue(self.repl.run("let node = type { v : u32 }")["ok"])
+        r = self.repl.run("let node.count : mutable u32 = 0")
+        self.assertFalse(r["ok"], r)
+        self.assertIn("is a static", kinds(r, "error")[0]["text"])
+
 
 class TextTest(unittest.TestCase):
     def test_pipe(self):

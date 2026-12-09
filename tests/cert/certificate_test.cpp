@@ -183,6 +183,57 @@ TEST(Certificate, OptimiserLinesNeedFormat4) {
   EXPECT_TRUE(old->optimiseFrom.empty());
 }
 
+TEST(Certificate, UnprovedRoundTrips) {
+  Certificate c = make("M");
+  c.unproved.push_back({3, 3, "spin", "the loop terminates"});
+  // A claim may hold `: `, and a generic instance's name has spaces.
+  c.unproved.push_back(
+      {9, 14, "sum<i32, 8>", "the lowering of 'mm' meets its contract: x"});
+  EXPECT_TRUE(c.allowedUnproved());
+  std::string bytes = encode(c);
+  EXPECT_NE(bytes.find("\nflags allowed_unproved\n"), std::string::npos);
+  EXPECT_NE(bytes.find("\ntrusted unproved 3:3 in spin: the loop terminates\n"),
+            std::string::npos);
+  std::string error;
+  std::optional<Certificate> d = decode(bytes, error);
+  ASSERT_TRUE(d) << error;
+  ASSERT_EQ(d->unproved.size(), 2u);
+  EXPECT_EQ(d->unproved[0].line, 3u);
+  EXPECT_EQ(d->unproved[0].column, 3u);
+  EXPECT_EQ(d->unproved[0].function, "spin");
+  EXPECT_EQ(d->unproved[0].claim, "the loop terminates");
+  EXPECT_EQ(d->unproved[1].function, "sum<i32, 8>");
+  EXPECT_EQ(d->unproved[1].claim, "the lowering of 'mm' meets its contract: x");
+  EXPECT_EQ(encode(*d), bytes);
+  // A module with none is not flagged.
+  EXPECT_EQ(encode(make("M")).find("allowed_unproved"), std::string::npos);
+}
+
+TEST(Certificate, UnprovedLinesNeedFormat5AndTheFlag) {
+  std::string error;
+  std::string flag = "flags allowed_unproved\n";
+  std::string line = "trusted unproved 3:3 in spin: the loop terminates\n";
+  EXPECT_TRUE(decode(raw(5, "module M\n" + flag + line), error)) << error;
+  EXPECT_FALSE(decode(raw(4, "module M\n" + flag + line), error));
+  // The flag and the lines say the same, so neither hides the other.
+  EXPECT_FALSE(decode(raw(5, "module M\n" + line), error));
+  EXPECT_NE(error.find("not flagged"), std::string::npos) << error;
+  EXPECT_FALSE(decode(raw(5, "module M\n" + flag), error));
+  EXPECT_FALSE(decode(raw(5, "module M\n" + flag + flag + line), error));
+  // A line needs a line and column, `in`, a function and a claim.
+  EXPECT_FALSE(decode(
+      raw(5, "module M\n" + flag + "trusted unproved 3 in spin: x\n"), error));
+  EXPECT_FALSE(
+      decode(raw(5, "module M\n" + flag + "trusted unproved 3:3 of spin: x\n"),
+             error));
+  EXPECT_FALSE(decode(
+      raw(5, "module M\n" + flag + "trusted unproved 3:3 in spin\n"), error));
+  // Older formats do not say.
+  std::optional<Certificate> old = decode(raw(4, "module M\n"), error);
+  ASSERT_TRUE(old) << error;
+  EXPECT_FALSE(old->allowedUnproved());
+}
+
 TEST(Certificate, LinkNeedsOneAbiAndTarget) {
   EXPECT_TRUE(checkLink({{"a.o", make("A")}, {"b.o", make("B")}}).empty());
 

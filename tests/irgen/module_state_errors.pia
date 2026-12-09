@@ -1,6 +1,7 @@
-(* Module state that step 1 of ADR 0120 does not build yet: an initial
-   value computed at run time needs the module's @init (ADR 0033), and a
-   contract of a function code outside the module calls may not name the
+(* Module state that ADR 0120 does not build yet: a function code outside
+   the module calls may not reach a state whose initial value is computed
+   at run time, since only `main` runs the inits until the launch sequence
+   runs library modules' (ADR 0033), and a contract of a function code outside the module calls may not name the
    module's state until state can be exported (ADR 0039, section 7).
 // RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
@@ -8,6 +9,7 @@ module Levels : Peeking
 
 interface Peeking = sig
   let peek : () -> u8
+  let total : () -> u32
 end
 
 let base () : u32 = 7
@@ -18,7 +20,9 @@ let peek () : u8
   ensures result = level
 = level
 
+let total () : u32 = count
+
 (*
-// CHECK: module_state_errors.pia:14:27: error: the initial value of the state 'count' must be a literal for now
-// CHECK: module_state_errors.pia:18:3: error: the contract of 'peek', which code outside the module calls, names the module's state
+// CHECK: module_state_errors.pia:23:1: error: 'total', which code outside the module calls, reaches the state 'count', whose initial value is computed when the program starts
+// CHECK: module_state_errors.pia:20:3: error: the contract of 'peek', which code outside the module calls, names the module's state
 *)
