@@ -289,11 +289,18 @@ int main(int argc, char **argv) {
       std::string count = std::to_string(n) +
                           (n == 1 ? " obligation" : " obligations") +
                           " accepted by --allow-unproved";
-      if (requireProved)
-        problems.push_back("'" + path + "' has " + count +
-                           ", and --require-proved refuses those");
-      else
-        trusted.push_back("trusted unproved " + name + " (" + count + ")");
+      std::string line;
+      if (requireProved) {
+        line = "'" + path + "' has ";
+        line += count;
+        line += ", and --require-proved refuses those";
+        problems.push_back(std::move(line));
+      } else {
+        line = "trusted unproved " + name + " (";
+        line += count;
+        line += ")";
+        trusted.push_back(std::move(line));
+      }
     }
     for (const Advisory &a : advisories) {
       std::optional<std::string> why = pia::cert::matches(cert, a);
