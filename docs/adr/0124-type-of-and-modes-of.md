@@ -1,4 +1,4 @@
-# 124. `type of e` names the type an expression already has, `modes of e` its binding's modifiers and `contract of f` a function's contract; none runs its operand
+# 124. `type of e` names the type an expression already has, `modes of e` its binding's modifiers, `contract of f` a function's contract and `shape of f` its bare arrow; none runs its operand
 
 Date: 2026-12-10
 
@@ -82,11 +82,11 @@ Expansion-time metaprograms already read modifiers as written, through `param_ty
 
 ### 6. A function's type keeps its contract (waiting on Dean)
 
-Recommended, by [ADR 0004](0004-strongest-guarantee-by-default.md): `type of step`, for `let step (x : u8) : u8 requires x < 255 ensures result > x`, is the arrow with its contract, `(x : u8) -> u8 requires x < 255 ensures result > x`, so a parameter `(f : type of step)` takes only functions that meet it. The bare arrow is the explicit relaxation, through a type-level `arrow_of (type of step)`. The alternative is the bare arrow by default. This section changes if Dean picks it.
+Recommended, by [ADR 0004](0004-strongest-guarantee-by-default.md): `type of step`, for `let step (x : u8) : u8 requires x < 255 ensures result > x`, is the arrow with its contract, `(x : u8) -> u8 requires x < 255 ensures result > x`, so a parameter `(f : type of step)` takes only functions that meet it. The bare arrow is the explicit relaxation, through `shape of step`. The alternative is the bare arrow by default. This section changes if Dean picks it.
 
 ### 6a. `contract of f` gives a contract on its own (proposed, for Dean's reaction)
 
-Dean asked (2026-12-10) whether contracts can be queried apart from types, and whether they mean anything alone. They do: a precondition is a predicate over the inputs, and a postcondition a relation between the inputs and the result (with `old`, between two states), which is what spec functions already state. `contract of f` is that pair over `f`'s parameter list, with its cost (`costs`) and frame (`reads`) clauses, and the names of any module state it reads. It completes the split: `type of f` is the arrow with its contract, `arrow_of (type of f)` the bare shape, and `contract of f` the predicates.
+Dean asked (2026-12-10) whether contracts can be queried apart from types, and whether they mean anything alone. They do: a precondition is a predicate over the inputs, and a postcondition a relation between the inputs and the result (with `old`, between two states), which is what spec functions already state. `contract of f` is that pair over `f`'s parameter list, with its cost (`costs`) and frame (`reads`) clauses, and the names of any module state it reads. It completes the split: `type of f` is the arrow with its contract, `shape of f` the bare arrow (its parameter and result types, no contract; for a value that is not a function, `shape of x` is `type of x`), and `contract of f` the predicates.
 
 - **Reuse:** `(g : (x : u8) -> u8 with contract of step)` gives an arrow `step`'s contract, by name.
 - **Refinement:** `refines (contract of g) (contract of f)`, in a `where` or a lemma, is the goal [ADR 0077](0077-definitions-inherit-interface-contracts.md) and [ADR 0107](0107-relaxing-a-callee-to-its-callers-contract.md) already check, a weaker `requires` and a stronger `ensures`, stated directly.
@@ -133,6 +133,6 @@ Sema's type resolution meets `type of e` and asks IRGen for `e`'s type: IRGen ge
 ## Steps
 
 1. Parse `type of e` and `modes of e`; resolve `type of` in Sema through IRGen's throwaway generation; signatures, generics, cycles and the errors in section 4. Tests: `tests/verify/type_of.pia`, `tests/irgen/type_of_errors.pia`.
-2. `modes of`, the prelude `modes` record, and a modes value before a type in an annotation; `contract of`, `arrow_of`, `with contract of` on an arrow, and `refines`. Tests: `tests/verify/modes_of.pia`, `tests/verify/contract_of.pia`.
+2. `modes of`, the prelude `modes` record, and a modes value before a type in an annotation; `contract of`, `shape of`, `with contract of` on an arrow, and `refines`. Tests: `tests/verify/modes_of.pia`, `tests/verify/contract_of.pia`.
 3. Interfaces store resolved types; `:type` and hover share the resolver. Tests: `tests/modules/type_of.pia`, a REPL session test.
 4. Docs and skills: the tour's types section, `grammar.md`, `meta.md`, `features.md`; `pia-language`'s syntax table and `pia-porting`'s map (C23 `typeof`, C++ `decltype`, Zig `@TypeOf`).
