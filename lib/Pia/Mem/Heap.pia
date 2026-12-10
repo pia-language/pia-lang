@@ -576,7 +576,7 @@ let close (r : region) (h : moved heap r) : unit
    of books, each starting on a page, so that close can unmap each one
    alone if it must (munmap takes whole pages, and the rest of a book's
    last page is padding no one views). *)
-let slab_in (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (m : borrowed inout mutable [u8]) (id : int) (n : int{1..2097152}) (u : usize) : borrowed(m) result (Pia.Mem.Slab.slab u8 r) Pia.Mem.Alloc.oom
+let slab_in (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (@keeps m : borrowed inout mutable [u8]) (id : int) (n : int{1..2097152}) (u : usize) : borrowed(m) result (Pia.Mem.Slab.slab u8 r) Pia.Mem.Alloc.oom
   requires u = 8 || u = 512 || u = 32768 || u = 2097152
   requires id >= 0
   requires len m = tier_bytes (pages (n * 64 * u)) n
