@@ -82,12 +82,12 @@ let add_rows (a : [u8]) (b : [u8]) (dst : out mutable [u8]) : unit
 $ piac --emit=asm add_rows.pia
 ...
 LBB0_2:
-	add	x15, x12, x8
-	ldp	q1, q0, [x15, #32]
-	ldp	q3, q2, [x15]
-	add	x15, x13, x8
-	ldp	q5, q4, [x15, #32]
-	ldp	q7, q6, [x15]
+	add	x10, x0, x8
+	ldp	q1, q0, [x10, #32]
+	ldp	q3, q2, [x10]
+	add	x10, x2, x8
+	ldp	q5, q4, [x10, #32]
+	ldp	q7, q6, [x10]
 	uqadd.16b	v3, v3, v7
 	uqadd.16b	v2, v2, v6
 	uqadd.16b	v1, v1, v5

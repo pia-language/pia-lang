@@ -1,0 +1,51 @@
+(* A slice crosses every call between Pia functions as two words, the
+   address of its first element and its length (#1160, ADR 0126), not as
+   the five of MLIR's memref descriptor. `tail` returns a view one element
+   in, so its pointer already counts the offset; `sum` takes it back as a
+   pointer and a length, and `bump`'s record of five slices is ten words,
+   not 25 (a block that holds it by reference, #1021, is 80 bytes, not
+   200). The C entry point keeps its pointer and length (docs/codegen.md,
+   "C ABI").
+// RUN: piac --emit=llvm -O0 --no-lint %s 2>/dev/null | FileCheck %s
+// CHECK: define internal { ptr, i64 } @tail(ptr noalias {{.*}}%0, i64 %1)
+// CHECK: getelementptr inbounds nuw i32
+// CHECK: define internal i32 @sum(ptr noalias {{.*}}%0, i64 %1)
+// CHECK: define internal {{.*}} @bump(i8 %0, ptr %1, i64 %2, ptr %3, i64 %4, ptr %5, i64 %6, ptr %7, i64 %8, ptr %9, i64 %10)
+// CHECK: call { ptr, i64 } @tail(ptr
+// CHECK: call i32 @sum(ptr
+*)
+module SlimSlices : Api
+
+interface Api @abi(c) = sig
+  let run : (xs : borrowed mutable [i32]) -> (ys : borrowed [i32]) -> i32
+    requires len xs >= 3 && len ys >= 2 && len ys <= 1000
+end
+
+let tail (xs : [i32]) : [i32]
+  requires len xs >= 1
+  ensures len result = len xs - 1
+= xs.[1 .. len xs]
+
+let sum (xs : [i32]) : i32
+  requires len xs <= 1000
+= let t : mutable i32 = 0 in
+  for i in 0 .. len xs
+    invariant t >= -2147483648 && t <= 2147483647
+  do
+    t <- t +| xs.[i]
+  done;
+  t
+
+(* Five slices. Recursion keeps `bump` out of line. *)
+let views = let (r : region) => type { a : borrowed(r) mutable [i32]; b : borrowed(r) [i32]; c : borrowed(r) [i32]; d : borrowed(r) [i32]; e : borrowed(r) [i32] }
+
+let bump (r : region) (k : u8) (v : inout mutable views r) : unit
+  requires len v.a >= 1
+  decreases k
+= if k = 0 then () else (v.a.[0] <- v.a.[0] +| 1; bump (k - 1) v)
+
+let run (xs : borrowed mutable [i32]) (ys : borrowed [i32]) : i32
+= let s = sum (tail ys) in
+  let v : mutable views = { a = xs.[0 .. 1]; b = ys.[0 .. 1]; c = xs.[1 .. 2]; d = ys.[1 .. 2]; e = xs.[2 .. 3] } in
+  bump 3 v;
+  s

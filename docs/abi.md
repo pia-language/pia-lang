@@ -205,7 +205,7 @@ These are behavioural subtyping rules: anything a caller proved against the old 
 
 To make a breaking change, the library drops the baseline from its declared set and bumps its install name's major version (`libpixels.2.dylib`), the usual dylib practice. Dropping a baseline is visible in review because the baseline file is deleted.
 
-**The Pia ABI version** is a single integer in the compiler covering the calling convention, the certificate format and the canonical hash serialisation. The layout algorithm has its own version inside each layout descriptor, so improving layouts changes layout hashes (relink) without changing interface hashes (no re-proof). Bumping the ABI version changes every hash, so it is bumped rarely and on purpose, and the release notes say so.
+**The Pia ABI version** is a single integer in the compiler covering the calling convention, the certificate format and the canonical hash serialisation. The layout algorithm has its own version inside each layout descriptor, so improving layouts changes layout hashes (relink) without changing interface hashes (no re-proof). Bumping the ABI version changes every hash, so it is bumped rarely and on purpose, and the release notes say so. Version 2 passes each slice between Pia functions as two words, its first element's address and its length, rather than MLIR's five-word descriptor ([ADR 0126](adr/0126-slices-cross-pia-calls-as-two-words.md)).
 
 ## Object layout
 

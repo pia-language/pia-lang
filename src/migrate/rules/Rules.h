@@ -42,6 +42,10 @@ Rule vecTakesFreeing();
 // Freeing allocators, give their old buffers back, and are freed.
 Rule mapTakesFreeing();
 
+// #1166: a local slice is written, directly or by a call, only when it is
+// declared `mutable`.
+Rule sliceLocalsMutable();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H

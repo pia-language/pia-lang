@@ -52,7 +52,7 @@ let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (
   ensures (match result with
            | Ok b -> len b.slot = 1 && b.state = 1
            | Err _ -> true)
-= let s = alloc m 1? in
+= let s : mutable = alloc m 1? in
   s.[0] <- v;
   Ok { slot = s; state = 1 }
 

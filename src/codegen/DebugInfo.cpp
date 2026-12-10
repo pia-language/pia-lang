@@ -496,7 +496,8 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
   uint64_t ptrBits = mlir::DataLayout::closest(f).getTypeSizeInBits(ptrType);
   struct Def {
     size_t piece;
-    llvm::SmallVector<mlir::Value> values; // one, or a descriptor's five
+    llvm::SmallVector<mlir::Value>
+        values; // one, a slice's two, or a descriptor's five
     mlir::Location at;
     mlir::Operation *after; // null for a block argument
   };
@@ -572,10 +573,18 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
         auto it = buffers.insert({{v, i}, Def{i, {}, a.getLoc(), nullptr}});
         it.first->second.values.push_back(a);
       }
-    for (auto &[key, def] : buffers)
-      if (def.values.size() == 5 &&
-          mlir::isa<mlir::LLVM::LLVMPointerType>(def.values[1].getType()))
+    for (auto &[key, def] : buffers) {
+      // A slice crosses a Pia call as two words, its pointer (already
+      // offset) and its length (SlimSlices.cpp); a descriptor is five.
+      bool slim =
+          def.values.size() == 2 &&
+          mlir::isa<mlir::LLVM::LLVMPointerType>(def.values[0].getType()) &&
+          mlir::isa<mlir::IntegerType>(def.values[1].getType());
+      if (slim ||
+          (def.values.size() == 5 &&
+           mlir::isa<mlir::LLVM::LLVMPointerType>(def.values[1].getType())))
         vars[key.first].defs.push_back(std::move(def));
+    }
 
     // Lowering one Pia op may make several LLVM ops with its location; the
     // last of them in the block that has the piece's type computes it.
@@ -663,6 +672,15 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
         }
         // An op's descriptor is one struct, which a debug record cannot
         // take apart; nor can it add an argument's offset to its pointer.
+        if (d.values.size() == 2) {
+          if (p.slice)
+            mlir::LLVM::DbgValueOp::create(b, d.at, d.values[1], info,
+                                           part(p.offset + ptrBits, ptrBits));
+          mlir::LLVM::DbgValueOp::create(b, d.at, d.values[0], info,
+                                         array ? deref
+                                               : part(p.offset, ptrBits));
+          continue;
+        }
         if (d.values.size() != 5)
           continue;
         if (p.slice)
@@ -717,6 +735,13 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
         continue;
       }
       mlir::Value aligned, offset, len;
+      if (d.values.size() == 2) {
+        mlir::LLVM::StoreOp::create(b, loc, d.values[0], addr(p.offset));
+        if (p.slice)
+          mlir::LLVM::StoreOp::create(b, loc, d.values[1],
+                                      addr(p.offset + ptrBits));
+        continue;
+      }
       if (d.values.size() == 5) {
         aligned = d.values[1];
         offset = d.values[2];

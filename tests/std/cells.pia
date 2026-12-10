@@ -1,0 +1,26 @@
+(* Pia.Mem.Cells (#1075): one element per node on segments of 64 that
+   never move, over a Freeing allocator the caller passes in, proved once
+   for every element type and allocator (make, which fills the view with
+   zeros, at each instance).
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/cells.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.Cells.CellStore.piai
+*)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: 298 proved, 0 failed, 0 skipped
+*)
+
+(* The interface hides the segments' link to the view behind `linked`,
+   and a write keeps the directory's books, which `owned_kept` turns into
+   `owned`.
+// IFACE: let spec linked : (t : type) -> (r : region) -> (g : cells t r) -> bool @opaque
+// IFACE: let put : (t : type) -> (r : region) -> (g : inout mutable cells t r) -> (e : usize) -> (x : t) -> unit
+// IFACE-SAME: ensures coupled g && same_books (old g) g
+// IFACE: let lemma owned_kept : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g0 : cells t r) -> (g : cells t r) -> (m : a) -> unit
+// IFACE-SAME: requires owned g0 m && same_books g0 g
+*)

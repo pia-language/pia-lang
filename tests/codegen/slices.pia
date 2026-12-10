@@ -27,7 +27,7 @@ let fill_middle (xs : out mutable [u8; 8]) (v : u8) : unit = fill (xs.[2 .. 6]) 
 (* A slice of a slice: elements [a + 1, b - 1) of xs. *)
 let fill_inner (xs : out mutable [u8]) (a : usize) (b : usize) (v : u8) : unit
 =
-  let outer = xs.[a .. b] in fill (outer.[1 .. b - a - 1]) v
+  let outer : mutable = xs.[a .. b] in fill (outer.[1 .. b - a - 1]) v
 
 let first_of (xs : [u16]) (a : usize) (b : usize) : u16
 = let v = xs.[a .. b] in v.[0]

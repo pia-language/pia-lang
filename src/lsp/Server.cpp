@@ -814,8 +814,18 @@ private:
 } // namespace
 
 int serve(std::istream &in, std::ostream &out, ServerOptions options) {
-  Server server(in, out, std::move(options));
-  return server.run();
+  // Every read on a stream flushes the stream tied to it, and std::cin is tied
+  // to std::cout. That flush runs on the reading thread without outMutex_, so
+  // it raced the proof worker's writes and sent half a header twice (#1184).
+  // writeMessage flushes each whole message itself, so the tie only does harm.
+  std::ostream *tied = in.tie(nullptr);
+  int code;
+  {
+    Server server(in, out, std::move(options));
+    code = server.run();
+  }
+  in.tie(tied);
+  return code;
 }
 
 } // namespace pia::lsp

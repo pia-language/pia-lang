@@ -1,0 +1,12 @@
+(* #1177: once spec state is erased, a quantifier that only fed it is
+   dead together with the ops in its body. Erasing them must not read the
+   body after the quantifier freed it. The spec parameter `v` is what
+   leaves both the quantifier and its body unused; a record's spec field
+   does the same. *)
+let spec linked (xs : [u64]) (spec v : [u64]) : bool =
+  len v = 4 && (forall (j in 0 .. len xs). xs.[j] = v.[0])
+
+let rows = type { xs : [u64]; spec v : [u64] }
+
+let spec rows_linked (r : rows) : bool =
+  len r.v = 4 && (forall (j in 0 .. len r.xs). r.xs.[j] = r.v.[0])
