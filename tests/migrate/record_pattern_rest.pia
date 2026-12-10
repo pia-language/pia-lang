@@ -27,10 +27,24 @@ let two (p : point) : u8
   ensures result = p.y
 = match p with | { x = a; y = b; } -> b
 
-(* Expected: the first and third patterns, not the second.
+let ghost = type { a : u32; spec s : int }
+
+let named (g : ghost) : u32
+  ensures result = g.a
+= match g with | { a = y; s = _ } -> y
+
+let unnamed (g : ghost) : u32
+  ensures result = g.a
+= match g with | { a = y } -> y
+
+(* Expected: the first and third patterns, not the second, and neither of
+   the patterns on `ghost`: a pattern may name a spec field or leave it out
+   (#1181).
 // CHECK: old.pia:20:18: [record-pattern-rest] a record pattern names every field, or ends with '; _' to leave the rest, since ADR 0112; this one may leave some (piac migrate rewrites it)
 // CHECK-NOT: old.pia:24
 // CHECK: old.pia:28:18: [record-pattern-rest]
+// CHECK-NOT: old.pia:34
+// CHECK-NOT: old.pia:38
 // REJECTED: error: this pattern does not name the field 'y' of point
 // NONE-NOT: {{.}}
 // PROVED: 0 failed
