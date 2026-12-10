@@ -916,7 +916,7 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   auto stores = [&]() {
     std::string s;
     for (const std::string &d : dynamic)
-      s += d + ".[0] <- " + kInitPrefix + d + "; ";
+      s.append(d).append(".[0] <- ").append(kInitPrefix).append(d).append("; ");
     return s;
   };
   auto setupCall = [&]() {
@@ -1107,14 +1107,25 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       std::string text = "(let __pia_status = __pia_launch_main in (" +
                          ownDrops() + dropsBefore(order.size()) +
                          "__pia_status))";
-      if (ownInit)
-        text =
-            "(" + stores() +
-            afterStores(text, "(" + dropsBefore(order.size()) + failed + ")") +
-            ")";
-      for (size_t i = order.size(); i-- > 0;)
-        text = "if " + order[i] + "." + syntax::kModuleInitName +
-               " <> 0 then (" + dropsBefore(i) + failed + ") else " + text;
+      if (ownInit) {
+        std::string onFail = "(";
+        onFail.append(dropsBefore(order.size())).append(failed).append(")");
+        std::string wrapped = "(";
+        wrapped.append(stores()).append(afterStores(text, onFail)).append(")");
+        text = std::move(wrapped);
+      }
+      for (size_t i = order.size(); i-- > 0;) {
+        std::string guard = "if ";
+        guard.append(order[i])
+            .append(".")
+            .append(syntax::kModuleInitName)
+            .append(" <> 0 then (")
+            .append(dropsBefore(i))
+            .append(failed)
+            .append(") else ")
+            .append(text);
+        text = std::move(guard);
+      }
       if (NodePtr launched = parseExpr(text, at)) {
         replaceName(launched, "__pia_launch_main", body);
         body = std::move(launched);

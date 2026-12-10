@@ -473,8 +473,8 @@ ModuleInit moduleInit(const Node &resolved,
     namesIn(*value, used);
     for (const std::string &n : used) {
       std::set<std::string> mods;
-      std::string what =
-          "the initial value of '" + state + "' calls '" + n + "'";
+      std::string what = "the initial value of '";
+      what.append(state).append("' calls '").append(n).append("'");
       if (auto m = marks.find(n); m != marks.end())
         mods.insert(m->second.begin(), m->second.end());
       if (needs.count(n)) {
