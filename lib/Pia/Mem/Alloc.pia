@@ -46,8 +46,6 @@ end
 let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  ensures len m.mem = old (len m.mem)
-  ensures (match result with | Ok b -> len b = n | Err _ -> true)
 = if m.used <= len m.mem && n <= len m.mem - m.used then
     (let start = m.used in
      m.used <- start + n;

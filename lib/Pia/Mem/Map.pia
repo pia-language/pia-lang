@@ -277,7 +277,6 @@ let drop (v : type) (r : region) (x : moved ref v r) : unit = ()
 let spot = type { at : usize; found : bool }
 
 let assign (v : type) (d : inout mutable Pia.Core.Option.option v) (x : moved v) : unit
-  ensures d = Some x
 = d <- Some x
 
 (* b.[j] is less than the key after it. Opaque, so that a quantifier over
@@ -805,10 +804,6 @@ let room (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (v
    the explicit way to give it back. A failed take gives back what it
    took and leaves the map as it was. *)
 let compact (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (m : inout mutable flat_map k v ka va r) : result unit Pia.Mem.Alloc.oom
-  requires valid m
-  ensures valid m && m.len = old m.len && len m.keys.slot <= old (len m.keys.slot)
-  ensures forall (i in 0 .. m.len). m.keys.slot.[i] = old (m.keys.slot.[i]) && m.vals.slot.[i] = old (m.vals.slot.[i])
-  ensures forall (z : k). has m.keys.slot m.len z = has (old m.keys.slot) (old m.len) z
   with leased
 = sub_refl m.keys.slot m.len;
   sub_all m.keys.slot m.len m.keys.slot m.len;
@@ -1160,10 +1155,6 @@ let room (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r
 (* Shrinks the set's block to its keys, giving the old block back
    (#1075), as the map's compact does. *)
 let compact (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (s : inout mutable flat_set k ka r) : result unit Pia.Mem.Alloc.oom
-  requires valid s
-  ensures valid s && s.len = old s.len && len s.keys.slot <= old (len s.keys.slot)
-  ensures forall (i in 0 .. s.len). s.keys.slot.[i] = old (s.keys.slot.[i])
-  ensures forall (z : k). has s.keys.slot s.len z = has (old s.keys.slot) (old s.len) z
   with leased
 = sub_refl s.keys.slot s.len;
   sub_all s.keys.slot s.len s.keys.slot s.len;

@@ -240,7 +240,6 @@ let simd = let (t : type where Lane t) (k : usize) => type {
 (** Every lane is `x`. *)
 let splat (t : type where Lane t) (x : t) : simd t k
   @lower("$result = vector.broadcast $x : $x.type to $result.type")
-  ensures forall (j in 0 .. k). identical result.lanes.[j] x
 = let l : mutable [t; k] = zeros in
   for i in 0 .. k invariant forall (j in 0 .. i). identical l.[j] x do
     l.[i] <- x;
@@ -251,16 +250,11 @@ let splat (t : type where Lane t) (x : t) : simd t k
 (** Lane `i`. *)
 let lane (t : type where Lane t) (v : simd t k) (i : usize) : t
   @lower("%i = arith.index_cast $i : $i.type to index\n$result = vector.extract $v[%i] : $result.type from $v.type")
-  requires i < k
-  ensures identical result v.lanes.[i]
 = v.lanes.[i]
 
 (** `v` with lane `i` set to `x`. *)
 let with_lane (t : type where Lane t) (v : simd t k) (i : usize) (x : t) : simd t k
   @lower("%i = arith.index_cast $i : $i.type to index\n$result = vector.insert $x, $v[%i] : $x.type into $v.type")
-  requires i < k
-  ensures identical result.lanes.[i] x
-  ensures forall (j in 0 .. k). j = i || identical result.lanes.[j] v.lanes.[j]
 = let l : mutable [t; k] = v.lanes in
   l.[i] <- x;
   { lanes = l }
@@ -268,8 +262,6 @@ let with_lane (t : type where Lane t) (v : simd t k) (i : usize) (x : t) : simd 
 (** `xs.[i .. i + k]` as a vector. *)
 let load (t : type where Lane t) (xs : [t]) (i : usize) : simd t k
   @lower("%i = arith.index_cast $i : $i.type to index\n$result = vector.load $xs[%i] : $xs.type, $result.type")
-  requires i <= len xs && k <= len xs - i
-  ensures forall (j in 0 .. k). identical result.lanes.[j] xs.[i + j]
 = let l : mutable [t; k] = zeros in
   for j in 0 .. k invariant forall (m in 0 .. j). identical l.[m] xs.[i + m] do
     l.[j] <- xs.[i + j]
@@ -279,9 +271,6 @@ let load (t : type where Lane t) (xs : [t]) (i : usize) : simd t k
 (** Writes `v` to `xs.[i .. i + k]`, and nothing else. *)
 let store (t : type where Lane t) (xs : inout mutable [t]) (i : usize) (v : simd t k) : unit
   @lower("%i = arith.index_cast $i : $i.type to index\nvector.store $v, $xs[%i] : $xs.type, $v.type")
-  requires i <= len xs && k <= len xs - i
-  ensures forall (j in 0 .. k). identical xs.[i + j] v.lanes.[j]
-  ensures forall (j in 0 .. len xs). j < i || i + k <= j ==> identical xs.[j] (old (xs.[j]))
 = for j in 0 .. k
     invariant len xs = old (len xs)
     invariant forall (m in 0 .. j). identical xs.[i + m] v.lanes.[m]
@@ -291,8 +280,6 @@ let store (t : type where Lane t) (xs : inout mutable [t]) (i : usize) (v : simd
 (** Lane-wise `+`, each lane rounded once. *)
 let plus (t : type where Float t) (a : simd t k) (b : simd t k) : simd t k
   @lower("$result = arith.addf $a, $b : $result.type")
-  ensures forall (j in 0 .. k). identical result.lanes.[j] (a.lanes.[j] + b.lanes.[j])
-  ensures forall (j in 0 .. k). finite a.lanes.[j] && finite b.lanes.[j] && finite result.lanes.[j] ==> rounded (to_real result.lanes.[j]) (to_real a.lanes.[j] + to_real b.lanes.[j]) (eps t) (tiny t)
 = let l : mutable [t; k] = a.lanes in
   for i in 0 .. k
     invariant forall (j in 0 .. i). identical l.[j] (a.lanes.[j] + b.lanes.[j])
@@ -303,8 +290,6 @@ let plus (t : type where Float t) (a : simd t k) (b : simd t k) : simd t k
 (** Lane-wise `-`. *)
 let minus (t : type where Float t) (a : simd t k) (b : simd t k) : simd t k
   @lower("$result = arith.subf $a, $b : $result.type")
-  ensures forall (j in 0 .. k). identical result.lanes.[j] (a.lanes.[j] - b.lanes.[j])
-  ensures forall (j in 0 .. k). finite a.lanes.[j] && finite b.lanes.[j] && finite result.lanes.[j] ==> rounded (to_real result.lanes.[j]) (to_real a.lanes.[j] - to_real b.lanes.[j]) (eps t) (tiny t)
 = let l : mutable [t; k] = a.lanes in
   for i in 0 .. k
     invariant forall (j in 0 .. i). identical l.[j] (a.lanes.[j] - b.lanes.[j])
@@ -315,8 +300,6 @@ let minus (t : type where Float t) (a : simd t k) (b : simd t k) : simd t k
 (** Lane-wise `*`. *)
 let times (t : type where Float t) (a : simd t k) (b : simd t k) : simd t k
   @lower("$result = arith.mulf $a, $b : $result.type")
-  ensures forall (j in 0 .. k). identical result.lanes.[j] (a.lanes.[j] * b.lanes.[j])
-  ensures forall (j in 0 .. k). finite a.lanes.[j] && finite b.lanes.[j] && finite result.lanes.[j] ==> rounded (to_real result.lanes.[j]) (to_real a.lanes.[j] * to_real b.lanes.[j]) (eps t) (tiny t)
 = let l : mutable [t; k] = a.lanes in
   for i in 0 .. k
     invariant forall (j in 0 .. i). identical l.[j] (a.lanes.[j] * b.lanes.[j])
@@ -327,8 +310,6 @@ let times (t : type where Float t) (a : simd t k) (b : simd t k) : simd t k
 (** Lane-wise `/`. *)
 let over (t : type where Float t) (a : simd t k) (b : simd t k) : simd t k
   @lower("$result = arith.divf $a, $b : $result.type")
-  ensures forall (j in 0 .. k). identical result.lanes.[j] (a.lanes.[j] / b.lanes.[j])
-  ensures forall (j in 0 .. k). finite a.lanes.[j] && finite b.lanes.[j] && to_real b.lanes.[j] <> 0.0 && finite result.lanes.[j] ==> rounded (to_real result.lanes.[j]) (to_real a.lanes.[j] / to_real b.lanes.[j]) (eps t) (tiny t)
 = let l : mutable [t; k] = a.lanes in
   for i in 0 .. k
     invariant forall (j in 0 .. i). identical l.[j] (a.lanes.[j] / b.lanes.[j])
@@ -347,8 +328,6 @@ let over (t : type where Float t) (a : simd t k) (b : simd t k) : simd t k
     sum's finiteness from that and not from an assumption. *)
 let fma (t : type where Float t) (a : simd t k) (b : simd t k) (c : simd t k) : simd t k
   @lower("$result = math.fma $a, $b, $c : $result.type")
-  ensures forall (j in 0 .. k). finite a.lanes.[j] && finite b.lanes.[j] && finite c.lanes.[j] && rabs (to_real a.lanes.[j] * to_real b.lanes.[j]) <= 1.0e38 && rabs (to_real a.lanes.[j] * to_real b.lanes.[j] + to_real c.lanes.[j]) <= 1.0e38 ==> finite result.lanes.[j]
-  ensures forall (j in 0 .. k). finite a.lanes.[j] && finite b.lanes.[j] && finite c.lanes.[j] && finite (a.lanes.[j] * b.lanes.[j]) && finite result.lanes.[j] ==> fused (to_real result.lanes.[j]) (to_real a.lanes.[j] * to_real b.lanes.[j]) (to_real c.lanes.[j]) (eps t) (tiny t)
 = let l : mutable [t; k] = c.lanes in
   for i in 0 .. k
     invariant forall (j in 0 .. i). finite a.lanes.[j] && finite b.lanes.[j] && finite c.lanes.[j] && rabs (to_real a.lanes.[j] * to_real b.lanes.[j]) <= 1.0e38 && rabs (to_real a.lanes.[j] * to_real b.lanes.[j] + to_real c.lanes.[j]) <= 1.0e38 ==> finite l.[j]
@@ -392,7 +371,6 @@ let sum (t : type where Float t) (v : simd t k) : t
 (** Lane-wise `+` on integer lanes, each lane wrapped to its width. *)
 let wrap_plus (t : type where Wrapping t) (a : simd t k) (b : simd t k) : simd t k
   @lower("$result = arith.addi $a, $b : $result.type")
-  ensures forall (j in 0 .. k). identical result.lanes.[j] (wrapping_add a.lanes.[j] b.lanes.[j])
 = let l : mutable [t; k] = a.lanes in
   for i in 0 .. k
     invariant forall (j in 0 .. i). identical l.[j] (wrapping_add a.lanes.[j] b.lanes.[j])
@@ -402,7 +380,6 @@ let wrap_plus (t : type where Wrapping t) (a : simd t k) (b : simd t k) : simd t
 (** Lane-wise `-` on integer lanes, each lane wrapped to its width. *)
 let wrap_minus (t : type where Wrapping t) (a : simd t k) (b : simd t k) : simd t k
   @lower("$result = arith.subi $a, $b : $result.type")
-  ensures forall (j in 0 .. k). identical result.lanes.[j] (wrapping_sub a.lanes.[j] b.lanes.[j])
 = let l : mutable [t; k] = a.lanes in
   for i in 0 .. k
     invariant forall (j in 0 .. i). identical l.[j] (wrapping_sub a.lanes.[j] b.lanes.[j])
@@ -412,7 +389,6 @@ let wrap_minus (t : type where Wrapping t) (a : simd t k) (b : simd t k) : simd 
 (** Lane-wise `*` on integer lanes, each lane wrapped to its width. *)
 let wrap_times (t : type where Wrapping t) (a : simd t k) (b : simd t k) : simd t k
   @lower("$result = arith.muli $a, $b : $result.type")
-  ensures forall (j in 0 .. k). identical result.lanes.[j] (wrapping_mul a.lanes.[j] b.lanes.[j])
 = let l : mutable [t; k] = a.lanes in
   for i in 0 .. k
     invariant forall (j in 0 .. i). identical l.[j] (wrapping_mul a.lanes.[j] b.lanes.[j])

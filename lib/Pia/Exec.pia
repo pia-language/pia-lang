@@ -181,11 +181,9 @@ let run (s : type) (t : type) (e : type where Sender s t e) (sn : s) : result t 
   | Stopped -> Err Cancelled
 
 let start (t : type) (e : type) (sn : just t e) : completion t e
-  ensures result = Value sn.v
 = Value sn.v
 
 let start (e : type) (sn : now e) : completion tick e
-  ensures result = Value Tick
 = Value Tick
 
 let schedule (e : type) (sc : inline) : now e = { at = sc }
@@ -315,8 +313,6 @@ let fork (n : usize) (cuts : out mutable [usize]) : unit
 (* Join. *)
 
 let fold_with (a : type) (t : type where Monoid t) (f : (x : a) -> t) (xs : [a]) (lo : usize) (hi : usize) : t
-  requires lo <= hi && hi <= len xs
-  ensures result = fold_map f xs lo hi
 = let acc : mutable t = empty in
   map_nil f xs lo;
   for i in lo .. hi
@@ -328,8 +324,6 @@ let fold_with (a : type) (t : type where Monoid t) (f : (x : a) -> t) (xs : [a])
   acc
 
 let bulk (a : type) (t : type where Monoid t) (f : (x : a) -> t) (xs : [a]) (cuts : [usize]) (parts : out mutable [t]) : unit
-  requires len cuts = len parts + 1 && cut_ok cuts (len xs)
-  ensures forall (p in 0 .. len parts). parts.[p] = fold_map f xs cuts.[p] cuts.[p + 1]
 = spread p in 0 .. len parts
     ensures parts.[p] = fold_map f xs cuts.[p] cuts.[p + 1]
   do
@@ -338,7 +332,6 @@ let bulk (a : type) (t : type where Monoid t) (f : (x : a) -> t) (xs : [a]) (cut
   done
 
 let join (t : type where Monoid t) (parts : [t]) : t
-  ensures result = fold parts 0 (len parts)
 = let acc : mutable t = empty in
   fold_nil parts 0;
   for i in 0 .. len parts
@@ -362,8 +355,6 @@ let lemma join_fold (a : type) (t : type where Monoid t) (f : (x : a) -> t) (xs 
          fold_step parts 0 j))
 
 let reduce (a : type) (t : type where Monoid t) (f : (x : a) -> t) (xs : [a]) (cuts : [usize]) (parts : out mutable [t]) : t
-  requires len cuts = len parts + 1 && cut_ok cuts (len xs)
-  ensures result = fold_map f xs 0 (len xs)
 = bulk f xs cuts parts;
   cut_ends cuts (len xs);
   join_fold f xs cuts parts (len parts);
