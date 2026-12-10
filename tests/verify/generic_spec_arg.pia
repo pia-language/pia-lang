@@ -1,0 +1,23 @@
+(* A spec parameter whose type is a type parameter passes to a generic
+   callee's spec parameter when the callee's type argument is deduced
+   (#1215). The argument is made early to deduce the type argument, and was
+   made as code, so reading the spec parameter was refused; it is
+   specification there too, as when the type argument is written
+   (ADR 0058).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let f (a : type) (spec m : a) (x : u32) : u32
+  ensures result = x
+= x
+
+let g (a : type) (spec m : a) (n : u32) : u32
+  ensures result = n
+= f m n
+
+let h (a : type) (spec m : a) (n : u32) : u32
+  ensures result = n
+= f<a = a> m n
+
+(* CHECK: 3 proved, 0 failed
+*)

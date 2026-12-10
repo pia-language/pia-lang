@@ -7581,9 +7581,13 @@ bool selects(const std::string &spec, const std::string &where,
   }
   if (s.contains(':'))
     return where == spec || llvm::StringRef(where).starts_with(spec + ":");
+  // A generic's goals are proved once, in `definition of <name>` over its
+  // type parameters' sorts, so its name selects that proof (#1216).
+  llvm::StringRef name(function);
+  name.consume_front("definition of ");
   // An overload's symbol is its name and parameter types, as `sqrt(f32)`;
   // its plain name selects every overload, and the symbol only that one.
-  return function == spec || llvm::StringRef(function).starts_with(spec + "(");
+  return name == s || name.starts_with(spec + "(");
 }
 
 bool isContractGoal(contract::ObligationKind kind) {
@@ -8941,10 +8945,18 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         if (o.status != Status::Proved)
           held[g.getValue().str()] = false;
     }
+    // A proof that --verify-only left goals of is not held, but it did not
+    // fail either: a proof that relies on it is checked against its
+    // contract, as a call of an unselected function is (#1216).
+    std::set<std::string> unchecked;
     for (Operation *op : partial)
       if (auto f = op->getParentOfType<mlir::func::FuncOp>())
-        if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
-          held[g.getValue().str()] = false;
+        if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof")) {
+          auto [it, fresh] = held.try_emplace(g.getValue().str(), false);
+          if (fresh || it->second)
+            unchecked.insert(g.getValue().str());
+          it->second = false;
+        }
     // A specialisation at a proof's stand-ins of a function proved once,
     // `pia.proved_by`, is not proved again: the proof holds only if that
     // one does, to a fixpoint along the chain of calls.
@@ -8959,7 +8971,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         auto own = held.find(g.getValue().str());
         if (own == held.end() || !own->second)
           continue;
-        if (dep != held.end() && dep->second)
+        if (dep != held.end() && (dep->second || unchecked.count(dep->first)))
           continue;
         own->second = false;
         changed = true;

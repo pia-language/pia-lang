@@ -1,0 +1,18 @@
+(* `--verify-only=<name>` selects a generic function's goals, which are
+   proved once over its type parameters' sorts in `definition of <name>`,
+   as it selects a non-generic function's (#1216).
+// RUN: piac --verify --no-lint --verify-only=g %s | FileCheck %s
+*)
+
+let f (a : type) (spec m : a) (x : u32) : u32
+  ensures result = x
+= x
+
+let g (a : type) (spec m : a) (n : u32) : u32
+  ensures result = n
+= f<a = a> m n
+
+(* CHECK: :12:3: proved: the postcondition holds [generic]
+   CHECK-NOT: not proved generically
+   CHECK: 1 proved, 0 failed
+*)

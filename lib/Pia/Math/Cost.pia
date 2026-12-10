@@ -1,0 +1,59 @@
+(* Pia.Math.Cost: the arithmetic of cost bounds that grow with the work a
+   key does (ADR 0062, amendment "key weights"). A counter saturates at the
+   largest usize, so bounds add with `sadd`, which saturates too. `scan n w`
+   is what n steps of 1 + w each spend: a probe that compares n keys whose
+   `same` costs at most w each. `sadd` is a plain definition, linear and
+   cheap; `scan` is @opaque so that an importer's goals
+   stay linear; they move through it by `scan_step` (one more step) and
+   `scan_mono` (more steps cost no less), never by its definition. *)
+module Pia.Math.Cost : Scan
+
+interface Scan = sig
+  let spec sadd : (a : usize) -> (b : usize) -> usize
+  let spec scan : (n : usize) -> (w : usize) -> usize
+  let lemma sadd_grows : (a : usize) -> (b : usize) -> unit
+    ensures a <= sadd a b
+  let lemma scan_zero : (w : usize) -> unit
+    ensures scan 0 w = 0
+  let lemma scan_step : (n : usize) -> (w : usize) -> unit
+    requires n < 18446744073709551615
+    ensures scan (n + 1) w = sadd (scan n w) (sadd 1 w)
+  let lemma scan_mono : (i : usize) -> (n : usize) -> (w : usize) -> unit
+    requires i <= n
+    ensures scan i w <= scan n w
+  let lemma scan_out : (i : usize) -> (n : usize) -> (w : usize) -> unit
+    requires i <= n
+    ensures scan i w <= scan n w
+    ensures i < n ==> sadd (scan i w) (sadd 1 w) <= scan n w
+end
+
+(* a + b, or the largest usize when that overflows: how counters add. *)
+let spec sadd (a : usize) (b : usize) : usize
+= if a <= 18446744073709551615 - b then a + b else 18446744073709551615
+
+(* n steps of 1 + w each, saturating. *)
+let spec scan (n : usize) (w : usize) : usize @opaque
+  decreases n
+= if n = 0 then 0 else sadd (scan (n - 1) w) (sadd 1 w)
+
+let lemma scan_zero (w : usize) : unit
+  with scan
+= ()
+
+let lemma scan_step (n : usize) (w : usize) : unit
+  with scan
+= ()
+
+let lemma sadd_grows (a : usize) (b : usize) : unit
+= ()
+
+let lemma scan_mono (i : usize) (n : usize) (w : usize) : unit
+  decreases n - i
+= if i = n then ()
+  else (scan_step (n - 1) w; sadd_grows (scan (n - 1) w) (sadd 1 w); scan_mono i (n - 1) w)
+
+(* What a walk that stops at step i of at most n has spent, in all: the
+   steps so far, and one more when it stopped on a step it took. *)
+let lemma scan_out (i : usize) (n : usize) (w : usize) : unit
+= scan_mono i n w;
+  if i < n then (scan_step i w; scan_mono (i + 1) n w) else ()

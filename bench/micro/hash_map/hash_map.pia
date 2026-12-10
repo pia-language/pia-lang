@@ -22,6 +22,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.HashMap.HashMaps
+import Pia.Math.Cost.Scan
 
 interface Api @abi(c) = sig
   let mb_insert : (n : int{1..10000000}) -> (iters : int{1..1000000000}) -> u64
@@ -58,13 +59,13 @@ let key (i : int{0..20000000}) : u32
    and is not presized. *)
 let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (Pia.Mem.HashMap.flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r)) Pia.Mem.Alloc.oom
   ensures (match result with | Ok m -> Pia.Mem.HashMap.valid m | Err _ -> true)
-= match Pia.Mem.Heap.make sp 0 4096 1024 256 16 with
+= match Pia.Mem.Heap.make sp 4096 1024 256 16 with
   | Err e -> Err e
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 1 4096 1024 256 16 with
+  match Pia.Mem.Heap.make sp 4096 1024 256 16 with
   | Err e -> (Pia.Mem.Heap.close hk; Err e)
   | Ok hv ->
-  match Pia.Mem.Heap.make sp 2 4096 1024 256 16 with
+  match Pia.Mem.Heap.make sp 4096 1024 256 16 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
   | Ok hg ->
   let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in

@@ -160,9 +160,8 @@ let hash_all (t : type where Hash t) (xs : [t]) : u64
   h
 
 (* @derive(hash): for a distinct type, `let length = type u32
-   @derive(hash)` (ADR 0064, sections 4 and 6), `weight` (6: the call of the
-   integer's hash and the 2 it makes at most, ADR 0062, counted twice
-   while #1202 charges the call in `hash`'s `ensures` too), `same` and
+   @derive(hash)` (ADR 0064, sections 4 and 6), `weight` (3: the call of the
+   integer's hash and the 2 it makes at most, ADR 0062), `same` and
    `hash` on the value it wraps, which meet the concept Hash, so `hash_all<length>`
    works; the laws are proved at each instance (ADR 0034). `hash` is the
    underlying type's, called by its full path, so a length hashes as the
@@ -181,6 +180,6 @@ let meta derive_hash (t : type_decl) : list =
     if hashed then true
     else fail (concat "@derive(hash): '" (concat (name t) "' wraps a type with no hash in Pia.Core.Hash; it hashes u8, u16, u32, u64, i8, i16, i32 and i64")) in
   let h = "Pia.Core.Hash.hash" in
-  [ `( let weight ($!a : $t) : usize = 6 );
+  [ `( let weight ($!a : $t) : usize = 3 );
     `( let same ($!a : $t) ($!b : $t) : bool ensures $!result <==> $!a.$f = $!b.$f = $!a.$f = $!b.$f );
     `( let hash ($!a : $t) : u64 ensures $!result = $h $!a.$f = $h $!a.$f ) ]

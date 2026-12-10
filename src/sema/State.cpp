@@ -1072,17 +1072,19 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       call->add(makeNode(NodeKind::Name, at, st));
     const Node &ps = *w->kids[0];
     bool unit = ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit;
-    // A region parameter is not passed: callers never name a region, which
-    // the region pass erases and deduces from the arguments (#1200).
-    auto isRegion = [](const Node &p) {
-      const Node *a = p.kids.empty() ? nullptr : p.kids[0].get();
-      return p.kind == NodeKind::Param && a && a->kind == NodeKind::Annot &&
-             a->kids.size() > 1 && a->kids[1]->kind == NodeKind::TypeName &&
-             a->kids[1]->text == "region";
+    // Type and region parameters are deduced at the call, not passed
+    // (#1200).
+    auto deduced = [](const Node &p) {
+      if (p.kind != NodeKind::Param || p.kids.empty() ||
+          p.kids[0]->kind != NodeKind::Annot || p.kids[0]->kids.size() < 2)
+        return false;
+      const Node &t = *p.kids[0]->kids[1];
+      return t.kind == NodeKind::TypeKind ||
+             (t.kind == NodeKind::TypeName && t.text == "region");
     };
     if (!unit)
       for (const NodePtr &p : ps.kids)
-        if (!isRegion(*p))
+        if (!deduced(*p))
           call->add(makeNode(NodeKind::Name, p->loc, p->text));
     // A function that takes nothing is called by its bare name.
     NodePtr body =

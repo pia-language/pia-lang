@@ -649,6 +649,7 @@ pia_library(
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
         "//lib/Pia/Sys:pages",
     ],
 )
@@ -665,6 +666,7 @@ pia_library(
         ":alloc",
         ":blocks",
         ":hash_map",
+        "//lib/Pia/Math:cost",
         ":heap",
         ":map",
         ":nodes",

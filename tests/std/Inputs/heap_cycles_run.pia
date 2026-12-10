@@ -29,7 +29,7 @@ let lent (r : region) (h : inout mutable H.heap r) (n : usize) : int{0..1}
 (* One heap, made, used in every tier and closed: 1 when it was made and
    lent all four blocks. *)
 let once (r : region) (s : borrowed inout mutable G.space r) : int{0..1}
-= match H.make s 0 1 1 1 1 with
+= match H.make s 1 1 1 1 with
   | Err _ -> 0
   | Ok h0 ->
     let h : mutable H.heap = h0 in

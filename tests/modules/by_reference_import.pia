@@ -1,0 +1,48 @@
+(* Calls Stats.Tally's exports, which take a record of eleven fields
+   `inout`, through loops and branches (#1153). Built with optimisation,
+   each call goes to the export's by-reference entry: the record stays in
+   one block of this function's frame, and the call passes its address.
+   by_reference_import_test.c runs `run` against the same program in C.
+   Built without optimisation, the calls go to the by-value entries, which
+   every export keeps, and the exporter makes its by-reference entries at
+   every level, so either build links with either.
+// RUN: piac --emit=interface -o %t %S/Inputs/stats_tally.pia
+// RUN: piac --emit=llvm -O2 --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=llvm -O0 --no-lint --iface-path=%t %s | FileCheck %s --check-prefix=O0
+// RUN: piac --emit=llvm -O0 --no-lint %S/Inputs/stats_tally.pia | FileCheck %s --check-prefix=LIB
+// CHECK: declare void @"__pia$Stats$Tally$count$ref"(i32, ptr noalias nonnull align 8 dereferenceable(88))
+// CHECK: declare i32 @"__pia$Stats$Tally$bump"(i32)
+// CHECK: call void @"__pia$Stats$Tally$count$ref"(i32 {{.*}}, ptr
+// CHECK: call void @"__pia$Stats$Tally$deep$ref"(i32 {{.*}}, i8 5, ptr
+// O0: call { i64, i64, i64, i32, i1, i8, i64, i64, i64, i64, i64 } @"__pia$Stats$Tally$count"(
+// O0-NOT: $ref
+// LIB: define {{.*}} @"__pia$Stats$Tally$deep"(
+// LIB: call void @"__pia$Stats$Tally$deep$ref"(
+// LIB: define void @"__pia$Stats$Tally$deep$ref"(i32 %0, i8 %1, ptr noalias nonnull align 8 dereferenceable(88) %2)
+// LIB: call void @"__pia$Stats$Tally$deep$ref"(i32 {{.*}}, i8 {{.*}}, ptr %2)
+// LIB: define {{.*}} @"__pia$Stats$Tally$bump"(
+// LIB-NOT: bump$ref
+*)
+module Stats.Use : C
+
+import Stats.Tally.Ops
+
+interface C @abi(c) = sig
+  let run : (x : u32) -> (n : u8) -> u64
+end
+
+let fill (t : inout mutable Stats.Tally.tally) (x : u32) (n : u8) : unit
+= for i in 0 .. n do
+    let v : u32 = x ^ i in
+    Stats.Tally.count t v;
+    if v % 3 = 0 then Stats.Tally.count t (v / 3) else ()
+  done
+
+let run (x : u32) (n : u8) : u64
+= let t : mutable Stats.Tally.tally = { sum = 0; odd = 0; even = 0; last = 0; seen = false; small = 0; a = 1; b = 2; c = 3; d = 4; e = 5 } in
+  fill t x n;
+  Stats.Tally.deep t x 5;
+  let y = Stats.Tally.bump x in
+  Stats.Tally.count t y;
+  let flag : u64 = if t.seen then 1000000 else 0 in
+  t.sum +| t.odd +| t.odd +| t.even +| t.last +| flag +| t.small +| t.a +| t.e
