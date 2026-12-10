@@ -107,7 +107,7 @@ Check each of these, and say in the ADR how it holds:
 | [0089](0089-shared-loop-invariants.md) | Loop invariants every iteration of a spread shares at a collective | Proposed |
 | [0090](0090-shape-generic-linalg-through-theories-and-metaprograms.md) | Pia.Linalg is a theory of shape-generic ops, written by metaprograms and proved once for every shape | Proposed |
 | [0091](0091-models-as-pipelines-of-layers-over-tile-theories.md) | Models are pipelines of layers, built on a family of theories from scalars to tiles | Accepted |
-| [0092](0092-maps-and-sets.md) | Maps and sets are one family over shared concepts, chosen by words in brackets, with a B-tree as the default | Proposed |
+| [0092](0092-maps-and-sets.md) | Maps and sets are one family over shared concepts, chosen by words in brackets, with a B-tree as the default | Proposed; amended by 0125: the hash map's layout follows its key's and value's traits |
 | [0093](0093-theory-case-spaces-covering-arrays-and-sampling.md) | Generated tests: run cases check their contracts at run time; theories give case spaces; rows are covered n-wise and sampled from a seed | Proposed |
 | [0094](0094-a-tutorial-site-that-proves-and-runs-in-the-browser.md) | A tutorial site that proves and runs every example in the browser, over a wasm64 target | Accepted |
 | [0095](0095-ui-components-laid-out-by-the-pia-solver-in-wasm.md) | UI components whose layout is solved from their contracts, by the Pia solver running in wasm | Accepted |
@@ -140,3 +140,4 @@ Check each of these, and say in the ADR how it holds:
 | [0122](0122-a-prover-in-pia-is-a-ladder-of-engines-behind-one-proved-checker.md) | The prover in Pia is a ladder of small untrusted engines over one goal graph, trusted through one proved checker, with Z3 as the fallback; the goal survey and the goal graph come first as verifier speed work | Accepted |
 | [0123](0123-safety-summaries.md) | Every function has a safety summary: proved-by-default guarantees join its interface and hash, derived facts are used inside the module until the author accepts them, and lock order is the first unchecked guarantee to build | Accepted |
 | [0124](0124-type-of-and-modes-of.md) | `type of e` names an expression's type, `modes of e` its binding's modifiers, `contract of f` a function's contract and `shape of f` its bare arrow; none runs its operand | Accepted |
+| [0125](0125-hash-map-layout-from-key-value-and-target-traits.md) | A hash map lays out its table from its key's and value's traits and the target's cache line: entries inline up to a line, behind an index above it, a hash column for costly keys, one byte heap, every layout proved against one model | Accepted |
