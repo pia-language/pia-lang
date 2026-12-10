@@ -114,12 +114,21 @@ std::string recValue(const z3::expr &e) {
   return e.to_string();
 }
 
-// What is hashed for the proof cache: the query, and the strategy when
-// there is one, as the `check-sat-using` that asks for it.
-std::string keyed(const std::string &script, const std::string &strategy) {
-  if (strategy.empty())
-    return script;
-  return script + "(check-sat-using " + strategy + ")\n";
+// What is hashed for the proof cache: the query, the strategy when there
+// is one, as the `check-sat-using` that asks for it, and whether the
+// Presburger stage is offered the goal. One query can be asked both with
+// the stage and without it, as a spec function's goal asked again under its
+// guards is (#1189): the stage may prove it where Z3 is asked otherwise, so
+// each way keeps its own entry, and a cached goal reports the stage it
+// would without the cache.
+std::string keyed(const std::string &script, const std::string &strategy,
+                  bool presburgerStage) {
+  std::string out = script;
+  if (!strategy.empty())
+    out += "(check-sat-using " + strategy + ")\n";
+  if (presburgerStage)
+    out += "; presburger\n";
+  return out;
 }
 
 // The declarations and assertions of a query; the solver is asked for the
@@ -864,11 +873,15 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   // Keyed by the whole query, so a goal proved either way is cached.
   std::string key;
   if (!options.cacheDir.empty()) {
-    key = goalHash(keyed(*job.script, job.strategy), options.rlimit,
-                   options.signature);
+    key = goalHash(keyed(*job.script, job.strategy, q.presburgerStage),
+                   options.rlimit, options.signature);
     SolverCost cost, total;
     std::vector<std::string> core;
-    if (cacheLookup(options.cacheDir, key, cost, &core, nullptr, &total)) {
+    // An entry the Presburger stage wrote is for solveStaged, which looks
+    // it up before the search; here it would report the goal as Z3's.
+    bool byFpl = false;
+    if (cacheLookup(options.cacheDir, key, cost, &core, &byFpl, &total) &&
+        !byFpl) {
       js.cached = true;
       credit(total);
       out.proved = true;
@@ -1112,8 +1125,9 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     out.fallback = true;
     std::string fkey;
     if (!options.cacheDir.empty()) {
-      fkey = goalHash(keyed(*job.fallbackScript, job.strategy), options.rlimit,
-                      options.signature);
+      fkey = goalHash(keyed(*job.fallbackScript, job.strategy,
+                            /*presburgerStage=*/false),
+                      options.rlimit, options.signature);
       SolverCost cost, total;
       std::vector<std::string> core;
       if (cacheLookup(options.cacheDir, fkey, cost, &core, nullptr, &total)) {
@@ -1446,8 +1460,8 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
   // without the search, and one Z3 proved goes to Z3's own lookup.
   std::string key;
   if (!options.cacheDir.empty() && !options.presburgerCheck) {
-    key = goalHash(keyed(*job.script, job.strategy), options.rlimit,
-                   options.signature);
+    key = goalHash(keyed(*job.script, job.strategy, q.presburgerStage),
+                   options.rlimit, options.signature);
     SolverCost cost;
     bool byFpl = false;
     if (cacheLookup(options.cacheDir, key, cost, nullptr, &byFpl)) {

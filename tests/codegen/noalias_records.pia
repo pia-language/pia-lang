@@ -31,5 +31,5 @@ let run (x : borrowed mutable [i32]) (y : borrowed [i32]) : unit
   let a : cells = { n = 0; data = y } in
   add_into c a
 
-(* CHECK: define internal {{.*}} @add_into(i32 %0, ptr noalias %1, ptr noalias %2, i64 %3, i64 %4, i64 %5, i32 %6, ptr noalias %7, ptr noalias %8,
+(* CHECK: define internal {{.*}} @add_into(i32 %0, ptr noalias %1, i64 %2, i32 %3, ptr noalias %4, i64 %5)
 *)

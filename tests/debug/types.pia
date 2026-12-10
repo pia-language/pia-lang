@@ -64,7 +64,7 @@ let run (k : int{0..10}) : u16 =
 // CHECK-DAG: [[PAY:![0-9]+]] = !DIDerivedType(tag: DW_TAG_member, name: "Dot", baseType: [[POINT]], size: 32, offset: 16)
 // CHECK-DAG: [[SHAPE:![0-9]+]] = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "shape", size: 48, elements: [[SF:![0-9]+]])
 // CHECK-DAG: [[SF]] = !{[[TAG]], [[PAY]]}
-// CHECK-DAG: !DILocalVariable(name: "o", arg: 9, {{.*}}type: [[SHAPE]]{{[,)]}}
+// CHECK-DAG: !DILocalVariable(name: "o", arg: 6, {{.*}}type: [[SHAPE]]{{[,)]}}
 // A slice is its data pointer and length.
 // CHECK-DAG: [[SPTR:![0-9]+]] = !DIDerivedType(tag: DW_TAG_member, name: "ptr", baseType: {{![0-9]+}}, size: 64)
 // CHECK-DAG: [[SLEN:![0-9]+]] = !DIDerivedType(tag: DW_TAG_member, name: "len", baseType: {{![0-9]+}}, size: 64, offset: 64)
@@ -75,7 +75,7 @@ let run (k : int{0..10}) : u16 =
 // CHECK-DAG: [[ARR:![0-9]+]] = !DICompositeType(tag: DW_TAG_array_type, baseType: {{![0-9]+}}, size: 32, elements: [[SUB:![0-9]+]])
 // CHECK-DAG: [[SUB]] = !{[[SR:![0-9]+]]}
 // CHECK-DAG: [[SR]] = !DISubrange(count: 4)
-// CHECK-DAG: [[A:![0-9]+]] = !DILocalVariable(name: "a", arg: 12, {{.*}}type: [[ARR]]{{[,)]}}
+// CHECK-DAG: [[A:![0-9]+]] = !DILocalVariable(name: "a", arg: 9, {{.*}}type: [[ARR]]{{[,)]}}
 // CHECK-DAG: #dbg_declare(ptr {{%[0-9]+}}, [[A]], !DIExpression(DW_OP_deref)
 // A buffer of records is a buffer per field: a struct of each field's
 // data pointer, and a slice's one length after them.
@@ -89,7 +89,7 @@ let run (k : int{0..10}) : u16 =
 // CHECK-DAG: !DILocalVariable(name: "ps", arg: 1, {{.*}}line: 31, type: [[PTS]]{{[,)]}}
 // CHECK-DAG: [[PTS2:![0-9]+]] = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "[point; 2]", size: 128, elements: [[PTS2F:![0-9]+]])
 // CHECK-DAG: [[PTS2F]] = !{[[RX]], [[RY]]}
-// CHECK-DAG: !DILocalVariable(name: "qs", arg: 11, {{.*}}line: 31, type: [[PTS2]]{{[,)]}}
+// CHECK-DAG: !DILocalVariable(name: "qs", arg: 5, {{.*}}line: 31, type: [[PTS2]]{{[,)]}}
 // At -O0 a record's slot holds each field at its offset.
 // RUN: piac --emit=llvm --no-lint -g -O0 %s | FileCheck --check-prefix=SLOT %s
 // SLOT: define internal i16 @f(i16 range(i16 0, 1000) %0, i8 range(i8 -5, 6) %1,

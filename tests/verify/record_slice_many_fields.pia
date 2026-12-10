@@ -1,0 +1,24 @@
+(* A slice of records with 48 fields (#1191): the verifier grew its
+   length map while it copied a length out of it, so the copy read freed
+   memory and piac crashed now and then. Every goal proves.
+// RUN: piac --verify %s | FileCheck %s
+// CHECK: 4 proved, 0 failed, 0 skipped
+*)
+
+let r = type { f0 : u8; f1 : u8; f2 : u8; f3 : u8; f4 : u8; f5 : u8; f6 : u8; f7 : u8; f8 : u8; f9 : u8; f10 : u8; f11 : u8; f12 : u8; f13 : u8; f14 : u8; f15 : u8; f16 : u8; f17 : u8; f18 : u8; f19 : u8; f20 : u8; f21 : u8; f22 : u8; f23 : u8; f24 : u8; f25 : u8; f26 : u8; f27 : u8; f28 : u8; f29 : u8; f30 : u8; f31 : u8; f32 : u8; f33 : u8; f34 : u8; f35 : u8; f36 : u8; f37 : u8; f38 : u8; f39 : u8; f40 : u8; f41 : u8; f42 : u8; f43 : u8; f44 : u8; f45 : u8; f46 : u8; f47 : u8 }
+
+let g0 (xs : [r]) (i : usize) : u8
+  requires i < len xs
+= xs.[i].f47
+
+let g1 (xs : [r]) (i : usize) : u8
+  requires i < len xs
+= xs.[i].f47
+
+let g2 (xs : [r]) (i : usize) : u8
+  requires i < len xs
+= xs.[i].f47
+
+let g3 (xs : [r]) (i : usize) : u8
+  requires i < len xs
+= xs.[i].f47
