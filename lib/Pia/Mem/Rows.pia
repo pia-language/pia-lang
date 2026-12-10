@@ -980,7 +980,7 @@ let free (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g 
   shape x;
   owned_ready x m;
   match x with
-  | { dir = d; held = _; v = _ } -> give_leases m d
+  | { dir = d; _ } -> give_leases m d
 
 (* A fresh directory with no segment held is coupled. *)
 let lemma fresh_coupled (t : type) (r : region) (g : rows t r) : unit
