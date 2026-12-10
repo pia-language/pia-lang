@@ -44,6 +44,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace pia::irgen {
@@ -2533,6 +2534,10 @@ class Gen {
       return;
     if (!bindStates(item) || !bindInstances(item, entryInstances))
       return;
+    // The launch's own functions move each state with a drop out of its
+    // global once, at exit, as `drop s.[0]` (ADR 0033).
+    llvm::SaveAndRestore<bool> launch(
+        launchItem_, llvm::StringRef(item.flags).starts_with("module_init"));
     BoxOp box = boxOp(item);
     R body = closureUnpacks_.count(sig.name)
                  ? genClosureUnpack(bodyNode, sig, entry)
@@ -14348,7 +14353,7 @@ class Gen {
     if (!contract_ && !ghost_ && ownsSlices(elem))
       noteMoveOut(n, buf->value, *idx, v, elem);
     else if (!contract_ && !ghost_ && (isLinear(elem) || hasDrop(elem)) &&
-             !ownBufferField(buf->value))
+             !launchItem_ && !ownBufferField(buf->value))
       // Nothing marks such an element's slot empty, so a read as a value
       // would leave it in the buffer as well (#1210); only a borrow, which
       // `keepElement` makes of it, is allowed.
@@ -21319,6 +21324,9 @@ class Gen {
   // values: nothing can empty the slot left behind, so each is an error
   // unless the read turns out to be a borrow (#1210).
   std::map<const Node *, std::pair<syntax::SourceLoc, Type>> copiedOwner_;
+  // Generating one of the launch's functions, a module's init or its drop
+  // at exit, which moves each state out of its global (#1210).
+  bool launchItem_ = false;
   unsigned loopDepth_ = 0;
   // What each expression generated so far is borrowed from (#70).
   std::map<const Node *, std::vector<BindingPtr>> lent_;
