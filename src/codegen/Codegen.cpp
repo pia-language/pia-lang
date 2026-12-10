@@ -1259,7 +1259,8 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
     if (!type) return mlir::failure();
     Type elem = type.getElementType();
     auto fn = op->getParentOfType<mlir::func::FuncOp>();
-    if (!mlir::isa<mlir::IntegerType, mlir::FloatType>(elem) || !fn)
+    if (!mlir::isa<mlir::IntegerType, mlir::IndexType, mlir::FloatType>(elem) ||
+        !fn)
       return mlir::failure();
     Value storage;
     {
@@ -1268,9 +1269,13 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
       storage = make<mlir::memref::AllocaOp>(rw, loc, type);
     }
     // Zero is all bits clear for an integer and for a float (+0.0).
+    // An array of indices is a lowered array of slices' addresses or
+    // lengths (splitSliceBuffers): zero is an empty slice.
     mlir::TypedAttr zeroAttr =
         mlir::isa<mlir::FloatType>(elem)
             ? mlir::TypedAttr(rw.getFloatAttr(elem, 0.0))
+        : mlir::isa<mlir::IndexType>(elem)
+            ? mlir::TypedAttr(rw.getIndexAttr(0))
             : mlir::TypedAttr(rw.getIntegerAttr(elem, 0));
     Value zero = make<mlir::arith::ConstantOp>(rw, loc, elem, zeroAttr);
     Value lo = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);

@@ -80,7 +80,7 @@ interface Pools = sig
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i
   (** An allocator that frees (ADR 0100, section 7): `take m n` lends a block of at least n elements of t from r, `give` takes it back, and each says what it does to `blocks m`, the live blocks, which `Pia.Mem.Blocks` models. `close` ends it, so a container that took it by move consumes it, when its making fails and when it is freed. A container generic over it frees through any instance, such as Pia.Mem.Heap's `typed`. Each states its cost (ADR 0062): `take` and `give` a constant number of calls and no loop, and `close` `closing m`, which an instance defines, so a container bounds its own costs and can run at compile time (ADR 0097). *)
   let meta Freeing : concept
-  (** A freeing allocator whose leases are tokens (ADR 0120, step 9): it alone makes the leases it owns, and no other allocator shares its owner, so a lease of it that is held is a live block of it. `hold m b` states that, and changes nothing. A box that shares the allocator through a cell proves each give with it. *)
+  (** A freeing allocator whose leases are tokens (ADR 0120, step 9): it alone makes the leases it owns, and no other allocator shares its owner, so a lease of it that is held is a live block of it. `hold m b` states that, and changes nothing. A box that shares the allocator through a cell proves each give with it, and `vacant m`, true only when no block is live, says when the allocator can be handed back. *)
   let meta Lease : concept
 end
 
@@ -147,6 +147,9 @@ let meta Lease (a : type) (t : type) (r : region) : concept = sig
     requires ready m && b.owner = owner m
     ensures ready m && owner m = old (owner m) && blocks m = old (blocks m) && closing m = old (closing m)
     ensures Pia.Mem.Blocks.Blocks.live (blocks m) b.i
+  let vacant : (m : borrowed a) -> bool
+    requires ready m
+    ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
 end
 
 (* Whether cap blocks of size elements fit in m elements. *)
