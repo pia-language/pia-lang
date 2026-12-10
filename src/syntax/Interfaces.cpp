@@ -2107,8 +2107,9 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
   // The ordinary functions, spec functions and lemmas the claimed
   // interfaces list with a contract. A spec function is exported with its
   // definition, so the contract it takes is the one importers see, and it
-  // is proved like any other (#591). Generics inherit nothing: each
-  // instance is proved against its definition's own contract.
+  // is proved like any other (#591). A generic takes its interface's
+  // contract the same way (#1197): it is proved once over its type
+  // parameters, and its interface artifact states the clauses it took.
   std::map<std::string, std::vector<Entry>> entries;
   std::set<std::string> claimed;
   for (const NodePtr &path : header->kids[1]->kids) {
@@ -2117,8 +2118,7 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
       continue;
     for (const NodePtr &k : it->second->kids) {
       const Node &val = *k;
-      if (val.kind != N::SigVal || val.kids.size() < 3 || val.flags == "meta" ||
-          genericSig(val))
+      if (val.kind != N::SigVal || val.kids.size() < 3 || val.flags == "meta")
         continue;
       bool any = false;
       for (const NodePtr &c : val.kids[2]->kids)
@@ -2136,7 +2136,7 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
   for (size_t index = 0; index < program.kids.size(); ++index) {
     const NodePtr &item = program.kids[index];
     if (item->kind != N::LetItem || item->kids.size() < 4 ||
-        metaprogramItem(*item) || genericItem(*item) || statesContract(*item))
+        metaprogramItem(*item) || statesContract(*item))
       continue;
     auto e = entries.find(item->text);
     if (e == entries.end())
