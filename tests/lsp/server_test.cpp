@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "gtest/gtest.h"
 #include "lsp/Server.h"
+#include "gtest/gtest.h"
 
 namespace {
 
@@ -48,7 +48,8 @@ protected:
       pending_.clear();
       return 0;
     }
-    size_t length = std::strtoull(pending_.c_str() + header.size(), nullptr, 10);
+    size_t length =
+        std::strtoull(pending_.c_str() + header.size(), nullptr, 10);
     std::string body = pending_.substr(end + 4);
     if (body.size() != length)
       errors.push_back("frame says " + std::to_string(length) + " bytes, has " +
@@ -74,16 +75,17 @@ TEST(ServerTest, FlushesOnlyWholeFrames) {
       frame(R"({"jsonrpc":"2.0","method":"initialized","params":{}})");
   // Each change publishes diagnostics from the reader thread and schedules
   // a proof whose results the worker publishes, so both threads write.
-  input += frame(
-      R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{)"
-      R"("textDocument":{"uri":"file:///a.pia","languageId":"pia",)"
-      R"("version":1,"text":"let f (a : u8) : u8 = a\n"}}})");
+  input +=
+      frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{)"
+            R"("textDocument":{"uri":"file:///a.pia","languageId":"pia",)"
+            R"("version":1,"text":"let f (a : u8) : u8 = a\n"}}})");
   for (int v = 2; v < 200; ++v) {
-    input += frame(R"({"jsonrpc":"2.0","method":"textDocument/didChange",)"
-                   R"("params":{"textDocument":{"uri":"file:///a.pia",)"
-                   R"("version":)" +
-                   std::to_string(v) +
-                   R"(},"contentChanges":[{"text":"let f (a : u8) : u8 = a\n"}]}})");
+    input +=
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didChange",)"
+              R"("params":{"textDocument":{"uri":"file:///a.pia",)"
+              R"("version":)" +
+              std::to_string(v) +
+              R"(},"contentChanges":[{"text":"let f (a : u8) : u8 = a\n"}]}})");
     input += frame(R"({"jsonrpc":"2.0","id":)" + std::to_string(v) +
                    R"(,"method":"textDocument/hover","params":{)"
                    R"("textDocument":{"uri":"file:///a.pia"},)"
