@@ -2,13 +2,15 @@
 
 Date: 2026-12-09
 
-Status: Proposed
+Status: Accepted (Dean, 2026-12-10, after two-word slices, [ADR 0126](0126-slices-cross-pia-calls-as-two-words.md), were measured first)
 
 ## Context
 
 An `inout` or `out` parameter that is not a buffer is a value: the callee hands its final value back after its result ([docs/codegen.md](../codegen.md#values-a-call-hands-back)). Once records are scalarised that is one argument and one result per field. Between a module's private functions, a large record already goes by reference (#1021, #1119: `src/codegen/ByReference.cpp`). Between modules it does not: an importer calls an export through its link symbol, `__pia$<module>$<name>` ([ADR 0039](0039-module-and-interface-syntax.md)), by value.
 
 `Pia.Mem.Heap.take` and `give` take the heap `inout`, a record of about 1.3 KB. Every container on the default heap calls them from another module. Under callgrind (#1153), a 64-byte take and give pair costs about 2,640 instructions and 305 ns, against 6.7 ns for glibc's malloc and free. About 300 of those instructions are the heap's own work. The rest copy the heap's fields into the call's arguments and back out of its results, on both sides.
+
+Dean asked for the fundamentals first: slices now cross Pia calls as two words ([ADR 0126](0126-slices-cross-pia-calls-as-two-words.md)), which shrank the heap record to 560 bytes and halved the pair, `take` from 671 to 328 instructions per call and `give` from 591 to 259 (B+ tree insert benchmark, 65,536 keys). The copies were still more than half of what was left, so this ADR goes ahead on top of it.
 
 ```mermaid
 flowchart LR
@@ -42,7 +44,8 @@ Three ways out were put to Dean on a decision card (2026-12-09): this one, an at
 
 ## Consequences
 
-- A Heap take and give pair of 64 bytes went from 2,640 instructions and 305 ns to 731 and 89 ns, and of 4 KB from 257 ns to 86 ns (Linux x86_64, `-O3`). Per call, under the B+ tree insert benchmark, `take` itself went from 243 to 51 instructions and `give` from 214 to 35.
+- On top of two-word slices, under the B+ tree insert benchmark (65,536 keys, Linux x86_64, `-O3`), `take` itself goes from 328 to 112 instructions per call and `give` from 259 to 73. Measured before two-word slices, a 64-byte pair went from 2,640 instructions and 305 ns to 731 and 89 ns.
+- Cheap Heap calls let LLVM inline `BtreeMap.resize` into the insert loop: inserting 1,000 keys runs about 40% faster, 65,536 keys about 4% more instructions (#1159; moving the pools onto `Pia.Mem.Nodes`, #1075, removes resize's growth path).
 - glibc's malloc and free pair is still 7 to 17 ns. Most of what is left is the heap's own work and the caller's block traffic. A fast path inside the heap (#1153's second fix) can now be measured without the copies hiding it.
 - The B+ tree insert benchmark improved only 3.6%: what remains there is the insert loop shuffling the scalarised pool fields on its own stack, which moving the pools onto `Pia.Mem.Nodes` (#1075) removes.
 - An export with a large `inout` record has two symbols. Object files grow by one small function per such export.

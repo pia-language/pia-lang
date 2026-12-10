@@ -10,7 +10,7 @@ A Pia slice `[t]` lowers to MLIR's memref descriptor: five words, the allocated 
 
 Records of slices are what the library's allocators and containers are made of. `Pia.Mem.Heap.heap` is four slabs of seven slices: 1,232 bytes, of which 672 are stride, duplicate pointers and offsets. Every Heap `take` and `give` passes it `inout`, and under callgrind a take+give pair cost 2,640 instructions, about 2,300 of them copies (#1153). A B+ tree map holds five such heaps and its pools.
 
-Dean (2026-12-10) asked to fix the fundamental issues before changing how exports are called (proposed ADR 0125 on [PR 1157](https://github.com/pia-language/pia-lang/pull/1157), held), and chose on the design doc's cards: slices first, at every Pia boundary, as two words.
+Dean (2026-12-10) asked to fix the fundamental issues before changing how exports are called ([ADR 0125](0125-by-reference-entries-for-exports.md), held until this was measured), and chose on the design doc's cards: slices first, at every Pia boundary, as two words.
 
 ```mermaid
 flowchart LR
@@ -39,5 +39,5 @@ flowchart LR
 ## Consequences
 
 - Instructions per operation, `bench/micro` at 1,000 keys: B+ tree insert -21%, out-of-line B+ tree insert -20%, hash map insert -10%, sparse hash insert -19% (-13% at 64K). Lookups and erases move 0 to +8% (register allocation around unchanged loops).
-- A Heap record is 560 bytes rather than 1,232. Whether exports still need by-reference entries (ADR 0125) is decided by re-measuring Heap `take`/`give` once this lands.
+- A Heap record is 560 bytes rather than 1,232. Measured after this landed, Heap `take` and `give` cost 328 and 259 instructions per call (from 671 and 591), and Dean accepted [ADR 0125](0125-by-reference-entries-for-exports.md) for the rest.
 - Tests: `tests/codegen/slim_slices.pia` checks the signatures, the folded offset and the calls; the IR checks of `noalias.pia`, `noalias_records.pia`, `assumes.pia` and `c_entry_inline.pia` follow the new signatures, and `c_entry_inline.pia`'s product takes four matrices, since three now fit in registers.
