@@ -71,10 +71,28 @@ let helper (a : u8) : u8 = a
 let less (a : u8) (b : u8) : bool = helper a < b
 let small8 (xs : [u8]) : usize = count_below xs 10
 
+(* A call in an instance's ensures never runs, so it is not one of the
+   calls its body makes (#1202): this `size` makes one, of `g`. *)
+let meta Sized (t : type) : concept = sig
+  let size : (a : t) -> u32
+    costs calls <= 1
+end
+
+let g (x : u32) : u32 = x + 0
+
+let size (a : u32) : u32
+  ensures result = g a
+= g a
+
+let halves (t : type where Sized t) (a : t) : u32 = size a / 2 + size a / 2
+
+let use_halves (a : u32) : u32 = halves a
+
 (*
 // CHECK-DAG: cost_interfaces.pia:14:5: proved: the cost on iterations is within its bound
 // CHECK-DAG: cost_interfaces.pia:18:5: proved: the cost on calls is within its bound
 // CHECK-DAG: cost_interfaces.pia:21:5: failed: the cost on iterations is within its bound
 // CHECK-DAG: cost_interfaces.pia:50:5: failed: the cost on calls is within its bound
-// CHECK: 31 proved, 2 failed, 0 skipped
+// CHECK-DAG: cost_interfaces.pia:78:5: proved: the cost on calls is within its bound
+// CHECK: 40 proved, 2 failed, 0 skipped
 *)
