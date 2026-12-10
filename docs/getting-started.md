@@ -130,7 +130,7 @@ The [C ABI](codegen.md#c-abi) section of the codegen notes says how slices, arra
 
 ## Contracts written once
 
-When a definition's contract is the same as its interface's, leave it off the definition. A function, lemma or spec function an interface lists, defined with no `requires`, `ensures`, `costs` or `reads`, takes the interface's contract, with the parameters renamed to the definition's ([ADR 0077](adr/0077-definitions-inherit-interface-contracts.md)). The body is proved against it, and callers in the module use it, so here `five` proves from what `count_to` inherited, even though `count_to`'s loop hides its result from the verifier:
+When a definition's contract is the same as its interface's, leave it off the definition. A function, lemma or spec function an interface lists, generic or not, defined with no `requires`, `ensures`, `costs` or `reads`, takes the interface's contract, with the parameters renamed to the definition's ([ADR 0077](adr/0077-definitions-inherit-interface-contracts.md)). The body is proved against it, and callers in the module use it, so here `five` proves from what `count_to` inherited, even though `count_to`'s loop hides its result from the verifier:
 
 ```ocaml
 module Counting : Counter

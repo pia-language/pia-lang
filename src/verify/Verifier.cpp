@@ -1720,6 +1720,13 @@ public:
             bool byIntervals,
             std::vector<std::pair<std::string, Value>> witnesses = {},
             int probeArm = -1) {
+    // A replayed walk asks nothing: its goals were asked where it was
+    // first walked (stepWhile).
+    if (replay_) {
+      if (probeArm < 0)
+        assume(assumeAs_ ? assumeAs_ : term);
+      return;
+    }
     int index = counter_++;
     // A probe's `false` is what is asked, never what holds.
     bool probe = probeArm >= 0;
@@ -1774,6 +1781,8 @@ public:
 
   void skipped(ObligationKind kind, Operation *op, std::string claim,
                std::string reason) {
+    if (replay_)
+      return;
     counter_++;
     if (target_ < 0) {
       Goal g{kind, op, std::move(claim)};
@@ -4489,6 +4498,9 @@ public:
   // computes with, and their ranges made those goals cost ten times as
   // much (sediment_order.pia's offsets).
   bool afterIteration_ = false;
+  // Walking a block a second time, as a loop's condition after the loop:
+  // its goals are assumed, not asked again.
+  bool replay_ = false;
 
   // `t` as a goal: each `forall` in it where it is not negated is its goal
   // version.
@@ -4996,11 +5008,34 @@ public:
       finals.push_back(v ? *v : Value());
     }
     Demand d = at(finals, before.getArguments());
-    for (auto inv : invariants)
-      if (Value p = demand(inv.getPredicate(), d))
-        assumeInvariant(inv, p);
-    if (Value c = demand(cond.getCondition(), d)) assume(notOf(c));
-    for (auto [r, v] : llvm::zip(w.getResults(), cond.getArgs())) {
+    // A condition that calls a function with effects, which `demand`
+    // cannot apply as a term, is walked again in the final state, so that
+    // the calls' postconditions hold of the values that end the loop
+    // (#1201). Its goals were proved for any state where the invariant
+    // holds, so here they are only assumed.
+    llvm::SmallVector<Value> exit;
+    if (needsReplay(before)) {
+      for (auto [arg, v] : llvm::zip(before.getArguments(), finals))
+        if (v && !isBuffer(arg))
+          env_[arg] = v;
+      bool wasReplay = replay_;
+      replay_ = true;
+      bool walked = walkBlock(before, &exit);
+      replay_ = wasReplay;
+      if (!walked)
+        return false;
+      if (!exit.empty() && exit[0])
+        assume(notOf(exit[0]));
+    } else {
+      for (auto inv : invariants)
+        if (Value p = demand(inv.getPredicate(), d))
+          assumeInvariant(inv, p);
+      if (Value c = demand(cond.getCondition(), d))
+        assume(notOf(c));
+    }
+    for (auto [k, rv] :
+         llvm::enumerate(llvm::zip(w.getResults(), cond.getArgs()))) {
+      auto [r, v] = rv;
       if (isBuffer(r)) {
         // The condition passes a carried buffer on as it is; any other
         // buffer it computes is unknown.
@@ -5011,12 +5046,33 @@ public:
           freshBuffer(r);
         continue;
       }
-      if (Value t = demand(v, d))
+      Value t = k + 1 < exit.size() ? exit[k + 1] : demand(v, d);
+      if (t)
         env_[r] = t;
       else if (auto h = havoc(r.getType()))
         env_[r] = *h;
     }
     return true;
+  }
+
+  // Whether a while loop's condition calls a function `demand` cannot
+  // apply as a term: one with effects, whose result is a fresh value with
+  // only its postcondition to say what it is.
+  bool needsReplay(mlir::Block &before) {
+    bool found = false;
+    before.walk([&](mlir::func::CallOp call) {
+      if (found || call.getNumResults() == 0 || isGhostOp(call))
+        return;
+      mlir::func::FuncOp callee = calleeOf(call);
+      if (!callee || callee->hasAttr("pia.generic_eq") || isAbstract(callee))
+        return;
+      if (!call->hasAttr("pia.unsafe") &&
+          (isSpecFunction(callee) || definesValue(callee) ||
+           contractOnly(callee) || isPureFunction(callee)))
+        return;
+      found = true;
+    });
+    return found;
   }
 
   // The array a callee sees for a buffer argument: the root's own array, or
@@ -5517,9 +5573,12 @@ public:
             ok = false;
           return;
         }
+        // An imported lemma or spec function is a ghost: codegen erases
+        // its calls, so it does nothing a caller could see (#1201).
         if (callee->hasAttr(PiaDialect::getLemmaAttrName()) ||
             callee->hasAttr("pia.generic_eq") || isSpecFunction(callee) ||
-            isAbstract(callee) || contractOnly(callee))
+            isAbstract(callee) || contractOnly(callee) ||
+            callee->hasAttr("pia.import_ghost"))
           return;
         if (callee.isExternal() || callee->hasAttr("pia.extern") ||
             callee->hasAttr("pia.proxy") ||

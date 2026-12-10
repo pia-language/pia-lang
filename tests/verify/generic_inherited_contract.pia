@@ -1,0 +1,53 @@
+(* A generic definition that states no contract takes its interface's
+   (ADR 0077, #1197), as a monomorphic one does: `ok_at` is proved against
+   the interface's requires and ensures, over its type parameter, and a
+   caller in the module gets them too.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+module Pools : S
+
+interface S = sig
+  let pr = let (k : type) => type { a : [k]; n : usize }
+  let spec ok : (k : type) -> (p : pr k) -> bool
+  (* Proved at the definition, which states none of it.
+  // CHECK-DAG: generic_inherited_contract.pia:[[@LINE+4]]:5: proved: the postcondition holds [generic]
+  *)
+  let lemma ok_at : (k : type) -> (p : pr k) -> (j : usize) -> unit
+    requires ok p
+    ensures p.n <= len p.a
+  let spec base : (k : type) -> (a : [k]) -> (n : usize) -> bool @opaque
+  let lemma base_at : (k : type) -> (a : [k]) -> (n : usize) -> unit
+    requires base a n
+    ensures n <= len a
+end
+
+let pr = let (k : type) => type { a : [k]; n : usize }
+
+let spec base (k : type) (a : [k]) (n : usize) : bool @opaque = n <= len a
+
+let lemma base_at (k : type) (a : [k]) (n : usize) : unit
+  requires base a n
+  ensures n <= len a
+  with base
+= ()
+
+let spec ok (k : type) (p : pr k) : bool = base p.a p.n
+
+(* No contract: it takes the interface's.
+// CHECK-DAG: generic_inherited_contract.pia:[[@LINE+3]]:3: proved: the precondition of 'base_at<k>' holds [generic]
+*)
+let lemma ok_at (k : type) (p : pr k) (j : usize) : unit
+= base_at p.a p.n
+
+(* A caller relies on the contract ok_at took.
+// CHECK-DAG: generic_inherited_contract.pia:[[@LINE+4]]:3: proved: the postcondition holds [generic]
+*)
+let within (k : type) (p : pr k) : unit
+  requires ok p
+  ensures p.n <= len p.a
+= ok_at p 0
+
+(*
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)
