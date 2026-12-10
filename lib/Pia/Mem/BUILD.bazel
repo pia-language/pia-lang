@@ -25,6 +25,8 @@ exports_files([
     "BtreeSplit.pia",
     "Capacity.pia",
     "BtreePools.pia",
+    "BtreeNodes.pia",
+    "BtreeNodeGrow.pia",
     "Cells.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
@@ -253,6 +255,31 @@ pia_library(
         ":blocks",
         ":btree",
         ":btree_pools",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeGrow's kernels over :btree_pools (#1075): a new root and an
+# internal node split on the segmented pools, the new node taken by the
+# caller. tests/std/btree_node_grow.pia checks its goals.
+pia_library(
+    name = "btree_node_grow",
+    src = "BtreeNodeGrow.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_split",
         ":cells",
         ":map",
         ":pool",
