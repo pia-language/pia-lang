@@ -883,22 +883,39 @@ bool hasWord(const std::string &mods, const std::string &word) {
 // The types this program gives a drop, `let drop (x : moved t) : unit`,
 // the `Drop` concept met by name (ADR 0034): a box over a concept that
 // holds one drops it through its descriptor.
-std::set<std::string> droppedTypes(const Node &program) {
+std::set<std::string>
+droppedTypes(const Node &program,
+             std::map<std::string, const Node *> *stateful) {
   std::set<std::string> out;
   for (const NodePtr &item : program.kids) {
     if (item->kind != NodeKind::LetItem || item->text != "drop" ||
         item->kids.empty() || item->kids[0]->kind != NodeKind::Params)
       continue;
+    // Module state (src/sema/State.cpp) has put a `borrowed inout mutable
+    // [s; 1]` parameter before the others for each state the drop uses.
     const Node &ps = *item->kids[0];
-    if (ps.kids.size() != 1 || ps.kids[0]->kind != NodeKind::Param ||
-        ps.kids[0]->kids.empty())
+    size_t states = 0;
+    while (states < ps.kids.size() &&
+           ps.kids[states]->kind == NodeKind::Param &&
+           !ps.kids[states]->kids.empty() &&
+           ps.kids[states]->kids[0]->kind == NodeKind::Annot &&
+           ps.kids[states]->kids[0]->kids.size() > 1 &&
+           ps.kids[states]->kids[0]->kids[1]->kind == NodeKind::ArrayType &&
+           hasWord(ps.kids[states]->kids[0]->kids[0]->text, "inout"))
+      ++states;
+    if (ps.kids.size() != states + 1 ||
+        ps.kids[states]->kind != NodeKind::Param ||
+        ps.kids[states]->kids.empty())
       continue;
-    const Node &annot = *ps.kids[0]->kids[0];
+    const Node &annot = *ps.kids[states]->kids[0];
     if (annot.kind != NodeKind::Annot || annot.kids.size() < 2 ||
         annot.kids[1]->kind != NodeKind::TypeName)
       continue;
-    if (hasWord(annot.kids[0]->text, "moved"))
-      out.insert(annot.kids[1]->text);
+    if (!hasWord(annot.kids[0]->text, "moved"))
+      continue;
+    out.insert(annot.kids[1]->text);
+    if (states > 0 && stateful)
+      (*stateful)[annot.kids[1]->text] = item.get();
   }
   return out;
 }
@@ -1154,7 +1171,8 @@ void expandErasedBoxes(
   syntax::LexOptions lex;
   text.tokens = syntax::tokenize(source, diags, lex);
   std::string box = *unsized.begin();
-  std::set<std::string> drops = droppedTypes(program);
+  std::map<std::string, const Node *> statefulDrops;
+  std::set<std::string> drops = droppedTypes(program, &statefulDrops);
   LeaseNames lease = leaseNames(program);
   // What `take` and `consume` return when the box holds another type:
   // one error for every concept.
@@ -1182,6 +1200,28 @@ void expandErasedBoxes(
       auto w = widened->find(c);
       closed = w != widened->end() ? &w->second : &none;
     }
+    // A box's drop runs where no state is passed: at the end of a scope,
+    // through the descriptor. So the drop of a type it holds cannot use
+    // module state yet (#1226), and saying so beats never calling it.
+    if (closed)
+      for (const std::string &t : *closed) {
+        auto d = statefulDrops.find(t);
+        if (d == statefulDrops.end())
+          continue;
+        std::string states;
+        const Node &ps = *d->second->kids[0];
+        for (size_t i = 0; i + 1 < ps.kids.size(); ++i)
+          states += std::string(i ? ", " : "") + "'" + ps.kids[i]->text + "'";
+        diags.error(d->second->loc,
+                    "a box over '" + c + "' holds a '" + t +
+                        "', whose drop uses the module state " + states +
+                        ", but a box drops what it holds through its "
+                        "descriptor, where no state is passed (#1226); keep "
+                        "the drop off module state, or do not box a '" +
+                        t + "'");
+      }
+    if (diags.hasErrors())
+      return;
     // An imported concept's nodes sit at the import, so its requirements'
     // contracts are read from its interface artifact's text instead.
     const Node *concept = cs.at(c);

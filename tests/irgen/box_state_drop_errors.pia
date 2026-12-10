@@ -1,0 +1,29 @@
+(* A box over a concept drops what it holds through its descriptor, at the
+   end of a scope, where no module state is passed. So a type whose drop
+   uses module state cannot be boxed yet, and piac says so rather than
+   never calling that drop (#1226).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let oom = type | OutOfMemory
+let heap = type | Heap
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32
+end
+
+let closes : mutable u32 invariant closes <= 1000 = 0
+let file = type { fd : u32 }
+let area (s : file) : u32 = 1
+(* CHECK: box_state_drop_errors.pia:[[@LINE+2]]:1: error: a box over 'Shape' holds a 'file', whose drop uses the module state 'closes', but a box drops what it holds through its descriptor, where no state is passed (#1226); keep the drop off module state, or do not box a 'file'
+*)
+let drop (x : moved file) : unit = if closes < 1000 then closes <- closes + 1 else ()
+
+let held (b : borrowed box Shape) : u32 requires full b = area b
+
+let main () : i32
+= let f : file = { fd = 3 } in
+  (match make Heap f with
+   | Ok b -> (let n = held b in ())
+   | Err _ -> ());
+  if closes = 1 then 0 else 1
