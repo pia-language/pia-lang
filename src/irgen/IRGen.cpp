@@ -8156,6 +8156,32 @@ class Gen {
                                                 b->value, field)
                                     .getResult();
       }
+    // An `out` or `inout` argument that borrows its buffers wrote its
+    // lenders' storage through the call, as `bump c` does when `c` holds a
+    // slice lent from `x` (#1209): each lender's buffers take unknown
+    // elements, all but those the argument is itself, which the call's
+    // write already reached.
+    if (out && !contract_ && !ghost_)
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        if (p.spec || !p.type || !holdsSlice(p.type) ||
+            !(sema::hasModifier(p.modifiers, "out") ||
+              sema::hasModifier(p.modifiers, "inout")))
+          continue;
+        const Node *root = args[i];
+        while (root->kind == NodeKind::Field && !root->kids.empty())
+          root = root->kids[0].get();
+        BindingPtr rb = root->kind == NodeKind::Name && root->flags.empty()
+                            ? lookup(root->text)
+                            : nullptr;
+        if (!rb || rb->lenders.empty())
+          continue;
+        llvm::SmallVector<Value> self;
+        sliceLeaves(loc(n), operands[i], p.type, self);
+        Type elem = mlir::isa<SliceType>(p.type) ? elementType(p.type) : Type();
+        if (!wroteThrough(*args[i], rb, self, elem))
+          return std::nullopt;
+      }
     // A `@keeps` call kept the storage its argument's loans view, but may
     // have written its elements: what those loans read is unknown now
     // (ADR 0103, step 2).
@@ -17262,13 +17288,15 @@ class Gen {
   }
 
   void forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
-                     Value except = Value()) {
+                     llvm::ArrayRef<Value> except = {}) {
     if (!v || !t)
       return;
     if (auto st = mlir::dyn_cast<SliceType>(t)) {
       if (elem && st.getElementType() != elem)
         return;
-      if (except && sameStorage(fieldSource(bufferOf(v)), except))
+      Value self = fieldSource(bufferOf(v));
+      if (llvm::any_of(except,
+                       [&](Value e) { return e && sameStorage(self, e); }))
         return;
       auto h = create<contract::HavocOthersOp>(l, v, v, Value());
       h->setAttr("pia.lent", b_.getUnitAttr());
@@ -17283,6 +17311,27 @@ class Gen {
         continue;
       forgetBuffers(l, create<FieldOp>(l, ft, v, name).getResult(), ft, elem,
                     except);
+    }
+  }
+
+  // The storage of each slice `v`, of type `t`, holds: itself, or every
+  // slice among its fields.
+  void sliceLeaves(Location l, Value v, Type t,
+                   llvm::SmallVectorImpl<Value> &out) {
+    if (!v || !t)
+      return;
+    if (mlir::isa<SliceType>(t)) {
+      out.push_back(fieldSource(bufferOf(v)));
+      return;
+    }
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    if (!rt || !holdsSlice(rt))
+      return;
+    for (auto [j, name] : llvm::enumerate(rt.getFieldNames())) {
+      Type ft = rt.getFieldTypes()[j];
+      if (rt.isSpecField(j) || !holdsSlice(ft))
+        continue;
+      sliceLeaves(l, create<FieldOp>(l, ft, v, name).getResult(), ft, out);
     }
   }
 
@@ -17321,9 +17370,16 @@ class Gen {
   // the written buffer itself.
   bool wroteThrough(const Node &at, const BindingPtr &b, Value buffer,
                     Type elem) {
+    Value self = fieldSource(bufferOf(buffer));
+    return wroteThrough(at, b, llvm::ArrayRef<Value>(self), elem);
+  }
+
+  // The same, for a write of every buffer in `written` (their storage, as
+  // fieldSource(bufferOf(.)) gives it); a null `elem` is any element type.
+  bool wroteThrough(const Node &at, const BindingPtr &b,
+                    llvm::ArrayRef<Value> self, Type elem) {
     if (!b || contract_ || ghost_ || b->lenders.empty())
       return true;
-    Value self = fieldSource(bufferOf(buffer));
     std::vector<BindingPtr> work(b->lenders.begin(), b->lenders.end());
     std::set<Binding *> seen = {b.get()};
     while (!work.empty()) {
