@@ -1,4 +1,4 @@
-# 125. Exports that take large records `inout` get a by-reference entry
+# 127. Exports that take large records `inout` get a by-reference entry
 
 Date: 2026-12-09
 
