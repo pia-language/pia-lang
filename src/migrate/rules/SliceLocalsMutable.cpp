@@ -131,7 +131,7 @@ void lets(const Rule &rule, const Node &n, std::string_view source,
   syntax::TextEdit edit;
   if (annot && annot->kids.size() > 1 &&
       annot->kids[1]->kind != NodeKind::None) {
-    auto at = static_cast<uint32_t>(annot->kids[1]->loc.offset);
+    uint32_t at = annot->kids[1]->loc.offset;
     edit = {at, at, "mutable "};
   } else if (ret.kind == NodeKind::None) {
     size_t end = afterName(n, source);
@@ -145,7 +145,7 @@ void lets(const Rule &rule, const Node &n, std::string_view source,
   syntax::Lint l;
   l.name = rule.id;
   l.loc = n.loc;
-  l.end = static_cast<uint32_t>(n.loc.offset + 3);
+  l.end = n.loc.offset + 3;
   l.message = "'" + n.text +
               "' is written, so it is declared 'mutable', since " + rule.adr;
   l.fixTitle = "Declare '" + n.text + "' mutable";
