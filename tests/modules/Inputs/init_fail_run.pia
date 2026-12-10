@@ -1,0 +1,6 @@
+(* init_fail_test.sh's program: Fails's init fails, so `main` never runs
+   and the program exits with status 70 and a message naming Fails. *)
+import Fails.Disk
+import Alpha.Top
+
+let main () : i32 = if Fails.free = 0 && Alpha.seen = 118 then 0 else 1

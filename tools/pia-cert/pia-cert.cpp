@@ -96,6 +96,16 @@ void dump(const Certificate &c) {
       std::cout << " " << a;
     std::cout << (f.axioms.empty() ? " none)\n" : ")\n");
   }
+  if (c.init) {
+    std::cout << "init after";
+    for (size_t i = 0; i < c.init->after.size(); ++i)
+      std::cout << (i ? ", " : " ") << c.init->after[i];
+    if (c.init->after.empty())
+      std::cout << " nothing";
+    if (!c.init->error.empty())
+      std::cout << ", may fail with " << c.init->error;
+    std::cout << "\n";
+  }
   // Formats 1 to 3 do not say what the optimiser believed (ADR 0098).
   if (!c.optimiseFrom.empty())
     std::cout << "optimise-from " << c.optimiseFrom << "\n";

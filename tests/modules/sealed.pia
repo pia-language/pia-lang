@@ -1,0 +1,29 @@
+(* A sealed type (#638) is made and changed only by the module that
+   defines it and the modules it names: an importer may read a token's
+   fields and pass tokens on, but not build one or replace a field.
+// RUN: piac --verify %S/Inputs/tokens.pia | FileCheck --check-prefix=MOD %s
+// RUN: piac --emit=interface -o %t %S/Inputs/tokens.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Tokens.Minting.piai
+// RUN: piac --verify --iface-path=%t %S/Inputs/token_friend.pia | FileCheck --check-prefix=FRIEND %s
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Tokens.Minting
+
+let read (t : Tokens.token) : u32 = t.n
+
+let fresh (n : u32) : u32 = read (Tokens.mint n)
+
+let forged (n : u32) : Tokens.token = { id = 7; n = n }
+
+let changed (t : Tokens.token) : Tokens.token
+= let u : mutable Tokens.token = t in
+  u.id <- 0;
+  u
+
+(*
+// PIAI: let token = type { id : u32; n : u32 } @sealed("Friend")
+// MOD: 0 failed
+// FRIEND: 0 failed
+// CHECK: sealed.pia:16:39: error: Tokens.token is sealed: only Tokens and Friend can make one or replace its fields, so it cannot be built here; use the functions Tokens exports
+// CHECK: sealed.pia:20:3: error: Tokens.token is sealed: only Tokens and Friend can make one or replace its fields, so it cannot be changed here; use the functions Tokens exports
+*)

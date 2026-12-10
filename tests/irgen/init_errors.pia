@@ -1,0 +1,38 @@
+(* What an init may not be (ADR 0033): an @init takes nothing and returns
+   `unit` or `result unit e`, states no contract, and is one per module;
+   and a function C calls through @abi(c) cannot need an init, since a C
+   host does not run the launch. init_state_errors.pia has the rest.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+module Setup : Api, Host
+
+interface Api = sig
+  let start : () -> unit
+end
+
+interface Host @abi(c) = sig
+  let level : () -> u32
+end
+
+let count : mutable u32 invariant count <= 9 = 0
+let base () : u32 = 7
+let twice : mutable u32 = base () + base ()
+
+let level () : u32 = twice
+
+let start () : unit @init = count <- 1
+
+let again (n : u32) : unit @init = count <- 2
+
+let checked () : u32 @init
+  ensures result = 0
+= 0
+
+(*
+// CHECK-DAG: init_errors.pia:14:3: error: 'level' is called from C through @abi(c), but needs module 'Setup' initialised, and a C host does not run the launch that runs inits (ADR 0033)
+// CHECK-DAG: init_errors.pia:25:1: error: an @init takes nothing and returns 'unit', or 'result unit e' when it can fail
+// CHECK-DAG: init_errors.pia:25:1: error: a module has one @init, and 'start' is already it (ADR 0033)
+// CHECK-DAG: init_errors.pia:27:1: error: an @init takes nothing and returns 'unit', or 'result unit e' when it can fail
+// CHECK-DAG: init_errors.pia:27:1: error: a module has one @init, and 'start' is already it (ADR 0033)
+// CHECK-DAG: init_errors.pia:28:3: error: an @init states no contract
+*)

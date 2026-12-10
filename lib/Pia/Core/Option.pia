@@ -28,7 +28,11 @@ interface Optional = sig
   let has_value : (t : type) -> (o : option t) -> bool
   let is_none : (t : type) -> (o : option t) -> bool
   let value_or : (t : type) -> (o : option t) -> (d : t) -> t
+  (** Eq: comparing with b costs one call more than comparing with its value, or nothing when b is None (ADR 0062), saturating as the counters do. *)
+  let weight : (t : type where Pia.Core.Order.Eq t) -> (a : option t) -> usize
   let same : (t : type where Pia.Core.Order.Eq t) -> (a : option t) -> (b : option t) -> bool
+    costs calls <= weight b
+    costs iterations <= weight b
   let less : (t : type where Pia.Core.Order.Ord t) -> (a : option t) -> (b : option t) -> bool
 end
 
@@ -55,6 +59,12 @@ let value_or (t : type) (o : option t) (d : t) : t
 = match o with
   | Some v -> v
   | None -> d
+
+(* One call more than the value's own weight, or nothing for None. *)
+let weight (t : type where Pia.Core.Order.Eq t) (a : option t) : usize
+= match a with
+  | None -> 0
+  | Some x -> (let w = weight x in if w < 18446744073709551615 then w + 1 else w)
 
 (** C++: a == b. Two Nones are equal, and two Somes when their values are. *)
 let same (t : type where Pia.Core.Order.Eq t) (a : option t) (b : option t) : bool

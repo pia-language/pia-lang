@@ -174,6 +174,10 @@ interface HashMaps = sig
     ensures result = bucket h m && result < m
   (** Where x's key is, or the first empty slot from x's bucket when the table has no such key, or len ks when the search runs off the end. *)
   let probe : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> usize
+  (** A key the table lacks matches no full slot. *)
+  let lemma absent : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (x : k) -> unit
+  (** The first empty slot from x's bucket, or len ks, for a key the table lacks: a search that compares no keys, for moving a unique table's entries. *)
+  let vacant_from : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> usize
   (** No two full slots hold keys that are the same. *)
   let spec unique : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> bool
   (** Slot j stays placed when slot p, empty, is filled with a key placed there. *)
@@ -1409,6 +1413,33 @@ let lemma early_fresh (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [
   done;
   with early in assert (early ks tags i ks.[i] = false)
 
+(* The first empty slot from x's bucket, or len ks when the search runs
+   off the end, for a key the table lacks. It compares no keys, so
+   moving a unique table's entries to a new one calls `same` never and
+   `hash` once per entry (ADR 0062). *)
+let vacant_from (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : usize) (x : k) : usize
+  requires table ks tags m && stored ks tags x = false
+  ensures result <= len ks && bucket (hash x) m <= result
+  ensures result < len ks ==> tags.[result] = 0
+  ensures forall (j in bucket (hash x) m .. result). tags.[j] <> 0
+  ensures forall (j in 0 .. len ks). tags.[j] = 0 || same ks.[j] x = false
+= let b = slot_of (hash x) m in
+  let i : mutable usize = b in
+  while i < len ks && tags.[i] <> 0
+    invariant b <= i && i <= len ks
+    invariant forall (j in b .. i). tags.[j] <> 0
+    decreases len ks - i
+  do i <- i + 1 done;
+  absent ks tags x;
+  i
+
+(* A key the table lacks matches no full slot. *)
+let lemma absent (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (x : k) : unit
+  requires len tags = len ks && stored ks tags x = false
+  ensures forall (j in 0 .. len ks). tags.[j] = 0 || same ks.[j] x = false
+  with stored
+= ()
+
 (* Places every entry of the table ks0, vs0, tags0 in the empty table
    ks, vs, tags of m buckets; false when a search runs off its end. *)
 let place_all (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (tags : borrowed inout mutable [u8]) (m : usize) (ks0 : [k]) (vs0 : [t]) (tags0 : [u8]) : bool
@@ -1440,9 +1471,9 @@ let place_all (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed in
      full_step tags0 i;
      (if tags0.[i] <> 0 then
         (let x = ks0.[i] in
-         let p = probe ks tags m x in
-         if p < len ks && tags.[p] = 0 then (live_slot ks0 vs0 tags0 i; fill ks vs tags m p x vs0.[i])
-         else if p < len ks then (stored_by ks tags p; early_fresh ks0 tags0 i)
+         early_fresh ks0 tags0 i;
+         let p = vacant_from ks tags m x in
+         if p < len ks then (live_slot ks0 vs0 tags0 i; fill ks vs tags m p x vs0.[i])
          else ok <- false)
       else ());
      i <- i + 1)
@@ -1568,9 +1599,9 @@ let place_keys (k : type where Pia.Core.Hash.Hash k) (ks : borrowed inout mutabl
      full_step tags0 i;
      (if tags0.[i] <> 0 then
         (let x = ks0.[i] in
-         let p = probe ks tags m x in
-         if p < len ks && tags.[p] = 0 then (live_slot ks0 ks0 tags0 i; fill_key ks tags m p x)
-         else if p < len ks then (stored_by ks tags p; early_fresh ks0 tags0 i)
+         early_fresh ks0 tags0 i;
+         let p = vacant_from ks tags m x in
+         if p < len ks then (live_slot ks0 ks0 tags0 i; fill_key ks tags m p x)
          else ok <- false)
       else ());
      i <- i + 1)

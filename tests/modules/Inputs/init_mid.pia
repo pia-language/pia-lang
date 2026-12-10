@@ -1,0 +1,37 @@
+(* The middle of init_order.pia's modules: its @init reads Zulu's state, so
+   Zulu's init runs first, and may fail. *)
+module Mid : Middle
+
+import Zulu.Base
+
+interface Middle = sig
+  let seen : () -> u32
+  let stamp : () -> u32
+end
+
+let no_base = type | NoBase
+
+let first : mutable u32 = 0
+
+let setup () : result unit no_base @init =
+  let t = Zulu.now in
+  if t > 1000 then Err NoBase else (first <- t + 10; Ok)
+
+let seen () : u32 = first
+
+let stamp () : u32 = Zulu.now
+
+(* A state with a drop, which the launch runs at exit, after `main`, in
+   reverse init order: it prints this module's initial. *)
+let write (fd : i32) (buf : [u8]) (n : usize) : isize
+  requires n <= len buf
+= extern "write"
+
+let initial : [u8; 2] = [77; 10]
+
+let trace = type { id : u8 }
+
+let drop (x : moved trace) : unit =
+  match x with | { id } -> (let _ = write 1 initial 2 in ())
+
+let traced : mutable trace = { id = 1 }

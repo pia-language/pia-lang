@@ -106,6 +106,80 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Module inits run by the launch (ADR 0033, #101, #102): Zulu, Mid and
+# Alpha, whose inits need the one before; init_run's `main` sees that they
+# ran in that order, and their drops run after it in reverse.
+pia_library(
+    name = "init_zulu",
+    src = "Inputs/init_zulu.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "init_mid",
+    src = "Inputs/init_mid.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":init_zulu"],
+)
+
+pia_library(
+    name = "init_alpha",
+    src = "Inputs/init_alpha.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":init_mid"],
+)
+
+pia_binary(
+    name = "init_run",
+    src = "Inputs/init_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":init_alpha"],
+)
+
+sh_test(
+    name = "init_run_test",
+    srcs = ["init_run_test.sh"],
+    args = ["$(rootpath :init_run)"],
+    data = [":init_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# A failing @init after three that ran: the launch drops their state in
+# reverse and exits with status 70 before `main`.
+pia_library(
+    name = "init_fails",
+    src = "Inputs/init_fails.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":init_alpha"],
+)
+
+pia_binary(
+    name = "init_fail_run",
+    src = "Inputs/init_fail_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":init_alpha",
+        ":init_fails",
+    ],
+)
+
+sh_test(
+    name = "init_fail_test",
+    srcs = ["init_fail_test.sh"],
+    args = ["$(rootpath :init_fail_run)"],
+    data = [":init_fail_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# No loader-run initializer in any Pia object of the program.
+sh_test(
+    name = "no_init_sections_test",
+    srcs = ["no_init_sections_test.sh"],
+    args = ["$(rootpath :init_run_linked)"],
+    data = [":init_run_linked"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # An export that takes a large record `inout` gets a by-reference entry
 # beside its by-value one, which optimised importers call (#1153). The
 # importer runs against the same program in C, built optimised and, linked

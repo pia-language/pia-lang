@@ -35,9 +35,12 @@ let extremes () : unit =
 
 (* The generic functions at this module's own error type: same over
    Pia.Core.Order's Eq, which parse_error meets by its `same`, whose laws
-   are proved here. A generic over a variant is proved at each instance,
+   are proved here, and its `weight`, 0, since comparing two makes no
+   calls (ADR 0062). A generic over a variant is proved at each instance,
    here too (ADR 0043). *)
 let parse_error = type | Empty | Too_long | Bad_digit of u8
+
+let weight (a : parse_error) : usize = 0
 
 let same (a : parse_error) (b : parse_error) : bool
   ensures result <==> (match a with
@@ -66,5 +69,5 @@ let own_errors (d : u16) : unit =
 let unchecked (r : result u8 u32) : u8 = Pia.Core.Result.value r
 
 (*
-// CHECK: 37 proved, 1 failed, 0 skipped
+// CHECK: 39 proved, 1 failed, 0 skipped
 *)

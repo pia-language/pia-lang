@@ -38,6 +38,9 @@ let raw_same (a : u32) (b : u32) : bool
   ensures result <==> a = b
 = extern "raw_same"
 
+(* Comparing two points makes one call, of raw_same (ADR 0062). *)
+let weight (a : pt) : usize = 1
+
 let same (a : pt) (b : pt) : bool = raw_same a.v b.v
 
 let refl (k : type where Pia.Core.Order.Eq k) (x : k) : bool
