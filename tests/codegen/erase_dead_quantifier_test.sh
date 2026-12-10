@@ -8,14 +8,16 @@ set -euo pipefail
 piac="$1"
 src="$2"
 out="${TEST_TMPDIR:-$(mktemp -d)}"
+# macOS bash 3.2 calls an empty array unbound under set -u, hence the
+# ${run[@]+...} form below.
 run=()
 if command -v valgrind > /dev/null; then
   run=(valgrind -q --error-exitcode=99)
 else
   echo "note: no valgrind on this host; checking output only"
 fi
-"${run[@]}" "$piac" --emit=core -o "$out/m.core" --no-lint "$src"
-"${run[@]}" "$piac" --emit=obj -o "$out/m.o" --no-lint "$src"
+${run[@]+"${run[@]}"} "$piac" --emit=core -o "$out/m.core" --no-lint "$src"
+${run[@]+"${run[@]}"} "$piac" --emit=obj -o "$out/m.o" --no-lint "$src"
 if grep -q "pia_contract" "$out/m.core"; then
   echo "a contract op survived erasure:" >&2
   cat "$out/m.core" >&2
