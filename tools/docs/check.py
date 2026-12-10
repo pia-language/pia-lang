@@ -84,6 +84,9 @@ VERIFY_EXEMPT = {
     # An IRGen regression: functions that take a function, overloaded on
     # the record type of a value argument, are told apart.
     "hof_overload.pia",
+    # A verifier regression (#1191): a slice of records with 48 fields
+    # shares one length without reading freed memory.
+    "record_slice_many_fields.pia",
     # A parser regression (#259): where a contract clause ends.
     "body_after_ensures.pia",
     # A solver-cost regression: a goal costs the same in a large process.
