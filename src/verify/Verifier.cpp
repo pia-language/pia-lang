@@ -5573,12 +5573,15 @@ public:
             ok = false;
           return;
         }
-        // An imported lemma or spec function is a ghost: codegen erases
-        // its calls, so it does nothing a caller could see (#1201).
+        // An imported lemma or spec function (`pia.import_ghost`) has no
+        // effect either, but its caller stays out: a pure function's calls
+        // become applications of a function over all their arguments, and
+        // over a record of buffers that costs far more than the facts it
+        // adds (#1223). A loop condition that calls one is walked again
+        // after the loop instead (stepWhile, #1201).
         if (callee->hasAttr(PiaDialect::getLemmaAttrName()) ||
             callee->hasAttr("pia.generic_eq") || isSpecFunction(callee) ||
-            isAbstract(callee) || contractOnly(callee) ||
-            callee->hasAttr("pia.import_ghost"))
+            isAbstract(callee) || contractOnly(callee))
           return;
         if (callee.isExternal() || callee->hasAttr("pia.extern") ||
             callee->hasAttr("pia.proxy") ||
