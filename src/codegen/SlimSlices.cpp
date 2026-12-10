@@ -69,9 +69,9 @@ std::optional<Plan> planFor(mlir::FunctionType ft, LLVM::LLVMFuncOp f,
   unsigned pos = 0;
   for (Type t : ft.getInputs()) {
     if (isSlice(t))
-      p.args.push_back(
-          {pos,
-           conv.convertType(mlir::cast<mlir::MemRefType>(t).getElementType())});
+      p.args.emplace_back(
+          pos,
+          conv.convertType(mlir::cast<mlir::MemRefType>(t).getElementType()));
     pos += expansion(t);
   }
   if (pos != f.getNumArguments())
@@ -82,7 +82,7 @@ std::optional<Plan> planFor(mlir::FunctionType ft, LLVM::LLVMFuncOp f,
           conv.convertType(mlir::cast<mlir::MemRefType>(t).getElementType()));
       p.anyResult = true;
     } else {
-      p.results.push_back(Type());
+      p.results.emplace_back();
     }
   }
   if (p.args.empty() && !p.anyResult)
@@ -302,7 +302,7 @@ public:
       if (!onlyCalls)
         continue;
       if (auto plan = planFor(it->second, f, conv))
-        work.push_back({f, *plan});
+        work.emplace_back(f, *plan);
     }
     for (auto &[f, plan] : work) {
       Type oldRet = f.getFunctionType().getReturnType();
