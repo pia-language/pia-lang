@@ -29,6 +29,7 @@ exports_files([
     "BtreeNodeGrow.pia",
     "BtreeNodeInsert.pia",
     "BtreeNodeRebalance.pia",
+    "BtreeNodeInner.pia",
     "Cells.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
@@ -335,6 +336,37 @@ pia_library(
         ":btree_insert",
         ":btree_node_grow",
         ":btree_node_insert",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_rebalance",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeInner's internal-node borrow and merge on the segmented
+# pools: the merge gives the emptied node back to its pool.
+# tests/std/btree_node_inner.pia checks its goals.
+pia_library(
+    name = "btree_node_inner",
+    src = "BtreeNodeInner.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_inner",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_insert",
+        ":btree_node_rebalance",
         ":btree_nodes",
         ":btree_pools",
         ":btree_rebalance",
