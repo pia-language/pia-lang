@@ -1,8 +1,8 @@
-(* Module state that ADR 0120 does not build yet: a function code outside
-   the module calls may not reach a state whose initial value is computed
-   at run time, since only `main` runs the inits until the launch sequence
-   runs library modules' (ADR 0033), and a contract of a function code outside the module calls may not name the
-   module's state until state can be exported (ADR 0039, section 7).
+(* Module state that ADR 0120 does not build yet: a contract of a function
+   code outside the module calls may not name the module's state until
+   state can be exported (ADR 0039, section 7). A function that reaches a
+   state computed when the program starts is fine: the launch runs the
+   module's init before anything calls it (ADR 0033, init_errors.pia).
 // RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
 module Levels : Peeking
@@ -23,6 +23,6 @@ let peek () : u8
 let total () : u32 = count
 
 (*
-// CHECK: module_state_errors.pia:23:1: error: 'total', which code outside the module calls, reaches the state 'count', whose initial value is computed when the program starts
+// CHECK-NOT: 'total'
 // CHECK: module_state_errors.pia:20:3: error: the contract of 'peek', which code outside the module calls, names the module's state
 *)

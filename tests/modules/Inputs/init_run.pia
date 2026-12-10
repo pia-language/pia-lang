@@ -1,0 +1,6 @@
+(* init_order.pia's program: the launch runs Zulu's, Mid's and Alpha's
+   inits in that order before `main`, so Alpha saw Mid's value, which saw
+   Zulu's. The exit status is the verdict. *)
+import Alpha.Top
+
+let main () : i32 = if Alpha.seen = 118 then 0 else 1

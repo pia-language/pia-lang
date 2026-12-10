@@ -160,6 +160,7 @@
 #include "meta/Expand.h"
 #include "migrate/Migrate.h"
 #include "syntax/Embeds.h"
+#include "syntax/Init.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Lean.h"
 #include "syntax/Lexer.h"
@@ -2193,17 +2194,26 @@ int main(int argc, char **argv) {
     // source and the imported interfaces' marks (ADR 0098, section 5), on
     // a copy, since the program's own imports are resolved later.
     std::map<std::string, std::string> trustedExports;
-    if (!diags.hasErrors() && !contracts && (emitInterface || codegen)) {
+    // The module's init, its order and what each function needs
+    // initialised (ADR 0033), read from the same copy.
+    pia::syntax::ModuleInit moduleInit;
+    bool initNeeded = emitInterface || codegen || mode == "--verify" ||
+                      mode == "--emit=mlir" || mode == "--dump-expanded";
+    if (!diags.hasErrors() && !contracts && initNeeded) {
       pia::syntax::NodePtr copy = pia::syntax::clone(*tree);
       pia::syntax::Diagnostics ignored; // resolving the program reports them
-      pia::syntax::resolveImports(*copy, ifacePaths, ignored);
-      trustedExports = pia::syntax::trustedContracts(*copy);
+      std::vector<pia::syntax::InterfaceArtifact> copyImports;
+      pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports);
+      if (emitInterface || codegen)
+        trustedExports = pia::syntax::trustedContracts(*copy);
+      if (!ignored.hasErrors())
+        moduleInit = pia::syntax::moduleInit(*copy, copyImports, diags);
     }
     if (!diags.hasErrors() && emitInterface) {
       for (const pia::syntax::InterfaceArtifact &a :
            pia::syntax::interfaceArtifacts(*tree, source, literate, diags,
-                                           &embedOptions, &trustedExports,
-                                           file)) {
+                                           &embedOptions, &trustedExports, file,
+                                           &moduleInit)) {
         std::string path = output + "/" + a.fileName();
         std::ofstream out(path, std::ios::binary);
         out << a.text;
@@ -2243,7 +2253,8 @@ int main(int argc, char **argv) {
     if (!diags.hasErrors() && codegen) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
-          *tree, source, literate, ignored, &embedOptions, &trustedExports);
+          *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
+          &moduleInit);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).
@@ -2280,6 +2291,10 @@ int main(int argc, char **argv) {
       for (const pia::syntax::InterfaceArtifact &a : imported)
         cert.requires_.push_back(
             {a.module + "." + a.name, pia::cert::interfaceHash(a.identity())});
+      // The init's dependency set, from which the program's init order is
+      // computed (ADR 0033).
+      if (moduleInit.has)
+        cert.init = pia::cert::InitDeps{moduleInit.after, moduleInit.error};
       cg.certificate = pia::cert::encode(cert);
     }
 #endif
@@ -2339,12 +2354,13 @@ int main(int argc, char **argv) {
     // bind the states' globals.
     pia::sema::ModuleState moduleState;
     if (!diags.hasErrors() && mode != "--dump-ast" &&
-        (!statics.empty() || std::any_of(tree->kids.begin(), tree->kids.end(),
-                                         [](const pia::syntax::NodePtr &k) {
-                                           return pia::sema::isStateItem(*k);
-                                         }))) {
+        (!statics.empty() || moduleInit.has || !moduleInit.imported.empty() ||
+         std::any_of(tree->kids.begin(), tree->kids.end(),
+                     [](const pia::syntax::NodePtr &k) {
+                       return pia::sema::isStateItem(*k);
+                     }))) {
       std::vector<std::pair<pia::syntax::SourceLoc, std::string>> errs;
-      moduleState = pia::sema::moduleState(*tree, statics, errs);
+      moduleState = pia::sema::moduleState(*tree, statics, &moduleInit, errs);
       for (auto &[at, msg] : errs)
         diags.error(at, msg);
     }
