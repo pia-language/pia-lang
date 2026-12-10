@@ -2979,7 +2979,7 @@ class Gen {
         return mlir::WalkResult::interrupt();
       }
       auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
-      if (!call)
+      if (!call || call->hasAttr("pia.in_contract"))
         return mlir::WalkResult::advance();
       std::string g = call.getCallee().str();
       if (g == counter || sourceName(g) == counter ||
@@ -3216,7 +3216,8 @@ class Gen {
     uint64_t total = 0;
     for (Block &block : r)
       for (mlir::Operation &op : block) {
-        if (op.getName().getDialectNamespace() == "pia_contract")
+        if (op.getName().getDialectNamespace() == "pia_contract" ||
+            op.hasAttr("pia.in_contract"))
           continue;
         if (mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp>(op)) {
           std::set<std::string> seen;
@@ -13753,6 +13754,11 @@ class Gen {
       threadedResults_.push_back(
           call.getResult(results.size() - through.size() + k));
     if (unsafeAt_ == &n) call->setAttr("pia.unsafe", b_.getUnitAttr());
+    // A call a contract makes, such as `g a` in `ensures result = g a`,
+    // never runs, so a callee's inferred cost leaves it out, as a cost
+    // clause on the function itself does (#1202).
+    if (contract_)
+      call->setAttr("pia.in_contract", b_.getUnitAttr());
     if (!costs_.empty() && !contract_ && !ghost_ &&
         !countCall(n, sig, operands))
       return std::nullopt;
