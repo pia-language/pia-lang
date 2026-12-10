@@ -6966,12 +6966,11 @@ std::string nameAxioms(const std::string &smtlib,
   return out;
 }
 
-Query buildQuery(
-    mlir::ModuleOp module, const ModuleScan &scan, mlir::func::FuncOp fn,
-    unsigned width, int target, std::vector<Goal> &goals,
-    bool allAxioms = false, bool vacuity = false, bool presburgerStage = false,
-    const std::function<bool(const std::string &)> &known = nullptr,
-    bool trackPremises = false, bool guards = false) {
+Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
+                 mlir::func::FuncOp fn, unsigned width, int target,
+                 std::vector<Goal> &goals, bool allAxioms = false,
+                 bool vacuity = false, bool presburgerStage = false,
+                 bool trackPremises = false, bool guards = false) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -7047,9 +7046,9 @@ Query buildQuery(
   }
   // Intervals, then Presburger, then SMT (ADR 0020): FPL reads the query
   // while its block lives, and a goal it proves never reaches Z3. A goal
-  // whose answer the proof cache already holds (`known`) needs neither.
-  if (presburgerStage && !vacuity && q.reached && enc.goalAssertion() &&
-      !(known && !q.smtlib.empty() && known(q.smtlib)))
+  // the proof cache holds is translated too: whether the stage proves it
+  // depends on the problem, which the query's script does not fix (#1189).
+  if (presburgerStage && !vacuity && q.reached && enc.goalAssertion())
     q.fplProblem = presburger::prepare(*block, enc.goalAssertion(), q.fpl);
   return q;
 }
@@ -7333,19 +7332,10 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
   auto encode = [&](const PendingJob &p) {
     Job &job = jobs[p.job];
     std::vector<Goal> unused;
-    // A goal the proof cache answers needs no Presburger translation.
-    auto known = [&](const std::string &smtlib) {
-      if (options.cacheDir.empty() || options.presburgerCheck)
-        return false;
-      std::string key =
-          goalHash(keyed(scriptOf(smtlib), job.strategy), options.rlimit,
-                   std::string(pia::solver::signature()));
-      return llvm::sys::fs::exists(cachePath(options.cacheDir, key));
-    };
     job.query = buildQuery(module, scan, p.fn, p.width,
                            static_cast<int>(p.goal), unused,
                            /*allAxioms=*/false, /*vacuity=*/false,
-                           options.presburger, known, p.trackPremises);
+                           options.presburger, p.trackPremises);
     job.script = scriptOf(job.query.smtlib);
     job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (!job.query.theories)
@@ -8058,7 +8048,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
       q = buildQuery(module, scan, fn, pr.width, static_cast<int>(pr.goal),
                      unused,
                      /*allAxioms=*/o.fallback, /*vacuity=*/false,
-                     /*presburgerStage=*/false, nullptr,
+                     /*presburgerStage=*/false,
                      /*trackPremises=*/true);
     }
     if (q.smtlib.empty() || !q.reached || q.genericProof)
@@ -8793,7 +8783,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
               buildQuery(module, scan, sg.fn, sg.width,
                          static_cast<int>(sg.goal), unused, /*allAxioms=*/false,
                          /*vacuity=*/false,
-                         /*presburgerStage=*/false, nullptr,
+                         /*presburgerStage=*/false,
                          /*trackPremises=*/false, /*guards=*/true),
               sg.width, ""};
       job.script = scriptOf(job.query.smtlib);
@@ -8804,7 +8794,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       Query all = buildQuery(module, scan, sg.fn, sg.width,
                              static_cast<int>(sg.goal), unused2,
                              /*allAxioms=*/true, /*vacuity=*/false,
-                             /*presburgerStage=*/false, nullptr,
+                             /*presburgerStage=*/false,
                              /*trackPremises=*/false, /*guards=*/true);
       if (all.axioms.size() > job.query.axioms.size()) {
         job.fallbackScript = scriptOf(all.smtlib);
