@@ -12,6 +12,9 @@ interface Counter = sig
     ensures result <= hi
   let twice : (x : u8) -> u16
     ensures result = 2 * x
+  let lemma below : (t : type) -> (xs : [t]) -> (i : usize) -> unit
+    requires i < len xs
+    ensures i + 1 <= len xs
 end
 
 (* The same contract, with the parameter renamed: flagged. *)
@@ -31,7 +34,14 @@ let twice (x : u8) : u16 @allow(repeated_contract)
   ensures result = 2 * x
 = x + x
 
+(* A generic lemma takes its interface's contract too (#1197): flagged. *)
+let lemma below (t : type) (xs : [t]) (i : usize) : unit
+  requires i < len xs
+  ensures i + 1 <= len xs
+= ()
+
 (* Expected warnings.
-// CHECK: repeated_contract.pia:19:3: warning: 'count_to' repeats the contract of the interface that lists it, which it takes when it states none; remove it [repeated_contract]
+// CHECK: repeated_contract.pia:22:3: warning: 'count_to' repeats the contract of the interface that lists it, which it takes when it states none; remove it [repeated_contract]
+// CHECK: repeated_contract.pia:39:3: warning: 'below' repeats the contract of the interface that lists it, which it takes when it states none; remove it [repeated_contract]
 // CHECK-NOT: [repeated_contract]
 *)

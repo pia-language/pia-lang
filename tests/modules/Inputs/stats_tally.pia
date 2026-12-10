@@ -1,0 +1,35 @@
+(* Exports functions that take a record of eleven fields `inout`, more than
+   registers carry (#1153). Each gets a by-reference entry beside its
+   by-value one, `__pia$Stats$Tally$count$ref`, which importers built with
+   optimisation call with one pointer; by_reference_import.pia checks the
+   call and by_reference_import_test.c runs it. *)
+module Stats.Tally : Ops
+
+interface Ops = sig
+  let tally = type { sum : u64; odd : u64; even : u64; last : u32; seen : bool; small : u8; a : u64; b : u64; c : u64; d : u64; e : u64 }
+  let count : (t : inout mutable tally) -> (v : u32) -> unit
+  let deep : (t : inout mutable tally) -> (x : u32) -> (d : u8) -> unit
+  let bump : (x : u32) -> u32
+end
+
+let tally = type { sum : u64; odd : u64; even : u64; last : u32; seen : bool; small : u8; a : u64; b : u64; c : u64; d : u64; e : u64 }
+
+let count (t : inout mutable tally) (v : u32) : unit
+= t.sum <- t.sum +| v;
+  t.last <- v;
+  t.seen <- true;
+  if v % 2 = 1 then t.odd <- t.odd +| 1 else t.even <- t.even +| 1
+
+(* Recursion keeps `deep` out of line in this module too, so its
+   by-reference entry calls `count`'s from inside itself. *)
+let deep (t : inout mutable tally) (x : u32) (d : u8) : unit
+  decreases d
+= if d = 0 then count t x
+  else (
+    count t x;
+    deep t (x / 2) (d - 1);
+    t.small <- d;
+    count t (x +| 7))
+
+(* Takes no record, so it has only its by-value entry. *)
+let bump (x : u32) : u32 = x +| 1

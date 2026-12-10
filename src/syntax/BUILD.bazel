@@ -8,6 +8,7 @@ cc_library(
     srcs = [
         "Comments.cpp",
         "Embeds.cpp",
+        "Init.cpp",
         "Interfaces.cpp",
         "Lean.cpp",
         "Lexer.cpp",
@@ -22,6 +23,7 @@ cc_library(
         "Comments.h",
         "Diagnostics.h",
         "Embeds.h",
+        "Init.h",
         "Interfaces.h",
         "Lean.h",
         "Lexer.h",

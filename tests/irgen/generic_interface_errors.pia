@@ -1,7 +1,9 @@
 (* An interface's contract for a generic that is proved only at its
    instances cannot be checked against the definition over its type
    parameters, so it must be the definition's exactly (#725). A 'where'
-   predicate that is not a concept keeps a generic at its instances.
+   predicate that is not a concept keeps a generic at its instances. A
+   definition that states no contract takes the interface's instead
+   (ADR 0077, #1197), so this one states its own.
 // RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
 *)
 module Bytes : B
@@ -15,4 +17,5 @@ interface B = sig
 end
 
 let keep (t : type where t = u8 || t = i8) (x : t) : t
+  ensures x = result
 = x

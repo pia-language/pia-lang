@@ -33,10 +33,10 @@ let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : resu
   ensures (match result with
            | Ok m -> Pia.Mem.Map.valid m
            | Err _ -> true)
-= match Pia.Mem.Heap.make sp 0 4096 1024 256 16 with
+= match Pia.Mem.Heap.make sp 4096 1024 256 16 with
   | Err e -> Err e
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 1 4096 1024 256 16 with
+  match Pia.Mem.Heap.make sp 4096 1024 256 16 with
   | Err e -> (Pia.Mem.Heap.close hk; Err e)
   | Ok hv ->
   let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in

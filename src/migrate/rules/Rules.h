@@ -46,6 +46,15 @@ Rule mapTakesFreeing();
 // declared `mutable`.
 Rule sliceLocalsMutable();
 
+// ADR 0120, step 9: Pia.Mem.Heap's `make` picks the heap's owner, so it
+// takes no id.
+Rule heapMakesOwner();
+// ADR 0062, amended (#711): Eq, Hash and Release require `weight`, which
+// bounds what same, hash and release cost.
+Rule eqWeight();
+
+Rule hashMapImportsCost();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H

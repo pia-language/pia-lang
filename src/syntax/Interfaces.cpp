@@ -1,4 +1,5 @@
 #include "syntax/Interfaces.h"
+#include "syntax/Init.h"
 
 #include "syntax/Tolerance.h"
 
@@ -1176,7 +1177,7 @@ std::vector<InterfaceArtifact>
 interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds,
                    const std::map<std::string, std::string> *trusted,
-                   std::string_view file) {
+                   std::string_view file, const ModuleInit *init) {
   std::vector<InterfaceArtifact> out;
   const Node *header = nullptr;
   for (const NodePtr &item : program.kids)
@@ -1290,12 +1291,20 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         continue;
       if (k->kids.size() > 1 && k->kids[1]->kind == N::Attrs)
         for (const NodePtr &a : k->kids[1]->kids)
-          if (a->kind == N::Attribute && a->text == "trusted")
+          if (a->kind == N::Attribute &&
+              (a->text == "trusted" || a->text == "initialised"))
             diags.error(a->loc, "in an interface, write 'let " + k->text +
-                                    "' without @trusted; piac "
-                                    "--emit=interface records whether its "
-                                    "contract is proved or trusted");
-      if (!trusted || !trusted->count(k->text))
+                                    "' without @" + a->text +
+                                    "; piac --emit=interface records it");
+      std::string marks;
+      if (trusted && trusted->count(k->text))
+        marks += " @trusted";
+      // The modules it needs initialised (ADR 0033), so an importer's init
+      // that calls it is ordered after them.
+      if (init)
+        if (auto n = init->needs.find(k->text); n != init->needs.end())
+          marks += " " + initialisedMark(n->second);
+      if (marks.empty())
         continue;
       // The mark goes after the last token of the type and its attributes:
       // the one before the first contract, or before the next entry.
@@ -1321,7 +1330,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         last = i;
       }
       embedReplacements[tokens[last].loc.offset] =
-          written(tokens[last]) + " @trusted";
+          written(tokens[last]) + marks;
     }
     // An exported theory goes into the artifact with its declaration, and
     // its entry gets the status importers trust it by (ADR 0088).
@@ -1456,7 +1465,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     InterfaceArtifact a;
     a.module = header->text;
     a.name = item->text;
-    a.text = "module " + header->text + "\n" +
+    a.text = "module " + header->text +
+             (init ? initHeaderText(init->graph()) : std::string()) + "\n" +
              canonical(tokens, first, embedReplacements);
     // Generic functions and concepts are exported with their definitions,
     // which importers instantiate and run (ADR 0039): the inline surface.
@@ -2097,8 +2107,9 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
   // The ordinary functions, spec functions and lemmas the claimed
   // interfaces list with a contract. A spec function is exported with its
   // definition, so the contract it takes is the one importers see, and it
-  // is proved like any other (#591). Generics inherit nothing: each
-  // instance is proved against its definition's own contract.
+  // is proved like any other (#591). A generic takes its interface's
+  // contract the same way (#1197): it is proved once over its type
+  // parameters, and its interface artifact states the clauses it took.
   std::map<std::string, std::vector<Entry>> entries;
   std::set<std::string> claimed;
   for (const NodePtr &path : header->kids[1]->kids) {
@@ -2107,8 +2118,7 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
       continue;
     for (const NodePtr &k : it->second->kids) {
       const Node &val = *k;
-      if (val.kind != N::SigVal || val.kids.size() < 3 || val.flags == "meta" ||
-          genericSig(val))
+      if (val.kind != N::SigVal || val.kids.size() < 3 || val.flags == "meta")
         continue;
       bool any = false;
       for (const NodePtr &c : val.kids[2]->kids)
@@ -2126,7 +2136,7 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
   for (size_t index = 0; index < program.kids.size(); ++index) {
     const NodePtr &item = program.kids[index];
     if (item->kind != N::LetItem || item->kids.size() < 4 ||
-        metaprogramItem(*item) || genericItem(*item) || statesContract(*item))
+        metaprogramItem(*item) || statesContract(*item))
       continue;
     auto e = entries.find(item->text);
     if (e == entries.end())

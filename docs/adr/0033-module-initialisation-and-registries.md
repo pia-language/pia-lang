@@ -20,6 +20,10 @@ C++ static initialization has an unspecified cross-unit order, lets one initiali
 - **Typed lookups.** `Pia.Dyn.bind env I lib` returns a record typed by interface `I` only if the library registered `I`'s hash, or a version proved to refine it. `find` and `bind_symbol<t>` do the same for one symbol. So a lookup never returns a value whose contract differs from its certificate.
 - **`eval` on `dyn` values.** `Pia.Dyn.eval env name args` checks argument tags against the registered type, and checks the function's `requires` at run time with a compiled checker (the eval adapter), because no proof covered the call. Results satisfy the `ensures`. Only exports marked `@eval` get adapters, and the certificate lists them.
 
+## Amendment (Dean, 2026-12-10): `@init` runs after the states' initial values
+
+[ADR 0120](0120-one-default-heap-per-type-in-module-state.md) gives every state its own initial value, which may be computed when the program starts. So a module's `@init` no longer returns the state's initial value. It is a function of the module, `let setup () : unit @init` or `: result unit e @init`, that runs once after the states have their initial values, writes them as any function of the module does (so it keeps their invariants), and may fail. The rest of this ADR stands: its error set is in the interface, the order is proved, the runtime runs it after the certificate check, and a failed init means `main` never runs. Dean chose this on a decision card in the thread that built #101 and #102, over keeping one state per module with an `@init` that returns its value.
+
 ## Implementation
 
 Issues: registries and `@register` ([#100](https://github.com/pia-language/pia-lang/issues/100)); `@init`, `initialised M` and the init order ([#101](https://github.com/pia-language/pia-lang/issues/101)); `__pia_init`/`__pia_reg` and the launch sequence in `Pia.Rt` ([#102](https://github.com/pia-language/pia-lang/issues/102)); `Pia.Dyn` with registration functions, `open` and `close` ([#103](https://github.com/pia-language/pia-lang/issues/103)); typed `bind`, `find` and `eval` with eval adapters ([#104](https://github.com/pia-language/pia-lang/issues/104)).

@@ -41,7 +41,7 @@ let twice (t : type) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (m
   Ok ok
 
 let run (r : region) (s : borrowed inout mutable G.space r) : i32
-= match H.make s 0 1 1 1 1 with
+= match H.make s 1 1 1 1 with
   | Err _ -> 1
   | Ok h ->
     let m : mutable H.typed u64 = H.of_heap<u64> h in

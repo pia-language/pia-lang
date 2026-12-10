@@ -1,0 +1,31 @@
+(* Migration rule heap-makes-owner (ADR 0120, step 9, piac 0.1.0+1135):
+   Pia.Mem.Heap's make picks the heap's owner, so a call with the old id
+   argument drops it, through the module's path or a name the file
+   imports its interface as. A make of another module, and one with the
+   new five arguments, are left alone. The rule reads the syntax only, so
+   this needs no interfaces.
+// RUN: cp %s %t.pia
+// RUN: not piac migrate --check --from=0.1.0+1130 %t.pia | FileCheck %s
+// RUN: piac migrate --from=0.1.0+1130 %t.pia
+// RUN: piac migrate --check --from=0.1.0+1130 %t.pia | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t.pia
+*)
+import Pia.Mem.Heap.Heaps as H
+
+let uses (sp : inout mutable space) : u8 =
+  let a = Pia.Mem.Heap.make sp 0 1 1 1 1 in
+  let b = H.make sp (k + 1) 64 16 4 1 in
+  let c = H.make sp 64 16 4 1 in
+  let d = Other.make sp 0 1 1 1 1 in
+  0
+
+(* Expected: the first two are rewritten, the rest are not.
+// CHECK: {{.*}}:16:32: [heap-makes-owner]
+// CHECK: {{.*}}:17:24: [heap-makes-owner]
+// CHECK-NOT: heap-makes-owner
+// NONE-NOT: {{.}}
+// MIGRATED: let a = Pia.Mem.Heap.make sp 1 1 1 1 in
+// MIGRATED: let b = H.make sp 64 16 4 1 in
+// MIGRATED: let c = H.make sp 64 16 4 1 in
+// MIGRATED: let d = Other.make sp 0 1 1 1 1 in
+*)

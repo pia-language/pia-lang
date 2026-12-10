@@ -208,6 +208,16 @@ std::string encode(const Certificate &c) {
             (f.subject.empty() ? "-" : f.subject) + " in " + f.function +
             " by " + joinList(f.goals) + " rests on " + joinList(f.items) +
             "\n";
+  if (c.init) {
+    std::string list;
+    for (const std::string &m : c.init->after)
+      list += (list.empty() ? "" : ",") + m;
+    // A type is one word on the line: `my_err u8` is `my_err_u8`.
+    std::string type = c.init->error.empty() ? "-" : c.init->error;
+    std::replace(type.begin(), type.end(), ' ', '_');
+    body +=
+        "init after " + (list.empty() ? "-" : list) + " error " + type + "\n";
+  }
   // One line each, so a newline in a claim would end it early.
   for (const Unproved &u : c.unproved) {
     std::string claim = u.claim;
@@ -284,6 +294,20 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
     } else if (kind == "trusted" && format >= 2 &&
                readTrusted(words, name, hash, c)) {
       continue;
+    } else if (kind == "init" && format >= 6 && name == "after" &&
+               !hash.empty() && !c.init) {
+      std::string errorWord, type;
+      words >> errorWord >> type;
+      if (errorWord != "error" || type.empty()) {
+        error = "the certificate has a malformed line: '" + line + "'";
+        return std::nullopt;
+      }
+      c.init.emplace();
+      if (hash != "-")
+        for (llvm::StringRef m : llvm::split(hash, ','))
+          c.init->after.push_back(m.str());
+      if (type != "-")
+        c.init->error = type;
     } else if (kind == "proved" && name == "lean" && format >= 3 &&
                readLean(words, hash, c)) {
       continue;

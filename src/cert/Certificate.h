@@ -103,7 +103,7 @@
 namespace pia::cert {
 
 // The newest format this code reads and writes.
-inline constexpr unsigned kFormat = 5;
+inline constexpr unsigned kFormat = 6;
 
 // The Pia ABI version (docs/abi.md, ADR 0073): the calling convention, the
 // canonical interface serialisation and what a certificate means. Bump it
@@ -160,6 +160,14 @@ struct Unproved {
   std::string claim;    // what was not proved, as the goal report says it
 };
 
+// The module's init (format 6, ADR 0033): the modules whose inits must run
+// before it, and the error type its `@init` may fail with, empty for none.
+// From these lines alone the program's init order is computed.
+struct InitDeps {
+  std::vector<std::string> after;
+  std::string error;
+};
+
 struct Certificate {
   std::string module; // empty for a program without a header
   unsigned abi = 0;   // the Pia ABI version; 0 in formats 1 and 2
@@ -176,6 +184,7 @@ struct Certificate {
   std::string optimiseFrom;
   std::vector<TrustedFact> trustedFacts;
   std::vector<Unproved> unproved;
+  std::optional<InitDeps> init; // none when the module has no init
 
   // The `allowed_unproved` flag (docs/abi.md): some obligation of the
   // module was accepted unproved.

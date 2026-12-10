@@ -2,6 +2,8 @@
 
 #include "sema/Sema.h"
 #include "syntax/Embeds.h"
+#include "syntax/Init.h"
+#include "syntax/Parser.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -399,28 +401,6 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
   };
   for (Node *n : items)
     facts[n->text] = factsOf(*n);
-  for (const StateDecl &d : out.states) {
-    if (!facts.count(kInitPrefix + d.name))
-      continue; // kept, checked before
-    const Facts &f = facts[kInitPrefix + d.name];
-    bool calls = false;
-    for (const std::string &m : f.names)
-      if (facts.count(m) && !facts[m].used.empty())
-        calls = true;
-    if (!f.used.empty() || calls)
-      errors.emplace_back(d.loc, "the initial value of '" + d.name +
-                                     "' cannot use state; it is computed once, "
-                                     "before anything runs");
-    if (d.invariant) {
-      std::set<std::string> used, written, names;
-      rw.scan(*d.invariant, used, written, names);
-      for (const std::string &s : used)
-        if (s != d.name)
-          errors.emplace_back(d.invariant->loc, "the invariant of '" + d.name +
-                                                    "' can name only '" +
-                                                    d.name + "'");
-    }
-  }
   for (bool changed = true; changed;) {
     changed = false;
     for (auto &[name, f] : facts)
@@ -433,6 +413,25 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
         for (const std::string &s : g->second.written)
           changed |= f.written.insert(s).second;
       }
+  }
+  for (const StateDecl &d : out.states) {
+    if (!facts.count(kInitPrefix + d.name))
+      continue; // kept, checked before
+    // Through any chain of calls, since the facts are closed by now.
+    const Facts &f = facts[kInitPrefix + d.name];
+    if (!f.used.empty())
+      errors.emplace_back(d.loc, "the initial value of '" + d.name +
+                                     "' cannot use state; it is computed once, "
+                                     "before anything runs");
+    if (d.invariant) {
+      std::set<std::string> used, written, names;
+      rw.scan(*d.invariant, used, written, names);
+      for (const std::string &s : used)
+        if (s != d.name)
+          errors.emplace_back(d.invariant->loc, "the invariant of '" + d.name +
+                                                    "' can name only '" +
+                                                    d.name + "'");
+    }
   }
   auto inOrder = [&](const std::set<std::string> &used) {
     std::vector<std::string> v;
@@ -618,10 +617,43 @@ void nameStatics(Node &n, const std::set<std::string> &statics) {
   }
 }
 
+// `a.b` parsed as a field of a name, where `a.b` is one name the passes
+// before made (a static, an imported function), becomes that name.
+void fuseDotted(Node &n, const std::set<std::string> &dotted) {
+  for (NodePtr &k : n.kids) {
+    if (k->kind == NodeKind::Field && k->kids.size() == 1 &&
+        k->kids[0]->kind == NodeKind::Name && k->kids[0]->flags.empty() &&
+        dotted.count(k->kids[0]->text + "." + k->text)) {
+      k = makeNode(NodeKind::Name, k->loc, k->kids[0]->text + "." + k->text);
+      continue;
+    }
+    fuseDotted(*k, dotted);
+  }
+}
+
+// Generated code is placed where what it was made for is.
+void place(Node &n, syntax::SourceLoc at) {
+  n.loc = at;
+  for (NodePtr &k : n.kids)
+    place(*k, at);
+}
+
+// The name `from` becomes `to`, once.
+bool replaceName(NodePtr &n, const std::string &from, NodePtr &to) {
+  if (n->kind == NodeKind::Name && n->text == from) {
+    n = std::move(to);
+    return true;
+  }
+  for (NodePtr &k : n->kids)
+    if (replaceName(k, from, to))
+      return true;
+  return false;
+}
+
 } // namespace
 
 ModuleState moduleState(Node &program, const std::set<std::string> &declared,
-                        Errors &errors) {
+                        const syntax::ModuleInit *init, Errors &errors) {
   ModuleState out;
   // Statics: `let node.count ...` belongs to the type `node`, which this
   // module must define.
@@ -787,43 +819,242 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       decl.init = {*v};
       continue;
     }
-    // A value computed at run time: `main` stores it before anything
-    // reads the state (ADR 0033), so only `main` may reach it until the
-    // launch sequence runs the inits of library modules (#102).
+    // A value computed at run time: the module's init stores it before
+    // anything reads the state (ADR 0033).
     decl.dynamic = true;
     decl.init = {0};
-    for (auto &[name, item] : before) {
-      auto u = out.use.uses.find(name);
-      if (name == "main" || u == out.use.uses.end() ||
-          std::find(u->second.begin(), u->second.end(), decl.name) ==
-              u->second.end())
-        continue;
-      errors.emplace_back(item->loc,
-                          "'" + name +
-                              "', which code outside the module "
-                              "calls, reaches the state '" +
-                              decl.name +
-                              "', whose initial value is computed when the "
-                              "program starts; only 'main' may reach such a "
-                              "state until the launch sequence runs the inits "
-                              "of library modules (ADR 0033)");
-    }
   }
+
+  const std::string setup = init ? init->setup : "";
+  if (!setup.empty() && listed.count(setup))
+    errors.emplace_back(before[setup]->loc,
+                        "'" + setup +
+                            "' is the module's @init, which the launch runs "
+                            "once before 'main'; nothing else calls it, so "
+                            "an interface may not list it (ADR 0033)");
+  bool ownInit = init && init->has;
+  // The inits the launch runs before `main`, in order: every module below
+  // this one with an init, then this one's own.
+  std::vector<std::string> order;
+  if (init && before.count("main")) {
+    std::vector<std::string> cycle;
+    if (auto o = syntax::initOrder(init->imported, cycle))
+      order = *o;
+  }
+  bool launch = before.count("main") && (ownInit || !order.empty());
+  // A module with an init exports the function that runs it, which the
+  // launch of every program that imports the module calls.
+  bool exportInit = ownInit && init && !init->module.empty();
 
   // With statics of generic types, any entered function may reach one
   // through a call, which only IRGen can tell, so each gets a wrapper.
   std::map<std::string, std::string> renamed;
   for (auto &[name, item] : before)
     if (out.use.uses.count(name) ||
-        (!out.families.empty() && !isGenericItem(*item)))
+        (!out.families.empty() && !isGenericItem(*item)) ||
+        (name == "main" && launch))
       renamed[name] = kStatefulPrefix + name;
-  if (renamed.empty())
+  if (renamed.empty() && !exportInit)
     return out;
   for (NodePtr &k : program.kids) {
     if (k->kind == NodeKind::LetItem && renamed.count(k->text))
       k->text = renamed[k->text];
     renameCalls(*k, renamed);
   }
+
+  // Generated code is written as source, parsed, and placed at `at`. Names
+  // with a dot (statics, imported functions) are fused back into one name,
+  // as the passes before this one left them.
+  std::set<std::string> dotted;
+  for (const StateDecl &d : out.use.states)
+    if (d.name.find('.') != std::string::npos)
+      dotted.insert(d.name);
+  // The modules below this one with state to drop at exit.
+  std::set<std::string> dropping;
+  if (init)
+    for (const syntax::InitEntry &e : init->imported)
+      if (e.drops)
+        dropping.insert(e.module);
+  for (const std::string &m : order) {
+    dotted.insert(m + "." + syntax::kModuleInitName);
+    dotted.insert(m + "." + syntax::kModuleDropName);
+  }
+  if (init)
+    for (const auto &[state, fn] : init->dropFns)
+      if (fn.find('.') != std::string::npos)
+        dotted.insert(fn);
+  auto parseItems = [&](const std::string &text, syntax::SourceLoc at) {
+    syntax::Diagnostics diags;
+    NodePtr p = syntax::parseProgram(text, diags);
+    if (diags.hasErrors()) {
+      errors.emplace_back(at, "piac made init code it cannot parse: " +
+                                  diags.errors()[0].message + " in '" + text +
+                                  "'");
+      return std::vector<NodePtr>();
+    }
+    fuseDotted(*p, dotted);
+    place(*p, at);
+    return std::move(p->kids);
+  };
+  auto parseExpr = [&](const std::string &text, syntax::SourceLoc at) {
+    std::vector<NodePtr> items =
+        parseItems("let __pia_expr () : unit = " + text, at);
+    return items.empty() ? NodePtr() : std::move(items[0]->kids[3]);
+  };
+  auto statesOf = [&](const std::string &fn) {
+    static const std::vector<std::string> none;
+    auto u = out.use.uses.find(fn);
+    return u == out.use.uses.end() ? none : u->second;
+  };
+  // `s.[0] <- __pia_init_s` for each state computed at run time, so the
+  // invariant a later call requires is proved from the init's ensures,
+  // not assumed.
+  std::vector<std::string> dynamic;
+  for (const StateDecl &d : out.use.states)
+    if (d.dynamic)
+      dynamic.push_back(d.name);
+  auto stores = [&]() {
+    std::string s;
+    for (const std::string &d : dynamic)
+      s.append(d).append(".[0] <- ").append(kInitPrefix).append(d).append("; ");
+    return s;
+  };
+  auto setupCall = [&]() {
+    std::string s = setup;
+    for (const std::string &st : statesOf(setup))
+      s += " " + st;
+    return s; // one that takes no state is called by its bare name
+  };
+  // A failed @init says which module and what error, on standard error.
+  bool fallible = init && !init->error.empty();
+  if (fallible) {
+    std::string who = init->module.empty()
+                          ? std::string("the program's main file")
+                          : "module " + init->module;
+    std::string message =
+        "pia: the init of " + who + " failed: " + init->error + "\n";
+    std::string bytes;
+    for (unsigned char c : message)
+      bytes += (bytes.empty() ? "" : "; ") + std::to_string(c);
+    for (NodePtr &k : parseItems(
+             "let __pia_init_say (fd : i32) (buf : [u8]) (n : usize) : isize\n"
+             "  requires n <= len buf\n"
+             "= extern \"write\"\n"
+             "let __pia_init_message : [u8; " +
+                 std::to_string(message.size()) + "] = [" + bytes + "]\n",
+             init->loc))
+      program.kids.push_back(std::move(k));
+  }
+  auto say = [&]() {
+    return "__pia_init_say 2 __pia_init_message " +
+           std::to_string(
+               ("pia: the init of " +
+                (init->module.empty() ? std::string("the program's main file")
+                                      : "module " + init->module) +
+                " failed: " + init->error + "\n")
+                   .size());
+  };
+  // What the module's init does after its stores, `ok` once it succeeds.
+  auto afterStores = [&](const std::string &ok, const std::string &failed) {
+    if (setup.empty())
+      return ok;
+    if (!fallible)
+      return setupCall() + "; " + ok;
+    return "match " + setupCall() + " with | Ok -> " + ok + " | Err _ -> (" +
+           say() + "; " + failed + ")";
+  };
+  auto boundFlag = [&](const std::vector<std::string> &states) {
+    std::string flag = "state_entry:";
+    for (size_t i = 0; i < states.size(); ++i)
+      flag += (i ? "," : "") + states[i];
+    if (!dynamic.empty()) {
+      flag += " state_fresh:";
+      for (size_t i = 0; i < dynamic.size(); ++i)
+        flag += (i ? "," : "") + dynamic[i];
+    }
+    return flag;
+  };
+  // The states an init binds: those it stores and those its @init uses.
+  auto initStates = [&](std::vector<std::string> extra) {
+    std::set<std::string> want(extra.begin(), extra.end());
+    want.insert(dynamic.begin(), dynamic.end());
+    for (const std::string &st : statesOf(setup))
+      want.insert(st);
+    std::vector<std::string> v;
+    for (const StateDecl &d : out.use.states)
+      if (want.count(d.name))
+        v.push_back(d.name);
+    return v;
+  };
+
+  // This module's states with a drop, dropped in reverse order (ADR 0033):
+  // `drop s.[0]` moves each out of its global.
+  auto ownDrops = [&]() {
+    std::string s;
+    if (!init)
+      return s;
+    for (auto d = init->drops.rbegin(); d != init->drops.rend(); ++d)
+      s += init->dropFns.at(*d) + " " + *d + ".[0]; ";
+    return s;
+  };
+  if (exportInit && !init->drops.empty()) {
+    // `__pia_module_drop () : unit`, which the launch calls after `main`.
+    std::vector<NodePtr> items = parseItems(
+        std::string("let ") + syntax::kModuleDropName + " () : unit = ()",
+        init->loc);
+    if (!items.empty()) {
+      NodePtr item = std::move(items[0]);
+      if (NodePtr body = parseExpr("(" + ownDrops() + "())", init->loc))
+        item->kids[3] = std::move(body);
+      std::string flag = "module_init state_entry:";
+      for (size_t i = 0; i < init->drops.size(); ++i)
+        flag += (i ? "," : "") + init->drops[i];
+      item->flags = flag;
+      program.kids.push_back(std::move(item));
+    }
+  }
+  if (exportInit) {
+    // `__pia_module_init () : i32`, 0 once the module is initialised.
+    std::vector<NodePtr> items = parseItems(
+        std::string("let ") + syntax::kModuleInitName + " () : i32 = 0",
+        init->loc);
+    if (!items.empty()) {
+      NodePtr item = std::move(items[0]);
+      if (NodePtr body = parseExpr("(" + stores() + afterStores("0", "1") + ")",
+                                   init->loc))
+        item->kids[3] = std::move(body);
+      item->flags = "module_init " + boundFlag(initStates({}));
+      program.kids.push_back(std::move(item));
+    }
+  }
+  // The launch calls each imported module's init, as its interface
+  // implies it exports.
+  if (launch)
+    for (const std::string &m : order) {
+      std::vector<NodePtr> items =
+          parseItems(std::string("let __pia_import () : i32 = 0"), init->loc);
+      if (items.empty())
+        continue;
+      NodePtr item = std::move(items[0]);
+      item->text = m + "." + syntax::kModuleInitName;
+      item->flags = "import from:" + m;
+      item->kids[0]->kids.clear(); // called by its bare name, as imports are
+      item->kids[3] = makeNode(NodeKind::Unit, item->loc);
+      program.kids.push_back(std::move(item));
+      if (!dropping.count(m))
+        continue;
+      items =
+          parseItems(std::string("let __pia_import () : unit = ()"), init->loc);
+      if (items.empty())
+        continue;
+      item = std::move(items[0]);
+      item->text = m + "." + syntax::kModuleDropName;
+      item->flags = "import from:" + m;
+      item->kids[0]->kids.clear();
+      item->kids[3] = makeNode(NodeKind::Unit, item->loc);
+      program.kids.push_back(std::move(item));
+    }
+
   for (auto &[name, inner] : renamed) {
     NodePtr w = std::move(before[name]);
     for (const NodePtr &c : w->kids[2]->kids)
@@ -836,44 +1067,86 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     syntax::SourceLoc at = w->kids[3]->loc;
     NodePtr call = makeNode(NodeKind::Apply, at);
     call->add(makeNode(NodeKind::Name, at, inner));
-    std::string flag = "state_entry:";
-    static const std::vector<std::string> none;
-    auto u = out.use.uses.find(name);
-    const std::vector<std::string> &states =
-        u == out.use.uses.end() ? none : u->second;
-    std::vector<std::string> fresh;
-    for (size_t i = 0; i < states.size(); ++i) {
-      call->add(makeNode(NodeKind::Name, at, states[i]));
-      flag += (i ? "," : "") + states[i];
-      if (name == "main" && out.states.at(states[i])->dynamic)
-        fresh.push_back(states[i]);
-    }
+    const std::vector<std::string> &states = statesOf(name);
+    for (const std::string &st : states)
+      call->add(makeNode(NodeKind::Name, at, st));
     const Node &ps = *w->kids[0];
     bool unit = ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit;
+    // Type and region parameters are deduced at the call, not passed
+    // (#1200).
+    auto deduced = [](const Node &p) {
+      if (p.kind != NodeKind::Param || p.kids.empty() ||
+          p.kids[0]->kind != NodeKind::Annot || p.kids[0]->kids.size() < 2)
+        return false;
+      const Node &t = *p.kids[0]->kids[1];
+      return t.kind == NodeKind::TypeKind ||
+             (t.kind == NodeKind::TypeName && t.text == "region");
+    };
     if (!unit)
       for (const NodePtr &p : ps.kids)
-        call->add(makeNode(NodeKind::Name, p->loc, p->text));
+        if (!deduced(*p))
+          call->add(makeNode(NodeKind::Name, p->loc, p->text));
     // A function that takes nothing is called by its bare name.
     NodePtr body =
         call->kids.size() == 1 ? std::move(call->kids[0]) : std::move(call);
-    // `main` first stores each state whose value is computed at run
-    // time, `s.[0] <- __pia_init_s`, so the invariant its call requires
-    // is proved from the init's ensures, not assumed.
-    if (!fresh.empty()) {
-      NodePtr seq = makeNode(NodeKind::Sequence, at);
-      flag += " state_fresh:";
-      for (size_t i = 0; i < fresh.size(); ++i) {
-        NodePtr cell = makeNode(NodeKind::Index, at);
-        cell->add(makeNode(NodeKind::Name, at, fresh[i]));
-        cell->add(makeNode(NodeKind::IntLit, at, "0"));
-        NodePtr store = makeNode(NodeKind::Assign, at);
-        store->add(std::move(cell));
-        store->add(makeNode(NodeKind::Name, at, kInitPrefix + fresh[i]));
-        seq->add(std::move(store));
-        flag += (i ? "," : "") + fresh[i];
+    std::string flag = boundFlag(states);
+    flag = flag.substr(0, flag.find(' ')); // only `main` stores
+    if (name == "main" && launch) {
+      // The launch (ADR 0033): every imported init in order, then this
+      // module's, then `main`. A failed init exits with status 70 and
+      // `main` never runs.
+      const Node *ret =
+          w->kids[1]->kids.empty() ? nullptr : w->kids[1]->kids[0].get();
+      bool unitMain = ret && ret->kids.size() > 1 &&
+                      ret->kids[1]->kind == NodeKind::UnitType;
+      if (unitMain && !program.kids.empty())
+        for (NodePtr &k :
+             parseItems("let __pia_init_exit (status : i32) : unit = extern "
+                        "\"exit\"\n",
+                        at))
+          program.kids.push_back(std::move(k));
+      std::string failed = unitMain ? "__pia_init_exit 70" : "70";
+      // The drops of the first `n` imported inits, in reverse: those that
+      // ran, when the next one fails, and all of them after `main`.
+      auto dropsBefore = [&](size_t n) {
+        std::string s;
+        for (size_t i = n; i-- > 0;)
+          if (dropping.count(order[i]))
+            s += order[i] + "." + syntax::kModuleDropName + "; ";
+        return s;
+      };
+      std::string text = "(let __pia_status = __pia_launch_main in (" +
+                         ownDrops() + dropsBefore(order.size()) +
+                         "__pia_status))";
+      if (ownInit) {
+        std::string onFail = "(";
+        onFail.append(dropsBefore(order.size())).append(failed).append(")");
+        std::string wrapped = "(";
+        wrapped.append(stores()).append(afterStores(text, onFail)).append(")");
+        text = std::move(wrapped);
       }
-      seq->add(std::move(body));
-      body = std::move(seq);
+      for (size_t i = order.size(); i-- > 0;) {
+        std::string guard = "if ";
+        guard.append(order[i])
+            .append(".")
+            .append(syntax::kModuleInitName)
+            .append(" <> 0 then (")
+            .append(dropsBefore(i))
+            .append(failed)
+            .append(") else ")
+            .append(text);
+        text = std::move(guard);
+      }
+      if (NodePtr launched = parseExpr(text, at)) {
+        replaceName(launched, "__pia_launch_main", body);
+        body = std::move(launched);
+      }
+      if (ownInit) {
+        std::vector<std::string> bound = states;
+        if (init)
+          bound.insert(bound.end(), init->drops.begin(), init->drops.end());
+        flag = boundFlag(initStates(bound));
+      }
     }
     w->kids[3] = std::move(body);
     w->flags += (w->flags.empty() ? "" : " ") + flag;

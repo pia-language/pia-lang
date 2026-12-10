@@ -3,7 +3,10 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Log.pia"])
+exports_files([
+    "Cost.pia",
+    "Log.pia",
+])
 
 # Pia.Math.Log (ADR 0062, section 6): bits, log2 and clog2 over usize, the
 # functions cost bounds are written with, and their laws as lemmas.
@@ -12,5 +15,14 @@ exports_files(["Log.pia"])
 pia_library(
     name = "log",
     src = "Log.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Math.Cost (ADR 0062, key weights): saturating `sadd` and the opaque
+# `scan n w`, n steps of 1 + w, that bounds over keys' weights are written
+# with, and its step lemmas. tests/std/cost.pia checks its goals.
+pia_library(
+    name = "cost",
+    src = "Cost.pia",
     target_compatible_with = PIA_TARGETS,
 )

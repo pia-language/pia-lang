@@ -1,0 +1,23 @@
+(* A function an interface lists that takes a region and writes module
+   state (#1200): its entry wrapper passes the state and the other
+   arguments to the stateful copy, but not the region, which callers never
+   name.
+// RUN: piac --verify %s | FileCheck %s
+// CHECK: 0 failed
+*)
+module S : I
+
+interface I = sig
+  let view = let (r : region) => type { s : borrowed(r) [u8] }
+  let make : (r : region) -> (n : u8) -> u8
+  let first : (r : region) -> (v : view r) -> u8
+end
+
+let minted : mutable u64 invariant minted <= 1000 = 0
+
+let make (r : region) (n : u8) : u8 =
+  (if minted < 1000 then minted <- minted + 1 else ()); n
+
+let first (r : region) (v : view r) : u8 =
+  (if minted < 1000 then minted <- minted + 1 else ());
+  if len v.s > 0 then v.s.[0] else 0

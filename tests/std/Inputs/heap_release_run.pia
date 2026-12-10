@@ -43,7 +43,7 @@ let used (r : region) (h : inout mutable H.heap r) (step : int{0..198}) : int{0.
     1
 
 let run (r : region) (s : borrowed inout mutable G.space r) (n : int{1..100}) : i32
-= match H.make s 0 1 1 1 2 with
+= match H.make s 1 1 1 2 with
   | Err _ -> 1
   | Ok h0 ->
     let h : mutable H.heap = h0 in

@@ -31,7 +31,7 @@ import Pia.Mem.Heap.Heaps as H
 let cell = type { key : u64; val : u64; left : u32; right : u32; up : u32; red : bool }
 
 let run (r : region) (s : borrowed inout mutable G.space r) : i32
-= match H.make s 0 1 1 1 1 with
+= match H.make s 1 1 1 1 with
   | Err _ -> 1
   | Ok h ->
     let m : mutable H.typed cell = H.of_heap<cell> h in

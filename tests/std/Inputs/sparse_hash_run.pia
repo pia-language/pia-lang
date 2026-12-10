@@ -63,19 +63,19 @@ let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (id : 
   ensures (match result with
            | Ok m -> Pia.Mem.SparseHash.valid m && Pia.Mem.SparseHash.lent m && Pia.Mem.SparseHash.owns m
            | Err _ -> true)
-= match Pia.Mem.Heap.make sp id 64 16 4 1 with
+= match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> Err e
   | Ok hk ->
-  match Pia.Mem.Heap.make sp (id + 1) 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Err e)
   | Ok hv ->
-  match Pia.Mem.Heap.make sp (id + 2) 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
   | Ok hw ->
-  match Pia.Mem.Heap.make sp (id + 3) 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Err e)
   | Ok hu ->
-  match Pia.Mem.Heap.make sp (id + 4) 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Pia.Mem.Heap.close hu; Err e)
   | Ok hc ->
   let km : Pia.Mem.Heap.typed u16 r = Pia.Mem.Heap.of_heap<u16> hk in
@@ -101,19 +101,19 @@ let maps (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 
 
 (* A set with a repeated key, on heaps of its own. *)
 let sets (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
-  match Pia.Mem.Heap.make sp 10 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> 20
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 11 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; 20)
   | Ok hv ->
-  match Pia.Mem.Heap.make sp 12 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; 20)
   | Ok hw ->
-  match Pia.Mem.Heap.make sp 13 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; 20)
   | Ok hu ->
-  match Pia.Mem.Heap.make sp 14 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hw; Pia.Mem.Heap.close hu; 20)
   | Ok hc ->
   let km : Pia.Mem.Heap.typed u16 r = Pia.Mem.Heap.of_heap<u16> hk in
