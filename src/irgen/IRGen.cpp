@@ -7679,6 +7679,29 @@ class Gen {
            sameStorage(fa->getOperand(0), fb->getOperand(0));
   }
 
+  // Where a buffer value's storage is: a value no field read or slice
+  // made, and the fields read from it, outermost first. Reads through
+  // records rebuilt from their fields, as a call that writes `m.a` rebuilds
+  // `m`, follow the field each was built from, so `m.b.s` read before and
+  // after the call name one storage.
+  using StorageKey = std::pair<Value, std::vector<llvm::StringRef>>;
+  static StorageKey storageKey(Value v) {
+    if (auto s = v.getDefiningOp<SliceOp>())
+      return storageKey(s.getBuffer());
+    auto f = v.getDefiningOp<FieldOp>();
+    if (!f)
+      return {v, {}};
+    StorageKey base = storageKey(f->getOperand(0));
+    if (base.second.empty())
+      if (auto rec = base.first.getDefiningOp<RecordOp>()) {
+        auto rt = mlir::cast<RecordType>(rec.getType());
+        if (std::optional<unsigned> i = rt.fieldIndex(f.getField()))
+          return storageKey(rec->getOperand(*i));
+      }
+    base.second.push_back(f.getField());
+    return base;
+  }
+
   // A field read through records rebuilt from their fields, as `p.r <- v`
   // rebuilds `p`: the value the field was built from, or the read itself.
   static Value fieldSource(Value v) {
@@ -17390,9 +17413,9 @@ class Gen {
     if (auto st = mlir::dyn_cast<SliceType>(t)) {
       if (elem && st.getElementType() != elem)
         return;
-      Value self = fieldSource(bufferOf(v));
+      StorageKey self = storageKey(v);
       if (llvm::any_of(except,
-                       [&](Value e) { return e && sameStorage(self, e); }))
+                       [&](Value e) { return e && storageKey(e) == self; }))
         return;
       auto h = create<contract::HavocOthersOp>(l, v, v, Value());
       h->setAttr("pia.lent", b_.getUnitAttr());
@@ -17432,6 +17455,22 @@ class Gen {
       made.push_back(f);
       sliceLeaves(l, f.getResult(), ft, out, made);
     }
+  }
+
+  // Whether every buffer in `self` is one of the buffers `x` holds.
+  bool holdsEach(Location l, const Binding &x, llvm::ArrayRef<Value> self) {
+    if (self.empty() || !x.value || !x.type)
+      return false;
+    llvm::SmallVector<Value> held;
+    llvm::SmallVector<mlir::Operation *> made;
+    sliceLeaves(l, x.value, x.type, held, made);
+    std::vector<StorageKey> keys;
+    for (Value h : held)
+      keys.push_back(storageKey(h));
+    eraseDeadFields(made);
+    return llvm::all_of(self, [&](Value v) {
+      return v && llvm::is_contained(keys, storageKey(v));
+    });
   }
 
   // Erases the ops in `made` that nothing uses, last made first.
@@ -17515,11 +17554,16 @@ class Gen {
                      "written through; take '" + x->name + "' 'inout'");
         return false;
       }
+      work.insert(work.end(), x->lenders.begin(), x->lenders.end());
+      // A loan that is one of the lender's own buffers, as `let vs = m.vals`
+      // is, wrote that buffer and no other: the verifier sees the write
+      // in the lender already.
+      if (holdsEach(loc(at), *x, self))
+        continue;
       // A plain slice may be viewed as another type (`cast`), so all of
       // it is forgotten, not only buffers of the written element type.
       forgetBuffers(loc(at), x->value, x->type,
                     mlir::isa<SliceType>(x->type) ? Type() : elem, self);
-      work.insert(work.end(), x->lenders.begin(), x->lenders.end());
     }
     return true;
   }
