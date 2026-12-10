@@ -45,7 +45,7 @@ let grow (@keeps m : borrowed inout mutable bump) (v : borrowed(m) inout mutable
 = let cap = len v.buf in
   if cap > 1000000 then Err OutOfMemory
   else
-    (let nb = alloc m (2 * cap + 1)? in
+    (let nb : mutable = alloc m (2 * cap + 1)? in
      let old_buf = v.buf in
      for i in 0 .. v.len
        invariant forall (j in 0 .. i). nb.[j] = old_buf.[j]
@@ -73,7 +73,7 @@ let push (@keeps m : borrowed inout mutable bump) (v : borrowed(m) inout mutable
            | Err _ -> v.len = old v.len)
   ensures forall (i in 0 .. old v.len). v.buf.[i] = old (v.buf.[i])
 = reserve m v?;
-  let b = v.buf in
+  let b : mutable = v.buf in
   b.[v.len] <- x;
   v.len <- v.len + 1;
   Ok ()
@@ -92,14 +92,14 @@ let demo (storage : borrowed [u8]) : result u8 oom =
 // CHECK: vec_bump.pia:21:22: proved: '+' does not overflow usize [presburger]
 // CHECK: vec_bump.pia:22:31: proved: '+' does not overflow usize [presburger]
 // CHECK: vec_bump.pia:22:9: proved: the slice is within bounds [presburger]
-// CHECK: vec_bump.pia:15:3: proved: the postcondition holds [smt]
-// CHECK: vec_bump.pia:16:3: proved: the postcondition holds [smt]
+// CHECK: vec_bump.pia:15:3: proved: the postcondition holds [presburger]
+// CHECK: vec_bump.pia:16:3: proved: the postcondition holds [presburger]
 // CHECK: vec_bump.pia:33:11: proved: the precondition of 'alloc' holds [presburger]
 // CHECK: vec_bump.pia:29:3: proved: the postcondition holds [presburger]
 // CHECK: vec_bump.pia:30:3: proved: the postcondition holds [presburger]
-// CHECK: vec_bump.pia:48:26: proved: '*' does not overflow usize [presburger]
-// CHECK: vec_bump.pia:48:32: proved: '+' does not overflow usize [presburger]
-// CHECK: vec_bump.pia:48:15: proved: the precondition of 'alloc' holds [presburger]
+// CHECK: vec_bump.pia:48:36: proved: '*' does not overflow usize [presburger]
+// CHECK: vec_bump.pia:48:42: proved: '+' does not overflow usize [presburger]
+// CHECK: vec_bump.pia:48:25: proved: the precondition of 'alloc' holds [presburger]
 // CHECK: vec_bump.pia:51:8: proved: the loop invariant holds on entry [smt]
 // CHECK: vec_bump.pia:52:19: proved: the index is within bounds [presburger]
 // CHECK: vec_bump.pia:52:9: proved: the index is within bounds [presburger]
@@ -109,7 +109,7 @@ let demo (storage : borrowed [u8]) : result u8 oom =
 // CHECK: vec_bump.pia:41:3: proved: the postcondition holds [presburger]
 // CHECK: vec_bump.pia:44:3: proved: the postcondition holds [smt]
 // CHECK: vec_bump.pia:65:29: proved: the precondition of 'grow' holds [presburger]
-// CHECK: vec_bump.pia:59:3: proved: the postcondition holds [smt]
+// CHECK: vec_bump.pia:59:3: proved: the postcondition holds [presburger]
 // CHECK: vec_bump.pia:60:3: proved: the postcondition holds [smt]
 // CHECK: vec_bump.pia:61:3: proved: the postcondition holds [presburger]
 // CHECK: vec_bump.pia:64:3: proved: the postcondition holds [smt]
@@ -123,8 +123,8 @@ let demo (storage : borrowed [u8]) : result u8 oom =
 // CHECK: vec_bump.pia:84:25: proved: the precondition of 'with_capacity' holds [presburger]
 // CHECK: vec_bump.pia:85:3: proved: the precondition of 'push' holds [presburger]
 // CHECK: vec_bump.pia:86:3: proved: the precondition of 'push' holds [presburger]
-// CHECK: vec_bump.pia:88:7: proved: the index is within bounds [smt]
-// CHECK: vec_bump.pia:88:15: proved: the index is within bounds [smt]
+// CHECK: vec_bump.pia:88:7: proved: the index is within bounds [presburger]
+// CHECK: vec_bump.pia:88:15: proved: the index is within bounds [presburger]
 // CHECK: vec_bump.pia:88:13: proved: '+' does not overflow u8 [smt]
 // CHECK: 38 proved, 0 failed, 0 skipped
 *)

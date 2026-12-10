@@ -3282,10 +3282,10 @@ let land (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : typ
   requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
   ensures (match result with | Ok -> put_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0 x y | Err _ -> same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0)
   ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
-= let ks = m.t.kl.slot in
-  let vs = m.t.vl.slot in
-  let bs = m.t.bl.slot in
-  let ids = m.t.il.slot in
+= let ks : mutable = m.t.kl.slot in
+  let vs : mutable = m.t.vl.slot in
+  let bs : mutable = m.t.bl.slot in
+  let ids : mutable = m.t.il.slot in
   match lodge ks vs bs ids m.buckets m.t.sb.sp m.t.nl.slot p x y with
   | Ok -> (m.len <- m.len + 1; put_pairs_intro m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) x y; put_before m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) ks0 vs0 bs0 ids0 x y; Ok ())
   | Err e -> (same_pairs_intro m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot); same_after m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) ks0 vs0 bs0 ids0; Err e)
@@ -3930,7 +3930,7 @@ let update (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : t
   inside (len m.t.kl.slot) m.t.bl.slot m.t.il.slot p;
   based (len m.t.kl.slot) m.t.bl.slot m.t.il.slot p;
   let q = place m.t.bl.slot m.t.il.slot p in
-  let vs = m.t.vl.slot in
+  let vs : mutable = m.t.vl.slot in
   vs.[q] <- e.val;
   pairs_at m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot p x;
   wrote_all (old m.t.kl.slot) (old m.t.vl.slot) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot p;
@@ -4026,7 +4026,7 @@ let set (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type
 = laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot;
   based (len m.t.kl.slot) m.t.bl.slot m.t.il.slot at;
   let q = place m.t.bl.slot m.t.il.slot at in
-  let vs = m.t.vl.slot in
+  let vs : mutable = m.t.vl.slot in
   vs.[q] <- y;
   pairs_at m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot at x;
   wrote_all (old m.t.kl.slot) (old m.t.vl.slot) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot at;

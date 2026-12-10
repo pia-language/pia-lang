@@ -276,7 +276,7 @@ let push (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type whe
            v <- { alloc = m; buf = nb; len = n + 1 };
            Ok ()))
   else
-    (let b = v.buf.slot in
+    (let b : mutable = v.buf.slot in
      let n = v.len in
      phi_step n (len b);
      b.[n] <- x;
@@ -300,7 +300,7 @@ let set (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type wher
   ensures closing v.alloc = old (closing v.alloc)
   costs calls <= 0
   costs iterations <= 0
-= let b = v.buf.slot in
+= let b : mutable = v.buf.slot in
   b.[i] <- x;
   plain_set<t> (old v.buf.slot) b v.len i
 

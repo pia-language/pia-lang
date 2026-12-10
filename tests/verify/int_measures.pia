@@ -26,6 +26,6 @@ let lemma down_zero (n : int) : unit
 // CHECK: int_measures.pia:16:24: failed: the measure of 'unbounded' decreases
 // CHECK-NEXT: counterexample: n = -1
 // CHECK: int_measures.pia:22:17: proved: the measure of 'down_zero' decreases [presburger]
-// CHECK: int_measures.pia:20:3: proved: the postcondition holds [smt]
+// CHECK: int_measures.pia:20:3: proved: the postcondition holds [presburger]
 // CHECK: 6 proved, 1 failed, 0 skipped
 *)

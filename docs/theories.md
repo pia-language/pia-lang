@@ -351,7 +351,7 @@ tank.pia:37:3: proved: the postcondition holds [smt]
 tank.pia:45:3: failed: the postcondition holds
   counterexample in the model 'levels': p.level = 150, want.tag = 0, sensor_ok = false
 ...
-tank.pia:12:5: proved: the model 'levels' meets the axiom 'Tank.allowed_safe' [smt]
+tank.pia:12:5: proved: the model 'levels' meets the axiom 'Tank.allowed_safe' [presburger]
 tank.pia:19:3: proved: the model 'levels' gives the sort 'Tank.plant' a type with a value [smt]
 11 proved, 1 failed, 0 skipped
 ```

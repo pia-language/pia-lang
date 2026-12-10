@@ -34,7 +34,7 @@ let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (
   ensures (match result with
            | Ok b -> len b.slot = 1 && b.state = 1
            | Err _ -> true)
-= let s = alloc m 1? in
+= let s : mutable = alloc m 1? in
   s.[0] <- v;
   Ok { slot = s; state = 1 }
 
@@ -145,7 +145,7 @@ let refill (b : inout mutable box Shape) (x : box Shape) : unit
 // CHECK: box_concept.pia:62:3: proved: the precondition of 'area(box_Shape)' holds [smt]
 // CHECK: box_concept.pia:60:3: proved: the postcondition holds [smt]
 // CHECK: box_concept.pia:74:13: proved: the precondition of 'widen(box<square>)' holds [presburger]
-// CHECK: box_concept.pia:75:13: proved: the precondition of 'widen(box<rect>)' holds [smt]
+// CHECK: box_concept.pia:75:13: proved: the precondition of 'widen(box<rect>)' holds [presburger]
 // CHECK: box_concept.pia:76:7: proved: the precondition of 'total' holds [presburger]
 // CHECK: box_concept.pia:67:3: proved: the postcondition holds [smt]
 // CHECK: box_concept.pia:88:9: proved: the box passed as 't' to 'twice' is full [smt]

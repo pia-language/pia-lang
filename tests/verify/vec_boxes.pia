@@ -38,7 +38,7 @@ let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (
   ensures (match result with
            | Ok b -> ok b && full b && b.slot.[0] = v
            | Err _ -> true)
-= let s = alloc m 1? in
+= let s : mutable = alloc m 1? in
   s.[0] <- v;
   Ok { slot = s; state = 1 }
 
@@ -95,8 +95,8 @@ let grow (t : type) (r : region) (s : region) (m : inout mutable bump (box t r) 
   ensures (match result with
            | Ok () -> v.len < len v.buf
            | Err _ -> true)
-= let nb = alloc m (2 * len v.buf + 1)? in
-  let old_buf = v.buf in
+= let nb : mutable = alloc m (2 * len v.buf + 1)? in
+  let old_buf : mutable = v.buf in
   for i in 0 .. v.len
     invariant len nb = 2 * len old_buf + 1 && v.len <= len old_buf
     invariant forall (j in 0 .. len nb). (if j < i then ok nb.[j] && full nb.[j] && nb.[j].slot.[0] = old (v.buf.[j].slot.[0]) else len nb.[j].slot = 0)
@@ -133,7 +133,7 @@ let overwrite (xs : inout [box u16]) (b : moved box u16) : unit
 // CHECK: vec_boxes.pia:27:9: proved: the slice is within bounds [generic]
 // CHECK: vec_boxes.pia:20:3: proved: the postcondition holds [generic]
 // CHECK: vec_boxes.pia:21:3: proved: the postcondition holds [generic]
-// CHECK: vec_boxes.pia:41:11: proved: the precondition of 'alloc<t>' holds [generic]
+// CHECK: vec_boxes.pia:41:21: proved: the precondition of 'alloc<t>' holds [generic]
 // CHECK: vec_boxes.pia:42:3: proved: the index is within bounds [generic]
 // CHECK: vec_boxes.pia:37:3: proved: the postcondition holds [generic]
 // CHECK: vec_boxes.pia:39:40: proved: the index is within bounds [generic]
@@ -152,9 +152,9 @@ let overwrite (xs : inout [box u16]) (b : moved box u16) : unit
 // CHECK: vec_boxes.pia:66:3: proved: the postcondition holds [generic]
 // CHECK: vec_boxes.pia:67:3: proved: the postcondition holds [generic]
 // CHECK: vec_boxes.pia:68:3: proved: the postcondition holds [generic]
-// CHECK: vec_boxes.pia:98:23: proved: '*' does not overflow usize [generic]
-// CHECK: vec_boxes.pia:98:35: proved: '+' does not overflow usize [generic]
-// CHECK: vec_boxes.pia:98:12: proved: the precondition of 'alloc<box<t>>' holds [generic]
+// CHECK: vec_boxes.pia:98:33: proved: '*' does not overflow usize [generic]
+// CHECK: vec_boxes.pia:98:45: proved: '+' does not overflow usize [generic]
+// CHECK: vec_boxes.pia:98:22: proved: the precondition of 'alloc<box<t>>' holds [generic]
 // CHECK: vec_boxes.pia:101:5: proved: the loop invariant holds on entry [generic]
 // CHECK: vec_boxes.pia:102:5: proved: the loop invariant holds on entry [generic]
 // CHECK: vec_boxes.pia:103:5: proved: the loop invariant holds on entry [generic]
@@ -172,10 +172,10 @@ let overwrite (xs : inout [box u16]) (b : moved box u16) : unit
 // CHECK: vec_boxes.pia:78:11: proved: the precondition of 'make<u16>' holds [presburger]
 // CHECK: vec_boxes.pia:78:3: proved: the precondition of 'push<u16>' holds [smt]
 // CHECK: vec_boxes.pia:79:11: proved: the precondition of 'make<u16>' holds [presburger]
-// CHECK: vec_boxes.pia:79:3: proved: the precondition of 'push<u16>' holds [smt]
-// CHECK: vec_boxes.pia:80:3: proved: the precondition of 'set_at<u16>' holds [smt]
+// CHECK: vec_boxes.pia:79:3: proved: the precondition of 'push<u16>' holds [presburger]
+// CHECK: vec_boxes.pia:80:3: proved: the precondition of 'set_at<u16>' holds [presburger]
 // CHECK: vec_boxes.pia:81:7: proved: the precondition of 'get_at<u16>' holds [smt]
-// CHECK: vec_boxes.pia:81:20: proved: the precondition of 'get_at<u16>' holds [smt]
+// CHECK: vec_boxes.pia:81:20: proved: the precondition of 'get_at<u16>' holds [presburger]
 // CHECK: vec_boxes.pia:81:18: proved: '+' does not overflow u16 [smt]
 // CHECK: vec_boxes.pia:73:3: proved: the postcondition holds [smt]
 // CHECK: vec_boxes.pia:87:3: failed: the precondition of 'push<u16>' holds

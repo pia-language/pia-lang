@@ -4,9 +4,10 @@
 // Before, `| { i } -> ...` silently ignored the fields it did not name.
 // Adding `; _` keeps that meaning, so `piac migrate` applies it. The rule
 // runs before types are known, so it leaves alone a pattern that names
-// every field of a record type declared in the same file with exactly
-// those fields, and adds `; _` to every other one, which is harmless where
-// the pattern did name every field.
+// every field of a record type declared in the same file, and adds `; _`
+// to every other one, which is harmless where the pattern did name every
+// field. Spec fields are not read by code, so piac lets a pattern name
+// them or leave them out; the rule does the same.
 
 #include <set>
 #include <string>
@@ -21,13 +22,31 @@ using syntax::Node;
 using syntax::NodeKind;
 using syntax::NodePtr;
 
-// The non-spec field names of each record type in `n`.
-void recordTypes(const Node &n, std::vector<std::set<std::string>> &out) {
+// The fields of a record type: those a pattern must name, and the spec
+// fields it may name as well.
+struct Fields {
+  std::set<std::string> runtime;
+  std::set<std::string> spec;
+
+  // Whether a pattern naming exactly `named` names every field.
+  bool namedBy(const std::set<std::string> &named) const {
+    for (const std::string &f : runtime)
+      if (!named.count(f))
+        return false;
+    for (const std::string &f : named)
+      if (!runtime.count(f) && !spec.count(f))
+        return false;
+    return true;
+  }
+};
+
+// The fields of each record type in `n`.
+void recordTypes(const Node &n, std::vector<Fields> &out) {
   if (n.kind == NodeKind::RecordType) {
-    std::set<std::string> fields;
+    Fields fields;
     for (const NodePtr &f : n.kids)
-      if (f->kind == NodeKind::FieldDecl && f->flags != "spec")
-        fields.insert(f->text);
+      if (f->kind == NodeKind::FieldDecl)
+        (f->flags == "spec" ? fields.spec : fields.runtime).insert(f->text);
     out.push_back(std::move(fields));
   }
   for (const NodePtr &k : n.kids)
@@ -56,7 +75,7 @@ size_t closing(std::string_view source, size_t open) {
 }
 
 void patterns(const Rule &rule, const Node &n, std::string_view source,
-              const std::vector<std::set<std::string>> &types,
+              const std::vector<Fields> &types,
               std::vector<syntax::Lint> &out) {
   for (const NodePtr &k : n.kids)
     patterns(rule, *k, source, types, out);
@@ -66,8 +85,8 @@ void patterns(const Rule &rule, const Node &n, std::string_view source,
   std::set<std::string> named;
   for (const NodePtr &f : n.kids)
     named.insert(f->text);
-  for (const std::set<std::string> &t : types)
-    if (t == named)
+  for (const Fields &t : types)
+    if (t.namedBy(named))
       return;
   size_t close = closing(source, n.loc.offset);
   if (close == std::string_view::npos)
@@ -93,7 +112,7 @@ void patterns(const Rule &rule, const Node &n, std::string_view source,
 
 void find(const Rule &rule, const Node &program, std::string_view source,
           std::vector<syntax::Lint> &out) {
-  std::vector<std::set<std::string>> types;
+  std::vector<Fields> types;
   recordTypes(program, types);
   patterns(rule, program, source, types, out);
 }

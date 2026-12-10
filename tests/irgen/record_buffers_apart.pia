@@ -13,8 +13,8 @@ let both (x : borrowed inout mutable [i32]) (y : borrowed inout mutable [i32]) :
 
 (* Two fields, through locals: apart. *)
 let fields (r : region) (c : inout mutable cells r) : unit =
-  let p = c.a in
-  let q = c.b in
+  let p : mutable = c.a in
+  let q : mutable = c.b in
   both p q
 
 (* Two fields, passed directly: apart. *)

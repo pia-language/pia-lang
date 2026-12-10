@@ -32,8 +32,8 @@ let fresh (x : u8) : u8
 let sum_two (x : u8) (y : u8) : result u8 oom
   requires x <= 100 && y <= 100
 = with_arena 16 (let (a) =>
-    let p = alloc a 4? in
-    let q = alloc a 4? in
+    let p : mutable = alloc a 4? in
+    let q : mutable = alloc a 4? in
     p.[0] <- x;
     q.[0] <- y;
     Ok (p.[0] + q.[0]))
@@ -53,15 +53,15 @@ let fresh_each_time (n : usize) (x : u8) : u8
 // CHECK: arena.pia:19:22: proved: '+' does not overflow usize [presburger]
 // CHECK: arena.pia:20:31: proved: '+' does not overflow usize [presburger]
 // CHECK: arena.pia:20:9: proved: the slice is within bounds [presburger]
-// CHECK: arena.pia:13:3: proved: the postcondition holds [smt]
+// CHECK: arena.pia:13:3: proved: the postcondition holds [presburger]
 // CHECK: arena.pia:14:3: proved: the postcondition holds [smt]
 // CHECK: arena.pia:26:3: proved: the slice is within bounds [presburger]
 // CHECK: arena.pia:27:13: proved: the index is within bounds [presburger]
 // CHECK: arena.pia:28:5: proved: the index is within bounds [presburger]
 // CHECK: arena.pia:25:3: proved: the postcondition holds [smt]
 // CHECK: arena.pia:34:3: proved: the slice is within bounds [presburger]
-// CHECK: arena.pia:35:13: proved: the precondition of 'alloc' holds [presburger]
-// CHECK: arena.pia:36:13: proved: the precondition of 'alloc' holds [presburger]
+// CHECK: arena.pia:35:23: proved: the precondition of 'alloc' holds [presburger]
+// CHECK: arena.pia:36:23: proved: the precondition of 'alloc' holds [presburger]
 // CHECK: arena.pia:37:5: proved: the index is within bounds [presburger]
 // CHECK: arena.pia:38:5: proved: the index is within bounds [presburger]
 // CHECK: arena.pia:39:9: proved: the index is within bounds [presburger]

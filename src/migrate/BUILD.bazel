@@ -13,6 +13,7 @@ cc_library(
         "rules/InsertGivesSpot.cpp",
         "rules/KeepsLoans.cpp",
         "rules/RecordPatternRest.cpp",
+        "rules/SliceLocalsMutable.cpp",
         "rules/SparseTakesNoSlab.cpp",
         "rules/VecTakesFreeing.cpp",
         "rules/MapTakesFreeing.cpp",

@@ -51,7 +51,7 @@ let fill (x : borrowed out [u8]) : unit
 
 let poke (a : borrowed out [u8]) (b : borrowed out [u8]) (c : bool) : unit
   requires len a > 0 && len b > 0
-= let s = if c then a else b in fill s
+= let s : mutable = if c then a else b in fill s
 
 (* Expected report, in order.
 // CHECK: slice_aggregates.pia:14:27: proved: the slice is within bounds [presburger]
@@ -60,16 +60,16 @@ let poke (a : borrowed out [u8]) (b : borrowed out [u8]) (c : bool) : unit
 // CHECK: slice_aggregates.pia:25:15: proved: '-' does not overflow usize [presburger]
 // CHECK: slice_aggregates.pia:29:3: proved: the index is within bounds [presburger]
 // CHECK: slice_aggregates.pia:32:3: proved: the postcondition holds [presburger]
-// CHECK: slice_aggregates.pia:35:{{[0-9]+}}: proved: the precondition of 'unused' holds [presburger]
+// CHECK: slice_aggregates.pia:35:64: proved: the precondition of 'unused' holds [presburger]
 // CHECK: slice_aggregates.pia:40:28: proved: the slice is within bounds [presburger]
 // CHECK: slice_aggregates.pia:40:42: proved: the index is within bounds [presburger]
-// CHECK: slice_aggregates.pia:45:{{[0-9]+}}: proved: '-' does not overflow usize
+// CHECK: slice_aggregates.pia:45:42: proved: '-' does not overflow usize [presburger]
 // CHECK: slice_aggregates.pia:45:28: proved: the slice is within bounds [presburger]
-// CHECK: slice_aggregates.pia:45:{{[0-9]+}}: failed: the index is within bounds
+// CHECK: slice_aggregates.pia:45:50: failed: the index is within bounds
 // CHECK-NEXT: counterexample: len a = {{-?[0-9]+}}, len b = {{-?[0-9]+}}, c = false, index = {{-?[0-9]+}}, length = {{-?[0-9]+}}
 // CHECK: slice_aggregates.pia:50:3: proved: the index is within bounds [presburger]
-// CHECK: slice_aggregates.pia:54:33: proved: the precondition of 'fill' holds [presburger]
-// CHECK: slice_aggregates.pia:54:33: failed: the write reaches a known buffer (writing through a slice chosen by an 'if' or 'match' is not supported yet; write before choosing)
+// CHECK: slice_aggregates.pia:54:43: proved: the precondition of 'fill' holds [presburger]
+// CHECK: slice_aggregates.pia:54:43: failed: the write reaches a known buffer (writing through a slice chosen by an 'if' or 'match' is not supported yet; write before choosing)
 // CHECK-NEXT: counterexample: len a = {{-?[0-9]+}}, len b = {{-?[0-9]+}}, c = false
 // CHECK: 13 proved, 2 failed, 0 skipped
 *)

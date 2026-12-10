@@ -1,4 +1,5 @@
 #include "codegen/ByReference.h"
+#include "codegen/SlimSlices.h"
 
 #include <map>
 #include <optional>
@@ -67,6 +68,10 @@ std::optional<int64_t> bytesOf(Type t) {
   if (auto p = mlir::dyn_cast<mlir::LLVM::LLVMPointerType>(t))
     return p.getAddressSpace() == 0 ? std::optional<int64_t>(kWord)
                                     : std::nullopt;
+  // A slice is stored as two words, its first element's address and its
+  // length, as it crosses every Pia boundary (#1160).
+  if (isSlice(t))
+    return 2 * kWord;
   if (auto m = mlir::dyn_cast<mlir::MemRefType>(t)) {
     if (m.getMemorySpace() ||
         !(m.getLayout().isIdentity() ||
@@ -81,6 +86,10 @@ std::optional<int64_t> bytesOf(Type t) {
 // as MLIR's memref lowering makes it, and `index` as i64.
 Type storedAs(Type t) {
   mlir::MLIRContext *ctx = t.getContext();
+  if (isSlice(t))
+    return mlir::LLVM::LLVMStructType::getLiteral(
+        ctx, {mlir::LLVM::LLVMPointerType::get(ctx),
+              mlir::IntegerType::get(ctx, 64)});
   if (auto m = mlir::dyn_cast<mlir::MemRefType>(t)) {
     auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
     auto i64 = mlir::IntegerType::get(ctx, 64);
@@ -95,6 +104,24 @@ Type storedAs(Type t) {
   if (mlir::isa<mlir::IndexType>(t))
     return mlir::IntegerType::get(ctx, 64);
   return t;
+}
+
+// The descriptor MLIR's memref lowering makes of `t`.
+Type descriptorOf(mlir::MemRefType m) {
+  mlir::MLIRContext *ctx = m.getContext();
+  auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
+  auto i64 = mlir::IntegerType::get(ctx, 64);
+  auto dims = mlir::LLVM::LLVMArrayType::get(i64, 1);
+  return mlir::LLVM::LLVMStructType::getLiteral(ctx,
+                                                {ptr, ptr, i64, dims, dims});
+}
+
+// The LLVM type of a slice's elements, for address arithmetic.
+Type elementOf(mlir::MemRefType m) {
+  Type e = m.getElementType();
+  if (mlir::isa<mlir::IndexType>(e))
+    return mlir::IntegerType::get(m.getContext(), 64);
+  return e;
 }
 
 // What one of this pass's own operations does to a block: a store of
@@ -400,7 +427,35 @@ private:
              Value v) {
     Type t = v.getType();
     Value m = v;
-    if (mlir::isa<mlir::MemRefType>(t)) {
+    if (isSlice(t)) {
+      auto mt = mlir::cast<mlir::MemRefType>(t);
+      auto cast = make<mlir::UnrealizedConversionCastOp>(
+          b, loc, mlir::TypeRange{descriptorOf(mt)}, mlir::ValueRange{v});
+      helper(cast);
+      Value d = cast.getResult(0);
+      auto ptr = mlir::LLVM::LLVMPointerType::get(b.getContext());
+      auto aligned = make<mlir::LLVM::ExtractValueOp>(
+          b, loc, d, llvm::ArrayRef<int64_t>{1});
+      auto offset = make<mlir::LLVM::ExtractValueOp>(
+          b, loc, d, llvm::ArrayRef<int64_t>{2});
+      auto size = make<mlir::LLVM::ExtractValueOp>(
+          b, loc, d, llvm::ArrayRef<int64_t>{3, 0});
+      auto p = make<mlir::LLVM::GEPOp>(b, loc, ptr, elementOf(mt), aligned,
+                                       mlir::ValueRange{offset},
+                                       mlir::LLVM::GEPNoWrapFlags::inbounds |
+                                           mlir::LLVM::GEPNoWrapFlags::nuw);
+      Value s = make<mlir::LLVM::UndefOp>(b, loc, storedAs(t));
+      helper(s.getDefiningOp());
+      auto s1 = make<mlir::LLVM::InsertValueOp>(b, loc, s, p,
+                                                llvm::ArrayRef<int64_t>{0});
+      auto s2 = make<mlir::LLVM::InsertValueOp>(b, loc, s1, size,
+                                                llvm::ArrayRef<int64_t>{1});
+      for (mlir::Operation *op :
+           {aligned.getOperation(), offset.getOperation(), size.getOperation(),
+            p.getOperation(), s1.getOperation(), s2.getOperation()})
+        helper(op);
+      m = s2;
+    } else if (mlir::isa<mlir::MemRefType>(t)) {
       auto cast = make<mlir::UnrealizedConversionCastOp>(
           b, loc, mlir::TypeRange{storedAs(t)}, mlir::ValueRange{v});
       helper(cast);
@@ -422,7 +477,34 @@ private:
                                  static_cast<unsigned>(kWord));
     helper(l);
     Value v = l;
-    if (mlir::isa<mlir::MemRefType>(t)) {
+    if (isSlice(t)) {
+      auto mt = mlir::cast<mlir::MemRefType>(t);
+      auto i64 = b.getI64Type();
+      auto p = make<mlir::LLVM::ExtractValueOp>(b, loc, v,
+                                                llvm::ArrayRef<int64_t>{0});
+      auto n = make<mlir::LLVM::ExtractValueOp>(b, loc, v,
+                                                llvm::ArrayRef<int64_t>{1});
+      auto zero =
+          make<mlir::LLVM::ConstantOp>(b, loc, i64, b.getI64IntegerAttr(0));
+      auto one =
+          make<mlir::LLVM::ConstantOp>(b, loc, i64, b.getI64IntegerAttr(1));
+      Value d = make<mlir::LLVM::UndefOp>(b, loc, descriptorOf(mt));
+      helper(d.getDefiningOp());
+      for (mlir::Operation *op : {p.getOperation(), n.getOperation(),
+                                  zero.getOperation(), one.getOperation()})
+        helper(op);
+      std::pair<Value, llvm::SmallVector<int64_t>> parts[] = {
+          {p, {0}}, {p, {1}}, {zero, {2}}, {n, {3, 0}}, {one, {4, 0}}};
+      for (auto &[part, pos] : parts) {
+        auto ins = make<mlir::LLVM::InsertValueOp>(b, loc, d, part, pos);
+        helper(ins);
+        d = ins;
+      }
+      auto cast = make<mlir::UnrealizedConversionCastOp>(
+          b, loc, mlir::TypeRange{t}, mlir::ValueRange{d});
+      helper(cast);
+      v = cast.getResult(0);
+    } else if (mlir::isa<mlir::MemRefType>(t)) {
       auto cast = make<mlir::UnrealizedConversionCastOp>(
           b, loc, mlir::TypeRange{t}, mlir::ValueRange{v});
       helper(cast);

@@ -10,6 +10,7 @@
 #include "codegen/Phases.h"
 #include "codegen/Raise.h"
 #include "codegen/SliceBuffers.h"
+#include "codegen/SlimSlices.h"
 #include "codegen/Vectorize.h"
 #include "gpu/Place.h"
 
@@ -3391,8 +3392,16 @@ void eraseContracts(mlir::ModuleOp module) {
           deadRegions.push_back(op);
       }
     });
+    // The walk is post-order, so a dead region op, such as a quantifier,
+    // comes after the dead ops in its body and is erased before them.
+    // Erasing it frees them, so they leave `dead` with it and are never
+    // read again (#1177).
+    llvm::SmallPtrSet<mlir::Operation *, 16> gone;
     for (mlir::Operation *op : llvm::reverse(dead)) {
-      if (!op->use_empty()) continue;
+      if (gone.contains(op) || !op->use_empty())
+        continue;
+      if (op->getNumRegions() > 0)
+        op->walk([&](mlir::Operation *in) { gone.insert(in); });
       op->erase();
       changed = true;
     }
@@ -5670,6 +5679,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   for (const Entry &e : entries)
     if (ends.contains(e.internal))
       ends.insert(e.cname);
+  PiaSignatures piaSigs = collectPiaSignatures(module);
   if (mlir::failed(pm.run(module))) return mlir::failure();
   settleAliases(module);
   settleRanges(module);
@@ -5710,6 +5720,10 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
       ref.setLinkage(mlir::LLVM::Linkage::External);
       ref.setSymVisibility(std::nullopt);
     }
+  // Each slice a Pia function takes or returns crosses the call as two
+  // words (#1160), once the C entry points, which keep their own
+  // conventions, are built.
+  slimSlices(module, piaSigs);
   markEnds(module, ends);
   // Last, once every function exists and has its final linkage.
   if (debugInfo)
@@ -6149,17 +6163,16 @@ static bool spillsArguments(const llvm::CallBase &call, unsigned registers) {
 }
 
 // Inlines an `@abi(c)` function into its C entry point (#991), once the
-// pipeline has optimised it. The entry point passes each buffer as a
-// five-word descriptor, most of it unused, so with two buffers or more the
-// call needs the stack; a module's export stays callable by its link
-// symbol, and LLVM keeps it and judges a large body too costly to inline
-// into its one C caller, so each call from C paid a call, a frame and the
-// descriptors spilled to the stack. An `@abi(c)` interface says C is the
-// caller, so the entry point gets the body, as a C compiler would compile
-// it, at the cost of a second copy beside the link symbol's, and only
-// where the call spills arguments (spillsArguments). Inlining
-// before the pipeline instead, as `alwaysinline` does, would take the body
-// before it is optimised: the `range` of each parameter would be lost, and
+// pipeline has optimised it. The entry point passes each buffer as two
+// words (#1160), so with four buffers or more the call needs the stack; a
+// module's export stays callable by its link symbol, and LLVM keeps it and
+// judges a large body too costly to inline into its one C caller, so each call
+// from C paid a call, a frame and the descriptors spilled to the stack. An
+// `@abi(c)` interface says C is the caller, so the entry point gets the body,
+// as a C compiler would compile it, at the cost of a second copy beside the
+// link symbol's, and only where the call spills arguments (spillsArguments).
+// Inlining before the pipeline instead, as `alwaysinline` does, would take the
+// body before it is optimised: the `range` of each parameter would be lost, and
 // a private function the body calls would have two callers, and stay a
 // call in both.
 static void inlineCEntries(llvm::Module &m, llvm::ArrayRef<CEntry> entries) {

@@ -37,15 +37,15 @@ let run (r : region) (s : borrowed inout mutable G.space r) : i32
 = match G.map s 1048576 with
   | Err _ -> 1
   | Ok b ->
-    (let w : [u64] = cast b in
+    (let w : mutable [u64] = cast b in
      if len w <> 131072 then 2
      else
        (for i in 0 .. 131072 invariant forall (j in 0 .. i). w.[j] <= 3 do w.[i] <- 3 done;
         if sum w <> 393216 then 3
         else
-          (let back : [u8] = cast w in
+          (let back : mutable [u8] = cast w in
            G.release back;
-           let v : [u64] = cast back in
+           let v : mutable [u64] = cast back in
            if len v <> 131072 then 4
            else
              (for i in 0 .. 131072 invariant forall (j in 0 .. i). v.[j] <= 3 do v.[i] <- 1 done;

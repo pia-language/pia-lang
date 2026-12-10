@@ -7048,8 +7048,9 @@ Query buildQuery(
   // Intervals, then Presburger, then SMT (ADR 0020): FPL reads the query
   // while its block lives, and a goal it proves never reaches Z3. A goal
   // whose answer the proof cache already holds (`known`) needs neither.
-  if (presburgerStage && !vacuity && q.reached && enc.goalAssertion() &&
-      !(known && !q.smtlib.empty() && known(q.smtlib)))
+  q.presburgerStage =
+      presburgerStage && !vacuity && q.reached && enc.goalAssertion();
+  if (q.presburgerStage && !(known && !q.smtlib.empty() && known(q.smtlib)))
     q.fplProblem = presburger::prepare(*block, enc.goalAssertion(), q.fpl);
   return q;
 }
@@ -7338,8 +7339,9 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
       if (options.cacheDir.empty() || options.presburgerCheck)
         return false;
       std::string key =
-          goalHash(keyed(scriptOf(smtlib), job.strategy), options.rlimit,
-                   std::string(pia::solver::signature()));
+          goalHash(keyed(scriptOf(smtlib), job.strategy,
+                         /*presburgerStage=*/true),
+                   options.rlimit, std::string(pia::solver::signature()));
       return llvm::sys::fs::exists(cachePath(options.cacheDir, key));
     };
     job.query = buildQuery(module, scan, p.fn, p.width,

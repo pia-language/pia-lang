@@ -1,0 +1,1125 @@
+(* Pia.Mem.Rows: rows of eight elements on segments of 512 that never
+   move, the storage for moving the B+ tree's node pools onto 64-node
+   segments (#1075).
+
+   - `rows t r`: a directory `dir` of segment leases, of which the first
+     `held` are segments of 512 elements (64 rows of 8) or holes,
+     zero-length leases; element e is offset `e & 511` of segment
+     `e >> 9`, row l is offset `(l & 63) * 8` of segment `l >> 6`.
+   - The model is a ghost flat view, the spec field `v`, of 2^32 elements,
+     every element a directory of 2^23 segments can hold. `coupled` ties
+     each present segment to its 512 elements of the view (`linked`,
+     opaque), so callers reason on `g.v` and `present` alone. A hole's
+     elements in the view are arbitrary: `bump` holds one more segment, a
+     hole, without touching the view, and `install` fills a hole and
+     copies it into the view. (The view is fixed in length because a spec
+     sequence cannot grow yet, ADR 0058.)
+   - The allocator is not the rows': `owned g m` says the directory and
+     every present segment are live, distinct blocks of a
+     `Pia.Mem.Pool.Freeing` allocator m the caller passes in, so many rows
+     can share one (a B+ map shares five among about nineteen).
+   - The row operations (`insert_row`, `erase_row`, `shift_up_row`,
+     `shift_down_row`, `lower_row`) run Pia.Mem.Map's sorted-run kernels
+     on the segment and rewrite the row's eight elements of the view; they
+     keep the directory's books (`same_books`), so `owned_kept` carries
+     `owned` across them.
+   - `widen` moves every lease to a directory twice as long (as
+     Pia.Mem.Segments and Pia.Mem.Nodes do); `vacate`, `pop`, `drain` and
+     `free` give segments and the directory back, and say which blocks of
+     m that frees.
+   - Lemmas take the old and the new record (`old g`) and keep the opaque
+     predicates out of functions that write. *)
+module Pia.Mem.Rows : RowStore
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+
+interface RowStore = sig
+  (** A directory `dir` of segment leases, the first `held` of them segments of 512 elements or holes (zero-length leases), and the view `v`, spec state that codegen erases: 2^32 elements under `coupled`. *)
+  let rows = let (t : type) (r : region) => type { dir : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r; held : usize; spec v : [t] } @linear
+  (** Segment j is held and not a hole. *)
+  let spec present : (t : type) -> (r : region) -> (g : rows t r) -> (j : usize) -> bool
+  (** Segment j is held and a hole. *)
+  let spec hole : (t : type) -> (r : region) -> (g : rows t r) -> (j : usize) -> bool
+  (** Every directory entry is a hole or, below held, a segment of 512, and a present segment's elements are the view's. Opaque, so a caller's goals see the view and never the directory's quantifiers. *)
+  let spec linked : (t : type) -> (r : region) -> (g : rows t r) -> bool @opaque
+  (** The view covers every element a directory of 2^23 segments can hold, and the segments are linked to it. *)
+  let spec coupled : (t : type) -> (r : region) -> (g : rows t r) -> bool
+  (** What `coupled` says of the directory's shape, without the elements. *)
+  let lemma shape : (t : type) -> (r : region) -> (g : rows t r) -> unit
+    requires coupled g
+    ensures g.held <= len g.dir.slot && len g.dir.slot <= 8388608
+    ensures forall (j in 0 .. len g.dir.slot). len g.dir.slot.[j].slot = 0 || (j < g.held && len g.dir.slot.[j].slot = 512)
+  (** g has g0's directory books: held, the directory's block, and each entry's block, owner and length. *)
+  let spec same_books : (t : type) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> bool
+  (** Element e is at offset e & 511 of segment e >> 9. *)
+  let lemma split_at : (e : usize) -> unit
+    ensures e = (e >> 9) * 512 + (e & 511) && (e & 511) < 512 && e >> 9 = e / 512
+  (** Reads element e of a present segment. *)
+  let get : (t : type) -> (r : region) -> (g : borrowed rows t r) -> (e : usize) -> t
+    requires coupled g && present g (e / 512)
+    ensures result = g.v.[e]
+  (** Writes element e of a present segment; the books and every other element stay. *)
+  let put : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (e : usize) -> (x : t) -> unit
+    requires coupled g && present g (e / 512)
+    ensures coupled g && same_books (old g) g
+    ensures forall (j : usize). present g j = old (present g j)
+    ensures g.v.[e] = x
+    ensures forall (i in 0 .. len g.v). i = e || g.v.[i] = old (g.v.[i])
+  (** Row l is the eight elements from offset (l & 63) * 8 of segment l >> 6. *)
+  let lemma row_base : (l : usize) -> unit
+    requires l < 536870912
+    ensures l * 8 = (l >> 6) * 512 + (l & 63) * 8 && (l & 63) * 8 + 8 <= 512 && l >> 6 = l / 64
+  (** The eight elements of ks from o are sorted up to n. *)
+  let spec sorted_at : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (o : usize) -> (n : usize) -> bool
+    requires o + 8 <= len ks && n <= 8
+  (** Inserts x among the n sorted elements of the row at offset o of a segment (insert_row's step). *)
+  let ins8 : (k : type where Pia.Core.Order.Ord k) -> (sg : borrowed inout mutable [k]) -> (o : usize) -> (n : usize) -> (x : k) -> usize
+    requires o + 8 <= len sg && n < 8
+    requires Pia.Mem.Map.sorted sg.[o .. o + 8] n
+    requires forall (i in 0 .. n). Pia.Mem.Map.equiv sg.[o + i] x = false
+    ensures len sg = old (len sg)
+    ensures result <= n && sg.[o + result] = x
+    ensures forall (i in 0 .. result). sg.[o + i] = old (sg.[o + i])
+    ensures forall (j in 0 .. n). j < result || sg.[o + j + 1] = old (sg.[o + j])
+    ensures sorted_at sg o (n + 1)
+    ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+  (** A row copied element by element is as sorted as the original. *)
+  let lemma copied8 : (k : type where Pia.Core.Order.Ord k) -> (a : [k]) -> (ao : usize) -> (b : [k]) -> (bo : usize) -> (n : usize) -> unit
+    requires ao + 8 <= len a && bo + 8 <= len b && n <= 8
+    requires sorted_at a ao n
+    requires forall (i in 0 .. 8). b.[bo + i] = a.[ao + i]
+    ensures Pia.Mem.Map.sorted b.[bo .. bo + 8] n
+  (** A present row's eight elements are the view's. *)
+  let lemma row_view : (t : type) -> (r : region) -> (g : rows t r) -> (l : usize) -> unit
+    requires coupled g && present g (l / 64)
+    ensures g.held <= len g.dir.slot && l >> 6 < g.held && len g.dir.slot.[l >> 6].slot = 512 && (l & 63) * 8 + 8 <= 512
+    ensures forall (i in 0 .. 8). g.dir.slot.[l >> 6].slot.[(l & 63) * 8 + i] = g.v.[l * 8 + i]
+  (** Element o of segment j lies in row l only inside l's eight slots of segment l >> 6. *)
+  let lemma row_in : (l : usize) -> (h : usize) -> unit
+    requires h <= 8388608
+    ensures forall (j in 0 .. h). forall (o in 0 .. 512). (j * 512 + o) / 8 <> l || (j = l >> 6 && o >= (l & 63) * 8 && o < (l & 63) * 8 + 8)
+  (** Eight equal elements read by offset are equal read by index. *)
+  let lemma rebase : (t : type) -> (x : [t]) -> (y : [t]) -> (b : usize) -> (c : usize) -> unit
+    requires b + 8 <= len x && c + b + 8 <= len y
+    requires forall (i in 0 .. 8). x.[b + i] = y.[c + (b + i)]
+    ensures forall (o in b .. b + 8). x.[o] = y.[c + o]
+  (** g is g0 with row l rewritten in segment and view alike: still coupled. *)
+  let lemma recouple : (t : type) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (l : usize) -> unit
+    requires coupled g0 && present g0 (l / 64)
+    requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+    requires forall (j in 0 .. len g.dir.slot). j = l >> 6 || (len g.dir.slot.[j].slot = len g0.dir.slot.[j].slot && (forall (o in 0 .. len g.dir.slot.[j].slot). g.dir.slot.[j].slot.[o] = g0.dir.slot.[j].slot.[o]))
+    requires len g.dir.slot.[l >> 6].slot = 512
+    requires forall (o in 0 .. 512). (o >= (l & 63) * 8 && o < (l & 63) * 8 + 8) || g.dir.slot.[l >> 6].slot.[o] = g0.dir.slot.[l >> 6].slot.[o]
+    requires forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = g0.v.[e]
+    requires forall (i in 0 .. 8). g.dir.slot.[l >> 6].slot.[(l & 63) * 8 + i] = g.v.[l * 8 + i]
+    ensures coupled g && present g (l / 64)
+    ensures forall (j : usize). present g j = present g0 j
+  (** Inserts x into row l's n sorted elements, each apart from x: the row is sorted to n + 1 and no other row changes. *)
+  let insert_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : inout mutable rows k r) -> (l : usize) -> (n : usize) -> (x : k) -> usize
+    requires coupled g && present g (l / 64)
+    requires n < 8 && Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] n
+    requires forall (i in 0 .. n). Pia.Mem.Map.equiv g.v.[l * 8 + i] x = false
+    ensures coupled g && same_books (old g) g
+    ensures forall (j : usize). present g j = old (present g j)
+    ensures result <= n && g.v.[l * 8 + result] = x
+    ensures forall (i in 0 .. result). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
+    ensures forall (j in 0 .. n). j < result || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j])
+    ensures Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] (n + 1)
+    ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+  (** Erases element p of the n sorted elements of the row at offset o (erase_row's step). *)
+  let er8 : (k : type where Pia.Core.Order.Ord k) -> (sg : borrowed inout mutable [k]) -> (o : usize) -> (n : usize) -> (p : usize) -> unit
+    requires o + 8 <= len sg && p < n && n <= 8
+    requires Pia.Mem.Map.sorted sg.[o .. o + 8] n
+    ensures len sg = old (len sg)
+    ensures forall (i in 0 .. p). sg.[o + i] = old (sg.[o + i])
+    ensures forall (j in 0 .. n). j < p || j + 1 >= n || sg.[o + j] = old (sg.[o + j + 1])
+    ensures sorted_at sg o (n - 1)
+    ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+  (** Erases element p of row l's n sorted elements; no other row changes. *)
+  let erase_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : inout mutable rows k r) -> (l : usize) -> (n : usize) -> (p : usize) -> unit
+    requires coupled g && present g (l / 64)
+    requires p < n && n <= 8 && Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] n
+    ensures coupled g && same_books (old g) g
+    ensures forall (j : usize). present g j = old (present g j)
+    ensures forall (i in 0 .. p). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
+    ensures forall (j in 0 .. n). j < p || j + 1 >= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j + 1])
+    ensures Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] (n - 1)
+    ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+  (** Moves elements p .. n of the row at offset o up one (shift_up_row's step). *)
+  let up8 : (t : type) -> (sg : borrowed inout mutable [t]) -> (o : usize) -> (p : usize) -> (n : usize) -> unit
+    requires o + 8 <= len sg && p <= n && n < 8
+    ensures len sg = old (len sg)
+    ensures forall (i in 0 .. p + 1). sg.[o + i] = old (sg.[o + i])
+    ensures forall (j in 0 .. n). j < p || sg.[o + j + 1] = old (sg.[o + j])
+    ensures forall (j in 0 .. 8). j <= n || sg.[o + j] = old (sg.[o + j])
+    ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+  (** Moves elements p .. n of row l up one, leaving p as it was; no other row changes. *)
+  let shift_up_row : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (l : usize) -> (p : usize) -> (n : usize) -> unit
+    requires coupled g && present g (l / 64)
+    requires p <= n && n < 8
+    ensures coupled g && same_books (old g) g
+    ensures forall (j : usize). present g j = old (present g j)
+    ensures forall (i in 0 .. p + 1). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
+    ensures forall (j in 0 .. n). j < p || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j])
+    ensures forall (j in 0 .. 8). j <= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j])
+    ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+  (** Moves elements p + 1 .. n of the row at offset o down one (shift_down_row's step). *)
+  let down8 : (t : type) -> (sg : borrowed inout mutable [t]) -> (o : usize) -> (p : usize) -> (n : usize) -> unit
+    requires o + 8 <= len sg && p < n && n <= 8
+    ensures len sg = old (len sg)
+    ensures forall (i in 0 .. p). sg.[o + i] = old (sg.[o + i])
+    ensures forall (j in 0 .. n). j < p || j + 1 >= n || sg.[o + j] = old (sg.[o + j + 1])
+    ensures forall (j in 0 .. 8). j + 1 < n || sg.[o + j] = old (sg.[o + j])
+    ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+  (** Moves elements p + 1 .. n of row l down one; no other row changes. *)
+  let shift_down_row : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (l : usize) -> (p : usize) -> (n : usize) -> unit
+    requires coupled g && present g (l / 64)
+    requires p < n && n <= 8
+    ensures coupled g && same_books (old g) g
+    ensures forall (j : usize). present g j = old (present g j)
+    ensures forall (i in 0 .. p). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
+    ensures forall (j in 0 .. n). j < p || j + 1 >= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j + 1])
+    ensures forall (j in 0 .. 8). j + 1 < n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j])
+    ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+  (** The first of the n sorted elements of the row at offset o not less than x (lower_row's step). *)
+  let low8 : (k : type where Pia.Core.Order.Ord k) -> (sg : [k]) -> (o : usize) -> (n : usize) -> (x : k) -> usize
+    requires o + 8 <= len sg && n <= 8
+    requires Pia.Mem.Map.sorted sg.[o .. o + 8] n
+    ensures result <= n
+    ensures forall (i in 0 .. result). less sg.[o + i] x
+    ensures forall (i in result .. n). less sg.[o + i] x = false
+  (** The first of row l's n sorted elements not less than x. *)
+  let lower_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed rows k r) -> (l : usize) -> (n : usize) -> (x : k) -> usize
+    requires coupled g && present g (l / 64)
+    requires n <= 8 && Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] n
+    ensures result <= n
+    ensures forall (i in 0 .. result). less g.v.[l * 8 + i] x
+    ensures forall (i in result .. n). less g.v.[l * 8 + i] x = false
+  (** The directory and every present segment are live blocks of m, the segments distinct and apart from the directory. *)
+  let spec owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> bool @opaque
+  (** What owned says of the allocator and the directory. *)
+  let lemma owned_ready : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> unit
+    requires owned g m
+    ensures ready m && g.held <= len g.dir.slot
+    ensures g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i
+  (** owned survives a change that keeps the books. *)
+  let lemma owned_kept : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (m : a) -> unit
+    requires owned g0 m && same_books g0 g
+    ensures owned g m
+  (** owned survives an allocator whose blocks are live where they were. *)
+  let lemma owned_same : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m0 : a) -> (m : a) -> unit
+    requires owned g m0 && ready m && owner m = owner m0
+    requires forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (blocks m0) c
+    ensures owned g m
+  (** A present segment of an owned directory is a live block of m, apart from the directory. *)
+  let lemma owned_seg : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> (j : usize) -> unit
+    requires owned g m && j < g.held && len g.dir.slot.[j].slot <> 0
+    ensures ready m && g.held <= len g.dir.slot
+    ensures g.dir.slot.[j].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.slot.[j].i && g.dir.slot.[j].i <> g.dir.i
+  (** Copies segment j into the view (install's step). *)
+  let sync_seg : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (j : usize) -> unit
+    requires j < g.held && g.held <= len g.dir.slot && len g.dir.slot <= 8388608 && len g.v = 4294967296 && len g.dir.slot.[j].slot = 512
+    ensures g.held = old g.held && len g.v = old (len g.v) && g.dir.i = old g.dir.i && g.dir.owner = old g.dir.owner
+    ensures len g.dir.slot = old (len g.dir.slot)
+    ensures forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot) && g.dir.slot.[h].i = old g.dir.slot.[h].i && g.dir.slot.[h].owner = old g.dir.slot.[h].owner && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = old (g.dir.slot.[h].slot.[o]))
+    ensures forall (o in 0 .. 512). g.v.[j * 512 + o] = g.dir.slot.[j].slot.[o]
+    ensures forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
+  (** g is g0 with hole j filled and synced into the view: still coupled. *)
+  let lemma adopt_coupled : (t : type) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (j : usize) -> unit
+    requires coupled g0 && hole g0 j
+    requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+    requires forall (h in 0 .. len g.dir.slot). h = j || (len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o]))
+    requires len g.dir.slot.[j].slot = 512
+    requires forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = g0.v.[e]
+    requires forall (o in 0 .. 512). g.v.[j * 512 + o] = g.dir.slot.[j].slot.[o]
+    ensures coupled g && present g j
+    ensures forall (h : usize). h = j || present g h = present g0 h
+    ensures forall (h : usize). h = j || hole g h = hole g0 h
+  (** g is g0 with hole j filled by block b fresh from m0, m after the take: still owned. *)
+  let lemma adopt_owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (m0 : a) -> (m : a) -> (j : usize) -> unit
+    requires owned g0 m0 && j < g0.held && len g0.dir.slot.[j].slot = 0
+    requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && g.dir.i = g0.dir.i && g.dir.owner = g0.dir.owner
+    requires forall (h in 0 .. g.held). h = j || (len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner)
+    requires g.dir.slot.[j].owner = owner m
+    requires ready m && owner m = owner m0 && Pia.Mem.Blocks.Blocks.live (blocks m0) g.dir.slot.[j].i = false && blocks m = Pia.Mem.Blocks.Blocks.take (blocks m0) g.dir.slot.[j].i
+    ensures owned g m
+  (** Takes a segment for hole j; on OutOfMemory nothing changes. *)
+  let install : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable rows t r) -> (m : inout mutable a) -> (j : usize) -> result unit Pia.Mem.Alloc.oom
+    requires coupled g && owned g m && hole g j
+    ensures coupled g && owned g m && g.held = old g.held && g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+    ensures owner m = old (owner m)
+    ensures forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
+    ensures forall (h : usize). h = j || present g h = old (present g h)
+    ensures forall (h : usize). h = j || hole g h = old (hole g h)
+    ensures (match result with | Ok () -> present g j && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.slot.[j].i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) g.dir.slot.[j].i | Err _ -> hole g j && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))
+  (** Gives entry h of directory d back to m. `len ... >= 0`: #962, as in Pia.Mem.Nodes.give_seg; m is not in g here, so it takes no `borrowed(d)`. *)
+  let give_seg : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : inout mutable a) -> (@keeps d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (h : usize) -> unit
+    requires ready m && h < len d.slot && len d.slot.[h].slot >= 0
+    requires d.slot.[h].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) d.slot.[h].i
+    ensures ready m && owner m = old (owner m)
+    ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) (old d.slot.[h].i)
+    ensures len d.slot = old (len d.slot) && len d.slot.[h].slot = 0 && d.i = old d.i && d.owner = old d.owner
+    ensures forall (j in 0 .. len d.slot). j <> h ==> (d.slot.[j].i = old d.slot.[j].i && d.slot.[j].owner = old d.slot.[j].owner && len d.slot.[j].slot = old (len d.slot.[j].slot))
+    ensures forall (j in 0 .. len d.slot). j <> h ==> (forall (o in 0 .. len d.slot.[j].slot). d.slot.[j].slot.[o] = old (d.slot.[j].slot.[o]))
+  (** g is g0 with present segment j made a hole, the view unchanged: still coupled. *)
+  let lemma vacate_coupled : (t : type) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (j : usize) -> unit
+    requires coupled g0 && j < g0.held
+    requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+    requires forall (h in 0 .. len g.dir.slot). h = j || (len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o]))
+    requires len g.dir.slot.[j].slot = 0
+    requires forall (e in 0 .. len g.v). g.v.[e] = g0.v.[e]
+    ensures coupled g && hole g j
+    ensures forall (h : usize). h = j || present g h = present g0 h
+    ensures forall (h : usize). h = j || hole g h = hole g0 h
+  (** g is g0 with present segment j made a hole and its block given back to m0, giving m: still owned. *)
+  let lemma vacate_owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (m0 : a) -> (m : a) -> (j : usize) -> unit
+    requires owned g0 m0 && j < g0.held && len g0.dir.slot.[j].slot <> 0
+    requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && g.dir.i = g0.dir.i && g.dir.owner = g0.dir.owner
+    requires forall (h in 0 .. g.held). h = j || (len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner)
+    requires len g.dir.slot.[j].slot = 0
+    requires ready m && owner m = owner m0 && blocks m = Pia.Mem.Blocks.Blocks.give (blocks m0) g0.dir.slot.[j].i
+    ensures owned g m
+  (** Gives present segment j back to m, leaving a hole; the view and every other segment stay. *)
+  let vacate : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable rows t r) -> (m : inout mutable a) -> (j : usize) -> unit
+    requires coupled g && owned g m && present g j
+    ensures coupled g && owned g m && g.held = old g.held && hole g j
+    ensures owner m = old (owner m) && blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) (old g.dir.slot.[j].i)
+    ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+    ensures forall (h : usize). h = j || present g h = old (present g h)
+    ensures forall (h : usize). h = j || hole g h = old (hole g h)
+    ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+    ensures forall (h in 0 .. len g.dir.slot). h = j || (g.dir.slot.[h].i = old g.dir.slot.[h].i && len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot))
+  (** g is g0 holding one more segment, a hole: still coupled. *)
+  let lemma bumped_coupled : (t : type) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> unit
+    requires coupled g0 && g0.held < len g0.dir.slot
+    requires g.held = g0.held + 1 && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+    requires forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o])
+    requires forall (e in 0 .. len g.v). g.v.[e] = g0.v.[e]
+    ensures coupled g && hole g g0.held
+    ensures forall (h : usize). present g h = present g0 h
+    ensures forall (h : usize). h = g0.held || hole g h = hole g0 h
+  (** g is g0 holding one more segment, a hole: still owned. *)
+  let lemma bumped_owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (m : a) -> unit
+    requires owned g0 m && g0.held < len g0.dir.slot && len g0.dir.slot.[g0.held].slot = 0
+    requires g.held = g0.held + 1 && len g.dir.slot = len g0.dir.slot && g.dir.i = g0.dir.i && g.dir.owner = g0.dir.owner
+    requires forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner
+    ensures owned g m
+  (** Holds one segment more, a hole, for `install` to fill; the view and every segment stay. *)
+  let bump : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable rows t r) -> (spec m : a) -> unit
+    requires coupled g && owned g m && g.held < len g.dir.slot
+    ensures coupled g && owned g m && g.held = old g.held + 1 && hole g (old g.held)
+    ensures forall (h : usize). present g h = old (present g h)
+    ensures forall (h : usize). h = old g.held || hole g h = old (hole g h)
+    ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+    ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+  (** g is g0 holding one segment fewer, the dropped one a hole: still coupled. *)
+  let lemma dropped_coupled : (t : type) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> unit
+    requires coupled g0 && g0.held > 0 && hole g0 (g0.held - 1)
+    requires g.held = g0.held - 1 && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+    requires forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o])
+    requires forall (e in 0 .. len g.v). g.v.[e] = g0.v.[e]
+    ensures coupled g
+    ensures forall (h : usize). present g h = present g0 h
+    ensures forall (h : usize). h = g.held || hole g h = hole g0 h
+  (** g is g0 holding one segment fewer: still owned. *)
+  let lemma dropped_owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (m : a) -> unit
+    requires owned g0 m && g0.held > 0
+    requires g.held = g0.held - 1 && len g.dir.slot = len g0.dir.slot && g.dir.i = g0.dir.i && g.dir.owner = g0.dir.owner
+    requires forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner
+    ensures owned g m
+  (** Holds one segment fewer when the top one is a hole. *)
+  let drop_hole : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable rows t r) -> (spec m : a) -> unit
+    requires coupled g && owned g m && g.held > 0 && hole g (g.held - 1)
+    ensures coupled g && owned g m && g.held = old g.held - 1
+    ensures forall (h : usize). present g h = old (present g h)
+    ensures forall (h : usize). h = g.held || hole g h = old (hole g h)
+    ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+    ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+    ensures forall (h in 0 .. len g.dir.slot). g.dir.slot.[h].i = old g.dir.slot.[h].i && len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
+  (** Gives the top segment back when it is present, and holds one fewer. *)
+  let pop : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable rows t r) -> (m : inout mutable a) -> unit
+    requires coupled g && owned g m && g.held > 0
+    ensures coupled g && owned g m && g.held = old g.held - 1
+    ensures owner m = old (owner m)
+    ensures forall (h : usize). h = g.held || present g h = old (present g h)
+    ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+    ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+    ensures forall (h in 0 .. len g.dir.slot). h = g.held || (g.dir.slot.[h].i = old g.dir.slot.[h].i && len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot))
+    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (Pia.Mem.Blocks.Blocks.live (old (blocks m)) c && (old (present g (g.held - 1)) ==> c <> old (g.dir.slot.[g.held - 1].i)))
+  (** Gives every present segment back, top first, until none is held. *)
+  let drain : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable rows t r) -> (m : inout mutable a) -> unit
+    requires coupled g && owned g m
+    ensures coupled g && owned g m && g.held = 0
+    ensures owner m = old (owner m)
+    ensures g.dir.i = old g.dir.i
+    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (Pia.Mem.Blocks.Blocks.live (old (blocks m)) c && (forall (j in 0 .. old g.held). old (present g j) ==> c <> old (g.dir.slot.[j].i)))
+    decreases g.held
+  (** Gives every present segment and the directory back to m. *)
+  let free : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : moved rows t r) -> (m : inout mutable a) -> unit
+    requires coupled g && owned g m
+    ensures ready m && owner m = old (owner m)
+    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (Pia.Mem.Blocks.Blocks.live (old (blocks m)) c && c <> old g.dir.i && (forall (j in 0 .. old g.held). old (present g j) ==> c <> old (g.dir.slot.[j].i)))
+  (** A fresh directory with no segment held is coupled. *)
+  let lemma fresh_coupled : (t : type) -> (r : region) -> (g : rows t r) -> unit
+    requires g.held = 0 && len g.dir.slot <= 8388608 && len g.v = 4294967296
+    requires forall (j in 0 .. len g.dir.slot). len g.dir.slot.[j].slot = 0
+    ensures coupled g
+  (** A fresh directory, live in m, with no segment held is owned. *)
+  let lemma fresh_owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> unit
+    requires ready m && g.held = 0 && g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i
+    ensures owned g m
+  (** No segment held, over a directory of one entry from m. *)
+  let make : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : inout mutable a) -> result (rows t r) Pia.Mem.Alloc.oom
+    requires ready m
+    ensures ready m && owner m = old (owner m)
+    ensures (match result with | Ok g -> coupled g && owned g m && g.held = 0 && len g.dir.slot = 1 && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) g.dir.i | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+  (** Moves the first n leases of src into dst's empty entries, leaving src's empty; as Pia.Mem.Segments.move_all. `>= 0`: #962. *)
+  let move_all : (t : type) -> (r : region) -> (dst : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (src : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (n : usize) -> unit
+    requires n <= len src.slot && n <= len dst.slot
+    requires forall (j in 0 .. len dst.slot). len dst.slot.[j].slot = 0
+    requires forall (j in 0 .. len src.slot). len src.slot.[j].slot >= 0
+    ensures len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+    ensures len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
+    ensures forall (j in 0 .. len dst.slot). (if j < n then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
+    ensures forall (j in 0 .. n). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+    ensures forall (j in 0 .. n). len src.slot.[j].slot = 0
+  (** Swaps two directories, field by field. *)
+  let swap_dir : (t : type) -> (r : region) -> (x : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (y : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> unit
+    ensures x.i = old y.i && x.owner = old y.owner && len x.slot = old (len y.slot)
+    ensures y.i = old x.i && y.owner = old x.owner && len y.slot = old (len x.slot)
+    ensures forall (h in 0 .. len x.slot). x.slot.[h].i = old y.slot.[h].i && x.slot.[h].owner = old y.slot.[h].owner && len x.slot.[h].slot = old (len y.slot.[h].slot) && (forall (o in 0 .. len x.slot.[h].slot). x.slot.[h].slot.[o] = old (y.slot.[h].slot.[o]))
+    ensures forall (h in 0 .. len y.slot). y.slot.[h].i = old x.slot.[h].i && y.slot.[h].owner = old x.slot.[h].owner && len y.slot.[h].slot = old (len x.slot.[h].slot) && (forall (o in 0 .. len y.slot.[h].slot). y.slot.[h].slot.[o] = old (x.slot.[h].slot.[o]))
+  (** g is g0 moved to a longer directory whose extra entries are holes: still coupled. *)
+  let lemma widened_coupled : (t : type) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> unit
+    requires coupled g0 && g.held = g0.held && len g.v = len g0.v
+    requires len g.dir.slot >= len g0.dir.slot && len g.dir.slot <= 8388608
+    requires forall (h in 0 .. len g0.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o])
+    requires forall (h in len g0.dir.slot .. len g.dir.slot). len g.dir.slot.[h].slot = 0
+    requires forall (e in 0 .. len g.v). g.v.[e] = g0.v.[e]
+    ensures coupled g
+    ensures forall (j : usize). present g j = present g0 j && hole g j = hole g0 j
+  (** g is g0 moved to a directory fresh from m0, the old one given back, giving m: still owned. *)
+  let lemma widened_owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (m0 : a) -> (m : a) -> unit
+    requires owned g0 m0 && g.held = g0.held && len g.dir.slot >= len g0.dir.slot
+    requires forall (h in 0 .. len g0.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner
+    requires ready m && owner m = owner m0 && g.dir.owner = owner m
+    requires Pia.Mem.Blocks.Blocks.live (blocks m0) g.dir.i = false
+    requires forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (c = g.dir.i || (c <> g0.dir.i && Pia.Mem.Blocks.Blocks.live (blocks m0) c))
+    ensures owned g m
+  (** Moves every segment to a directory twice as long (one, from none), and gives the old one back; on OutOfMemory nothing changes. *)
+  let widen : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable rows t r) -> (m : inout mutable a) -> result unit Pia.Mem.Alloc.oom
+    requires coupled g && owned g m && g.held = len g.dir.slot
+    ensures coupled g && owned g m && g.held = old g.held
+    ensures owner m = old (owner m)
+    ensures forall (j : usize). present g j = old (present g j) && hole g j = old (hole g j)
+    ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+    ensures (match result with | Ok () -> g.held < len g.dir.slot && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.i = false && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (c = g.dir.i || (c <> old g.dir.i && Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))) | Err _ -> len g.dir.slot = old (len g.dir.slot) && g.dir.i = old g.dir.i && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))
+end
+
+(* A directory `dir` of segment leases, the first `held` of them segments
+   of 512 elements or holes (zero-length leases), and the view `v`, spec
+   state that codegen erases: 2^32 elements under `coupled`. *)
+let rows = let (t : type) (r : region) => type { dir : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r; held : usize; spec v : [t] } @linear
+
+(* Segment j is held and not a hole. *)
+let spec present (t : type) (r : region) (g : rows t r) (j : usize) : bool =
+  j < g.held && g.held <= len g.dir.slot && len g.dir.slot.[j].slot <> 0
+
+(* Segment j is held and a hole. *)
+let spec hole (t : type) (r : region) (g : rows t r) (j : usize) : bool =
+  j < g.held && g.held <= len g.dir.slot && len g.dir.slot.[j].slot = 0
+
+(* Every directory entry is a hole or, below held, a segment of 512, and a
+   present segment's elements are the view's. Opaque, so a caller's goals
+   see the view and never the directory's quantifiers. *)
+let spec linked (t : type) (r : region) (g : rows t r) : bool @opaque =
+  len g.v = 4294967296 && g.held <= len g.dir.slot && len g.dir.slot <= 8388608
+  && (forall (j in 0 .. len g.dir.slot). len g.dir.slot.[j].slot = 0 || (j < g.held && len g.dir.slot.[j].slot = 512))
+  && (forall (j in 0 .. g.held). forall (o in 0 .. 512). len g.dir.slot.[j].slot = 0 || g.dir.slot.[j].slot.[o] = g.v.[j * 512 + o])
+
+(* The view covers every element a directory of 2^23 segments can hold, and the segments are linked to it. *)
+let spec coupled (t : type) (r : region) (g : rows t r) : bool =
+  len g.v = 4294967296 && g.held <= len g.dir.slot && len g.dir.slot <= 8388608 && linked g
+
+(* What `coupled` says of the directory's shape, without the elements. *)
+let lemma shape (t : type) (r : region) (g : rows t r) : unit
+  requires coupled g
+  ensures g.held <= len g.dir.slot && len g.dir.slot <= 8388608
+  ensures forall (j in 0 .. len g.dir.slot). len g.dir.slot.[j].slot = 0 || (j < g.held && len g.dir.slot.[j].slot = 512)
+  with linked
+= ()
+
+(* g has g0's directory books: held, the directory's block, and each entry's block, owner and length. *)
+let spec same_books (t : type) (r : region) (g0 : rows t r) (g : rows t r) : bool =
+  g.held = g0.held && len g.dir.slot = len g0.dir.slot && g.dir.i = g0.dir.i && g.dir.owner = g0.dir.owner
+  && (forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner)
+
+(* Element e is at offset e & 511 of segment e >> 9. *)
+let lemma split_at (e : usize) : unit
+= ()
+
+(* Reads element e of a present segment. *)
+let get (t : type) (r : region) (g : borrowed rows t r) (e : usize) : t
+  requires coupled g && present g (e / 512)
+  ensures result = g.v.[e]
+  with linked
+= split_at e;
+  g.dir.slot.[e >> 9].slot.[e & 511]
+
+(* Writes element e of a present segment; the books and every other element stay. *)
+let put (t : type) (r : region) (g : inout mutable rows t r) (e : usize) (x : t) : unit
+  requires coupled g && present g (e / 512)
+  ensures coupled g && same_books (old g) g
+  ensures forall (j : usize). present g j = old (present g j)
+  ensures g.v.[e] = x
+  ensures forall (i in 0 .. len g.v). i = e || g.v.[i] = old (g.v.[i])
+  with linked
+= split_at e;
+  g.dir.slot.[e >> 9].slot.[e & 511] <- x;
+  g.v.[e] <- x
+
+(* Row l is the eight elements from offset (l & 63) * 8 of segment l >> 6. *)
+let lemma row_base (l : usize) : unit
+= ()
+
+(* The eight elements of ks from o are sorted up to n. *)
+let spec sorted_at (k : type where Pia.Core.Order.Ord k) (ks : [k]) (o : usize) (n : usize) : bool
+  requires o + 8 <= len ks && n <= 8
+= Pia.Mem.Map.sorted ks.[o .. o + 8] n
+
+(* Inserts x among the n sorted elements of the row at offset o of a segment (insert_row's step). *)
+let ins8 (k : type where Pia.Core.Order.Ord k) (sg : borrowed inout mutable [k]) (o : usize) (n : usize) (x : k) : usize
+  requires o + 8 <= len sg && n < 8
+  requires Pia.Mem.Map.sorted sg.[o .. o + 8] n
+  requires forall (i in 0 .. n). Pia.Mem.Map.equiv sg.[o + i] x = false
+  ensures len sg = old (len sg)
+  ensures result <= n && sg.[o + result] = x
+  ensures forall (i in 0 .. result). sg.[o + i] = old (sg.[o + i])
+  ensures forall (j in 0 .. n). j < result || sg.[o + j + 1] = old (sg.[o + j])
+  ensures sorted_at sg o (n + 1)
+  ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+= Pia.Mem.Map.insert_at sg.[o .. o + 8] n x
+
+(* A row copied element by element is as sorted as the original. *)
+let lemma copied8 (k : type where Pia.Core.Order.Ord k) (a : [k]) (ao : usize) (b : [k]) (bo : usize) (n : usize) : unit
+  requires ao + 8 <= len a && bo + 8 <= len b && n <= 8
+  requires sorted_at a ao n
+  requires forall (i in 0 .. 8). b.[bo + i] = a.[ao + i]
+  ensures Pia.Mem.Map.sorted b.[bo .. bo + 8] n
+= Pia.Mem.Map.copied a.[ao .. ao + 8] b.[bo .. bo + 8] n
+
+(* A present row's eight elements are the view's. *)
+let lemma row_view (t : type) (r : region) (g : rows t r) (l : usize) : unit
+  requires coupled g && present g (l / 64)
+  ensures g.held <= len g.dir.slot && l >> 6 < g.held && len g.dir.slot.[l >> 6].slot = 512 && (l & 63) * 8 + 8 <= 512
+  ensures forall (i in 0 .. 8). g.dir.slot.[l >> 6].slot.[(l & 63) * 8 + i] = g.v.[l * 8 + i]
+  with linked
+= row_base l
+
+(* Element o of segment j lies in row l only inside l's eight slots of segment l >> 6. *)
+let lemma row_in (l : usize) (h : usize) : unit
+= ()
+
+(* Eight equal elements read by offset are equal read by index. *)
+let lemma rebase (t : type) (x : [t]) (y : [t]) (b : usize) (c : usize) : unit
+  requires b + 8 <= len x && c + b + 8 <= len y
+  requires forall (i in 0 .. 8). x.[b + i] = y.[c + (b + i)]
+  ensures forall (o in b .. b + 8). x.[o] = y.[c + o]
+= for k in 0 .. 8
+    invariant forall (o in b .. b + k). x.[o] = y.[c + o]
+  do assert (x.[b + k] = y.[c + (b + k)]) done
+
+(* g is g0 with row l rewritten in segment and view alike: still coupled. *)
+let lemma recouple (t : type) (r : region) (g0 : rows t r) (g : rows t r) (l : usize) : unit
+  requires coupled g0 && present g0 (l / 64)
+  requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+  requires forall (j in 0 .. len g.dir.slot). j = l >> 6 || (len g.dir.slot.[j].slot = len g0.dir.slot.[j].slot && (forall (o in 0 .. len g.dir.slot.[j].slot). g.dir.slot.[j].slot.[o] = g0.dir.slot.[j].slot.[o]))
+  requires len g.dir.slot.[l >> 6].slot = 512
+  requires forall (o in 0 .. 512). (o >= (l & 63) * 8 && o < (l & 63) * 8 + 8) || g.dir.slot.[l >> 6].slot.[o] = g0.dir.slot.[l >> 6].slot.[o]
+  requires forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = g0.v.[e]
+  requires forall (i in 0 .. 8). g.dir.slot.[l >> 6].slot.[(l & 63) * 8 + i] = g.v.[l * 8 + i]
+  ensures coupled g && present g (l / 64)
+  ensures forall (j : usize). present g j = present g0 j
+  with linked
+= row_base l;
+  row_in l g.held;
+  assert (forall (j in 0 .. g.held). forall (o in 0 .. 512). j = l >> 6 || len g.dir.slot.[j].slot = 0 || g.dir.slot.[j].slot.[o] = g.v.[j * 512 + o]);
+  let s = l >> 6 in
+  let b = (l & 63) * 8 in
+  assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[b + i] = g.v.[s * 512 + (b + i)]);
+  assert (forall (o in 0 .. 512). (o >= b && o < b + 8) || g.dir.slot.[s].slot.[o] = g.v.[s * 512 + o]);
+  rebase g.dir.slot.[s].slot g.v b (s * 512);
+  assert (forall (o in 0 .. 512). g.dir.slot.[s].slot.[o] = g.v.[s * 512 + o])
+
+(* Inserts x into row l's n sorted elements, each apart from x: the row is sorted to n + 1 and no other row changes. *)
+let insert_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : inout mutable rows k r) (l : usize) (n : usize) (x : k) : usize
+  requires coupled g && present g (l / 64)
+  requires n < 8 && Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] n
+  requires forall (i in 0 .. n). Pia.Mem.Map.equiv g.v.[l * 8 + i] x = false
+  ensures coupled g && same_books (old g) g
+  ensures forall (j : usize). present g j = old (present g j)
+  ensures result <= n && g.v.[l * 8 + result] = x
+  ensures forall (i in 0 .. result). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
+  ensures forall (j in 0 .. n). j < result || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j])
+  ensures Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] (n + 1)
+  ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+= row_view g l;
+  let s = l >> 6 in
+  let o = (l & 63) * 8 in
+  Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
+  let q = ins8 g.dir.slot.[s].slot o n x in
+  g.v.[l * 8] <- g.dir.slot.[s].slot.[o];
+  g.v.[l * 8 + 1] <- g.dir.slot.[s].slot.[o + 1];
+  g.v.[l * 8 + 2] <- g.dir.slot.[s].slot.[o + 2];
+  g.v.[l * 8 + 3] <- g.dir.slot.[s].slot.[o + 3];
+  g.v.[l * 8 + 4] <- g.dir.slot.[s].slot.[o + 4];
+  g.v.[l * 8 + 5] <- g.dir.slot.[s].slot.[o + 5];
+  g.v.[l * 8 + 6] <- g.dir.slot.[s].slot.[o + 6];
+  g.v.[l * 8 + 7] <- g.dir.slot.[s].slot.[o + 7];
+  assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
+  recouple (old g) g l;
+  copied8 g.dir.slot.[s].slot o g.v (l * 8) (n + 1);
+  q
+
+(* Erases element p of the n sorted elements of the row at offset o (erase_row's step). *)
+let er8 (k : type where Pia.Core.Order.Ord k) (sg : borrowed inout mutable [k]) (o : usize) (n : usize) (p : usize) : unit
+  requires o + 8 <= len sg && p < n && n <= 8
+  requires Pia.Mem.Map.sorted sg.[o .. o + 8] n
+  ensures len sg = old (len sg)
+  ensures forall (i in 0 .. p). sg.[o + i] = old (sg.[o + i])
+  ensures forall (j in 0 .. n). j < p || j + 1 >= n || sg.[o + j] = old (sg.[o + j + 1])
+  ensures sorted_at sg o (n - 1)
+  ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+= Pia.Mem.Map.erase_at sg.[o .. o + 8] n p
+
+(* Erases element p of row l's n sorted elements; no other row changes. *)
+let erase_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : inout mutable rows k r) (l : usize) (n : usize) (p : usize) : unit
+  requires coupled g && present g (l / 64)
+  requires p < n && n <= 8 && Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] n
+  ensures coupled g && same_books (old g) g
+  ensures forall (j : usize). present g j = old (present g j)
+  ensures forall (i in 0 .. p). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
+  ensures forall (j in 0 .. n). j < p || j + 1 >= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j + 1])
+  ensures Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] (n - 1)
+  ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+= row_view g l;
+  let s = l >> 6 in
+  let o = (l & 63) * 8 in
+  Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
+  er8 g.dir.slot.[s].slot o n p;
+  g.v.[l * 8] <- g.dir.slot.[s].slot.[o];
+  g.v.[l * 8 + 1] <- g.dir.slot.[s].slot.[o + 1];
+  g.v.[l * 8 + 2] <- g.dir.slot.[s].slot.[o + 2];
+  g.v.[l * 8 + 3] <- g.dir.slot.[s].slot.[o + 3];
+  g.v.[l * 8 + 4] <- g.dir.slot.[s].slot.[o + 4];
+  g.v.[l * 8 + 5] <- g.dir.slot.[s].slot.[o + 5];
+  g.v.[l * 8 + 6] <- g.dir.slot.[s].slot.[o + 6];
+  g.v.[l * 8 + 7] <- g.dir.slot.[s].slot.[o + 7];
+  assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
+  recouple (old g) g l;
+  copied8 g.dir.slot.[s].slot o g.v (l * 8) (n - 1)
+
+(* Moves elements p .. n of the row at offset o up one (shift_up_row's step). *)
+let up8 (t : type) (sg : borrowed inout mutable [t]) (o : usize) (p : usize) (n : usize) : unit
+  requires o + 8 <= len sg && p <= n && n < 8
+  ensures len sg = old (len sg)
+  ensures forall (i in 0 .. p + 1). sg.[o + i] = old (sg.[o + i])
+  ensures forall (j in 0 .. n). j < p || sg.[o + j + 1] = old (sg.[o + j])
+  ensures forall (j in 0 .. 8). j <= n || sg.[o + j] = old (sg.[o + j])
+  ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+= Pia.Mem.Map.shift_up sg.[o .. o + 8] p n
+
+(* Moves elements p .. n of row l up one, leaving p as it was; no other row changes. *)
+let shift_up_row (t : type) (r : region) (g : inout mutable rows t r) (l : usize) (p : usize) (n : usize) : unit
+  requires coupled g && present g (l / 64)
+  requires p <= n && n < 8
+  ensures coupled g && same_books (old g) g
+  ensures forall (j : usize). present g j = old (present g j)
+  ensures forall (i in 0 .. p + 1). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
+  ensures forall (j in 0 .. n). j < p || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j])
+  ensures forall (j in 0 .. 8). j <= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j])
+  ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+= row_view g l;
+  let s = l >> 6 in
+  let o = (l & 63) * 8 in
+  up8 g.dir.slot.[s].slot o p n;
+  g.v.[l * 8] <- g.dir.slot.[s].slot.[o];
+  g.v.[l * 8 + 1] <- g.dir.slot.[s].slot.[o + 1];
+  g.v.[l * 8 + 2] <- g.dir.slot.[s].slot.[o + 2];
+  g.v.[l * 8 + 3] <- g.dir.slot.[s].slot.[o + 3];
+  g.v.[l * 8 + 4] <- g.dir.slot.[s].slot.[o + 4];
+  g.v.[l * 8 + 5] <- g.dir.slot.[s].slot.[o + 5];
+  g.v.[l * 8 + 6] <- g.dir.slot.[s].slot.[o + 6];
+  g.v.[l * 8 + 7] <- g.dir.slot.[s].slot.[o + 7];
+  assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
+  recouple (old g) g l
+
+(* Moves elements p + 1 .. n of the row at offset o down one (shift_down_row's step). *)
+let down8 (t : type) (sg : borrowed inout mutable [t]) (o : usize) (p : usize) (n : usize) : unit
+  requires o + 8 <= len sg && p < n && n <= 8
+  ensures len sg = old (len sg)
+  ensures forall (i in 0 .. p). sg.[o + i] = old (sg.[o + i])
+  ensures forall (j in 0 .. n). j < p || j + 1 >= n || sg.[o + j] = old (sg.[o + j + 1])
+  ensures forall (j in 0 .. 8). j + 1 < n || sg.[o + j] = old (sg.[o + j])
+  ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+= Pia.Mem.Map.shift_down sg.[o .. o + 8] p n
+
+(* Moves elements p + 1 .. n of row l down one; no other row changes. *)
+let shift_down_row (t : type) (r : region) (g : inout mutable rows t r) (l : usize) (p : usize) (n : usize) : unit
+  requires coupled g && present g (l / 64)
+  requires p < n && n <= 8
+  ensures coupled g && same_books (old g) g
+  ensures forall (j : usize). present g j = old (present g j)
+  ensures forall (i in 0 .. p). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
+  ensures forall (j in 0 .. n). j < p || j + 1 >= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j + 1])
+  ensures forall (j in 0 .. 8). j + 1 < n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j])
+  ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+= row_view g l;
+  let s = l >> 6 in
+  let o = (l & 63) * 8 in
+  down8 g.dir.slot.[s].slot o p n;
+  g.v.[l * 8] <- g.dir.slot.[s].slot.[o];
+  g.v.[l * 8 + 1] <- g.dir.slot.[s].slot.[o + 1];
+  g.v.[l * 8 + 2] <- g.dir.slot.[s].slot.[o + 2];
+  g.v.[l * 8 + 3] <- g.dir.slot.[s].slot.[o + 3];
+  g.v.[l * 8 + 4] <- g.dir.slot.[s].slot.[o + 4];
+  g.v.[l * 8 + 5] <- g.dir.slot.[s].slot.[o + 5];
+  g.v.[l * 8 + 6] <- g.dir.slot.[s].slot.[o + 6];
+  g.v.[l * 8 + 7] <- g.dir.slot.[s].slot.[o + 7];
+  assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
+  recouple (old g) g l
+
+(* The first of the n sorted elements of the row at offset o not less than x (lower_row's step). *)
+let low8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (n : usize) (x : k) : usize
+  requires o + 8 <= len sg && n <= 8
+  requires Pia.Mem.Map.sorted sg.[o .. o + 8] n
+  ensures result <= n
+  ensures forall (i in 0 .. result). less sg.[o + i] x
+  ensures forall (i in result .. n). less sg.[o + i] x = false
+= Pia.Mem.Map.lower sg.[o .. o + 8] n x
+
+(* The first of row l's n sorted elements not less than x. *)
+let lower_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed rows k r) (l : usize) (n : usize) (x : k) : usize
+  requires coupled g && present g (l / 64)
+  requires n <= 8 && Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] n
+  ensures result <= n
+  ensures forall (i in 0 .. result). less g.v.[l * 8 + i] x
+  ensures forall (i in result .. n). less g.v.[l * 8 + i] x = false
+= row_view g l;
+  let s = l >> 6 in
+  let o = (l & 63) * 8 in
+  Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
+  low8 g.dir.slot.[s].slot o n x
+
+(* The directory and every present segment are live blocks of m, the segments distinct and apart from the directory. *)
+let spec owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : rows t r) (m : a) : bool @opaque =
+  ready m && g.held <= len g.dir.slot
+  && g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i
+  && (forall (j in 0 .. g.held). len g.dir.slot.[j].slot = 0 || (g.dir.slot.[j].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.slot.[j].i && g.dir.slot.[j].i <> g.dir.i))
+  && (forall (j in 0 .. g.held). forall (k in 0 .. g.held). j = k || len g.dir.slot.[j].slot = 0 || len g.dir.slot.[k].slot = 0 || g.dir.slot.[j].i <> g.dir.slot.[k].i)
+
+(* What owned says of the allocator and the directory. *)
+let lemma owned_ready (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : rows t r) (m : a) : unit
+  requires owned g m
+  ensures ready m && g.held <= len g.dir.slot
+  ensures g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i
+  with owned
+= ()
+
+(* owned survives a change that keeps the books. *)
+let lemma owned_kept (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g0 : rows t r) (g : rows t r) (m : a) : unit
+  requires owned g0 m && same_books g0 g
+  ensures owned g m
+  with owned
+= ()
+
+(* owned survives an allocator whose blocks are live where they were. *)
+let lemma owned_same (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : rows t r) (m0 : a) (m : a) : unit
+  requires owned g m0 && ready m && owner m = owner m0
+  requires forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (blocks m0) c
+  ensures owned g m
+  with owned
+= assert (Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i);
+  assert (forall (j in 0 .. g.held). len g.dir.slot.[j].slot = 0 || Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.slot.[j].i)
+
+(* A present segment of an owned directory is a live block of m, apart from the directory. *)
+let lemma owned_seg (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : rows t r) (m : a) (j : usize) : unit
+  requires owned g m && j < g.held && len g.dir.slot.[j].slot <> 0
+  ensures ready m && g.held <= len g.dir.slot
+  ensures g.dir.slot.[j].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.slot.[j].i && g.dir.slot.[j].i <> g.dir.i
+  with owned
+= ()
+
+(* Copies segment j into the view (install's step). *)
+let sync_seg (t : type) (r : region) (g : inout mutable rows t r) (j : usize) : unit
+  requires j < g.held && g.held <= len g.dir.slot && len g.dir.slot <= 8388608 && len g.v = 4294967296 && len g.dir.slot.[j].slot = 512
+  ensures g.held = old g.held && len g.v = old (len g.v) && g.dir.i = old g.dir.i && g.dir.owner = old g.dir.owner
+  ensures len g.dir.slot = old (len g.dir.slot)
+  ensures forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot) && g.dir.slot.[h].i = old g.dir.slot.[h].i && g.dir.slot.[h].owner = old g.dir.slot.[h].owner && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = old (g.dir.slot.[h].slot.[o]))
+  ensures forall (o in 0 .. 512). g.v.[j * 512 + o] = g.dir.slot.[j].slot.[o]
+  ensures forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
+= for o in 0 .. 512
+    invariant len g.v = old (len g.v)
+    invariant forall (p in 0 .. o). g.v.[j * 512 + p] = g.dir.slot.[j].slot.[p]
+    invariant forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
+  do g.v.[j * 512 + o] <- g.dir.slot.[j].slot.[o]
+  done
+
+(* g is g0 with hole j filled and synced into the view: still coupled. *)
+let lemma adopt_coupled (t : type) (r : region) (g0 : rows t r) (g : rows t r) (j : usize) : unit
+  requires coupled g0 && hole g0 j
+  requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+  requires forall (h in 0 .. len g.dir.slot). h = j || (len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o]))
+  requires len g.dir.slot.[j].slot = 512
+  requires forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = g0.v.[e]
+  requires forall (o in 0 .. 512). g.v.[j * 512 + o] = g.dir.slot.[j].slot.[o]
+  ensures coupled g && present g j
+  ensures forall (h : usize). h = j || present g h = present g0 h
+  ensures forall (h : usize). h = j || hole g h = hole g0 h
+  with linked
+= ()
+
+(* g is g0 with hole j filled by block b fresh from m0, m after the take: still owned. *)
+let lemma adopt_owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g0 : rows t r) (g : rows t r) (m0 : a) (m : a) (j : usize) : unit
+  requires owned g0 m0 && j < g0.held && len g0.dir.slot.[j].slot = 0
+  requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && g.dir.i = g0.dir.i && g.dir.owner = g0.dir.owner
+  requires forall (h in 0 .. g.held). h = j || (len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner)
+  requires g.dir.slot.[j].owner = owner m
+  requires ready m && owner m = owner m0 && Pia.Mem.Blocks.Blocks.live (blocks m0) g.dir.slot.[j].i = false && blocks m = Pia.Mem.Blocks.Blocks.take (blocks m0) g.dir.slot.[j].i
+  ensures owned g m
+  with owned
+= assert (Pia.Mem.Blocks.Blocks.live (blocks m0) g.dir.i && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i && g.dir.slot.[j].i <> g.dir.i);
+  assert (Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.slot.[j].i);
+  assert (forall (h in 0 .. g.held). h = j || len g.dir.slot.[h].slot = 0 || (Pia.Mem.Blocks.Blocks.live (blocks m0) g.dir.slot.[h].i && g.dir.slot.[h].i <> g.dir.slot.[j].i));
+  assert (forall (h in 0 .. g.held). len g.dir.slot.[h].slot = 0 || (g.dir.slot.[h].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.slot.[h].i && g.dir.slot.[h].i <> g.dir.i))
+
+(* Takes a segment for hole j; on OutOfMemory nothing changes. *)
+let install (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable rows t r) (m : inout mutable a) (j : usize) : result unit Pia.Mem.Alloc.oom
+  requires coupled g && owned g m && hole g j
+  ensures coupled g && owned g m && g.held = old g.held && g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+  ensures owner m = old (owner m)
+  ensures forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
+  ensures forall (h : usize). h = j || present g h = old (present g h)
+  ensures forall (h : usize). h = j || hole g h = old (hole g h)
+  ensures (match result with
+           | Ok () -> present g j && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.slot.[j].i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) g.dir.slot.[j].i
+           | Err _ -> hole g j && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))
+= shape g;
+  owned_ready g m;
+  match take m 512 with
+  | Err e -> (owned_same g (old m) m; Err e)
+  | Ok b ->
+    g.dir.slot.[j] <- b;
+    sync_seg g j;
+    adopt_coupled (old g) g j;
+    adopt_owned (old g) g (old m) m j;
+    Ok ()
+
+(* Gives entry h of directory d back to m. `len ... >= 0`: #962, as in Pia.Mem.Nodes.give_seg; m is not in g here, so it takes no `borrowed(d)`. *)
+let give_seg (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : inout mutable a) (@keeps d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (h : usize) : unit
+  requires ready m && h < len d.slot && len d.slot.[h].slot >= 0
+  requires d.slot.[h].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) d.slot.[h].i
+  ensures ready m && owner m = old (owner m)
+  ensures blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) (old d.slot.[h].i)
+  ensures len d.slot = old (len d.slot) && len d.slot.[h].slot = 0 && d.i = old d.i && d.owner = old d.owner
+  ensures forall (j in 0 .. len d.slot). j <> h ==> (d.slot.[j].i = old d.slot.[j].i && d.slot.[j].owner = old d.slot.[j].owner && len d.slot.[j].slot = old (len d.slot.[j].slot))
+  ensures forall (j in 0 .. len d.slot). j <> h ==> (forall (o in 0 .. len d.slot.[j].slot). d.slot.[j].slot.[o] = old (d.slot.[j].slot.[o]))
+= give m d.slot.[h]
+
+(* g is g0 with present segment j made a hole, the view unchanged: still coupled. *)
+let lemma vacate_coupled (t : type) (r : region) (g0 : rows t r) (g : rows t r) (j : usize) : unit
+  requires coupled g0 && j < g0.held
+  requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+  requires forall (h in 0 .. len g.dir.slot). h = j || (len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o]))
+  requires len g.dir.slot.[j].slot = 0
+  requires forall (e in 0 .. len g.v). g.v.[e] = g0.v.[e]
+  ensures coupled g && hole g j
+  ensures forall (h : usize). h = j || present g h = present g0 h
+  ensures forall (h : usize). h = j || hole g h = hole g0 h
+  with linked
+= ()
+
+(* g is g0 with present segment j made a hole and its block given back to m0, giving m: still owned. *)
+let lemma vacate_owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g0 : rows t r) (g : rows t r) (m0 : a) (m : a) (j : usize) : unit
+  requires owned g0 m0 && j < g0.held && len g0.dir.slot.[j].slot <> 0
+  requires g.held = g0.held && len g.dir.slot = len g0.dir.slot && g.dir.i = g0.dir.i && g.dir.owner = g0.dir.owner
+  requires forall (h in 0 .. g.held). h = j || (len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner)
+  requires len g.dir.slot.[j].slot = 0
+  requires ready m && owner m = owner m0 && blocks m = Pia.Mem.Blocks.Blocks.give (blocks m0) g0.dir.slot.[j].i
+  ensures owned g m
+  with owned
+= assert (g0.dir.slot.[j].i <> g0.dir.i && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i);
+  assert (forall (h in 0 .. g.held). h = j || len g.dir.slot.[h].slot = 0 || (Pia.Mem.Blocks.Blocks.live (blocks m0) g.dir.slot.[h].i && g.dir.slot.[h].i <> g0.dir.slot.[j].i && g.dir.slot.[h].i <> g.dir.i));
+  assert (forall (h in 0 .. g.held). len g.dir.slot.[h].slot = 0 || (g.dir.slot.[h].owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.slot.[h].i && g.dir.slot.[h].i <> g.dir.i))
+
+(* Gives present segment j back to m, leaving a hole; the view and every other segment stay. *)
+let vacate (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable rows t r) (m : inout mutable a) (j : usize) : unit
+  requires coupled g && owned g m && present g j
+  ensures coupled g && owned g m && g.held = old g.held && hole g j
+  ensures owner m = old (owner m) && blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) (old g.dir.slot.[j].i)
+  ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+  ensures forall (h : usize). h = j || present g h = old (present g h)
+  ensures forall (h : usize). h = j || hole g h = old (hole g h)
+  ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+  ensures forall (h in 0 .. len g.dir.slot). h = j || (g.dir.slot.[h].i = old g.dir.slot.[h].i && len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot))
+= shape g;
+  owned_seg g m j;
+  give_seg m g.dir j;
+  vacate_coupled (old g) g j;
+  vacate_owned (old g) g (old m) m j
+
+(* g is g0 holding one more segment, a hole: still coupled. *)
+let lemma bumped_coupled (t : type) (r : region) (g0 : rows t r) (g : rows t r) : unit
+  requires coupled g0 && g0.held < len g0.dir.slot
+  requires g.held = g0.held + 1 && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+  requires forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o])
+  requires forall (e in 0 .. len g.v). g.v.[e] = g0.v.[e]
+  ensures coupled g && hole g g0.held
+  ensures forall (h : usize). present g h = present g0 h
+  ensures forall (h : usize). h = g0.held || hole g h = hole g0 h
+  with linked
+= ()
+
+(* g is g0 holding one more segment, a hole: still owned. *)
+let lemma bumped_owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g0 : rows t r) (g : rows t r) (m : a) : unit
+  requires owned g0 m && g0.held < len g0.dir.slot && len g0.dir.slot.[g0.held].slot = 0
+  requires g.held = g0.held + 1 && len g.dir.slot = len g0.dir.slot && g.dir.i = g0.dir.i && g.dir.owner = g0.dir.owner
+  requires forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner
+  ensures owned g m
+  with owned
+= assert (len g.dir.slot.[g0.held].slot = 0);
+  assert (forall (j in 0 .. g.held). len g.dir.slot.[j].slot = 0 || (j < g0.held && len g0.dir.slot.[j].slot <> 0 && g.dir.slot.[j].i = g0.dir.slot.[j].i && g.dir.slot.[j].owner = g0.dir.slot.[j].owner))
+
+(* Holds one segment more, a hole, for `install` to fill; the view and every segment stay. *)
+let bump (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable rows t r) (spec m : a) : unit
+  requires coupled g && owned g m && g.held < len g.dir.slot
+  ensures coupled g && owned g m && g.held = old g.held + 1 && hole g (old g.held)
+  ensures forall (h : usize). present g h = old (present g h)
+  ensures forall (h : usize). h = old g.held || hole g h = old (hole g h)
+  ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+  ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+= shape g;
+  owned_ready g m;
+  g.held <- g.held + 1;
+  bumped_coupled (old g) g;
+  bumped_owned (old g) g m
+
+(* g is g0 holding one segment fewer, the dropped one a hole: still coupled. *)
+let lemma dropped_coupled (t : type) (r : region) (g0 : rows t r) (g : rows t r) : unit
+  requires coupled g0 && g0.held > 0 && hole g0 (g0.held - 1)
+  requires g.held = g0.held - 1 && len g.dir.slot = len g0.dir.slot && len g.v = len g0.v
+  requires forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o])
+  requires forall (e in 0 .. len g.v). g.v.[e] = g0.v.[e]
+  ensures coupled g
+  ensures forall (h : usize). present g h = present g0 h
+  ensures forall (h : usize). h = g.held || hole g h = hole g0 h
+  with linked
+= ()
+
+(* g is g0 holding one segment fewer: still owned. *)
+let lemma dropped_owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g0 : rows t r) (g : rows t r) (m : a) : unit
+  requires owned g0 m && g0.held > 0
+  requires g.held = g0.held - 1 && len g.dir.slot = len g0.dir.slot && g.dir.i = g0.dir.i && g.dir.owner = g0.dir.owner
+  requires forall (h in 0 .. len g.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner
+  ensures owned g m
+  with owned
+= ()
+
+(* Holds one segment fewer when the top one is a hole. *)
+let drop_hole (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable rows t r) (spec m : a) : unit
+  requires coupled g && owned g m && g.held > 0 && hole g (g.held - 1)
+  ensures coupled g && owned g m && g.held = old g.held - 1
+  ensures forall (h : usize). present g h = old (present g h)
+  ensures forall (h : usize). h = g.held || hole g h = old (hole g h)
+  ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+  ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+  ensures forall (h in 0 .. len g.dir.slot). g.dir.slot.[h].i = old g.dir.slot.[h].i && len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
+= g.held <- g.held - 1;
+  dropped_coupled (old g) g;
+  dropped_owned (old g) g m
+
+(* Gives the top segment back when it is present, and holds one fewer. *)
+let pop (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable rows t r) (m : inout mutable a) : unit
+  requires coupled g && owned g m && g.held > 0
+  ensures coupled g && owned g m && g.held = old g.held - 1
+  ensures owner m = old (owner m)
+  ensures forall (h : usize). h = g.held || present g h = old (present g h)
+  ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+  ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+  ensures forall (h in 0 .. len g.dir.slot). h = g.held || (g.dir.slot.[h].i = old g.dir.slot.[h].i && len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot))
+  ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (Pia.Mem.Blocks.Blocks.live (old (blocks m)) c && (old (present g (g.held - 1)) ==> c <> old (g.dir.slot.[g.held - 1].i)))
+= shape g;
+  let h = g.held - 1 in
+  if len g.dir.slot.[h].slot = 0 then drop_hole g m
+  else (vacate g m h; drop_hole g m)
+
+(* Gives every present segment back, top first, until none is held. *)
+let rec drain (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable rows t r) (m : inout mutable a) : unit
+  requires coupled g && owned g m
+  ensures coupled g && owned g m && g.held = 0
+  ensures owner m = old (owner m)
+  ensures g.dir.i = old g.dir.i
+  ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (Pia.Mem.Blocks.Blocks.live (old (blocks m)) c && (forall (j in 0 .. old g.held). old (present g j) ==> c <> old (g.dir.slot.[j].i)))
+  decreases g.held
+= if g.held > 0 then (pop g m; drain g m) else ()
+
+(* Gives every present segment and the directory back to m. *)
+let free (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : moved rows t r) (m : inout mutable a) : unit
+  requires coupled g && owned g m
+  ensures ready m && owner m = old (owner m)
+  ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (Pia.Mem.Blocks.Blocks.live (old (blocks m)) c && c <> old g.dir.i && (forall (j in 0 .. old g.held). old (present g j) ==> c <> old (g.dir.slot.[j].i)))
+= let x : mutable rows t r = g in
+  drain x m;
+  assert (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (Pia.Mem.Blocks.Blocks.live (old (blocks m)) c && (forall (j in 0 .. old g.held). old (present g j) ==> c <> old (g.dir.slot.[j].i))));
+  shape x;
+  owned_ready x m;
+  match x with
+  | { dir = d; _ } -> give_leases m d
+
+(* A fresh directory with no segment held is coupled. *)
+let lemma fresh_coupled (t : type) (r : region) (g : rows t r) : unit
+  requires g.held = 0 && len g.dir.slot <= 8388608 && len g.v = 4294967296
+  requires forall (j in 0 .. len g.dir.slot). len g.dir.slot.[j].slot = 0
+  ensures coupled g
+  with linked
+= ()
+
+(* A fresh directory, live in m, with no segment held is owned. *)
+let lemma fresh_owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : rows t r) (m : a) : unit
+  requires ready m && g.held = 0 && g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i
+  ensures owned g m
+  with owned
+= ()
+
+(* No segment held, over a directory of one entry from m. *)
+let make (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : inout mutable a) : result (rows t r) Pia.Mem.Alloc.oom
+  requires ready m
+  ensures ready m && owner m = old (owner m)
+  ensures (match result with
+           | Ok g -> coupled g && owned g m && g.held = 0 && len g.dir.slot = 1 && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) g.dir.i
+           | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+= match take_leases m 1 with
+  | Err e -> Err e
+  | Ok d ->
+    let spec z : [t; 4294967296] = zeros in
+    let g : rows t r = { dir = d; held = 0; v = z } in
+    fresh_coupled g;
+    fresh_owned g m;
+    Ok g
+
+(* Moves the first n leases of src into dst's empty entries, leaving src's
+   empty; as Pia.Mem.Segments.move_all. `>= 0`: #962. *)
+let move_all (t : type) (r : region) (dst : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (src : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (n : usize) : unit
+  requires n <= len src.slot && n <= len dst.slot
+  requires forall (j in 0 .. len dst.slot). len dst.slot.[j].slot = 0
+  requires forall (j in 0 .. len src.slot). len src.slot.[j].slot >= 0
+  ensures len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+  ensures len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
+  ensures forall (j in 0 .. len dst.slot). (if j < n then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
+  ensures forall (j in 0 .. n). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+  ensures forall (j in 0 .. n). len src.slot.[j].slot = 0
+= for k in 0 .. n
+    invariant len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+    invariant len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
+    invariant forall (j in 0 .. len dst.slot). (if j < k then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
+    invariant forall (j in 0 .. k). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+    invariant forall (j in 0 .. len src.slot). (if j < k then len src.slot.[j].slot = 0 else src.slot.[j].i = old (src.slot.[j].i) && src.slot.[j].owner = old (src.slot.[j].owner) && len src.slot.[j].slot = old (len src.slot.[j].slot))
+    invariant forall (j in k .. len src.slot). forall (o in 0 .. len src.slot.[j].slot). src.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
+  do dst.slot.[k] <- src.slot.[k] done
+
+(* Swaps two directories, field by field. *)
+let swap_dir (t : type) (r : region) (x : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (y : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) : unit
+  ensures x.i = old y.i && x.owner = old y.owner && len x.slot = old (len y.slot)
+  ensures y.i = old x.i && y.owner = old x.owner && len y.slot = old (len x.slot)
+  ensures forall (h in 0 .. len x.slot). x.slot.[h].i = old y.slot.[h].i && x.slot.[h].owner = old y.slot.[h].owner && len x.slot.[h].slot = old (len y.slot.[h].slot) && (forall (o in 0 .. len x.slot.[h].slot). x.slot.[h].slot.[o] = old (y.slot.[h].slot.[o]))
+  ensures forall (h in 0 .. len y.slot). y.slot.[h].i = old x.slot.[h].i && y.slot.[h].owner = old x.slot.[h].owner && len y.slot.[h].slot = old (len x.slot.[h].slot) && (forall (o in 0 .. len y.slot.[h].slot). y.slot.[h].slot.[o] = old (x.slot.[h].slot.[o]))
+= let tmp : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r = x in
+  x <- y;
+  y <- tmp
+
+(* g is g0 moved to a longer directory whose extra entries are holes: still coupled. *)
+let lemma widened_coupled (t : type) (r : region) (g0 : rows t r) (g : rows t r) : unit
+  requires coupled g0 && g.held = g0.held && len g.v = len g0.v
+  requires len g.dir.slot >= len g0.dir.slot && len g.dir.slot <= 8388608
+  requires forall (h in 0 .. len g0.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && (forall (o in 0 .. len g.dir.slot.[h].slot). g.dir.slot.[h].slot.[o] = g0.dir.slot.[h].slot.[o])
+  requires forall (h in len g0.dir.slot .. len g.dir.slot). len g.dir.slot.[h].slot = 0
+  requires forall (e in 0 .. len g.v). g.v.[e] = g0.v.[e]
+  ensures coupled g
+  ensures forall (j : usize). present g j = present g0 j && hole g j = hole g0 j
+  with linked
+= ()
+
+(* g is g0 moved to a directory fresh from m0, the old one given back,
+   giving m: still owned. *)
+let lemma widened_owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g0 : rows t r) (g : rows t r) (m0 : a) (m : a) : unit
+  requires owned g0 m0 && g.held = g0.held && len g.dir.slot >= len g0.dir.slot
+  requires forall (h in 0 .. len g0.dir.slot). len g.dir.slot.[h].slot = len g0.dir.slot.[h].slot && g.dir.slot.[h].i = g0.dir.slot.[h].i && g.dir.slot.[h].owner = g0.dir.slot.[h].owner
+  requires ready m && owner m = owner m0 && g.dir.owner = owner m
+  requires Pia.Mem.Blocks.Blocks.live (blocks m0) g.dir.i = false
+  requires forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (c = g.dir.i || (c <> g0.dir.i && Pia.Mem.Blocks.Blocks.live (blocks m0) c))
+  ensures owned g m
+  with owned
+= assert (Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i);
+  assert (forall (j in 0 .. g.held). len g.dir.slot.[j].slot = 0 || (Pia.Mem.Blocks.Blocks.live (blocks m0) g0.dir.slot.[j].i && g0.dir.slot.[j].i <> g0.dir.i && g0.dir.slot.[j].owner = owner m0));
+  assert (forall (j in 0 .. g.held). len g.dir.slot.[j].slot = 0 || (Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.slot.[j].i && g.dir.slot.[j].i <> g.dir.i))
+
+(* Moves every segment to a directory twice as long (one, from none), and
+   gives the old one back; on OutOfMemory nothing changes. *)
+let widen (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable rows t r) (m : inout mutable a) : result unit Pia.Mem.Alloc.oom
+  requires coupled g && owned g m && g.held = len g.dir.slot
+  ensures coupled g && owned g m && g.held = old g.held
+  ensures owner m = old (owner m)
+  ensures forall (j : usize). present g j = old (present g j) && hole g j = old (hole g j)
+  ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
+  ensures (match result with
+           | Ok () -> g.held < len g.dir.slot && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.i = false && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (c = g.dir.i || (c <> old g.dir.i && Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)))
+           | Err _ -> len g.dir.slot = old (len g.dir.slot) && g.dir.i = old g.dir.i && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))
+= let n = len g.dir.slot in
+  if n > 4194304 then Err Pia.Mem.Alloc.OutOfMemory else (
+  shape g;
+  owned_ready g m;
+  let w : usize = if n = 0 then 1 else 2 * n in
+  match take_leases m w with
+  | Err e -> (owned_same g (old m) m; Err e)
+  | Ok d ->
+    let nd : mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r = d in
+    move_all nd g.dir n;
+    swap_dir g.dir nd;
+    give_leases m nd;
+    widened_coupled (old g) g;
+    widened_owned (old g) g (old m) m;
+    Ok ())
+
+(* The instances this module proves (ADR 0043): rows of u64 over any
+   Freeing allocator, from make to free, through a widen. A write keeps
+   the books, so owned_kept carries owned across it. *)
+let put_kept (a : type where Pia.Mem.Pool.Freeing a u64 r) (r : region) (g : inout mutable rows u64 r) (spec m : a) (e : usize) (x : u64) : unit
+  requires coupled g && owned g m && present g (e / 512)
+  ensures coupled g && owned g m && g.held = old g.held && len g.dir.slot = old (len g.dir.slot) && g.v.[e] = x
+  ensures forall (j : usize). present g j = old (present g j)
+= put g e x;
+  owned_kept (old g) g m
+
+let checks (a : type where Pia.Mem.Pool.Freeing a u64 r) (r : region) (m : inout mutable a) : result u64 Pia.Mem.Alloc.oom
+  requires ready m
+  ensures ready m
+  ensures (match result with | Ok x -> x = 7 | Err _ -> true)
+= let g : mutable rows u64 r = make<t = u64> m? in
+  bump g m;
+  match install g m 0 with
+  | Err e -> (free g m; Err e)
+  | Ok () ->
+    put_kept g m 3 7;
+    match widen g m with
+    | Err e -> (free g m; Err e)
+    | Ok () ->
+      bump g m;
+      let x = get g 3 in
+      free g m;
+      Ok x

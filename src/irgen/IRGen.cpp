@@ -5559,6 +5559,7 @@ class Gen {
     auto letIn = [&](const std::string &name, syntax::SourceLoc l,
                      syntax::NodePtr value, syntax::NodePtr body) {
       auto let = syntax::makeNode(NodeKind::LetIn, l, name);
+      madeLets_.insert(let.get());
       let->add(syntax::makeNode(NodeKind::Params, l));
       let->add(syntax::makeNode(NodeKind::None, l));
       let->add(syntax::makeNode(NodeKind::Contracts, l));
@@ -5775,6 +5776,7 @@ class Gen {
         addTails(*body);
       for (auto it = shape.binds.rbegin(); it != shape.binds.rend(); ++it) {
         auto let = syntax::makeNode(NodeKind::LetIn, it->at, it->name);
+        madeLets_.insert(let.get());
         if (isRef(*it) && root)
           refLets_[let.get()] = {root, full(*it), it->mode, n.kids[0].get()};
         let->add(syntax::makeNode(NodeKind::Params, it->at));
@@ -6067,6 +6069,7 @@ class Gen {
         rest = std::move(seq);
       }
       auto let = syntax::makeNode(NodeKind::LetIn, at, value);
+      madeLets_.insert(let.get());
       let->add(syntax::makeNode(NodeKind::Params, at));
       let->add(syntax::makeNode(NodeKind::None, at));
       let->add(syntax::makeNode(NodeKind::Contracts, at));
@@ -8079,6 +8082,26 @@ class Gen {
                            typeName(sig.params[i].type) + " = ...'");
       rebind.push_back({b, std::move(path)});
     }
+    // An `out` or `inout` buffer is written in place, not rebound, so its
+    // argument must be a buffer the caller may write itself: the same rule
+    // as `a.[i] <- v` (#1166). Otherwise a read-only parameter, or a 'cast'
+    // view, could be written through the callee.
+    if (!contract_ && !ghost_)
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        bool out = sema::hasModifier(p.modifiers, "out");
+        if (!(out || sema::hasModifier(p.modifiers, "inout")) || !p.type ||
+            !mlir::isa<ArrayType, SliceType>(p.type))
+          continue;
+        const Node &a = *args[i];
+        if (writableArgument(a))
+          continue;
+        return fail(a, "'" + p.name + "' of '" + sig.name + "' is '" +
+                           (out ? "out" : "inout") +
+                           "', so the call writes its elements: pass a "
+                           "buffer you may write, an 'out' or 'inout' "
+                           "parameter or a 'mutable' local");
+      }
     if (!contract_ && !ghost_ &&
         !(sig.item &&
           (hasFlag(*sig.item, "spec") || hasFlag(*sig.item, "lemma"))) &&
@@ -16474,7 +16497,9 @@ class Gen {
       BindingPtr own = arg.kind == NodeKind::Name && arg.flags.empty()
                            ? lookup(arg.text)
                            : nullptr;
-      if (own && !own->isParam && !own->isMutable && !own->lenders.empty() &&
+      // A `mutable` one too, which a fill needs (#1166): once moved, it is
+      // not read again, so the view is the only way to its bytes.
+      if (own && !own->isParam && !own->lenders.empty() &&
           llvm::all_of(own->lenders,
                        [](const BindingPtr &x) { return x && x->region; })) {
         if (own->loopDepth < loopDepth_)
@@ -16963,6 +16988,31 @@ class Gen {
     if (n.kind == NodeKind::Field && !n.kids.empty())
       return writablePath(*n.kids[0]);
     return false;
+  }
+
+  // Whether the buffer argument `n` may be written by the callee: a
+  // writable buffer, as `writablePath` says; a range of one,
+  // `m.[lo .. hi]`; a `mutable` parameter, which its caller lends for
+  // writing (`borrowed mutable`); or a field of a `mutable` record. A
+  // read-only parameter, a local array that is not `mutable` and a 'cast'
+  // view are not (#1166).
+  bool writableArgument(const Node &n) {
+    if (writable(n) || writablePath(n))
+      return true;
+    if (n.kind == NodeKind::Index && n.kids.size() > 1 &&
+        n.kids[1]->kind == NodeKind::Range)
+      return writableArgument(*n.kids[0]);
+    const Node *root = &n;
+    while (root->kind == NodeKind::Field && !root->kids.empty())
+      root = root->kids[0].get();
+    if (root->kind != NodeKind::Name || !root->flags.empty())
+      return false;
+    BindingPtr b = lookup(root->text);
+    if (!b)
+      return false;
+    if (b->isParam && sema::hasModifier(b->modifiers, "mutable"))
+      return true;
+    return root != &n && b->isMutable;
   }
 
   // Whether the buffer `b` names may be written: an `out` or `inout`
@@ -17743,6 +17793,7 @@ class Gen {
       loopAnnots->add(std::move(dec));
     }
     syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+    madeLets_.insert(let.get());
     let->loc = pattern.loc;
     let->add(syntax::makeNode(NodeKind::Params, at));
     let->add(syntax::makeNode(NodeKind::None, at));
@@ -20415,6 +20466,7 @@ class Gen {
       auto letIn = [&](const std::string &name, NodePtr annot, NodePtr value,
                        NodePtr body) {
         auto let = syntax::makeNode(NodeKind::LetIn, at, name);
+        madeLets_.insert(let.get());
         let->add(syntax::makeNode(NodeKind::Params, at));
         let->add(annot ? std::move(annot)
                        : syntax::makeNode(NodeKind::None, at));
@@ -20727,6 +20779,17 @@ class Gen {
     if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
         ret.kids[0]->kind == NodeKind::Annot) {
       modifiers = ret.kids[0]->kids[0]->text;
+    }
+    // `let x : mutable = e` deduces its type from `e`, as a plain `let`
+    // does (#453).
+    bool deduced = ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+                   ret.kids[0]->kind == NodeKind::Annot &&
+                   ret.kids[0]->kids[1]->kind == NodeKind::None;
+    if (deduced && ret.kids.size() > 1 && !ret.kids[1]->kids.empty())
+      return fail(*ret.kids[1]->kids[0],
+                  "attributes on a local 'let' are not supported yet");
+    if (!deduced && ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+        ret.kids[0]->kind == NodeKind::Annot) {
       declared = types_.resolveAnnot(*ret.kids[0]);
       if (!declared) return std::nullopt;
       if (!contract_ && !ghost_ && !isSpecLet)
@@ -20876,6 +20939,22 @@ class Gen {
     if (holdsBuffer(v->type))
       b->holds = heldBy(valueNode);
     b->writable = writable(valueNode);
+    // A slice bound to a buffer a call may write, such as a range of a
+    // writable buffer, `let o = xs.[1 .. 4]`, or a field of a `mutable`
+    // record, `let ks = s.keys.slot`, may be written too, directly or by a
+    // call (#1166).
+    if (!contract_ && !ghost_ && mlir::isa<SliceType>(v->type) &&
+        (valueNode.kind == NodeKind::Index ||
+         valueNode.kind == NodeKind::Field) &&
+        writableArgument(valueNode))
+      b->writable = true;
+    // A slice local is written, directly or through a call, only when it
+    // is declared `mutable`: `let a : mutable = m` (Dean, #1166). A
+    // pattern's binder, which no `let` declares, and a `let` irgen makes
+    // keep the writability of what they bind.
+    if (mlir::isa<SliceType>(v->type) && !madeLets_.count(&n) &&
+        !sema::hasModifier(modifiers, "mutable"))
+      b->writable = false;
     b->closure = valueNode.kind == NodeKind::Lambda;
     // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2) is a
     // loan of its source and of each part on the way to its element, and
@@ -21100,6 +21179,9 @@ class Gen {
   std::map<std::string, BindingPtr> regionBindings_;  // per function
   std::set<const void *> lentTypes_;  // the types borrowed results borrow
   std::set<const Node *> writable_;    // borrowed buffers that may be written
+  // The `let`s irgen makes, for a pattern's binders and the like, which
+  // need no `mutable` to be written through (#1166).
+  std::set<const Node *> madeLets_;
   // `let r = m.[k]`'s value, which lends the ref itself (ADR 0103).
   const Node *refLet_ = nullptr;
   unsigned walkCount_ = 0;

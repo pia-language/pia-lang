@@ -2961,26 +2961,26 @@ let place (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : ty
   spare_room m;
   let w : result bool Pia.Mem.Alloc.oom = if Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) then Ok false else widen m in
   let grew = w? in
-  let seps = m.kp.seps.slot in
-  let kids = m.up.kids.slot in
-  let deg = m.zp.deg.slot in
-  let ht = m.zp.ht.slot in
-  let ipar = m.up.ipar.slot in
-  let ilo = m.kp.ilo.slot in
-  let ilop = m.bp.ilop.slot in
-  let ihi = m.kp.ihi.slot in
-  let ihop = m.bp.ihop.slot in
-  let ilive = m.bp.ilive.slot in
-  let keys = m.kp.keys.slot in
-  let cnt = m.zp.cnt.slot in
-  let lpar = m.up.lpar.slot in
-  let llo = m.kp.llo.slot in
-  let llop = m.bp.llop.slot in
-  let lhi = m.kp.lhi.slot in
-  let lhop = m.bp.lhop.slot in
-  let llive = m.bp.llive.slot in
-  let vals = m.vals.slot in
-  let st = m.st.slot in
+  let seps : mutable = m.kp.seps.slot in
+  let kids : mutable = m.up.kids.slot in
+  let deg : mutable = m.zp.deg.slot in
+  let ht : mutable = m.zp.ht.slot in
+  let ipar : mutable = m.up.ipar.slot in
+  let ilo : mutable = m.kp.ilo.slot in
+  let ilop : mutable = m.bp.ilop.slot in
+  let ihi : mutable = m.kp.ihi.slot in
+  let ihop : mutable = m.bp.ihop.slot in
+  let ilive : mutable = m.bp.ilive.slot in
+  let keys : mutable = m.kp.keys.slot in
+  let cnt : mutable = m.zp.cnt.slot in
+  let lpar : mutable = m.up.lpar.slot in
+  let llo : mutable = m.kp.llo.slot in
+  let llop : mutable = m.bp.llop.slot in
+  let lhi : mutable = m.kp.lhi.slot in
+  let lhop : mutable = m.bp.lhop.slot in
+  let llive : mutable = m.bp.llive.slot in
+  let vals : mutable = m.vals.slot in
+  let st : mutable = m.st.slot in
   let lstk = m.up.lstk.slot in
   let lpos = m.up.lpos.slot in
   Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
@@ -3234,7 +3234,7 @@ let put_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia
   ensures valid m && m.len = old m.len && at_key m e.at x && holds_value m x y
   ensures forall (z : k). holds m z = holds (old m) z
   with valid, shaped, holds, holds_value, at_key
-= let vals = m.vals.slot in
+= let vals : mutable = m.vals.slot in
   vals.[e.at] <- y;
   Pia.Mem.BtreeInsert.maps_at m.kp.keys.slot vals m.zp.cnt.slot m.bp.llive.slot e.at x y
 
@@ -3958,26 +3958,26 @@ let place (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pi
 =
   let w : result bool Pia.Mem.Alloc.oom = if Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) then Ok false else widen m in
   let grew = w? in
-  let seps = m.kp.seps.slot in
-  let kids = m.up.kids.slot in
-  let deg = m.zp.deg.slot in
-  let ht = m.zp.ht.slot in
-  let ipar = m.up.ipar.slot in
-  let ilo = m.kp.ilo.slot in
-  let ilop = m.bp.ilop.slot in
-  let ihi = m.kp.ihi.slot in
-  let ihop = m.bp.ihop.slot in
-  let ilive = m.bp.ilive.slot in
-  let keys = m.kp.keys.slot in
-  let cnt = m.zp.cnt.slot in
-  let lpar = m.up.lpar.slot in
-  let llo = m.kp.llo.slot in
-  let llop = m.bp.llop.slot in
-  let lhi = m.kp.lhi.slot in
-  let lhop = m.bp.lhop.slot in
-  let llive = m.bp.llive.slot in
-  let vals = m.vals.slot in
-  let st = m.st.slot in
+  let seps : mutable = m.kp.seps.slot in
+  let kids : mutable = m.up.kids.slot in
+  let deg : mutable = m.zp.deg.slot in
+  let ht : mutable = m.zp.ht.slot in
+  let ipar : mutable = m.up.ipar.slot in
+  let ilo : mutable = m.kp.ilo.slot in
+  let ilop : mutable = m.bp.ilop.slot in
+  let ihi : mutable = m.kp.ihi.slot in
+  let ihop : mutable = m.bp.ihop.slot in
+  let ilive : mutable = m.bp.ilive.slot in
+  let keys : mutable = m.kp.keys.slot in
+  let cnt : mutable = m.zp.cnt.slot in
+  let lpar : mutable = m.up.lpar.slot in
+  let llo : mutable = m.kp.llo.slot in
+  let llop : mutable = m.bp.llop.slot in
+  let lhi : mutable = m.kp.lhi.slot in
+  let lhop : mutable = m.bp.lhop.slot in
+  let llive : mutable = m.bp.llive.slot in
+  let vals : mutable = m.vals.slot in
+  let st : mutable = m.st.slot in
   let lstk = m.up.lstk.slot in
   let lpos = m.up.lpos.slot in
   Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
@@ -4203,22 +4203,22 @@ let erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
   ensures forall (z : k). holds m z ==> holds (old m) z
   ensures forall (z : k). holds (old m) z && Pia.Mem.Map.equiv x z = false ==> holds m z
   with valid, shaped, holds, holds_value
-= let seps = m.kp.seps.slot in
-  let kids = m.up.kids.slot in
-  let deg = m.zp.deg.slot in
-  let ipar = m.up.ipar.slot in
-  let ilo = m.kp.ilo.slot in
-  let ihi = m.kp.ihi.slot in
-  let ihop = m.bp.ihop.slot in
-  let ilive = m.bp.ilive.slot in
-  let keys = m.kp.keys.slot in
-  let cnt = m.zp.cnt.slot in
-  let lpar = m.up.lpar.slot in
-  let llo = m.kp.llo.slot in
-  let lhi = m.kp.lhi.slot in
-  let lhop = m.bp.lhop.slot in
-  let llive = m.bp.llive.slot in
-  let vals = m.vals.slot in
+= let seps : mutable = m.kp.seps.slot in
+  let kids : mutable = m.up.kids.slot in
+  let deg : mutable = m.zp.deg.slot in
+  let ipar : mutable = m.up.ipar.slot in
+  let ilo : mutable = m.kp.ilo.slot in
+  let ihi : mutable = m.kp.ihi.slot in
+  let ihop : mutable = m.bp.ihop.slot in
+  let ilive : mutable = m.bp.ilive.slot in
+  let keys : mutable = m.kp.keys.slot in
+  let cnt : mutable = m.zp.cnt.slot in
+  let lpar : mutable = m.up.lpar.slot in
+  let llo : mutable = m.kp.llo.slot in
+  let lhi : mutable = m.kp.lhi.slot in
+  let lhop : mutable = m.bp.lhop.slot in
+  let llive : mutable = m.bp.llive.slot in
+  let vals : mutable = m.vals.slot in
   let gone = Pia.Mem.BtreeErase.pool_erase seps kids deg m.zp.ht.slot ipar ilo m.bp.ilop.slot ihi ihop ilive keys cnt lpar llo m.bp.llop.slot lhi lhop llive vals m.st.slot m.up.lstk.slot m.up.lpos.slot x in
   (if gone && m.len > 0 then m.len <- m.len - 1 else ());
   gone
@@ -4231,22 +4231,22 @@ let erase (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Fr
   ensures forall (z : k). holds m z ==> holds (old m) z
   ensures forall (z : k). holds (old m) z && Pia.Mem.Map.equiv x z = false ==> holds m z
   with valid, shaped, holds, holds_value
-= let seps = m.kp.seps.slot in
-  let kids = m.up.kids.slot in
-  let deg = m.zp.deg.slot in
-  let ipar = m.up.ipar.slot in
-  let ilo = m.kp.ilo.slot in
-  let ihi = m.kp.ihi.slot in
-  let ihop = m.bp.ihop.slot in
-  let ilive = m.bp.ilive.slot in
-  let keys = m.kp.keys.slot in
-  let cnt = m.zp.cnt.slot in
-  let lpar = m.up.lpar.slot in
-  let llo = m.kp.llo.slot in
-  let lhi = m.kp.lhi.slot in
-  let lhop = m.bp.lhop.slot in
-  let llive = m.bp.llive.slot in
-  let vals = m.vals.slot in
+= let seps : mutable = m.kp.seps.slot in
+  let kids : mutable = m.up.kids.slot in
+  let deg : mutable = m.zp.deg.slot in
+  let ipar : mutable = m.up.ipar.slot in
+  let ilo : mutable = m.kp.ilo.slot in
+  let ihi : mutable = m.kp.ihi.slot in
+  let ihop : mutable = m.bp.ihop.slot in
+  let ilive : mutable = m.bp.ilive.slot in
+  let keys : mutable = m.kp.keys.slot in
+  let cnt : mutable = m.zp.cnt.slot in
+  let lpar : mutable = m.up.lpar.slot in
+  let llo : mutable = m.kp.llo.slot in
+  let lhi : mutable = m.kp.lhi.slot in
+  let lhop : mutable = m.bp.lhop.slot in
+  let llive : mutable = m.bp.llive.slot in
+  let vals : mutable = m.vals.slot in
   let gone = Pia.Mem.BtreeErase.pool_erase seps kids deg m.zp.ht.slot ipar ilo m.bp.ilop.slot ihi ihop ilive keys cnt lpar llo m.bp.llop.slot lhi lhop llive vals m.st.slot m.up.lstk.slot m.up.lpos.slot x in
   (if gone && m.len > 0 then m.len <- m.len - 1 else ());
   gone

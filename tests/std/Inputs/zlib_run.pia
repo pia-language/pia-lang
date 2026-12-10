@@ -42,7 +42,7 @@ let zlib_is (s : [u8]) (n : usize) (want : u32) (m : borrowed inout mutable [u8]
   requires len m = 131072
 = if len s > 65536 then false
   else (
-    let dst = m.[0 .. 65536] in
+    let dst : mutable = m.[0 .. 65536] in
     match Z.decompress s dst (m.[65536 .. 65856]) (m.[66560 .. 67264]) (m.[67584 .. 68288]) with
     | Ok r -> r.n = n && fnv (m.[0 .. 65536]) r.n = want
     | Err _ -> false)
@@ -52,7 +52,7 @@ let raw_is (s : [u8]) (n : usize) (want : u32) (m : borrowed inout mutable [u8])
   requires len m = 131072
 = if len s > 65536 then false
   else (
-    let dst = m.[0 .. 65536] in
+    let dst : mutable = m.[0 .. 65536] in
     match I.inflate s 0 dst (m.[65536 .. 65856]) (m.[66560 .. 67264]) (m.[67584 .. 68288]) with
     | Ok r -> r.written = n && fnv (m.[0 .. 65536]) r.written = want
     | Err _ -> false)

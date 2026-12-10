@@ -45,11 +45,36 @@ let squares (a : u32) (b : u32) : unit
   requires a <= b && b < 65536
 = assert (a * a <= b * b)
 
+(* A budget threaded through calls under a branch (#1070): each call's
+   ensures holds only where `d < 8` does not, so the stage reads each as
+   `d < 8 or ...`. The goal says `d >= 8`, which refutes the first
+   disjunct on its face, so the facts join the units without a branch
+   and the search does not run out of checks on them. *)
+let spend (h : inout mutable [usize]) (r : usize) (p : usize) : usize
+  requires r < len h && h.[r] <= 100 && p >= 3
+  ensures len h = old (len h)
+  ensures h.[r] = old (h.[r])
+  ensures result + 3 = p
+= p - 3
+
+let budget (h : inout mutable [usize]) (r : usize) (d : usize) (p : usize) : usize
+  requires r < len h && h.[r] <= 100 && p >= 30
+= if d < 8 then p else (
+    let a = spend h r p in
+    let b = spend h r a in
+    let c = spend h r b in
+    let e = spend h r c in
+    let f = spend h r e in
+    let g = spend h r f in
+    assert (g + h.[r] + 18 <= p + old (h.[r]));
+    g)
+
 (*
 // CHECK: presburger.pia:17:15: proved: the index is within bounds [presburger]
 // CHECK: presburger.pia:31:12: proved: the arguments for 'ys' and 'xs' of 'add_into' do not overlap [presburger]
 // CHECK: presburger.pia:36:30: proved: the iteration owns the cell it writes in 'ys' (c = i) [presburger]
 // CHECK: presburger.pia:41:12: failed: the arguments for 'ys' and 'xs' of 'add_into' do not overlap
 // CHECK: presburger.pia:46:3: proved: the assertion holds [smt]
+// CHECK: presburger.pia:69:5: proved: the assertion holds [presburger]
 // CHECK: 1 failed
 *)

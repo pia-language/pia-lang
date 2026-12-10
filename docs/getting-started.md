@@ -80,11 +80,11 @@ let clamp (lo : i32) (hi : i32) (x : i32) : i32
 ```console
 $ piac --verify clamp_bad.pia
 clamp_bad.pia:3:3: failed: the postcondition holds
-  counterexample: lo = 1028093, hi = 2147483647, x = 0
+  counterexample: lo = 0, hi = 0, x = 0
 0 proved, 1 failed, 0 skipped
 ```
 
-The counterexample is an input that breaks the claim. Here `x` is below `lo`, so `clamp` returns `lo`, and `lo < lo` is false. Z3 picks whichever values it finds first, so they can look arbitrary, but they always break the goal.
+The counterexample is an input that breaks the claim. Here all three are 0, so `clamp` returns `x`, and `0 < 0` is false. The values are a model the solver found, nearest 0 where it can, so they can look arbitrary at times, but they always break the goal.
 
 ## Compile a program
 
