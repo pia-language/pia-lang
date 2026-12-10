@@ -1,0 +1,13 @@
+(* The module Tokens names as a builder of its sealed token (#638). *)
+module Friend : Builds
+
+import Tokens.Minting
+
+interface Builds = sig
+  let again : (t : Tokens.token) -> Tokens.token
+end
+
+let again (t : Tokens.token) : Tokens.token
+= let u : mutable Tokens.token = { id = t.id; n = 0 } in
+  u.n <- t.n;
+  u
