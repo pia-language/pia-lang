@@ -31,6 +31,7 @@ exports_files([
     "BtreeNodeRebalance.pia",
     "BtreeNodeInner.pia",
     "BtreeNodeErase.pia",
+    "BtreeNodeWalk.pia",
     "Cells.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
@@ -406,6 +407,35 @@ pia_library(
         ":btree_pools",
         ":btree_rebalance",
         ":btree_split",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeWalk's ordered walks on the segmented pools: next, prev,
+# succ, first and last, reading only.
+# tests/std/btree_node_walk.pia checks its goals.
+pia_library(
+    name = "btree_node_walk",
+    src = "BtreeNodeWalk.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_insert",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_split",
+        ":btree_walk",
         ":cells",
         ":map",
         ":pool",
