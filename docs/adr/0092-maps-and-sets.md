@@ -230,3 +230,12 @@ Dean decided (2026-12-07) that flat containers keep their capacity after an eras
 ## Amendment (2026-12-10): the dense table's layout follows its traits (ADR 0125)
 
 [ADR 0125](0125-hash-map-layout-from-key-value-and-target-traits.md) replaces the single dense layout with three, chosen from the key's and value's sizes and whether the key holds bytes, and from the target's cache line: entries inline up to a line, behind an index above it, and a hash column for costly keys. Public contracts move from the columns (`keys.slot`, `vals.slot`) to the model of section 2, and a map takes one byte heap rather than one allocator per column. Tracked by [#1176](https://github.com/pia-language/pia-lang/issues/1176).
+
+## Amendment (2026-12-10): dense and node tables wrap their probes (#711)
+
+Dean chose (card, 2026-12-10) to make one growth always enough, so an insert's cost bound (ADR 0062) is its real worst case and not 48 growths. Without wrap, a search that ran off the end of a table at under three quarters' load made the table grow again, and `room` tried up to 48 times.
+
+- **Probes wrap.** A table of b buckets has b slots, and a search that reaches the last slot goes on at slot 0. The run from slot b up to slot j is `on b j i` (b, ..., the last slot, 0, ..., j - 1), and `spot`, `chain`, `miss`, the backward shift of `vacate` and `place_all` state the invariant over it instead of an ordinary range. The quarter plus 16 slots past the last bucket (`span`) are gone.
+- **Load is part of `valid`.** A map or set holds at most three quarters of its buckets (`len * 4 <= buckets * 3`), so every table has an empty slot and every search ends at one. A search counts the full slots it steps over (`run`, opaque, with `run_start` and `run_step`), which bounds it by the table's entries and proves it never comes back round.
+- **Growth never fails to place.** `place_all`, `refill`, `rebuild` and the node tables' `retable` always succeed once their allocations do, so `rebuild` returns `result unit oom`, and `room` grows once, to twice the buckets: the new table is at most three eighths full. `compact` makes one rebuild, to `len + len / 3 + 8` buckets.
+- Each search step pays one select for the wrap. The sparse tables keep their own groups and are unchanged here.
