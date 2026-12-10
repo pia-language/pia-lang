@@ -184,19 +184,19 @@ let drops (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia
    key keeps its value; assign changes it. An erased key is gone, and
    erasing it again finds nothing. *)
 let grows (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result unit Pia.Mem.Alloc.oom =
-  match Pia.Mem.Heap.make sp 0 1 1 1 1 with
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
   | Err e -> Err e
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 1 1 1 1 1 with
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Err e)
   | Ok hv ->
-  match Pia.Mem.Heap.make sp 2 1 1 1 1 with
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
   | Ok hu ->
-  match Pia.Mem.Heap.make sp 3 1 1 1 1 with
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hu; Err e)
   | Ok hz ->
-  match Pia.Mem.Heap.make sp 4 1 1 1 1 with
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hu; Pia.Mem.Heap.close hz; Err e)
   | Ok hb ->
   let km : Pia.Mem.Heap.typed u16 r = Pia.Mem.Heap.of_heap<u16> hk in
@@ -212,16 +212,16 @@ let grows (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : res
 (* A set from a slice with a repeated key holds each key of it. *)
 let from_slice (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (xs : [u16]) : result unit Pia.Mem.Alloc.oom
   requires len xs = 3 && xs.[0] = 5 && xs.[1] = 2 && xs.[2] = 5
-= match Pia.Mem.Heap.make sp 10 1 1 1 1 with
+= match Pia.Mem.Heap.make sp 1 1 1 1 with
   | Err e -> Err e
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 11 1 1 1 1 with
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Err e)
   | Ok hu ->
-  match Pia.Mem.Heap.make sp 12 1 1 1 1 with
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hu; Err e)
   | Ok hz ->
-  match Pia.Mem.Heap.make sp 13 1 1 1 1 with
+  match Pia.Mem.Heap.make sp 1 1 1 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hu; Pia.Mem.Heap.close hz; Err e)
   | Ok hb ->
   let km : Pia.Mem.Heap.typed u16 r = Pia.Mem.Heap.of_heap<u16> hk in

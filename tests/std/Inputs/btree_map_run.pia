@@ -116,19 +116,19 @@ let ranged (r : region) (m : Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.ty
    element type, with room for one entry. *)
 let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (Pia.Mem.BtreeMap.btree_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) Pia.Mem.Alloc.oom
   ensures (match result with | Ok m -> Pia.Mem.BtreeMap.valid m | Err _ -> true)
-= match Pia.Mem.Heap.make sp 0 64 16 4 1 with
+= match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> Err e
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 1 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Err e)
   | Ok hv ->
-  match Pia.Mem.Heap.make sp 2 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
   | Ok hu ->
-  match Pia.Mem.Heap.make sp 3 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hu; Err e)
   | Ok hz ->
-  match Pia.Mem.Heap.make sp 4 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hu; Pia.Mem.Heap.close hz; Err e)
   | Ok hb ->
   let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
@@ -202,16 +202,16 @@ let counts (r : region) (t : borrowed Pia.Mem.BtreeMap.btree_set u32 (Pia.Mem.He
 let set_ops (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (t : borrowed Pia.Mem.BtreeMap.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : i32
   requires Pia.Mem.BtreeMap.valid t
 =
-  match Pia.Mem.Heap.make sp 14 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> 36
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 15 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; 36)
   | Ok hu ->
-  match Pia.Mem.Heap.make sp 16 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hu; 36)
   | Ok hz ->
-  match Pia.Mem.Heap.make sp 17 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hu; Pia.Mem.Heap.close hz; 36)
   | Ok hb ->
   let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
@@ -233,16 +233,16 @@ let set_ops (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (t 
     code2
 
 let sets (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
-  match Pia.Mem.Heap.make sp 10 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> 28
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 11 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; 28)
   | Ok hu ->
-  match Pia.Mem.Heap.make sp 12 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hu; 28)
   | Ok hz ->
-  match Pia.Mem.Heap.make sp 13 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hu; Pia.Mem.Heap.close hz; 28)
   | Ok hb ->
   let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in

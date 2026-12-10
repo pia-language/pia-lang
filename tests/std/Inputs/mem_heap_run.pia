@@ -62,7 +62,7 @@ let typed (r : region) (h : moved H.heap r) : int{0..2}
   | Ok ok -> if ok then 0 else 2
 
 let run (r : region) (s : borrowed inout mutable G.space r) : i32
-= match H.make s 0 1 1 1 1 with
+= match H.make s 1 1 1 1 with
   | Err _ -> 10
   | Ok h0 ->
     let h : mutable H.heap = h0 in

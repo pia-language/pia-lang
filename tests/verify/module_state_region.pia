@@ -1,0 +1,17 @@
+(* An entered function with type and region parameters may write module
+   state (ADR 0120, step 1): its wrapper passes the states and the values
+   it takes, and the call deduces the rest (#1200).
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: error
+// CHECK: 0 failed
+*)
+module S : I
+interface I = sig
+  let make : (r : region) -> (n : u8) -> u8
+  let pick : (t : type) -> (x : t) -> t
+end
+let minted : mutable u64 = 0
+let make (r : region) (n : u8) : u8
+= (minted <- 1; n)
+
+let pick (t : type) (x : t) : t = (minted <- 2; x)

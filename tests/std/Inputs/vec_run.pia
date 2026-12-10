@@ -44,7 +44,7 @@ let checks (r : region) (v : inout mutable Pia.Mem.Vec.vec u32 (Pia.Mem.Heap.typ
      else 0)
 
 let run (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32
-= match Pia.Mem.Heap.make sp 0 64 16 4 1 with
+= match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> 10
   | Ok h ->
     let m : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> h in

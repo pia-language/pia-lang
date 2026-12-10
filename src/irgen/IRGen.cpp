@@ -4166,7 +4166,10 @@ class Gen {
       case NodeKind::Assume: {
         // An assumption is never checked, so it is a trusted item, and
         // only a file marked @trusted may make one (ADR 0023).
-        if (n.kind == NodeKind::Assume && !trusted_)
+        // An imported generic's body was checked when its own module,
+        // marked @trusted, was compiled (Pia.Mem.Heap's `hold`).
+        bool imported = !adlModule_.empty() && adlModule_ != moduleName_;
+        if (n.kind == NodeKind::Assume && !trusted_ && !imported)
           return fail(n, "'assume' is only allowed in a file marked "
                          "'@trusted' (ADR 0023), since nothing checks it: "
                          "prove the fact with 'assert' or a lemma, make it "
@@ -15523,7 +15526,9 @@ class Gen {
     if (it == sealed_.end())
       return true;
     const Sealed &s = it->second;
-    if (s.module == moduleName_ || llvm::is_contained(s.builders, moduleName_))
+    // An imported generic's body is its own module's code (ADR 0043).
+    const std::string &here = adlModule_.empty() ? moduleName_ : adlModule_;
+    if (s.module == here || llvm::is_contained(s.builders, here))
       return true;
     std::string who = s.module;
     for (size_t i = 0; i < s.builders.size(); ++i)

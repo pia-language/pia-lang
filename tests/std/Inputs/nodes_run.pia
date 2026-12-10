@@ -66,16 +66,16 @@ let empty (r : region) (g : inout mutable N.nodes u32 u64 (Pia.Mem.Heap.typed u3
   bad
 
 let run (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{10..4000000}) : i32 =
-  match Pia.Mem.Heap.make sp 0 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> 1
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 1 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> (Pia.Mem.Heap.close hk; 1)
   | Ok hv ->
-  match Pia.Mem.Heap.make sp 2 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; 1)
   | Ok hi ->
-  match Pia.Mem.Heap.make sp 3 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; 1)
   | Ok hd ->
   let dm : mutable Pia.Mem.Heap.typed usize r = Pia.Mem.Heap.of_heap<usize> hd in
