@@ -172,10 +172,10 @@ let overwrite (xs : inout [box u16]) (b : moved box u16) : unit
 // CHECK: vec_boxes.pia:78:11: proved: the precondition of 'make<u16>' holds [presburger]
 // CHECK: vec_boxes.pia:78:3: proved: the precondition of 'push<u16>' holds [smt]
 // CHECK: vec_boxes.pia:79:11: proved: the precondition of 'make<u16>' holds [presburger]
-// CHECK: vec_boxes.pia:79:3: proved: the precondition of 'push<u16>' holds [smt]
-// CHECK: vec_boxes.pia:80:3: proved: the precondition of 'set_at<u16>' holds [smt]
+// CHECK: vec_boxes.pia:79:3: proved: the precondition of 'push<u16>' holds [presburger]
+// CHECK: vec_boxes.pia:80:3: proved: the precondition of 'set_at<u16>' holds [presburger]
 // CHECK: vec_boxes.pia:81:7: proved: the precondition of 'get_at<u16>' holds [smt]
-// CHECK: vec_boxes.pia:81:20: proved: the precondition of 'get_at<u16>' holds [smt]
+// CHECK: vec_boxes.pia:81:20: proved: the precondition of 'get_at<u16>' holds [presburger]
 // CHECK: vec_boxes.pia:81:18: proved: '+' does not overflow u16 [smt]
 // CHECK: vec_boxes.pia:73:3: proved: the postcondition holds [smt]
 // CHECK: vec_boxes.pia:87:3: failed: the precondition of 'push<u16>' holds

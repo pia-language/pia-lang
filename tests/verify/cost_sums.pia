@@ -41,7 +41,7 @@ let life (m : usize) (n : usize) : result unit oops
   Ok ()
 
 (*
-// CHECK: cost_sums.pia:36:3: proved: the cost on iterations is within its bound [presburger] (cost {{[0-9]+}})
+// CHECK: cost_sums.pia:36:3: proved: the cost on iterations is within its bound [presburger]{{$}}
 // CHECK: cost_sums.pia:37:3: proved: the cost on calls is within its bound [presburger] (cost {{[0-9]+}})
 // CHECK: 0 failed
 *)
