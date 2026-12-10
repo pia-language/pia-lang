@@ -105,7 +105,7 @@ std::string typeText(const Node &t) {
       s += (s.empty() ? "" : " ") + typeText(*k);
     return s;
   }
-  return "error";
+  return "";
 }
 
 } // namespace
@@ -127,6 +127,8 @@ std::vector<InitEntry> initEntries(const Node &header) {
         e.after = words(unquote(*arg.kids[0]));
       else if (arg.text == "error")
         e.error = unquote(*arg.kids[0]);
+      else if (arg.text == "drops")
+        e.drops = unquote(*arg.kids[0]) == "true";
     }
     std::sort(e.after.begin(), e.after.end());
     if (!e.module.empty())
@@ -218,6 +220,8 @@ std::string initHeaderText(const std::vector<InitEntry> &graph) {
     }
     if (!e.error.empty())
       s += ", error = \"" + e.error + "\"";
+    if (e.drops)
+      s += ", drops = \"true\"";
     s += ")";
   }
   return s;
@@ -327,8 +331,40 @@ ModuleInit moduleInit(const Node &resolved,
     out.setup = k->text;
     if (resultUnit)
       out.error = typeText(*type->kids[2]);
+    if (resultUnit && out.error.empty())
+      out.error = "error";
   }
-  out.has = setup || !dynamicValue.empty();
+  // A state whose type has a drop in scope, `drop (x : moved t)` of the
+  // module or `M.drop` of an import, is dropped at exit.
+  std::map<std::string, std::string> droppable; // type -> drop
+  for (const NodePtr &k : resolved.kids) {
+    if (k->kind != N::LetItem || k->kids.empty())
+      continue;
+    const std::string &name = k->text;
+    if (name != "drop" &&
+        !(name.size() > 5 && name.compare(name.size() - 5, 5, ".drop") == 0))
+      continue;
+    const Node &ps = *k->kids[0];
+    if (ps.kids.size() != 1 || ps.kids[0]->kind != N::Param ||
+        ps.kids[0]->kids.empty())
+      continue;
+    const Node &annot = *ps.kids[0]->kids[0];
+    if (annot.kind != N::Annot || annot.kids.size() < 2 ||
+        annot.kids[0]->text.find("moved") == std::string::npos)
+      continue;
+    if (std::string t = typeText(*annot.kids[1]); !t.empty())
+      droppable.emplace(t, name);
+  }
+  for (const NodePtr &k : resolved.kids) {
+    if (!stateItem(*k))
+      continue;
+    auto d = droppable.find(typeText(*k->kids[1]->kids[0]->kids[1]));
+    if (d == droppable.end())
+      continue;
+    out.drops.push_back(k->text);
+    out.dropFns[k->text] = d->second;
+  }
+  out.has = setup || !dynamicValue.empty() || !out.drops.empty();
   if (setup)
     out.loc = setup->loc;
   else if (!dynamicValue.empty())

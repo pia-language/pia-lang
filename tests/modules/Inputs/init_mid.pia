@@ -20,3 +20,18 @@ let setup () : result unit no_base @init =
 let seen () : u32 = first
 
 let stamp () : u32 = Zulu.now
+
+(* A state with a drop, which the launch runs at exit, after `main`, in
+   reverse init order: it prints this module's initial. *)
+let write (fd : i32) (buf : [u8]) (n : usize) : isize
+  requires n <= len buf
+= extern "write"
+
+let initial : [u8; 2] = [77; 10]
+
+let trace = type { id : u8 }
+
+let drop (x : moved trace) : unit =
+  match x with | { id } -> (let _ = write 1 initial 2 in ())
+
+let traced : mutable trace = { id = 1 }

@@ -1,6 +1,10 @@
-(* A module whose @init fails (ADR 0033): the launch prints its name and
-   error and exits with status 70, and `main` never runs. *)
+(* A module whose @init fails (ADR 0033). It reads Alpha, so Zulu's, Mid's
+   and Alpha's inits run first; when it fails, the launch drops their
+   state in reverse order, prints its name and error, and exits with status
+   70, and `main` never runs. *)
 module Fails : Disk
+
+import Alpha.Top
 
 interface Disk = sig
   let free : () -> u32
@@ -10,6 +14,7 @@ let no_disk = type | NoDisk
 
 let blocks : mutable u32 = 0
 
-let setup () : result unit no_disk @init = Err NoDisk
+let setup () : result unit no_disk @init =
+  if Alpha.seen = 118 then Err NoDisk else (blocks <- 1; Ok)
 
 let free () : u32 = blocks

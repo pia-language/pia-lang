@@ -17,3 +17,18 @@ let setup () : unit @init =
   if s < 1000 then total <- s + 100 else ()
 
 let seen () : u32 = total
+
+(* A state with a drop, which the launch runs at exit, after `main`, in
+   reverse init order: it prints this module's initial. *)
+let write (fd : i32) (buf : [u8]) (n : usize) : isize
+  requires n <= len buf
+= extern "write"
+
+let initial : [u8; 2] = [65; 10]
+
+let trace = type { id : u8 }
+
+let drop (x : moved trace) : unit =
+  match x with | { id } -> (let _ = write 1 initial 2 in ())
+
+let traced : mutable trace = { id = 1 }

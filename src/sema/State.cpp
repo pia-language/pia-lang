@@ -869,14 +869,27 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   for (const StateDecl &d : out.use.states)
     if (d.name.find('.') != std::string::npos)
       dotted.insert(d.name);
-  for (const std::string &m : order)
+  // The modules below this one with state to drop at exit.
+  std::set<std::string> dropping;
+  if (init)
+    for (const syntax::InitEntry &e : init->imported)
+      if (e.drops)
+        dropping.insert(e.module);
+  for (const std::string &m : order) {
     dotted.insert(m + "." + syntax::kModuleInitName);
+    dotted.insert(m + "." + syntax::kModuleDropName);
+  }
+  if (init)
+    for (const auto &[state, fn] : init->dropFns)
+      if (fn.find('.') != std::string::npos)
+        dotted.insert(fn);
   auto parseItems = [&](const std::string &text, syntax::SourceLoc at) {
     syntax::Diagnostics diags;
     NodePtr p = syntax::parseProgram(text, diags);
     if (diags.hasErrors()) {
       errors.emplace_back(at, "piac made init code it cannot parse: " +
-                                  diags.errors()[0].message);
+                                  diags.errors()[0].message + " in '" + text +
+                                  "'");
       return std::vector<NodePtr>();
     }
     fuseDotted(*p, dotted);
@@ -974,6 +987,32 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     return v;
   };
 
+  // This module's states with a drop, dropped in reverse order (ADR 0033):
+  // `drop s.[0]` moves each out of its global.
+  auto ownDrops = [&]() {
+    std::string s;
+    if (!init)
+      return s;
+    for (auto d = init->drops.rbegin(); d != init->drops.rend(); ++d)
+      s += init->dropFns.at(*d) + " " + *d + ".[0]; ";
+    return s;
+  };
+  if (exportInit && !init->drops.empty()) {
+    // `__pia_module_drop () : unit`, which the launch calls after `main`.
+    std::vector<NodePtr> items = parseItems(
+        std::string("let ") + syntax::kModuleDropName + " () : unit = ()",
+        init->loc);
+    if (!items.empty()) {
+      NodePtr item = std::move(items[0]);
+      if (NodePtr body = parseExpr("(" + ownDrops() + "())", init->loc))
+        item->kids[3] = std::move(body);
+      std::string flag = "module_init state_entry:";
+      for (size_t i = 0; i < init->drops.size(); ++i)
+        flag += (i ? "," : "") + init->drops[i];
+      item->flags = flag;
+      program.kids.push_back(std::move(item));
+    }
+  }
   if (exportInit) {
     // `__pia_module_init () : i32`, 0 once the module is initialised.
     std::vector<NodePtr> items = parseItems(
@@ -1000,6 +1039,18 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       item->text = m + "." + syntax::kModuleInitName;
       item->flags = "import from:" + m;
       item->kids[0]->kids.clear(); // called by its bare name, as imports are
+      item->kids[3] = makeNode(NodeKind::Unit, item->loc);
+      program.kids.push_back(std::move(item));
+      if (!dropping.count(m))
+        continue;
+      items =
+          parseItems(std::string("let __pia_import () : unit = ()"), init->loc);
+      if (items.empty())
+        continue;
+      item = std::move(items[0]);
+      item->text = m + "." + syntax::kModuleDropName;
+      item->flags = "import from:" + m;
+      item->kids[0]->kids.clear();
       item->kids[3] = makeNode(NodeKind::Unit, item->loc);
       program.kids.push_back(std::move(item));
     }
@@ -1044,17 +1095,36 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
                         at))
           program.kids.push_back(std::move(k));
       std::string failed = unitMain ? "__pia_init_exit 70" : "70";
-      std::string text = "__pia_launch_main";
+      // The drops of the first `n` imported inits, in reverse: those that
+      // ran, when the next one fails, and all of them after `main`.
+      auto dropsBefore = [&](size_t n) {
+        std::string s;
+        for (size_t i = n; i-- > 0;)
+          if (dropping.count(order[i]))
+            s += order[i] + "." + syntax::kModuleDropName + "; ";
+        return s;
+      };
+      std::string text = "(let __pia_status = __pia_launch_main in (" +
+                         ownDrops() + dropsBefore(order.size()) +
+                         "__pia_status))";
       if (ownInit)
-        text = "(" + stores() + afterStores(text, failed) + ")";
-      for (auto m = order.rbegin(); m != order.rend(); ++m)
-        text = "if " + *m + "." + syntax::kModuleInitName + " <> 0 then " +
-               failed + " else " + text;
+        text =
+            "(" + stores() +
+            afterStores(text, "(" + dropsBefore(order.size()) + failed + ")") +
+            ")";
+      for (size_t i = order.size(); i-- > 0;)
+        text = "if " + order[i] + "." + syntax::kModuleInitName +
+               " <> 0 then (" + dropsBefore(i) + failed + ") else " + text;
       if (NodePtr launched = parseExpr(text, at)) {
         replaceName(launched, "__pia_launch_main", body);
         body = std::move(launched);
       }
-      flag = ownInit ? boundFlag(initStates(states)) : flag;
+      if (ownInit) {
+        std::vector<std::string> bound = states;
+        if (init)
+          bound.insert(bound.end(), init->drops.begin(), init->drops.end());
+        flag = boundFlag(initStates(bound));
+      }
     }
     w->kids[3] = std::move(body);
     w->flags += (w->flags.empty() ? "" : " ") + flag;

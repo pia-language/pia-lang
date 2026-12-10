@@ -108,7 +108,7 @@ sh_test(
 
 # Module inits run by the launch (ADR 0033, #101, #102): Zulu, Mid and
 # Alpha, whose inits need the one before; init_run's `main` sees that they
-# ran in that order.
+# ran in that order, and their drops run after it in reverse.
 pia_library(
     name = "init_zulu",
     src = "Inputs/init_zulu.pia",
@@ -138,17 +138,19 @@ pia_binary(
 
 sh_test(
     name = "init_run_test",
-    srcs = ["shapes_run_test.sh"],
+    srcs = ["init_run_test.sh"],
     args = ["$(rootpath :init_run)"],
     data = [":init_run"],
     target_compatible_with = PIA_TARGETS,
 )
 
-# A failing @init: the launch exits with status 70 before `main`.
+# A failing @init after three that ran: the launch drops their state in
+# reverse and exits with status 70 before `main`.
 pia_library(
     name = "init_fails",
     src = "Inputs/init_fails.pia",
     target_compatible_with = PIA_TARGETS,
+    deps = [":init_alpha"],
 )
 
 pia_binary(

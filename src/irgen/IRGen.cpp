@@ -11859,12 +11859,15 @@ class Gen {
         }
     if (!header) return;
     // The function that runs the module's init (ADR 0033), which the
-    // launch of each program that imports the module calls. No interface
-    // lists it: every module with an init exports it.
-    for (const std::string &symbol : overloads_[syntax::kModuleInitName])
-      if (sigs_.at(symbol).item && llvm::StringRef(sigs_.at(symbol).item->flags)
-                                       .starts_with("module_init"))
-        exports_[symbol] = header->text;
+    // launch of each program that imports the module calls, and its drop
+    // at exit. No interface lists them: every module with an init exports
+    // them.
+    for (const char *name : {syntax::kModuleInitName, syntax::kModuleDropName})
+      for (const std::string &symbol : overloads_[name])
+        if (sigs_.at(symbol).item &&
+            llvm::StringRef(sigs_.at(symbol).item->flags)
+                .starts_with("module_init"))
+          exports_[symbol] = header->text;
     for (const syntax::NodePtr &a : header->kids[0]->kids)
       if (a->text != "trusted" || !a->kids.empty())
         diags_.error(a->loc, "unknown module attribute '@" + a->text +

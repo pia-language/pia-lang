@@ -42,8 +42,10 @@ struct InitEntry {
   std::string module;
   std::vector<std::string> after; // the modules it needs first, sorted
   std::string error;              // its `@init`'s error type, or empty
+  bool drops = false;             // it has state to drop at exit, after `main`
   bool operator==(const InitEntry &o) const {
-    return module == o.module && after == o.after && error == o.error;
+    return module == o.module && after == o.after && error == o.error &&
+           drops == o.drops;
   }
 };
 
@@ -58,6 +60,10 @@ struct ModuleInit {
   // The states whose initial values are computed when the program starts,
   // in the order they are defined.
   std::vector<std::string> dynamic;
+  // The states whose type has a drop, `drop (x : moved t)`, in the order
+  // they are defined: at exit they are dropped in reverse (ADR 0033).
+  std::vector<std::string> drops;
+  std::map<std::string, std::string> dropFns; // state -> its drop's name
   // The modules the init needs initialised first.
   std::vector<std::string> after;
   // The modules each local function needs initialised, its own included,
@@ -66,7 +72,7 @@ struct ModuleInit {
   // Every init below the module, from its imports' artifacts, by name.
   std::vector<InitEntry> imported;
 
-  InitEntry own() const { return {module, after, error}; }
+  InitEntry own() const { return {module, after, error, !drops.empty()}; }
   // The graph the module's artifact publishes: `imported` and, if it has
   // an init, its own entry.
   std::vector<InitEntry> graph() const;
@@ -98,8 +104,10 @@ std::string initHeaderText(const std::vector<InitEntry> &graph);
 // The mark an exported function's entry gets, `@initialised("A", "B")`.
 std::string initialisedMark(const std::vector<std::string> &modules);
 
-// The name of the function each module exports for the launch to call.
+// The names of the functions each module exports for the launch to call:
+// its init, and its drop at exit when it has state to drop.
 inline constexpr const char *kModuleInitName = "__pia_module_init";
+inline constexpr const char *kModuleDropName = "__pia_module_drop";
 
 } // namespace pia::syntax
 
