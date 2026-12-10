@@ -24,6 +24,7 @@ exports_files([
     "BtreeRebalance.pia",
     "BtreeSplit.pia",
     "Capacity.pia",
+    "Cells.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
     "Heap.pia",
@@ -200,6 +201,21 @@ pia_library(
         ":release",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+    ],
+)
+
+# One element per node on segments of 64 that never move, over a Freeing
+# allocator the caller passes in (#1075): the B+ tree's per-node fields
+# beside its rows in :rows, segment for segment. tests/std/cells.pia
+# checks its goals and tests/std/cells_edges.pia imports it.
+pia_library(
+    name = "cells",
+    src = "Cells.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
     ],
 )
 
