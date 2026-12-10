@@ -22,5 +22,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 2024 proved, 0 failed, 0 skipped
+// CHECK: 2027 proved, 0 failed, 0 skipped
 *)

@@ -1,0 +1,72 @@
+(* A request that boxes on a heap of its own (ADR 0120, step 9), linked
+   by pia_binary: it makes a small heap, its budget, shares it, boxes
+   three values through the maker, reads and changes them, drops them in
+   another order than it made them, and hands the heap back once no block
+   is lent. While a box is alive, unshare gives the maker back instead.
+   0 when every step holds, otherwise the number of the step that did not. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages as G
+import Pia.Mem.Heap.Heaps as H
+import Pia.Mem.Shared.Sharing as S
+
+(* Boxes 5, 6 and 7, sets the second to 60, and gives the boxes back
+   last-made-second: 0, or the step that failed. *)
+let boxes (r : region) (c : inout mutable S.maker (H.typed u64 r) u64 r) (g : S.giver (H.typed u64 r) u64 r) : i32
+  requires len c.s = 1 && len g.s = 1 && g.own = c.own
+  ensures len c.s = 1 && c.own = old c.own
+= match S.make_in c g 5 with
+  | Err _ -> 1
+  | Ok x ->
+    match S.make_in c g 6 with
+    | Err _ -> (S.drop_in x; 2)
+    | Ok y0 ->
+      let y : mutable S.box_in u64 (H.typed u64 r) r = y0 in
+      S.set_in y 60;
+      match S.make_in c g 7 with
+      | Err _ -> (S.drop_in x; S.drop_in y; 3)
+      | Ok z ->
+        let sum = S.get_in x + S.get_in y + S.get_in z in
+        S.drop_in y;
+        S.drop_in x;
+        S.drop_in z;
+        if sum = 72 then 0 else 4
+
+(* The cell: the request's heap, at one address. *)
+let cell_of (r : region) (m : moved H.typed u64 r) : [H.typed u64 r; 1]
+  requires H.ready m
+  ensures H.ready result.[0]
+= [m]
+
+(* Shares the heap for one request and hands it back: 0, or the step. *)
+let request (r : region) (h : moved H.heap r) : i32
+  requires H.ok h
+= let m = H.of_heap<u64> h in
+  let cell : mutable [H.typed u64 r; 1] = cell_of m in
+  let p = S.share<u64> cell in
+  match p with
+  | (c0, g) ->
+    let c : mutable S.maker (H.typed u64 r) u64 r = c0 in
+    assert (len c.s = 1 && len g.s = 1 && g.own = c.own);
+    let v = boxes c g in
+    (* A box still lent: the heap is not handed back. *)
+    match S.make_in c g 8 with
+    | Err _ -> (match S.unshare c with | Ok b -> (H.close b; 10) | Err k -> (S.leak k; 10))
+    | Ok w ->
+      match S.unshare c with
+      (* Cannot happen: w's block is live, so the heap is not vacant. *)
+      | Ok early -> (H.close early; S.drop_in w; 11)
+      | Err c1 ->
+        S.drop_in w;
+        match S.unshare c1 with
+        (* Cannot happen: every box was dropped. *)
+        | Err c2 -> (S.leak c2; 12)
+        | Ok back -> (H.close back; v)
+
+let main () : i32 =
+  let s : mutable G.space = { maps = 0 } in
+  match H.make s 1 1 1 1 with
+  | Err _ -> 20
+  | Ok h -> request h
