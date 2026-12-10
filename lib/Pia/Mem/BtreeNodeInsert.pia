@@ -446,13 +446,16 @@ let lemma kid_lkept (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [
 
 (* Node n routes when its leaf side changed only at leaves not live. *)
 let lemma route_lkept (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (ka : [k]) (ca : [usize]) (lpa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (lva : [bool]) (kb : [k]) (cb : [usize]) (lpb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (lvb : [bool]) (n : usize) : unit
-  with Pia.Mem.Btree.routes
-= if deg.[n] < 1 || 8 < deg.[n] || ht.[n] < 1 then () else
+= dist_b seps kids deg ht ipar ilo ilop ihi ihop ilive seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva n;
+  assert (forall (i in 0 .. deg.[n]). forall (j in 0 .. deg.[n]). i = j || kids.[n * 8 + i] <> kids.[n * 8 + j]);
+  Pia.Mem.Btree.route_deg seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva n;
   for j in 0 .. deg.[n]
     invariant forall (e in 0 .. j). Pia.Mem.Btree.kid_ok seps kids deg ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb n e
   do
+    Pia.Mem.Btree.route_kid seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva n j;
     kid_lkept seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva kb cb lpb lob lopb hib hopb lvb n j
-  done
+  done;
+  Pia.Mem.Btree.routes_by seps kids deg ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb n
 
 (* The internal nodes route when their leaf side changed only at leaves
    not live. *)
@@ -779,6 +782,7 @@ let leaf_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
      else (
        Pia.Mem.BtreePools.nsame_mk (old p.nd) p.nd;
        Pia.Mem.BtreeNodes.lmeta_mk (old p.lf) p.lf));
+    assert (Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + i) x);
     (false, l * 8 + i))
   else (
     let q = Pia.Mem.BtreeNodes.leaf_put<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x y in
@@ -786,6 +790,7 @@ let leaf_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
     Pia.Mem.BtreeNodes.lmeta_open (old p.lf) p.lf;
     Pia.Mem.BtreeInsert.maps_at p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v (l * 8 + q) x y;
     put_kept (old p) p x;
+    assert (Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + q) x);
     (true, l * 8 + q))
 
 (* After an inner split: the same keys. *)
@@ -865,9 +870,6 @@ let leaf_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
     tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v p.nd.ilive.v rt;
     Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
     leaf_split<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p.lf.llive.v) at j l mn;
-    assert (Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v rt);
-    assert (p.nd.ilive.v.[rt] && p.nd.ilop.v.[rt] && p.nd.ihop.v.[rt] && 1 <= p.nd.ht.v.[rt]);
-    assert (Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p);
     if less x s then Ok l else Ok mn
 
 (* The leaf at j of node at, split first when full. *)
