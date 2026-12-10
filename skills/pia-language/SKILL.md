@@ -104,7 +104,7 @@ Before writing a helper, check whether `lib/Pia` has it proved already; [docs/li
 
 | Job | Module | Notes |
 | --- | --- | --- |
-| `min`, `max`, `clamp`, `Eq`/`Ord` with laws | `Pia.Core.Order` | `Ord t` is the concept every sorted container and algorithm takes |
+| `min`, `max`, `clamp`, `Eq`/`Ord` with laws | `Pia.Core.Order` | `Ord t` is the concept every sorted container and algorithm takes; a type meets `Eq` (and `Hash`, `Release`) with a `weight` that bounds its `same`'s calls and iterations: `let weight (a : pixel) : usize = 0` for a compare with no calls or loop (ADR 0062) |
 | `<algorithm>`: find, sort, partition, binary search, merge, set ops | `Pia.Core.Algo.*` | each states its result as a permutation or a sorted range, so callers need no lemma |
 | `gcd`, `midpoint`, `abs`, saturating ops; `<bit>` | `Pia.Core.Int`, `Pia.Core.Bit` | C++'s undefined cases are preconditions |
 | UTF-8, ASCII classes, integer to and from text | `Pia.Core.Utf8`, `Pia.Core.Ascii`, `Pia.Core.Charconv` | round trips proved |

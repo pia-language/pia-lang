@@ -156,3 +156,32 @@ Dean answered when he accepted it (2026-11-24):
 
 1. **Every bound names what it counts.** There is no default cost model, so `costs` always names its counter (`iterations`, `calls`, or a function such as `less`), and `spent` takes the counter too. This replaced the proposed default of steps and the `@counts(f)` attribute.
 2. **A lint asks for bounds on the library.** `unbounded_cost` warns on an exported `Pia.Core` function with a loop or recursion and no cost clause (step 6).
+
+## Amendment 2026-12-10: key weights
+
+Dean chose this route on 2026-12-10 for #711, after the design review [Key weights and hash map cost bounds](https://claude.ai/artifact/NeVwhKvDQKEyRecQJhLZZS).
+
+**Context.** A container is generic over its elements' concepts. The hash maps call a key's `same` and `hash`, and give back what keys and values hold through `release`. None of those had a bound, so no map operation could state a bound on `iterations` or `calls`, and no map could be a compile-time callee (ADR 0097). Counting only the calls of `same` and `hash`, as `BinarySearch` counts `less`, does not help either. A function that also calls an allocator's `take` is then proved at each instance, because the allocator's requirement has no bound on `same`. Those per-instance proofs of the maps' `rebuild` and `compact` ran out of memory.
+
+**Decision.** Each of the concepts that elements meet states a per-value bound, as `Freeing` bounds `close m` by `closing m`:
+
+```
+let meta Eq (t : type) : concept = sig
+  let weight : (a : t) -> usize
+  let same : (a : t) -> (b : t) -> bool
+    costs calls <= weight b
+    costs iterations <= weight b
+  ...
+end
+(* Hash includes Eq *)       let hash : (a : t) -> u64  costs calls <= weight a  costs iterations <= weight a
+(* Release t r *)            let weight : (x : t) -> usize
+                             let release : (x : moved t) -> ...  costs calls <= weight x  costs iterations <= weight x
+```
+
+- **One weight per type.** It bounds all three requirements, and one definition serves `Eq` and `Release` together.
+- **`same a b` is bounded by its second argument's weight.** The maps pass the key being looked up second, so a lookup's bound depends on that key alone. A compare that stops at the shorter value meets this bound.
+- **No cap.** `option t` costs one call more than its payload, so nesting would pass any fixed cap. A composite weight saturates at 2^64 − 1, as the counters do, and a saturated bound is still a proved one.
+- **Instances.** An integer's weight is 2: its `hash` calls `encode` and `mix`. A `bool` is 2, a float's `Release` weight is 0, and `@derive(hash)` writes 2. `option t` and `result t e` are one more than their payload's. A loop-free instance needs no `costs` clause, since piac infers its bound and checks it against the weight. An interface that exports an instance states its bound, because an importer cannot see the inferred one.
+- **Migration.** Rule `eq-weight` adds `let weight (a : T) : usize = 0` for each concrete type with no weight. Where that is too small, the instance's proof says so, so a wrong weight never proves.
+
+**The maps' bounds** count entries, not slots, and reason through two opaque spec functions with step lemmas, so no goal multiplies two variables. `scan n w` is n·(1 + w). `heft` is the sum of 1 + `weight` over the stored keys. A prototype of a generic search over such a concept proves in 1.9 s with `scan`, where writing the product straight into the invariant did not finish in five minutes. A rehash compares no keys (PR #1194), so it costs `heft`, not n². The maps' bounds land in later PRs. The B+ tree's come once its surface is done, through `Ord`'s `less`, which will take the same weight.

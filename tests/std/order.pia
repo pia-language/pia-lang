@@ -17,7 +17,7 @@
 // CHECK-DAG: proved: 'lex_compare<i64>' is an instance of the generic proof of 'lex_compare' [generic]
 // CHECK-DAG: proved: the measure of 'lex_from<t>' decreases [generic]
 // CHECK-NOT: not proved generically
-// CHECK: 520 proved, 0 failed, 0 skipped
+// CHECK: 576 proved, 0 failed, 0 skipped
 *)
 
 (*
@@ -25,7 +25,8 @@
 // OPS-NEXT:  {{^}}interface Ops = sig{{$}}
 // OPS-NEXT:  {{^}}  let meta Eq : concept{{$}}
 // OPS-NEXT:  {{^}}  let meta Ord : concept{{$}}
-// OPS-NEXT:  {{^}}  let same : (a : u8) -> (b : u8) -> bool ensures result <==> a = b{{$}}
+// OPS-NEXT:  {{^}}  let weight : (a : u8) -> usize ensures result = 2{{$}}
+// OPS-NEXT:  {{^}}  let same : (a : u8) -> (b : u8) -> bool ensures result <==> a = b costs calls <= 0 costs iterations <= 0{{$}}
 // OPS-NEXT:  {{^}}  let less : (a : u8) -> (b : u8) -> bool ensures result <==> a < b{{$}}
 // OPS:       {{^}}  let swap : (xs : borrowed inout mutable [i64]) -> (i : usize) -> (j : usize) -> unit requires i < len xs && j < len xs{{$}}
 // OPS:       {{^}}  let less : (a : bool) -> (b : bool) -> bool ensures result <==> a = false && b{{$}}

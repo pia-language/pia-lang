@@ -1,0 +1,67 @@
+(* Key weights (ADR 0062, amendment 2026-12-10): a concept states a
+   per-value bound, `weight`, on what its requirements cost, so a generic
+   over it bounds its own `iterations` and `calls`. `Pia.Core.Order`'s Eq,
+   Hash and Release do this; here a concept of the same shape. A search
+   pays `1 + weight x` per element, which the opaque `scan` sums through
+   its step lemma, so no goal multiplies two variables. Weights have no
+   cap: sums saturate at the largest usize, as the counters do.
+// RUN: piac --verify %s | FileCheck %s
+*)
+let meta Weighed (t : type) : concept = sig
+  let weight : (a : t) -> usize
+  let same : (a : t) -> (b : t) -> bool
+    costs calls <= weight b
+    costs iterations <= weight b
+end
+
+let weight (a : u32) : usize = 2
+let same (a : u32) (b : u32) : bool = a = b
+
+(* a + b, or the largest usize when that overflows: how counters add. *)
+let spec sadd (a : usize) (b : usize) : usize =
+  if a <= 18446744073709551615 - b then a + b else 18446744073709551615
+
+(* n steps of 1 + w each, saturating. *)
+let spec scan (n : usize) (w : usize) : usize @opaque
+  decreases n
+= if n = 0 then 0 else sadd (scan (n - 1) w) (sadd 1 w)
+
+let lemma scan_zero (w : usize) : unit
+  ensures scan 0 w = 0
+  with scan
+= ()
+
+let lemma scan_step (n : usize) (w : usize) : unit
+  requires n < 18446744073709551615
+  ensures scan (n + 1) w = sadd (scan n w) (sadd 1 w)
+  with scan
+= ()
+
+let lemma scan_mono (i : usize) (n : usize) (w : usize) : unit
+  requires i <= n
+  ensures scan i w <= scan n w
+  decreases n - i
+= if i = n then () else (scan_step (n - 1) w; scan_mono i (n - 1) w)
+
+let find (t : type where Weighed t) (xs : [t]) (x : t) : usize
+  costs iterations <= scan (len xs) (weight x)
+  costs calls <= scan (len xs) (weight x)
+= scan_zero (weight x);
+  let i : mutable usize = 0 in
+  while i < len xs && same xs.[i] x = false
+    invariant i <= len xs
+    invariant spent iterations <= scan i (weight x)
+    invariant spent calls <= scan i (weight x)
+    decreases len xs - i
+  do (scan_step i (weight x); i <- i + 1) done;
+  (if i < len xs then (scan_step i (weight x); scan_mono (i + 1) (len xs) (weight x)) else scan_mono i (len xs) (weight x));
+  i
+
+let use32 (xs : [u32]) : usize
+  costs iterations <= scan (len xs) 2
+= find xs 7
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
