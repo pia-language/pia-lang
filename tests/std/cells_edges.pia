@@ -1,0 +1,108 @@
+(* Importers of Pia.Mem.Cells prove their own instances from its interface
+   (ADR 0043): cells of u32 and of bool on the default heap's typed
+   allocator, as a B+ tree keeps a node's count and its liveness, made
+   empty, given a segment (bump, then install), written element by
+   element, widened to hold a second segment, which then leaves as a hole
+   (vacate), and freed, every block back to the heap. A write keeps the
+   directory's books, so `owned_kept` carries `owned` across it.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Cells.CellStore as C
+
+(* Nodes 3 and 63, the first and last segments' edge, of segment 0, and
+   node 64, the first of segment 1: each put and read back, and the others
+   keep their values. *)
+let work (r : region) (g : inout mutable C.cells u32 r) (spec m : Pia.Mem.Heap.typed u32 r) : u32
+  requires C.coupled g && C.owned g m && C.present g 0 && C.present g 1
+  ensures C.coupled g && C.owned g m && g.held = old g.held && len g.dir.slot = old (len g.dir.slot)
+  ensures forall (j : usize). C.present g j = old (C.present g j)
+  ensures g.v.[3] = 7 && g.v.[63] = 9 && g.v.[64] = 11
+  ensures result = 7
+= C.put g 3 7;
+  C.put g 63 9;
+  C.put g 64 11;
+  let x = C.get g 3 in
+  assert (C.get g 63 = 9 && C.get g 64 = 11);
+  C.owned_kept (old g) g m;
+  x
+
+(* A whole life of counts: made, one segment filled, a second held after a
+   widen and filled, written across the boundary, the second given back,
+   then freed and the heap closed. *)
+let counts (r : region) (a : moved Pia.Mem.Heap.typed u32 r) : result u32 Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready a
+= let m : mutable Pia.Mem.Heap.typed u32 r = a in
+  match C.make<t = u32> m with
+  | Err e -> (Pia.Mem.Heap.close m; Err e)
+  | Ok g0 ->
+    let g : mutable C.cells u32 r = g0 in
+    C.bump g m;
+    match C.install g m 0 with
+    | Err e -> (C.free g m; Pia.Mem.Heap.close m; Err e)
+    | Ok () ->
+      match C.widen g m with
+      | Err e -> (C.free g m; Pia.Mem.Heap.close m; Err e)
+      | Ok () ->
+        C.bump g m;
+        match C.install g m 1 with
+        | Err e -> (C.free g m; Pia.Mem.Heap.close m; Err e)
+        | Ok () ->
+          let x = work g m in
+          C.vacate g m 1;
+          let y = C.get g 3 in
+          assert (x = 7 && y = 7);
+          C.free g m;
+          Pia.Mem.Heap.close m;
+          Ok (x + y)
+
+(* Node 5 marked live and its neighbour 6 dead, each read back. *)
+let mark (r : region) (g : inout mutable C.cells bool r) (spec m : Pia.Mem.Heap.typed bool r) : bool
+  requires C.coupled g && C.owned g m && C.present g 0
+  ensures C.coupled g && C.owned g m && g.held = old g.held && len g.dir.slot = old (len g.dir.slot)
+  ensures forall (j : usize). C.present g j = old (C.present g j)
+  ensures g.v.[5] && g.v.[6] = false
+  ensures result
+= C.put g 5 true;
+  C.put g 6 false;
+  assert (C.get g 6 = false);
+  C.owned_kept (old g) g m;
+  C.get g 5
+
+(* Liveness flags: a node marked live, its neighbour dead, a segment
+   popped and the rest drained before the free. *)
+let liveness (r : region) (a : moved Pia.Mem.Heap.typed bool r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready a
+= let m : mutable Pia.Mem.Heap.typed bool r = a in
+  match C.make<t = bool> m with
+  | Err e -> (Pia.Mem.Heap.close m; Err e)
+  | Ok g0 ->
+    let g : mutable C.cells bool r = g0 in
+    C.bump g m;
+    match C.install g m 0 with
+    | Err e -> (C.free g m; Pia.Mem.Heap.close m; Err e)
+    | Ok () ->
+      let live = mark g m in
+      assert (live);
+      C.pop g m;
+      C.drain g m;
+      C.free g m;
+      Pia.Mem.Heap.close m;
+      Ok true
+
+(* CHECK-NOT: failed
+// CHECK: 311 proved, 0 failed, 0 skipped
+*)
