@@ -70,8 +70,9 @@ let piece (t : type) (d : [[t]]) (s : usize) (o : int{0..1000}) (n : int{0..8}) 
 = need d.[s].[o .. o + 8] n
 
 (* A call's ensures about a piece of an element is about the piece read
-   from the element afterwards (#1156). *)
-let keep (t : type) (sg : borrowed inout mutable [t]) (o : int{0..1000}) (n : int{0..8}) : unit
+   from the element afterwards (#1156). The element of a plain `[[t]]`
+   shares its slice, so it is read-only (ADR 0048, #1166). *)
+let keep (t : type) (sg : [t]) (o : int{0..1000}) (n : int{0..8}) : unit
   requires o + 8 <= len sg && all sg.[o .. o + 8] n
   ensures len sg = old (len sg)
   ensures all sg.[o .. o + 8] n
@@ -84,7 +85,7 @@ let after (t : type) (d : borrowed inout mutable [[t]]) (s : usize) (o : int{0..
 
 (* Expected report, in order: the generic proofs first.
 // CHECK: slice_buffer_lengths.pia:70:3: proved: the precondition of 'need<t>' holds [generic]
-// CHECK: slice_buffer_lengths.pia:83:3: proved: the precondition of 'need<t>' holds [generic]
+// CHECK: slice_buffer_lengths.pia:84:3: proved: the precondition of 'need<t>' holds [generic]
 // CHECK: slice_buffer_lengths.pia:23:12: proved: the index is within bounds [presburger]
 // CHECK: slice_buffer_lengths.pia:23:12: proved: the index is within bounds [presburger]
 // CHECK: slice_buffer_lengths.pia:28:8: proved: the index is within bounds [presburger]
