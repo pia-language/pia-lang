@@ -8174,12 +8174,25 @@ class Gen {
         BindingPtr rb = root->kind == NodeKind::Name && root->flags.empty()
                             ? lookup(root->text)
                             : nullptr;
-        if (!rb || rb->lenders.empty())
+        if (!rb || !lendsStorage(rb))
           continue;
+        // The call may write only elements of the argument's slices'
+        // types, as `a.[i] <- v` writes only `v`'s.
         llvm::SmallVector<Value> self;
-        sliceLeaves(loc(n), operands[i], p.type, self);
-        Type elem = mlir::isa<SliceType>(p.type) ? elementType(p.type) : Type();
-        if (!wroteThrough(*args[i], rb, self, elem))
+        llvm::SmallVector<mlir::Operation *> fieldReads;
+        sliceLeaves(loc(n), operands[i], p.type, self, fieldReads);
+        llvm::SmallVector<Type> elems;
+        for (Value v : self)
+          if (Type e = elementType(v.getType()); !llvm::is_contained(elems, e))
+            elems.push_back(e);
+        bool ok = llvm::all_of(elems, [&](Type elem) {
+          return wroteThrough(*args[i], rb, self, elem);
+        });
+        // The field reads sliceLeaves made only to name the argument's
+        // buffers are not code: left in, they would keep the record alive
+        // in the proof.
+        eraseDeadFields(fieldReads);
+        if (!ok)
           return std::nullopt;
       }
     // A `@keeps` call kept the storage its argument's loans view, but may
@@ -17317,7 +17330,8 @@ class Gen {
   // The storage of each slice `v`, of type `t`, holds: itself, or every
   // slice among its fields.
   void sliceLeaves(Location l, Value v, Type t,
-                   llvm::SmallVectorImpl<Value> &out) {
+                   llvm::SmallVectorImpl<Value> &out,
+                   llvm::SmallVectorImpl<mlir::Operation *> &made) {
     if (!v || !t)
       return;
     if (mlir::isa<SliceType>(t)) {
@@ -17331,8 +17345,33 @@ class Gen {
       Type ft = rt.getFieldTypes()[j];
       if (rt.isSpecField(j) || !holdsSlice(ft))
         continue;
-      sliceLeaves(l, create<FieldOp>(l, ft, v, name).getResult(), ft, out);
+      auto f = create<FieldOp>(l, ft, v, name);
+      made.push_back(f);
+      sliceLeaves(l, f.getResult(), ft, out, made);
     }
+  }
+
+  // Erases the ops in `made` that nothing uses, last made first.
+  static void eraseDeadFields(llvm::ArrayRef<mlir::Operation *> made) {
+    for (mlir::Operation *op : llvm::reverse(made))
+      if (op->use_empty())
+        op->erase();
+  }
+
+  // Whether `b` borrows, directly or through another borrower, from a
+  // value whose storage a write through `b` could reach: not a region or
+  // an arena, whose loans are fresh memory.
+  static bool lendsStorage(const BindingPtr &b) {
+    std::vector<BindingPtr> work(b->lenders.begin(), b->lenders.end());
+    std::set<Binding *> seen = {b.get()};
+    while (!work.empty()) {
+      BindingPtr x = work.back();
+      work.pop_back();
+      if (!x || !seen.insert(x.get()).second || x->region || x->arena)
+        continue;
+      return true;
+    }
+    return false;
   }
 
   // An element of `lender`'s storage was just written, of type `elem`, so
