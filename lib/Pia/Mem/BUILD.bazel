@@ -30,6 +30,7 @@ exports_files([
     "BtreeNodeInsert.pia",
     "BtreeNodeRebalance.pia",
     "BtreeNodeInner.pia",
+    "BtreeNodeErase.pia",
     "Cells.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
@@ -365,6 +366,40 @@ pia_library(
         ":btree_inner",
         ":btree_insert",
         ":btree_node_grow",
+        ":btree_node_insert",
+        ":btree_node_rebalance",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_rebalance",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeErase's erase on the segmented pools, top-down: each child
+# under half full is fixed before the descent steps into it, and merges
+# and the root's collapse give emptied nodes back to their pools.
+# tests/std/btree_node_erase.pia checks its goals.
+pia_library(
+    name = "btree_node_erase",
+    src = "BtreeNodeErase.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_erase",
+        ":btree_grow",
+        ":btree_inner",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_inner",
         ":btree_node_insert",
         ":btree_node_rebalance",
         ":btree_nodes",

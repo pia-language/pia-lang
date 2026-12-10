@@ -71,6 +71,7 @@ interface BtreeNodeInners = sig
     requires (let b : usize = p.nd.kids.v.[g * 8 + j + 1] in b < 536870912 && 2 <= p.nd.deg.v.[b])
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (let a : usize = old (p.nd.kids.v.[g * 8 + j]) in let b : usize = old (p.nd.kids.v.[g * 8 + j + 1]) in forall (n in 0 .. 536870912). n = a || n = b || (p.nd.ilo.v.[n] = old (p.nd.ilo.v.[n]) && p.nd.ihi.v.[n] = old (p.nd.ihi.v.[n])))
     ensures forall (e in 0 .. 536870912). p.nd.ht.v.[e] = old (p.nd.ht.v.[e]) && p.nd.ilop.v.[e] = old (p.nd.ilop.v.[e]) && p.nd.ihop.v.[e] = old (p.nd.ihop.v.[e]) && p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]) && p.lf.llive.v.[e] = old (p.lf.llive.v.[e]) && p.lf.cnt.v.[e] = old (p.lf.cnt.v.[e]) && p.lf.llo.v.[e] = old (p.lf.llo.v.[e]) && p.lf.llop.v.[e] = old (p.lf.llop.v.[e]) && p.lf.lhi.v.[e] = old (p.lf.lhi.v.[e]) && p.lf.lhop.v.[e] = old (p.lf.lhop.v.[e])
     ensures forall (c : usize). Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c = old (Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c)
   (** Node q's slots 0 .. n - 1 move up one, to 1 .. n; only row q changes. *)
@@ -105,6 +106,7 @@ interface BtreeNodeInners = sig
     requires (let b : usize = p.nd.kids.v.[g * 8 + j + 1] in b < 536870912 && p.nd.deg.v.[b] < 8)
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (let a : usize = old (p.nd.kids.v.[g * 8 + j]) in let b : usize = old (p.nd.kids.v.[g * 8 + j + 1]) in forall (n in 0 .. 536870912). n = a || n = b || (p.nd.ilo.v.[n] = old (p.nd.ilo.v.[n]) && p.nd.ihi.v.[n] = old (p.nd.ihi.v.[n])))
     ensures forall (e in 0 .. 536870912). p.nd.ht.v.[e] = old (p.nd.ht.v.[e]) && p.nd.ilop.v.[e] = old (p.nd.ilop.v.[e]) && p.nd.ihop.v.[e] = old (p.nd.ihop.v.[e]) && p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]) && p.lf.llive.v.[e] = old (p.lf.llive.v.[e]) && p.lf.cnt.v.[e] = old (p.lf.cnt.v.[e]) && p.lf.llo.v.[e] = old (p.lf.llo.v.[e]) && p.lf.llop.v.[e] = old (p.lf.llop.v.[e]) && p.lf.lhi.v.[e] = old (p.lf.lhi.v.[e]) && p.lf.lhop.v.[e] = old (p.lf.lhop.v.[e])
     ensures forall (c : usize). Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c = old (Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c)
   (** Row b's slots s .. n - 1 go to row a's slots o + s .. o + n - 1; only those slots of row a change. *)
