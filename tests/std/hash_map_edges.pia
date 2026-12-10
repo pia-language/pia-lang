@@ -18,6 +18,7 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
@@ -32,6 +33,7 @@ import Pia.Mem.Release.Releases
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Math.Cost.Scan
 import Pia.Mem.HashMap.HashMaps
 
 (* Three inserts and an erase: every key stays, the erased one goes, and
