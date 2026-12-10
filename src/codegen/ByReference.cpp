@@ -38,6 +38,16 @@ Op make(mlir::OpBuilder &b, mlir::Location loc, Args &&...args) {
 // as cheap as a pointer: x86_64 and arm64 pass six and eight words.
 constexpr int64_t kMinBytes = 64;
 
+// A by-reference entry's symbol is its export's link symbol and this.
+constexpr llvm::StringLiteral kRefSuffix = "$ref";
+
+// Whether `f` declares another module's Pia export: its link symbol
+// (ADR 0039), whose calling convention is Pia's, not C's.
+bool isImportedPia(mlir::func::FuncOp f) {
+  return f.isExternal() && f.getSymName().starts_with("__pia$") &&
+         !f.getSymName().ends_with(kRefSuffix);
+}
+
 // Every value takes whole words, so that a callee's block can start at any
 // word of its caller's and a value is always where the same layout puts it.
 constexpr int64_t kWord = 8;
@@ -203,7 +213,12 @@ public:
       }
   }
 
+  // Functions that go by reference whatever they wrap: the exporting
+  // module's by-reference entries (#1153).
+  void force(llvm::StringRef name) { forced_.insert(name); }
+
 private:
+  llvm::StringSet<> forced_;
   mlir::ModuleOp module_;
   std::vector<Callee> callees_;
   llvm::StringMap<size_t> byName_;
@@ -258,7 +273,12 @@ private:
   std::optional<Callee> candidate(mlir::func::FuncOp f,
                                   const ThreadedArgs &threaded,
                                   const llvm::StringSet<> &fixed) {
-    if (f.isExternal() || !f.isPrivate() || fixed.contains(f.getSymName()))
+    // Another module's Pia export is called by its by-reference entry
+    // when it has one (`isImportedPia`); a local function only when it is
+    // private.
+    if (fixed.contains(f.getSymName()))
+      return std::nullopt;
+    if (f.isExternal() ? !isImportedPia(f) : !f.isPrivate())
       return std::nullopt;
     auto it = threaded.find(f.getOperation());
     if (it == threaded.end() || it->second.empty())
@@ -282,7 +302,11 @@ private:
       c.offsets.push_back(c.size);
       c.size += *bytes;
     }
-    if (c.size <= kMinBytes || !onlyCalled(f))
+    if (c.size <= kMinBytes)
+      return std::nullopt;
+    // An import used other than by direct calls, as a function value,
+    // keeps its by-value entry; its by-reference one is only an option.
+    if (!onlyCalled(f))
       return std::nullopt;
     return c;
   }
@@ -349,7 +373,8 @@ private:
     for (bool changed = true; changed;) {
       changed = false;
       for (Callee &c : found) {
-        if (!byRef.contains(c.f.getSymName()))
+        if (!byRef.contains(c.f.getSymName()) || c.f.isExternal() ||
+            forced_.contains(c.f.getSymName()))
           continue;
         llvm::DenseSet<unsigned> mine(c.threaded.begin(), c.threaded.end());
         bool wraps = false;
@@ -513,6 +538,23 @@ private:
     attrs.append(mlir::LLVM::LLVMDialect::getDereferenceableAttrName(),
                  b.getIntegerAttr(i64, c.size));
     (void)f.insertArgument(oldArgs, ptr, attrs.getDictionary(ctx), f.getLoc());
+    if (f.isExternal()) {
+      // Another module's export: its by-reference entry, which that
+      // module made the same way from the same signature.
+      llvm::BitVector results(f.getNumResults());
+      results.set(c.kept, f.getNumResults());
+      (void)f.eraseResults(results);
+      llvm::BitVector args(f.getNumArguments());
+      for (unsigned a : c.threaded)
+        args.set(a);
+      (void)f.eraseArguments(args);
+      f.setSymName((f.getSymName() + kRefSuffix).str());
+      llvm::SmallVector<int> moved(oldArgs, -1);
+      for (unsigned i = 0, n = 0; i < oldArgs; ++i)
+        if (!args.test(i))
+          moved[i] = int(n++);
+      return moved;
+    }
     mlir::Block &entry = f.getBody().front();
     Value p = entry.getArgument(oldArgs);
     home_[f.getOperation()] = {p, c.size};
@@ -932,10 +974,35 @@ ThreadedArgs collectThreaded(mlir::ModuleOp module) {
 
 llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int>>
 passByReference(mlir::ModuleOp module, const ThreadedArgs &threaded,
-                const llvm::StringSet<> &fixed) {
+                const llvm::StringSet<> &fixed,
+                const llvm::StringSet<> &forced) {
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int>> moved;
-  Rewriter(module).run(threaded, fixed, moved);
+  Rewriter r(module);
+  for (const auto &name : forced)
+    r.force(name.getKey());
+  r.run(threaded, fixed, moved);
   return moved;
 }
+
+bool hasByReferenceEntry(mlir::FunctionType ft,
+                         llvm::ArrayRef<unsigned> threaded) {
+  unsigned n = threaded.size();
+  if (n == 0 || ft.getNumResults() < n)
+    return false;
+  unsigned kept = ft.getNumResults() - n;
+  int64_t size = 0;
+  for (unsigned k = 0; k < n; ++k) {
+    unsigned a = threaded[k];
+    if (a >= ft.getNumInputs() || ft.getInput(a) != ft.getResult(kept + k))
+      return false;
+    std::optional<int64_t> bytes = bytesOf(ft.getInput(a));
+    if (!bytes)
+      return false;
+    size += *bytes;
+  }
+  return size > kMinBytes;
+}
+
+llvm::StringRef byReferenceSuffix() { return kRefSuffix; }
 
 } // namespace pia::codegen

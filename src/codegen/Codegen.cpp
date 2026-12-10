@@ -5554,13 +5554,63 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   // read the IR.
   if (optLevel > 0 && mlir::failed(optimiseBeforeLLVM(module)))
     return mlir::failure();
+  // An export with more than a few words of inout records also gets a
+  // by-reference entry, its link symbol and `$ref`, which importers call
+  // instead (#1153): the by-value entry stays, for C, for function values
+  // and for importers built without optimisation. It is made at every
+  // optimisation level, so that any importer finds it.
+  std::vector<std::string> refEntries;
+  llvm::StringSet<> forced;
+  for (const Entry &e : entries) {
+    if (!e.linked)
+      continue;
+    auto f = module.lookupSymbol<mlir::func::FuncOp>(e.internal);
+    if (!f || f.isExternal())
+      continue;
+    auto it = threaded.find(f.getOperation());
+    if (it == threaded.end() ||
+        !hasByReferenceEntry(f.getFunctionType(), it->second))
+      continue;
+    auto ref = f.clone();
+    std::string name = e.internal + byReferenceSuffix().str();
+    ref.setSymName(name);
+    ref.setPrivate();
+    module.insert(std::next(mlir::Block::iterator(f)), ref);
+    threaded[ref.getOperation()] = it->second;
+    // The module's own calls, recursion in the clone included, go by
+    // reference too; a use as a function value keeps the by-value entry.
+    if (auto uses = mlir::SymbolTable::getSymbolUses(f, module))
+      for (const mlir::SymbolTable::SymbolUse &use : *uses)
+        if (auto call = mlir::dyn_cast<mlir::func::CallOp>(use.getUser()))
+          call.setCallee(ref.getSymName());
+    // The by-value entry calls the by-reference one.
+    mlir::Block &body = f.getBody().front();
+    while (!f.getBody().hasOneBlock())
+      f.getBody().back().erase();
+    body.clear();
+    mlir::OpBuilder b = mlir::OpBuilder::atBlockEnd(&body);
+    llvm::SmallVector<mlir::Value> args(body.getArguments().begin(),
+                                        body.getArguments().end());
+    auto call = make<mlir::func::CallOp>(b, f.getLoc(), ref.getSymName(),
+                                         ref.getResultTypes(), args);
+    make<mlir::func::ReturnOp>(b, f.getLoc(), call.getResults());
+    refEntries.push_back(name);
+    forced.insert(name);
+  }
+
   // Large threaded values go by reference between the module's own
-  // functions (#1021); C and importers still call the entries by value.
-  if (optLevel > 0) {
+  // functions (#1021), and to another module's by-reference entries; C
+  // still calls the entries by value. Without optimisation only the
+  // by-reference entries are made.
+  {
     llvm::StringSet<> fixed;
     for (const Entry &e : entries)
       fixed.insert(e.internal);
-    auto moved = passByReference(module, threaded, fixed);
+    if (optLevel == 0)
+      for (auto f : module.getOps<mlir::func::FuncOp>())
+        if (!forced.contains(f.getSymName()))
+          fixed.insert(f.getSymName());
+    auto moved = passByReference(module, threaded, fixed, forced);
     for (Apart &a : apart) {
       auto it = moved.find(a.f.getOperation());
       if (it == moved.end())
@@ -5665,6 +5715,11 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     internal.setLinkage(mlir::LLVM::Linkage::Internal);
     internal.setSymVisibility(std::nullopt);
   }
+  for (const std::string &name : refEntries)
+    if (auto ref = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(name)) {
+      ref.setLinkage(mlir::LLVM::Linkage::External);
+      ref.setSymVisibility(std::nullopt);
+    }
   // Each slice a Pia function takes or returns crosses the call as two
   // words (#1160), once the C entry points, which keep their own
   // conventions, are built.
