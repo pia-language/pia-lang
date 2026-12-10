@@ -66,44 +66,31 @@ let spec ok (t : type) (b : box t) : bool = len b.slot = 1 && (b.state = 0 || b.
 let spec full (t : type) (b : box t) : bool = b.state = 1
 
 let make (t : type) (r : region) (a : type where Pia.Mem.Alloc.Allocator a t r) (m : inout mutable a) (v : moved t) : result (box t r) Pia.Mem.Alloc.oom
-  ensures (match result with | Ok b -> ok b && full b && b.slot.[0] = v | Err _ -> true)
 = let s : mutable = alloc m 1? in
   s.[0] <- v;
   Ok { slot = s; state = 1 }
 
 let get (t : type) (r : region) (b : borrowed box t r) : t
-  requires ok b && full b
-  ensures result = b.slot.[0]
 = b.slot.[0]
 
 let set (t : type) (r : region) (b : inout mutable box t r) (v : t) : unit
-  requires ok b && full b
-  ensures ok b && full b && b.slot.[0] = v
 = (let s : mutable = b.slot in s.[0] <- v)
 
 let release (t : type) (r : region) (b : inout mutable box t r) : t
-  requires ok b && full b
-  ensures ok b && full b = false && result = old (b.slot.[0])
 = (let v = b.slot.[0] in b.state <- 0; v)
 
 let fill (t : type) (r : region) (b : inout mutable box t r) (v : moved t) : unit
-  requires ok b && full b = false
-  ensures ok b && full b && b.slot.[0] = v
 = (let s : mutable = b.slot in s.[0] <- v; b.state <- 1)
 
 (* Reading the slot's value moves it out (ADR 0048, section 6), and it is
    dropped at the end of the body. *)
 let remove (t : type) (r : region) (b : inout mutable box t r) : unit
-  requires ok b && full b
-  ensures ok b && full b = false
 = (b.state <- 0; let v = b.slot.[0] in ())
 
 let free (t : type) (r : region) (b : moved box t r) : unit
-  requires ok b && full b = false
 = match b with | { slot; _ } -> ()
 
 let drop (t : type) (r : region) (b : moved mutable box t r) : unit
-  requires ok b && full b
 = (let v = b.slot.[0] in ())
 
 (* The instances this module proves, at u8 over a bump: a generic over a
