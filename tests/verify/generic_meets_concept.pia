@@ -36,7 +36,7 @@ let push (t : type) (r : region) (a : type where Allocator a t r) (v : inout mut
     (let cap = len v.buf in
      if cap > 1000000 then Err OutOfMemory
      else
-       (let nb = alloc v.alloc (2 * cap + 1)? in
+       (let nb : mutable = alloc v.alloc (2 * cap + 1)? in
         let old_buf = v.buf in
         for i in 0 .. v.len do nb.[i] <- old_buf.[i] done;
         nb.[v.len] <- x;
@@ -44,7 +44,7 @@ let push (t : type) (r : region) (a : type where Allocator a t r) (v : inout mut
         v.len <- v.len + 1;
         Ok ()))
   else
-    (let b = v.buf in
+    (let b : mutable = v.buf in
      b.[v.len] <- x;
      v.len <- v.len + 1;
      Ok ())
@@ -66,8 +66,8 @@ let two (small : borrowed mutable [u16]) (wide : borrowed mutable [u32]) : resul
 // CHECK: generic_meets_concept.pia:24:31: proved: '+' does not overflow usize [generic]
 // CHECK: generic_meets_concept.pia:24:9: proved: the slice is within bounds [generic]
 // CHECK: generic_meets_concept.pia:20:3: proved: the postcondition holds [generic]
-// CHECK: generic_meets_concept.pia:39:35: proved: '*' does not overflow usize [generic]
-// CHECK: generic_meets_concept.pia:39:41: proved: '+' does not overflow usize [generic]
+// CHECK: generic_meets_concept.pia:39:45: proved: '*' does not overflow usize [generic]
+// CHECK: generic_meets_concept.pia:39:51: proved: '+' does not overflow usize [generic]
 // CHECK: generic_meets_concept.pia:41:42: proved: the index is within bounds [generic]
 // CHECK: generic_meets_concept.pia:41:32: proved: the index is within bounds [generic]
 // CHECK: generic_meets_concept.pia:42:9: proved: the index is within bounds [generic]

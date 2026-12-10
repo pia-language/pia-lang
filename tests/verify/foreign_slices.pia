@@ -22,7 +22,7 @@ let pages (r : region) (s : borrowed inout mutable space r) (n : usize) : borrow
 
 (* Written, then read back: the mapping is a buffer like any other. *)
 let fill (r : region) (s : borrowed inout mutable space r) (n : int{0..65536}) (v : u8) : u64
-= let b = pages s n in
+= let b : mutable = pages s n in
   if len b = n then
     (for i in 0 .. n do b.[i] <- v done;
      let total : mutable u64 = 0 in

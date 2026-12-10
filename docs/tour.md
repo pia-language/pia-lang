@@ -56,6 +56,15 @@ let count_up (n : u8) : u8 =
   i
 ```
 
+`let x : mutable = e` takes its type from `e`, as a plain `let` does, so a mutable local needs no type written out:
+
+```ocaml
+let count_down (n : u8) : u8 =
+  let i : mutable = n in
+  if i > 0 then i <- i - 1 else ();
+  i
+```
+
 ### Module state
 
 A top-level `let` whose type is `mutable` is *module state*: one value that lives as long as the program, which the module's functions read and change, with an `invariant` every one of them must keep ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), [ADR 0039](adr/0039-module-and-interface-syntax.md#7-module-state-is-a-symbol-and-importers-cannot-write-it)):
@@ -308,6 +317,18 @@ let squares : [u16; 4] = [0; 1; 4; 9]
 let square (i : int{0..3}) : u16
   ensures result = i * i
 = squares.[i]
+```
+
+A local that holds a slice is written, by index or by passing it to an `out` or `inout` parameter, only when it is `mutable` and what it views may be written: a writable parameter, a `mutable` local or record, or a slice of one. A read-only parameter, a local that is not `mutable` and a `cast` view are refused at the call as at `xs.[i] <- v` ([tests/irgen/inout_buffer_errors.pia](../tests/irgen/inout_buffer_errors.pia)):
+
+```ocaml
+let zero (dst : out mutable [u8]) : unit =
+  for i in 0..len dst do dst.[i] <- 0 done
+
+let clear_head (xs : out mutable [u8]) (n : usize) : unit
+  requires n <= len xs
+= let head : mutable = xs.[0 .. n] in
+  zero head
 ```
 
 Constant data cannot be passed to an `out` or `inout` parameter. For now the elements must be integer literals.
@@ -859,7 +880,7 @@ let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (
   ensures (match result with
            | Ok b -> len b.slot = 1 && b.state = 1
            | Err _ -> true)
-= let s = alloc m 1? in
+= let s : mutable = alloc m 1? in
   s.[0] <- v;
   Ok { slot = s; state = 1 }
 

@@ -92,7 +92,7 @@ let grow (r : region) (v : inout mutable shapes r) (m : inout mutable bump (box 
   requires good v && m.used <= len m.mem && n >= len v.buf
   ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures good v && v.len = old v.len
-= let nb = alloc m n? in
+= let nb : mutable = alloc m n? in
   let ob = v.buf in
   for i in 0 .. v.len
     invariant len nb = n && v.len <= len ob

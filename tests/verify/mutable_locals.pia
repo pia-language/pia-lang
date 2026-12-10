@@ -1,0 +1,34 @@
+(* `let x : mutable = e`: a mutable local whose type is deduced from `e`
+   (#453). A slice local is written, by index or through an `inout` or
+   `out` parameter, only when it is `mutable` and views a writable buffer
+   (#1166).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let count_down (n : u8) : u8
+  ensures result + 1 = n || (n = 0 && result = 0)
+= let i : mutable = n in
+  if i > 0 then i <- i - 1 else ();
+  i
+
+let fill (dst : out mutable [u8]) (v : u8) : unit
+  ensures forall (i in 0 .. len dst). dst.[i] = v
+= for i in 0 .. len dst
+    invariant forall (j in 0 .. i). dst.[j] = v
+  do dst.[i] <- v done
+
+let clear_head (xs : inout mutable [u8]) (n : usize) : unit
+  requires n <= len xs
+  ensures forall (i in 0 .. n). xs.[i] = 0
+= let head : mutable = xs.[0 .. n] in
+  fill head 0
+
+let bump_first (xs : inout mutable [u8]) : unit
+  requires len xs > 0 && xs.[0] < 255
+  ensures xs.[0] = old xs.[0] + 1
+= let s : mutable = xs in
+  s.[0] <- s.[0] + 1
+
+(* CHECK-NOT: failed
+   CHECK: 0 failed
+*)

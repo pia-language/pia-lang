@@ -56,14 +56,14 @@ let encodes (w : u16) (h : u16) (rgb : [u8]) (nf : u16) (delay : u16) (loops : u
       let bound = X.size_bound w' h' nf in
       if bound > 32768 then false
       else (
-        let idx = m.[0 .. npx] in
-        let pal = m.[4096 .. 4864] in
-        let bx = m.[4864 .. 6400] in
-        let hist = m.[6400 .. 7424] in
-        let rect = m.[8192 .. 8192 + fs] in
-        let lz = m.[12288 .. 12288 + 3 * fs + 5] in
-        let hash = m.[28672 .. 69632] in
-        let dst = m.[69632 .. 69632 + bound] in
+        let idx : mutable = m.[0 .. npx] in
+        let pal : mutable = m.[4096 .. 4864] in
+        let bx : mutable = m.[4864 .. 6400] in
+        let hist : mutable = m.[6400 .. 7424] in
+        let rect : mutable = m.[8192 .. 8192 + fs] in
+        let lz : mutable = m.[12288 .. 12288 + 3 * fs + 5] in
+        let hash : mutable = m.[28672 .. 69632] in
+        let dst : mutable = m.[69632 .. 69632 + bound] in
         match Q.encode_rgb_animation w' h' rgb nf delay loops dst idx pal bx hist rect lz hash with
         | Ok n -> n <= bound && same (m.[69632 .. 69632 + n]) expect
         | Err _ -> false)))
@@ -77,12 +77,12 @@ let decodes (s : [u8]) (k : usize) (e : [u8]) (m : borrowed inout mutable [u8]) 
       let c4 : usize = i.w * i.h * 4 in
       if sz > 4096 || c4 > 16384 || len s > 32768 then false
       else (
-        let canvas = m.[102400 .. 102400 + c4] in
-        let save = m.[118784 .. 118784 + c4] in
-        let idx = m.[135168 .. 135168 + sz] in
-        let data = m.[139264 .. 139264 + len s] in
-        let t = m.[172032 .. 184320] in
-        let cmap = m.[184320 .. 185088] in
+        let canvas : mutable = m.[102400 .. 102400 + c4] in
+        let save : mutable = m.[118784 .. 118784 + c4] in
+        let idx : mutable = m.[135168 .. 135168 + sz] in
+        let data : mutable = m.[139264 .. 139264 + len s] in
+        let t : mutable = m.[172032 .. 184320] in
+        let cmap : mutable = m.[184320 .. 185088] in
         match D.decode_frame s i k canvas save idx data t cmap with
         | Ok f -> same (m.[102400 .. 102400 + c4]) e
         | Err _ -> false))

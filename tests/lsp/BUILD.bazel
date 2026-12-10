@@ -1,4 +1,6 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_python//python:defs.bzl", "py_test")
+load("//tools:copts.bzl", "PIA_COPTS")
 
 # pia-lsp end to end over pipes (ADR 0021), with the verifier.
 py_test(
@@ -16,4 +18,16 @@ py_test(
     args = ["$(rootpath //tools/pia-lsp:pia-lsp-frontend)"],
     data = ["//tools/pia-lsp:pia-lsp-frontend"],
     main = "lsp_test.py",
+)
+
+# The server flushes its output only as whole frames, even with its input
+# tied to its output and the proof worker writing (#1184).
+cc_test(
+    name = "server_test",
+    srcs = ["server_test.cpp"],
+    copts = PIA_COPTS,
+    deps = [
+        "//src/lsp",
+        "@googletest//:gtest_main",
+    ],
 )

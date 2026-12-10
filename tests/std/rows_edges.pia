@@ -1,0 +1,86 @@
+(* Importers of Pia.Mem.Rows prove their own instances from its interface
+   (ADR 0043): rows of u64 on the default heap's typed allocator, made
+   empty, given a segment (bump, then install), written element by element
+   and row by row, widened to hold a second segment, which then leaves as
+   a hole (vacate), and freed, every block back to the heap. A write keeps
+   the directory's books, so `owned_kept` carries `owned` across the row
+   operations.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Rows.RowStore as R
+
+(* Element 3 and row 1 (elements 8 to 15) of segment 0: an element put and
+   read back, two keys inserted into an empty row, and the lower bound of a
+   third; the element outside the row keeps its value. *)
+let work (r : region) (g : inout mutable R.rows u64 r) (spec m : Pia.Mem.Heap.typed u64 r) : u64
+  requires R.coupled g && R.owned g m && R.present g 0
+  ensures R.coupled g && R.owned g m && g.held = old g.held && len g.dir.slot = old (len g.dir.slot)
+  ensures forall (j : usize). R.present g j = old (R.present g j)
+  ensures g.v.[3] = 7
+  ensures result = 7
+= R.put g 3 7;
+  let x = R.get g 3 in
+  assert (Pia.Mem.Map.sorted g.v.[8 .. 16] 0);
+  let p = R.insert_row g 1 0 5 in
+  assert (p = 0 && g.v.[8] = 5 && g.v.[3] = 7);
+  let q = R.insert_row g 1 1 3 in
+  assert (q <= 1 && g.v.[8 + q] = 3 && g.v.[3] = 7);
+  assert (Pia.Mem.Map.sorted g.v.[1 * 8 .. 1 * 8 + 8] 2);
+  let b = R.lower_row g 1 2 4 in
+  assert (b <= 2);
+  R.owned_kept (old g) g m;
+  x
+
+(* A whole life: made, one segment filled, a second held after a widen,
+   filled and given back, then freed and the heap closed. *)
+let life (r : region) (a : moved Pia.Mem.Heap.typed u64 r) : result u64 Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready a
+= let m : mutable Pia.Mem.Heap.typed u64 r = a in
+  match R.make<t = u64> m with
+  | Err e -> (Pia.Mem.Heap.close m; Err e)
+  | Ok g0 ->
+    let g : mutable R.rows u64 r = g0 in
+    R.bump g m;
+    match R.install g m 0 with
+    | Err e -> (R.free g m; Pia.Mem.Heap.close m; Err e)
+    | Ok () ->
+      let x = work g m in
+      match R.widen g m with
+      | Err e -> (R.free g m; Pia.Mem.Heap.close m; Err e)
+      | Ok () ->
+        R.bump g m;
+        match R.install g m 1 with
+        | Err e -> (R.free g m; Pia.Mem.Heap.close m; Err e)
+        | Ok () ->
+          R.vacate g m 1;
+          let y = R.get g 3 in
+          assert (x = 7 && y = 7);
+          R.free g m;
+          Pia.Mem.Heap.close m;
+          Ok (x + y)
+
+(* CHECK-NOT: failed
+// CHECK: 203 proved, 0 failed, 0 skipped
+*)
