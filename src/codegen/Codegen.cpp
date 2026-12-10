@@ -3015,8 +3015,8 @@ void eraseSpecState(mlir::ModuleOp module) {
   // use of an erased op.
   for (auto &entry : specResults) {
     const llvm::BitVector &r = entry.second;
-    mlir::cast<mlir::func::FuncOp>(entry.first).walk(
-        [&](mlir::func::ReturnOp ret) { ret->eraseOperands(r); });
+    mlir::cast<mlir::func::FuncOp>(entry.first)
+        .walk([&](mlir::func::ReturnOp ret) { ret->eraseOperands(r); });
   }
   llvm::SmallVector<mlir::func::CallOp> calls;
   module.walk([&](mlir::func::CallOp call) { calls.push_back(call); });
