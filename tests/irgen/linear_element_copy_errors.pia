@@ -1,0 +1,40 @@
+(* An element of a buffer that is @linear, or has a drop, but holds no
+   slices has no empty state to leave behind, so reading it as a value
+   would copy it: two reads would give two values to consume (#1210).
+   Only borrows of it are allowed: a field read, `len`, or a `borrowed`
+   argument. The module that declares a record holding such a buffer may
+   move one out of it, as a box does, since that module keeps the record
+   of which slots are full, the box's `state`.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let al = type { n : u32 } @linear
+let eat (x : moved al) : unit = match x with | { n } -> ()
+let peek (x : al) : u32 = x.n
+
+(* Fine: a field read and a borrowed argument only borrow the element. *)
+let looks (s : borrowed mutable [al]) : u32
+  requires len s = 1
+= s.[0].n + peek s.[0]
+
+(* Fine: this module's own record, which says which slot is full. *)
+let cell = let (r : region) => type { slot : borrowed(r) mutable [al]; state : int }
+let release (c : inout mutable cell) : al
+  requires len c.slot = 1
+= let v = c.slot.[0] in
+  c.state <- 0;
+  v
+
+(* CHECK: linear_element_copy_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: this copies an element of the type al, which is @linear or has a 'drop', out of its buffer, leaving it in both; borrow it, as in a field read or a 'borrowed' argument
+*)
+let twice (s : borrowed mutable [al]) : unit
+  requires len s = 1
+= let a = s.[0] in
+  eat a
+
+(* Taking it apart is a use as a value too.
+   CHECK: linear_element_copy_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: this copies an element of the type al
+*)
+let opened (s : inout [al]) : u32
+  requires len s = 1
+= match s.[0] with | { n } -> n

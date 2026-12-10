@@ -2384,23 +2384,29 @@ class Gen {
       std::map<const Node *, mlir::Operation *> &moved;
       std::map<const Node *, syntax::SourceLoc> &copied;
       std::map<const Node *, BindingPtr> &roots;
+      std::map<const Node *, std::pair<syntax::SourceLoc, Type>> &owners;
       std::map<const Node *, mlir::Operation *> savedMoved;
       std::map<const Node *, syntax::SourceLoc> savedCopied;
       std::map<const Node *, BindingPtr> savedRoots;
+      std::map<const Node *, std::pair<syntax::SourceLoc, Type>> savedOwners;
       ~ElementScope() {
         moved = std::move(savedMoved);
         copied = std::move(savedCopied);
         roots = std::move(savedRoots);
+        owners = std::move(savedOwners);
       }
     } elementScope{movedOut_,
                    copiedOut_,
                    elementRoots_,
+                   copiedOwner_,
                    std::move(movedOut_),
                    std::move(copiedOut_),
-                   std::move(elementRoots_)};
+                   std::move(elementRoots_),
+                   std::move(copiedOwner_)};
     movedOut_.clear();
     copiedOut_.clear();
     elementRoots_.clear();
+    copiedOwner_.clear();
     loopDepth_ = 0;
     frames_.clear();
     frames_.emplace_back();
@@ -2679,6 +2685,18 @@ class Gen {
                          "of a buffer that cannot be written, which would "
                          "leave it in both; borrow it, as in a field read, "
                          "or take the buffer as 'inout'");
+        owned = false;
+      }
+      // A @linear element, or one with a drop, that holds no slices has
+      // no empty state to leave behind, so reading it as a value would
+      // copy it: two reads, two consumers (#1210).
+      for (const auto &[node, what] : copiedOwner_) {
+        diags_.error(what.first,
+                     "this copies an element of the type " +
+                         typeName(what.second) +
+                         ", which is @linear or has a 'drop', out of its "
+                         "buffer, leaving it in both; borrow it, as in a "
+                         "field read or a 'borrowed' argument");
         owned = false;
       }
       if (!owned) return;
@@ -14305,7 +14323,31 @@ class Gen {
     Value v = create<LoadOp>(loc(n), elem, buf->value, *idx);
     if (!contract_ && !ghost_ && ownsSlices(elem))
       noteMoveOut(n, buf->value, *idx, v, elem);
+    else if (!contract_ && !ghost_ && (isLinear(elem) || hasDrop(elem)) &&
+             !ownBufferField(buf->value))
+      // Nothing marks such an element's slot empty, so a read as a value
+      // would leave it in the buffer as well (#1210); only a borrow, which
+      // `keepElement` makes of it, is allowed.
+      copiedOwner_[&n] = {n.loc, elem};
     return TV{v, elem};
+  }
+
+  // Whether `buf` is a field of a record this module declares, as a box's
+  // slot is: that module keeps the record's own record of which slots
+  // hold a value, as a box's `state` does, so it may move a @linear
+  // element out (#1210). Every other module only borrows one.
+  bool ownBufferField(Value buf) {
+    auto f = buf.getDefiningOp<FieldOp>();
+    if (!f)
+      return false;
+    auto rt = mlir::dyn_cast<RecordType>(f->getOperand(0).getType());
+    if (!rt)
+      return false;
+    // An imported type is named through its module, `Pia.Mem.Box.box`.
+    llvm::StringRef name = llvm::StringRef(rt.getName()).split('<').first;
+    if (!moduleName_.empty())
+      name.consume_front(moduleName_ + ".");
+    return !name.contains('.');
   }
 
   // `xs.[i]` read as a value moves the element out when it owns slices,
@@ -14357,6 +14399,7 @@ class Gen {
   // emptying store and what fed it.
   void keepElement(const Node &n) {
     copiedOut_.erase(&n);
+    copiedOwner_.erase(&n);
     if (auto r = elementRoots_.find(&n); r != elementRoots_.end()) {
       addLenders(lent_[&n], {r->second});
       elementRoots_.erase(r);
@@ -21248,6 +21291,10 @@ class Gen {
   // from if the read turns out to be a borrow.
   std::map<const Node *, BindingPtr> elementRoots_;
   std::map<const Node *, syntax::SourceLoc> copiedOut_;
+  // Elements that are @linear or have a drop but hold no slices, read as
+  // values: nothing can empty the slot left behind, so each is an error
+  // unless the read turns out to be a borrow (#1210).
+  std::map<const Node *, std::pair<syntax::SourceLoc, Type>> copiedOwner_;
   unsigned loopDepth_ = 0;
   // What each expression generated so far is borrowed from (#70).
   std::map<const Node *, std::vector<BindingPtr>> lent_;
