@@ -259,4 +259,5 @@ nav:
       - adr/0122-a-prover-in-pia-is-a-ladder-of-engines-behind-one-proved-checker.md
       - adr/0123-safety-summaries.md
       - adr/0124-type-of-and-modes-of.md
+      - adr/0125-hash-map-layout-from-key-value-and-target-traits.md
       - adr/0126-slices-cross-pia-calls-as-two-words.md

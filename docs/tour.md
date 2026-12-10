@@ -527,6 +527,18 @@ let widen (s : inout mutable span) : unit
 
 A field can also carry a refinement of its own, `v : u8 where v <= 100`, which the record's invariant may rely on. [The verifier](verifier.md#theories) has the details.
 
+A record marked `@sealed` is made only by the module that defines it, and by the modules it names: anywhere else, a literal of it or a write to one of its fields is an error. Importers still read its fields, pass it on and take it apart. So every value of the type came from its module's functions, and whatever they ensure of it holds of all of them. A lease is sealed this way, so that holding one proves an allocator lent it ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), step 9):
+
+```ocaml
+let token = type { id : u32; n : u32 } @sealed("Friend")
+
+let mint (n : u32) : token
+  ensures result.n = n
+= { id = 7; n = n }
+```
+
+Here only this module and `Friend` can write `{ id = ...; n = ... }` at type `token`; another importer gets one from `mint` ([tests/modules/sealed.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/sealed.pia)).
+
 Arrays and slices can hold records. The compiler stores them as one buffer per field, so a loop over one field reads contiguous memory and vectorises:
 
 ```ocaml
