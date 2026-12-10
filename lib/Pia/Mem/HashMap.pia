@@ -180,15 +180,6 @@ interface HashMaps = sig
     costs calls <= 0
     costs iterations <= 0
   (** Where x's key is, or the first empty slot from x's bucket when the table has no such key, or len ks when the search runs off the end. *)
-  let lemma scan_none : (w : usize) -> unit
-    ensures Pia.Math.Cost.scan 0 w = 0
-  let lemma scan_next : (n : usize) -> (w : usize) -> unit
-    requires n < 18446744073709551615
-    ensures Pia.Math.Cost.scan (n + 1) w = Pia.Math.Cost.sadd (Pia.Math.Cost.scan n w) (Pia.Math.Cost.sadd 1 w)
-  let lemma scan_out : (i : usize) -> (n : usize) -> (w : usize) -> unit
-    requires i <= n
-    ensures Pia.Math.Cost.scan i w <= Pia.Math.Cost.scan n w
-    ensures i < n ==> Pia.Math.Cost.sadd (Pia.Math.Cost.scan i w) (Pia.Math.Cost.sadd 1 w) <= Pia.Math.Cost.scan n w
   let walk : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> (b : usize) -> (t : u8) -> usize
   let probe : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> usize
   (** A key the table lacks matches no full slot. *)
@@ -996,19 +987,6 @@ let lemma miss (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m
      else ())
   done
 
-(* Pia.Math.Cost's lemmas, called through local ones: a call of an imported
-   lemma in a generic function's body breaks its callers' proofs (#1201). *)
-let lemma scan_none (w : usize) : unit
-= Pia.Math.Cost.scan_zero w
-
-let lemma scan_next (n : usize) (w : usize) : unit
-= Pia.Math.Cost.scan_step n w
-
-(* What a probe that stops at step i of at most n has spent, in all. *)
-let lemma scan_out (i : usize) (n : usize) (w : usize) : unit
-= Pia.Math.Cost.scan_mono i n w;
-  if i < n then (Pia.Math.Cost.scan_step i w; Pia.Math.Cost.scan_mono (i + 1) n w) else ()
-
 (* Where x's key is, or the first empty slot from x's bucket when the
    table has no such key, or len ks when the search runs off the end. *)
 let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : usize) (x : k) : usize
@@ -1036,7 +1014,7 @@ let walk (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : usi
   ensures forall (j in b .. result). tags.[j] <> 0 && same ks.[j] x = false
   costs iterations <= Pia.Math.Cost.scan (full tags (len ks)) (weight x)
   costs calls <= Pia.Math.Cost.scan (full tags (len ks)) (weight x)
-= scan_none (weight x);
+= Pia.Math.Cost.scan_zero (weight x);
   full_upto tags b (len ks);
   let i : mutable usize = b in
   (* The loop's test is its only exit, and the body only steps i, so the
@@ -1054,10 +1032,10 @@ let walk (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : usi
   do
     ((if tags.[i] <> t then (tagged ks tags m i; assert (hash ks.[i] <> hash x)) else ());
      full_step tags i; full_upto tags (i + 1) (len ks);
-     scan_next (full tags i - full tags b) (weight x); i <- i + 1)
+     Pia.Math.Cost.scan_step (full tags i - full tags b) (weight x); i <- i + 1)
   done;
   (if i < len ks then (full_step tags i; full_upto tags (i + 1) (len ks)) else ());
-  scan_out (full tags i - full tags b) (full tags (len ks)) (weight x);
+  Pia.Math.Cost.scan_out (full tags i - full tags b) (full tags (len ks)) (weight x);
   i
 
 (* No two full slots hold keys that are the same. *)
