@@ -3009,7 +3009,15 @@ void eraseSpecState(mlir::ModuleOp module) {
   for (mlir::Operation *op : doomed)
     op->erase();
   // A spec result goes from the function, its returns and its calls,
-  // whose uses of it went with the spec state above.
+  // whose uses of it went with the spec state above. The returns go
+  // first: a function may return a spec result of a call it makes, and
+  // that call is rebuilt below, so a return still using it would hold a
+  // use of an erased op.
+  for (auto &entry : specResults) {
+    const llvm::BitVector &r = entry.second;
+    mlir::cast<mlir::func::FuncOp>(entry.first).walk(
+        [&](mlir::func::ReturnOp ret) { ret->eraseOperands(r); });
+  }
   llvm::SmallVector<mlir::func::CallOp> calls;
   module.walk([&](mlir::func::CallOp call) { calls.push_back(call); });
   for (mlir::func::CallOp call : calls) {
@@ -3033,7 +3041,6 @@ void eraseSpecState(mlir::ModuleOp module) {
   for (auto &entry : specResults) {
     auto f = mlir::cast<mlir::func::FuncOp>(entry.first);
     const llvm::BitVector &r = entry.second;
-    f.walk([&](mlir::func::ReturnOp ret) { ret->eraseOperands(r); });
     (void)f.eraseResults(r);
   }
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
