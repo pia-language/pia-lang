@@ -86,6 +86,13 @@ interface Sharing = sig
   (** Gives the box's block back to the shared allocator. *)
   let drop_in : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (b : moved box_in t a r) -> unit
     requires ok_in b
+  (** A block of n words from the shared allocator, for the object of a box over a concept (ADR 0046) made in it, or OutOfMemory once its budget is spent. *)
+  let block_in : (r : region) -> (a : type where Pia.Mem.Pool.Lease a u64 r) -> (c : inout mutable maker a u64 r) -> (g : giver a u64 r) -> (n : usize) -> result (box_in u64 a r) Pia.Mem.Alloc.oom
+    requires len c.s = 1 && len g.s = 1 && g.own = c.own
+    ensures len c.s = 1 && c.own = old c.own
+    ensures (match result with | Ok b -> len b.l.slot = n && len b.g.s = 1 && b.l.owner = b.g.own | Err _ -> true)
+  (** Gives a block back to the shared allocator, whatever its length. *)
+  let free_block : (r : region) -> (a : type where Pia.Mem.Pool.Lease a u64 r) -> (b : moved box_in u64 a r) -> unit
 end
 
 let maker = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @linear @sealed
@@ -181,4 +188,24 @@ let drop_in (t : type) (r : region) (a : type where Pia.Mem.Pool.Lease a t r) (b
 = match b with
   | { l; g } ->
     let h : mutable giver a t r = g in
+    give_in h l
+
+(* A block of any length, for a box over a concept: its object is laid out
+   in the block's words, which only the box reads. *)
+let block_in (r : region) (a : type where Pia.Mem.Pool.Lease a u64 r) (c : inout mutable maker a u64 r) (g : giver a u64 r) (n : usize) : result (box_in u64 a r) Pia.Mem.Alloc.oom
+  requires len c.s = 1 && len g.s = 1 && g.own = c.own
+  ensures len c.s = 1 && c.own = old c.own
+  ensures (match result with | Ok b -> len b.l.slot = n && len b.g.s = 1 && b.l.owner = b.g.own | Err _ -> true)
+= match take_in c n with
+  | Err e -> Err e
+  | Ok l -> Ok { l = l; g = g }
+
+(* Every box_in is built here, by make_in or block_in, with its lease of
+   its giver's owner and its giver's one-element cell, and is @sealed, so
+   nothing else changes it: what this function assumes of b. *)
+let free_block (r : region) (a : type where Pia.Mem.Pool.Lease a u64 r) (b : moved box_in u64 a r) : unit
+= match b with
+  | { l; g } ->
+    let h : mutable giver a u64 r = g in
+    assume (len h.s = 1 && l.owner = h.own);
     give_in h l
