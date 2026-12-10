@@ -1,0 +1,13 @@
+(* An older Cyc.A, without the import of Cyc.B that init_cycle.pia adds, so
+   init_cycle_b.pia's interface can be made first. *)
+module A : I
+
+interface I = sig
+  let f : () -> u32
+end
+
+let n : mutable u32 = 0
+
+let setup () : unit @init = n <- 1
+
+let f () : u32 = n

@@ -1,0 +1,15 @@
+(* The bottom of init_order.pia's three modules (ADR 0033): its state's
+   initial value is computed when the program starts. *)
+module Zulu : Base
+
+interface Base = sig
+  let now : () -> u32
+end
+
+let start (x : int{0..100}) : u32
+  ensures result = x + 1
+= x + 1
+
+let ticks : mutable u32 invariant ticks >= 1 && ticks <= 1000 = start 7
+
+let now () : u32 = ticks

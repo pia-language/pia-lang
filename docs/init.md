@@ -1,6 +1,6 @@
 # Module initialisation and registries
 
-Status: accepted, 2026-11-21. Decision record: [ADR 0033](adr/0033-module-initialisation-and-registries.md). Builds on [ADR 0024](adr/0024-published-proof-certificates.md) (certificates and the loader), [ADR 0006](adr/0006-contracts-and-module-state.md) (module state), [ADR 0028](adr/0028-error-propagation-and-cleanup.md) (errors and cleanup) and [ADR 0026](adr/0026-memory-manager.md) (allocators), and follows the REPL's environment model ([ADR 0031](adr/0031-verified-repl-and-live-environment.md)).
+Status: accepted, 2026-11-21; `@init`, the init order and the launch are built (2026-12-10, [below](#what-is-built)), registries and `Pia.Dyn` are not. Decision record: [ADR 0033](adr/0033-module-initialisation-and-registries.md). Builds on [ADR 0024](adr/0024-published-proof-certificates.md) (certificates and the loader), [ADR 0006](adr/0006-contracts-and-module-state.md) (module state), [ADR 0028](adr/0028-error-propagation-and-cleanup.md) (errors and cleanup) and [ADR 0026](adr/0026-memory-manager.md) (allocators), and follows the REPL's environment model ([ADR 0031](adr/0031-verified-repl-and-live-environment.md)).
 
 Programs need code that runs before `main`: tables to build, codecs to register, caches to allocate. C++ does this with static initializers, and almost everything about them is implementation-defined. The order across translation units is unspecified (the "static initialization order fiasco"), an initializer can read another one's object before it is constructed, it can throw, loop forever or start threads, and the platform runs it from inside the dynamic loader, before any program code can check anything.
 
@@ -38,21 +38,20 @@ Registries cover most of what static initializers are used for, with nothing to 
 
 ## `@init`: the run-time hook
 
-When a module's state genuinely has to be built at run time, the module declares one initialiser:
+When a module's state genuinely has to be built at run time, each state's initial value may be any expression, computed when the program starts, and the module may declare one initialiser that runs after them (Dean, 2026-12-10, amending the form below to fit [ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md)'s states, which each have an initial value):
 
 ```text
 \ glyphs.pia
-let cache : state glyph_cache                       \ module state, ADR 0006
+let cache : mutable glyph_cache invariant valid cache = Glyph_cache.empty
 
-@init
-let setup (env : borrowed Pia.Rt.init_env) : glyph_cache
-  ensures valid result
-  = Glyph_cache.create env.alloc 256
+let setup () : result unit oom @init =
+  cache <- Glyph_cache.create 256 ?;
+  Ok
 ```
 
 The rules, all checked by `piac`:
 
-1. **One `@init` per module, and only in the module that owns the state.** It returns the initial value of the module's state symbol, and its `ensures` must establish the state's invariant. Its signature and contract are part of the module's interface, so they are in the interface hash.
+1. **One `@init` per module, and only in the module that owns the state.** It runs once, after the states have their initial values, takes nothing, and returns `unit`, or `result unit e` when it can fail. It writes the module's state as any of its functions does, so it keeps every state's invariant, and states no contract of its own. Its error type is part of the module's interface, so it is in the interface hash. (As first decided, the `@init` returned the state's initial value; with a value per state, the values do that, and the `@init` is what runs after them.)
 2. **Proved to terminate.** Loops need `decreases` measures and recursion needs a variant, as for any total function. There is no "loops until something else is ready".
 3. **Infallible by default.** An `@init` has no error set unless it declares one, so the strongest guarantee is the default ([ADR 0004](adr/0004-strongest-guarantee-by-default.md)). A fallible init declares its error set, `: result glyph_cache (OutOfMemory)`, which becomes part of the interface, and the loader handles failure as described below. It can never fail in a way nobody handles.
 4. **Explicit capabilities.** An init gets only what `init_env` gives it: the root allocator, the program arguments and environment, and a clock. It can call `extern` functions only through `@trusted` modules, as everywhere else. It cannot spawn tasks that outlive it, await, or take locks, so inits run sequentially and never deadlock.
@@ -64,6 +63,17 @@ The rules, all checked by `piac`:
 Imports are explicit and form a DAG ([ADR 0010](adr/0010-modules-interfaces-and-proof-certificates.md)). The init order is a topological order of the **init dependency graph**: an edge from `N` to `M` whenever `N`'s init (or anything it calls) reads `M`'s state. Ties are broken by fully qualified module name, so the order is a pure function of the program's modules, the same on every run and every machine. A cycle in the init graph is a compile error (or a link error, when it spans modules compiled separately) that names the cycle.
 
 The compiler computes each init's dependency set and records it in the certificate. The order for a whole program is then computed from certificates alone, at link time for static links and at load time for `Pia.Dyn.open`, without looking at code. `pia-cert audit` recomputes the dependency sets from the embedded proof bundle and checks that the certificate's claims are right.
+
+## What is built
+
+As of 2026-12-10 (issues [#101](https://github.com/pia-language/pia-lang/issues/101) and [#102](https://github.com/pia-language/pia-lang/issues/102)):
+
+- A module has an init when a state's initial value is computed at run time or it has an `@init`. Such a module exports `__pia_module_init`, which stores the computed values in the order the states are defined, runs the `@init`, and returns 0, or prints `pia: the init of module M failed: e` and returns 1.
+- `src/syntax/Init.cpp` finds which modules each function needs initialised, from the syntax tree: its own module when it reads state the init sets, and what its callees need, where an imported function's needs are the `@initialised("Zulu")` mark its interface gives it. The init's dependency set is what its initial values and `@init` need. A module in it that the module does not import is an error naming the call chain.
+- Each interface artifact's header carries the init graph of its module and every module below it, `@init("Mid", after = "Zulu", error = "no_base")`, so the module that defines `main` knows every init in the program from its own imports. Its `main` runs them in a topological order whose ties go by module name, its own init last, then `main`. A cycle is a compile error naming it, found when the module that closes it is compiled.
+- The certificate records the dependency set and error type (format 6, `init after Zulu error no_base`), which `pia-cert dump` shows.
+- A failed init stops the launch: `main` never runs and the program exits with status 70. The inits already run are not undone, since no state has a drop yet (states are integers and `bool`s); drops at exit, in reverse order, come with state that has one.
+- Not yet: the `__pia_init` table as a section of its own (the certificate and the launch code carry the same facts), `init_env`, registries, and a C host's way to run the launch, so a function C calls through `@abi(c)` may not need an init.
 
 ## Dynamic registration: `Pia.Dyn`
 

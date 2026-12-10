@@ -34,6 +34,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Verifier.h"
 #include "sema/Sema.h"
+#include "syntax/Init.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Parser.h"
 #include "transforms/ScalarizeRecords.h"
@@ -3967,6 +3968,11 @@ class Gen {
         case_ = a.get();
         continue;
       }
+      // `@init`: the module's init, which the launch runs before `main`
+      // (ADR 0033); syntax::moduleInit checks its shape, and sema's
+      // moduleState generates the call.
+      if (a->text == "init" && a->kids.empty())
+        continue;
       if (a->text == "allow" && !a->kids.empty()) {
         bool names = true;
         for (const syntax::NodePtr &k : a->kids)
@@ -11852,6 +11858,13 @@ class Gen {
           abiC_.insert(symbol);
         }
     if (!header) return;
+    // The function that runs the module's init (ADR 0033), which the
+    // launch of each program that imports the module calls. No interface
+    // lists it: every module with an init exports it.
+    for (const std::string &symbol : overloads_[syntax::kModuleInitName])
+      if (sigs_.at(symbol).item && llvm::StringRef(sigs_.at(symbol).item->flags)
+                                       .starts_with("module_init"))
+        exports_[symbol] = header->text;
     for (const syntax::NodePtr &a : header->kids[0]->kids)
       if (a->text != "trusted" || !a->kids.empty())
         diags_.error(a->loc, "unknown module attribute '@" + a->text +

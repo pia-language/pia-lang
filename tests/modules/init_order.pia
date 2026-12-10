@@ -1,0 +1,32 @@
+(* Module inits in a proved order (ADR 0033, #101). Each artifact carries
+   the init graph below its module on its header and, on each export, the
+   modules it needs initialised. The launch `main`'s wrapper runs calls
+   Zulu's, Mid's and Alpha's inits in that order, by their needs, although
+   by name Alpha would come first; the order is a function of the
+   artifacts alone. init_run_test runs it.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/init_zulu.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/init_mid.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/init_alpha.pia
+// RUN: FileCheck --check-prefix=MID %s < %t/Mid.Middle.piai
+// RUN: FileCheck --check-prefix=ALPHA %s < %t/Alpha.Top.piai
+// RUN: piac --verify --iface-path=%t %S/Inputs/init_alpha.pia | FileCheck --check-prefix=PROVED %s
+// RUN: piac --dump-expanded --iface-path=%t %S/Inputs/init_run.pia | FileCheck --check-prefix=LAUNCH %s
+*)
+
+(*
+// MID: module Mid @init("Mid", after = "Zulu", error = "no_base") @init("Zulu")
+// MID: let seen : () -> u32 @initialised("Mid")
+// MID: let stamp : () -> u32 @initialised("Zulu")
+// ALPHA: module Alpha @init("Alpha", after = "Mid") @init("Mid", after = "Zulu", error = "no_base") @init("Zulu")
+// ALPHA: let seen : () -> u32 @initialised("Alpha")
+// PROVED: 0 failed
+// LAUNCH: (LetItem "main" [state_entry:]
+// LAUNCH: (Name "Zulu.__pia_module_init")
+// LAUNCH: (IntLit "70")
+// LAUNCH: (Name "Mid.__pia_module_init")
+// LAUNCH: (IntLit "70")
+// LAUNCH: (Name "Alpha.__pia_module_init")
+// LAUNCH: (IntLit "70")
+// LAUNCH: (Name "__pia_stateful_main")
+*)

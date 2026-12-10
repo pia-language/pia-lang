@@ -1,0 +1,22 @@
+(* The middle of init_order.pia's modules: its @init reads Zulu's state, so
+   Zulu's init runs first, and may fail. *)
+module Mid : Middle
+
+import Zulu.Base
+
+interface Middle = sig
+  let seen : () -> u32
+  let stamp : () -> u32
+end
+
+let no_base = type | NoBase
+
+let first : mutable u32 = 0
+
+let setup () : result unit no_base @init =
+  let t = Zulu.now in
+  if t > 1000 then Err NoBase else (first <- t + 10; Ok)
+
+let seen () : u32 = first
+
+let stamp () : u32 = Zulu.now

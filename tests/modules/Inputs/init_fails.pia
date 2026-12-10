@@ -1,0 +1,15 @@
+(* A module whose @init fails (ADR 0033): the launch prints its name and
+   error and exits with status 70, and `main` never runs. *)
+module Fails : Disk
+
+interface Disk = sig
+  let free : () -> u32
+end
+
+let no_disk = type | NoDisk
+
+let blocks : mutable u32 = 0
+
+let setup () : result unit no_disk @init = Err NoDisk
+
+let free () : u32 = blocks

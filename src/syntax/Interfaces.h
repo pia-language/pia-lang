@@ -25,6 +25,8 @@
 
 namespace pia::syntax {
 
+struct ModuleInit; // syntax/Init.h
+
 struct InterfaceArtifact {
   std::string module;  // `Image.Png`
   std::string name;    // `Codec`
@@ -45,11 +47,15 @@ struct InterfaceArtifact {
 // interface explicitly exports an `@embed` binding (ADR 0070, section 5).
 // `file`, the path `source` was read from, places each exported definition's
 // tokens in an `@source` line, for importers' debug info; none without it.
+// `init`, the module's init (syntax/Init.h), puts the init graph on the
+// artifact's header and `@initialised(...)` on each exported function that
+// needs a module initialised.
 std::vector<InterfaceArtifact>
 interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds = nullptr,
                    const std::map<std::string, std::string> *trusted = nullptr,
-                   std::string_view file = {});
+                   std::string_view file = {},
+                   const ModuleInit *init = nullptr);
 
 // The functions of `resolved`, a program after resolveImports, whose
 // contracts may rest on a trusted item, each with the first such item

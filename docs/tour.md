@@ -116,7 +116,7 @@ let main () : i32 =
   0
 ```
 
-- **Initial values computed when the program starts.** A state's initial value may be any expression, such as a call. Its global then starts as zero, and `main`'s wrapper stores the value before anything reads the state, so the invariant is proved from the initial value's contract instead of assumed ([ADR 0033](adr/0033-module-initialisation-and-registries.md), [tests/codegen/state_init_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/state_init_run.pia)):
+- **Initial values computed when the program starts.** A state's initial value may be any expression, such as a call. Its global then starts as zero, and the module's init stores the value before anything reads the state, so the invariant is proved from the initial value's contract instead of assumed ([ADR 0033](adr/0033-module-initialisation-and-registries.md), [tests/codegen/state_init_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/state_init_run.pia)):
 
 ```ocaml
 let square (x : int{0..1000}) : u32
@@ -128,8 +128,21 @@ let limit : mutable u32 invariant limit <= 1'000'000 = square 1000
 let main () : i32 = if limit = 1'000'000 then 0 else 1
 ```
 
-  Until the launch sequence runs the inits of library modules, only `main` may reach such a state: a function an interface lists that reaches one is an error.
-- **For now** a state is private and an integer or a `bool`, and a static of a generic type starts at a literal. Exported `fixed` state, records, a generic function that another module instantiates reaching a static, instances shared between images, and the inits of library modules run by the launch sequence are the next steps of ADR 0120. The REPL does not take statics yet.
+- **`@init`.** A module may have one function marked `@init`, which runs once after its states have their initial values. It takes nothing and returns `unit`, or `result unit e` when it can fail. It reads and writes the module's state as any of its functions does, so it keeps every invariant, and it may call the modules it imports:
+
+```ocaml
+let no_base = type | NoBase
+
+let first : mutable u32 = 0
+
+let setup () : result unit no_base @init =
+  if first > 1000 then Err NoBase else (first <- first + 10; Ok)
+
+let seen () : u32 = first
+```
+
+- **The launch.** A module has an init when one of its states is computed when the program starts or it has an `@init`. Before `main` runs, the program runs every module's init, each after the inits of the modules it needs, and ties go by module name, so the order is the same on every run and machine. A module needs another when its init calls, through any chain, a function that reads that module's state. Each interface records what its functions need (`@initialised("Zulu")`) and the inits below it, so the order comes from the interfaces alone. An init that needs a module it does not import is an error that names the call chain, and so are inits that wait on each other. If an `@init` fails, the program prints `pia: the init of module Mid failed: no_base`, exits with status 70, and `main` never runs. No loader runs any of this: a Pia object has no `__mod_init_func` or `.init_array` ([init.md](init.md), [tests/modules/init_order.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/init_order.pia), [init_unimported.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/init_unimported.pia), [init_cycle.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/init_cycle.pia)). A function C calls through `@abi(c)` may not need an init, since a C host does not run the launch.
+- **For now** a state is private and an integer or a `bool`, so no state has a drop to run at exit, and a static of a generic type starts at a literal. Exported `fixed` state, records, drops at exit in reverse init order, a generic function that another module instantiates reaching a static, and instances shared between images are the next steps of ADR 0120. The REPL does not take statics or `@init` yet.
 
 ## Integers
 

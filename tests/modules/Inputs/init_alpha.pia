@@ -1,0 +1,19 @@
+(* The top of init_order.pia's modules: its @init reads Mid's state through
+   a helper. By name it would run first; by its needs it runs last. *)
+module Alpha : Top
+
+import Mid.Middle
+
+interface Top = sig
+  let seen : () -> u32
+end
+
+let total : mutable u32 = 0
+
+let helper () : u32 = Mid.seen
+
+let setup () : unit @init =
+  let s = helper in
+  if s < 1000 then total <- s + 100 else ()
+
+let seen () : u32 = total
