@@ -29,7 +29,7 @@ const std::vector<Rule> &rules() {
         typeMakesDistinct(),   boxStates(),         keepsLoans(),
         insertGivesSpot(),     recordPatternRest(), sparseTakesNoSlab(),
         hashMapTakesRelease(), vecTakesFreeing(),   mapTakesFreeing(),
-        sliceLocalsMutable(),  eqWeight()};
+        sliceLocalsMutable(),  eqWeight(),          hashMapImportsCost()};
     std::stable_sort(r.begin(), r.end(), [](const Rule &a, const Rule &b) {
       return commits(a.introduced) < commits(b.introduced);
     });

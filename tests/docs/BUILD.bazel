@@ -124,6 +124,7 @@ py_test(
         "//lib/Pia/Core:Option.pia",
         "//lib/Pia/Core:Order.pia",
         "//lib/Pia/Core:Hash.pia",
+        "//lib/Pia/Math:Cost.pia",
         "//lib/Pia/Mem:Alloc.pia",
         "//lib/Pia/Mem:Btree.pia",
         "//lib/Pia/Mem:BtreeErase.pia",

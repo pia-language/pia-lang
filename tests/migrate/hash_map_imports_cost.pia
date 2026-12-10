@@ -1,0 +1,21 @@
+(* hash-map-imports-cost (ADR 0062, key weights, #711): Pia.Mem.HashMap's
+   searches state their costs with Pia.Math.Cost's `scan`, so a file that
+   imports the map imports Pia.Math.Cost.Scan too. The rule reads only the
+   imports, so this file needs no interfaces.
+// RUN: mkdir -p %t && cp %s %t/old.pia
+// RUN: not piac migrate --check %t/old.pia | FileCheck %s
+// RUN: piac migrate %t/old.pia
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t/old.pia
+// RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: piac migrate --from=0.1.0+1136 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+// CHECK: {{.*}}:19:1: [hash-map-imports-cost] Pia.Mem.HashMap's searches state their costs
+// MIGRATED: import Pia.Core.Hash.Hash
+// MIGRATED-NEXT: import Pia.Mem.HashMap.HashMaps
+// MIGRATED-NEXT: import Pia.Math.Cost.Scan
+// NONE-NOT: hash-map-imports-cost
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Hash.Hash
+import Pia.Mem.HashMap.HashMaps
+
+let answer : u32 = 42

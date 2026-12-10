@@ -183,6 +183,7 @@ lit_tests(
         "//lib/Pia:Wrap.pia",
         "//lib/Pia:Math.pia",
         "//lib/Pia:Simd.pia",
+        "//lib/Pia/Math:Cost.pia",
         "//lib/Pia/Math:Log.pia",
         "//lib/Pia/Compress:Huffman.pia",
         "//lib/Pia/Compress:Inflate.pia",

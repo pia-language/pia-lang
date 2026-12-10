@@ -10,6 +10,7 @@ cc_library(
         "Migrate.cpp",
         "rules/BoxStates.cpp",
         "rules/EqWeight.cpp",
+        "rules/HashMapImportsCost.cpp",
         "rules/HashMapTakesRelease.cpp",
         "rules/InsertGivesSpot.cpp",
         "rules/KeepsLoans.cpp",
