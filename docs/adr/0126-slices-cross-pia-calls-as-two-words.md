@@ -10,7 +10,7 @@ A Pia slice `[t]` lowers to MLIR's memref descriptor: five words, the allocated 
 
 Records of slices are what the library's allocators and containers are made of. `Pia.Mem.Heap.heap` is four slabs of seven slices: 1,232 bytes, of which 672 are stride, duplicate pointers and offsets. Every Heap `take` and `give` passes it `inout`, and under callgrind a take+give pair cost 2,640 instructions, about 2,300 of them copies (#1153). A B+ tree map holds five such heaps and its pools.
 
-Dean (2026-12-10) asked to fix the fundamental issues before changing how exports are called ([ADR 0125](0125-by-reference-entries-for-exports.md), held), and chose on the design doc's cards: slices first, at every Pia boundary, as two words.
+Dean (2026-12-10) asked to fix the fundamental issues before changing how exports are called (proposed ADR 0125 on [PR 1157](https://github.com/pia-language/pia-lang/pull/1157), held), and chose on the design doc's cards: slices first, at every Pia boundary, as two words.
 
 ```mermaid
 flowchart LR
