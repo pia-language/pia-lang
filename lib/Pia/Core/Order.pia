@@ -29,9 +29,14 @@ interface Ops = sig
       such as Pia.Core.Algo.Search (ADR 0039, step 3). *)
   let meta Eq : concept
   let meta Ord : concept
+  (** Eq: comparing a u8 costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+  let weight : (a : u8) -> usize
+    ensures result = 2
   (** Eq: equality of integers. *)
   let same : (a : u8) -> (b : u8) -> bool
     ensures result <==> a = b
+    costs calls <= 0
+    costs iterations <= 0
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : u8) -> (b : u8) -> bool
     ensures result <==> a < b
@@ -61,9 +66,14 @@ interface Ops = sig
   (** C++: std::lexicographical_compare: exactly lex_from from index 0. *)
   let lexicographical_compare : (xs : [u8]) -> (ys : [u8]) -> bool
     ensures result = lex_from<u8> xs ys 0
+  (** Eq: comparing a u16 costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+  let weight : (a : u16) -> usize
+    ensures result = 2
   (** Eq: equality of integers. *)
   let same : (a : u16) -> (b : u16) -> bool
     ensures result <==> a = b
+    costs calls <= 0
+    costs iterations <= 0
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : u16) -> (b : u16) -> bool
     ensures result <==> a < b
@@ -93,9 +103,14 @@ interface Ops = sig
   (** C++: std::lexicographical_compare: exactly lex_from from index 0. *)
   let lexicographical_compare : (xs : [u16]) -> (ys : [u16]) -> bool
     ensures result = lex_from<u16> xs ys 0
+  (** Eq: comparing a u32 costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+  let weight : (a : u32) -> usize
+    ensures result = 2
   (** Eq: equality of integers. *)
   let same : (a : u32) -> (b : u32) -> bool
     ensures result <==> a = b
+    costs calls <= 0
+    costs iterations <= 0
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : u32) -> (b : u32) -> bool
     ensures result <==> a < b
@@ -125,9 +140,14 @@ interface Ops = sig
   (** C++: std::lexicographical_compare: exactly lex_from from index 0. *)
   let lexicographical_compare : (xs : [u32]) -> (ys : [u32]) -> bool
     ensures result = lex_from<u32> xs ys 0
+  (** Eq: comparing a u64 costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+  let weight : (a : u64) -> usize
+    ensures result = 2
   (** Eq: equality of integers. *)
   let same : (a : u64) -> (b : u64) -> bool
     ensures result <==> a = b
+    costs calls <= 0
+    costs iterations <= 0
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : u64) -> (b : u64) -> bool
     ensures result <==> a < b
@@ -157,9 +177,14 @@ interface Ops = sig
   (** C++: std::lexicographical_compare: exactly lex_from from index 0. *)
   let lexicographical_compare : (xs : [u64]) -> (ys : [u64]) -> bool
     ensures result = lex_from<u64> xs ys 0
+  (** Eq: comparing a i8 costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+  let weight : (a : i8) -> usize
+    ensures result = 2
   (** Eq: equality of integers. *)
   let same : (a : i8) -> (b : i8) -> bool
     ensures result <==> a = b
+    costs calls <= 0
+    costs iterations <= 0
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : i8) -> (b : i8) -> bool
     ensures result <==> a < b
@@ -189,9 +214,14 @@ interface Ops = sig
   (** C++: std::lexicographical_compare: exactly lex_from from index 0. *)
   let lexicographical_compare : (xs : [i8]) -> (ys : [i8]) -> bool
     ensures result = lex_from<i8> xs ys 0
+  (** Eq: comparing a i16 costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+  let weight : (a : i16) -> usize
+    ensures result = 2
   (** Eq: equality of integers. *)
   let same : (a : i16) -> (b : i16) -> bool
     ensures result <==> a = b
+    costs calls <= 0
+    costs iterations <= 0
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : i16) -> (b : i16) -> bool
     ensures result <==> a < b
@@ -221,9 +251,14 @@ interface Ops = sig
   (** C++: std::lexicographical_compare: exactly lex_from from index 0. *)
   let lexicographical_compare : (xs : [i16]) -> (ys : [i16]) -> bool
     ensures result = lex_from<i16> xs ys 0
+  (** Eq: comparing a i32 costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+  let weight : (a : i32) -> usize
+    ensures result = 2
   (** Eq: equality of integers. *)
   let same : (a : i32) -> (b : i32) -> bool
     ensures result <==> a = b
+    costs calls <= 0
+    costs iterations <= 0
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : i32) -> (b : i32) -> bool
     ensures result <==> a < b
@@ -253,9 +288,14 @@ interface Ops = sig
   (** C++: std::lexicographical_compare: exactly lex_from from index 0. *)
   let lexicographical_compare : (xs : [i32]) -> (ys : [i32]) -> bool
     ensures result = lex_from<i32> xs ys 0
+  (** Eq: comparing a i64 costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+  let weight : (a : i64) -> usize
+    ensures result = 2
   (** Eq: equality of integers. *)
   let same : (a : i64) -> (b : i64) -> bool
     ensures result <==> a = b
+    costs calls <= 0
+    costs iterations <= 0
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : i64) -> (b : i64) -> bool
     ensures result <==> a < b
@@ -285,9 +325,14 @@ interface Ops = sig
   (** C++: std::lexicographical_compare: exactly lex_from from index 0. *)
   let lexicographical_compare : (xs : [i64]) -> (ys : [i64]) -> bool
     ensures result = lex_from<i64> xs ys 0
+  (** Eq: comparing a bool costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+  let weight : (a : bool) -> usize
+    ensures result = 2
   (** Eq: equality of booleans. *)
   let same : (a : bool) -> (b : bool) -> bool
     ensures result <==> a = b
+    costs calls <= 0
+    costs iterations <= 0
   (** Ord: false before true. *)
   let less : (a : bool) -> (b : bool) -> bool
     ensures result <==> a = false && b
@@ -362,7 +407,10 @@ end
 
 (** C++: std::equality_comparable, with equality an equivalence. *)
 let meta Eq (t : type) : concept = sig
+  let weight : (a : t) -> usize
   let same : (a : t) -> (b : t) -> bool
+    costs calls <= weight b
+    costs iterations <= weight b
   let lemma reflexive (a : t) ensures same a a
   let lemma symmetric (a : t) (b : t) requires same a b ensures same b a
   let lemma transitive (a : t) (b : t) (c : t)
@@ -457,7 +505,9 @@ let lex_compare_three_way (t : type where Ord t) (xs : [t]) (ys : [t]) : orderin
 
 (* The instances for the integer type `t`. *)
 let meta order_family (t : string) : item =
-  `( let same ($!a : $t) ($!b : $t) : bool
+  `( let weight ($!a : $t) : usize = 2
+
+     let same ($!a : $t) ($!b : $t) : bool
        ensures $!result <==> $!a = $!b
      = ($!a = $!b)
 
@@ -516,6 +566,9 @@ order_family "i64"
 (** C++: std::lexicographical_compare_three_way. *)
 let lexicographical_compare_three_way (xs : [u8]) (ys : [u8]) : ordering
 = lex_compare_three_way<u8> xs ys
+
+(** Eq: comparing booleans costs at most 2, which covers its hash's calls of encode and mix (ADR 0062). *)
+let weight (a : bool) : usize = 2
 
 (** Eq: equality of booleans. *)
 let same (a : bool) (b : bool) : bool

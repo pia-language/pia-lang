@@ -19,7 +19,7 @@
 
 (* The module's own goals.
 // LIB-NOT: failed
-// LIB: 41 proved, 0 failed, 0 skipped
+// LIB: 111 proved, 0 failed, 0 skipped
 *)
 
 (* Every goal is proved.
@@ -57,6 +57,8 @@ let drop_plain (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : in
 let word = let (r : region) => type { bytes : Pia.Mem.Pool.lease u8 r } @linear
 
 let spec holding (r : region) (x : word r) : bool = true
+(* Releasing a word makes no calls and no loop steps (ADR 0062). *)
+let weight (r : region) (x : word r) : usize = 0
 let spec holder (r : region) (x : word r) : int = x.bytes.owner
 let spec held_at (r : region) (x : word r) : u32 = x.bytes.i
 let release (r : region) (x : moved word r) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)

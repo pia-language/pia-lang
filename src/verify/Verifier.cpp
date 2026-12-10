@@ -1720,6 +1720,13 @@ public:
             bool byIntervals,
             std::vector<std::pair<std::string, Value>> witnesses = {},
             int probeArm = -1) {
+    // A replayed walk asks nothing: its goals were asked where it was
+    // first walked (stepWhile).
+    if (replay_) {
+      if (probeArm < 0)
+        assume(assumeAs_ ? assumeAs_ : term);
+      return;
+    }
     int index = counter_++;
     // A probe's `false` is what is asked, never what holds.
     bool probe = probeArm >= 0;
@@ -1774,6 +1781,8 @@ public:
 
   void skipped(ObligationKind kind, Operation *op, std::string claim,
                std::string reason) {
+    if (replay_)
+      return;
     counter_++;
     if (target_ < 0) {
       Goal g{kind, op, std::move(claim)};
@@ -4489,6 +4498,9 @@ public:
   // computes with, and their ranges made those goals cost ten times as
   // much (sediment_order.pia's offsets).
   bool afterIteration_ = false;
+  // Walking a block a second time, as a loop's condition after the loop:
+  // its goals are assumed, not asked again.
+  bool replay_ = false;
 
   // `t` as a goal: each `forall` in it where it is not negated is its goal
   // version.
@@ -4996,11 +5008,34 @@ public:
       finals.push_back(v ? *v : Value());
     }
     Demand d = at(finals, before.getArguments());
-    for (auto inv : invariants)
-      if (Value p = demand(inv.getPredicate(), d))
-        assumeInvariant(inv, p);
-    if (Value c = demand(cond.getCondition(), d)) assume(notOf(c));
-    for (auto [r, v] : llvm::zip(w.getResults(), cond.getArgs())) {
+    // A condition that calls a function with effects, which `demand`
+    // cannot apply as a term, is walked again in the final state, so that
+    // the calls' postconditions hold of the values that end the loop
+    // (#1201). Its goals were proved for any state where the invariant
+    // holds, so here they are only assumed.
+    llvm::SmallVector<Value> exit;
+    if (needsReplay(before)) {
+      for (auto [arg, v] : llvm::zip(before.getArguments(), finals))
+        if (v && !isBuffer(arg))
+          env_[arg] = v;
+      bool wasReplay = replay_;
+      replay_ = true;
+      bool walked = walkBlock(before, &exit);
+      replay_ = wasReplay;
+      if (!walked)
+        return false;
+      if (!exit.empty() && exit[0])
+        assume(notOf(exit[0]));
+    } else {
+      for (auto inv : invariants)
+        if (Value p = demand(inv.getPredicate(), d))
+          assumeInvariant(inv, p);
+      if (Value c = demand(cond.getCondition(), d))
+        assume(notOf(c));
+    }
+    for (auto [k, rv] :
+         llvm::enumerate(llvm::zip(w.getResults(), cond.getArgs()))) {
+      auto [r, v] = rv;
       if (isBuffer(r)) {
         // The condition passes a carried buffer on as it is; any other
         // buffer it computes is unknown.
@@ -5011,12 +5046,33 @@ public:
           freshBuffer(r);
         continue;
       }
-      if (Value t = demand(v, d))
+      Value t = k + 1 < exit.size() ? exit[k + 1] : demand(v, d);
+      if (t)
         env_[r] = t;
       else if (auto h = havoc(r.getType()))
         env_[r] = *h;
     }
     return true;
+  }
+
+  // Whether a while loop's condition calls a function `demand` cannot
+  // apply as a term: one with effects, whose result is a fresh value with
+  // only its postcondition to say what it is.
+  bool needsReplay(mlir::Block &before) {
+    bool found = false;
+    before.walk([&](mlir::func::CallOp call) {
+      if (found || call.getNumResults() == 0 || isGhostOp(call))
+        return;
+      mlir::func::FuncOp callee = calleeOf(call);
+      if (!callee || callee->hasAttr("pia.generic_eq") || isAbstract(callee))
+        return;
+      if (!call->hasAttr("pia.unsafe") &&
+          (isSpecFunction(callee) || definesValue(callee) ||
+           contractOnly(callee) || isPureFunction(callee)))
+        return;
+      found = true;
+    });
+    return found;
   }
 
   // The array a callee sees for a buffer argument: the root's own array, or
@@ -5517,9 +5573,12 @@ public:
             ok = false;
           return;
         }
+        // An imported lemma or spec function is a ghost: codegen erases
+        // its calls, so it does nothing a caller could see (#1201).
         if (callee->hasAttr(PiaDialect::getLemmaAttrName()) ||
             callee->hasAttr("pia.generic_eq") || isSpecFunction(callee) ||
-            isAbstract(callee) || contractOnly(callee))
+            isAbstract(callee) || contractOnly(callee) ||
+            callee->hasAttr("pia.import_ghost"))
           return;
         if (callee.isExternal() || callee->hasAttr("pia.extern") ||
             callee->hasAttr("pia.proxy") ||
@@ -7313,6 +7372,12 @@ struct PendingJob {
   unsigned witnessWidth = 0;
   // Label its premises for narrowing the trusted class (#758).
   bool trackPremises = false;
+  // A goal under a guard in a spec function: asked first without its
+  // guards, and again with them if that fails (askGuarded, #973). The
+  // first query gets no fallback with every axiom: its failure is never
+  // reported, and a fallback that finds no model of the axioms waits out
+  // the whole solver timeout before the guards are asked for (#1198).
+  bool guardedSpec = false;
 };
 
 // Encodes each pending goal's queries into its job: the goal's own, the
@@ -7369,6 +7434,8 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
         job.witness = std::move(wq);
       }
     }
+    if (p.guardedSpec)
+      return;
     std::vector<Goal> unused2;
     Query all =
         buildQuery(module, scan, p.fn, p.width, static_cast<int>(p.goal),
@@ -7422,9 +7489,16 @@ size_t scriptBytes(const std::vector<Job> &jobs) {
   return n;
 }
 
+double msSince(std::chrono::steady_clock::time_point t) {
+  return std::chrono::duration<double, std::milli>(
+             std::chrono::steady_clock::now() - t)
+      .count();
+}
+
 unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
                   const Options &options, Stats &st) {
   if (jobs.empty()) return 0;
+  auto began = std::chrono::steady_clock::now();
   unsigned threads = options.jobs ? options.jobs
                                   : std::max(1u, std::thread::hardware_concurrency());
   threads = std::min<size_t>(threads, jobs.size());
@@ -7490,13 +7564,8 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
     st.cachedCost += j.cachedCost;
     st.cachedClauses += j.cachedClauses;
   }
+  st.solveMs += msSince(began);
   return threads;
-}
-
-double msSince(std::chrono::steady_clock::time_point t) {
-  return std::chrono::duration<double, std::milli>(
-             std::chrono::steady_clock::now() - t)
-      .count();
 }
 
 }  // namespace
@@ -8789,6 +8858,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           it->second = std::min(it->second, sg.goal);
       }
     std::vector<Job> again;
+    // What each goal's unguarded attempt took, added to the guarded one's
+    // so that --goal-times and --solver-cost show the whole goal (#1198).
+    struct Spent {
+      double ms;
+      unsigned long long cost, clauses;
+    };
+    std::vector<Spent> spent;
     for (const SpecGoal &sg : specGoals) {
       auto first = firstFailed.find(sg.fn);
       if (first == firstFailed.end() || sg.goal < first->second)
@@ -8816,6 +8892,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         job.fallback = std::move(all);
       }
       Outcome &out = outcomes[sg.outcome];
+      spent.push_back({out.ms, out.cost, out.clauses});
       Outcome fresh;
       fresh.kind = out.kind;
       fresh.where = out.where;
@@ -8831,6 +8908,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     }
     if (!again.empty())
       solveAll(again, outcomes, options, st);
+    for (size_t k = 0; k < again.size(); ++k) {
+      Outcome &out = outcomes[again[k].outcome];
+      out.ms += spent[k].ms;
+      if (options.reportCost) {
+        out.cost += spent[k].cost;
+        out.clauses += spent[k].clauses;
+      }
+    }
     specGoals.clear();
   };
   auto settleGenerics = [&]() {
@@ -9081,6 +9166,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         // shared state is found here: the goal in the witness copy.
         PendingJob p{jobs.size(), fn, i, width};
         p.trackPremises = options.narrowTrust && narrowsFact(g.kind);
+        p.guardedSpec = g.guarded && fn->hasAttr(PiaDialect::getSpecAttrName());
         if (auto w = witnessOf.find(fn.getSymName().str());
             w != witnessOf.end()) {
           mlir::func::FuncOp wf = w->second;
@@ -9122,11 +9208,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   }
   if (firstPass == fnOrder.size()) settleGenerics();
   encodePending();
-  st.encodeMs = msSince(start);
-  auto solving = std::chrono::steady_clock::now();
   st.threads = std::max(threads, solveAll(jobs, outcomes, options, st));
   askGuarded();
-  st.solveMs = msSince(solving);
+  // Batches are solved as goals are encoded, so encoding is the time
+  // spent outside solveAll, which counts its own (#1198).
+  st.encodeMs = std::max(0.0, msSince(start) - st.solveMs);
   for (const Outcome &o : outcomes) {
     bool smt = o.method != "intervals" && o.method != "presburger" &&
                o.status != Status::Skipped;

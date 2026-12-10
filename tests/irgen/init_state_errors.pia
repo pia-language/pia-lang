@@ -1,0 +1,27 @@
+(* An init's errors that come with the module's state (ADR 0033): an
+   interface may not list the @init, which only the launch runs, and an
+   initial value computed at run time may not reach the module's state,
+   even through a chain of calls, since it runs before the module is
+   initialised.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+module Setup : Api
+
+interface Api = sig
+  let start : () -> unit
+  let get : () -> u32
+end
+
+let count : mutable u32 invariant count <= 9 = 0
+let read () : u32 = count
+let via () : u32 = read ()
+let twice : mutable u32 = via () + 1
+
+let get () : u32 = twice
+
+let start () : unit @init = count <- 1
+
+(*
+// CHECK-DAG: init_state_errors.pia:18:1: error: the initial value of 'twice' cannot use state; it is computed once, before anything runs
+// CHECK-DAG: init_state_errors.pia:22:1: error: 'start' is the module's @init, which the launch runs once before 'main'; nothing else calls it, so an interface may not list it (ADR 0033)
+*)

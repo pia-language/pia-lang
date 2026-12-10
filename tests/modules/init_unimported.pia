@@ -1,0 +1,27 @@
+(* An init that needs a module it does not import (ADR 0033): Mid.stamp
+   reads Zulu's state, so it needs Zulu initialised, and this module does
+   not import Zulu. The error names the call chain.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/init_zulu.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/init_mid.pia
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+module Bravo : Top
+
+import Mid.Middle
+
+interface Top = sig
+  let seen : () -> u32
+end
+
+let total : mutable u32 = 0
+
+let stamp () : u32 = Mid.stamp
+
+let setup () : unit @init = total <- stamp
+
+let seen () : u32 = total
+
+(*
+// CHECK: init_unimported.pia:21:1: error: the @init 'setup' calls 'stamp', which calls 'Mid.stamp', which needs module 'Zulu' initialised, but 'Bravo' does not import it, so nothing orders its init before this one; import an interface of 'Zulu' (ADR 0033)
+*)

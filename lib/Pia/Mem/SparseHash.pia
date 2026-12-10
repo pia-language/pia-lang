@@ -144,9 +144,9 @@ interface SparseHashes = sig
   let spec kat : (k : type) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (j : usize) -> k
     requires on (len ks) bs ids j
   let spec vat : (t : type) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (j : usize) -> t
+    requires on (len vs) bs ids j
   (** The full slot at holds a key the same as x. *)
   let spec at_key : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (at : usize) -> (x : k) -> bool
-    requires on (len vs) bs ids j
   (** ks, vs is ks0, vs0 with the c packed entries at o moved to o2, leaving a gap at rank r: what gap does. *)
   let spec gapped : (k : type) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (ks : [k]) -> (vs : [t]) -> (o : usize) -> (o2 : usize) -> (c : usize) -> (r : usize) -> bool
   (** The tables before and after p's entry goes into group p >> 6, whose block moves to nid. *)

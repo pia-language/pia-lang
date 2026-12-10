@@ -1,0 +1,14 @@
+(* B's init reads A, so B's init runs after A's. *)
+module B : J
+
+import A.I
+
+interface J = sig
+  let g : () -> u32
+end
+
+let m : mutable u32 = 0
+
+let setup () : unit @init = m <- A.f
+
+let g () : u32 = m

@@ -1,0 +1,84 @@
+(* A while loop's condition that calls a function with effects (#1201):
+   after the loop, the call's postcondition holds of the value that ended
+   it, as it does in each iteration. `has` calls a foreign function, so it
+   is not a term the condition can be rebuilt from; the condition is
+   walked again in the final state instead, and its goals, proved in the
+   iteration, are not asked twice.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let tick (a : usize) : usize
+  ensures result = a
+= extern "pia_tick"
+
+let spec stored (xs : [u32]) (x : u32) : bool =
+  exists (j in 0 .. len xs). xs.[j] = x
+
+let has (xs : [u32]) (x : u32) : bool
+  ensures result <==> stored xs x
+= let i : mutable usize = tick 0 in
+  while i < len xs && xs.[i] <> x
+    invariant i <= len xs
+    invariant forall (j in 0 .. i). xs.[j] <> x
+    decreases len xs - i
+  do i <- i + 1 done;
+  i < len xs
+
+(*
+// CHECK-DAG: while_effect_condition.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let seek (xs : [u32]) (ys : [u32]) (c : usize) : usize
+  ensures result <= len xs && (result = len xs || stored ys xs.[result])
+= let i : mutable usize = c in
+  if i > len xs then i <- len xs;
+  while i < len xs && has ys xs.[i] = false
+    invariant i <= len xs
+    decreases len xs - i
+  do i <- i + 1 done;
+  i
+
+(* The same over a type parameter. *)
+let meta Eq (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let spec held (t : type where Eq t) (xs : [t]) (x : t) : bool =
+  exists (j in 0 .. len xs). same xs.[j] x
+
+let holds (t : type where Eq t) (xs : [t]) (x : t) : bool
+  ensures result <==> held xs x
+= let i : mutable usize = tick 0 in
+  while i < len xs && same xs.[i] x = false
+    invariant i <= len xs
+    invariant forall (j in 0 .. i). same xs.[j] x = false
+    decreases len xs - i
+  do i <- i + 1 done;
+  i < len xs
+
+(*
+// CHECK-DAG: while_effect_condition.pia:[[@LINE+3]]:3: proved: the postcondition holds [generic]
+*)
+let scan (t : type where Eq t) (xs : [t]) (ys : [t]) (c : usize) : usize
+  ensures result <= len xs && (result = len xs || held ys xs.[result])
+= let i : mutable usize = c in
+  if i > len xs then i <- len xs;
+  while i < len xs && holds ys xs.[i] = false
+    invariant i <= len xs
+    decreases len xs - i
+  do i <- i + 1 done;
+  i
+
+(* Still only what the call promises: not that the value was found.
+// CHECK-DAG: while_effect_condition.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let overclaims (xs : [u32]) (ys : [u32]) : usize
+  ensures result < len xs
+= let i : mutable usize = 0 in
+  while i < len xs && has ys xs.[i] = false
+    invariant i <= len xs
+    decreases len xs - i
+  do i <- i + 1 done;
+  i
+
+(*
+// CHECK: 1 failed, 0 skipped
+*)

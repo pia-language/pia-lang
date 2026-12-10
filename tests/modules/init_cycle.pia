@@ -1,0 +1,24 @@
+(* An init dependency cycle is a compile error naming the cycle (ADR 0033):
+   B's init reads A (its interface says so), and this A's init reads B.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/init_cycle_a0.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/init_cycle_b.pia
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+module A : I
+
+import B.J
+
+interface I = sig
+  let f : () -> u32
+end
+
+let n : mutable u32 = 0
+
+let setup () : unit @init = n <- B.g
+
+let f () : u32 = n
+
+(*
+// CHECK: init_cycle.pia:18:1: error: the inits of these modules wait on each other: A -> B -> A, where each needs the next initialised first; no order can run them (ADR 0033)
+*)

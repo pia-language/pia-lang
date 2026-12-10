@@ -38,10 +38,15 @@ interface Expected = sig
   let error_or : (r : result u8 u32) -> (d : u32) -> u32
     ensures (match r with | Ok _ -> result = d | Err x -> result = x)
   (** C++: operator== on std::expected: both values and equal, or both errors and equal. *)
+  (** Eq: comparing results of u8 costs at most 4 calls (ADR 0062). *)
+  let weight : (a : result u8 u32) -> usize
+    ensures result = 4
   let same : (a : result u8 u32) -> (b : result u8 u32) -> bool
     ensures result <==> (match a with
       | Ok x -> (match b with | Ok y -> x = y | Err _ -> false)
       | Err x -> (match b with | Ok _ -> false | Err y -> x = y))
+    costs calls <= 4
+    costs iterations <= 4
   (** C++: std::expected::has_value. *)
   let has_value : (r : result u32 u32) -> bool
     ensures result <==> (match r with | Ok _ -> true | Err _ -> false)
@@ -60,10 +65,15 @@ interface Expected = sig
   let error_or : (r : result u32 u32) -> (d : u32) -> u32
     ensures (match r with | Ok _ -> result = d | Err x -> result = x)
   (** C++: operator== on std::expected: both values and equal, or both errors and equal. *)
+  (** Eq: comparing results of u32 costs at most 4 calls (ADR 0062). *)
+  let weight : (a : result u32 u32) -> usize
+    ensures result = 4
   let same : (a : result u32 u32) -> (b : result u32 u32) -> bool
     ensures result <==> (match a with
       | Ok x -> (match b with | Ok y -> x = y | Err _ -> false)
       | Err x -> (match b with | Ok _ -> false | Err y -> x = y))
+    costs calls <= 4
+    costs iterations <= 4
   (** C++: std::expected::has_value. *)
   let has_value : (r : result u64 u32) -> bool
     ensures result <==> (match r with | Ok _ -> true | Err _ -> false)
@@ -82,10 +92,15 @@ interface Expected = sig
   let error_or : (r : result u64 u32) -> (d : u32) -> u32
     ensures (match r with | Ok _ -> result = d | Err x -> result = x)
   (** C++: operator== on std::expected: both values and equal, or both errors and equal. *)
+  (** Eq: comparing results of u64 costs at most 4 calls (ADR 0062). *)
+  let weight : (a : result u64 u32) -> usize
+    ensures result = 4
   let same : (a : result u64 u32) -> (b : result u64 u32) -> bool
     ensures result <==> (match a with
       | Ok x -> (match b with | Ok y -> x = y | Err _ -> false)
       | Err x -> (match b with | Ok _ -> false | Err y -> x = y))
+    costs calls <= 4
+    costs iterations <= 4
   (** C++: std::expected::has_value. *)
   let has_value : (r : result i32 u32) -> bool
     ensures result <==> (match r with | Ok _ -> true | Err _ -> false)
@@ -104,10 +119,15 @@ interface Expected = sig
   let error_or : (r : result i32 u32) -> (d : u32) -> u32
     ensures (match r with | Ok _ -> result = d | Err x -> result = x)
   (** C++: operator== on std::expected: both values and equal, or both errors and equal. *)
+  (** Eq: comparing results of i32 costs at most 4 calls (ADR 0062). *)
+  let weight : (a : result i32 u32) -> usize
+    ensures result = 4
   let same : (a : result i32 u32) -> (b : result i32 u32) -> bool
     ensures result <==> (match a with
       | Ok x -> (match b with | Ok y -> x = y | Err _ -> false)
       | Err x -> (match b with | Ok _ -> false | Err y -> x = y))
+    costs calls <= 4
+    costs iterations <= 4
   (** C++: std::expected::has_value. *)
   let has_value : (r : result i64 u32) -> bool
     ensures result <==> (match r with | Ok _ -> true | Err _ -> false)
@@ -126,15 +146,24 @@ interface Expected = sig
   let error_or : (r : result i64 u32) -> (d : u32) -> u32
     ensures (match r with | Ok _ -> result = d | Err x -> result = x)
   (** C++: operator== on std::expected: both values and equal, or both errors and equal. *)
+  (** Eq: comparing results of i64 costs at most 4 calls (ADR 0062). *)
+  let weight : (a : result i64 u32) -> usize
+    ensures result = 4
   let same : (a : result i64 u32) -> (b : result i64 u32) -> bool
     ensures result <==> (match a with
       | Ok x -> (match b with | Ok y -> x = y | Err _ -> false)
       | Err x -> (match b with | Ok _ -> false | Err y -> x = y))
+    costs calls <= 4
+    costs iterations <= 4
   (** The generic functions, over any value type t and error type e. *)
   let has_value : (t : type) -> (e : type) -> (r : result t e) -> bool
   let value_or : (t : type) -> (e : type) -> (r : result t e) -> (d : t) -> t
   let error_or : (t : type) -> (e : type) -> (r : result t e) -> (d : e) -> e
+  (** Eq: comparing with b costs one call more than comparing with its value or error (ADR 0062), saturating as the counters do. *)
+  let weight : (t : type where Pia.Core.Order.Eq t) -> (e : type where Pia.Core.Order.Eq e) -> (a : result t e) -> usize
   let same : (t : type where Pia.Core.Order.Eq t) -> (e : type where Pia.Core.Order.Eq e) -> (a : result t e) -> (b : result t e) -> bool
+    costs calls <= weight b
+    costs iterations <= weight b
 end
 
 let has_value (t : type) (e : type) (r : result t e) : bool
@@ -154,6 +183,11 @@ let error_or (t : type) (e : type) (r : result t e) (d : e) : e
 = match r with
   | Ok _ -> d
   | Err x -> x
+
+(* One call more than the value's or the error's own weight. *)
+let weight (t : type where Pia.Core.Order.Eq t) (e : type where Pia.Core.Order.Eq e) (a : result t e) : usize
+= let w = (match a with | Ok x -> weight x | Err x -> weight x) in
+  if w < 18446744073709551615 then w + 1 else w
 
 (** C++: a == b. Two values are equal when they are the same, and so are
     two errors; a value is never an error. *)
@@ -192,6 +226,8 @@ let meta result_family (t : string) : item =
      let error_or ($!r : result $t u32) ($!d : u32) : u32
        ensures (match $!r with | Ok _ -> $!result = $!d | Err $!x -> $!result = $!x)
      = error_or<$t, u32> $!r $!d
+
+     let weight ($!a : result $t u32) : usize = 4
 
      let same ($!a : result $t u32) ($!b : result $t u32) : bool
        ensures $!result <==> (match $!a with
