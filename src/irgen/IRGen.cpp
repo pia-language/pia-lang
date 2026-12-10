@@ -8303,7 +8303,13 @@ class Gen {
                            "' needs a type annotation for now");
       const Node &annot = *p.kids[0];
       if (!mentionsUnbound(*annot.kids[1], params, bound)) continue;
+      // A spec parameter's argument is specification (ADR 0058), whether
+      // it is made here to deduce a type argument or later by genCall.
+      bool savedContract = contract_;
+      if (p.flags == "spec")
+        contract_ = true;
       early[i] = genExpr(*args[i], Type());
+      contract_ = savedContract;
       if (!early[i]) return std::nullopt;
       if (!types_.unify(annot, early[i]->type, params, bound))
         return fail(*args[i], "'" + p.text + "' cannot have type " +
