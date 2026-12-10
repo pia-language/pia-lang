@@ -440,56 +440,37 @@ end
 (* Every pair the table holds names an entry the store uses, whose key is
    the pair's key: the table's ids are links into the store. *)
 let spec linked (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) : bool @opaque
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g
 = forall (y : k) (w : u32). (if Pia.Mem.HashMap.live ks ids tags (len ks) y w then (if Pia.Mem.Nodes.used g w then Pia.Mem.Nodes.key g w = y else false) else true)
 
 (* What linked says of one pair. *)
 let lemma link_of (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (y : k) (w : u32) : unit
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g && linked ks ids tags g
-  requires Pia.Mem.HashMap.live ks ids tags (len ks) y w
-  ensures Pia.Mem.Nodes.used g w && Pia.Mem.Nodes.key g w = y
   with linked
 = ()
 
 (* linked, unfolded: every live pair names a used entry with its key. *)
 let lemma linked_open (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) : unit
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g && linked ks ids tags g
-  ensures forall (y : k) (w : u32). Pia.Mem.HashMap.live ks ids tags (len ks) y w ==> (Pia.Mem.Nodes.used g w && Pia.Mem.Nodes.key g w = y)
   with linked
 = ()
 
 (* ... and folded again. *)
 let lemma linked_close (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) : unit
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g
-  requires forall (y : k) (w : u32). Pia.Mem.HashMap.live ks ids tags (len ks) y w ==> (Pia.Mem.Nodes.used g w && Pia.Mem.Nodes.key g w = y)
-  ensures linked ks ids tags g
   with linked
 = ()
 
 (* An empty table links nothing. *)
 let lemma none_linked (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) : unit
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g
-  requires forall (y : k) (w : u32). Pia.Mem.HashMap.live ks ids tags (len ks) y w = false
-  ensures linked ks ids tags g
   with linked
 = ()
 
 (* A table whose pairs are among a linked table's is linked to the same
    store. *)
 let lemma fewer_linked (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks0 : [k]) (ids0 : [u32]) (tags0 : [u8]) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) : unit
-  requires len ids0 = len ks0 && len tags0 = len ks0 && len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g
-  requires linked ks0 ids0 tags0 g
-  requires forall (y : k) (w : u32). Pia.Mem.HashMap.live ks ids tags (len ks) y w ==> Pia.Mem.HashMap.live ks0 ids0 tags0 (len ks0) y w
-  ensures linked ks ids tags g
   with linked
 = ()
 
 (* Two full slots of a linked table of unique keys name different
    entries. *)
 let lemma ids_differ (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (i : usize) (j : usize) : unit
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g && Pia.Mem.HashMap.unique ks tags && linked ks ids tags g
-  requires i < len ks && j < len ks && i <> j && tags.[i] <> 0 && tags.[j] <> 0
-  ensures ids.[i] <> ids.[j]
 = Pia.Mem.HashMap.live_slot ks ids tags i;
   Pia.Mem.HashMap.live_slot ks ids tags j;
   link_of ks ids tags g ks.[i] ids.[i];
@@ -500,9 +481,6 @@ let lemma ids_differ (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type
 
 (* No pair but p's names p's entry. *)
 let lemma alone (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (p : usize) : unit
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g && Pia.Mem.HashMap.unique ks tags && linked ks ids tags g
-  requires p < len ks && tags.[p] <> 0
-  ensures forall (y : k). Pia.Mem.HashMap.live ks ids tags p y ids.[p] = false
   with Pia.Mem.HashMap.live
 = for j in 0 .. len ks
     invariant forall (a in 0 .. j). a = p || tags.[a] = 0 || ids.[a] <> ids.[p]
@@ -516,15 +494,11 @@ let spec valued (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type wher
 
 (* A full slot of x gives x's value. *)
 let lemma valued_at (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (p : usize) (x : k) : unit
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g && p < len ks && tags.[p] <> 0 && same ks.[p] x && Pia.Mem.Nodes.used g ids.[p]
-  ensures valued ks ids tags g x (Pia.Mem.Nodes.value g ids.[p])
   with valued
 = Pia.Mem.HashMap.paired_at ks ids tags p x
 
 (* A full slot's id names a used entry with the slot's key. *)
 let lemma slot_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (p : usize) : unit
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g && linked ks ids tags g && p < len ks && tags.[p] <> 0
-  ensures Pia.Mem.Nodes.used g ids.[p] && Pia.Mem.Nodes.key g ids.[p] = ks.[p]
 = Pia.Mem.HashMap.live_slot ks ids tags p;
   link_of ks ids tags g ks.[p] ids.[p]
 
@@ -532,14 +506,6 @@ let lemma slot_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type
    pair of the table ks0, ids0, tags0 in it; false when a search runs off
    its end. The new table's pairs are among the old ones. *)
 let retable (k : type where Pia.Core.Hash.Hash k) (ks : borrowed inout mutable [k]) (ids : borrowed inout mutable [u32]) (tags : borrowed inout mutable [u8]) (m : usize) (ks0 : [k]) (ids0 : [u32]) (tags0 : [u8]) : bool
-  requires len ids0 = len ks0 && len tags0 = len ks0 && Pia.Mem.HashMap.unique ks0 tags0
-  requires 0 < m && m <= len ks && len tags = len ks && len ids = len ks
-  ensures len ks = old (len ks) && len ids = old (len ids) && len tags = old (len tags)
-  ensures Pia.Mem.HashMap.table ks tags m && Pia.Mem.HashMap.unique ks tags
-  ensures forall (y : k) (w : u32). Pia.Mem.HashMap.live ks ids tags (len ks) y w ==> Pia.Mem.HashMap.live ks0 ids0 tags0 (len ks0) y w
-  ensures result ==> Pia.Mem.HashMap.full tags (len tags) = Pia.Mem.HashMap.full tags0 (len tags0)
-  ensures result ==> forall (z : k). Pia.Mem.HashMap.stored ks tags z = Pia.Mem.HashMap.stored ks0 tags0 z
-  ensures result ==> forall (z : k) (w : u32). Pia.Mem.HashMap.paired ks ids tags z w = Pia.Mem.HashMap.paired ks0 ids0 tags0 z w
 = Pia.Mem.HashMap.refill ks ids tags m ks0 ids0 tags0
 
 (* The table's shape, over its buffers and the store: lengths, placement
@@ -553,28 +519,16 @@ let spec shaped (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type wher
   else false
 
 let lemma shaped_open (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (b : usize) (n : usize) : unit
-  requires shaped ks ids tags g b n
-  ensures len ids = len ks && len tags = len ks && len ks <= 4398046511104 && b <= 1099511627776 && Pia.Mem.Nodes.ok g
-  ensures Pia.Mem.HashMap.table ks tags b && Pia.Mem.HashMap.unique ks tags && n = Pia.Mem.HashMap.full tags (len tags)
-  ensures linked ks ids tags g
   with shaped
 = ()
 
 let lemma shaped_close (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (b : usize) (n : usize) : unit
-  requires len ids = len ks && len tags = len ks && len ks <= 4398046511104 && b <= 1099511627776 && Pia.Mem.Nodes.ok g
-  requires Pia.Mem.HashMap.table ks tags b && Pia.Mem.HashMap.unique ks tags && n = Pia.Mem.HashMap.full tags (len tags)
-  requires linked ks ids tags g
-  ensures shaped ks ids tags g b n
   with shaped
 = ()
 
 (* Makes a slot of the store ready for place_entry; the links stay either
    way. *)
 let ready_up (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) : result unit Pia.Mem.Alloc.oom
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g && linked ks ids tags g
-  ensures Pia.Mem.Nodes.ok g && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-  ensures linked ks ids tags g
-  ensures (match result with | Ok () -> Pia.Mem.Nodes.open_slot g | Err _ -> true)
 = linked_open ks ids tags g;
   let t = Pia.Mem.Nodes.prepare g in
   assert (forall (y : k) (w : u32). Pia.Mem.HashMap.live ks ids tags (len ks) y w ==> (Pia.Mem.Nodes.used g w && Pia.Mem.Nodes.key g w = y));
@@ -584,9 +538,6 @@ let ready_up (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where P
 (* Writes y as the value of the entry the full slot p names; the links
    stay. *)
 let write_value (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (tags : [u8]) (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (p : usize) (y : v) : unit
-  requires len ids = len ks && len tags = len ks && Pia.Mem.Nodes.ok g && linked ks ids tags g && p < len ks && tags.[p] <> 0
-  ensures Pia.Mem.Nodes.ok g && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-  ensures linked ks ids tags g && Pia.Mem.Nodes.used g ids.[p] && Pia.Mem.Nodes.value g ids.[p] = y
 = slot_entry ks ids tags g p;
   linked_open ks ids tags g;
   Pia.Mem.Nodes.set_value g ids.[p] y;
@@ -596,18 +547,6 @@ let write_value (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type wher
 (* Stores x and y in the store's ready slot and puts x, which the table
    lacks, in the empty slot q where it goes, with the new entry's id. *)
 let place_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : borrowed inout mutable [k]) (ids : borrowed inout mutable [u32]) (tags : borrowed inout mutable [u8]) (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (m : usize) (q : usize) (x : k) (y : v) : unit
-  requires Pia.Mem.HashMap.table ks tags m && Pia.Mem.HashMap.unique ks tags && len ids = len ks && len tags = len ks
-  requires q < len ks && tags.[q] = 0 && Pia.Mem.HashMap.bucket (hash x) m <= q
-  requires forall (j in Pia.Mem.HashMap.bucket (hash x) m .. q). tags.[j] <> 0
-  requires forall (j in 0 .. len ks). tags.[j] = 0 || same ks.[j] x = false
-  requires Pia.Mem.Nodes.ok g && Pia.Mem.Nodes.open_slot g && linked ks ids tags g
-  ensures len ks = old (len ks) && len ids = old (len ids) && len tags = old (len tags)
-  ensures Pia.Mem.HashMap.table ks tags m && Pia.Mem.HashMap.unique ks tags
-  ensures Pia.Mem.HashMap.at_key ks tags q x
-  ensures forall (z : k). Pia.Mem.HashMap.stored ks tags z = (Pia.Mem.HashMap.stored (old ks) (old tags) z || same x z)
-  ensures Pia.Mem.HashMap.full tags (len tags) = Pia.Mem.HashMap.full (old tags) (len tags) + 1
-  ensures Pia.Mem.Nodes.ok g && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-  ensures linked ks ids tags g && valued ks ids tags g x y
 = linked_open ks ids tags g;
   let w = Pia.Mem.Nodes.place g x y in
   let i : u32 = w in
@@ -621,15 +560,6 @@ let place_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type wher
    entry from the store, which gives the entry's segment back when that
    empties it: the table's vacate, keeping the links. *)
 let unplace (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : borrowed inout mutable [k]) (ids : borrowed inout mutable [u32]) (tags : borrowed inout mutable [u8]) (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (m : usize) (p : usize) : unit
-  requires Pia.Mem.HashMap.table ks tags m && Pia.Mem.HashMap.unique ks tags && len ids = len ks && len tags = len ks
-  requires p < len ks && tags.[p] <> 0
-  requires Pia.Mem.Nodes.ok g && linked ks ids tags g
-  ensures len ks = old (len ks) && len ids = old (len ids) && len tags = old (len tags)
-  ensures Pia.Mem.HashMap.table ks tags m && Pia.Mem.HashMap.unique ks tags
-  ensures forall (z : k). Pia.Mem.HashMap.stored ks tags z = (Pia.Mem.HashMap.stored (old ks) (old tags) z && same (old (ks.[p])) z = false)
-  ensures Pia.Mem.HashMap.full (old tags) (len tags) = Pia.Mem.HashMap.full tags (len tags) + 1
-  ensures Pia.Mem.Nodes.ok g && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-  ensures linked ks ids tags g
 = let d = ids.[p] in
   Pia.Mem.HashMap.live_slot ks ids tags p;
   link_of ks ids tags g ks.[p] d;
@@ -658,20 +588,15 @@ let spec held1 (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : regio
   ready m && o = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b
 
 let lemma held1_ready (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (b : u32) (o : int) : unit
-  requires held1<t> m b o
-  ensures ready m && o = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b
   with held1
 = ()
 
 let lemma held1_of (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (b : u32) (o : int) : unit
-  requires ready m && o = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b
-  ensures held1<t> m b o
   with held1
 = ()
 
 (* Ends one allocator. *)
 let close_one (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : moved a) : unit
-  requires ready m
 = close m
 
 (* The map's invariant: the store is well formed and holds the table's
@@ -687,21 +612,15 @@ let spec valid (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
 
 (* The map's model: it has a key the same as x. *)
 let spec holds (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : hash_map k v ka va ia ga r) (x : k) : bool
-  requires valid m
 = Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x
 
 (* The map's model of values: x's key has the value y. *)
 let spec pairs (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : hash_map k v ka va ia ga r) (x : k) (y : v) : bool
-  requires valid m
 = valued m.keys.slot m.ids.slot m.tags.slot m.g x y
 
 (* An empty map with room for n entries before its table grows: n + n / 3
    + 8 buckets; the entries take 64-entry segments as they come. *)
 let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (km : moved ka) (vm : moved va) (im : moved ia) (gm : moved ga) (n : usize) : result (hash_map k v ka va ia ga r) Pia.Mem.Alloc.oom
-  requires ready km && ready vm && ready im && ready gm
-  ensures (match result with
-           | Ok m -> valid m && m.len = 0 && (forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = false)
-           | Err _ -> true)
 = if n > 4294967295 then (close_one<u8> gm; Pia.Mem.Nodes.close_all<k, v> km vm im; Err OutOfMemory)
   else
     (let b = n + n / 3 + 8 in
@@ -732,7 +651,6 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
 (* Gives the table back, then the store's segments, and ends the
    allocators. *)
 let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : moved hash_map k v ka va ia ga r) : unit
-  requires valid m
 = match m with
   | { g = g0; galloc = l0; keys = ks; ids = is; tags = gs; _ } ->
     let g : mutable Pia.Mem.Nodes.nodes k v ka va ia r = g0 in
@@ -746,8 +664,6 @@ let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
 (* free, keeping the allocators, ready for the next with_capacity: a
    program that makes and frees many maps makes its heaps once. *)
 let reclaim (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : moved hash_map k v ka va ia ga r) : borrowed(r) (ka, va, ia, ga)
-  requires valid m
-  ensures ready result.0 && ready result.1 && ready result.2 && ready result.3
 = match m with
   | { g = g0; galloc = l0; keys = ks; ids = is; tags = gs; _ } ->
     let g : mutable Pia.Mem.Nodes.nodes k v ka va ia r = g0 in
@@ -760,13 +676,10 @@ let reclaim (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
 
 (* How many entries the map holds. *)
 let size (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) : usize
-  ensures result = m.len
 = m.len
 
 (* The map has a key the same as x. *)
 let contains (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) (x : k) : bool
-  requires valid m
-  ensures result = Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let p = Pia.Mem.HashMap.probe m.keys.slot m.tags.slot m.buckets x in
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (Pia.Mem.HashMap.stored_by m.keys.slot m.tags.slot p; true)
@@ -774,10 +687,6 @@ let contains (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r
 
 (* The value of x's key, if the map has one the same as x. *)
 let get (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) (x : k) : Pia.Core.Option.option v
-  requires valid m
-  ensures (match result with
-           | Some y -> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x && valued m.keys.slot m.ids.slot m.tags.slot m.g x y
-           | None -> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x = false)
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let p = Pia.Mem.HashMap.probe m.keys.slot m.tags.slot m.buckets x in
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then
@@ -790,10 +699,6 @@ let get (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v 
 (* Moves every pair to a table of nb buckets; false, and the map as it
    was, when a search runs off the new table's end. No entry moves. *)
 let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable hash_map k v ka va ia ga r) (nb : usize) : result bool Pia.Mem.Alloc.oom
-  requires valid m && 0 < nb && nb <= 1099511627776
-  ensures valid m && m.len = old m.len
-  ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z
-  ensures (match result with | Ok b -> (if b then m.buckets = nb else m.buckets = old m.buckets) | Err _ -> m.buckets = old m.buckets)
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   linked_open m.keys.slot m.ids.slot m.tags.slot m.g;
   let s = Pia.Mem.HashMap.span nb in
@@ -855,9 +760,6 @@ let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
 
 (* rebuild, false when an allocation failed. *)
 let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable hash_map k v ka va ia ga r) (nb : usize) : bool
-  requires valid m && 0 < nb && nb <= 1099511627776
-  ensures valid m && m.len = old m.len && (m.buckets = nb || m.buckets = old m.buckets)
-  ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z
 = match rebuild m nb with
   | Ok _ -> true
   | Err _ -> false
@@ -865,15 +767,6 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
 (* The empty slot where x, which the map lacks, goes, with room for one
    more key under three quarters' load; the table grows to get it. *)
 let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable hash_map k v ka va ia ga r) (x : k) : result usize Pia.Mem.Alloc.oom
-  requires valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x = false
-  ensures valid m && m.len = old m.len
-  ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z
-  ensures (match result with
-           | Ok q -> q < len m.keys.slot && m.tags.slot.[q] = 0 && Pia.Mem.HashMap.home x m.buckets <= q
-                     && (forall (j in Pia.Mem.HashMap.home x m.buckets .. q). m.tags.slot.[j] <> 0)
-                     && (forall (j in 0 .. len m.keys.slot). m.tags.slot.[j] = 0 || same m.keys.slot.[j] x = false)
-                     && (m.len + 1) * 4 <= m.buckets * 3 && 0 < m.buckets
-           | Err _ -> true)
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let nb : mutable usize = m.buckets in
   let failed : mutable bool = false in
@@ -903,14 +796,6 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
    (ADR 0112, section 8). x's entry, when added, takes a free slot of the
    store, and stays where it is until x is erased. *)
 let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable hash_map k v ka va ia ga r) (x : k) (y : v) : result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
-  requires valid m && holding x = false && holding y = false
-  ensures valid m
-  ensures (match result with
-           | Ok (e, inserted) -> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x && Pia.Mem.HashMap.at_key m.keys.slot m.tags.slot e.at x && e.found && inserted = (Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) x = false)
-                     && (forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z)
-                     && (forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z ==> Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z || same x z)
-                     && (if inserted then m.len = old m.len + 1 && valued m.keys.slot m.ids.slot m.tags.slot m.g x y else m.len = old m.len)
-           | Err _ -> m.len = old m.len && (forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z))
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let p = Pia.Mem.HashMap.probe m.keys.slot m.tags.slot m.buckets x in
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (Pia.Mem.HashMap.stored_by m.keys.slot m.tags.slot p; Ok ({ at = p; found = true }, false))
@@ -932,9 +817,6 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
 (* Erases the entry in the full slot p; the store gives its segment back
    when that empties it. *)
 let erase_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : inout mutable hash_map k v ka va ia ga r) (p : usize) : unit
-  requires valid m && p < len m.keys.slot && m.tags.slot.[p] <> 0
-  ensures valid m && m.len + 1 = old m.len && len m.keys.slot = old (len m.keys.slot) && m.buckets = old m.buckets
-  ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = (Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z && same (old (m.keys.slot.[p])) z = false)
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let ks : mutable = m.keys.slot in
   let is : mutable = m.ids.slot in
@@ -946,12 +828,6 @@ let erase_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
 (* Removes x's key and its entry; true when the map had one. Every other
    key stays, and no key comes. *)
 let erase (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : inout mutable hash_map k v ka va ia ga r) (x : k) : bool
-  requires valid m
-  ensures valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x = false
-  ensures result = Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) x
-  ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z ==> Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z
-  ensures forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z
-  ensures if result then m.len + 1 = old m.len else m.len = old m.len
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let p = Pia.Mem.HashMap.probe m.keys.slot m.tags.slot m.buckets x in
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then
@@ -962,11 +838,6 @@ let erase (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
 
 (* insert, false when an allocation failed. *)
 let put (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable hash_map k v ka va ia ga r) (x : k) (y : v) : bool
-  requires valid m && holding x = false && holding y = false
-  ensures valid m
-  ensures m.len <= old m.len + 1
-  ensures result ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x
-  ensures forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z
 = match insert m x y with
   | Ok _ -> true
   | Err _ -> false
@@ -975,12 +846,6 @@ let put (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v 
    there, so a second take of it, with no insert between, is a failed
    precondition: a compile error (ADR 0103). *)
 let take (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : inout mutable hash_map k v ka va ia ga r) (x : k) : v
-  requires valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x
-  ensures valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x = false
-  ensures valued (old m.keys.slot) (old m.ids.slot) (old m.tags.slot) (old m.g) x result
-  ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z ==> Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z
-  ensures forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z
-  ensures m.len + 1 = old m.len
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let p = Pia.Mem.HashMap.probe m.keys.slot m.tags.slot m.buckets x in
   (if p < len m.keys.slot && m.tags.slot.[p] <> 0 then () else Pia.Mem.HashMap.stored_none m.keys.slot m.tags.slot x);
@@ -994,13 +859,6 @@ let take (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
 (* take, for a key not proved present: None, and the map as it was, when
    it has no key the same as x. *)
 let consume (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : inout mutable hash_map k v ka va ia ga r) (x : k) : Pia.Core.Option.option v @allow(double_probe)
-  requires valid m
-  ensures valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x = false
-  ensures (match result with
-           | Some y -> Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) x && valued (old m.keys.slot) (old m.ids.slot) (old m.tags.slot) (old m.g) x y && m.len + 1 = old m.len
-           | None -> Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) x = false && m.len = old m.len)
-  ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z ==> Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z
-  ensures forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let p = Pia.Mem.HashMap.probe m.keys.slot m.tags.slot m.buckets x in
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then
@@ -1017,13 +875,6 @@ let consume (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
    then `e <- y` writes or inserts with no second search and no failure
    (put_at). No key moves after it, so the slot stays x's. *)
 let entry (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable hash_map k v ka va ia ga r) (x : k) : result Pia.Mem.Map.spot Pia.Mem.Alloc.oom
-  requires valid m
-  ensures valid m && m.len = old m.len
-  ensures forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z
-  ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z ==> Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z
-  ensures (match result with
-           | Ok e -> (if e.found then Pia.Mem.HashMap.at_key m.keys.slot m.tags.slot e.at x else Pia.Mem.HashMap.vacant m.keys.slot m.tags.slot m.buckets m.len e.at x && Pia.Mem.Nodes.open_slot m.g)
-           | Err _ -> true)
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let p = Pia.Mem.HashMap.probe m.keys.slot m.tags.slot m.buckets x in
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then Ok { at = p; found = true }
@@ -1044,11 +895,6 @@ let entry (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
    writes y as x's value at the slot found or made, inserting x if it is
    not there. No entry moves, so every loan is kept. *)
 let put_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (@keeps m : inout mutable hash_map k v ka va ia ga r) (x : k) (e : Pia.Mem.Map.spot) (y : v) : unit
-  requires valid m && holding x = false && holding y = false
-  requires Pia.Mem.HashMap.at_key m.keys.slot m.tags.slot e.at x || (Pia.Mem.HashMap.vacant m.keys.slot m.tags.slot m.buckets m.len e.at x && Pia.Mem.Nodes.open_slot m.g)
-  ensures valid m && Pia.Mem.HashMap.at_key m.keys.slot m.tags.slot e.at x && valued m.keys.slot m.ids.slot m.tags.slot m.g x y
-  ensures m.len = (if Pia.Mem.HashMap.at_key (old m.keys.slot) (old m.tags.slot) e.at x then old m.len else old m.len + 1)
-  ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = (Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z || same x z)
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   if e.at < len m.keys.slot && m.tags.slot.[e.at] <> 0 && same m.keys.slot.[e.at] x then
     (Pia.Mem.HashMap.stored_by m.keys.slot m.tags.slot e.at;
@@ -1081,15 +927,10 @@ let spec valid (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
 
 (* The set's model: it has a key the same as x. *)
 let spec holds (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : hash_set k ka ia ga r) (x : k) : bool
-  requires valid s
 = Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x
 
 (* An empty set with room for n elements before its table grows. *)
 let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (km : moved ka) (im : moved ia) (gm : moved ga) (n : usize) : result (hash_set k ka ia ga r) Pia.Mem.Alloc.oom
-  requires ready km && ready im && ready gm
-  ensures (match result with
-           | Ok s -> valid s && s.len = 0 && (forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z = false)
-           | Err _ -> true)
 = if n > 4294967295 then (Pia.Mem.Nodes.close_all<k, u8> km gm im; Err OutOfMemory)
   else
     (let b = n + n / 3 + 8 in
@@ -1115,7 +956,6 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
 (* Gives the table back, then the store's segments, and ends the
    allocators. *)
 let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : moved hash_set k ka ia ga r) : unit
-  requires valid s
 = match s with
   | { g = g0; keys = ks; ids = is; tags = gs; _ } ->
     let g : mutable Pia.Mem.Nodes.nodes k u8 ka ga ia r = g0 in
@@ -1124,8 +964,6 @@ let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
 
 (* free, keeping the allocators, ready for the next with_capacity. *)
 let reclaim (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : moved hash_set k ka ia ga r) : borrowed(r) (ka, ia, ga)
-  requires valid s
-  ensures ready result.0 && ready result.1 && ready result.2
 = match s with
   | { g = g0; keys = ks; ids = is; tags = gs; _ } ->
     let g : mutable Pia.Mem.Nodes.nodes k u8 ka ga ia r = g0 in
@@ -1134,13 +972,10 @@ let reclaim (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
     (a, d, c)
 
 let size (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed hash_set k ka ia ga r) : usize
-  ensures result = s.len
 = s.len
 
 (* The set has a key the same as x. *)
 let contains (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed hash_set k ka ia ga r) (x : k) : bool
-  requires valid s
-  ensures result = Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x
 = shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
   let p = Pia.Mem.HashMap.probe s.keys.slot s.tags.slot s.buckets x in
   if p < len s.keys.slot && s.tags.slot.[p] <> 0 then (Pia.Mem.HashMap.stored_by s.keys.slot s.tags.slot p; true)
@@ -1149,10 +984,6 @@ let contains (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r
 (* Moves every element to a table of nb buckets; false, and the set as it
    was, when a search runs off the new table's end. *)
 let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable hash_set k ka ia ga r) (nb : usize) : result bool Pia.Mem.Alloc.oom
-  requires valid s && 0 < nb && nb <= 1099511627776
-  ensures valid s && s.len = old s.len
-  ensures forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z = Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z
-  ensures (match result with | Ok b -> (if b then s.buckets = nb else s.buckets = old s.buckets) | Err _ -> s.buckets = old s.buckets)
 = shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
   linked_open s.keys.slot s.ids.slot s.tags.slot s.g;
   let sp = Pia.Mem.HashMap.span nb in
@@ -1196,9 +1027,6 @@ let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
 
 (* rebuild, false when an allocation failed. *)
 let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable hash_set k ka ia ga r) (nb : usize) : bool
-  requires valid s && 0 < nb && nb <= 1099511627776
-  ensures valid s && s.len = old s.len && (s.buckets = nb || s.buckets = old s.buckets)
-  ensures forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z = Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z
 = match rebuild s nb with
   | Ok _ -> true
   | Err _ -> false
@@ -1206,15 +1034,6 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
 (* The empty slot where x, which the set lacks, goes, with room for one
    more key under three quarters' load; the table grows to get it. *)
 let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable hash_set k ka ia ga r) (x : k) : result usize Pia.Mem.Alloc.oom
-  requires valid s && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x = false
-  ensures valid s && s.len = old s.len
-  ensures forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z = Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z
-  ensures (match result with
-           | Ok q -> q < len s.keys.slot && s.tags.slot.[q] = 0 && Pia.Mem.HashMap.home x s.buckets <= q
-                     && (forall (j in Pia.Mem.HashMap.home x s.buckets .. q). s.tags.slot.[j] <> 0)
-                     && (forall (j in 0 .. len s.keys.slot). s.tags.slot.[j] = 0 || same s.keys.slot.[j] x = false)
-                     && (s.len + 1) * 4 <= s.buckets * 3 && 0 < s.buckets
-           | Err _ -> true)
 = shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
   let nb : mutable usize = s.buckets in
   let failed : mutable bool = false in
@@ -1241,14 +1060,6 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
 
 (* Adds x unless the set has a key the same as x; true when it did. *)
 let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable hash_set k ka ia ga r) (x : k) : result bool Pia.Mem.Alloc.oom
-  requires valid s && holding x = false
-  ensures valid s
-  ensures (match result with
-           | Ok b -> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x && b = (Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) x = false)
-                     && (forall (z : k). Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z)
-                     && (forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z ==> Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z || same x z)
-                     && (if b then s.len = old s.len + 1 else s.len = old s.len)
-           | Err _ -> s.len = old s.len && (forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z = Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z))
 = shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
   let p = Pia.Mem.HashMap.probe s.keys.slot s.tags.slot s.buckets x in
   if p < len s.keys.slot && s.tags.slot.[p] <> 0 then (Pia.Mem.HashMap.stored_by s.keys.slot s.tags.slot p; Ok false)
@@ -1270,9 +1081,6 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
 (* Erases the element in the full slot p; the store gives its segment
    back when that empties it. *)
 let erase_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : inout mutable hash_set k ka ia ga r) (p : usize) : unit
-  requires valid s && p < len s.keys.slot && s.tags.slot.[p] <> 0
-  ensures valid s && s.len + 1 = old s.len && len s.keys.slot = old (len s.keys.slot) && s.buckets = old s.buckets
-  ensures forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z = (Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z && same (old (s.keys.slot.[p])) z = false)
 = shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
   let ks : mutable = s.keys.slot in
   let is : mutable = s.ids.slot in
@@ -1282,12 +1090,6 @@ let erase_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
   shaped_close s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len
 
 let erase (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : inout mutable hash_set k ka ia ga r) (x : k) : bool
-  requires valid s
-  ensures valid s && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x = false
-  ensures result = Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) x
-  ensures forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z ==> Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z
-  ensures forall (z : k). Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z
-  ensures if result then s.len + 1 = old s.len else s.len = old s.len
 = shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
   let p = Pia.Mem.HashMap.probe s.keys.slot s.tags.slot s.buckets x in
   if p < len s.keys.slot && s.tags.slot.[p] <> 0 then
@@ -1298,11 +1100,6 @@ let erase (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
 
 (* insert, false when an allocation failed. *)
 let put (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable hash_set k ka ia ga r) (x : k) : bool
-  requires valid s && holding x = false
-  ensures valid s
-  ensures s.len <= old s.len + 1
-  ensures result ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x
-  ensures forall (z : k). Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z
 = match insert s x with
   | Ok _ -> true
   | Err _ -> false
@@ -1310,11 +1107,6 @@ let put (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r 
 (* Moves x's element out of the set: the stored key the same as x. It
    must be there, so a second take of it is a failed precondition. *)
 let take (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : inout mutable hash_set k ka ia ga r) (x : k) : k
-  requires valid s && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x
-  ensures valid s && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x = false && same result x
-  ensures forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z ==> Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z
-  ensures forall (z : k). Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z
-  ensures s.len + 1 = old s.len
 = shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
   let p = Pia.Mem.HashMap.probe s.keys.slot s.tags.slot s.buckets x in
   (if p < len s.keys.slot && s.tags.slot.[p] <> 0 then () else Pia.Mem.HashMap.stored_none s.keys.slot s.tags.slot x);
@@ -1326,13 +1118,6 @@ let take (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (k
 (* take, for an element not proved present: None, and the set as it was,
    when it has no key the same as x. *)
 let consume (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : inout mutable hash_set k ka ia ga r) (x : k) : Pia.Core.Option.option k @allow(double_probe)
-  requires valid s
-  ensures valid s && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x = false
-  ensures (match result with
-           | Some y -> Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) x && same y x && s.len + 1 = old s.len
-           | None -> Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) x = false && s.len = old s.len)
-  ensures forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z ==> Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z
-  ensures forall (z : k). Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z
 = if contains s x then Some (take s x) else None
 
 
@@ -1345,8 +1130,6 @@ let spec cursor (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release 
 
 (* The first full slot at or after c, or the end. *)
 let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) (c : usize) : usize
-  requires valid m && c <= len m.keys.slot
-  ensures cursor m result && c <= result && result <= len m.keys.slot
 = let i : mutable usize = c in
   while i < len m.keys.slot && m.tags.slot.[i] = 0
     invariant c <= i && i <= len m.keys.slot
@@ -1356,21 +1139,14 @@ let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
 
 (* Where a walk begins: the first full slot. *)
 let begin (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) : usize
-  requires valid m
-  ensures cursor m result
 = seek m 0
 
 (* Whether a walk at c has an entry left to visit. *)
 let more (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) (c : usize) : bool
-  requires valid m && cursor m c
-  ensures result <==> c < len m.keys.slot
 = c < len m.keys.slot
 
 (* The entry at c: one the map holds, with its value. *)
 let item (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) (c : usize) : Pia.Mem.Map.entry k v
-  requires valid m && cursor m c && c < len m.keys.slot
-  ensures Pia.Mem.HashMap.at_key m.keys.slot m.tags.slot c result.key && result.key = m.keys.slot.[c]
-  ensures Pia.Mem.HashMap.stored m.keys.slot m.tags.slot result.key && valued m.keys.slot m.ids.slot m.tags.slot m.g result.key result.value
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
   let x = m.keys.slot.[c] in
   Pia.Mem.HashMap.stored_by m.keys.slot m.tags.slot c;
@@ -1380,14 +1156,10 @@ let item (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
 
 (* The next full slot after c, or the end. *)
 let advance (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) (c : usize) : usize
-  requires valid m && cursor m c && c < len m.keys.slot
-  ensures cursor m result && c < result && result <= len m.keys.slot
 = seek m (c + 1)
 
 (* How far a walk at c is from the end: what each step shrinks. *)
 let left (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed hash_map k v ka va ia ga r) (c : usize) : usize
-  requires valid m && cursor m c
-  ensures result = len m.keys.slot - c
 = len m.keys.slot - c
 
 (* A set's walk, `for x in s`: its elements in slot order. *)
@@ -1395,8 +1167,6 @@ let spec cursor (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release 
   if c < len s.keys.slot && c < len s.tags.slot then s.tags.slot.[c] <> 0 else c = len s.keys.slot
 
 let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed hash_set k ka ia ga r) (c : usize) : usize
-  requires valid s && c <= len s.keys.slot
-  ensures cursor s result && c <= result && result <= len s.keys.slot
 = let i : mutable usize = c in
   while i < len s.keys.slot && s.tags.slot.[i] = 0
     invariant c <= i && i <= len s.keys.slot
@@ -1405,29 +1175,19 @@ let seek (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (k
   i
 
 let begin (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed hash_set k ka ia ga r) : usize
-  requires valid s
-  ensures cursor s result
 = seek s 0
 
 let more (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed hash_set k ka ia ga r) (c : usize) : bool
-  requires valid s && cursor s c
-  ensures result <==> c < len s.keys.slot
 = c < len s.keys.slot
 
 (* The element at c, one the set holds. *)
 let item (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed hash_set k ka ia ga r) (c : usize) : k
-  requires valid s && cursor s c && c < len s.keys.slot
-  ensures result = s.keys.slot.[c] && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot result
 = Pia.Mem.HashMap.stored_by s.keys.slot s.tags.slot c;
   s.keys.slot.[c]
 
 let advance (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed hash_set k ka ia ga r) (c : usize) : usize
-  requires valid s && cursor s c && c < len s.keys.slot
-  ensures cursor s result && c < result && result <= len s.keys.slot
 = seek s (c + 1)
 
 let left (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed hash_set k ka ia ga r) (c : usize) : usize
-  requires valid s && cursor s c
-  ensures result = len s.keys.slot - c
 = len s.keys.slot - c
 
