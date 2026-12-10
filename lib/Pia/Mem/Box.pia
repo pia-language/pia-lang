@@ -67,7 +67,7 @@ let spec full (t : type) (b : box t) : bool = b.state = 1
 
 let make (t : type) (r : region) (a : type where Pia.Mem.Alloc.Allocator a t r) (m : inout mutable a) (v : moved t) : result (box t r) Pia.Mem.Alloc.oom
   ensures (match result with | Ok b -> ok b && full b && b.slot.[0] = v | Err _ -> true)
-= let s = alloc m 1? in
+= let s : mutable = alloc m 1? in
   s.[0] <- v;
   Ok { slot = s; state = 1 }
 
@@ -79,7 +79,7 @@ let get (t : type) (r : region) (b : borrowed box t r) : t
 let set (t : type) (r : region) (b : inout mutable box t r) (v : t) : unit
   requires ok b && full b
   ensures ok b && full b && b.slot.[0] = v
-= (let s = b.slot in s.[0] <- v)
+= (let s : mutable = b.slot in s.[0] <- v)
 
 let release (t : type) (r : region) (b : inout mutable box t r) : t
   requires ok b && full b
@@ -89,7 +89,7 @@ let release (t : type) (r : region) (b : inout mutable box t r) : t
 let fill (t : type) (r : region) (b : inout mutable box t r) (v : moved t) : unit
   requires ok b && full b = false
   ensures ok b && full b && b.slot.[0] = v
-= (let s = b.slot in s.[0] <- v; b.state <- 1)
+= (let s : mutable = b.slot in s.[0] <- v; b.state <- 1)
 
 (* Reading the slot's value moves it out (ADR 0048, section 6), and it is
    dropped at the end of the body. *)

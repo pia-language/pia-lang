@@ -31,7 +31,7 @@ let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (
   ensures (match result with
            | Ok b -> ok b && full b && b.slot.[0] = v
            | Err _ -> true)
-= let s = alloc m 1? in
+= let s : mutable = alloc m 1? in
   s.[0] <- v;
   Ok { slot = s; state = 1 }
 
@@ -70,8 +70,8 @@ let grow (t : type) (r : region) (s : region) (m : inout mutable bump (box t r) 
   ensures (match result with
            | Ok () -> v.len < len v.buf
            | Err _ -> true)
-= let nb = alloc m (2 * len v.buf + 1)? in
-  let old_buf = v.buf in
+= let nb : mutable = alloc m (2 * len v.buf + 1)? in
+  let old_buf : mutable = v.buf in
   for i in 0 .. v.len
     invariant len nb = 2 * len old_buf + 1 && v.len <= len old_buf
     invariant forall (j in 0 .. len nb). (if j < i then ok nb.[j] && full nb.[j] && nb.[j].slot.[0] = old (v.buf.[j].slot.[0]) else len nb.[j].slot = 0)

@@ -5559,6 +5559,7 @@ class Gen {
     auto letIn = [&](const std::string &name, syntax::SourceLoc l,
                      syntax::NodePtr value, syntax::NodePtr body) {
       auto let = syntax::makeNode(NodeKind::LetIn, l, name);
+      madeLets_.insert(let.get());
       let->add(syntax::makeNode(NodeKind::Params, l));
       let->add(syntax::makeNode(NodeKind::None, l));
       let->add(syntax::makeNode(NodeKind::Contracts, l));
@@ -5775,6 +5776,7 @@ class Gen {
         addTails(*body);
       for (auto it = shape.binds.rbegin(); it != shape.binds.rend(); ++it) {
         auto let = syntax::makeNode(NodeKind::LetIn, it->at, it->name);
+        madeLets_.insert(let.get());
         if (isRef(*it) && root)
           refLets_[let.get()] = {root, full(*it), it->mode, n.kids[0].get()};
         let->add(syntax::makeNode(NodeKind::Params, it->at));
@@ -6067,6 +6069,7 @@ class Gen {
         rest = std::move(seq);
       }
       auto let = syntax::makeNode(NodeKind::LetIn, at, value);
+      madeLets_.insert(let.get());
       let->add(syntax::makeNode(NodeKind::Params, at));
       let->add(syntax::makeNode(NodeKind::None, at));
       let->add(syntax::makeNode(NodeKind::Contracts, at));
@@ -16494,7 +16497,9 @@ class Gen {
       BindingPtr own = arg.kind == NodeKind::Name && arg.flags.empty()
                            ? lookup(arg.text)
                            : nullptr;
-      if (own && !own->isParam && !own->isMutable && !own->lenders.empty() &&
+      // A `mutable` one too, which a fill needs (#1166): once moved, it is
+      // not read again, so the view is the only way to its bytes.
+      if (own && !own->isParam && !own->lenders.empty() &&
           llvm::all_of(own->lenders,
                        [](const BindingPtr &x) { return x && x->region; })) {
         if (own->loopDepth < loopDepth_)
@@ -17788,6 +17793,7 @@ class Gen {
       loopAnnots->add(std::move(dec));
     }
     syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+    madeLets_.insert(let.get());
     let->loc = pattern.loc;
     let->add(syntax::makeNode(NodeKind::Params, at));
     let->add(syntax::makeNode(NodeKind::None, at));
@@ -20460,6 +20466,7 @@ class Gen {
       auto letIn = [&](const std::string &name, NodePtr annot, NodePtr value,
                        NodePtr body) {
         auto let = syntax::makeNode(NodeKind::LetIn, at, name);
+        madeLets_.insert(let.get());
         let->add(syntax::makeNode(NodeKind::Params, at));
         let->add(annot ? std::move(annot)
                        : syntax::makeNode(NodeKind::None, at));
@@ -20772,6 +20779,17 @@ class Gen {
     if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
         ret.kids[0]->kind == NodeKind::Annot) {
       modifiers = ret.kids[0]->kids[0]->text;
+    }
+    // `let x : mutable = e` deduces its type from `e`, as a plain `let`
+    // does (#453).
+    bool deduced = ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+                   ret.kids[0]->kind == NodeKind::Annot &&
+                   ret.kids[0]->kids[1]->kind == NodeKind::None;
+    if (deduced && ret.kids.size() > 1 && !ret.kids[1]->kids.empty())
+      return fail(*ret.kids[1]->kids[0],
+                  "attributes on a local 'let' are not supported yet");
+    if (!deduced && ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+        ret.kids[0]->kind == NodeKind::Annot) {
       declared = types_.resolveAnnot(*ret.kids[0]);
       if (!declared) return std::nullopt;
       if (!contract_ && !ghost_ && !isSpecLet)
@@ -20930,6 +20948,13 @@ class Gen {
          valueNode.kind == NodeKind::Field) &&
         writableArgument(valueNode))
       b->writable = true;
+    // A slice local is written, directly or through a call, only when it
+    // is declared `mutable`: `let a : mutable = m` (Dean, #1166). A
+    // pattern's binder, which no `let` declares, and a `let` irgen makes
+    // keep the writability of what they bind.
+    if (mlir::isa<SliceType>(v->type) && !madeLets_.count(&n) &&
+        !sema::hasModifier(modifiers, "mutable"))
+      b->writable = false;
     b->closure = valueNode.kind == NodeKind::Lambda;
     // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2) is a
     // loan of its source and of each part on the way to its element, and
@@ -21154,6 +21179,9 @@ class Gen {
   std::map<std::string, BindingPtr> regionBindings_;  // per function
   std::set<const void *> lentTypes_;  // the types borrowed results borrow
   std::set<const Node *> writable_;    // borrowed buffers that may be written
+  // The `let`s irgen makes, for a pattern's binders and the like, which
+  // need no `mutable` to be written through (#1166).
+  std::set<const Node *> madeLets_;
   // `let r = m.[k]`'s value, which lends the ref itself (ADR 0103).
   const Node *refLet_ = nullptr;
   unsigned walkCount_ = 0;

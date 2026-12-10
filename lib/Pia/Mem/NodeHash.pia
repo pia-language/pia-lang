@@ -920,9 +920,9 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
      match ready_up m.keys.slot m.ids.slot m.tags.slot m.g with
      | Err e -> (shaped_close m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len; Err e)
      | Ok () ->
-       let ks = m.keys.slot in
-       let is = m.ids.slot in
-       let gs = m.tags.slot in
+       let ks : mutable = m.keys.slot in
+       let is : mutable = m.ids.slot in
+       let gs : mutable = m.tags.slot in
        place_entry ks is gs m.g m.buckets q x y;
        m.len <- m.len + 1;
        shaped_close m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
@@ -935,9 +935,9 @@ let erase_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
   ensures valid m && m.len + 1 = old m.len && len m.keys.slot = old (len m.keys.slot) && m.buckets = old m.buckets
   ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = (Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z && same (old (m.keys.slot.[p])) z = false)
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
-  let ks = m.keys.slot in
-  let is = m.ids.slot in
-  let gs = m.tags.slot in
+  let ks : mutable = m.keys.slot in
+  let is : mutable = m.ids.slot in
+  let gs : mutable = m.tags.slot in
   unplace ks is gs m.g m.buckets p;
   m.len <- m.len - 1;
   shaped_close m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len
@@ -1056,9 +1056,9 @@ let put_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
      valued_at m.keys.slot m.ids.slot m.tags.slot m.g e.at x;
      shaped_close m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len)
   else
-    (let ks = m.keys.slot in
-     let is = m.ids.slot in
-     let gs = m.tags.slot in
+    (let ks : mutable = m.keys.slot in
+     let is : mutable = m.ids.slot in
+     let gs : mutable = m.tags.slot in
      place_entry ks is gs m.g m.buckets e.at x y;
      m.len <- m.len + 1;
      shaped_close m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len)
@@ -1258,9 +1258,9 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
      match ready_up s.keys.slot s.ids.slot s.tags.slot s.g with
      | Err e -> (shaped_close s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len; Err e)
      | Ok () ->
-       let ks = s.keys.slot in
-       let is = s.ids.slot in
-       let gs = s.tags.slot in
+       let ks : mutable = s.keys.slot in
+       let is : mutable = s.ids.slot in
+       let gs : mutable = s.tags.slot in
        place_entry ks is gs s.g s.buckets q x 0;
        s.len <- s.len + 1;
        shaped_close s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
@@ -1273,9 +1273,9 @@ let erase_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
   ensures valid s && s.len + 1 = old s.len && len s.keys.slot = old (len s.keys.slot) && s.buckets = old s.buckets
   ensures forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z = (Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z && same (old (s.keys.slot.[p])) z = false)
 = shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
-  let ks = s.keys.slot in
-  let is = s.ids.slot in
-  let gs = s.tags.slot in
+  let ks : mutable = s.keys.slot in
+  let is : mutable = s.ids.slot in
+  let gs : mutable = s.tags.slot in
   unplace ks is gs s.g s.buckets p;
   s.len <- s.len - 1;
   shaped_close s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len

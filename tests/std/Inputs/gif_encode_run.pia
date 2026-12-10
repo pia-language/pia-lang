@@ -47,10 +47,10 @@ let encodes_to (w : u16) (h : u16) (pal : [u8]) (frames : [u8]) (nf : u16) (dela
       let bound = X.size_bound w' h' nf in
       if bound > 65536 then false
       else (
-        let rect = m.[0 .. fs] in
-        let lz = m.[8192 .. 8192 + 3 * fs + 5] in
-        let hash = m.[40960 .. 81920] in
-        let dst = m.[81920 .. 81920 + bound] in
+        let rect : mutable = m.[0 .. fs] in
+        let lz : mutable = m.[8192 .. 8192 + 3 * fs + 5] in
+        let hash : mutable = m.[40960 .. 81920] in
+        let dst : mutable = m.[81920 .. 81920 + bound] in
         match X.encode_animation w' h' pal frames nf delay loops dst rect lz hash with
         | Ok n -> n <= bound && same (m.[81920 .. 81920 + n]) expect
         | Err _ -> false)))
@@ -63,12 +63,12 @@ let frame_ok (s : [u8]) (i : D.gif_info) (k : usize) (frames : [u8]) (base : usi
   let c4 : usize = i.w * i.h * 4 in
   if sz > 8192 || c4 > 32768 || len s > 65536 || base > len frames || len frames - base < sz then false
   else (
-    let canvas = m.[0 .. c4] in
-    let save = m.[32768 .. 32768 + c4] in
-    let idx = m.[65536 .. 65536 + sz] in
-    let data = m.[73728 .. 73728 + len s] in
-    let t = m.[139264 .. 151552] in
-    let cmap = m.[151552 .. 152320] in
+    let canvas : mutable = m.[0 .. c4] in
+    let save : mutable = m.[32768 .. 32768 + c4] in
+    let idx : mutable = m.[65536 .. 65536 + sz] in
+    let data : mutable = m.[73728 .. 73728 + len s] in
+    let t : mutable = m.[139264 .. 151552] in
+    let cmap : mutable = m.[151552 .. 152320] in
     match D.decode_frame s i k canvas save idx data t cmap with
     | Ok f -> (
         let bad : mutable bool = false in

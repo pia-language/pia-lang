@@ -13,7 +13,7 @@
 *)
 
 (* A function that casts lends the view from its bytes. *)
-let words (b : borrowed inout mutable [u8]) : borrowed(b) out mutable [u32]
+let words (@keeps b : borrowed inout mutable [u8]) : borrowed(b) out mutable [u32]
   requires len b % 4 = 0
   ensures len result = len b / 4 || len result = 0
 = cast b
@@ -21,7 +21,7 @@ let words (b : borrowed inout mutable [u8]) : borrowed(b) out mutable [u32]
 (* The bytes of 3 words, written as one word each, summed. *)
 let sum3 (b : inout mutable [u8]) : u64
   requires len b = 12
-= let w = words b in
+= let w : mutable = words b in
   if len w = 3 then
     (for i in 0 .. 3 do w.[i] <- 7 done;
      let t : mutable u64 = 0 in
@@ -50,7 +50,7 @@ let bytes_of (w : inout mutable [u32]) : usize
 (* Floats too. *)
 let halves (b : inout mutable [u8]) : f64
   requires len b = 16
-= let d : [f64] = cast b in
+= let d : mutable [f64] = cast b in
   if len d = 2 then (d.[0] <- 0.5; d.[0]) else 0.0
 
 (* CHECK: cast.pia:[[@LINE+6]]:51: failed: the assertion holds
@@ -58,14 +58,14 @@ let halves (b : inout mutable [u8]) : f64
 let stale (b : inout mutable [u8]) : u8
   requires len b = 8
 = let y = b.[0] in
-  let w : [u32] = cast b in
+  let w : mutable [u32] = cast b in
   if len w = 2 then (w.[0] <- 7; let x = b.[0] in assert (x = y); x) else 0
 
 (* CHECK: cast.pia:[[@LINE+5]]:63: failed: the assertion holds
 *)
 let stale_bytes (b : inout mutable [u8]) : u32
   requires len b = 8
-= let w : [u32] = cast b in
+= let w : mutable [u32] = cast b in
   if len w = 2 then (w.[0] <- 7; b.[0] <- 1; let x = w.[0] in assert (x = 7); x) else 0
 
 (* CHECK: cast.pia:[[@LINE+4]]:19: failed: the slice is a whole number of 'u32' (4 bytes each)

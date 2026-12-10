@@ -23,7 +23,7 @@ let set (xs : inout [cell]) : unit
 let through (xs : inout [cell]) : u16
   requires len xs > 0 && len xs.[0].slot > 0
   ensures result = 9
-= (let s = xs.[0].slot in s.[0] <- 9; xs.[0].slot.[0])
+= (let s : mutable = xs.[0].slot in s.[0] <- 9; xs.[0].slot.[0])
 
 (* Wrong: the write went to element 0. *)
 let wrong (xs : inout [cell]) : unit
@@ -42,10 +42,10 @@ let unchecked (xs : borrowed [[u16]]) : u16
 // CHECK: slice_buffers.pia:20:3: proved: the index is within bounds [presburger]
 // CHECK: slice_buffers.pia:20:3: proved: the index is within bounds [presburger]
 // CHECK: slice_buffers.pia:19:3: proved: the postcondition holds [smt]
-// CHECK: slice_buffers.pia:26:12: proved: the index is within bounds [presburger]
-// CHECK: slice_buffers.pia:26:27: proved: the index is within bounds [presburger]
-// CHECK: slice_buffers.pia:26:39: proved: the index is within bounds [presburger]
-// CHECK: slice_buffers.pia:26:39: proved: the index is within bounds [presburger]
+// CHECK: slice_buffers.pia:26:22: proved: the index is within bounds [presburger]
+// CHECK: slice_buffers.pia:26:37: proved: the index is within bounds [presburger]
+// CHECK: slice_buffers.pia:26:49: proved: the index is within bounds [presburger]
+// CHECK: slice_buffers.pia:26:49: proved: the index is within bounds [presburger]
 // CHECK: slice_buffers.pia:25:3: proved: the postcondition holds [smt]
 // CHECK: slice_buffers.pia:32:3: proved: the index is within bounds [presburger]
 // CHECK: slice_buffers.pia:32:3: proved: the index is within bounds [presburger]

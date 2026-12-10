@@ -1,0 +1,40 @@
+(* Migration rule slice-locals-mutable (#1166, piac 0.1.0+1123): before
+   it, a slice local bound to a writable buffer could be written, directly
+   or by a call, without `mutable`; since, it is declared `mutable`, as
+   `let a : mutable = m`. `piac migrate` adds `mutable` to each local that
+   is written by index, or passed by name to an `inout` or `out` buffer
+   parameter of a function in the same file, which keeps the meaning. A
+   local that is only read is left alone. The result proves.
+// RUN: cp %s %t/old.pia
+// RUN: not piac migrate --check %t/old.pia | FileCheck %s
+// RUN: not piac --emit=mlir --no-lint %t/old.pia 2>&1 | FileCheck %s --check-prefix=REJECTED
+// RUN: piac migrate %t/old.pia
+// RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: piac --verify --no-lint %t/old.pia | FileCheck %s --check-prefix=PROVED
+// RUN: piac migrate --from=0.1.0+1123 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+*)
+
+let fill (x : inout mutable [u64]) : unit
+  requires len x = 8
+  ensures forall (i in 0 .. 8). x.[i] = 7
+= for i in 0 .. 8
+    invariant forall (j in 0 .. i). x.[j] = 7
+  do x.[i] <- 7 done
+
+let first (m : inout mutable [u64]) : u64
+  requires len m = 16
+= let a = m in
+  a.[1] <- 1;
+  let b : [u64] = m.[8 .. 16] in
+  fill b;
+  let c = m.[0 .. 8] in
+  c.[0]
+
+(* Expected: 'a' and 'b', not 'c', which is only read.
+// CHECK: old.pia:26:3: [slice-locals-mutable] 'a' is written, so it is declared 'mutable', since #1166 (piac migrate rewrites it)
+// CHECK: old.pia:28:3: [slice-locals-mutable] 'b' is written
+// CHECK-NOT: old.pia:{{.*}}'c'
+// REJECTED: error: cannot write to 'a': declare the local 'mutable'
+// NONE-NOT: {{.}}
+// PROVED: 0 failed
+*)

@@ -35,7 +35,7 @@ let push (t : type) (r : region) (a : type where Allocator a t r) (v : inout mut
     (let cap = len v.buf in
      if cap > 1000000 then Err OutOfMemory
      else
-       (let nb = alloc v.alloc (2 * cap + 1)? in
+       (let nb : mutable = alloc v.alloc (2 * cap + 1)? in
         let old_buf = v.buf in
         for i in 0 .. v.len do nb.[i] <- old_buf.[i] done;
         nb.[v.len] <- x;
@@ -43,7 +43,7 @@ let push (t : type) (r : region) (a : type where Allocator a t r) (v : inout mut
         v.len <- v.len + 1;
         Ok ()))
   else
-    (let b = v.buf in
+    (let b : mutable = v.buf in
      b.[v.len] <- x;
      v.len <- v.len + 1;
      Ok ())

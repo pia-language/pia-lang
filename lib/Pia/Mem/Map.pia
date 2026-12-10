@@ -851,9 +851,9 @@ let put (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (v 
   let p = lower m.keys.slot n x in
   (if p < n && less x m.keys.slot.[p] = false then has_at m.keys.slot n p x else ());
   beyond m.keys.slot n p x;
-  let ks = m.keys.slot in
+  let ks : mutable = m.keys.slot in
   let q = insert_at ks n x in
-  let vs = m.vals.slot in
+  let vs : mutable = m.vals.slot in
   shift_up vs q n;
   vs.[q] <- y;
   inert_up<k> (old m.keys.slot) ks n q;
@@ -924,9 +924,9 @@ let erase (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (
      nb_def m.keys.slot;
      (if p + 1 < n then assert (nb m.keys.slot p) else ());
      beyond m.keys.slot n (p + 1) x;
-     let ks = m.keys.slot in
+     let ks : mutable = m.keys.slot in
      erase_at ks n p;
-     let vs = m.vals.slot in
+     let vs : mutable = m.vals.slot in
      shift_down vs p n;
      inert_down<k> (old m.keys.slot) ks n p;
      inert_down<v> (old m.vals.slot) vs n p;
@@ -1000,8 +1000,8 @@ let load (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (v
   requires forall (j in 0 .. len xs). holding xs.[j].key = false && holding xs.[j].value = false
   ensures valid m && m.len = len xs
   ensures forall (i in 0 .. len xs). has m.keys.slot m.len xs.[i].key && maps m.keys.slot m.vals.slot m.len xs.[i].key xs.[i].value
-= let ks = m.keys.slot in
-  let vs = m.vals.slot in
+= let ks : mutable = m.keys.slot in
+  let vs : mutable = m.vals.slot in
   for i in 0 .. len xs
     invariant len ks = len xs && len vs = len xs
     invariant forall (j in 0 .. i). ks.[j] = xs.[j].key && vs.[j] = xs.[j].value
@@ -1197,7 +1197,7 @@ let put (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r 
   let p = lower s.keys.slot n x in
   (if p < n && less x s.keys.slot.[p] = false then has_at s.keys.slot n p x else ());
   beyond s.keys.slot n p x;
-  let ks = s.keys.slot in
+  let ks : mutable = s.keys.slot in
   let q = insert_at ks n x in
   inert_up<k> (old s.keys.slot) ks n q;
   s.len <- n + 1;
@@ -1256,7 +1256,7 @@ let erase (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (
      nb_def s.keys.slot;
      (if p + 1 < n then assert (nb s.keys.slot p) else ());
      beyond s.keys.slot n (p + 1) x;
-     let ks = s.keys.slot in
+     let ks : mutable = s.keys.slot in
      erase_at ks n p;
      inert_down<k> (old s.keys.slot) ks n p;
      s.len <- n - 1;
@@ -1334,7 +1334,7 @@ let from_sorted (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release 
   do (if i + 1 < len xs then assert (nb xs i) else ())
   done;
   let s : mutable flat_set k ka r = with_capacity<k> km (len xs)? in
-  let ks = s.keys.slot in
+  let ks : mutable = s.keys.slot in
   copy ks xs (len xs);
   copied xs s.keys.slot (len xs);
   inert_by<k> ks (len xs);

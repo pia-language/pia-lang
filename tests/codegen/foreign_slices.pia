@@ -25,7 +25,7 @@ let test_take (r : region) (s : borrowed inout mutable space r) (n : usize) : bo
 = extern "test_take"
 
 let fill (r : region) (s : borrowed inout mutable space r) (n : int{0..2097152}) (v : u8) : u64
-= let b = test_take s n in
+= let b : mutable = test_take s n in
   if len b = n then
     (for i in 0 .. n do b.[i] <- v done;
      let total : mutable u64 = 0 in
@@ -41,9 +41,9 @@ let run (n : int{0..2097152}) (v : u8) : u64
 (* n words of C's bytes, word i set to i, summed: n * (n - 1) / 2. *)
 let words (n : int{0..262144}) : u64
 = let sp : mutable space = { taken = 0 } in
-  let b = test_take sp (n * 4) in
+  let b : mutable = test_take sp (n * 4) in
   if len b = n * 4 then
-    (let w : [u32] = cast b in
+    (let w : mutable [u32] = cast b in
      if len w = n then
        (for i in 0 .. n invariant forall (j in 0 .. i). w.[j] < 262144 do w.[i] <- i done;
         let total : mutable u64 = 0 in
@@ -65,9 +65,9 @@ let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]
    written through a lease stored in the last one. *)
 let leases (n : int{1..4096}) : u64
 = let sp : mutable space = { taken = 0 } in
-  let b = test_take sp (n * 20) in
+  let b : mutable = test_take sp (n * 20) in
   if len b = n * 20 then
-    (let d : [lease u8] = cast b in
+    (let d : mutable [lease u8] = cast b in
      if len d = n then
        (let empty : mutable u64 = 0 in
         for j in 0 .. n invariant empty <= j do

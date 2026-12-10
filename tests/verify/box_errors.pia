@@ -31,7 +31,7 @@ let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (
   ensures (match result with
            | Ok b -> ok b && full b && b.slot.[0] = v
            | Err _ -> true)
-= let s = alloc m 1? in
+= let s : mutable = alloc m 1? in
   s.[0] <- v;
   Ok { slot = s; state = 1 }
 
@@ -43,7 +43,7 @@ let get (t : type) (r : region) (b : borrowed box t r) : t
 let set (t : type) (r : region) (b : inout mutable box t r) (v : t) : unit
   requires ok b && full b
   ensures ok b && full b && b.slot.[0] = v
-= (let s = b.slot in s.[0] <- v)
+= (let s : mutable = b.slot in s.[0] <- v)
 
 let release (t : type) (r : region) (b : inout mutable box t r) : t
   requires ok b && full b
@@ -53,7 +53,7 @@ let release (t : type) (r : region) (b : inout mutable box t r) : t
 let fill (t : type) (r : region) (b : inout mutable box t r) (v : t) : unit
   requires ok b && full b = false
   ensures ok b && full b && b.slot.[0] = v
-= (let s = b.slot in s.[0] <- v; b.state <- 1)
+= (let s : mutable = b.slot in s.[0] <- v; b.state <- 1)
 
 (* Wrong: `b` is empty after the release. *)
 let after_release (storage : borrowed mutable [u16]) : result u16 oom =
@@ -76,18 +76,18 @@ let twice (storage : borrowed mutable [u16]) : result u16 oom =
 // CHECK: box_errors.pia:18:9: proved: the slice is within bounds [generic]
 // CHECK: box_errors.pia:11:3: proved: the postcondition holds [generic]
 // CHECK: box_errors.pia:12:3: proved: the postcondition holds [generic]
-// CHECK: box_errors.pia:34:11: proved: the precondition of 'alloc<t>' holds [generic]
+// CHECK: box_errors.pia:34:21: proved: the precondition of 'alloc<t>' holds [generic]
 // CHECK: box_errors.pia:35:3: proved: the index is within bounds [generic]
 // CHECK: box_errors.pia:30:3: proved: the postcondition holds [generic]
 // CHECK: box_errors.pia:32:40: proved: the index is within bounds [generic]
 // CHECK: box_errors.pia:31:3: proved: the postcondition holds [generic]
 // CHECK: box_errors.pia:41:3: proved: the index is within bounds [generic]
 // CHECK: box_errors.pia:40:3: proved: the postcondition holds [generic]
-// CHECK: box_errors.pia:46:22: proved: the index is within bounds [generic]
+// CHECK: box_errors.pia:46:32: proved: the index is within bounds [generic]
 // CHECK: box_errors.pia:45:3: proved: the postcondition holds [generic]
 // CHECK: box_errors.pia:51:12: proved: the index is within bounds [generic]
 // CHECK: box_errors.pia:50:3: proved: the postcondition holds [generic]
-// CHECK: box_errors.pia:56:22: proved: the index is within bounds [generic]
+// CHECK: box_errors.pia:56:32: proved: the index is within bounds [generic]
 // CHECK: box_errors.pia:55:3: proved: the postcondition holds [generic]
 // CHECK: box_errors.pia:61:29: proved: the precondition of 'make<u16>' holds [presburger]
 // CHECK: box_errors.pia:62:11: proved: the precondition of 'release<u16>' holds [presburger]

@@ -37,7 +37,7 @@ let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (
   ensures (match result with
            | Ok b -> ok b && full b && b.slot.[0] = v
            | Err _ -> true)
-= let s = alloc m 1? in
+= let s : mutable = alloc m 1? in
   s.[0] <- v;
   Ok { slot = s; state = 1 }
 
@@ -49,7 +49,7 @@ let get (t : type) (r : region) (b : borrowed box t r) : t
 let set (t : type) (r : region) (b : inout mutable box t r) (v : t) : unit
   requires ok b && full b
   ensures ok b && full b && b.slot.[0] = v
-= (let s = b.slot in s.[0] <- v)
+= (let s : mutable = b.slot in s.[0] <- v)
 
 let release (t : type) (r : region) (b : inout mutable box t r) : t
   requires ok b && full b
@@ -59,7 +59,7 @@ let release (t : type) (r : region) (b : inout mutable box t r) : t
 let fill (t : type) (r : region) (b : inout mutable box t r) (v : t) : unit
   requires ok b && full b = false
   ensures ok b && full b && b.slot.[0] = v
-= (let s = b.slot in s.[0] <- v; b.state <- 1)
+= (let s : mutable = b.slot in s.[0] <- v; b.state <- 1)
 
 let demo (storage : borrowed mutable [u16]) : result u16 oom =
   let m : mutable bump u16 = { mem = storage; used = 0 } in
@@ -76,18 +76,18 @@ let demo (storage : borrowed mutable [u16]) : result u16 oom =
 // CHECK: box.pia:24:9: proved: the slice is within bounds [generic]
 // CHECK: box.pia:17:3: proved: the postcondition holds [generic]
 // CHECK: box.pia:18:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:40:11: proved: the precondition of 'alloc<t>' holds [generic]
+// CHECK: box.pia:40:21: proved: the precondition of 'alloc<t>' holds [generic]
 // CHECK: box.pia:41:3: proved: the index is within bounds [generic]
 // CHECK: box.pia:36:3: proved: the postcondition holds [generic]
 // CHECK: box.pia:38:40: proved: the index is within bounds [generic]
 // CHECK: box.pia:37:3: proved: the postcondition holds [generic]
 // CHECK: box.pia:47:3: proved: the index is within bounds [generic]
 // CHECK: box.pia:46:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:52:22: proved: the index is within bounds [generic]
+// CHECK: box.pia:52:32: proved: the index is within bounds [generic]
 // CHECK: box.pia:51:3: proved: the postcondition holds [generic]
 // CHECK: box.pia:57:12: proved: the index is within bounds [generic]
 // CHECK: box.pia:56:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:62:22: proved: the index is within bounds [generic]
+// CHECK: box.pia:62:32: proved: the index is within bounds [generic]
 // CHECK: box.pia:61:3: proved: the postcondition holds [generic]
 // CHECK: box.pia:66:29: proved: the precondition of 'make<u16>' holds [presburger]
 // CHECK: box.pia:67:3: proved: the precondition of 'set<u16>' holds [presburger]

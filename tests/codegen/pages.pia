@@ -18,7 +18,7 @@ let fill_sum (n : usize) (v : u8) : u64
 = let addr = unsafe os_map n in
   if addr = 0 then 0
   else
-    (let mem : [u8] = unsafe view addr n in
+    (let mem : mutable [u8] = unsafe view addr n in
      for i in 0..n do mem.[i] <- v done;
      let s : mutable u64 = 0 in
      for i in 0..n invariant s <= i * 255 do s <- s + mem.[i] done;

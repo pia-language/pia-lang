@@ -42,7 +42,7 @@ let grow (t : type) (@keeps m : borrowed inout mutable bump t) (v : borrowed(m) 
 = let cap = len v.buf in
   if cap > 1000000 then Err OutOfMemory
   else
-    (let nb = alloc m (2 * cap + 1)? in
+    (let nb : mutable = alloc m (2 * cap + 1)? in
      let old_buf = v.buf in
      for i in 0 .. v.len
        invariant forall (j in 0 .. i). nb.[j] = old_buf.[j]
@@ -70,7 +70,7 @@ let push (t : type) (@keeps m : borrowed inout mutable bump t) (v : borrowed(m) 
            | Err _ -> v.len = old v.len)
   ensures forall (i in 0 .. old v.len). v.buf.[i] = old (v.buf.[i])
 = reserve m v?;
-  let b = v.buf in
+  let b : mutable = v.buf in
   b.[v.len] <- x;
   v.len <- v.len + 1;
   Ok ()
@@ -94,9 +94,9 @@ let demo (storage : borrowed [u16]) : result u16 oom =
 // CHECK: vec_generic.pia:30:11: proved: the precondition of 'alloc<t>' holds [generic]
 // CHECK: vec_generic.pia:26:3: proved: the postcondition holds [generic]
 // CHECK: vec_generic.pia:27:3: proved: the postcondition holds [generic]
-// CHECK: vec_generic.pia:45:26: proved: '*' does not overflow usize [generic]
-// CHECK: vec_generic.pia:45:32: proved: '+' does not overflow usize [generic]
-// CHECK: vec_generic.pia:45:15: proved: the precondition of 'alloc<t>' holds [generic]
+// CHECK: vec_generic.pia:45:36: proved: '*' does not overflow usize [generic]
+// CHECK: vec_generic.pia:45:42: proved: '+' does not overflow usize [generic]
+// CHECK: vec_generic.pia:45:25: proved: the precondition of 'alloc<t>' holds [generic]
 // CHECK: vec_generic.pia:48:8: proved: the loop invariant holds on entry [generic]
 // CHECK: vec_generic.pia:49:19: proved: the index is within bounds [generic]
 // CHECK: vec_generic.pia:49:9: proved: the index is within bounds [generic]
