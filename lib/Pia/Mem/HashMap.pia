@@ -65,6 +65,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
 
 interface HashMaps = sig
   (** The bucket of hash h in a table of m buckets. *)
@@ -154,6 +155,10 @@ interface HashMaps = sig
   let lemma full_step : (tags : [u8]) -> (n : usize) -> unit
     requires n < len tags
     ensures full tags (n + 1) = full tags n + (if tags.[n] <> 0 then 1 else 0)
+  (** The prefix count never falls. *)
+  let lemma full_upto : (tags : [u8]) -> (i : usize) -> (n : usize) -> unit
+    requires i <= n && n <= len tags
+    ensures full tags i <= full tags n
   (** Some full slot holds a key the same as x, with value y. *)
   (** The full slot at holds a key the same as x: where `index` found x, which `set` writes with no second search. *)
   let spec at_key : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (at : usize) -> (x : k) -> bool
@@ -172,7 +177,19 @@ interface HashMaps = sig
   let slot_of : (h : u64) -> (m : usize) -> usize
     requires m > 0
     ensures result = bucket h m && result < m
+    costs calls <= 0
+    costs iterations <= 0
   (** Where x's key is, or the first empty slot from x's bucket when the table has no such key, or len ks when the search runs off the end. *)
+  let lemma scan_none : (w : usize) -> unit
+    ensures Pia.Math.Cost.scan 0 w = 0
+  let lemma scan_next : (n : usize) -> (w : usize) -> unit
+    requires n < 18446744073709551615
+    ensures Pia.Math.Cost.scan (n + 1) w = Pia.Math.Cost.sadd (Pia.Math.Cost.scan n w) (Pia.Math.Cost.sadd 1 w)
+  let lemma scan_out : (i : usize) -> (n : usize) -> (w : usize) -> unit
+    requires i <= n
+    ensures Pia.Math.Cost.scan i w <= Pia.Math.Cost.scan n w
+    ensures i < n ==> Pia.Math.Cost.sadd (Pia.Math.Cost.scan i w) (Pia.Math.Cost.sadd 1 w) <= Pia.Math.Cost.scan n w
+  let walk : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> (b : usize) -> (t : u8) -> usize
   let probe : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (x : k) -> usize
   (** A key the table lacks matches no full slot. *)
   let lemma absent : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (x : k) -> unit
@@ -390,8 +407,18 @@ interface HashMaps = sig
   let size : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : borrowed flat_hash_map k v ka va ga r) -> usize
   (** The map has a key the same as x. *)
   let contains : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : borrowed flat_hash_map k v ka va ga r) -> (x : k) -> bool
+    requires valid m
+    ensures result = stored m.keys.slot m.tags.slot x
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
   (** The value of x's key, if the map has one the same as x. *)
   let get : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : borrowed flat_hash_map k v ka va ga r) -> (x : k) -> Pia.Core.Option.option v
+    requires valid m
+    ensures (match result with
+             | Some y -> stored m.keys.slot m.tags.slot x && paired m.keys.slot m.vals.slot m.tags.slot x y
+             | None -> stored m.keys.slot m.tags.slot x = false)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
   (** Moves every entry to a table of nb buckets; false, and the map as it was, when a search runs off the new table's end. *)
   let rebuild : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (nb : usize) -> result bool Pia.Mem.Alloc.oom
   (** rebuild, false when an allocation failed. *)
@@ -420,6 +447,8 @@ interface HashMaps = sig
     requires valid m && stored m.keys.slot m.tags.slot x
     ensures at_key m.keys.slot m.tags.slot result.at x && result.at < len m.vals.slot
     ensures forall (j : usize). at_key m.keys.slot m.tags.slot j x ==> j = result.at
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
   (** `m.[x]` read as a value: x's value, in one search. The key must be there. *)
   let value : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : borrowed flat_hash_map k v ka va ga r) -> (x : k) -> v
     requires valid m && stored m.keys.slot m.tags.slot x
@@ -510,6 +539,12 @@ interface HashMaps = sig
     ensures paired m.keys.slot m.vals.slot m.tags.slot x y
     ensures forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
   let find : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : borrowed flat_hash_map k v ka va ga r) -> (x : k) -> borrowed(m) mutable Pia.Core.Option.option [v]
+    requires valid m
+    ensures (match result with
+             | Some w -> len w = 1 && stored m.keys.slot m.tags.slot x
+             | None -> stored m.keys.slot m.tags.slot x = false)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
   (** Writes e.val as x's value, in place: no entry moves, so every loan from the map is kept, though what a lease knew of the value is forgotten (ADR 0103). The key must be there. *)
   let update : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (@keeps m : inout mutable flat_hash_map k v ka va ga r) -> (x : k) -> (e : Pia.Mem.Map.new_val v) -> unit
   (** Moves x's entry to the key e.key with the value e.val, in one operation: a key cannot be written in place, since it hashes to its slot (ADR 0103). x must be there, and e.key must not be another key the map has. A key the same as x keeps the stored one and writes the value in place. Otherwise e.key is inserted first, so a failed allocation leaves every key as it was, and then x is taken. *)
@@ -604,6 +639,10 @@ interface HashMaps = sig
   let size : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : borrowed flat_hash_set k ka ga r) -> usize
   (** The set has a key the same as x. *)
   let contains : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : borrowed flat_hash_set k ka ga r) -> (x : k) -> bool
+    requires valid s
+    ensures result = stored s.keys.slot s.tags.slot x
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
   (** Moves every key to a table of nb buckets; false, and the set as it was, when a search runs off the new table's end. *)
   let rebuild : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable flat_hash_set k ka ga r) -> (nb : usize) -> result bool Pia.Mem.Alloc.oom
   (** rebuild, false when an allocation failed. *)
@@ -626,10 +665,18 @@ interface HashMaps = sig
   let move : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (c : type where Pia.Mem.Map.Assignable c k) -> (s : inout mutable flat_hash_set k ka ga r) -> (x : k) -> (d : inout mutable c) -> bool
   (** The stored key the same as x, read-only, or None when the set has none: useful where the same keys are not identical, as in interning. *)
   let find : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : borrowed flat_hash_set k ka ga r) -> (x : k) -> Pia.Core.Option.option k
+    requires valid s
+    ensures (match result with
+             | Some y -> same y x && stored s.keys.slot s.tags.slot x
+             | None -> stored s.keys.slot s.tags.slot x = false)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
   (** `s.[x]`: the stored element the same as x, read-only, since writing it would move it (ADR 0103). The element must be there. *)
   let index : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : borrowed flat_hash_set k ka ga r) -> (x : k) -> k
     requires valid s && stored s.keys.slot s.tags.slot x
     ensures same result x
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
   (** `s.[x]` read as a value: the same as index, which for a set lends no ref. *)
   let value : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : borrowed flat_hash_set k ka ga r) -> (x : k) -> k
     requires valid s && stored s.keys.slot s.tags.slot x
@@ -746,6 +793,8 @@ let spec bucket (h : u64) (m : usize) : usize @opaque
 let slot_of (h : u64) (m : usize) : usize @overflow(wrap)
   requires m > 0
   ensures result = bucket h m && result < m
+  costs calls <= 0
+  costs iterations <= 0
   with bucket
 = if m <= 4294967296 then
     (let w : u64 = ((h & 4294967295) * m) >> 32 in
@@ -885,6 +934,11 @@ let lemma full_none (tags : [u8]) (n : usize) : unit
 let lemma full_step (tags : [u8]) (n : usize) : unit
 = ()
 
+(* The prefix count never falls. *)
+let lemma full_upto (tags : [u8]) (i : usize) (n : usize) : unit
+  decreases n - i
+= if i = n then () else (full_step tags (n - 1); full_upto tags i (n - 1))
+
 (* The full slot at holds a key the same as x. *)
 let spec at_key (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (at : usize) (x : k) : bool =
   if at < len ks && at < len tags then tags.[at] <> 0 && same ks.[at] x else false
@@ -942,6 +996,19 @@ let lemma miss (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m
      else ())
   done
 
+(* Pia.Math.Cost's lemmas, called through local ones: a call of an imported
+   lemma in a generic function's body breaks its callers' proofs (#1201). *)
+let lemma scan_none (w : usize) : unit
+= Pia.Math.Cost.scan_zero w
+
+let lemma scan_next (n : usize) (w : usize) : unit
+= Pia.Math.Cost.scan_step n w
+
+(* What a probe that stops at step i of at most n has spent, in all. *)
+let lemma scan_out (i : usize) (n : usize) (w : usize) : unit
+= Pia.Math.Cost.scan_mono i n w;
+  if i < n then (Pia.Math.Cost.scan_step i w; Pia.Math.Cost.scan_mono (i + 1) n w) else ()
+
 (* Where x's key is, or the first empty slot from x's bucket when the
    table has no such key, or len ks when the search runs off the end. *)
 let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : usize) (x : k) : usize
@@ -950,10 +1017,27 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : us
   ensures result < len ks && tags.[result] <> 0 ==> same ks.[result] x
   ensures result = len ks || tags.[result] = 0 ==> forall (j in 0 .. len ks). tags.[j] = 0 || same ks.[j] x = false
   ensures forall (j in bucket (hash x) m .. result). tags.[j] <> 0
+  costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full tags (len ks)) (weight x)) (weight x)
+  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full tags (len ks)) (weight x)) (Pia.Math.Cost.sadd 3 (weight x))
 = let h = hash x in
   let b = slot_of h m in
   let t0 : u64 = (h >> 57) + 128 in
   let t : u8 = t0 in
+  let i = walk ks tags m x b t in
+  (if i = len ks || tags.[i] = 0 then miss ks tags m x i else ());
+  i
+
+(* The probe's walk from x's bucket b: the first slot from b that is empty
+   or holds x's key, or len ks. Each step costs one compare at most. *)
+let walk (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : usize) (x : k) (b : usize) (t : u8) : usize
+  requires table ks tags m && b = bucket (hash x) m && t = tag (hash x)
+  ensures b <= result && result <= len ks
+  ensures result < len ks && tags.[result] <> 0 ==> same ks.[result] x
+  ensures forall (j in b .. result). tags.[j] <> 0 && same ks.[j] x = false
+  costs iterations <= Pia.Math.Cost.scan (full tags (len ks)) (weight x)
+  costs calls <= Pia.Math.Cost.scan (full tags (len ks)) (weight x)
+= scan_none (weight x);
+  full_upto tags b (len ks);
   let i : mutable usize = b in
   (* The loop's test is its only exit, and the body only steps i, so the
      slot found is i itself, known before the key is compared. With a
@@ -963,11 +1047,17 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (m : us
   while i < len ks && tags.[i] <> 0 && (tags.[i] <> t || same ks.[i] x = false)
     invariant b <= i && i <= len ks
     invariant forall (j in b .. i). tags.[j] <> 0 && same ks.[j] x = false
+    invariant full tags b <= full tags i && full tags i <= full tags (len ks)
+    invariant spent iterations <= Pia.Math.Cost.scan (full tags i - full tags b) (weight x)
+    invariant spent calls <= Pia.Math.Cost.scan (full tags i - full tags b) (weight x)
     decreases len ks - i
   do
-    ((if tags.[i] <> t then (tagged ks tags m i; assert (hash ks.[i] <> hash x)) else ()); i <- i + 1)
+    ((if tags.[i] <> t then (tagged ks tags m i; assert (hash ks.[i] <> hash x)) else ());
+     full_step tags i; full_upto tags (i + 1) (len ks);
+     scan_next (full tags i - full tags b) (weight x); i <- i + 1)
   done;
-  (if i = len ks || tags.[i] = 0 then miss ks tags m x i else ());
+  (if i < len ks then (full_step tags i; full_upto tags (i + 1) (len ks)) else ());
+  scan_out (full tags i - full tags b) (full tags (len ks)) (weight x);
   i
 
 (* No two full slots hold keys that are the same. *)
@@ -2031,6 +2121,8 @@ let size (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
 let contains (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : borrowed flat_hash_map k v ka va ga r) (x : k) : bool
   requires valid m
   ensures result = stored m.keys.slot m.tags.slot x
+  costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x)
+  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
 = let p = probe m.keys.slot m.tags.slot m.buckets x in
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (stored_by m.keys.slot m.tags.slot p; true)
   else (stored_none m.keys.slot m.tags.slot x; false)
@@ -2041,6 +2133,8 @@ let get (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v 
   ensures (match result with
            | Some y -> stored m.keys.slot m.tags.slot x && paired m.keys.slot m.vals.slot m.tags.slot x y
            | None -> stored m.keys.slot m.tags.slot x = false)
+  costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x)
+  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
 = let p = probe m.keys.slot m.tags.slot m.buckets x in
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (stored_by m.keys.slot m.tags.slot p; paired_at m.keys.slot m.vals.slot m.tags.slot p x; Some m.vals.slot.[p])
   else (stored_none m.keys.slot m.tags.slot x; None)
@@ -2297,6 +2391,8 @@ let index (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
   requires valid m && stored m.keys.slot m.tags.slot x
   ensures at_key m.keys.slot m.tags.slot result.at x && result.at < len m.vals.slot
   ensures forall (j : usize). at_key m.keys.slot m.tags.slot j x ==> j = result.at
+  costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x)
+  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
 = let p = probe m.keys.slot m.tags.slot m.buckets x in
   (if p < len m.keys.slot && m.tags.slot.[p] <> 0 then () else stored_none m.keys.slot m.tags.slot x);
   only_slot m.keys.slot m.tags.slot p x;
@@ -2524,6 +2620,8 @@ let find (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
   ensures (match result with
            | Some w -> len w = 1 && stored m.keys.slot m.tags.slot x
            | None -> stored m.keys.slot m.tags.slot x = false)
+  costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x)
+  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
 = let p = probe m.keys.slot m.tags.slot m.buckets x in
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (stored_by m.keys.slot m.tags.slot p; Some m.vals.slot.[p .. p + 1])
   else (stored_none m.keys.slot m.tags.slot x; None)
@@ -3138,6 +3236,8 @@ let size (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (k
 let contains (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed flat_hash_set k ka ga r) (x : k) : bool
   requires valid s
   ensures result = stored s.keys.slot s.tags.slot x
+  costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (weight x)
+  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
 = let p = probe s.keys.slot s.tags.slot s.buckets x in
   if p < len s.keys.slot && s.tags.slot.[p] <> 0 then (stored_by s.keys.slot s.tags.slot p; true)
   else (stored_none s.keys.slot s.tags.slot x; false)
@@ -3351,6 +3451,8 @@ let find (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (k
   ensures (match result with
            | Some y -> same y x && stored s.keys.slot s.tags.slot x
            | None -> stored s.keys.slot s.tags.slot x = false)
+  costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (weight x)
+  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
 = let p = probe s.keys.slot s.tags.slot s.buckets x in
   if p < len s.keys.slot && s.tags.slot.[p] <> 0 then (stored_by s.keys.slot s.tags.slot p; Some s.keys.slot.[p])
   else (stored_none s.keys.slot s.tags.slot x; None)
@@ -3361,6 +3463,8 @@ let find (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (k
 let index (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : borrowed flat_hash_set k ka ga r) (x : k) : k
   requires valid s && stored s.keys.slot s.tags.slot x
   ensures same result x
+  costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (weight x)
+  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (Pia.Math.Cost.sadd 4 (weight x))
 = let p = probe s.keys.slot s.tags.slot s.buckets x in
   (if p < len s.keys.slot && s.tags.slot.[p] <> 0 then () else stored_none s.keys.slot s.tags.slot x);
   s.keys.slot.[p]

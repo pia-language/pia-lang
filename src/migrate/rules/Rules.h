@@ -50,6 +50,8 @@ Rule sliceLocalsMutable();
 // bounds what same, hash and release cost.
 Rule eqWeight();
 
+Rule hashMapImportsCost();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H
