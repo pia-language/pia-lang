@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "syntax/Init.h"
 #include "syntax/Syntax.h"
 
 namespace pia::sema {
@@ -113,8 +114,13 @@ inline constexpr const char *kStatefulPrefix = "__pia_stateful_";
 
 // `statics` names the program's own `let type.name` items (ADR 0120,
 // section 2), read before imports add their `M.f` items.
+// `init` is the module's init (syntax::moduleInit), or null: a module with
+// one exports `__pia_module_init`, which stores the initial values computed
+// at run time and runs its `@init`, and `main` gets the launch, which runs
+// every init in order before it (ADR 0033).
 ModuleState
 moduleState(syntax::Node &program, const std::set<std::string> &statics,
+            const syntax::ModuleInit *init,
             std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
 
 } // namespace pia::sema

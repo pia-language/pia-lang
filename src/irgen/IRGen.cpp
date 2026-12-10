@@ -34,6 +34,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Verifier.h"
 #include "sema/Sema.h"
+#include "syntax/Init.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Parser.h"
 #include "transforms/ScalarizeRecords.h"
@@ -2979,7 +2980,7 @@ class Gen {
         return mlir::WalkResult::interrupt();
       }
       auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
-      if (!call)
+      if (!call || call->hasAttr("pia.in_contract"))
         return mlir::WalkResult::advance();
       std::string g = call.getCallee().str();
       if (g == counter || sourceName(g) == counter ||
@@ -3216,7 +3217,8 @@ class Gen {
     uint64_t total = 0;
     for (Block &block : r)
       for (mlir::Operation &op : block) {
-        if (op.getName().getDialectNamespace() == "pia_contract")
+        if (op.getName().getDialectNamespace() == "pia_contract" ||
+            op.hasAttr("pia.in_contract"))
           continue;
         if (mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp>(op)) {
           std::set<std::string> seen;
@@ -3968,6 +3970,11 @@ class Gen {
         case_ = a.get();
         continue;
       }
+      // `@init`: the module's init, which the launch runs before `main`
+      // (ADR 0033); syntax::moduleInit checks its shape, and sema's
+      // moduleState generates the call.
+      if (a->text == "init" && a->kids.empty())
+        continue;
       if (a->text == "allow" && !a->kids.empty()) {
         bool names = true;
         for (const syntax::NodePtr &k : a->kids)
@@ -11856,6 +11863,16 @@ class Gen {
           abiC_.insert(symbol);
         }
     if (!header) return;
+    // The function that runs the module's init (ADR 0033), which the
+    // launch of each program that imports the module calls, and its drop
+    // at exit. No interface lists them: every module with an init exports
+    // them.
+    for (const char *name : {syntax::kModuleInitName, syntax::kModuleDropName})
+      for (const std::string &symbol : overloads_[name])
+        if (sigs_.at(symbol).item &&
+            llvm::StringRef(sigs_.at(symbol).item->flags)
+                .starts_with("module_init"))
+          exports_[symbol] = header->text;
     for (const syntax::NodePtr &a : header->kids[0]->kids)
       if (a->text != "trusted" || !a->kids.empty())
         diags_.error(a->loc, "unknown module attribute '@" + a->text +
@@ -13756,6 +13773,11 @@ class Gen {
       threadedResults_.push_back(
           call.getResult(results.size() - through.size() + k));
     if (unsafeAt_ == &n) call->setAttr("pia.unsafe", b_.getUnitAttr());
+    // A call a contract makes, such as `g a` in `ensures result = g a`,
+    // never runs, so a callee's inferred cost leaves it out, as a cost
+    // clause on the function itself does (#1202).
+    if (contract_)
+      call->setAttr("pia.in_contract", b_.getUnitAttr());
     if (!costs_.empty() && !contract_ && !ghost_ &&
         !countCall(n, sig, operands))
       return std::nullopt;

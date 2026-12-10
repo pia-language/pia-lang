@@ -480,6 +480,38 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
   }
 };
 
+// A module state that holds a record (ADR 0120) is one global per field,
+// `__pia_state_p$0`, `__pia_state_p$1`, as a buffer of records is a buffer
+// per field. Its initial scalars are the fields' in the same order; a
+// record state's value is computed at run time, so they are zero.
+struct StateLowering : mlir::OpConversionPattern<StateOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(StateOp op, OneToNOpAdaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!elementRecord(op.getType()))
+      return mlir::failure();
+    llvm::SmallVector<Type> types;
+    leaves(op.getType(), types);
+    llvm::SmallVector<Value> fields;
+    mlir::ArrayAttr init = op.getInit();
+    for (auto [i, t] : llvm::enumerate(types)) {
+      mlir::Attribute v = i < init.size() && init.size() == types.size()
+                              ? init[i]
+                              : rw.getI64IntegerAttr(0);
+      auto field =
+          make<StateOp>(rw, op.getLoc(), t,
+                        rw.getStringAttr(op.getSymbol() + "$" + llvm::Twine(i)),
+                        rw.getArrayAttr({v}));
+      fields.push_back(field);
+    }
+    llvm::SmallVector<llvm::SmallVector<Value>> results;
+    results.push_back(std::move(fields));
+    rw.replaceOpWithMultiple(op, std::move(results));
+    return mlir::success();
+  }
+};
+
 // Copying an array of records copies each field's buffer.
 struct CopyLowering : mlir::OpConversionPattern<CopyOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -982,8 +1014,8 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
       .add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
            HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
            SliceLowering, LenLowering, ViewLowering, AddressLowering,
-           RecMakeLowering, RecPayloadLowering, RegionLowering, CopyLowering,
-           FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
+           RecMakeLowering, RecPayloadLowering, RegionLowering, StateLowering,
+           CopyLowering, FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
            FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
            FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
            FlattenLowering<BoxGiveOp>, FlattenLowering<ClosureEnvOp>,

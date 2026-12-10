@@ -1,0 +1,46 @@
+(* Migration rule eq-weight (ADR 0062, amended for #711, piac
+   0.1.0+1135): the concepts Eq, Hash and Release require `weight`, which
+   bounds the calls and iterations of a type's `same`, `hash` and
+   `release`, so a container over them states proved cost bounds. `piac
+   migrate` adds `let weight (a : T) : usize = 0` for each concrete type
+   with one of them and no weight, which fits one that calls nothing and
+   has no loop; where that is too small, the instance's proof says so. A
+   generic instance is reported with no rewrite. The result proves.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: cp %s %t/old.pia
+// RUN: not piac migrate --check %t/old.pia | FileCheck %s
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t %t/old.pia 2>&1 | FileCheck %s --check-prefix=REJECTED
+// RUN: piac migrate %t/old.pia | FileCheck %s --check-prefix=LEFT
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t/old.pia
+// RUN: piac --verify --no-lint --iface-path=%t %t/old.pia | FileCheck %s --check-prefix=PROVED
+// RUN: piac migrate --from=0.1.0+1135 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+*)
+
+import Pia.Core.Order.Ops
+
+let pixel = type { r : u8; g : u8 }
+
+let same (a : pixel) (b : pixel) : bool = a.r = b.r && a.g = b.g
+
+let pair = let (t : type) => type { first : t; second : t }
+
+let same (t : type where Pia.Core.Order.Eq t) (a : pair t) (b : pair t) : bool
+= same a.first b.first && same a.second b.second
+
+(* Over any Eq type, so pixel must meet Eq. *)
+let twice (t : type where Pia.Core.Order.Eq t) (a : t) : bool = same a a
+
+let check (p : pixel) : bool = twice p
+
+(* Expected: pixel gets a weight; pair's same is reported.
+// CHECK: {{.*}}:23:1: [eq-weight] 'pixel' meets Eq, Hash or Release only with a 'weight'
+// CHECK: {{.*}}:27:1: [eq-weight] 'same' is an instance at 'pair t'
+// CHECK-NOT: eq-weight
+// REJECTED: pixel does not meet Pia.Core.Order.Eq: no function 'weight : pixel -> usize'
+// LEFT: [eq-weight] 'same' is an instance at 'pair t'
+// MIGRATED: let weight (a : pixel) : usize = 0
+// MIGRATED-EMPTY:
+// MIGRATED-NEXT: let same (a : pixel) (b : pixel) : bool
+// PROVED: proved, 0 failed
+// NONE-NOT: eq-weight
+*)

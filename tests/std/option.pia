@@ -11,7 +11,7 @@
 (*
 // CHECK-NOT: failed
 // CHECK-NOT: not proved generically
-// CHECK: 19 proved, 0 failed, 0 skipped
+// CHECK: 22 proved, 0 failed, 0 skipped
 
 // IFACE:      {{^}}module Pia.Core.Option{{$}}
 // IFACE-NEXT: {{^}}interface Optional = sig{{$}}

@@ -24,6 +24,7 @@ exports_files([
     "BtreeRebalance.pia",
     "BtreeSplit.pia",
     "Capacity.pia",
+    "BtreePools.pia",
     "Cells.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
@@ -216,6 +217,27 @@ pia_library(
         ":alloc",
         ":blocks",
         ":pool",
+    ],
+)
+
+# The B+ tree's leaf and inner node pools on :rows and :cells (#1075):
+# node n's fields in segment n / 64 of every store, a segment given back
+# when its last node is released. tests/std/btree_pools.pia checks its
+# goals and tests/std/btree_pools_edges.pia imports it.
+pia_library(
+    name = "btree_pools",
+    src = "BtreePools.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
     ],
 )
 

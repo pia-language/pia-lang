@@ -7313,6 +7313,12 @@ struct PendingJob {
   unsigned witnessWidth = 0;
   // Label its premises for narrowing the trusted class (#758).
   bool trackPremises = false;
+  // A goal under a guard in a spec function: asked first without its
+  // guards, and again with them if that fails (askGuarded, #973). The
+  // first query gets no fallback with every axiom: its failure is never
+  // reported, and a fallback that finds no model of the axioms waits out
+  // the whole solver timeout before the guards are asked for (#1198).
+  bool guardedSpec = false;
 };
 
 // Encodes each pending goal's queries into its job: the goal's own, the
@@ -7369,6 +7375,8 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
         job.witness = std::move(wq);
       }
     }
+    if (p.guardedSpec)
+      return;
     std::vector<Goal> unused2;
     Query all =
         buildQuery(module, scan, p.fn, p.width, static_cast<int>(p.goal),
@@ -7422,9 +7430,16 @@ size_t scriptBytes(const std::vector<Job> &jobs) {
   return n;
 }
 
+double msSince(std::chrono::steady_clock::time_point t) {
+  return std::chrono::duration<double, std::milli>(
+             std::chrono::steady_clock::now() - t)
+      .count();
+}
+
 unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
                   const Options &options, Stats &st) {
   if (jobs.empty()) return 0;
+  auto began = std::chrono::steady_clock::now();
   unsigned threads = options.jobs ? options.jobs
                                   : std::max(1u, std::thread::hardware_concurrency());
   threads = std::min<size_t>(threads, jobs.size());
@@ -7490,13 +7505,8 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
     st.cachedCost += j.cachedCost;
     st.cachedClauses += j.cachedClauses;
   }
+  st.solveMs += msSince(began);
   return threads;
-}
-
-double msSince(std::chrono::steady_clock::time_point t) {
-  return std::chrono::duration<double, std::milli>(
-             std::chrono::steady_clock::now() - t)
-      .count();
 }
 
 }  // namespace
@@ -8789,6 +8799,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           it->second = std::min(it->second, sg.goal);
       }
     std::vector<Job> again;
+    // What each goal's unguarded attempt took, added to the guarded one's
+    // so that --goal-times and --solver-cost show the whole goal (#1198).
+    struct Spent {
+      double ms;
+      unsigned long long cost, clauses;
+    };
+    std::vector<Spent> spent;
     for (const SpecGoal &sg : specGoals) {
       auto first = firstFailed.find(sg.fn);
       if (first == firstFailed.end() || sg.goal < first->second)
@@ -8816,6 +8833,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         job.fallback = std::move(all);
       }
       Outcome &out = outcomes[sg.outcome];
+      spent.push_back({out.ms, out.cost, out.clauses});
       Outcome fresh;
       fresh.kind = out.kind;
       fresh.where = out.where;
@@ -8831,6 +8849,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     }
     if (!again.empty())
       solveAll(again, outcomes, options, st);
+    for (size_t k = 0; k < again.size(); ++k) {
+      Outcome &out = outcomes[again[k].outcome];
+      out.ms += spent[k].ms;
+      if (options.reportCost) {
+        out.cost += spent[k].cost;
+        out.clauses += spent[k].clauses;
+      }
+    }
     specGoals.clear();
   };
   auto settleGenerics = [&]() {
@@ -9081,6 +9107,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         // shared state is found here: the goal in the witness copy.
         PendingJob p{jobs.size(), fn, i, width};
         p.trackPremises = options.narrowTrust && narrowsFact(g.kind);
+        p.guardedSpec = g.guarded && fn->hasAttr(PiaDialect::getSpecAttrName());
         if (auto w = witnessOf.find(fn.getSymName().str());
             w != witnessOf.end()) {
           mlir::func::FuncOp wf = w->second;
@@ -9122,11 +9149,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   }
   if (firstPass == fnOrder.size()) settleGenerics();
   encodePending();
-  st.encodeMs = msSince(start);
-  auto solving = std::chrono::steady_clock::now();
   st.threads = std::max(threads, solveAll(jobs, outcomes, options, st));
   askGuarded();
-  st.solveMs = msSince(solving);
+  // Batches are solved as goals are encoded, so encoding is the time
+  // spent outside solveAll, which counts its own (#1198).
+  st.encodeMs = std::max(0.0, msSince(start) - st.solveMs);
   for (const Outcome &o : outcomes) {
     bool smt = o.method != "intervals" && o.method != "presburger" &&
                o.status != Status::Skipped;

@@ -102,5 +102,5 @@ let grow_on_heap (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result unit
 
 (*
 // CHECK-NOT: failed
-// CHECK: 168 proved, 0 failed, 0 skipped
+// CHECK: 171 proved, 0 failed, 0 skipped
 *)
