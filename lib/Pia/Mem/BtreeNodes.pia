@@ -146,6 +146,7 @@ interface BtreeNodeKernels = sig
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && shaped p
     ensures leaves_fine p
     ensures Pia.Mem.BtreePools.nsame (old p.nd) p.nd && lmeta (old p.lf) p.lf
+    ensures routed (old p) ==> Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v (old p.lf.keys.v) (old p.lf.cnt.v) p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v
     ensures p.lf.cnt.v.[l] = old (p.lf.cnt.v.[l]) + 1
     ensures forall (n in 0 .. len p.lf.cnt.v). n = l || p.lf.cnt.v.[n] = old (p.lf.cnt.v.[n])
     ensures forall (s in 0 .. len p.lf.keys.v). s / 8 = l || p.lf.keys.v.[s] = old (p.lf.keys.v.[s])
