@@ -1,0 +1,30 @@
+(* A goal under a guard in a spec function is asked first without its
+   guards, and again with them if that fails (#973). The first query has no
+   fallback with every axiom of its theories: its failure is never
+   reported, and Z3 finds no model of these axioms, so the fallback ran to
+   the end of --solver-timeout before the guards were asked for, 600 s in
+   CI for a goal the guards prove in milliseconds (#1198). The dump shows
+   the queries the first pass solves.
+// RUN: piac --verify --no-lint --dump-smt --solver-timeout=20000 %s 2>&1 | FileCheck %s
+*)
+@trusted
+let theory T = sig
+  let sort heap
+  let spec none : heap
+  let spec live : (h : heap) -> (b : u32) -> bool
+  let spec take : (h : heap) -> (b : u32) -> heap
+  let axiom none_live (b : u32) ensures live none b = false
+  let axiom take_live (h : heap) (b : u32) (c : u32)
+    ensures live (take h b) c = (c = b || live h c)
+end
+
+(* The read is in bounds only under the guard before it. *)
+let spec f (h : T.heap) (tg : [u16]) (i : u32) : bool =
+  T.live h i && len tg = 4294967296 && tg.[i] = 1
+
+(*
+// CHECK: guarded_spec_fallback.pia:23:40: the index is within bounds
+// CHECK-NOT: (fallback, every axiom)
+// CHECK: guarded_spec_fallback.pia:23:40: proved: the index is within bounds
+// CHECK: 1 proved, 0 failed, 0 skipped
+*)
