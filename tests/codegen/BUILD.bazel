@@ -1184,3 +1184,19 @@ cc_test(
     ],
     target_compatible_with = PIA_TARGETS,
 )
+
+# #1177: a quantifier left dead by spec-state erasure is erased with its
+# body, never after it. Run with valgrind on the host to catch the
+# use-after-free itself.
+sh_test(
+    name = "erase_dead_quantifier_test",
+    srcs = ["erase_dead_quantifier_test.sh"],
+    args = [
+        "$(rootpath //tools/piac)",
+        "$(rootpath Inputs/erase_dead_quantifier.pia)",
+    ],
+    data = [
+        "Inputs/erase_dead_quantifier.pia",
+        "//tools/piac",
+    ],
+)
