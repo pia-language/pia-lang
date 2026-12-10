@@ -1557,8 +1557,11 @@ public:
         lengths_[arg] = bv(APInt(64, a.getLength()));
       } else if (shared) {
         // A field buffer of a slice of records: the record slice has one
-        // length, which every field shares.
-        lengths_[arg] = lengths_[fn_.getArgument(shared.getInt())];
+        // length, which every field shares. Read it by value first: the
+        // insert below can grow the map and free the bucket a reference
+        // would point into (#1191).
+        Value len = lengths_.lookup(fn_.getArgument(shared.getInt()));
+        lengths_[arg] = len;
       } else {
         Value len = declare(bvType(), "len " + name);
         assertTerm(inRange(len, indexRange()));
