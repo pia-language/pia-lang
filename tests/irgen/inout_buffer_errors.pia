@@ -36,6 +36,14 @@ let cast_view (m : inout mutable [u64]) : unit
 let frozen_array (v : u8) : unit =
   let a : [u8; 4] = [v; v; v; v] in put a
 
+(* An element of a plain buffer of slices shares its slice, so it is
+   read-only (ADR 0048), through a call as for a direct write.
+   CHECK: inout_buffer_errors.pia:[[@LINE+4]]:5: error: 'x' of 'g' is 'inout'
+*)
+let shared_element (d : inout mutable [[u64]]) : unit
+  requires len d = 1 && len d.[0] = 8
+= g d.[0]
+
 (* CHECK-NOT: error
    A writable buffer, a slice of one and a mutable local array pass. *)
 let writable (m : inout mutable [u64]) : unit
