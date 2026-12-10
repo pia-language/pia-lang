@@ -41,7 +41,7 @@ interface BtreeNodeGrows = sig
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
     ensures Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v rt
     ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[c]) + 1 && p.nd.ilop.v.[rt] && p.nd.ihop.v.[rt] && p.nd.deg.v.[rt] = 1 && p.nd.kids.v.[rt * 8] = c
-    ensures p.nd.deg.v.[c] = old (p.nd.deg.v.[c]) && p.nd.ht.v.[c] = old (p.nd.ht.v.[c]) && p.nd.ipar.v.[c] = rt
+    ensures p.nd.deg.v.[c] = old (p.nd.deg.v.[c]) && p.nd.ht.v.[c] = old (p.nd.ht.v.[c]) && p.nd.ipar.v.[c] = rt && p.nd.ilop.v.[c] = old (p.nd.ilop.v.[c]) && p.nd.ihop.v.[c] = old (p.nd.ihop.v.[c])
     ensures Pia.Mem.BtreePools.lsame (old p.lf) p.lf
     ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e])
   (** Slot u of row n is element n * 8 + u. *)
