@@ -3391,6 +3391,15 @@ void eraseContracts(mlir::ModuleOp module) {
           deadRegions.push_back(op);
       }
     });
+    // The walk is post-order, so an unused quantifier comes after the dead
+    // ops in its body, and the reverse would erase it first and free them
+    // before they are reached. They go with it instead.
+    dead.remove_if([&](mlir::Operation *op) {
+      for (mlir::Operation *p = op->getParentOp(); p; p = p->getParentOp())
+        if (dead.contains(p))
+          return true;
+      return false;
+    });
     for (mlir::Operation *op : llvm::reverse(dead)) {
       if (!op->use_empty()) continue;
       op->erase();
