@@ -108,7 +108,8 @@ inline constexpr unsigned kFormat = 5;
 // The Pia ABI version (docs/abi.md, ADR 0073): the calling convention, the
 // canonical interface serialisation and what a certificate means. Bump it
 // rarely and on purpose: the link check refuses objects built for another.
-inline constexpr unsigned kAbiVersion = 1;
+// 2: slices cross Pia calls as two words, their pointer and length (#1160).
+inline constexpr unsigned kAbiVersion = 2;
 
 // The section a certificate is in, for the target `triple`.
 std::string sectionFor(std::string_view triple);

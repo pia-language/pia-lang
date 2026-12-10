@@ -38,7 +38,7 @@
 // RUN: not pia-cert check %t/v2/pixels.o %t/blend.o 2>&1 | FileCheck --check-prefix=STALE %s
 
 // DUMP: module Blend
-// DUMP-NEXT: abi 1 {{[a-z0-9_]+-[a-z0-9_.-]+}}
+// DUMP-NEXT: abi 2 {{[a-z0-9_]+-[a-z0-9_.-]+}}
 // DUMP-NEXT: prover piac dev
 // DUMP-NEXT: solver z3 {{[0-9]+\.[0-9]+\.[0-9]+}}
 // DUMP-NEXT: engines {{[a-z0-9:,.-]+}}
@@ -52,7 +52,7 @@
 // OK: pia-cert: 2 objects link
 
 // VERSION: piac dev
-// VERSION-NEXT: Pia ABI 1
+// VERSION-NEXT: Pia ABI 2
 // VERSION-NEXT: z3 {{[0-9]+\.[0-9]+\.[0-9]+}}
 
 // LIST: PIA-2026-0001 unsound
