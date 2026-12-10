@@ -28,7 +28,7 @@ import Pia.Mem.Blocks.Protocol
 
 interface Pools = sig
   (** A block lent by a freeing allocator: its memory, its number, and (spec-only) the allocator it came from. *)
-  let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear
+  let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear @sealed("Pia.Mem.Slab", "Pia.Mem.Heap", "Pia.Mem.SparseHash")
   (** Blocks of `size` elements over `mem`; `free.[0 .. top]` are the free ones, and `pos` is where each block sits in `free`. *)
   let pool = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; free : borrowed(r) mutable [u32]; pos : borrowed(r) mutable [u32]; size : usize; cap : usize; top : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int }
   (** `c` blocks of `z` elements fit in `m` elements. *)
@@ -61,7 +61,7 @@ interface Pools = sig
     ensures agree p
   (** Every block free, from buffers of the right lengths. *)
   let reset : (t : type) -> (r : region) -> (p : inout mutable pool t r) -> unit
-    requires p.cap <= 1048576 && p.size >= 1 && p.size <= 4096 && len p.free = p.cap && len p.pos = p.cap
+    requires p.cap <= 1048576 && p.size >= 1 && p.size <= 4096 && len p.free = p.cap && len p.pos = p.cap && p.id >= 0
     requires room p.cap p.size (len p.mem)
     ensures ok p && p.cap = old p.cap && p.size = old p.size && p.id = old p.id
     ensures p.heap = Pia.Mem.Blocks.Blocks.none
@@ -80,9 +80,11 @@ interface Pools = sig
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i
   (** An allocator that frees (ADR 0100, section 7): `take m n` lends a block of at least n elements of t from r, `give` takes it back, and each says what it does to `blocks m`, the live blocks, which `Pia.Mem.Blocks` models. `close` ends it, so a container that took it by move consumes it, when its making fails and when it is freed. A container generic over it frees through any instance, such as Pia.Mem.Heap's `typed`. Each states its cost (ADR 0062): `take` and `give` a constant number of calls and no loop, and `close` `closing m`, which an instance defines, so a container bounds its own costs and can run at compile time (ADR 0097). *)
   let meta Freeing : concept
+  (** A freeing allocator whose leases are tokens (ADR 0120, step 9): it alone makes the leases it owns, and no other allocator shares its owner, so a lease of it that is held is a live block of it. `hold m b` states that, and changes nothing. A box that shares the allocator through a cell proves each give with it. *)
+  let meta Lease : concept
 end
 
-let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear
+let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear @sealed("Pia.Mem.Slab", "Pia.Mem.Heap", "Pia.Mem.SparseHash")
 
 let pool = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; free : borrowed(r) mutable [u32]; pos : borrowed(r) mutable [u32]; size : usize; cap : usize; top : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int }
 
@@ -131,6 +133,22 @@ let meta Freeing (a : type) (t : type) (r : region) : concept = sig
     costs iterations <= closing m
 end
 
+(* Lease: Freeing, where holding a lease proves its block is live. A
+   lease is sealed, so only the allocators make one, and an instance's
+   owners are its own: an allocator that meets this makes its owner
+   fresh and is linear, so no copy of it lends under the same owner.
+   Then every lease of owner `owner m` that exists was taken from `m`
+   and not yet given back, which is what `live` says; the Lean model of
+   that protocol is tests/lean/Tokens.lean. `hold` is how a proof uses it:
+   it writes nothing, and LLVM removes the call. *)
+let meta Lease (a : type) (t : type) (r : region) : concept = sig
+  include Freeing a t
+  let hold : (m : inout mutable a) -> (b : borrowed lease t r) -> unit
+    requires ready m && b.owner = owner m
+    ensures ready m && owner m = old (owner m) && blocks m = old (blocks m) && closing m = old (closing m)
+    ensures Pia.Mem.Blocks.Blocks.live (blocks m) b.i
+end
+
 (* Whether cap blocks of size elements fit in m elements. *)
 let spec room (c : usize) (z : usize) (m : usize) : bool =
   if c <= 1048576 && z <= 4096 then c * z <= m else false
@@ -142,7 +160,7 @@ let lemma fits (s : usize) (c : usize) (z : usize) (m : usize) : unit
 let spec ok (t : type) (r : region) (p : pool t r) : bool =
   p.cap <= 1048576 && p.size >= 1 && p.size <= 4096 && room p.cap p.size (len p.mem)
   && len p.free = p.cap && len p.pos = p.cap && p.top <= p.cap
-  && linked p && agree p
+  && linked p && agree p && p.id >= 0
 
 (* The free list and pos are inverse permutations of 0 .. cap. Opaque, so
    that the quantifiers stay inside this module's proofs: users reason
@@ -189,7 +207,7 @@ let spec taken (t : type) (r : region) (p : pool t r) (s : u32) : bool @opaque =
   if s < p.cap && p.cap = len p.pos then p.pos.[s] >= p.top else false
 
 let reset (t : type) (r : region) (p : inout mutable pool t r) : unit
-  requires p.cap <= 1048576 && p.size >= 1 && p.size <= 4096 && len p.free = p.cap && len p.pos = p.cap
+  requires p.cap <= 1048576 && p.size >= 1 && p.size <= 4096 && len p.free = p.cap && len p.pos = p.cap && p.id >= 0
   requires room p.cap p.size (len p.mem)
   ensures ok p && p.cap = old p.cap && p.size = old p.size && p.id = old p.id
   ensures p.heap = Pia.Mem.Blocks.Blocks.none

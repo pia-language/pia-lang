@@ -57,13 +57,13 @@ let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (id : 
   ensures (match result with
            | Ok m -> Pia.Mem.HashMap.valid m
            | Err _ -> true)
-= match Pia.Mem.Heap.make sp id 64 16 4 1 with
+= match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> Err e
   | Ok hk ->
-  match Pia.Mem.Heap.make sp (id + 1) 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Err e)
   | Ok hv ->
-  match Pia.Mem.Heap.make sp (id + 2) 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
   | Ok hg ->
   let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
@@ -98,10 +98,10 @@ let checks (r : region) (t : inout mutable Pia.Mem.HashMap.flat_hash_set u32 (Pi
 
 (* A set from a slice with a repeated key, on heaps of its own. *)
 let sets (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32 =
-  match Pia.Mem.Heap.make sp 10 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> 20
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 11 64 16 4 1 with
+  match Pia.Mem.Heap.make sp 64 16 4 1 with
   | Err _ -> (Pia.Mem.Heap.close hk; 20)
   | Ok hg ->
   let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in

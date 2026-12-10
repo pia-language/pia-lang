@@ -75,7 +75,7 @@ let round (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout m
   Ok ()
 
 let run (r : region) (s : borrowed inout mutable G.space r) : i32
-= match H.make s 0 1 1 1 1 with
+= match H.make s 1 1 1 1 with
   | Err _ -> 1
   | Ok h ->
     let m : mutable H.typed u8 = H.of_heap<u8> h in

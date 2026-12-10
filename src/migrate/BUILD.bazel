@@ -10,6 +10,7 @@ cc_library(
         "Migrate.cpp",
         "rules/BoxStates.cpp",
         "rules/HashMapTakesRelease.cpp",
+        "rules/HeapMakesOwner.cpp",
         "rules/InsertGivesSpot.cpp",
         "rules/KeepsLoans.cpp",
         "rules/RecordPatternRest.cpp",

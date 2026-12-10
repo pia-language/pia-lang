@@ -14,7 +14,7 @@ import Pia.Mem.Heap.Heaps as H
 
 (* One heap, made, used and closed: 1 when it was made and lent a block. *)
 let once (r : region) (s : borrowed inout mutable G.space r) : int{0..1}
-= match H.make s 0 1 1 1 256 with
+= match H.make s 1 1 1 256 with
   | Err _ -> 0
   | Ok h0 ->
     let h : mutable H.heap = h0 in

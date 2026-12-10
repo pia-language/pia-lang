@@ -1,0 +1,26 @@
+(* Only allocators make leases (ADR 0120, step 9): `Pia.Mem.Pool.lease`
+   is sealed, so a literal of one, or a write to a field of one, outside
+   Pool, Slab, Heap and SparseHash is an error. Otherwise a lease built
+   with a live block's number would be a second token for that block, and
+   `hold` would prove it live after the first was given back.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+
+let copy (r : region) (b : moved Pia.Mem.Pool.lease u8 r) : Pia.Mem.Pool.lease u8 r
+= match b with | { slot; i; _ } -> { slot = slot; i = i; owner = 0 }
+
+let renumber (r : region) (b : moved Pia.Mem.Pool.lease u8 r) : Pia.Mem.Pool.lease u8 r
+= let c : mutable Pia.Mem.Pool.lease u8 = b in
+  c.i <- 0;
+  c
+
+(*
+// CHECK: lease_forged.pia:16:{{[0-9]+}}: error: Pia.Mem.Pool.lease is sealed: only Pia.Mem.Pool, Pia.Mem.Slab, Pia.Mem.Heap and Pia.Mem.SparseHash can make one or replace its fields, so it cannot be built here; use the functions Pia.Mem.Pool exports
+// CHECK: lease_forged.pia:20:3: error: Pia.Mem.Pool.lease is sealed: only Pia.Mem.Pool, Pia.Mem.Slab, Pia.Mem.Heap and Pia.Mem.SparseHash can make one or replace its fields, so it cannot be changed here; use the functions Pia.Mem.Pool exports
+*)

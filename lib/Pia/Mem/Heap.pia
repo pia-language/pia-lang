@@ -25,7 +25,17 @@
      and freeing heaps runs in bounded address space.
 
    Bytes become typed memory with `cast` (ADR 0100, section 8). Nothing
-   here is `unsafe`, and nothing calls malloc. *)
+   here is `unsafe`, and nothing calls malloc.
+
+   A heap's leases are tokens (ADR 0120, step 9): a heap is sealed and
+   linear, `make` gives each one an owner no other allocator has (a
+   negative number, counted by `minted`; pools and slabs own
+   non-negative ones), and only this module, Slab and SparseHash make
+   leases. So a lease of a heap's owner that exists is a live block of
+   that heap, and `typed`'s `hold` says so: the one `assume` here, which
+   is why this file is `@trusted`. *)
+@trusted
+
 module Pia.Mem.Heap : Heaps
 
 import Pia.Mem.Alloc.Allocators
@@ -36,7 +46,7 @@ import Pia.Sys.Pages.Pages
 
 interface Heaps = sig
   (** Four tiers of slabs over mapped bytes, the space blocks over 128 MiB are mapped from and which of their 64 numbers are live, and the blocks of all of them that are live. *)
-  let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int }  @linear
+  let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int }  @linear @sealed
   (** The live blocks of tier t's slab. *)
   let spec tier : (r : region) -> (h : heap r) -> (t : u32) -> Pia.Mem.Blocks.Blocks.heap
   (** Block x is live in its tier's slab, or is a live block over 128 MiB. *)
@@ -79,8 +89,8 @@ interface Heaps = sig
       2 MiB and n3 * 128 MiB to 128 MiB. A block over 128 MiB is mapped
       on its own when it is taken and unmapped when it is given back,
       up to 64 live at once. *)
-  let make : (r : region) -> (s : borrowed inout mutable Pia.Sys.Pages.space r) -> (id : int) -> (n0 : int{1..2097152}) -> (n1 : int{1..2097152}) -> (n2 : int{1..2097152}) -> (n3 : int{1..1048576}) -> result (heap r) Pia.Mem.Alloc.oom
-    ensures (match result with | Ok h -> ok h && h.id = id && h.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+  let make : (r : region) -> (s : borrowed inout mutable Pia.Sys.Pages.space r) -> (n0 : int{1..2097152}) -> (n1 : int{1..2097152}) -> (n2 : int{1..2097152}) -> (n3 : int{1..1048576}) -> result (heap r) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok h -> ok h && h.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
   (** k elements of e bytes each are a whole number of elements, for every size e. *)
   let lemma whole : (k : int{0..1099511627776}) -> (e : int{1..65536}) -> unit
     ensures (k * e) % e = 0
@@ -99,6 +109,11 @@ interface Heaps = sig
   (** What ending the byte heap costs, in calls and in iterations: a look at each span its tiers use. *)
   let spec closing : (t : type) -> (r : region) -> (m : typed t r) -> usize
     ensures result <= 4294967296
+  (** A lease of this heap that is held is one of its live blocks: the heap is the only allocator with its owner and only allocators make leases (`Pia.Mem.Pool.Lease`). *)
+  let hold : (t : type) -> (r : region) -> (m : inout mutable typed t r) -> (b : borrowed Pia.Mem.Pool.lease t r) -> unit
+    requires ready m && b.owner = owner m
+    ensures ready m && owner m = old (owner m) && blocks m = old (blocks m) && closing m = old (closing m)
+    ensures Pia.Mem.Blocks.Blocks.live (blocks m) b.i
   (** A lease of n elements of t, or OutOfMemory with no block live that was not. *)
   let take : (t : type) -> (r : region) -> (m : inout mutable typed t r) -> (n : usize) -> result (Pia.Mem.Pool.lease t r) Pia.Mem.Alloc.oom
     requires ready m
@@ -142,7 +157,7 @@ interface Heaps = sig
     costs iterations <= closing m
 end
 
-let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int }  @linear
+let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int }  @linear @sealed
 
 let spec tier (r : region) (h : heap r) (t : u32) : Pia.Mem.Blocks.Blocks.heap =
   if t = 0 then h.s0.heap else if t = 1 then h.s1.heap else if t = 2 then h.s2.heap else h.s3.heap
@@ -200,7 +215,7 @@ let lemma spans_grew (r : region) (h : heap r) (g : heap r) (t : u32) : unit
 
 let spec ok (r : region) (h : heap r) : bool =
   fits h.s0 8 && fits h.s1 512 && fits h.s2 32768 && fits h.s3 2097152
-  && h.s0.id = h.id * 4 && h.s1.id = h.id * 4 + 1 && h.s2.id = h.id * 4 + 2 && h.s3.id = h.id * 4 + 3
+  && h.id < 0 && h.s0.id = 0 - h.id * 4 && h.s1.id = 0 - h.id * 4 + 1 && h.s2.id = 0 - h.id * 4 + 2 && h.s3.id = 0 - h.id * 4 + 3
   && h.s3.n <= 1048576
   && agree h
 
@@ -563,6 +578,7 @@ let close (r : region) (h : moved heap r) : unit
    last page is padding no one views). *)
 let slab_in (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (m : borrowed mutable [u8]) (id : int) (n : int{1..2097152}) (u : usize) : borrowed(m) result (Pia.Mem.Slab.slab u8 r) Pia.Mem.Alloc.oom
   requires u = 8 || u = 512 || u = 32768 || u = 2097152
+  requires id >= 0
   requires len m = tier_bytes (pages (n * 64 * u)) n
   ensures (match result with | Ok p -> fits p u && p.n = n && p.id = id && p.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
 = let a = pages (n * 64 * u) in
@@ -585,19 +601,27 @@ let slab_in (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (m :
 
 (* One mapping for all four tiers (#1072): making a heap is one mmap, not
    four, and closing a heap that lends no block is one munmap. *)
-let make (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (id : int) (n0 : int{1..2097152}) (n1 : int{1..2097152}) (n2 : int{1..2097152}) (n3 : int{1..1048576}) : result (heap r) Pia.Mem.Alloc.oom
-= let t0 = tier_bytes (pages (n0 * 64 * 8)) n0 in
+(* How many heaps have been made: the next one's owner is -1 - minted,
+   so no two heaps share one. *)
+let minted : mutable u64 = 0
+
+let make (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (n0 : int{1..2097152}) (n1 : int{1..2097152}) (n2 : int{1..2097152}) (n3 : int{1..1048576}) : result (heap r) Pia.Mem.Alloc.oom
+= let k = minted in
+  if k = 18446744073709551615 then Err Pia.Mem.Alloc.OutOfMemory else (
+  minted <- k + 1;
+  let id : int = 0 - 1 - int k in
+  let t0 = tier_bytes (pages (n0 * 64 * 8)) n0 in
   let t1 = tier_bytes (pages (n1 * 64 * 512)) n1 in
   let t2 = tier_bytes (pages (n2 * 64 * 32768)) n2 in
   let t3 = tier_bytes (pages (n3 * 64 * 2097152)) n3 in
   let all = Pia.Sys.Pages.map s (t0 + t1 + t2 + t3)? in
-  let s0 = slab_in s all.[0 .. t0] (id * 4) n0 8? in
-  let s1 = slab_in s all.[t0 .. t0 + t1] (id * 4 + 1) n1 512? in
-  let s2 = slab_in s all.[t0 + t1 .. t0 + t1 + t2] (id * 4 + 2) n2 32768? in
-  let s3 = slab_in s all.[t0 + t1 + t2 .. t0 + t1 + t2 + t3] (id * 4 + 3) n3 2097152? in
+  let s0 = slab_in s all.[0 .. t0] (0 - id * 4) n0 8? in
+  let s1 = slab_in s all.[t0 .. t0 + t1] (0 - id * 4 + 1) n1 512? in
+  let s2 = slab_in s all.[t0 + t1 .. t0 + t1 + t2] (0 - id * 4 + 2) n2 32768? in
+  let s3 = slab_in s all.[t0 + t1 + t2 .. t0 + t1 + t2 + t3] (0 - id * 4 + 3) n3 2097152? in
   let h : heap = { s0 = s0; s1 = s1; s2 = s2; s3 = s3; sp = { maps = 0 }; big = 0; heap = Pia.Mem.Blocks.Blocks.none; id = id } in
   fresh h;
-  Ok h
+  Ok h)
 
 let typed = let (t : type) (r : region) => type { bytes : heap r }
 
@@ -615,6 +639,16 @@ let of_heap (t : type) (r : region) (h : moved heap r) : typed t r
 let spec blocks (t : type) (r : region) (m : typed t r) : Pia.Mem.Blocks.Blocks.heap = m.bytes.heap
 
 let spec owner (t : type) (r : region) (m : typed t r) : int = m.bytes.id
+
+(* Trusted, and the only thing here that is: every lease of owner
+   `owner m` that exists was taken from m and not given back, since only
+   allocators make leases, leases are linear, heaps are linear and no
+   other allocator has a heap's owner. tests/lean/Tokens.lean models it. *)
+let hold (t : type) (r : region) (m : inout mutable typed t r) (b : borrowed Pia.Mem.Pool.lease t r) : unit
+  requires ready m && b.owner = owner m
+  ensures ready m && owner m = old (owner m) && blocks m = old (blocks m) && closing m = old (closing m)
+  ensures Pia.Mem.Blocks.Blocks.live (blocks m) b.i
+= assume (Pia.Mem.Blocks.Blocks.live (blocks m) b.i)
 
 (* k elements of e bytes each are a whole number of elements: proved once
    for every size, so a cast at an instance whose element size is not a

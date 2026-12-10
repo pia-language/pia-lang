@@ -66,16 +66,16 @@ let empty_map (r : region) (m : inout mutable Pia.Mem.NodeHash.hash_map u32 u64 
   ok && Pia.Mem.NodeHash.size m = 0
 
 let run_map (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{10..4000000}) : i32 =
-  match Pia.Mem.Heap.make sp 0 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> 1
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 1 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> (Pia.Mem.Heap.close hk; 1)
   | Ok hv ->
-  match Pia.Mem.Heap.make sp 2 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; 1)
   | Ok hi ->
-  match Pia.Mem.Heap.make sp 3 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Pia.Mem.Heap.close hi; 1)
   | Ok hg ->
   let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in
@@ -131,13 +131,13 @@ let empty_set (r : region) (t : inout mutable Pia.Mem.NodeHash.hash_set u32 (Pia
   ok && Pia.Mem.NodeHash.size t = 0
 
 let run_set (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (n : int{10..4000000}) : i32 =
-  match Pia.Mem.Heap.make sp 10 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> 11
   | Ok hk ->
-  match Pia.Mem.Heap.make sp 11 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> (Pia.Mem.Heap.close hk; 11)
   | Ok hi ->
-  match Pia.Mem.Heap.make sp 12 65536 1024 256 16 with
+  match Pia.Mem.Heap.make sp 65536 1024 256 16 with
   | Err _ -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hi; 11)
   | Ok hg ->
   let km : Pia.Mem.Heap.typed u32 r = Pia.Mem.Heap.of_heap<u32> hk in

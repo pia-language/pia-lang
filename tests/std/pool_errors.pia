@@ -26,9 +26,9 @@ let stale (m : borrowed mutable [u8]) (f : borrowed mutable [u32]) (q : borrowed
   Pia.Mem.Pool.give p a;
   Ok (first s)
 
-(* Taken apart, built into a lease again and given back, then read: the
-   lease took the slice.
-// CHECK: pool_errors.pia:[[@LINE+10]]:15: error: 'slot' was moved into a lease
+(* Taken apart and built into a lease again: a lease is sealed (ADR 0120,
+   step 9), so only the allocators can build one.
+// CHECK: pool_errors.pia:[[@LINE+9]]:25: error: Pia.Mem.Pool.lease is sealed
 *)
 let rebuilt (m : borrowed mutable [u8]) (f : borrowed mutable [u32]) (q : borrowed mutable [u32]) : result u8 Pia.Mem.Alloc.oom
   requires len m = 16 && len f = 1 && len q = 1

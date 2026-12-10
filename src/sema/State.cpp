@@ -850,9 +850,20 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     }
     const Node &ps = *w->kids[0];
     bool unit = ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit;
+    // Type and region parameters are deduced at the call, not passed
+    // (#1200).
+    auto deduced = [](const Node &p) {
+      if (p.kind != NodeKind::Param || p.kids.empty() ||
+          p.kids[0]->kind != NodeKind::Annot || p.kids[0]->kids.size() < 2)
+        return false;
+      const Node &t = *p.kids[0]->kids[1];
+      return t.kind == NodeKind::TypeKind ||
+             (t.kind == NodeKind::TypeName && t.text == "region");
+    };
     if (!unit)
       for (const NodePtr &p : ps.kids)
-        call->add(makeNode(NodeKind::Name, p->loc, p->text));
+        if (!deduced(*p))
+          call->add(makeNode(NodeKind::Name, p->loc, p->text));
     // A function that takes nothing is called by its bare name.
     NodePtr body =
         call->kids.size() == 1 ? std::move(call->kids[0]) : std::move(call);

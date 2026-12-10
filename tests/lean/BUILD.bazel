@@ -95,3 +95,11 @@ lean_check_test(
     name = "relax_test",
     src = "Relax.lean",
 )
+
+# Leases as tokens (ADR 0120, step 9): in every reachable state of the
+# allocator protocol, a lease of an open heap's owner names a live block
+# of that heap, which is the one fact Pia.Mem.Heap's `hold` assumes.
+lean_check_test(
+    name = "tokens_test",
+    src = "Tokens.lean",
+)
