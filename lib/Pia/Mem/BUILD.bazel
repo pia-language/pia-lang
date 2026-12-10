@@ -28,6 +28,7 @@ exports_files([
     "BtreeNodes.pia",
     "BtreeNodeGrow.pia",
     "BtreeNodeInsert.pia",
+    "BtreeNodeRebalance.pia",
     "Cells.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
@@ -308,6 +309,35 @@ pia_library(
         ":btree_node_grow",
         ":btree_nodes",
         ":btree_pools",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeRebalance's leaf borrow and merge on the segmented pools:
+# the merge gives the emptied leaf back to its pool.
+# tests/std/btree_node_rebalance.pia checks its goals.
+pia_library(
+    name = "btree_node_rebalance",
+    src = "BtreeNodeRebalance.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_insert",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_rebalance",
         ":btree_split",
         ":cells",
         ":map",

@@ -1,0 +1,42 @@
+(* Pia.Mem.BtreeNodeRebalance (#1075): Pia.Mem.BtreeRebalance's leaf
+   borrow and merge over the segmented node pools of Pia.Mem.BtreePools,
+   proved once for every key and value type and every allocator. The
+   merge gives the emptied leaf back to its pool.
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_node_rebalance.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Btree.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeSplit.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeRebalance.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodes.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRebalance.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.BtreeNodeRebalance.BtreeNodeRebalances.piai
+*)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: 803 proved, 0 failed, 0 skipped
+*)
+
+(* A borrow keeps the pools' invariant, the tree's and its keys; a merge
+   also takes the allocators, and the merged-away leaf is no longer live.
+// IFACE: let route_borrow_right :
+// IFACE-SAME: requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+// IFACE: ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+// IFACE: let route_merge :
+// IFACE-SAME: (km : inout mutable ka)
+// IFACE: ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+// IFACE: p.lf.llive.v.[m] = false
+*)
