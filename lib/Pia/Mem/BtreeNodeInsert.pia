@@ -407,6 +407,7 @@ interface BtreeNodeInserts = sig
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
     ensures (match result with | Ok a -> Pia.Mem.BtreeNodes.holds p x && ((a.0 || over) ==> Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x y) && a.0 = (old (Pia.Mem.BtreeNodes.holds p x) = false) && Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v a.1 x | Err _ -> true)
+    ensures (match result with | Ok _ -> (forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) ==> Pia.Mem.BtreeNodes.holds p z) && (forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z) || Pia.Mem.Map.equiv x z) | Err _ -> forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z))
     ensures (match result with | Ok a -> (forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) ==> Pia.Mem.BtreeNodes.holds p z) && (forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z) || Pia.Mem.Map.equiv x z) | Err _ -> forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z))
 end
 

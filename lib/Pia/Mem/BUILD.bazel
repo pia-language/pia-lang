@@ -27,6 +27,7 @@ exports_files([
     "BtreePools.pia",
     "BtreeNodes.pia",
     "BtreeNodeGrow.pia",
+    "BtreeNodeInsert.pia",
     "Cells.pia",
     "BtreeWalk.pia",
     "HashMap.pia",
@@ -277,6 +278,34 @@ pia_library(
         ":blocks",
         ":btree",
         ":btree_grow",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeInsert's top-down insert on the segmented pools: a split
+# takes its new node from the pool, and running out of memory part way
+# down leaves a valid tree. tests/std/btree_node_insert.pia checks its
+# goals.
+pia_library(
+    name = "btree_node_insert",
+    src = "BtreeNodeInsert.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_insert",
+        ":btree_node_grow",
         ":btree_nodes",
         ":btree_pools",
         ":btree_split",

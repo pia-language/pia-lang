@@ -1,0 +1,40 @@
+(* Pia.Mem.BtreeNodeInsert (#1075): Pia.Mem.BtreeInsert's top-down
+   insert over the segmented node pools of Pia.Mem.BtreePools, proved once
+   for every key and value type and every allocator. A split takes its new
+   node from the pool, and when a pool runs out part way down the insert
+   returns Err with the tree valid and holding the same keys.
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_node_insert.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Btree.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeSplit.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodes.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInsert.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.BtreeNodeInsert.BtreeNodeInserts.piai
+*)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: 1614 proved, 0 failed, 0 skipped
+*)
+
+(* The insert keeps the pools' invariant and the tree's whatever happens,
+   and on Err the tree holds the same keys.
+// IFACE: let spec tree :
+// IFACE: let pool_insert :
+// IFACE-SAME: requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
+// IFACE-SAME: ensures Pia.Mem.BtreePools.ok p km vm um zm bm
+// IFACE-SAME: Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
+// IFACE-SAME: Err _ -> forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+*)
