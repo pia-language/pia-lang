@@ -1,0 +1,37 @@
+(* Pia.Mem.BtreePools (#1075): the B+ tree's leaf and inner node pools on
+   Pia.Mem.Rows and Pia.Mem.Cells, proved once for every key and value
+   type and every allocator. Only make, and new_ks, which make the stores
+   whose element type is the key or value type (Rows' and Cells' make fill
+   their views with zeros), are proved at each instance.
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_pools.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.BtreePools.BtreePoolStore.piai
+*)
+
+(* Every goal is proved; make and new_ks wait for their instances.
+// CHECK-NOT: failed
+// CHECK: 'new_ks' is proved at each instance
+// CHECK: 'make' is proved at each instance
+// CHECK: 3125 proved, 0 failed, 0 skipped
+*)
+
+(* Importers see the pools through a few opaque facts: the invariant
+   `ok`, the stores a make takes at each instance (`kfresh`), and what
+   each operation keeps of the other stores (`lkept`, `nsame`), each with
+   lemmas that say what it says.
+// IFACE: let spec ok : (k : type) -> (v : type)
+// IFACE-SAME: bool @opaque
+// IFACE: let spec lkept : (k : type) -> (v : type) -> (r : region) -> (x0 : leaves k v r) -> (x : leaves k v r) -> bool @opaque
+// IFACE: let alloc_leaf :
+// IFACE-SAME: ensures lkept (old p.lf) p.lf && nsame (old p.nd) p.nd
+// IFACE: let spec kfresh : (k : type) -> (r : region) -> (x : kset k r) -> (o : int) -> (h0 : Pia.Mem.Blocks.Blocks.heap) -> (h : Pia.Mem.Blocks.Blocks.heap) -> bool @opaque
+*)

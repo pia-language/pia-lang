@@ -1,0 +1,132 @@
+(* Importers of Pia.Mem.BtreePools prove their own instances from its
+   interface (ADR 0043): pools of u32 keys and u64 values over the default
+   heap's typed allocators, one per element type, as the B+ tree map keeps
+   them. Only `make` and `new_ks`, which make the key- and value-typed
+   stores, are proved here at each instance, and their goals say only
+   `kfresh`; every other step is proved once in the module. A whole life,
+   in steps that each state what they keep: made empty; a leaf taken, its
+   first key written through Pia.Mem.Rows the way a kernel does
+   (`ok_kept`), and released, which leaves its segment with no live node,
+   so every leaf store gave that segment back (`ok_gone_leaf`); then 65
+   leaves taken, past one segment of 64, and an inner node taken and
+   released; and the pools freed, every block back to the heaps.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore as B
+
+(* A kernel's write: the first key of live leaf n, through
+   Pia.Mem.Rows.put, with ok carried across it. *)
+let put_key (r : region) (p : inout mutable B.pools u32 u64 r) (spec km : Pia.Mem.Heap.typed u32 r) (spec vm : Pia.Mem.Heap.typed u64 r) (spec um : Pia.Mem.Heap.typed u32 r) (spec zm : Pia.Mem.Heap.typed usize r) (spec bm : Pia.Mem.Heap.typed bool r) (n : int{0..536870911}) (x : u32) : unit
+  requires B.ok p km vm um zm bm && p.lf.llive.v.[n]
+  ensures B.ok p km vm um zm bm && p.lf.keys.v.[n * 8] = x
+  ensures forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = old (p.lf.llive.v.[e])
+= B.ok_leaf p km vm um zm bm n;
+  B.ok_coupled p km vm um zm bm;
+  assert ((n * 8) / 512 = n / 64);
+  Pia.Mem.Rows.put p.lf.keys (n * 8) x;
+  B.kept_leaf_mk (old p.lf) p.lf;
+  B.kept_inner_mk (old p.nd) p.nd;
+  B.ok_kept (old p) p km vm um zm bm
+
+(* Closes the five heaps. *)
+let close_all (r : region) (km : moved Pia.Mem.Heap.typed u32 r) (vm : moved Pia.Mem.Heap.typed u64 r) (um : moved Pia.Mem.Heap.typed u32 r) (zm : moved Pia.Mem.Heap.typed usize r) (bm : moved Pia.Mem.Heap.typed bool r) : unit
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready zm && Pia.Mem.Heap.ready bm
+= Pia.Mem.Heap.close km;
+  Pia.Mem.Heap.close vm;
+  Pia.Mem.Heap.close um;
+  Pia.Mem.Heap.close zm;
+  Pia.Mem.Heap.close bm
+
+(* The first round, on empty pools: a leaf taken, its first key written
+   and the leaf released, which leaves its segment with no live node, so
+   every leaf store gave that segment back. *)
+let first (r : region) (p : inout mutable B.pools u32 u64 r) (km : inout mutable Pia.Mem.Heap.typed u32 r) (vm : inout mutable Pia.Mem.Heap.typed u64 r) (um : inout mutable Pia.Mem.Heap.typed u32 r) (zm : inout mutable Pia.Mem.Heap.typed usize r) (bm : inout mutable Pia.Mem.Heap.typed bool r) : result unit Pia.Mem.Alloc.oom
+  requires B.ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false)
+  ensures B.ok p km vm um zm bm
+= B.ok_coupled p km vm um zm bm;
+  match B.alloc_leaf p km vm um zm bm with
+  | Err e -> Err e
+  | Ok n ->
+    B.ok_coupled p km vm um zm bm;
+    put_key p km vm um zm bm n 7;
+    B.ok_coupled p km vm um zm bm;
+    B.release_leaf p km vm um zm bm n;
+    B.ok_coupled p km vm um zm bm;
+    let j : usize = n / 64 in
+    assert (forall (o in 0 .. 64). p.lf.llive.v.[j * 64 + o] = false);
+    B.ok_gone_leaf p km vm um zm bm j;
+    assert (Pia.Mem.Rows.present p.lf.keys j = false && Pia.Mem.Cells.present p.lf.llive j = false);
+    Ok ()
+
+(* 65 leaves taken, past one segment of 64; the result counts them. *)
+let fill (r : region) (p : inout mutable B.pools u32 u64 r) (km : inout mutable Pia.Mem.Heap.typed u32 r) (vm : inout mutable Pia.Mem.Heap.typed u64 r) (um : inout mutable Pia.Mem.Heap.typed u32 r) (zm : inout mutable Pia.Mem.Heap.typed usize r) (bm : inout mutable Pia.Mem.Heap.typed bool r) : int{0..65}
+  requires B.ok p km vm um zm bm
+  ensures B.ok p km vm um zm bm
+= let got : mutable usize = 0 in
+  for i in 0 .. 65
+    invariant B.ok p km vm um zm bm && got <= i
+  do
+    match B.alloc_leaf p km vm um zm bm with
+    | Ok m -> got <- got + 1
+    | Err _ -> ()
+  done;
+  got
+
+(* An inner node taken and released. *)
+let inner (r : region) (p : inout mutable B.pools u32 u64 r) (km : inout mutable Pia.Mem.Heap.typed u32 r) (vm : inout mutable Pia.Mem.Heap.typed u64 r) (um : inout mutable Pia.Mem.Heap.typed u32 r) (zm : inout mutable Pia.Mem.Heap.typed usize r) (bm : inout mutable Pia.Mem.Heap.typed bool r) : unit
+  requires B.ok p km vm um zm bm
+  ensures B.ok p km vm um zm bm
+= match B.alloc_inner p km vm um zm bm with
+  | Err e -> ()
+  | Ok q -> B.release_inner p km vm um zm bm q
+
+(* The whole life; the result counts the leaves the second round took. *)
+let life (r : region) (a1 : moved Pia.Mem.Heap.typed u32 r) (a2 : moved Pia.Mem.Heap.typed u64 r) (a3 : moved Pia.Mem.Heap.typed u32 r) (a4 : moved Pia.Mem.Heap.typed usize r) (a5 : moved Pia.Mem.Heap.typed bool r) : result usize Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready a1 && Pia.Mem.Heap.ready a2 && Pia.Mem.Heap.ready a3 && Pia.Mem.Heap.ready a4 && Pia.Mem.Heap.ready a5
+= let km : mutable Pia.Mem.Heap.typed u32 r = a1 in
+  let vm : mutable Pia.Mem.Heap.typed u64 r = a2 in
+  let um : mutable Pia.Mem.Heap.typed u32 r = a3 in
+  let zm : mutable Pia.Mem.Heap.typed usize r = a4 in
+  let bm : mutable Pia.Mem.Heap.typed bool r = a5 in
+  match B.make<k = u32, v = u64> km vm um zm bm with
+  | Err e -> (close_all km vm um zm bm; Err e)
+  | Ok p0 ->
+    let p : mutable B.pools u32 u64 r = p0 in
+    match first p km vm um zm bm with
+    | Err e -> (B.free p km vm um zm bm; close_all km vm um zm bm; Err e)
+    | Ok () ->
+      let got = fill p km vm um zm bm in
+      inner p km vm um zm bm;
+      B.free p km vm um zm bm;
+      close_all km vm um zm bm;
+      Ok got
+
+(* CHECK-NOT: failed
+// CHECK: 817 proved, 0 failed, 0 skipped
+*)
