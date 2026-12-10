@@ -8,8 +8,8 @@ set -euo pipefail
 piac="$1"
 src="$2"
 out="${TEST_TMPDIR:-$(mktemp -d)}"
-# macOS bash 3.2 calls an empty array unbound under set -u, hence the
-# ${run[@]+...} form below.
+# Bash 3.2 (macOS) calls an empty array unbound under `set -u`, so it
+# is expanded only when set.
 run=()
 if command -v valgrind > /dev/null; then
   run=(valgrind -q --error-exitcode=99)
