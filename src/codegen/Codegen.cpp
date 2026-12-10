@@ -3391,8 +3391,16 @@ void eraseContracts(mlir::ModuleOp module) {
           deadRegions.push_back(op);
       }
     });
+    // The walk is post-order, so a dead region op, such as a quantifier,
+    // comes after the dead ops in its body and is erased before them.
+    // Erasing it frees them, so they leave `dead` with it and are never
+    // read again (#1177).
+    llvm::SmallPtrSet<mlir::Operation *, 16> gone;
     for (mlir::Operation *op : llvm::reverse(dead)) {
-      if (!op->use_empty()) continue;
+      if (gone.contains(op) || !op->use_empty())
+        continue;
+      if (op->getNumRegions() > 0)
+        op->walk([&](mlir::Operation *in) { gone.insert(in); });
       op->erase();
       changed = true;
     }
