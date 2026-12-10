@@ -54,7 +54,7 @@ let halves (xs : inout mutable [i32]) : unit
 // CHECK: distinct !DISubprogram(name: "inc", linkageName: "__pia$DebugFacts$inc", {{.*}}annotations:
 // CHECK: [[APART:![0-9]+]] = !{!"pia.fact", !"apart; proved; kept; goals halves/{{[0-9]+}}"}
 // CHECK: [[NOTES:![0-9]+]] = !{[[APART]]}
-// CHECK-DAG: !DILocalVariable(name: "dst", arg: 6, scope: {{.*}}annotations: [[NOTES]])
+// CHECK-DAG: !DILocalVariable(name: "dst", arg: 3, scope: {{.*}}annotations: [[NOTES]])
 // CHECK-DAG: !DILocalVariable(name: "src", arg: 1, scope: {{.*}}annotations: [[NOTES]])
 
 // PLAIN-NOT: pia.fact

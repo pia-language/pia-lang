@@ -560,6 +560,9 @@ jobs:
           # silent here for the step's whole 5 minutes.
           if ! command -v gdb > /dev/null; then
             echo "installing gdb"
+            # The runner image's package index can name versions its
+            # mirror no longer has (libc6-dbg 404s), so refresh it first.
+            sudo timeout 120 apt-get update -qq -o DPkg::Lock::Timeout=60 > /dev/null
             sudo timeout 120 apt-get install -y -qq -o DPkg::Lock::Timeout=60 gdb > /dev/null
           fi
           echo "running tests/debug/debugger_test.sh"

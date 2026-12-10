@@ -81,7 +81,7 @@ let guess (n : u32) : u32 =
    CHECK-NEXT: call void @llvm.assume(i1 %[[HALF]])
 
    TRUSTED-LABEL: define internal void @bump(
-   TRUSTED: icmp ugt i64 %5, 0
+   TRUSTED: icmp ugt i64 %2, 0
    TRUSTED: call void @llvm.assume(
    TRUSTED: call void @llvm.assume(
    TRUSTED-LABEL: define internal void @poke(

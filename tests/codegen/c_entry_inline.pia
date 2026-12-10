@@ -1,6 +1,6 @@
 (* An `@abi(c)` function's C entry point has its body inlined (#991).
-   The entry point passes each buffer as a five-word descriptor, most of
-   it unused, and with two buffers or more the call needs the stack. For a
+   The entry point passes each buffer as two words, its pointer and its
+   length (#1160), and with four buffers or more the call needs the stack. For a
    module's export, which other modules call by its link symbol, LLVM kept
    the function and judged a body this large too big to inline into its
    one C caller, so each call from C paid a call, a frame and the
@@ -16,29 +16,29 @@
 module Mat4 : Mat4
 
 interface Mat4 @abi(c) = sig
-  (** c = a b, for 4 x 4 matrices in row order. *)
-  let product : (c : out mutable [f64; 16]) -> (a : [f64; 16]) -> (b : [f64; 16]) -> unit
+  (** c = a b + d, for 4 x 4 matrices in row order. *)
+  let product : (c : out mutable [f64; 16]) -> (a : [f64; 16]) -> (b : [f64; 16]) -> (d : [f64; 16]) -> unit
   (** A step function of a's first entry. *)
   let rank : (a : [f64; 16]) -> u8
 end
 
-let product (c : out mutable [f64; 16]) (a : [f64; 16]) (b : [f64; 16]) : unit =
-  c.[0] <- a.[0] * b.[0] + a.[1] * b.[4] + a.[2] * b.[8] + a.[3] * b.[12];
-  c.[1] <- a.[0] * b.[1] + a.[1] * b.[5] + a.[2] * b.[9] + a.[3] * b.[13];
-  c.[2] <- a.[0] * b.[2] + a.[1] * b.[6] + a.[2] * b.[10] + a.[3] * b.[14];
-  c.[3] <- a.[0] * b.[3] + a.[1] * b.[7] + a.[2] * b.[11] + a.[3] * b.[15];
-  c.[4] <- a.[4] * b.[0] + a.[5] * b.[4] + a.[6] * b.[8] + a.[7] * b.[12];
-  c.[5] <- a.[4] * b.[1] + a.[5] * b.[5] + a.[6] * b.[9] + a.[7] * b.[13];
-  c.[6] <- a.[4] * b.[2] + a.[5] * b.[6] + a.[6] * b.[10] + a.[7] * b.[14];
-  c.[7] <- a.[4] * b.[3] + a.[5] * b.[7] + a.[6] * b.[11] + a.[7] * b.[15];
-  c.[8] <- a.[8] * b.[0] + a.[9] * b.[4] + a.[10] * b.[8] + a.[11] * b.[12];
-  c.[9] <- a.[8] * b.[1] + a.[9] * b.[5] + a.[10] * b.[9] + a.[11] * b.[13];
-  c.[10] <- a.[8] * b.[2] + a.[9] * b.[6] + a.[10] * b.[10] + a.[11] * b.[14];
-  c.[11] <- a.[8] * b.[3] + a.[9] * b.[7] + a.[10] * b.[11] + a.[11] * b.[15];
-  c.[12] <- a.[12] * b.[0] + a.[13] * b.[4] + a.[14] * b.[8] + a.[15] * b.[12];
-  c.[13] <- a.[12] * b.[1] + a.[13] * b.[5] + a.[14] * b.[9] + a.[15] * b.[13];
-  c.[14] <- a.[12] * b.[2] + a.[13] * b.[6] + a.[14] * b.[10] + a.[15] * b.[14];
-  c.[15] <- a.[12] * b.[3] + a.[13] * b.[7] + a.[14] * b.[11] + a.[15] * b.[15]
+let product (c : out mutable [f64; 16]) (a : [f64; 16]) (b : [f64; 16]) (d : [f64; 16]) : unit =
+  c.[0] <- a.[0] * b.[0] + a.[1] * b.[4] + a.[2] * b.[8] + a.[3] * b.[12] + d.[0];
+  c.[1] <- a.[0] * b.[1] + a.[1] * b.[5] + a.[2] * b.[9] + a.[3] * b.[13] + d.[1];
+  c.[2] <- a.[0] * b.[2] + a.[1] * b.[6] + a.[2] * b.[10] + a.[3] * b.[14] + d.[2];
+  c.[3] <- a.[0] * b.[3] + a.[1] * b.[7] + a.[2] * b.[11] + a.[3] * b.[15] + d.[3];
+  c.[4] <- a.[4] * b.[0] + a.[5] * b.[4] + a.[6] * b.[8] + a.[7] * b.[12] + d.[4];
+  c.[5] <- a.[4] * b.[1] + a.[5] * b.[5] + a.[6] * b.[9] + a.[7] * b.[13] + d.[5];
+  c.[6] <- a.[4] * b.[2] + a.[5] * b.[6] + a.[6] * b.[10] + a.[7] * b.[14] + d.[6];
+  c.[7] <- a.[4] * b.[3] + a.[5] * b.[7] + a.[6] * b.[11] + a.[7] * b.[15] + d.[7];
+  c.[8] <- a.[8] * b.[0] + a.[9] * b.[4] + a.[10] * b.[8] + a.[11] * b.[12] + d.[8];
+  c.[9] <- a.[8] * b.[1] + a.[9] * b.[5] + a.[10] * b.[9] + a.[11] * b.[13] + d.[9];
+  c.[10] <- a.[8] * b.[2] + a.[9] * b.[6] + a.[10] * b.[10] + a.[11] * b.[14] + d.[10];
+  c.[11] <- a.[8] * b.[3] + a.[9] * b.[7] + a.[10] * b.[11] + a.[11] * b.[15] + d.[11];
+  c.[12] <- a.[12] * b.[0] + a.[13] * b.[4] + a.[14] * b.[8] + a.[15] * b.[12] + d.[12];
+  c.[13] <- a.[12] * b.[1] + a.[13] * b.[5] + a.[14] * b.[9] + a.[15] * b.[13] + d.[13];
+  c.[14] <- a.[12] * b.[2] + a.[13] * b.[6] + a.[14] * b.[10] + a.[15] * b.[14] + d.[14];
+  c.[15] <- a.[12] * b.[3] + a.[13] * b.[7] + a.[14] * b.[11] + a.[15] * b.[15] + d.[15]
 
 let rank (a : [f64; 16]) : u8 =
   if a.[0] > 0.0 then if a.[0] > 1.0 then if a.[0] > 2.0 then if a.[0] > 3.0 then if a.[0] > 4.0 then if a.[0] > 5.0 then if a.[0] > 6.0 then if a.[0] > 7.0 then if a.[0] > 8.0 then if a.[0] > 9.0 then if a.[0] > 10.0 then if a.[0] > 11.0 then if a.[0] > 12.0 then if a.[0] > 13.0 then if a.[0] > 14.0 then if a.[0] > 15.0 then if a.[0] > 16.0 then if a.[0] > 17.0 then if a.[0] > 18.0 then if a.[0] > 19.0 then if a.[0] > 20.0 then if a.[0] > 21.0 then if a.[0] > 22.0 then if a.[0] > 23.0 then if a.[0] > 24.0 then if a.[0] > 25.0 then if a.[0] > 26.0 then if a.[0] > 27.0 then if a.[0] > 28.0 then if a.[0] > 29.0 then if a.[0] > 30.0 then if a.[0] > 31.0 then if a.[0] > 32.0 then if a.[0] > 33.0 then if a.[0] > 34.0 then if a.[0] > 35.0 then if a.[0] > 36.0 then if a.[0] > 37.0 then if a.[0] > 38.0 then if a.[0] > 39.0 then 0 else 39 else 38 else 37 else 36 else 35 else 34 else 33 else 32 else 31 else 30 else 29 else 28 else 27 else 26 else 25 else 24 else 23 else 22 else 21 else 20 else 19 else 18 else 17 else 16 else 15 else 14 else 13 else 12 else 11 else 10 else 9 else 8 else 7 else 6 else 5 else 4 else 3 else 2 else 1 else 0
@@ -56,12 +56,12 @@ let rank (a : [f64; 16]) : u8 =
    CHECK: ret void
    CHECK-NEXT: }
 
-   One buffer's descriptor fits in registers, so the entry point of a
-   body LLVM would not inline still calls the link symbol.
+   One buffer fits in registers, so the entry point of a body LLVM would
+   not inline still calls the link symbol.
    CHECK-LABEL: define {{.*}} @rank(ptr
    CHECK: call {{.*}}@"__pia$Mat4$rank"
 
    O0-LABEL: define void @product(
-   O0-NEXT: call void @"__pia$Mat4$product"(
+   O0: call void @"__pia$Mat4$product"(
    O0-NOT: alwaysinline
 *)
