@@ -21,6 +21,10 @@ interface Scan = sig
   let lemma scan_mono : (i : usize) -> (n : usize) -> (w : usize) -> unit
     requires i <= n
     ensures scan i w <= scan n w
+  let lemma scan_out : (i : usize) -> (n : usize) -> (w : usize) -> unit
+    requires i <= n
+    ensures scan i w <= scan n w
+    ensures i < n ==> sadd (scan i w) (sadd 1 w) <= scan n w
 end
 
 (* a + b, or the largest usize when that overflows: how counters add. *)
@@ -47,3 +51,9 @@ let lemma scan_mono (i : usize) (n : usize) (w : usize) : unit
   decreases n - i
 = if i = n then ()
   else (scan_step (n - 1) w; sadd_grows (scan (n - 1) w) (sadd 1 w); scan_mono i (n - 1) w)
+
+(* What a walk that stops at step i of at most n has spent, in all: the
+   steps so far, and one more when it stopped on a step it took. *)
+let lemma scan_out (i : usize) (n : usize) (w : usize) : unit
+= scan_mono i n w;
+  if i < n then (scan_step i w; scan_mono (i + 1) n w) else ()
