@@ -1,0 +1,17 @@
+(* A sealed type (#638): only this module, and the module it names, can
+   make a token or replace its fields. Importers read them. *)
+module Tokens : Minting
+
+interface Minting = sig
+  (** A token: made by `mint` here, or by Friend. *)
+  let token = type { id : u32; n : u32 } @sealed("Friend")
+  (** A token numbered `n`. *)
+  let mint : (n : u32) -> token
+    ensures result.n = n
+end
+
+let token = type { id : u32; n : u32 } @sealed("Friend")
+
+let mint (n : u32) : token
+  ensures result.n = n
+= { id = 7; n = n }

@@ -361,6 +361,7 @@ class Gen {
     sigs_ = sema::collectSignatures(program, types_, diags_);
     if (diags_.hasErrors()) return nullptr;
     collectLinear(program);
+    collectSealed(program);
     collectConstants();
     collectEmbeds(program);
     if (diags_.hasErrors()) return nullptr;
@@ -14525,6 +14526,8 @@ class Gen {
     for (const syntax::NodePtr &f : n.kids)
       if (!rt.fieldIndex(f->text))
         return fail(*f, typeName(rt) + " has no field '" + f->text + "'");
+    if (!mayBuild(rt, n, "built"))
+      return std::nullopt;
     llvm::SmallVector<Value> fields;
     // Each field's value, for checkApartFields.
     std::vector<std::tuple<std::string, const Node *, Value>> sources;
@@ -14692,6 +14695,8 @@ class Gen {
     std::optional<unsigned> i = rt.fieldIndex(place.text);
     if (!i)
       return fail(place, typeName(rt) + " has no field '" + place.text + "'");
+    if (!mayBuild(rt, place, "changed"))
+      return std::nullopt;
     auto idx = genIndexValue(*index.kids[1]);
     if (!idx) return std::nullopt;
     Type ft = rt.getFieldTypes()[*i];
@@ -14776,6 +14781,8 @@ class Gen {
         return fail(obj, "'" + obj.text + "' is not mutable; declare it "
                          "as 'let " + obj.text + " : mutable T = ...'");
       if (!notLent(b, obj, "assigned")) return std::nullopt;
+      if (!mayBuild(rt, place, "changed"))
+        return std::nullopt;
       std::optional<unsigned> i = rt.fieldIndex(place.text);
       if (i && !rt.isSpecField(*i) &&
           !keepsStorage(place, rt.getFieldTypes()[*i],
@@ -15387,6 +15394,76 @@ class Gen {
           if (Type t = types_.named(item->text))
             linear_.insert(t.getAsOpaquePointer());
     }
+  }
+
+  // --- `@sealed` (#638) --------------------------------------------------
+
+  // The record types marked `@sealed`, by name, with the module that
+  // defines each and the modules it names as builders: no other module
+  // may build one with a literal or replace one of its fields, so every
+  // value of it came from those modules' functions. A lease is sealed so
+  // that holding one proves an allocator made it (ADR 0120, step 9).
+  struct Sealed {
+    std::string module;
+    std::vector<std::string> builders;
+  };
+
+  void collectSealed(const Node &program) {
+    for (const syntax::NodePtr &item : program.kids) {
+      const Node *tv = nullptr;
+      if (sema::isGenericTypeItem(*item))
+        tv = item->kids[3]->kids.back().get();
+      else if (sema::isTypeItem(*item))
+        tv = item->kids[3].get();
+      if (!tv || tv->kids.size() < 2)
+        continue;
+      for (const syntax::NodePtr &a : tv->kids[1]->kids) {
+        if (a->text != "sealed")
+          continue;
+        // An imported type is named through its module, `Tokens.token`.
+        Sealed s;
+        auto [module, rest] = llvm::StringRef(item->text).rsplit('.');
+        s.module = rest.empty() ? moduleName_ : module.str();
+        for (const syntax::NodePtr &k : a->kids)
+          if (k->kind == NodeKind::StringLit) {
+            llvm::StringRef b = k->text;
+            if (b.size() >= 2 && b.front() == '"' && b.back() == '"')
+              b = b.drop_front().drop_back();
+            s.builders.push_back(b.str());
+          } else
+            diags_.error(k->loc, "@sealed takes the names of the modules "
+                                 "that may build the type, as strings: "
+                                 "@sealed(\"Pia.Mem.Slab\")");
+        if (rest.empty() && !moduleName_.empty())
+          sealed_[moduleName_ + "." + item->text] = s;
+        sealed_[item->text] = std::move(s);
+      }
+    }
+  }
+
+  // Whether this module may build or change a value of `rt`; if not, an
+  // error at `at` says so. `what` is "built" or "changed".
+  bool mayBuild(RecordType rt, const Node &at, llvm::StringRef what) {
+    if (sealed_.empty())
+      return true;
+    std::string name = llvm::StringRef(rt.getName()).split('<').first.str();
+    auto it = sealed_.find(name);
+    if (it == sealed_.end())
+      return true;
+    const Sealed &s = it->second;
+    if (s.module == moduleName_ || llvm::is_contained(s.builders, moduleName_))
+      return true;
+    std::string who = s.module;
+    for (size_t i = 0; i < s.builders.size(); ++i)
+      who += (i + 1 == s.builders.size() ? " and " : ", ") + s.builders[i];
+    fail(at, name + " is sealed: only " + who +
+                 " can make one or replace "
+                 "its fields, so it cannot be " +
+                 what.str() +
+                 " here; use the "
+                 "functions " +
+                 s.module + " exports");
+    return false;
   }
 
   // A `@linear` type, or a record, variant or instance holding one.
@@ -21207,6 +21284,7 @@ class Gen {
   }
   std::set<const void *> linear_;  // the `@linear` types
   std::set<std::string> linearGenerics_;  // generic types marked `@linear`
+  std::map<std::string, Sealed> sealed_;  // types marked `@sealed`, by name
   Type dropping_;                  // the type a `drop` being generated takes
   const Node *unsafeAt_ = nullptr; // the call an `unsafe` marks
   unsigned tryCounter_ = 0;
