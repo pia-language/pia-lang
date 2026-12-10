@@ -10,6 +10,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/Config/llvm-config.h"
 
 namespace pia::codegen {
@@ -290,26 +291,35 @@ public:
       auto it = sigs.find(f.getSymName());
       if (it == sigs.end())
         continue;
-      // A C entry point, or a function used as a value, keeps its
-      // descriptors.
-      auto uses = mlir::SymbolTable::getSymbolUses(f, module_);
-      if (!uses)
-        continue;
-      bool onlyCalls = true;
-      for (const auto &use : *uses)
-        if (!mlir::isa<LLVM::CallOp>(use.getUser()))
-          onlyCalls = false;
-      if (!onlyCalls)
-        continue;
       if (auto plan = planFor(it->second, f, conv))
         work.emplace_back(f, *plan);
     }
+    if (work.empty())
+      return;
+    // Every use of every symbol, in one walk of the module: asking for
+    // each function's uses walks the whole module each time, which is
+    // quadratic in the number of functions.
+    llvm::DenseMap<mlir::StringAttr, llvm::SmallVector<mlir::Operation *>>
+        users;
+    if (auto uses = mlir::SymbolTable::getSymbolUses(&module_.getBodyRegion()))
+      for (const auto &use : *uses)
+        users[use.getSymbolRef().getRootReference()].push_back(use.getUser());
     for (auto &[f, plan] : work) {
-      Type oldRet = f.getFunctionType().getReturnType();
+      // A C entry point, or a function used as a value, keeps its
+      // descriptors.
       llvm::SmallVector<LLVM::CallOp> calls;
-      if (auto uses = mlir::SymbolTable::getSymbolUses(f, module_))
-        for (const auto &use : *uses)
-          calls.push_back(mlir::cast<LLVM::CallOp>(use.getUser()));
+      bool onlyCalls = true;
+      for (mlir::Operation *user : users.lookup(f.getSymNameAttr())) {
+        auto call = mlir::dyn_cast<LLVM::CallOp>(user);
+        if (!call) {
+          onlyCalls = false;
+          break;
+        }
+        calls.push_back(call);
+      }
+      if (!onlyCalls)
+        continue;
+      Type oldRet = f.getFunctionType().getReturnType();
       rewriteFunction(f, plan);
       for (LLVM::CallOp c : calls)
         rewriteCall(c, plan, oldRet, f);
