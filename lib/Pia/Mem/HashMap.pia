@@ -2156,9 +2156,9 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
      (* p is already x's empty slot unless the table must grow (#1028). *)
      let got : result usize Pia.Mem.Alloc.oom = if p < len m.keys.slot && (m.len + 1) * 4 <= m.buckets * 3 then Ok p else room m x in
      let q = got? in
-     let ks = m.keys.slot in
-     let vs = m.vals.slot in
-     let gs = m.tags.slot in
+     let ks : mutable = m.keys.slot in
+     let vs : mutable = m.vals.slot in
+     let gs : mutable = m.tags.slot in
      fill_kept ks vs gs m.buckets q x y m.galloc m.tags.i;
      m.len <- m.len + 1;
      Ok ({ at = q; found = true }, true))
@@ -2174,9 +2174,9 @@ let erase_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
   drop_one m.galloc m.keys.slot.[p];
   drop_one m.galloc m.vals.slot.[p];
   held_gave<k, v> m.kalloc m.valloc (old m.galloc) m.galloc m.keys.i m.keys.owner m.vals.i m.vals.owner m.tags.i m.tags.owner;
-  let ks = m.keys.slot in
-  let vs = m.vals.slot in
-  let gs = m.tags.slot in
+  let ks : mutable = m.keys.slot in
+  let vs : mutable = m.vals.slot in
+  let gs : mutable = m.tags.slot in
   vacate ks vs gs m.buckets p;
   kept_vacated<k, v> (old m.keys.slot) (old m.vals.slot) (old m.tags.slot) m.keys.slot m.vals.slot m.tags.slot (old m.galloc) m.galloc m.tags.i p;
   m.len <- m.len - 1
@@ -2227,9 +2227,9 @@ let take (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
   let y = m.vals.slot.[p] in
   drop_one m.galloc m.keys.slot.[p];
   held_gave<k, v> m.kalloc m.valloc (old m.galloc) m.galloc m.keys.i m.keys.owner m.vals.i m.vals.owner m.tags.i m.tags.owner;
-  let ks = m.keys.slot in
-  let vs = m.vals.slot in
-  let gs = m.tags.slot in
+  let ks : mutable = m.keys.slot in
+  let vs : mutable = m.vals.slot in
+  let gs : mutable = m.tags.slot in
   vacate ks vs gs m.buckets p;
   kept_vacated<k, v> (old m.keys.slot) (old m.vals.slot) (old m.tags.slot) m.keys.slot m.vals.slot m.tags.slot (old m.galloc) m.galloc m.tags.i p;
   m.len <- m.len - 1;
@@ -2443,7 +2443,7 @@ let set (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v 
   ensures paired m.keys.slot m.vals.slot m.tags.slot x y
   ensures forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
 = held_ready<k, v> m.kalloc m.valloc m.galloc m.keys.i m.keys.owner m.vals.i m.vals.owner m.tags.i m.tags.owner;
-  let vs = m.vals.slot in
+  let vs : mutable = m.vals.slot in
   put_value m.keys.slot vs m.tags.slot at y m.galloc m.tags.i;
   held_gave<k, v> m.kalloc m.valloc (old m.galloc) m.galloc m.keys.i m.keys.owner m.vals.i m.vals.owner m.tags.i m.tags.owner;
   paired_at m.keys.slot m.vals.slot m.tags.slot at x
@@ -2479,9 +2479,9 @@ let put_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
   ensures forall (z : k). stored m.keys.slot m.tags.slot z = (stored (old m.keys.slot) (old m.tags.slot) z || same x z)
 = if e.at < len m.keys.slot && m.tags.slot.[e.at] <> 0 then (stored_by m.keys.slot m.tags.slot e.at; set m x e.at y)
   else
-    (let ks = m.keys.slot in
-     let vs = m.vals.slot in
-     let gs = m.tags.slot in
+    (let ks : mutable = m.keys.slot in
+     let vs : mutable = m.vals.slot in
+     let gs : mutable = m.tags.slot in
      fill_kept ks vs gs m.buckets e.at x y m.galloc m.tags.i;
      m.len <- m.len + 1)
 
@@ -2508,7 +2508,7 @@ let update (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
 = let p = probe m.keys.slot m.tags.slot m.buckets x in
   (if p < len m.keys.slot && m.tags.slot.[p] <> 0 then () else stored_none m.keys.slot m.tags.slot x);
   held_ready<k, v> m.kalloc m.valloc m.galloc m.keys.i m.keys.owner m.vals.i m.vals.owner m.tags.i m.tags.owner;
-  let vs = m.vals.slot in
+  let vs : mutable = m.vals.slot in
   put_value m.keys.slot vs m.tags.slot p e.val m.galloc m.tags.i;
   held_gave<k, v> m.kalloc m.valloc (old m.galloc) m.galloc m.keys.i m.keys.owner m.vals.i m.vals.owner m.tags.i m.tags.owner;
   paired_at m.keys.slot m.vals.slot m.tags.slot p x
@@ -3092,8 +3092,8 @@ let erase_key_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Relea
   set_ready<k> s.kalloc s.galloc s.keys.i s.keys.owner s.tags.i s.tags.owner;
   drop_one s.galloc s.keys.slot.[p];
   set_gave<k> s.kalloc (old s.galloc) s.galloc s.keys.i s.keys.owner s.tags.i s.tags.owner;
-  let ks = s.keys.slot in
-  let gs = s.tags.slot in
+  let ks : mutable = s.keys.slot in
+  let gs : mutable = s.tags.slot in
   vacate_key ks gs s.buckets p;
   keys_vacated<k> (old s.keys.slot) (old s.tags.slot) s.keys.slot s.tags.slot (old s.galloc) s.galloc s.tags.i p;
   s.len <- s.len - 1
@@ -3236,8 +3236,8 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
      (* p is already x's empty slot unless the table must grow (#1028). *)
      let got : result usize Pia.Mem.Alloc.oom = if p < len s.keys.slot && (s.len + 1) * 4 <= s.buckets * 3 then Ok p else room s x in
      let q = got? in
-     let ks = s.keys.slot in
-     let gs = s.tags.slot in
+     let ks : mutable = s.keys.slot in
+     let gs : mutable = s.tags.slot in
      fill_key_kept ks gs s.buckets q x s.galloc s.tags.i;
      s.len <- s.len + 1;
      Ok true)
@@ -3283,8 +3283,8 @@ let take (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (k
   (if p < len s.keys.slot && s.tags.slot.[p] <> 0 then () else stored_none s.keys.slot s.tags.slot x);
   stored_by s.keys.slot s.tags.slot p;
   let y = s.keys.slot.[p] in
-  let ks = s.keys.slot in
-  let gs = s.tags.slot in
+  let ks : mutable = s.keys.slot in
+  let gs : mutable = s.tags.slot in
   vacate_key ks gs s.buckets p;
   keys_vacated<k> (old s.keys.slot) (old s.tags.slot) s.keys.slot s.tags.slot s.galloc s.galloc s.tags.i p;
   s.len <- s.len - 1;

@@ -654,7 +654,7 @@ let take (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : res
      | Ok b ->
        (match b with
         | { slot; i; _ } ->
-          let s = slot.[0 .. z] in
+          let s : mutable = slot.[0 .. z] in
           let w : [t] = cast s in
           if len w = n then Ok { slot = w; i = i; owner = m.bytes.id }
           else
@@ -700,7 +700,7 @@ let take_leases (t : type) (r : region) (m : inout mutable typed t r) (n : usize
      | Ok b ->
        (match b with
         | { slot; i; _ } ->
-          let s = slot.[0 .. z] in
+          let s : mutable = slot.[0 .. z] in
           let w : [Pia.Mem.Pool.lease t r] = cast s in
           if len w = n then Ok { slot = w; i = i; owner = m.bytes.id }
           else

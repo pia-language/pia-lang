@@ -44,5 +44,9 @@ int main(int argc, char **argv) {
   (void)timeoutMs;
 #endif
   std::ios::sync_with_stdio(false);
+  // std::cerr is tied to std::cout, so a write to it (a library's warning on
+  // the proof worker) would flush std::cout outside the server's output lock
+  // and split a message (#1184). serve() unties std::cin the same way.
+  std::cerr.tie(nullptr);
   return pia::lsp::serve(std::cin, std::cout, std::move(options));
 }

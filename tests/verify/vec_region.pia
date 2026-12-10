@@ -35,7 +35,7 @@ let push (t : type) (r : region) (v : inout mutable vec t r) (x : t) : result un
     (let cap = len v.buf in
      if cap > 1000000 then Err OutOfMemory
      else
-       (let nb = alloc v.alloc (2 * cap + 1)? in
+       (let nb : mutable = alloc v.alloc (2 * cap + 1)? in
         let old_buf = v.buf in
         for i in 0 .. v.len
           invariant forall (j in 0 .. i). nb.[j] = old_buf.[j]
@@ -45,7 +45,7 @@ let push (t : type) (r : region) (v : inout mutable vec t r) (x : t) : result un
         v.len <- v.len + 1;
         Ok ()))
   else
-    (let b = v.buf in
+    (let b : mutable = v.buf in
      b.[v.len] <- x;
      v.len <- v.len + 1;
      Ok ())
@@ -64,9 +64,9 @@ let demo (storage : borrowed mutable [u16]) : result u16 oom =
 // CHECK: vec_region.pia:22:9: proved: the slice is within bounds [generic]
 // CHECK: vec_region.pia:15:3: proved: the postcondition holds [generic]
 // CHECK: vec_region.pia:16:3: proved: the postcondition holds [generic]
-// CHECK: vec_region.pia:38:35: proved: '*' does not overflow usize [generic]
-// CHECK: vec_region.pia:38:41: proved: '+' does not overflow usize [generic]
-// CHECK: vec_region.pia:38:18: proved: the precondition of 'alloc<t>' holds [generic]
+// CHECK: vec_region.pia:38:45: proved: '*' does not overflow usize [generic]
+// CHECK: vec_region.pia:38:51: proved: '+' does not overflow usize [generic]
+// CHECK: vec_region.pia:38:28: proved: the precondition of 'alloc<t>' holds [generic]
 // CHECK: vec_region.pia:41:11: proved: the loop invariant holds on entry [generic]
 // CHECK: vec_region.pia:42:22: proved: the index is within bounds [generic]
 // CHECK: vec_region.pia:42:12: proved: the index is within bounds [generic]
