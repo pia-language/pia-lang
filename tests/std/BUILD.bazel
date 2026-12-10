@@ -71,6 +71,7 @@ filegroup(
         "//lib/Pia/Mem:btree_insert",
         "//lib/Pia/Mem:btree_map",
         "//lib/Pia/Mem:btree_pools",
+        "//lib/Pia/Mem:btree_nodes",
         "//lib/Pia/Mem:btree_rebalance",
         "//lib/Pia/Mem:btree_split",
         "//lib/Pia/Mem:btree_walk",

@@ -241,6 +241,28 @@ pia_library(
     ],
 )
 
+# The B+ tree's node-level kernels over :btree_pools (#1075): child, seek
+# and leaf_put on the segmented pools, Pia.Mem.Btree's specs over their
+# views. tests/std/btree_nodes.pia checks its goals.
+pia_library(
+    name = "btree_nodes",
+    src = "BtreeNodes.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_pools",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
 # A growable array over equal segments that never move (ADR 0116), the
 # storage under the red-black tree map: tests/std/segments.pia checks its
 # goals, tests/std/segments_edges.pia imports it, and
