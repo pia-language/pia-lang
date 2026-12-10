@@ -50,6 +50,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
 import Pia.Mem.HashMap.HashMaps
 import Pia.Mem.Nodes.NodeStore
 

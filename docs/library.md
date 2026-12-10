@@ -25,6 +25,7 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Core.Digits`](../lib/Pia/Core/Digits.pia) | The facts about digit strings that formatting and parsing proofs need, as lemmas |
 | [`Pia.Fn`](../lib/Pia/Fn.pia) | Laws of function arguments, such as `strict_weak_order` and `sorted`, that a higher-order function states as preconditions ([ADR 0044](adr/0044-function-values-and-lambdas.md)) |
 | [`Pia.Simd`](../lib/Pia/Simd.pia) | `simd t k`, a vector of `k` lanes whose widths depend on the target (`supports t k`, `natural t`), and its ops `splat`, `lane`, `with_lane`, `load`, `store`, `plus`, `minus`, `times`, `over`, `fma`, `min`, `max` and `sum`, and on integer lanes `wrap_plus`, `wrap_minus` and `wrap_times`, each proved on its lanes, with each float lane's rounding error against real arithmetic (`rounded`, `fused`), and lowered to MLIR `vector` by a trusted `@lower` ([ADR 0087](adr/0087-simd-vectors-as-a-library-type.md)) |
+| [`Pia.Math.Cost`](../lib/Pia/Math/Cost.pia) | `sadd`, a sum that saturates at the largest `usize` as cost counters do, and `scan n w`, what n steps of `1 + w` each cost, for bounds that grow with keys' weights; `scan` is opaque, so a goal moves through it by `scan_step` and `scan_mono` ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) |
 | [`Pia.Math.Log`](../lib/Pia/Math/Log.pia) | `bits`, `log2` and `clog2` over `usize`, the binary logarithms cost bounds are written with, and their laws as lemmas: halving takes a digit off, and `bits` is monotone; `bits` is opaque, so a goal uses the lemmas ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) |
 | [`Pia.Math`](../lib/Pia/Math.pia) | `sqrt` on `f32` and `f64`, proved correctly rounded over its bits and compiled to the hardware instruction by `@lower` ([ADR 0078](adr/0078-pia-lib-ops-with-proved-substitutions.md)) |
 | [`Pia.Time`](../lib/Pia/Time.pia) | C++'s `<chrono>` durations, as types a metaprogram makes over a ratio |
@@ -183,10 +184,14 @@ let grows (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : res
 
 Code generic over any map takes `(c : type where Pia.Mem.Map.Map c k v)` and calls `insert`, `contains` and `erase` through the concept, so it runs on every container that meets it.
 
-A flat hash map is used the same way, with a third allocator for its tags, a byte per slot. Its model is `stored`, a key in a full slot `same` as the one asked for, under `Hash`'s `Eq`, whose law makes equal keys hash alike; that law is what lets a search that meets an empty slot prove the key is absent. Its allocators free: each is a `Freeing` instance, here a `Pia.Mem.Heap.typed` over its own heap, made with `make` from a space of mapped pages and turned into a lender of one element type with `of_heap`. The map takes them once, by move, when it is made, holds each table as a lease from one of them, gives the old leases back when it grows, and `free m` gives its leases back and closes the allocators. A heap is `@linear`, so each one made must be closed or moved on every path: when a later `make` fails, the ones before it are closed. Its importer also builds the interfaces of `Pia.Core.Hash` and its own (the heap's are built above):
+A flat hash map is used the same way, with a third allocator for its tags, a byte per slot. Its model is `stored`, a key in a full slot `same` as the one asked for, under `Hash`'s `Eq`, whose law makes equal keys hash alike; that law is what lets a search that meets an empty slot prove the key is absent. Its allocators free: each is a `Freeing` instance, here a `Pia.Mem.Heap.typed` over its own heap, made with `make` from a space of mapped pages and turned into a lender of one element type with `of_heap`. The map takes them once, by move, when it is made, holds each table as a lease from one of them, gives the old leases back when it grows, and `free m` gives its leases back and closes the allocators. A heap is `@linear`, so each one made must be closed or moved on every path: when a later `make` fails, the ones before it are closed. Its importer also builds the interfaces of `Pia.Core.Hash`, `Pia.Math.Cost`, whose `scan` its cost bounds are written with, and its own (the heap's are built above):
 
 ```console
 $ piac --emit=interface -o . lib/Pia/Core/Hash.pia
+```
+
+```console
+$ piac --emit=interface -o . lib/Pia/Math/Cost.pia
 ```
 
 ```console
@@ -207,6 +212,7 @@ import Pia.Mem.Release.Releases
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Math.Cost.Scan
 import Pia.Mem.HashMap.HashMaps
 
 let hashes (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result unit Pia.Mem.Alloc.oom =
@@ -242,6 +248,8 @@ let hashes (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : re
 ```
 
 A key the map is proved to hold is indexed like a slice's position ([ADR 0103](adr/0103-loans-end-at-writes-unless-kept.md), section 4). `m.[k]` reads its value in one search, `m.[k] <- v` writes it in place, and `let r = m.[k]` lends a `ref`, a handle on the value in its slot. `r` reads through to the value wherever a `u8` is wanted, and `r <- v` writes the slot with no second search. A key that may be missing goes through `find`, whose `option` makes the miss explicit. A set indexes read-only: `s.[x]` is the stored element the same as `x`, since writing an element would change its hash and so its slot.
+
+A search costs what the map holds, not how big its table is. `contains`, `get`, `find` and `index` state `costs iterations <= sadd (scan m.len (weight x)) (weight x)` and `costs calls <= sadd (scan m.len (weight x)) (sadd 4 (weight x))`: hashing `x`, then at most one step of `1 + weight x` per entry, since a probe only steps over full slots, and a key's `weight` bounds what comparing it costs ([ADR 0062](adr/0062-cost-bounds-in-contracts.md), key weights). A caller's own bound adds these up.
 
 A key that may or may not be there is upserted in one search with `entry`. `let e = entry m k ?` finds `k`'s slot, or makes room for it, growing the table if it must, so its one failure is at the `?`. `e.found` says which. Where `k` was found, `e` reads through to its value, and `e <- v` writes it; where it was not, `e <- v` inserts `k` with `v`, and cannot fail. Afterwards `m.[k]` needs no search to prove the key is there. `let e, inserted = insert m k v ?` gives the same `spot` and whether it added `k`; `k` is in its slot either way, so `e <- w` after it overwrites, as `c <- 4` does above. Testing `contains m k` and then searching again, with `m.[k]`, `insert` or `take`, is the `double_probe` lint.
 

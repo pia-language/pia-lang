@@ -39,9 +39,26 @@ ThreadedArgs collectThreaded(mlir::ModuleOp module);
 // does not name, whose every use is a call outside any parallel loop.
 // Returns, for each function changed, the new position of each old
 // argument, or -1 where it is now passed in memory.
+//
+// A declaration of another module's Pia export (its `__pia$` link symbol)
+// is a callee too: its calls go to the export's by-reference entry, the
+// link symbol and `byReferenceSuffix()`, which the exporting module makes
+// for every export `hasByReferenceEntry` says has one. `forced` names
+// those entries in the exporting module, which go by reference whatever
+// they wrap (#1153).
 llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int>>
 passByReference(mlir::ModuleOp module, const ThreadedArgs &threaded,
-                const llvm::StringSet<> &fixed);
+                const llvm::StringSet<> &fixed,
+                const llvm::StringSet<> &forced = {});
+
+// Whether a function of type `ft`, threading the arguments `threaded`, has
+// a by-reference entry: more than a few words of threaded values, all of
+// types this pass handles. Decided from the signature alone, so that a
+// module and its importers agree.
+bool hasByReferenceEntry(mlir::FunctionType ft,
+                         llvm::ArrayRef<unsigned> threaded);
+
+llvm::StringRef byReferenceSuffix();
 
 } // namespace pia::codegen
 

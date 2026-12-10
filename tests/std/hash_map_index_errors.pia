@@ -16,6 +16,7 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
 // RUN: not piac --emit=mlir --iface-path=%t %s 2>&1 | FileCheck %s
 *)
@@ -30,6 +31,7 @@ import Pia.Mem.Release.Releases
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Math.Cost.Scan
 import Pia.Mem.HashMap.HashMaps
 
 (* CHECK: hash_map_index_errors.pia:[[@LINE+3]]:3: error: an element of Pia.Mem.HashMap.flat_hash_set<u16, Pia.Mem.Heap.typed<u16>, Pia.Mem.Heap.typed<u8>> is read-only: writing it would change its hash, and so its slot; take it and insert the new one (ADR 0103)

@@ -16,6 +16,7 @@ import Pia.Mem.Release.Releases
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Math.Cost.Scan
 import Pia.Mem.HashMap.HashMaps
 
 (* 1 when the key was added. *)

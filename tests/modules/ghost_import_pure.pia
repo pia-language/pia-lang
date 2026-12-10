@@ -1,0 +1,49 @@
+(* A call of an imported lemma has no effect a caller could see: codegen
+   erases it, as it does a local lemma's (#1201). So a function whose body
+   calls one, here after a loop, is still deterministic, and a caller's
+   loop condition that calls it is rebuilt from its value.
+// RUN: piac --emit=interface -o %t %S/Inputs/sums.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Calc.Sums.Facts as F
+
+let meta Eq (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let spec stored (t : type where Eq t) (xs : [t]) (x : t) : bool =
+  exists (j in 0 .. len xs). same xs.[j] x
+
+let find (t : type where Eq t) (xs : [t]) (x : t) : usize
+  ensures result <= len xs
+  ensures result < len xs <==> stored xs x
+= let i : mutable usize = 0 in
+  while i < len xs && same xs.[i] x = false
+    invariant i <= len xs
+    invariant forall (j in 0 .. i). same xs.[j] x = false
+    decreases len xs - i
+  do i <- i + 1 done;
+  F.tri_ge 0;
+  i
+
+let has (t : type where Eq t) (xs : [t]) (x : t) : bool
+  ensures result <==> stored xs x
+= find xs x < len xs
+
+(* Relies only on has's contract, two calls away from the lemma.
+// CHECK-DAG: ghost_import_pure.pia:[[@LINE+4]]:3: proved: the postcondition holds [generic]
+*)
+let seek (t : type where Eq t) (xs : [t]) (ys : [t]) (c : usize) : usize
+  requires c <= len xs
+  ensures result <= len xs && (result = len xs || stored ys xs.[result])
+= let i : mutable usize = c in
+  while i < len xs && has ys xs.[i] = false
+    invariant c <= i && i <= len xs
+    decreases len xs - i
+  do i <- i + 1 done;
+  i
+
+(*
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)

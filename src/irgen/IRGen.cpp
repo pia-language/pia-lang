@@ -12221,8 +12221,10 @@ class Gen {
     const Node &def = *generic.item;
     syntax::SourceLoc at = req.loc;
     // The definition's own contract is what importers get with its body,
-    // so an interface that states it exactly has nothing to prove.
-    if (sameContract(*def.kids[2], *req.kids[2]))
+    // so an interface that states it exactly has nothing to prove; nor
+    // has one whose contract the definition took (ADR 0077, #1197).
+    if (def.kids[2]->flags == "inherited" ||
+        sameContract(*def.kids[2], *req.kids[2]))
       return;
     auto unproved = [&](const std::string &why) {
       diags_.error(at, "the interface's contract of '" + req.text +
