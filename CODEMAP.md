@@ -292,7 +292,7 @@ Each module is a `pia_library` in the `BUILD.bazel` next to it, with its tests i
 | `tests/migrate` | migration rules: each rule's old form and what `piac migrate` says or writes (lit), and the framework with rules made in the test (`migrate_test`, gtest) | |
 | `tests/parser`, `tests/grammar` | AST goldens and the shared grammar corpus | |
 | `tests/dialect` | ODS round trips | |
-| `tests/repl`, `tests/lsp` | end to end over pipes | `tests/repl` runs in shards |
+| `tests/repl`, `tests/lsp` | end to end over pipes; `tests/lsp/server_test.cpp` checks the server flushes only whole frames | `tests/repl` runs in shards |
 | `tests/docs` | `doc_examples_test.py`: every doc, case study and skill example | its markers are `<!-- example: -->`, `<!-- expect: fail -->` and `<!-- untested: -->` |
 | `tests/lean` | lemmas proved in Lean (ADR 0061): `--emit=lean`, receipts from `pia_lean_proof`, stale receipts, the trust report and certificate lines, `native_decide` only in `@trusted` files, machine integers as `Int` with their ranges (`bytes.pia`), slices and fixed arrays as `Slice'` (`slices.pia`), variants as `inductive` (`variants.pia`); `CallRule.lean`, the verifier's call rule proved sound, modular and incomplete (ADR 0076); `Relax.lean`, relaxing a callee to one caller's contract through a proved clone (ADR 0107); `Evidence.lean`, when a cached verdict, manifest or receipt is safe to accept against an attacker who writes them (ADR 0115) | `sums_proof` runs Lean on `Proofs.lean`, `native_proof` on `Native.lean`, `bytes_proof` on `Bytes.lean`, `slices_proof` on `Slices.lean`, `variants_proof` on `Variants.lean`; `call_rule_test` checks `CallRule.lean`, `relax_test` `Relax.lean`, `evidence_test` `Evidence.lean` |
 | `tests/smoke` | the tools start | |
