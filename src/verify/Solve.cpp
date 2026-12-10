@@ -114,12 +114,21 @@ std::string recValue(const z3::expr &e) {
   return e.to_string();
 }
 
-// What is hashed for the proof cache: the query, and the strategy when
-// there is one, as the `check-sat-using` that asks for it.
-std::string keyed(const std::string &script, const std::string &strategy) {
-  if (strategy.empty())
-    return script;
-  return script + "(check-sat-using " + strategy + ")\n";
+// What is hashed for the proof cache: the query, the strategy when there
+// is one, as the `check-sat-using` that asks for it, and whether the
+// Presburger stage is offered the goal. One query can be asked both with
+// the stage and without it, as a spec function's goal asked again under its
+// guards is (#1189): the stage may prove it where Z3 is asked otherwise, so
+// each way keeps its own entry, and a cached goal reports the stage it
+// would without the cache.
+std::string keyed(const std::string &script, const std::string &strategy,
+                  bool presburgerStage) {
+  std::string out = script;
+  if (!strategy.empty())
+    out += "(check-sat-using " + strategy + ")\n";
+  if (presburgerStage)
+    out += "; presburger\n";
+  return out;
 }
 
 // The declarations and assertions of a query; the solver is asked for the
@@ -292,8 +301,9 @@ bool cacheLookup(const std::string &cacheDir, const std::string &key,
 
 // Written to a unique file and renamed into place, so concurrent builds
 // sharing a cache never see a partial entry.
-static void writeEntry(const std::string &cacheDir, const std::string &key,
-                       llvm::function_ref<void(llvm::raw_ostream &)> body) {
+void cacheStore(const std::string &cacheDir, const std::string &key,
+                SolverCost cost, const std::vector<std::string> *core,
+                bool presburger, const SolverCost *total) {
   std::string path = cachePath(cacheDir, key);
   if (llvm::sys::fs::create_directories(llvm::sys::path::parent_path(path)))
     return;
@@ -303,16 +313,6 @@ static void writeEntry(const std::string &cacheDir, const std::string &key,
     return;
   {
     llvm::raw_fd_ostream os(fd, /*shouldClose=*/true);
-    body(os);
-  }
-  if (llvm::sys::fs::rename(tmp, path))
-    llvm::sys::fs::remove(tmp);
-}
-
-void cacheStore(const std::string &cacheDir, const std::string &key,
-                SolverCost cost, const std::vector<std::string> *core,
-                bool presburger, const SolverCost *total) {
-  writeEntry(cacheDir, key, [&](llvm::raw_ostream &os) {
     os << "proved " << cost.rlimit << " " << cost.clauses << "\n";
     if (presburger)
       os << "by presburger\n";
@@ -324,21 +324,9 @@ void cacheStore(const std::string &cacheDir, const std::string &key,
     }
     if (total)
       os << "total " << total->rlimit << " " << total->clauses << "\n";
-  });
-}
-
-// A Presburger problem the stage searched without a proof, and without a
-// model that would pin a counterexample (#1120), is marked `open` under the
-// problem's key: the search on it gives the same answer every time, so a
-// later run goes straight to Z3 and its own entry (#1189).
-static bool cacheOpen(const std::string &cacheDir, const std::string &key) {
-  auto buf = llvm::MemoryBuffer::getFile(cachePath(cacheDir, key));
-  return buf && (*buf)->getBuffer().trim() == "open";
-}
-
-static void cacheStoreOpen(const std::string &cacheDir,
-                           const std::string &key) {
-  writeEntry(cacheDir, key, [](llvm::raw_ostream &os) { os << "open\n"; });
+  }
+  if (llvm::sys::fs::rename(tmp, path))
+    llvm::sys::fs::remove(tmp);
 }
 
 // Z3's resource count so far in the solver's context.
@@ -885,13 +873,12 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   // Keyed by the whole query, so a goal proved either way is cached.
   std::string key;
   if (!options.cacheDir.empty()) {
-    key = goalHash(keyed(*job.script, job.strategy), options.rlimit,
-                   options.signature);
+    key = goalHash(keyed(*job.script, job.strategy, q.presburgerStage),
+                   options.rlimit, options.signature);
     SolverCost cost, total;
     std::vector<std::string> core;
-    // An entry the Presburger stage wrote is keyed by its problem, not by
-    // the query (#1189); one under the query's key is from an older
-    // piac, and says nothing of how Z3 fares, so it is not taken here.
+    // An entry the Presburger stage wrote is for solveStaged, which looks
+    // it up before the search; here it would report the goal as Z3's.
     bool byFpl = false;
     if (cacheLookup(options.cacheDir, key, cost, &core, &byFpl, &total) &&
         !byFpl) {
@@ -1138,8 +1125,9 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     out.fallback = true;
     std::string fkey;
     if (!options.cacheDir.empty()) {
-      fkey = goalHash(keyed(*job.fallbackScript, job.strategy), options.rlimit,
-                      options.signature);
+      fkey = goalHash(keyed(*job.fallbackScript, job.strategy,
+                            /*presburgerStage=*/false),
+                      options.rlimit, options.signature);
       SolverCost cost, total;
       std::vector<std::string> core;
       if (cacheLookup(options.cacheDir, fkey, cost, &core, nullptr, &total)) {
@@ -1468,29 +1456,24 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
     solve(job, options, out, js);
     return;
   }
-  // A goal FPL proved before is proved again without the search. Its entry
-  // is keyed by the Presburger problem, which is all the search reads, so a
-  // cached answer is the one the search would give (#1189): two queries
-  // with one SMT-LIB script can reach the stage as different problems, and
-  // a goal the stage decides must not take another's Z3 entry, nor one Z3
-  // proves another's FPL entry. Z3's entries, keyed by the script, are
-  // looked up by solve() once the stage has not proved the goal.
+  // The proof cache first: a goal FPL proved before is proved again
+  // without the search, and one Z3 proved goes to Z3's own lookup.
   std::string key;
-  if (!options.cacheDir.empty() && !options.presburgerCheck && q.fplProblem) {
-    key = goalHash("presburger\n" + presburger::serialize(*q.fplProblem),
+  if (!options.cacheDir.empty() && !options.presburgerCheck) {
+    key = goalHash(keyed(*job.script, job.strategy, q.presburgerStage),
                    options.rlimit, options.signature);
     SolverCost cost;
     bool byFpl = false;
-    if (cacheLookup(options.cacheDir, key, cost, nullptr, &byFpl) && byFpl) {
+    if (cacheLookup(options.cacheDir, key, cost, nullptr, &byFpl)) {
+      if (!byFpl) {
+        solve(job, options, out, js);
+        return;
+      }
       js.cached = true;
       out.proved = true;
       out.method = "presburger";
       out.cost = 0;
       out.axiomsUsed = fplPremises(q);
-      return;
-    }
-    if (cacheOpen(options.cacheDir, key)) {
-      solve(job, options, out, js);
       return;
     }
   }
@@ -1521,9 +1504,6 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
     if (sat && intBlastCounterexample(job, pins, options, out, js))
       return;
     solve(job, options, out, js);
-    // Only for a proved goal, as Z3's own entries are.
-    if (!sat && out.proved && !key.empty() && options.cacheWrites)
-      cacheStoreOpen(options.cacheDir, key);
     return;
   }
   js.presburger = true;

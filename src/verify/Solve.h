@@ -91,6 +91,9 @@ struct Query {
   // when the translation already decided it, the verdict.
   std::shared_ptr<const presburger::Problem> fplProblem;
   presburger::Result fpl;
+  // Whether the goal is offered to the Presburger stage, whether or not it
+  // was translated: the proof cache keys on it (#1189).
+  bool presburgerStage = false;
 };
 
 // A goal to decide: its query, and the fallback and witness queries the
@@ -178,8 +181,10 @@ unsigned long long rlimitCount(z3::solver &solver);
 
 // The declarations and assertions of a query, without `(check-sat)`.
 std::string scriptOf(const std::string &smtlib);
-// What is hashed for the proof cache: the script and its strategy.
-std::string keyed(const std::string &script, const std::string &strategy);
+// What is hashed for the proof cache: the script, its strategy, and whether
+// the Presburger stage is offered the goal.
+std::string keyed(const std::string &script, const std::string &strategy,
+                  bool presburgerStage);
 
 // The proof cache (ADR 0032). The key holds the solver signature (ADR
 // 0115), so an entry made by other solving code is never read as this

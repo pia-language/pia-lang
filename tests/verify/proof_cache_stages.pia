@@ -1,10 +1,10 @@
 (* A cached proof reports the stage that proves the goal without the cache
-   (#1189). Two goals can share one query's SMT-LIB script and still reach
-   the Presburger stage as different problems: here the stage proves the
-   divisor goal under `if b = 0 then .. else`, and not the same goal under
-   `b = 0 || ..`, which goes to Z3. The stage's entries are keyed by its
-   problem and Z3's by the script, so neither file takes the other's entry,
-   whichever writes the shared cache first.
+   (#1189). The other file's divisor goal, under `b = 0 || ..`, fails and is
+   asked again under its guards, without the Presburger stage, as the same
+   query as this file's goal under `if b = 0 then .. else`, which the stage
+   proves. The cache keys each query on whether the stage is offered it, so
+   neither file takes the other's entry, whichever writes the shared cache
+   first, and a cache filled with --no-presburger is not read with it.
 // RUN: printf 'let spec d (a : usize) (b : usize) : bool = b = 0 || a %% b = 0\n' > "$TEST_TMPDIR/other.pia"
 // RUN: piac --verify %s | FileCheck %s
 // RUN: piac --verify "$TEST_TMPDIR/other.pia" | FileCheck %s --check-prefix=OTHER
@@ -20,6 +20,11 @@
 // RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" %s | FileCheck %s
 // RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" "$TEST_TMPDIR/other.pia" | FileCheck %s --check-prefix=OTHER
 // RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" --verify-stats "$TEST_TMPDIR/other.pia" 2>&1 | FileCheck %s --check-prefixes=OTHER,WARM
+
+   A cache filled without the stage:
+// RUN: rm -rf "$TEST_TMPDIR/cache"
+// RUN: piac --verify --no-presburger --proof-cache="$TEST_TMPDIR/cache" %s | FileCheck %s --check-prefix=OFF
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" %s | FileCheck %s
 *)
 
 let spec m (a : usize) (b : usize) : usize = if b = 0 then a else a % b
@@ -27,5 +32,6 @@ let spec m (a : usize) (b : usize) : usize = if b = 0 then a else a % b
 (*
 // WARM: verify-stats: {{.*}} cached=1
 // CHECK: proof_cache_stages.pia:{{[0-9]+}}:69: proved: the divisor is not zero [presburger]
+// OFF: proof_cache_stages.pia:{{[0-9]+}}:69: proved: the divisor is not zero [smt]
 // OTHER: other.pia:1:56: proved: the divisor is not zero [smt]
 *)
