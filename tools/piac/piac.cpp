@@ -1187,7 +1187,7 @@ proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
   if (stats.cached > 0)
     engines.push_back("proof-cache");
   if (stats.signedVerdicts > 0)
-    engines.push_back("signed-verdict");
+    engines.emplace_back("signed-verdict");
   if (generic)
     engines.push_back("generic");
   if (lean)

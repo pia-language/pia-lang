@@ -10571,8 +10571,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         jobs.push_back(std::move(job));
         pending.push_back(p);
         if (writeManifest)
-          manifestGoals.push_back(
-              {outcomes.size(), manifestKey(fn, i, width, out)});
+          manifestGoals.emplace_back(outcomes.size(),
+                                     manifestKey(fn, i, width, out));
         if (fn->hasAttr(PiaDialect::getSpecAttrName()))
           specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
       }
