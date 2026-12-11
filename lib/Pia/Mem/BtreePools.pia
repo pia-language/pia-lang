@@ -1538,6 +1538,40 @@ interface BtreePoolStore = sig
   let lemma room_le : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> unit
     requires ok p km vm um zm bm
     ensures lroom p <= 536870912 && iroom p <= 536870912
+  (** A sum of small numbers is the sum of their values: no wrap. *)
+  let lemma add_small : (a : usize) -> (b : usize) -> unit
+    requires a <= 4294967296 && b <= 64
+    ensures int (a + b) = int a + int b
+  (** Comparing numbers is comparing their values. *)
+  let lemma ge_int : (a : usize) -> (b : usize) -> unit
+    ensures (a >= b) = (int a >= int b)
+  (** One count more of room_ge's pass: a hole leaves less than none for good, any other count adds its free nodes. *)
+  let lemma room_step : (s : [usize]) -> (i : usize) -> (f : usize) -> (g : bool) -> unit
+    requires i < len s && s.[i] <= 65 && f <= 64 * i && i < 8388608
+    requires g ==> rooms s i + 1099511627776 <= 64 * int i
+    requires g = false ==> rooms s i = int f
+    ensures s.[i] <> 0 ==> f + (if s.[i] = 65 then 64 else 64 - s.[i]) <= 64 * (i + 1)
+    ensures (g || s.[i] = 0) ==> rooms s (i + 1) + 1099511627776 <= 64 * int (i + 1)
+    ensures (g || s.[i] = 0) = false ==> rooms s (i + 1) = int (f + (if s.[i] = 65 then 64 else 64 - s.[i]))
+  (** Whether the first H counts of s leave room for t: no hole, and t free nodes. One pass over the counts. *)
+  let room_ge : (r : region) -> (s : borrowed Pia.Mem.Pool.lease usize r) -> (H : usize) -> (t : usize) -> bool
+    requires H <= len s.slot && H <= 8388608 && t <= 4294967296 && (forall (i in 0 .. H). s.slot.[i] <= 65)
+    ensures result = (rooms s.slot H >= int t)
+  (** Whether the leaf pool has room for t leaves: lroom p >= t. *)
+  let lroom_ge : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (t : usize) -> bool
+    requires ok p km vm um zm bm && t <= 4294967296
+    ensures result = (lroom p >= int t)
+  (** Whether the inner pool has room for t nodes: iroom p >= t. *)
+  let iroom_ge : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (t : usize) -> bool
+    requires ok p km vm um zm bm && t <= 4294967296
+    ensures result = (iroom p >= int t)
+  (** What the census says of inner segment j: counted, it is present in every inner store unless its count is none or reserved (65), and then no node of it is live; past the held segments no node is live. *)
+  let lemma ok_seg_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (j : usize) -> unit
+    requires ok p km vm um zm bm
+    ensures p.nd.held <= 8388608 && p.nd.held <= len p.nd.segn.slot
+    ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] ==> e / 64 < p.nd.held
+    ensures j < p.nd.held && p.nd.segn.slot.[j] <> 0 && p.nd.segn.slot.[j] <> 65 ==> Pia.Mem.Cells.coupled p.nd.ilive && Pia.Mem.Cells.present p.nd.ilive j && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.present p.nd.deg j
+    ensures j < p.nd.held && (p.nd.segn.slot.[j] = 0 || p.nd.segn.slot.[j] = 65) ==> (forall (o in 0 .. 64). p.nd.ilive.v.[j * 64 + o] = false)
   (** Reserves a leaf segment: lroom grows by 64 at least, and no live node or its data changes. *)
   let reserve_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result unit Pia.Mem.Alloc.oom
     requires ok p km vm um zm bm
@@ -4799,6 +4833,94 @@ let lemma room_le (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka
   cnt_low p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
   cnt_le p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
   rooms_le p.nd.segn.slot p.nd.held
+
+(* A sum of small numbers is the sum of their values: no wrap. *)
+let lemma add_small (a : usize) (b : usize) : unit
+  requires a <= 4294967296 && b <= 64
+  ensures int (a + b) = int a + int b
+= ()
+
+(* Comparing numbers is comparing their values. *)
+let lemma ge_int (a : usize) (b : usize) : unit
+  ensures (a >= b) = (int a >= int b)
+= ()
+
+(* One count more of room_ge's pass: a hole leaves less than none for good, any other count adds its free nodes. *)
+let lemma room_step (s : [usize]) (i : usize) (f : usize) (g : bool) : unit
+  requires i < len s && s.[i] <= 65 && f <= 64 * i && i < 8388608
+  requires g ==> rooms s i + 1099511627776 <= 64 * int i
+  requires g = false ==> rooms s i = int f
+  ensures s.[i] <> 0 ==> f + (if s.[i] = 65 then 64 else 64 - s.[i]) <= 64 * (i + 1)
+  ensures (g || s.[i] = 0) ==> rooms s (i + 1) + 1099511627776 <= 64 * int (i + 1)
+  ensures (g || s.[i] = 0) = false ==> rooms s (i + 1) = int (f + (if s.[i] = 65 then 64 else 64 - s.[i]))
+= rooms_step s i;
+  times64 (i + 1);
+  let x = s.[i] in
+  if x = 0 then assert (rmv x = 0 - 1099511627776 && rooms s (i + 1) = rooms s i - 1099511627776)
+  else if x = 65 then assert (rmv x = 64 && rooms s (i + 1) = rooms s i + 64 && f + 64 <= 64 * (i + 1))
+  else (
+    assert (rmv x = 64 - int x);
+    assert (rooms s (i + 1) = rooms s i + 64 - int x);
+    assert (int f <= 64 * int i);
+    add_small f (64 - x);
+    assert (int (64 - x) = 64 - int x);
+    assert (f + (64 - x) <= 64 * (i + 1)))
+
+(* Whether the first H counts of s leave room for t: no hole, and t free nodes. One pass over the counts. *)
+let room_ge (r : region) (s : borrowed Pia.Mem.Pool.lease usize r) (H : usize) (t : usize) : bool
+  requires H <= len s.slot && H <= 8388608 && t <= 4294967296 && (forall (i in 0 .. H). s.slot.[i] <= 65)
+  ensures result = (rooms s.slot H >= int t)
+= let gap : mutable bool = false in
+  let f : mutable usize = 0 in
+  rooms_zero s.slot;
+  for i in 0 .. H
+    invariant f <= 64 * i
+    invariant gap ==> rooms s.slot i + 1099511627776 <= 64 * int i
+    invariant gap = false ==> rooms s.slot i = int f
+  do
+    let c = s.slot.[i] in
+    room_step s.slot i f gap;
+    if c = 0 then gap <- true
+    else f <- f + (if c = 65 then 64 else 64 - c)
+  done;
+  assert (64 * int H <= 536870912);
+  assert (gap ==> rooms s.slot H < 0);
+  assert (gap = false ==> rooms s.slot H = int f);
+  ge_int f t;
+  gap = false && f >= t
+
+let lroom_ge (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (t : usize) : bool
+  requires ok p km vm um zm bm && t <= 4294967296
+  ensures result = (lroom p >= int t)
+= ok_open p km vm um zm bm;
+  cnt_low p.lf.segn p.lf.held p.lf.low p.lf.llive.v;
+  cnt_le p.lf.segn p.lf.held p.lf.low p.lf.llive.v;
+  room_ge p.lf.segn p.lf.held t
+
+(* Whether the inner pool has room for t nodes: iroom p >= t. *)
+let iroom_ge (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (t : usize) : bool
+  requires ok p km vm um zm bm && t <= 4294967296
+  ensures result = (iroom p >= int t)
+= ok_open p km vm um zm bm;
+  cnt_low p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
+  cnt_le p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
+  room_ge p.nd.segn p.nd.held t
+
+(* What the census says of inner segment j: counted, it is present in every inner store unless its count is none or reserved (65), and then no node of it is live; past the held segments no node is live. *)
+let lemma ok_seg_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) (j : usize) : unit
+  requires ok p km vm um zm bm
+  ensures p.nd.held <= 8388608 && p.nd.held <= len p.nd.segn.slot
+  ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] ==> e / 64 < p.nd.held
+  ensures j < p.nd.held && p.nd.segn.slot.[j] <> 0 && p.nd.segn.slot.[j] <> 65 ==> Pia.Mem.Cells.coupled p.nd.ilive && Pia.Mem.Cells.present p.nd.ilive j && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.present p.nd.deg j
+  ensures j < p.nd.held && (p.nd.segn.slot.[j] = 0 || p.nd.segn.slot.[j] = 65) ==> (forall (o in 0 .. 64). p.nd.ilive.v.[j * 64 + o] = false)
+= ok_open p km vm um zm bm;
+  cnt_get p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
+  if j < p.nd.held then (
+    cnt_at p.nd.segn p.nd.held p.nd.low p.nd.ilive.v j;
+    nfol_at p.nd 8388608 j;
+    ok_coupled p km vm um zm bm;
+    (if p.nd.segn.slot.[j] = 0 || p.nd.segn.slot.[j] = 65 then (seg_zero p.nd.ilive.v j; assert (forall (o in 0 .. 64). (j * 64 + o) / 64 = j)) else ()))
+  else ()
 
 (* Reserves a leaf segment: lroom grows by 64 at least, and no live node or its data changes. *)
 let reserve_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result unit Pia.Mem.Alloc.oom
