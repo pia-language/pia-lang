@@ -1,0 +1,76 @@
+(* A record with no drop of its own that holds fields with one is
+   dropped by dropping those fields, at the end of its scope and at the
+   end of a function that takes it as `moved`, in declaration order and
+   depth first (ADR 0072). A field already moved out, or the record
+   moved whole, is not dropped again (#1241, #1225).
+// RUN: piac --emit=mlir %s | FileCheck %s
+*)
+
+let res = type { fd : i32 }
+let closed (fd : i32) : unit ensures true = extern "closed_c"
+let drop (h : moved res) : unit = closed h.fd
+let pair = type { b : res; n : u64 }
+let outer = type { p : pair; c : res; k : u8 }
+
+(* CHECK-LABEL: func.func @keep(
+   CHECK: call @drop(
+   CHECK-NOT: call @drop(
+   CHECK: return
+*)
+let keep (x : moved pair) : unit = ()
+
+(* CHECK-LABEL: func.func @local(
+   CHECK: call @drop(
+   CHECK-NOT: call @drop(
+   CHECK: return
+*)
+let local (r : moved res) : u64 = let x = { b = r; n = 3 } in x.n
+
+(* The field moved out is dropped once, by its own drop.
+   CHECK-LABEL: func.func @half(
+   CHECK: call @drop(
+   CHECK-NOT: call @drop(
+   CHECK: return
+*)
+let half (x : moved pair) : unit = drop x.b
+
+(* `o.p.b` by hand, then `o.c` at the end.
+   CHECK-LABEL: func.func @nested(
+   CHECK: call @drop(
+   CHECK: call @drop(
+   CHECK-NOT: call @drop(
+   CHECK: return
+*)
+let nested (o : moved outer) : unit = drop o.p.b
+
+(* Moved whole to `keep`, which drops it.
+   CHECK-LABEL: func.func @passed(
+   CHECK-NOT: call @drop(
+   CHECK: call @keep(
+   CHECK-NOT: call @drop(
+   CHECK: return
+*)
+let passed (x : moved pair) : unit = keep x
+
+(* Each branch drops what it did not move.
+   CHECK-LABEL: func.func @some(
+   CHECK: scf.if
+   CHECK: call @drop(
+   CHECK: } else {
+   CHECK: call @drop(
+*)
+let some (x : moved pair) (c : bool) : unit = if c then drop x.b else ()
+
+(* Matching a value this function only borrows binds its payload as a
+   borrow, so the arm does not drop it (#1247); a moved one is dropped.
+   CHECK-LABEL: func.func @peek(
+   CHECK-NOT: call @drop(
+   CHECK: return
+*)
+let v = type | A | B of res
+let peek (t : v) : i32 = match t with | A -> 0 | B r -> r.fd
+
+(* CHECK-LABEL: func.func @own(
+   CHECK: call @drop(
+*)
+let own (t : moved v) : i32 = match t with | A -> 0 | B r -> r.fd

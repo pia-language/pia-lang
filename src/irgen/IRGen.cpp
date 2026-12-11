@@ -87,6 +87,9 @@ struct Binding {
   bool isMutable = false;
   std::string modifiers;  // a parameter's modifiers, empty for locals
   bool isParam = false;
+  // A match's binder of a part of a value this function only borrows: it
+  // borrows that part too, so its scope's end does not drop it (#1241).
+  bool borrowedPart = false;
   // A parameter's value on entry, which `old` reads: a mutable scalar or
   // record parameter is threaded as SSA values, so its current value is
   // the one after the body's assignments.
@@ -5478,6 +5481,17 @@ class Gen {
                                   "variants");
     std::vector<const sema::Ctor *> ctors = types_.ctorsOf(s->type);
     std::string hidden = "#match" + std::to_string(matchCounter_++);
+    // Matching a value this function only borrows binds its payload as a
+    // borrow: the caller still owns it, so the arm must not drop it
+    // (#1241).
+    bool borrowedSource = false;
+    if (!contract_ && !ghost_) {
+      std::vector<std::string> p;
+      if (BindingPtr root = placeOf(*n.kids[0], p))
+        borrowedSource =
+            !root->refMode.empty() || root->borrowedPart ||
+            (root->isParam && !sema::hasModifier(root->modifiers, "moved"));
+    }
 
     // Each arm: the constructor it tests (null for a catch-all) and the name
     // it binds (empty for none, or `_`).
@@ -5609,6 +5623,8 @@ class Gen {
                      syntax::NodePtr value, syntax::NodePtr body) {
       auto let = syntax::makeNode(NodeKind::LetIn, l, name);
       madeLets_.insert(let.get());
+      if (borrowedSource)
+        borrowedLets_.insert(let.get());
       let->add(syntax::makeNode(NodeKind::Params, l));
       let->add(syntax::makeNode(NodeKind::None, l));
       let->add(syntax::makeNode(NodeKind::Contracts, l));
@@ -16783,7 +16799,41 @@ class Gen {
     // would keep the loan alive to there.
     return !contract_ && !ghost_ && b->name.find('#') == std::string::npos &&
            b->type != dropping_ && !isRefType(b->type) && b->refMode.empty() &&
-           hasDrop(b->type);
+           !b->borrowedPart && (hasDrop(b->type) || dropsFields(b->type));
+  }
+
+  // Whether a `t` with no drop of its own holds a field that has one, in
+  // it or in a record field of it: such a value is dropped by dropping
+  // those fields (ADR 0072, section 3), so it owns them as a value with a
+  // drop does (#1241). A @linear value is consumed instead, and a variant
+  // is taken apart by `match`.
+  bool dropsFields(Type t) {
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt || types_.isVariant(rt) || copied(t) || hasDrop(t) || isLinear(t) ||
+        isRefType(t))
+      return false;
+    for (auto [j, ft] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isSpecField(j) && (hasDrop(ft) || dropsFields(ft)))
+        return true;
+    return false;
+  }
+
+  // The paths of the fields `dropsFields` finds in `t`, in declaration
+  // order, depth first, as the drop walk visits them (ADR 0072).
+  void droppedFields(Type t, std::vector<std::string> &path,
+                     std::vector<std::vector<std::string>> &out) {
+    auto rt = mlir::cast<RecordType>(t);
+    for (auto [j, name] : llvm::enumerate(rt.getFieldNames())) {
+      Type ft = rt.getFieldTypes()[j];
+      if (rt.isSpecField(j))
+        continue;
+      path.push_back(name.getValue().str());
+      if (hasDrop(ft))
+        out.push_back(path);
+      else if (dropsFields(ft))
+        droppedFields(ft, path, out);
+      path.pop_back();
+    }
   }
 
   const Node *keep(syntax::NodePtr n) {
@@ -16815,9 +16865,36 @@ class Gen {
     return TV{create<RegionOp>(loc(n), t), t};
   }
 
-  // `drop x`, marked so that it runs only where `x` is not consumed.
+  // `drop x`, marked so that it runs only where `x` is not consumed. A
+  // record with no drop of its own drops each field that has one instead,
+  // `drop x.b; drop x.c.d`, each where it was not moved out (#1241).
   const Node &dropNode(const BindingPtr &b, syntax::SourceLoc at) {
     const std::string &name = b->name;
+    if (!hasDrop(b->type)) {
+      std::vector<std::string> path;
+      std::vector<std::vector<std::string>> fields;
+      droppedFields(b->type, path, fields);
+      auto seq = syntax::makeNode(NodeKind::Sequence, at);
+      for (const std::vector<std::string> &f : fields) {
+        auto place = syntax::makeNode(NodeKind::Name, at, name);
+        Type ft = b->type;
+        for (const std::string &x : f) {
+          auto rt = mlir::cast<RecordType>(ft);
+          ft = rt.getFieldTypes()[*rt.fieldIndex(x)];
+          auto fld = syntax::makeNode(NodeKind::Field, at, x);
+          fld->add(std::move(place));
+          place = std::move(fld);
+        }
+        auto call = syntax::makeNode(NodeKind::Apply, at);
+        call->flags = "drop";
+        call->add(syntax::makeNode(NodeKind::Name, at, dropFor(ft)));
+        call->add(std::move(place));
+        seq->add(std::move(call));
+      }
+      if (seq->kids.size() == 1)
+        return *keep(std::move(seq->kids[0]));
+      return *keep(std::move(seq));
+    }
     auto call = syntax::makeNode(NodeKind::Apply, at);
     call->flags = "drop";
     call->add(syntax::makeNode(NodeKind::Name, at, dropFor(b->type)));
@@ -16829,6 +16906,8 @@ class Gen {
   // call where it was not.
   R genDrop(const Node &n) {
     const Node &arg = *n.kids[1];
+    if (arg.kind == NodeKind::Field)
+      return genFieldDrop(n);
     BindingPtr b = lookup(arg.text);
     if (!b) return unit();
     auto m = moved_.find(b);
@@ -16849,6 +16928,49 @@ class Gen {
     moved_.erase(m);
     R r = genApply(c, Type());
     moved_[b] = was;
+    return r;
+  }
+
+  // An exit's drop of a field, `drop x.b`, for a record with no drop of
+  // its own (#1241): nothing where `x`, `x.b`, or what holds it, was moved
+  // on the way, the call where none was.
+  R genFieldDrop(const Node &n) {
+    const Node &arg = *n.kids[1];
+    std::vector<std::string> path;
+    BindingPtr b = placeOf(arg, path);
+    if (!b)
+      return unit();
+    std::optional<std::pair<BindingPtr, Move>> part;
+    if (auto m = moved_.find(b); m != moved_.end())
+      part = std::make_pair(b, m->second);
+    else
+      part = movedPart(b, path, true);
+    std::string field = spellPath(b->name, path);
+    if (part) {
+      // Moved whole, or with what holds it: there is nothing to drop.
+      if (!part->second.maybe &&
+          (part->first == b || part->first->name.size() <= field.size()))
+        return unit();
+      return fail(n, "'" + field + "' has a 'drop', but " +
+                         (part->second.maybe
+                              ? "'" + part->first->name +
+                                    "' is moved on only some paths to here, "
+                                    "so whether to drop it at the end of '" +
+                                    b->name +
+                                    "''s scope is unknown; move it "
+                                    "on every path, or on none"
+                              : "'" + part->first->name +
+                                    "' was moved out of it, so it cannot be "
+                                    "dropped whole; move '" +
+                                    field + "' out too, or put the part back"));
+    }
+    auto call = syntax::clone(n);
+    call->flags.clear();
+    const Node &c = *keep(std::move(call));
+    // The drop runs at an exit, which the code after it does not follow.
+    std::map<BindingPtr, Move> saved = moved_;
+    R r = genApply(c, Type());
+    moved_ = std::move(saved);
     return r;
   }
 
@@ -17560,7 +17682,8 @@ class Gen {
     }
     // A ref is a handle on its container's value, read through where it
     // is used: only `drop r` moves it (ADR 0103).
-    if (!(isLinear(b->type) || hasDrop(b->type)) || isRefType(b->type))
+    if (!(isLinear(b->type) || hasDrop(b->type) || dropsFields(b->type)) ||
+        isRefType(b->type))
       return;
     moved_[b] = Move{
         n.loc, "consumed by its use as a value", false, &n, false, loopDepth_};
@@ -17574,7 +17697,7 @@ class Gen {
   void consumeField(const Node &n, Type ft) {
     if (contract_ || ghost_ || specPlace_ || writingBack_)
       return;
-    if (!(isLinear(ft) || hasDrop(ft)) || isRefType(ft))
+    if (!(isLinear(ft) || hasDrop(ft) || dropsFields(ft)) || isRefType(ft))
       return;
     std::vector<std::string> path;
     BindingPtr b = placeOf(n, path);
@@ -21178,6 +21301,7 @@ class Gen {
         !sema::hasModifier(modifiers, "mutable"))
       b->writable = false;
     b->closure = valueNode.kind == NodeKind::Lambda;
+    b->borrowedPart = borrowedLets_.count(&n) > 0;
     // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2) is a
     // loan of its source and of each part on the way to its element, and
     // of whatever the source borrows; an `inout` one writes back into its
@@ -21411,6 +21535,9 @@ class Gen {
   // The `let`s irgen makes, for a pattern's binders and the like, which
   // need no `mutable` to be written through (#1166).
   std::set<const Node *> madeLets_;
+  // The binders a match makes for parts of a value this function only
+  // borrows (#1241).
+  std::set<const Node *> borrowedLets_;
   // `let r = m.[k]`'s value, which lends the ref itself (ADR 0103).
   const Node *refLet_ = nullptr;
   unsigned walkCount_ = 0;
