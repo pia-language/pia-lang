@@ -21,7 +21,7 @@
 // CHECK-NOT: failed
 // CHECK: 'new_ks' is proved at each instance
 // CHECK: 'make' is proved at each instance
-// CHECK: 3125 proved, 0 failed, 0 skipped
+// CHECK: 3692 proved, 0 failed, 0 skipped
 *)
 
 (* Importers see the pools through a few opaque facts: the invariant

@@ -1874,7 +1874,7 @@ interface BtreePoolStore = sig
     requires kfresh a (owner km) hk0 hk1 && kfresh b (owner km) hk1 (blocks km)
     requires Pia.Mem.Rows.coupled vals && vals.held = 0 && vals.dir.owner = owner vm && Pia.Mem.Blocks.Blocks.live hv0 vals.dir.i = false && blocks vm = Pia.Mem.Blocks.Blocks.take hv0 vals.dir.i
     ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
-    ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) | Err _ -> true)
+    ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 | Err _ -> true)
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live hk0 c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live hv0 c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
@@ -1884,7 +1884,7 @@ interface BtreePoolStore = sig
   let make : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result (pools k v r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready um && ready zm && ready bm
     ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
-    ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) | Err _ -> true)
+    ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 | Err _ -> true)
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live (old (blocks km)) c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live (old (blocks vm)) c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
@@ -5519,7 +5519,7 @@ let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (v
   requires kfresh a (owner km) hk0 hk1 && kfresh b (owner km) hk1 (blocks km)
   requires Pia.Mem.Rows.coupled vals && vals.held = 0 && vals.dir.owner = owner vm && Pia.Mem.Blocks.Blocks.live hv0 vals.dir.i = false && blocks vm = Pia.Mem.Blocks.Blocks.take hv0 vals.dir.i
   ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
-  ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) | Err _ -> true)
+  ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 | Err _ -> true)
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live hk0 c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live hv0 c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
@@ -5606,12 +5606,14 @@ let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (v
               assert (cens_leaf lf 8388608 && cens_inner nd 8388608);
               let p : pools k v r = { lf = lf; nd = nd; tk = tk; tv = tv; tu = tu; tz = tz; tb = tb } in
               ok_close p km vm um zm bm;
+              rooms_zero p.lf.segn.slot;
+              rooms_zero p.nd.segn.slot;
               Ok p)
 (* Makes empty pools over the map's allocators; on OutOfMemory every block taken is given back. *)
 let make (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result (pools k v r) Pia.Mem.Alloc.oom
   requires ready km && ready vm && ready um && ready zm && ready bm
   ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
-  ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) | Err _ -> true)
+  ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 | Err _ -> true)
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live (old (blocks km)) c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live (old (blocks vm)) c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))

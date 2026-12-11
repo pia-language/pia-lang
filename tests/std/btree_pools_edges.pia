@@ -127,6 +127,43 @@ let life (r : region) (a1 : moved Pia.Mem.Heap.typed u32 r) (a2 : moved Pia.Mem.
       close_all km vm um zm bm;
       Ok got
 
+(* A reserve, then 64 leaves taken: none of them can fail, since the
+   reserve made a segment present with no live node (lroom). *)
+let reserved (r : region) (p : inout mutable B.pools u32 u64 r) (km : inout mutable Pia.Mem.Heap.typed u32 r) (vm : inout mutable Pia.Mem.Heap.typed u64 r) (um : inout mutable Pia.Mem.Heap.typed u32 r) (zm : inout mutable Pia.Mem.Heap.typed usize r) (bm : inout mutable Pia.Mem.Heap.typed bool r) : result usize Pia.Mem.Alloc.oom
+  requires B.ok p km vm um zm bm && B.lroom p >= 0
+  ensures B.ok p km vm um zm bm
+  ensures (match result with | Ok got -> got = 64 | Err _ -> true)
+= match B.reserve_leaf p km vm um zm bm with
+  | Err e -> Err e
+  | Ok () ->
+    let got : mutable usize = 0 in
+    for i in 0 .. 64
+      invariant B.ok p km vm um zm bm && got = i && B.lroom p >= 64 - int i
+    do
+      match B.alloc_leaf p km vm um zm bm with
+      | Ok m -> got <- got + 1
+      | Err _ -> ()
+    done;
+    Ok got
+
+(* Pools made, a reserve and 64 leaves taken, and the pools freed. *)
+let life_reserved (r : region) (a1 : moved Pia.Mem.Heap.typed u32 r) (a2 : moved Pia.Mem.Heap.typed u64 r) (a3 : moved Pia.Mem.Heap.typed u32 r) (a4 : moved Pia.Mem.Heap.typed usize r) (a5 : moved Pia.Mem.Heap.typed bool r) : result usize Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready a1 && Pia.Mem.Heap.ready a2 && Pia.Mem.Heap.ready a3 && Pia.Mem.Heap.ready a4 && Pia.Mem.Heap.ready a5
+  ensures (match result with | Ok got -> got = 64 | Err _ -> true)
+= let km : mutable Pia.Mem.Heap.typed u32 r = a1 in
+  let vm : mutable Pia.Mem.Heap.typed u64 r = a2 in
+  let um : mutable Pia.Mem.Heap.typed u32 r = a3 in
+  let zm : mutable Pia.Mem.Heap.typed usize r = a4 in
+  let bm : mutable Pia.Mem.Heap.typed bool r = a5 in
+  match B.make<k = u32, v = u64> km vm um zm bm with
+  | Err e -> (close_all km vm um zm bm; Err e)
+  | Ok p0 ->
+    let p : mutable B.pools u32 u64 r = p0 in
+    let res = reserved p km vm um zm bm in
+    B.free p km vm um zm bm;
+    close_all km vm um zm bm;
+    res
+
 (* CHECK-NOT: failed
-// CHECK: 820 proved, 0 failed, 0 skipped
+// CHECK: 839 proved, 0 failed, 0 skipped
 *)
