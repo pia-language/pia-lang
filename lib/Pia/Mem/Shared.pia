@@ -1,0 +1,214 @@
+(* Pia.Mem.Shared: one allocator shared by many boxes (ADR 0120, step 9,
+   leases as tokens).
+
+   A request handler makes a heap sized to its budget and shares it with
+   the boxes it makes. The heap sits in a one-element buffer, the cell,
+   and each handle on it keeps the cell's address and the heap's owner:
+
+   - `maker a t r`: the one handle that takes blocks. It is `@linear`, so
+     there is one, and `unshare` ends the sharing with it.
+   - `giver a t r`: what each box keeps. It only gives blocks back, so it
+     can be copied into every box.
+   - `box_in t a r`: one `t` in a block of the shared heap, with a giver
+     to give it back through. `make_in`, `get_in`, `set_in`, `drop_in`.
+
+   No handle threads the heap's state. Every handle is `@sealed`, so only
+   this module writes the cell, and each function here leaves the heap
+   `ready` with its owner unchanged. So when a function reads the cell, it
+   takes the heap as `ready` with the handle's owner: that is the one fact
+   this file assumes, which is why it is `@trusted`. A give is then proved
+   by `hold` on the box's own lease (`Pia.Mem.Pool.Lease`): a lease of the
+   heap's owner names a live block of it, which tests/lean/Tokens.lean
+   proves of the whole protocol.
+
+   `unshare` hands the heap back only when no block of it is live
+   (`vacant`, a check at run time): then no lease of it is left, so no box
+   and no giver can reach it again. Otherwise it returns the maker. *)
+@trusted
+
+module Pia.Mem.Shared : Sharing
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+
+interface Sharing = sig
+  (** The handle that takes blocks from a shared allocator: the cell, and the allocator's owner. One per sharing. *)
+  let maker = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @linear @sealed
+  (** The handle a box keeps on a shared allocator, to give its block back through. *)
+  let giver = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @sealed
+  (** One t in a block of a shared allocator a, and the giver it goes back through. *)
+  let box_in = let (t : type) (a : type) (r : region) => type { l : Pia.Mem.Pool.lease t r; g : giver a t r } @linear @sealed
+  (** A box's block holds one t and is a lease of its giver's allocator. *)
+  let spec ok_in : (t : type) -> (a : type) -> (r : region) -> (b : box_in t a r) -> bool
+  (** Shares the allocator in s: a maker and a giver on it, both with its owner. *)
+  let share : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (s : borrowed mutable [a]) -> borrowed(s) (maker a t r, giver a t r)
+    requires len s = 1 && ready s.[0]
+    ensures len result.0.s = 1 && len result.1.s = 1 && result.0.own = owner s.[0] && result.1.own = owner s.[0]
+  (** A lease of n elements from the shared allocator, or OutOfMemory once its budget is spent. *)
+  let take_in : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (c : inout mutable maker a t r) -> (n : usize) -> result (Pia.Mem.Pool.lease t r) Pia.Mem.Alloc.oom
+    requires len c.s = 1
+    ensures len c.s = 1 && c.own = old c.own
+    ensures (match result with | Ok b -> b.owner = c.own && len b.slot = n | Err _ -> true)
+  (** Gives a lease back to the shared allocator. *)
+  let give_in : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (g : inout mutable giver a t r) -> (b : moved Pia.Mem.Pool.lease t r) -> unit
+    requires len g.s = 1 && b.owner = g.own
+    ensures len g.s = 1 && g.own = old g.own
+  (** Ends the sharing: the allocator, ready and with no live block, or the maker back while blocks are lent. *)
+  let unshare : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (c : moved mutable maker a t r) -> result a (maker a t r)
+    requires len c.s = 1
+    ensures (match result with
+             | Ok m -> ready m && owner m = c.own && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
+             | Err k -> len k.s = 1 && k.own = c.own)
+  (** Puts an allocator back in the maker's cell. *)
+  let store : (a : type) -> (t : type) -> (r : region) -> (k : inout mutable maker a t r) -> (m : moved a) -> unit
+    requires len k.s = 1 && moved k.s.[0]
+    ensures len k.s = 1 && k.own = old k.own
+  (** Writes the one element of a lease's block. *)
+  let put : (t : type) -> (r : region) -> (b : inout mutable Pia.Mem.Pool.lease t r) -> (v : moved t) -> unit
+    requires len b.slot = 1
+    ensures b.owner = old b.owner && b.i = old b.i && len b.slot = 1 && b.slot.[0] = v
+  (** Ends the maker and leaks the allocator, never closing it: only for a path that cannot run, since unshare is how a maker ends. *)
+  let leak : (a : type) -> (t : type) -> (r : region) -> (k : moved maker a t r) -> unit
+  (** Boxes v in a block of the shared allocator, or OutOfMemory once its budget is spent. *)
+  let make_in : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (c : inout mutable maker a t r) -> (g : giver a t r) -> (v : moved t) -> result (box_in t a r) Pia.Mem.Alloc.oom
+    requires len c.s = 1 && len g.s = 1 && g.own = c.own
+    ensures len c.s = 1 && c.own = old c.own
+    ensures (match result with | Ok b -> ok_in b && b.g.own = c.own && b.l.slot.[0] = v | Err _ -> true)
+  (** The boxed value. *)
+  let get_in : (t : type) -> (a : type) -> (r : region) -> (b : borrowed box_in t a r) -> t
+    requires ok_in b
+    ensures result = b.l.slot.[0]
+  (** Replaces the boxed value. *)
+  let set_in : (t : type) -> (a : type) -> (r : region) -> (b : inout mutable box_in t a r) -> (v : t) -> unit
+    requires ok_in b
+    ensures ok_in b && b.g.own = old b.g.own && b.l.slot.[0] = v
+  (** Gives the box's block back to the shared allocator. *)
+  let drop_in : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (b : moved box_in t a r) -> unit
+    requires ok_in b
+  (** A block of n words from the shared allocator, for the object of a box over a concept (ADR 0046) made in it, or OutOfMemory once its budget is spent. *)
+  let block_in : (r : region) -> (a : type where Pia.Mem.Pool.Lease a u64 r) -> (c : inout mutable maker a u64 r) -> (g : giver a u64 r) -> (n : usize) -> result (box_in u64 a r) Pia.Mem.Alloc.oom
+    requires len c.s = 1 && len g.s = 1 && g.own = c.own
+    ensures len c.s = 1 && c.own = old c.own
+    ensures (match result with | Ok b -> len b.l.slot = n && len b.g.s = 1 && b.l.owner = b.g.own | Err _ -> true)
+  (** Gives a block back to the shared allocator, whatever its length. *)
+  let free_block : (r : region) -> (a : type where Pia.Mem.Pool.Lease a u64 r) -> (b : moved box_in u64 a r) -> unit
+end
+
+let maker = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @linear @sealed
+
+let giver = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @sealed
+
+let box_in = let (t : type) (a : type) (r : region) => type { l : Pia.Mem.Pool.lease t r; g : giver a t r } @linear @sealed
+
+let spec ok_in (t : type) (a : type) (r : region) (b : box_in t a r) : bool =
+  len b.l.slot = 1 && len b.g.s = 1 && b.l.owner = b.g.own
+
+let share (t : type) (r : region) (a : type where Pia.Mem.Pool.Lease a t r) (s : borrowed mutable [a]) : borrowed(s) (maker a t r, giver a t r)
+  requires len s = 1 && ready s.[0]
+  ensures len result.0.s = 1 && len result.1.s = 1 && result.0.own = owner s.[0] && result.1.own = owner s.[0]
+= ({ s = s; own = owner s.[0] }, { s = s; own = owner s.[0] })
+
+(* Each function below reads the cell, assumes what every function here
+   leaves true of it (in its cell, ready, with the handle's owner: the
+   cell is shared by every handle, so no one handle's contract can say
+   so), and writes the allocator back. *)
+let take_in (t : type) (r : region) (a : type where Pia.Mem.Pool.Lease a t r) (c : inout mutable maker a t r) (n : usize) : result (Pia.Mem.Pool.lease t r) Pia.Mem.Alloc.oom
+  requires len c.s = 1
+  ensures len c.s = 1 && c.own = old c.own
+  ensures (match result with | Ok b -> b.owner = c.own && len b.slot = n | Err _ -> true)
+= assume (moved c.s.[0] = false);
+  let m : mutable a = c.s.[0] in
+  assume (ready m && owner m = c.own);
+  let x = take m n in
+  c.s.[0] <- m;
+  x
+
+let give_in (t : type) (r : region) (a : type where Pia.Mem.Pool.Lease a t r) (g : inout mutable giver a t r) (b : moved Pia.Mem.Pool.lease t r) : unit
+  requires len g.s = 1 && b.owner = g.own
+  ensures len g.s = 1 && g.own = old g.own
+= assume (moved g.s.[0] = false);
+  let m : mutable a = g.s.[0] in
+  assume (ready m && owner m = g.own);
+  hold m b;
+  give m b;
+  g.s.[0] <- m
+
+(* Puts the allocator back in the maker's cell. *)
+let store (a : type) (t : type) (r : region) (k : inout mutable maker a t r) (m : moved a) : unit
+  requires len k.s = 1 && moved k.s.[0]
+  ensures len k.s = 1 && k.own = old k.own
+= k.s.[0] <- m
+
+(* Ends the maker without handing the allocator back: the allocator stays
+   in its cell, never closed, so what it maps is leaked. For a path the
+   program knows cannot run, such as unshare failing after every box was
+   dropped; unshare is how a maker ends otherwise. *)
+let leak (a : type) (t : type) (r : region) (k : moved maker a t r) : unit
+= match k with | { s; _ } -> ()
+
+let unshare (t : type) (r : region) (a : type where Pia.Mem.Pool.Lease a t r) (c : moved mutable maker a t r) : result a (maker a t r)
+  requires len c.s = 1
+  ensures (match result with
+           | Ok m -> ready m && owner m = c.own && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
+           | Err k -> len k.s = 1 && k.own = c.own)
+= assume (moved c.s.[0] = false && ready c.s.[0] && owner c.s.[0] = c.own);
+  if vacant c.s.[0] then
+    (let m : a = c.s.[0] in
+     leak c;
+     Ok m)
+  else Err c
+
+(* Writes the one element of a lease's block. *)
+let put (t : type) (r : region) (b : inout mutable Pia.Mem.Pool.lease t r) (v : moved t) : unit
+  requires len b.slot = 1
+  ensures b.owner = old b.owner && b.i = old b.i && len b.slot = 1 && b.slot.[0] = v
+= b.slot.[0] <- v
+
+let make_in (t : type) (r : region) (a : type where Pia.Mem.Pool.Lease a t r) (c : inout mutable maker a t r) (g : giver a t r) (v : moved t) : result (box_in t a r) Pia.Mem.Alloc.oom
+  requires len c.s = 1 && len g.s = 1 && g.own = c.own
+  ensures len c.s = 1 && c.own = old c.own
+  ensures (match result with | Ok b -> ok_in b && b.g.own = c.own && b.l.slot.[0] = v | Err _ -> true)
+= match take_in c 1 with
+  | Err e -> Err e
+  | Ok l0 ->
+    let l : mutable Pia.Mem.Pool.lease t r = l0 in
+    put l v;
+    Ok { l = l; g = g }
+
+let get_in (t : type) (a : type) (r : region) (b : borrowed box_in t a r) : t
+  requires ok_in b
+  ensures result = b.l.slot.[0]
+= b.l.slot.[0]
+
+let set_in (t : type) (a : type) (r : region) (b : inout mutable box_in t a r) (v : t) : unit
+  requires ok_in b
+  ensures ok_in b && b.g.own = old b.g.own && b.l.slot.[0] = v
+= b.l.slot.[0] <- v
+
+let drop_in (t : type) (r : region) (a : type where Pia.Mem.Pool.Lease a t r) (b : moved box_in t a r) : unit
+  requires ok_in b
+= match b with
+  | { l; g } ->
+    let h : mutable giver a t r = g in
+    give_in h l
+
+(* A block of any length, for a box over a concept: its object is laid out
+   in the block's words, which only the box reads. *)
+let block_in (r : region) (a : type where Pia.Mem.Pool.Lease a u64 r) (c : inout mutable maker a u64 r) (g : giver a u64 r) (n : usize) : result (box_in u64 a r) Pia.Mem.Alloc.oom
+  requires len c.s = 1 && len g.s = 1 && g.own = c.own
+  ensures len c.s = 1 && c.own = old c.own
+  ensures (match result with | Ok b -> len b.l.slot = n && len b.g.s = 1 && b.l.owner = b.g.own | Err _ -> true)
+= match take_in c n with
+  | Err e -> Err e
+  | Ok l -> Ok { l = l; g = g }
+
+(* Every box_in is built here, by make_in or block_in, with its lease of
+   its giver's owner and its giver's one-element cell, and is @sealed, so
+   nothing else changes it: what this function assumes of b. *)
+let free_block (r : region) (a : type where Pia.Mem.Pool.Lease a u64 r) (b : moved box_in u64 a r) : unit
+= match b with
+  | { l; g } ->
+    let h : mutable giver a u64 r = g in
+    assume (len h.s = 1 && l.owner = h.own);
+    give_in h l

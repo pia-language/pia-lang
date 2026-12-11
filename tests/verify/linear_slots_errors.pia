@@ -1,0 +1,45 @@
+(* A linear element read twice, written over, or read from a slot nothing
+   says is full is a failed goal (#1210, #1227).
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let al = type { n : u32 } @linear
+let eat (x : moved al) : unit = match x with | { n } -> ()
+
+(* Read twice: the second read finds the slot empty.
+// CHECK: linear_slots_errors.pia:[[@LINE+6]]:11: failed: the element is in its slot
+*)
+let twice (s : inout mutable [al]) : unit
+  requires len s = 1 && moved s.[0] = false
+= let a = s.[0] in
+  eat a;
+  let b = s.[0] in
+  eat b
+
+(* Written over a full slot, which would lose its element.
+// CHECK: linear_slots_errors.pia:[[@LINE+4]]:3: failed: the slot it fills was moved out of
+*)
+let lose (s : inout mutable [al]) (x : moved al) : unit
+  requires len s = 1 && moved s.[0] = false
+= s.[0] <- x
+
+(* Nothing says the slot is full.
+// CHECK: linear_slots_errors.pia:[[@LINE+4]]:3: failed: the element is in its slot
+*)
+let unknown (s : inout mutable [al]) : al
+  requires len s = 1
+= s.[0]
+
+(* The module that declares the record is held to it too.
+// CHECK: linear_slots_errors.pia:[[@LINE+7]]:11: failed: the element is in its slot
+*)
+let cell = let (r : region) => type { slot : borrowed(r) mutable [al]; state : int }
+let again (c : inout mutable cell) : unit
+  requires len c.slot = 1 && c.state = 1 && moved c.slot.[0] = false
+= let a = c.slot.[0] in
+  eat a;
+  let b = c.slot.[0] in
+  eat b
+
+(* CHECK: 4 failed
+*)

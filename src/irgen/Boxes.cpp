@@ -193,6 +193,131 @@ LeaseNames leaseNames(const Node &program) {
   return {};
 }
 
+// Whether the program imports Pia.Mem.Shared, Pia.Mem.Pool and
+// Pia.Mem.Alloc: a box over a concept is then also made in a shared
+// allocator (ADR 0120, step 9), as `box_in C a r`. Their names, by their
+// full paths; empty otherwise.
+struct SharedNames {
+  std::string shared, pool, alloc;
+};
+
+SharedNames sharedNames(const Node &program) {
+  // An import's definitions are in the program by their full names.
+  bool shared = false, pool = false, alloc = false;
+  for (const NodePtr &item : program.kids) {
+    shared |= item->text == "Pia.Mem.Shared.block_in";
+    pool |= item->text == "Pia.Mem.Pool.Lease";
+    alloc |= item->text == "Pia.Mem.Alloc.oom";
+  }
+  if (!shared || !pool || !alloc)
+    return {};
+  return {"Pia.Mem.Shared", "Pia.Mem.Pool", "Pia.Mem.Alloc"};
+}
+
+// The items that make `box_in C a r`, a box over the concept made in a
+// shared allocator (Pia.Mem.Shared, ADR 0120 step 9): the box, whose
+// object is laid out in a block of the allocator's words, and the
+// `box_in` that holds that block and gives it back through the
+// allocator's cell. It is borrowed from the cell's region, so it cannot
+// outlive the allocator, and `@linear`, so `drop_in` gives every block
+// back. `make_in` makes one, each requirement is forwarded to its box,
+// and `x.b` lends the box to anything else that takes one.
+// Appends each piece to `out` in turn.
+template <typename... Pieces>
+void append(std::string &out, const Pieces &...pieces) {
+  (out.append(pieces), ...);
+}
+
+std::string sharedSource(
+    const std::string &boxType, const std::string &theory,
+    const std::string &cref, const std::vector<std::string> *closed,
+    const std::set<std::string> &drops,
+    const std::vector<const Requirement *> &callable,
+    std::map<std::string, BoxOp> &ops, int words, const SharedNames &sh,
+    const std::function<std::string(const Requirement &, const std::string &)>
+        &requires) {
+  const std::string held = "box_in_" + boxType.substr(4);
+  std::string lease = conceptRef(sh.pool + ".Lease");
+  lease += " a u64 r";
+  const std::string freeBlock = conceptRef(sh.shared + ".free_block");
+  const std::string blockIn = conceptRef(sh.shared + ".block_in");
+  std::string src;
+  append(src, "let ", held,
+         " = let (a : type) (r : region) => type { b : ", boxType,
+         "; h : ", sh.shared, ".box_in u64 a r } @linear\n\n");
+  std::string makerArgs;
+  append(makerArgs, " (c : inout mutable ", sh.shared,
+         ".maker a u64 r) (g : ", sh.shared, ".giver a u64 r)");
+  // Before the widened types are known, stand-ins: `make_in<t>`'s
+  // instances say which types the module boxes in a shared allocator.
+  if (!closed) {
+    append(src, "let make_in (t : type where ", cref,
+           " t) (r : region) (a : type where ", lease, ")", makerArgs,
+           " (v : t) : result (", held, " a r) ", sh.alloc,
+           ".oom\n= Err OutOfMemory\n\n");
+    append(src, "let drop_in (r : region) (a : type where ", lease,
+           ") (x : moved ", held, " a r) : unit\n= match x with | { b; h } -> ",
+           freeBlock, " h\n\n");
+  }
+  for (const std::string &t : closed ? *closed : std::vector<std::string>{}) {
+    const bool dropped = drops.count(t) != 0;
+    std::string wordsOf = theory, lay = theory, pack = theory, holdsT = theory;
+    append(wordsOf, "_words_", t);
+    append(lay, "_lay_", t);
+    append(pack, "_pack_", t);
+    append(holdsT, ".holds_", t);
+    BoxOp g;
+    g.kind = BoxOp::Give;
+    g.lease = "pia$l$words";
+    g.words = words;
+    ops[wordsOf] = g;
+    BoxOp l = ops.at(pack);
+    l.lease = "pia$l$held";
+    ops[lay] = l;
+    append(src, "let ", wordsOf, " (v : borrowed ", t,
+           ") : usize\n  ensures result >= 1\n= abort ()\n\n");
+    append(src, "let ", lay,
+           " (blk : borrowed [u64]) (v : ", dropped ? "moved " : "", t,
+           ") : ", boxType, "\n  requires len blk >= 1\n  ensures ", holdsT,
+           " result\n= abort ()\n\n");
+    append(src, "let make_in (r : region) (a : type where ", lease, ")",
+           makerArgs, " (v : moved ", t, ") : result (", held, " a r) ",
+           sh.alloc,
+           ".oom\n  requires len c.s = 1 && len g.s = 1 && g.own = c.own"
+           "\n  ensures len c.s = 1 && c.own = old c.own"
+           "\n  ensures (match result with | Ok x -> ",
+           holdsT, " x.b | Err _ -> true)\n= match ", blockIn, " c g (",
+           wordsOf, " v) with\n  | Err e -> Err e\n  | Ok h -> Ok { b = ", lay,
+           " h.l.slot v; h = h }\n\n");
+  }
+  if (closed)
+    append(src, "let drop_in (r : region) (a : type where ", lease,
+           ") (x : moved ", held,
+           " a r) : unit\n= match x with | { b; h } -> (drop b; ", freeBlock,
+           " h)\n\n");
+  // Each requirement, called on the box the `box_in` holds.
+  for (const Requirement *q : callable) {
+    std::string recv, ps, inner, outer;
+    for (const Param &p : q->params) {
+      if (p.receiver) {
+        recv = p.name;
+        append(ps, " (", p.name, " : borrowed ", held, " la_ lr_)");
+        append(inner, " ", p.name, ".b");
+        append(outer, " (", p.name, ".b)");
+      } else {
+        append(ps, " (", p.name, " : ", p.type, ")");
+        append(inner, " ", p.name);
+        append(outer, " ", p.name);
+      }
+    }
+    append(src, "let ", q->name, " (la_ : type) (lr_ : region)", ps, " : ",
+           q->result, requires(*q, recv), "\n  requires ", theory,
+           ".full_box (", recv, ".b)\n  ensures result = ", theory, ".",
+           q->name, "_of", outer, "\n= ", q->name, inner, "\n\n");
+  }
+  return src;
+}
+
 // The source of the items that make `box C` (ADR 0046, steps 2 to 4).
 std::string erasedSource(const std::string &cname, const Node &concept,
                          const std::string &box, Text &text,
@@ -201,7 +326,8 @@ std::string erasedSource(const std::string &cname, const Node &concept,
                          const std::set<std::string> &drops,
                          std::map<std::string, BoxOp> &ops,
                          std::set<std::string> &directs,
-                         const LeaseNames &lease, syntax::Diagnostics &diags) {
+                         const LeaseNames &lease, const SharedNames &shared,
+                         syntax::Diagnostics &diags) {
   const std::string m = mangle(cname);
   const std::string theory = "erased_" + m;
   const std::string boxType = "box_" + m;
@@ -209,7 +335,7 @@ std::string erasedSource(const std::string &cname, const Node &concept,
   // drop of its own, through its descriptor; it is then not copied, and
   // the functions that only read it borrow it.
   // A box `make` may put out of line gives its block back when dropped.
-  bool owning = !lease.heap.empty();
+  bool owning = !lease.heap.empty() || !shared.shared.empty();
   if (closed)
     for (const std::string &t : *closed)
       owning |= drops.count(t) != 0;
@@ -593,11 +719,24 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         // An object with a drop has one owner: widen moves it out of the
         // `box t` into the new box and leaves the `box t` empty, as `take`
         // does the other way.
-        src += "let widen (b : inout mutable " + box + " " + t +
-               ") : " + boxType + full + "\n  ensures " + holdsT +
-               " result\n  ensures len b.slot = 1 && b.state = 0\n= " + theory +
-               "_check b;\n  let r = " + pack +
-               " b.slot.[0] in\n  b.state <- 0;\n  r\n\n";
+        // The slot it moves out of must be full, and is left moved out
+        // of (#1227).
+        src += "let widen (b : inout mutable ";
+        src += box;
+        src += " ";
+        src += t;
+        src += ") : ";
+        src += boxType;
+        src += full;
+        src += "\n  requires len b.slot = 1 && moved b.slot.[0] = false"
+               "\n  ensures ";
+        src += holdsT;
+        src += " result\n  ensures len b.slot = 1 && b.state = 0 && moved "
+               "b.slot.[0]\n= ";
+        src += theory;
+        src += "_check b;\n  let r = ";
+        src += pack;
+        src += " b.slot.[0] in\n  b.state <- 0;\n  r\n\n";
       }
       // Making one through the lease (the 2026-11-30 amendment): a block
       // from the heap when the object is too large for the line, which
@@ -654,31 +793,63 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         unchanged += " && " + theory + ".holds_" + u + " b = old (" + theory +
                      ".holds_" + u + " b)";
       const std::string emptied = theory + ".full_box b = false";
-      src += "let take (b : inout mutable " + boxType +
-             ") (d : inout mutable " + box + " " + t +
-             ") : result unit box_mismatch"
-             "\n  requires len d.slot = 1 && d.state = 0"
-             "\n  ensures len d.slot = 1"
-             "\n  ensures (match result with | Ok -> d.state = 1 && " +
-             emptied + " | Err _ -> d.state = 0 && " + unchanged + ")\n= if " +
-             holds + " b then\n    (d.slot.[0] <- " + unpack +
-             " b;\n     b <- " + empty +
-             " b;\n     d.state <- 1;"
+      // An object with a drop goes into a slot it was moved out of, and
+      // fills it (#1227).
+      const std::string slotEmpty = dropped ? " && moved d.slot.[0]" : "";
+      const std::string slotFull =
+          dropped ? " && moved d.slot.[0] = false" : "";
+      const std::string slotKept = dropped ? " && moved d.slot.[0]" : "";
+      src += "let take (b : inout mutable ";
+      src += boxType;
+      src += ") (d : inout mutable ";
+      src += box;
+      src += " ";
+      src += t;
+      src += ") : result unit box_mismatch"
+             "\n  requires len d.slot = 1 && d.state = 0";
+      src += slotEmpty;
+      src += "\n  ensures len d.slot = 1"
+             "\n  ensures (match result with | Ok -> d.state = 1 && ";
+      src += emptied;
+      src += slotFull;
+      src += " | Err _ -> d.state = 0 && ";
+      src += unchanged;
+      src += slotKept;
+      src += ")\n= if ";
+      src += holds;
+      src += " b then\n    (d.slot.[0] <- ";
+      src += unpack;
+      src += " b;\n     b <- ";
+      src += empty;
+      src += " b;\n     d.state <- 1;"
              "\n     Ok ())\n  else Err Mismatch\n\n";
       // The where is written as the operator expands, since this source
       // is parsed after expansion.
-      src += "let consume (t : type where eq t " + t + ") (b : inout mutable " +
-             boxType + ") : result " + t +
-             " box_mismatch\n  ensures (match result with | Ok _ -> " +
-             emptied + " | Err _ -> " + unchanged + ")\n= if " + holds +
-             " b then\n    (let v = " + unpack + " b in\n     b <- " + empty +
-             " b;\n     Ok v)\n  else Err Mismatch\n\n";
+      append(src, "let consume (t : type where eq t ", t,
+             ") (b : inout mutable ", boxType, ") : result ", t,
+             " box_mismatch\n  ensures (match result with | Ok _ -> ", emptied,
+             " | Err _ -> ", unchanged, ")\n= if ", holds,
+             " b then\n    (let v = ", unpack, " b in\n     b <- ", empty,
+             " b;\n     Ok v)\n  else Err Mismatch\n\n");
       // Which type a box holds, read at run time: `is<t> b`.
-      src += "let is (t : type where eq t " + t + ") (b : " + lent +
-             ") : bool\n  ensures result = " + holdsT + " b\n= " + holds +
-             " b\n\n";
+      append(src, "let is (t : type where eq t ", t, ") (b : ", lent,
+             ") : bool\n  ensures result = ", holdsT, " b\n= ", holds,
+             " b\n\n");
     }
   }
+  if (!shared.shared.empty())
+    src += sharedSource(
+        boxType, theory, conceptRef(cname), closed, drops, callable, ops, words,
+        shared, [&](const Requirement &q, const std::string &recv) {
+          std::map<std::string, std::string> inner = outside;
+          inner[recv] = "(" + recv + ".b)";
+          std::string out;
+          std::vector<uint32_t> ends = contractEnds(q.contracts, text);
+          for (size_t i = 0; i < q.contracts.size(); ++i)
+            if (q.contracts[i]->kind == NodeKind::Requires)
+              out += "\n  " + text.contract(*q.contracts[i], ends[i], inner);
+          return out;
+        });
   return src;
 }
 
@@ -686,7 +857,21 @@ std::string erasedSource(const std::string &cname, const Node &concept,
 // type is expected. `inType` is whether `n` is in a type.
 void rewriteTypes(Node &n, bool inType, const std::set<std::string> &unsized,
                   const std::map<std::string, const Node *> &cs,
-                  std::set<std::string> &used, syntax::Diagnostics &diags) {
+                  std::set<std::string> &used, syntax::Diagnostics &diags,
+                  const std::set<std::string> &sharedBox) {
+  // `S.box_in C a r`, a box over a concept made in a shared allocator.
+  if (n.kind == NodeKind::TypeApp && n.kids.size() > 1 &&
+      n.kids[0]->kind == NodeKind::TypeName &&
+      sharedBox.count(n.kids[0]->text) &&
+      n.kids[1]->kind == NodeKind::TypeName && cs.count(n.kids[1]->text)) {
+    std::string c = n.kids[1]->text;
+    used.insert(c);
+    n.kids[0]->text = "box_in_" + mangle(c);
+    n.kids.erase(n.kids.begin() + 1);
+    for (NodePtr &k : n.kids)
+      rewriteTypes(*k, true, unsized, cs, used, diags, sharedBox);
+    return;
+  }
   if (n.kind == NodeKind::TypeApp && !n.kids.empty() &&
       n.kids[0]->kind == NodeKind::TypeName && unsized.count(n.kids[0]->text) &&
       n.kids.size() > 1 && n.kids[1]->kind == NodeKind::TypeName &&
@@ -712,14 +897,15 @@ void rewriteTypes(Node &n, bool inType, const std::set<std::string> &unsized,
   if (n.kind == NodeKind::Annot || n.kind == NodeKind::Domain) {
     // The modifiers, the type, and a `where`, which names concepts.
     for (size_t i = 0; i < n.kids.size(); ++i)
-      rewriteTypes(*n.kids[i], i == 1, unsized, cs, used, diags);
+      rewriteTypes(*n.kids[i], i == 1, unsized, cs, used, diags, sharedBox);
     return;
   }
   bool typeContext = inType || n.kind == NodeKind::TypeValue ||
                      n.kind == NodeKind::SliceType ||
                      n.kind == NodeKind::ArrayType ||
                      n.kind == NodeKind::TypeApp;
-  for (NodePtr &k : n.kids) rewriteTypes(*k, typeContext, unsized, cs, used, diags);
+  for (NodePtr &k : n.kids)
+    rewriteTypes(*k, typeContext, unsized, cs, used, diags, sharedBox);
 }
 
 // Whether `mods`, a parameter's modifiers as written, has `word`.
@@ -738,22 +924,39 @@ bool hasWord(const std::string &mods, const std::string &word) {
 // The types this program gives a drop, `let drop (x : moved t) : unit`,
 // the `Drop` concept met by name (ADR 0034): a box over a concept that
 // holds one drops it through its descriptor.
-std::set<std::string> droppedTypes(const Node &program) {
+std::set<std::string>
+droppedTypes(const Node &program,
+             std::map<std::string, const Node *> *stateful) {
   std::set<std::string> out;
   for (const NodePtr &item : program.kids) {
     if (item->kind != NodeKind::LetItem || item->text != "drop" ||
         item->kids.empty() || item->kids[0]->kind != NodeKind::Params)
       continue;
+    // Module state (src/sema/State.cpp) has put a `borrowed inout mutable
+    // [s; 1]` parameter before the others for each state the drop uses.
     const Node &ps = *item->kids[0];
-    if (ps.kids.size() != 1 || ps.kids[0]->kind != NodeKind::Param ||
-        ps.kids[0]->kids.empty())
+    size_t states = 0;
+    while (states < ps.kids.size() &&
+           ps.kids[states]->kind == NodeKind::Param &&
+           !ps.kids[states]->kids.empty() &&
+           ps.kids[states]->kids[0]->kind == NodeKind::Annot &&
+           ps.kids[states]->kids[0]->kids.size() > 1 &&
+           ps.kids[states]->kids[0]->kids[1]->kind == NodeKind::ArrayType &&
+           hasWord(ps.kids[states]->kids[0]->kids[0]->text, "inout"))
+      ++states;
+    if (ps.kids.size() != states + 1 ||
+        ps.kids[states]->kind != NodeKind::Param ||
+        ps.kids[states]->kids.empty())
       continue;
-    const Node &annot = *ps.kids[0]->kids[0];
+    const Node &annot = *ps.kids[states]->kids[0];
     if (annot.kind != NodeKind::Annot || annot.kids.size() < 2 ||
         annot.kids[1]->kind != NodeKind::TypeName)
       continue;
-    if (hasWord(annot.kids[0]->text, "moved"))
-      out.insert(annot.kids[1]->text);
+    if (!hasWord(annot.kids[0]->text, "moved"))
+      continue;
+    out.insert(annot.kids[1]->text);
+    if (states > 0 && stateful)
+      (*stateful)[annot.kids[1]->text] = item.get();
   }
   return out;
 }
@@ -954,9 +1157,15 @@ void expandErasedBoxes(
   std::set<std::string> unsized = unsizedTypes(program);
   std::map<std::string, const Node *> cs = concepts(program);
   std::set<std::string> used;
+  SharedNames shared = sharedNames(program);
+  // Shared's `box_in`, by its full name, which an import's alias stands
+  // for here.
+  std::set<std::string> sharedBox;
+  if (!shared.shared.empty())
+    sharedBox.insert(shared.shared + ".box_in");
   for (NodePtr &item : program.kids) {
     if (syntax::isConceptItem(*item)) continue;
-    rewriteTypes(*item, false, unsized, cs, used, diags);
+    rewriteTypes(*item, false, unsized, cs, used, diags, sharedBox);
   }
   if (diags.hasErrors() || used.empty()) return;
   // Once, in the first pass: the second sees the same program.
@@ -1003,7 +1212,8 @@ void expandErasedBoxes(
   syntax::LexOptions lex;
   text.tokens = syntax::tokenize(source, diags, lex);
   std::string box = *unsized.begin();
-  std::set<std::string> drops = droppedTypes(program);
+  std::map<std::string, const Node *> statefulDrops;
+  std::set<std::string> drops = droppedTypes(program, &statefulDrops);
   LeaseNames lease = leaseNames(program);
   // What `take` and `consume` return when the box holds another type:
   // one error for every concept.
@@ -1031,6 +1241,29 @@ void expandErasedBoxes(
       auto w = widened->find(c);
       closed = w != widened->end() ? &w->second : &none;
     }
+    // A box's drop runs where no state is passed: at the end of a scope,
+    // through the descriptor. So the drop of a type it holds cannot use
+    // module state yet (#1226), and saying so beats never calling it.
+    if (closed)
+      for (const std::string &t : *closed) {
+        auto d = statefulDrops.find(t);
+        if (d == statefulDrops.end())
+          continue;
+        std::string states;
+        const Node &ps = *d->second->kids[0];
+        for (size_t i = 0; i + 1 < ps.kids.size(); ++i)
+          append(states, i ? ", '" : "'", ps.kids[i]->text, "'");
+        std::string message;
+        append(message, "a box over '", c, "' holds a '", t,
+               "', whose drop uses the module state ", states,
+               ", but a box drops what it holds through its descriptor, "
+               "where no state is passed (#1226); keep the drop off module "
+               "state, or do not box a '",
+               t, "'");
+        diags.error(d->second->loc, message);
+      }
+    if (diags.hasErrors())
+      return;
     // An imported concept's nodes sit at the import, so its requirements'
     // contracts are read from its interface artifact's text instead.
     const Node *concept = cs.at(c);
@@ -1050,21 +1283,29 @@ void expandErasedBoxes(
       }
     }
     conceptBoxes().insert("box_" + mangle(c));
-    std::string src = erasedSource(c, *concept, box, *from, whyNot, closed,
-                                   words, drops, ops, directs, lease, diags);
+    std::string src =
+        erasedSource(c, *concept, box, *from, whyNot, closed, words, drops, ops,
+                     directs, lease, shared, diags);
     if (diags.hasErrors()) return;
     syntax::Diagnostics local;
     NodePtr extra = syntax::parseProgram(src, local);
     if (local.hasErrors() || !extra) {
-      diags.error(cs.at(c)->loc, "the box over '" + c + "' could not be "
-                                 "made from this concept's requirements:\n" +
-                                 src);
+      std::string message;
+      append(message, "the box over '", c,
+             "' could not be made from this concept's requirements:\n", src);
+      diags.error(cs.at(c)->loc, message);
       return;
     }
     std::map<std::string, int> seen;
     for (NodePtr &k : extra->kids) {
       if (k->kind == NodeKind::FileAttr) continue;
       renameConcept(*k, c);
+      if (!shared.shared.empty())
+        for (const char *name : {".Lease"})
+          renameConcept(*k, shared.pool + name);
+      if (!shared.shared.empty())
+        for (const char *name : {".block_in", ".free_block"})
+          renameConcept(*k, shared.shared + name);
       // A requirement's overloads after the first call a type's entry by
       // name, each for the one type its precondition proves.
       if (k->kind == NodeKind::LetItem && directs.count(k->text) &&

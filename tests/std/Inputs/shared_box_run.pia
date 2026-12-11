@@ -1,0 +1,101 @@
+(* Boxes over a concept made in a request's own heap (ADR 0120, step 9),
+   linked by pia_binary: it shares a heap, boxes a shape that fits a
+   box's line and one that does not, and a third whose drop counts, calls
+   them through the box, drops them, and hands the heap back once no
+   block is lent. 0 when every step holds, otherwise the number of the
+   step that did not. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages as G
+import Pia.Mem.Heap.Heaps as H
+import Pia.Mem.Shared.Sharing as S
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32 ensures result <= 10000
+end
+
+(* Fits a box's line. *)
+let square = type { side : u8 }
+let area (s : square) : u32 ensures result <= 10000 =
+  if s.side <= 100 then s.side * s.side else 10000
+
+(* 112 bytes: more than a box's line holds on either target. *)
+let wide = type { a : u64; b : u64; c : u64; d : u64; e : u64; f : u64; g : u64; h : u64; i : u64; j : u64; k : u64; l : u64; m : u64; n : u64 }
+let area (s : wide) : u32 ensures result <= 10000 =
+  if s.a <= 5000 && s.n <= 5000 then s.a + s.n else 10000
+
+(* Wide, with a drop that tells C, which counts the drops
+   (shared_box_drops.c). *)
+let file = type { a : u64; b : u64; c : u64; d : u64; e : u64; f : u64; g : u64; h : u64; i : u64; j : u64; k : u64; l : u64; m : u64; fd : i32 }
+let area (s : file) : u32 ensures result <= 10000 = 1
+let closed (fd : i32) : unit
+  ensures true
+= extern "shared_box_closed"
+let closes (fd : i32) : u32
+  ensures result <= 1000
+= extern "shared_box_closes"
+let drop (x : moved file) : unit = closed x.fd
+
+(* Any shape boxed in the request's heap. *)
+let measure (r : region) (x : borrowed S.box_in Shape (H.typed u64 r) r) : u32
+  requires full x.b
+  ensures result <= 10000
+= area x
+
+(* Boxes three shapes, measures them, and drops them: 0, or the step. *)
+let shapes (r : region) (c : inout mutable S.maker (H.typed u64 r) u64 r) (g : S.giver (H.typed u64 r) u64 r) : i32
+  requires len c.s = 1 && len g.s = 1 && g.own = c.own
+  ensures len c.s = 1 && c.own = old c.own
+= let sq : square = { side = 7 } in
+  let w : wide = { a = 30; b = 2; c = 3; d = 4; e = 5; f = 6; g = 7; h = 8; i = 9; j = 10; k = 11; l = 12; m = 13; n = 14 } in
+  let fl : file = { a = 1; b = 2; c = 3; d = 4; e = 5; f = 6; g = 7; h = 8; i = 9; j = 10; k = 11; l = 12; m = 13; fd = 3 } in
+  match make_in c g sq with
+  | Err _ -> 1
+  | Ok x ->
+    match make_in c g w with
+    | Err _ -> (drop_in x; 2)
+    | Ok y ->
+      match make_in c g fl with
+      | Err _ -> (drop_in x; drop_in y; 3)
+      | Ok z ->
+        let sum = measure x + area y + area z in
+        let before = closes 3 in
+        drop_in y;
+        drop_in z;
+        drop_in x;
+        if sum <> 94 then 4
+        else if closes 3 <> before + 1 then 5
+        else 0
+
+(* The cell: the request's heap, at one address. *)
+let cell_of (r : region) (m : moved H.typed u64 r) : [H.typed u64 r; 1]
+  requires H.ready m
+  ensures H.ready result.[0]
+= [m]
+
+(* Each size of block takes a span of its own in the heap's first tier
+   (Pia.Mem.Slab), so the request's budget is four spans there. *)
+(* Shares the heap for one request and hands it back: 0, or the step. *)
+let request (r : region) (h : moved H.heap r) : i32
+  requires H.ok h
+= let m = H.of_heap<u64> h in
+  let cell : mutable [H.typed u64 r; 1] = cell_of m in
+  let p = S.share<u64> cell in
+  match p with
+  | (c0, g) ->
+    let c : mutable S.maker (H.typed u64 r) u64 r = c0 in
+    let v = shapes c g in
+    match S.unshare c with
+    (* Cannot happen: every box was dropped. *)
+    | Err k -> (S.leak k; 10)
+    | Ok back -> (H.close back; v)
+
+let main () : i32 =
+  let s : mutable G.space = { maps = 0 } in
+  match H.make s 4 1 1 1 with
+  | Err _ -> 20
+  | Ok h -> request h

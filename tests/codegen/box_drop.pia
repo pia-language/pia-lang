@@ -9,7 +9,7 @@
    prover chose the direct overload of `area`, since it proved the box
    holds a file. Every goal is proved.
 // RUN: piac --verify --no-lint %s | FileCheck %s --check-prefix=PROVED
-// PROVED: 43 proved, 0 failed, 0 skipped
+// PROVED: 49 proved, 0 failed, 0 skipped
 // RUN: piac --emit=llvm --no-lint -O0 %s | FileCheck %s --check-prefix=DIRECT
 // DIRECT-LABEL: define {{.*}} @"__pia$BoxDrop$kept"(
 // DIRECT: call i32 @"area(box_Shape)#2"(
@@ -40,13 +40,13 @@ interface Run @abi(c) = sig
   let file = type { fd : i32 }
   let square = type { side : u8 }
   let kept : (s : borrowed mutable [file]) -> u32
-    requires len s = 1
+    requires len s = 1 && moved s.[0] = false
   let taken : (s : borrowed mutable [file]) -> (t : borrowed mutable [file]) -> u32
-    requires len s = 1 && len t = 1
+    requires len s = 1 && len t = 1 && moved s.[0] = false && moved t.[0]
   let consumed : (s : borrowed mutable [file]) -> i32
-    requires len s = 1
+    requires len s = 1 && moved s.[0] = false
   let mismatched : (q : borrowed mutable [square]) -> (t : borrowed mutable [file]) -> u32
-    requires len q = 1 && len t = 1
+    requires len q = 1 && len t = 1 && moved t.[0]
 end
 
 let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
@@ -69,7 +69,7 @@ let drop (h : moved file) : unit = closed h.fd
 (* The file is dropped once, through the box's descriptor, as the box
    goes out of scope. *)
 let kept (s : borrowed mutable [file]) : u32
-  requires len s = 1
+  requires len s = 1 && moved s.[0] = false
 = let d : mutable box file = { slot = s; state = 1 } in
   let b : box Shape = widen d in
   area b
@@ -77,7 +77,7 @@ let kept (s : borrowed mutable [file]) : u32
 (* Taken out into another box: the box is empty at the end of its scope,
    and dropping it does nothing. *)
 let taken (s : borrowed mutable [file]) (t : borrowed mutable [file]) : u32
-  requires len s = 1 && len t = 1
+  requires len s = 1 && len t = 1 && moved s.[0] = false && moved t.[0]
 = let d : mutable box file = { slot = s; state = 1 } in
   let b : mutable box Shape = widen d in
   let e : mutable box file = { slot = t; state = 0 } in
@@ -88,7 +88,7 @@ let taken (s : borrowed mutable [file]) (t : borrowed mutable [file]) : u32
 (* Consumed: the file is the caller's, here dropped at the end of `v`'s
    scope, and the empty box's drop does nothing. *)
 let consumed (s : borrowed mutable [file]) : i32
-  requires len s = 1
+  requires len s = 1 && moved s.[0] = false
 = let d : mutable box file = { slot = s; state = 1 } in
   let b : mutable box Shape = widen d in
   match consume<file> b with
@@ -98,7 +98,7 @@ let consumed (s : borrowed mutable [file]) : i32
 (* A box holding a square has nothing to take into a box of files, so it
    stays full, and its drop, a square's, does nothing. *)
 let mismatched (q : borrowed mutable [square]) (t : borrowed mutable [file]) : u32
-  requires len q = 1 && len t = 1
+  requires len q = 1 && len t = 1 && moved t.[0]
 = let d : box square = { slot = q; state = 1 } in
   let b : mutable box Shape = widen d in
   let e : mutable box file = { slot = t; state = 0 } in

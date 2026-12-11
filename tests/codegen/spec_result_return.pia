@@ -1,0 +1,19 @@
+(* A function that returns a call's record with a spec field (#1218):
+   codegen drops the spec field from both functions' results, and the
+   return in `via` loses its spec operand before the call to `mk` is
+   rebuilt without that result. The other way round, the return held a
+   use of the erased call, and piac crashed on about half of its runs.
+// RUN: piac --emit=llvm %s | FileCheck %s
+// CHECK: define {{.*}}@main
+*)
+let tk = type { n : u64; spec own : int }
+
+let mk (x : u64) : tk
+  ensures result.n = x
+= { n = x; own = 1 }
+
+let via (x : u64) : tk
+  ensures result.n = x
+= mk x
+
+let main () : i32 = if (via 3).n = 3 then 0 else 1
