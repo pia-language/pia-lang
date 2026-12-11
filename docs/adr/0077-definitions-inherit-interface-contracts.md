@@ -89,6 +89,8 @@ A `decreases` measure is not part of the contract. It is about the body, not abo
 
 The inherited clauses keep their source locations, so a goal they raise points at the interface's line: a body that breaks the inherited `ensures` fails at the `ensures` in the interface. That is where the contract is written, and where it must be fixed or the body changed.
 
+A definition that took its contract is not checked against the interface by the `<M>.<I>.<f>.contract` lemma (amended, #1293, 2026-12-11): every interface that lists it gives the same contract, so the lemma would prove each clause from itself, and a quantified `ensures` over a returned slice timed out doing so. The lemma stays for a definition that states its own contract.
+
 ### 5. Where it is done
 
 `inheritInterfaceContracts` in `src/syntax/Interfaces.cpp` copies the clauses into the definitions, after metaprograms expand and before anything reads a contract. `irgen::generate` runs it, so `piac`, `pia repl`, `pia mcp` and `pia-lsp` all see the same program, and `piac` runs it before the Lean statements are made (ADR 0061), so an inherited lemma's statement is the interface's. Running it twice changes nothing, since a definition that has inherited a contract states one.

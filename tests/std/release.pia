@@ -19,7 +19,7 @@
 
 (* The module's own goals.
 // LIB-NOT: failed
-// LIB: 111 proved, 0 failed, 0 skipped
+// LIB: 43 proved, 0 failed, 0 skipped
 *)
 
 (* Every goal is proved.

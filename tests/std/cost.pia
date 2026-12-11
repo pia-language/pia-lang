@@ -6,7 +6,7 @@
 // RUN: FileCheck --check-prefix=IFACE %s < %t/cost/Pia.Math.Cost.Scan.piai
 *)
 
-(* CHECK: 32 proved, 0 failed, 0 skipped
+(* CHECK: 20 proved, 0 failed, 0 skipped
 // IFACE: module Pia.Math.Cost
 // IFACE: let spec scan : (n : usize) -> (w : usize) -> usize
 // IFACE: let lemma scan_step : (n : usize) -> (w : usize) -> unit requires n < 18446744073709551615 ensures scan (n + 1) w = sadd (scan n w) (sadd 1 w)
