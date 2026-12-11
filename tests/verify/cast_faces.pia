@@ -88,7 +88,7 @@ let phase (m : inout mutable [u8]) : unit
   else ()
 
 (* The bytes after a typed write are unknown. *)
-(* CHECK: cast_faces.pia:[[@LINE+5]]:39: failed: the assertion holds
+(* CHECK: cast_faces.pia:[[@LINE+5]]:36: failed: the assertion holds
 *)
 let bytes (m : inout mutable [u8]) : unit
   requires len m = 8 && m.[0] = 0
