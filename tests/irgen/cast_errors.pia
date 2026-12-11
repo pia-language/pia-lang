@@ -3,7 +3,7 @@
 // RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
 
-(* CHECK: cast_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'cast' needs its slice type from the context, a slice of integers, floats or bools, as in 'let w : [u32] = cast b'
+(* CHECK: cast_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'cast' needs its slice type from the context, a slice of integers, floats, bools, records or variants of them, as in 'let w : [u32] = cast b'
 *)
 let untyped (b : [u8]) : usize = let w = cast b in len w
 

@@ -9,6 +9,7 @@ cc_library(
     srcs = [
         "Migrate.cpp",
         "rules/BoxStates.cpp",
+        "rules/BoxTakesTypeHeap.cpp",
         "rules/EqWeight.cpp",
         "rules/HashMapImportsCost.cpp",
         "rules/HashMapTakesRelease.cpp",

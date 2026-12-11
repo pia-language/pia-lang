@@ -1,0 +1,36 @@
+(* A loop that calls a function holding the default heap of u64 keeps the
+   static's invariant after each iteration and after the loop, from the
+   callee's ensures (#1322). Before the fix, a field slice of the static's
+   heap read as its own array in the invariant's `ready`, so both goals
+   timed out and, with no timeout, Z3 ran out of memory.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --verify --solver-timeout=20000 --iface-path=%t %s | FileCheck %s
+*)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+
+let once (v : u64) : int{0..1} =
+  match Pia.Mem.Heap.take_default<u64> 1 with
+  | Err _ -> 1
+  | Ok b -> (Pia.Mem.Heap.give_default b; 0)
+
+let main () : i32 =
+  for i in 0..10 do
+    (let a = once i in ())
+  done;
+  0

@@ -1,0 +1,93 @@
+(* Pia.Mem.Cache: one object cache per type, for boxes (ADR 0120, section
+   6). `objects.cache t` holds a heap (Pia.Mem.Heap) that lends only
+   slots of one t: a one-element take from a heap lands in tier 0, whose
+   spans of 64 same-sized slots and free masks are an object cache in
+   Bonwick's sense. It maps nothing until its first take, and gives each
+   slot back one by one.
+
+   Every cache has the owner `home`, one below the default heaps' owner,
+   so a lease of a box never goes to a default heap or back the other
+   way. Two types' caches share it, yet their leases never meet: a lease
+   of t comes only from a heap of t. Each type's static starts with a
+   permit (Pia.Mem.Heap.permit, sealed to Heap and this module, linear),
+   so each type's cache is made once.
+
+   A lease of owner `home` that exists was taken from its type's cache,
+   so `give` may assume the cache is made: the fact
+   tests/lean/Tokens.lean proves, which is why this file is `@trusted`. *)
+@trusted
+
+module Pia.Mem.Cache : Caches
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+
+interface Caches = sig
+  (** The owner of every type's object cache: below the default heaps' owner and every owner `Pia.Mem.Heap.make` mints. *)
+  let spec home : int
+  (** A type's object cache, or the permit to make it. *)
+  let objects = let (t : type) (r : region) => type | Vacant of Pia.Mem.Heap.permit | Ready of Pia.Mem.Heap.typed t r
+  (** A slot of one t from t's object cache, which its first take makes. *)
+  let take : (t : type) -> result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok b -> b.owner = home && len b.slot = 1 | Err _ -> true)
+  (** A slot of t's object cache back to it. *)
+  let give : (t : type) -> (b : moved Pia.Mem.Pool.lease t program) -> unit
+    requires b.owner = home
+end
+
+let spec home : int = Pia.Mem.Heap.home - 1
+
+let objects = let (t : type) (r : region) => type | Vacant of Pia.Mem.Heap.permit | Ready of Pia.Mem.Heap.typed t r
+
+let objects.cache (t : type) : mutable objects t program
+  invariant (match objects.cache t with | Ready m -> Pia.Mem.Heap.ready m && Pia.Mem.Heap.owner m = home | Vacant p -> p.k = 1)
+= Vacant { k = 1 }
+
+let take (t : type) : result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+= let c = objects.cache t in
+  match c with
+  | Ready m ->
+    let h : mutable = m in
+    let got = Pia.Mem.Heap.take h 1 in
+    objects.cache t <- Ready h;
+    got
+  | Vacant p ->
+    (match Pia.Mem.Heap.start p with
+     | Err q -> (objects.cache t <- Vacant q; Err Pia.Mem.Alloc.OutOfMemory)
+     | Ok x ->
+       let h : mutable Pia.Mem.Heap.typed t program = Pia.Mem.Heap.of_heap x in
+       let got = Pia.Mem.Heap.take h 1 in
+       objects.cache t <- Ready h;
+       got)
+
+let give (t : type) (b : moved Pia.Mem.Pool.lease t program) : unit
+= let c = objects.cache t in
+  match c with
+  | Ready m ->
+    let h : mutable = m in
+    Pia.Mem.Heap.hold h b;
+    Pia.Mem.Heap.give h b;
+    objects.cache t <- Ready h
+  | Vacant p ->
+    (assume false;
+     objects.cache t <- Vacant p;
+     match b with | { slot; _ } -> ())
+
+let put (xs : inout mutable [u64]) (v : u64) : unit
+  requires len xs = 1
+  ensures len xs = 1 && xs.[0] = v
+= xs.[0] <- v
+
+(* The instance this module proves; importers prove their own. *)
+let checks () : result u64 Pia.Mem.Alloc.oom
+= let got : result (Pia.Mem.Pool.lease u64 program) Pia.Mem.Alloc.oom = take in
+  let b = got? in
+  let c : mutable = b in
+  put c.slot 7;
+  let v = c.slot.[0] in
+  give c;
+  Ok v
