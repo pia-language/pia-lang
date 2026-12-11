@@ -237,6 +237,7 @@ lit_tests(
         "//lib/Pia/Mem:BtreeNodeErase.pia",
         "//lib/Pia/Mem:BtreeNodeWalk.pia",
         "//lib/Pia/Mem:BtreeNodeRange.pia",
+        "//lib/Pia/Mem:BtreeNodeMap.pia",
         "//lib/Pia/Mem:Cells.pia",
         "//lib/Pia/Mem:HashMap.pia",
         "//lib/Pia/Mem:Heap.pia",

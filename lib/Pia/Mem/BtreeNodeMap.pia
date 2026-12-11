@@ -48,6 +48,7 @@ import Pia.Mem.BtreeWalk.Walks
 import Pia.Mem.BtreeRange.Ranges
 import Pia.Mem.BtreeNodes.BtreeNodeKernels
 import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
 import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
 import Pia.Mem.BtreeNodeRebalance.BtreeNodeRebalances
 import Pia.Mem.BtreeNodeInner.BtreeNodeInners
@@ -143,11 +144,15 @@ interface BtreeNodeMaps = sig
   let contains : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (x : k) -> bool
     requires valid m
     ensures result = holds m x
-  (** The value of x's key, if the map has one equivalent to it. *)
+  (** The value at x's slot s is the only one the map gives x: no other live slot holds a key equivalent to x. *)
+  let lemma value_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (s : usize) -> (x : k) -> unit
+    requires valid m && at_key m s x
+    ensures forall (w : v). holds_value m x w ==> w = m.p.lf.vals.v.[s]
+  (** The value of x's key, if the map has one equivalent to it: the only value the map gives x. *)
   let get : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (x : k) -> Pia.Core.Option.option v
     requires valid m
     ensures (match result with
-             | Some y -> holds m x && holds_value m x y
+             | Some y -> holds m x && holds_value m x y && (forall (w : v). holds_value m x w ==> w = y)
              | None -> holds m x = false)
   (** An empty map takes its root leaf from the pools; on Err it is still empty. Either way it holds nothing. *)
   let root_up : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> result unit Pia.Mem.Alloc.oom
@@ -165,7 +170,8 @@ interface BtreeNodeMaps = sig
                        && (forall (z : k). holds (old m) z ==> holds m z)
                        && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
                        && ((b || over) ==> holds_value m x y)
-             | Err _ -> forall (z : k). holds m z = holds (old m) z)
+                       && (forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value (old m) z w)
+             | Err _ -> (forall (z : k). holds m z = holds (old m) z) && (forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w))
   (** Adds x with value y when the map has no key equivalent to x, and sets x's value to y when over; true when x is new, with x's slot. An empty map first takes its root leaf. *)
   let place : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> (over : bool) -> result (bool, usize) Pia.Mem.Alloc.oom
     requires valid m
@@ -175,7 +181,8 @@ interface BtreeNodeMaps = sig
                        && (forall (z : k). holds (old m) z ==> holds m z)
                        && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
                        && ((b || over) ==> holds_value m x y)
-             | Err _ -> forall (z : k). holds m z = holds (old m) z)
+                       && (forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value (old m) z w)
+             | Err _ -> (forall (z : k). holds m z = holds (old m) z) && (forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w))
   (** Adds x with value y, when the map has no key equivalent to x; x's spot, and true when it did not. C++: std::map::insert. *)
   let insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
     requires valid m
@@ -185,7 +192,8 @@ interface BtreeNodeMaps = sig
                        && (forall (z : k). holds (old m) z ==> holds m z)
                        && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
                        && (b ==> holds_value m x y)
-             | Err _ -> forall (z : k). holds m z = holds (old m) z)
+                       && (forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value (old m) z w)
+             | Err _ -> (forall (z : k). holds m z = holds (old m) z) && (forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w))
   (** Gives x the value y, adding x when the map has no key equivalent to it; true when it did not. C++: std::map::insert_or_assign. *)
   let assign : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result bool Pia.Mem.Alloc.oom
     requires valid m
@@ -194,12 +202,14 @@ interface BtreeNodeMaps = sig
              | Ok b -> holds m x && holds_value m x y && b = (holds (old m) x = false)
                        && (forall (z : k). holds (old m) z ==> holds m z)
                        && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
-             | Err _ -> forall (z : k). holds m z = holds (old m) z)
+                       && (forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value (old m) z w)
+             | Err _ -> (forall (z : k). holds m z = holds (old m) z) && (forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w))
   (** `e <- y` for `let e, inserted = insert m x y0 ?`: writes y as x's value in the slot insert found or made, with no second search. No key moves. *)
   let put_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (e : Pia.Mem.Map.spot) -> (y : v) -> unit
     requires valid m && at_key m e.at x
     ensures valid m && m.len = old m.len && at_key m e.at x && holds_value m x y
     ensures forall (z : k). holds m z = holds (old m) z
+    ensures forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value (old m) z w
   (** In a tree whose root is a leaf, no other leaf is live: the root's range is open at both ends, so no other range is apart from it. *)
   let lemma lone_root : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> unit
     requires Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt true
@@ -217,6 +227,7 @@ interface BtreeNodeMaps = sig
     ensures result = holds (old m) x
     ensures forall (z : k). holds m z ==> holds (old m) z
     ensures forall (z : k). holds (old m) z && Pia.Mem.Map.equiv x z = false ==> holds m z
+    ensures forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value (old m) z w
   (** z0 is a key the map has above x, and no key it has lies between them. *)
   let spec next_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (x : k) -> (z0 : k) -> bool
     requires valid m
@@ -738,13 +749,21 @@ let find (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
 let contains (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (x : k) : bool
 = find m x < 4294967296
 
-(* The value of x's key, if the map has one equivalent to it. *)
+(* The value at x's slot s is the only one the map gives x: no other live slot holds a key equivalent to x. *)
+let lemma value_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (s : usize) (x : k) : unit
+  with Pia.Mem.BtreeInsert.maps
+= valid_open m;
+  (if m.some then () else assert (m.p.lf.llive.v.[s / 8] = false));
+  Pia.Mem.BtreeWalk.uniq_all m.p.lf.keys.v m.p.lf.cnt.v m.p.lf.lpar.v m.p.lf.llo.v m.p.lf.llop.v m.p.lf.lhi.v m.p.lf.lhop.v m.p.lf.llive.v s
+
+(* The value of x's key, if the map has one equivalent to it: the only value the map gives x. *)
 let get (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (x : k) : Pia.Core.Option.option v
 = let s = find m x in
   if s < 4294967296 then (
     valid_open m;
     let y = val_at m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc s in
     Pia.Mem.BtreeInsert.maps_at m.p.lf.keys.v m.p.lf.vals.v m.p.lf.cnt.v m.p.lf.llive.v s x y;
+    value_at m s x;
     Some y)
   else None
 
@@ -772,8 +791,9 @@ let root_up (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : 
 let place_in (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) (over : bool) : result (bool, usize) Pia.Mem.Alloc.oom
 = valid_open m;
   match Pia.Mem.BtreeNodeInsert.pool_insert m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy x y over with
-  | Err e -> (valid_by m; Err e)
+  | Err e -> (Pia.Mem.BtreeNodePair.kv_maps (old m.p) m.p; valid_by m; Err e)
   | Ok a -> (
+    Pia.Mem.BtreeNodePair.kvb_maps (old m.p) m.p x;
     (if a.0 && m.len < 18446744073709551615 then m.len <- m.len + 1 else ());
     valid_by m;
     Ok a)
@@ -806,6 +826,7 @@ let put_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia
   let i = s % 8 in
   assert (l * 8 + i = s && l < 536870912 && i < 8 && m.some);
   Pia.Mem.BtreeNodeInsert.leaf_set m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc l i y;
+  Pia.Mem.BtreeNodePair.kvb_maps (old m.p) m.p m.p.lf.keys.v.[s];
   Pia.Mem.BtreeNodeInsert.tree_kept (old m.p) m.p m.rt m.lfy;
   Pia.Mem.BtreeInsert.maps_at m.p.lf.keys.v m.p.lf.vals.v m.p.lf.cnt.v m.p.lf.llive.v s x y;
   valid_by m
@@ -840,6 +861,7 @@ let erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
 = valid_open m;
   if m.some then (
     let b = Pia.Mem.BtreeNodeErase.pool_erase m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy x in
+    Pia.Mem.BtreeNodePair.kvb_maps (old m.p) m.p x;
     (if b && 0 < m.len then m.len <- m.len - 1 else ());
     valid_by m;
     drop_root m;

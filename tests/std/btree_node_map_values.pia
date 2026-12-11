@@ -1,0 +1,129 @@
+(* Value frames (#1230) through Pia.Mem.BtreeNodeMap, the ordered map on
+   the segmented node pools, from its interface alone: writing one key
+   leaves every other key's value alone, so after `insert a 1; insert b 2`
+   a lookup of a still finds 1, and erasing b or assigning to b does not
+   touch it either.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Btree.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeSplit.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeRebalance.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInner.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeErase.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeWalk.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodes.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodePair.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRebalance.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInner.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeErase.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeWalk.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeMap.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeRebalance.Rebalances
+import Pia.Mem.BtreeInner.Inners
+import Pia.Mem.BtreeErase.Erases
+import Pia.Mem.BtreeWalk.Walks
+import Pia.Mem.BtreeRange.Ranges
+import Pia.Mem.BtreeNodes.BtreeNodeKernels
+import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
+import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
+import Pia.Mem.BtreeNodeRebalance.BtreeNodeRebalances
+import Pia.Mem.BtreeNodeInner.BtreeNodeInners
+import Pia.Mem.BtreeNodeErase.BtreeNodeErases
+import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
+import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
+import Pia.Mem.BtreeNodeMap.BtreeNodeMaps
+
+(* insert a 1; insert b 2; get a = Some 1: the second insert keeps a's
+   value. Into a map that holds neither key; false when memory ran out.
+   The keys are typed lets, so the solver sees u32 keys that are apart. *)
+let two (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeNodeMap.valid m
+  requires Pia.Mem.BtreeNodeMap.holds m 10 = false && Pia.Mem.BtreeNodeMap.holds m 20 = false
+  ensures Pia.Mem.BtreeNodeMap.valid m
+= let a : u32 = 10 in
+  let b : u32 = 20 in
+  assert (Pia.Mem.Map.equiv b a = false);
+  match Pia.Mem.BtreeNodeMap.insert m a 1 with
+  | Err _ -> false
+  | Ok _ -> (
+    assert (Pia.Mem.BtreeNodeMap.holds_value m a 1);
+    match Pia.Mem.BtreeNodeMap.insert m b 2 with
+    | Err _ -> false
+    | Ok _ -> (
+      assert (Pia.Mem.BtreeNodeMap.holds_value m a 1);
+      match Pia.Mem.BtreeNodeMap.get m a with
+      | Some y -> (assert (y = 1); true)
+      | None -> (assert false; false)))
+
+(* Erasing b, and assigning to b, leave a's value: get a = Some 1 still. *)
+let others (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeNodeMap.valid m && Pia.Mem.BtreeNodeMap.holds m 10 && Pia.Mem.BtreeNodeMap.holds_value m 10 1
+  ensures Pia.Mem.BtreeNodeMap.valid m
+= let a : u32 = 10 in
+  let b : u32 = 20 in
+  assert (Pia.Mem.Map.equiv b a = false);
+  let _ = Pia.Mem.BtreeNodeMap.erase m b in
+  assert (Pia.Mem.BtreeNodeMap.holds m a && Pia.Mem.BtreeNodeMap.holds_value m a 1);
+  (match Pia.Mem.BtreeNodeMap.get m a with
+   | Some y -> assert (y = 1)
+   | None -> assert false);
+  match Pia.Mem.BtreeNodeMap.assign m b 7 with
+  | Err _ -> false
+  | Ok _ -> (
+    assert (Pia.Mem.BtreeNodeMap.holds_value m a 1);
+    match Pia.Mem.BtreeNodeMap.get m a with
+    | Some y -> (assert (y = 1); true)
+    | None -> (assert false; false))
+
+(* Erasing a takes its value with it: get a = None. *)
+let gone (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeNodeMap.valid m
+  ensures Pia.Mem.BtreeNodeMap.valid m
+= let a : u32 = 10 in
+  let _ = Pia.Mem.BtreeNodeMap.erase m a in
+  match Pia.Mem.BtreeNodeMap.get m a with
+  | Some _ -> (assert false; false)
+  | None -> true
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
