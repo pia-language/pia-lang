@@ -8306,7 +8306,7 @@ class Gen {
           continue;
         if (!wroteThrough(*a, b, b->value, elem))
           return std::nullopt;
-        forgetBorrowers(loc(n), b, elem);
+        forgetBorrowers(loc(n), b, elem, Value(), nullptr, b->value);
       }
     // A lambda passed for a borrowed reference that writes what it
     // captures stored its closure back: the captured variables are read
@@ -15145,7 +15145,7 @@ class Gen {
         if (rb && !wroteThrough(obj, rb, buf->value, elem))
           return std::nullopt;
         if (rb)
-          forgetBorrowers(loc(n), rb, elem);
+          forgetBorrowers(loc(n), rb, elem, Value(), nullptr, buf->value);
         return unit();
       }
       if (obj.kind != NodeKind::Name)
@@ -15202,7 +15202,7 @@ class Gen {
       addLenders(b->lenders, frameLenders(valueNode));
       if (!wroteThrough(obj, b, b->value, elem))
         return std::nullopt;
-      forgetBorrowers(loc(n), b, elem);
+      forgetBorrowers(loc(n), b, elem, Value(), nullptr, b->value);
       return unit();
     }
     return fail(place, "only a name or an element can be assigned");
@@ -17607,12 +17607,20 @@ class Gen {
   // of a borrower of a plain slice, which may view it as another type
   // (`cast`, ADR 0100). Before this, a read through the loan could prove
   // the value it held before the write.
-  void forgetBorrowers(Location l, const BindingPtr &lender, Type elem) {
+  //
+  // `skip`, a borrower that did the writing, and the storage `except` it
+  // writes keep what they know: wroteThrough forgets the rest of its
+  // lenders' loans.
+  void forgetBorrowers(Location l, const BindingPtr &lender, Type elem,
+                       Value except = Value(), Binding *skip = nullptr,
+                       Value by = Value()) {
     if (contract_ || ghost_ || !lender)
       return;
     bool bytes = mlir::isa<SliceType>(lender->type);
     std::vector<BindingPtr> work = {lender};
     std::set<Binding *> seen = {lender.get()};
+    if (skip)
+      seen.insert(skip);
     while (!work.empty()) {
       BindingPtr from = work.back();
       work.pop_back();
@@ -17623,7 +17631,8 @@ class Gen {
             continue;
           seen.insert(x.get());
           work.push_back(x);
-          forgetBuffers(l, x->value, x->type, bytes ? Type() : elem);
+          forgetBuffers(l, x->value, x->type, bytes ? Type() : elem, except,
+                        by);
         }
     }
   }
@@ -17657,6 +17666,9 @@ class Gen {
       forgetBuffers(loc(at), x->value, x->type,
                     mlir::isa<SliceType>(x->type) ? Type() : elem, self,
                     buffer);
+      // So did its other loans: another cast view of the same bytes reads
+      // them as its own elements (#1277).
+      forgetBorrowers(loc(at), x, elem, self, b.get(), buffer);
       work.insert(work.end(), x->lenders.begin(), x->lenders.end());
     }
     return true;

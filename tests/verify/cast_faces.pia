@@ -1,0 +1,100 @@
+(* Typed faces (ADR 0130): a cast view of bytes reads the face of its
+   element type, one array per type indexed by byte, so a second cast of
+   unchanged bytes sees what the first wrote, and a write forgets only
+   what it overlaps of the bytes and of the other faces. The goals that
+   fail claim values a write overlapped.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let seven (x : inout mutable [u64]) : unit
+  requires len x = 8
+  ensures x.[0] = 7
+= x.[0] <- 7
+
+(* A call writes through one cast; a second cast of the bytes sees it. *)
+let recast (m : inout mutable [u8]) : unit
+  requires len m = 64
+= let a : mutable [u64] = cast m in
+  if len a = 8 then
+    (seven a;
+     let b : [u64] = cast m in
+     if len b = 8 then assert (b.[0] = 7) else ())
+  else ()
+
+(* A store through one view, read through another of the same type. *)
+let restore (m : inout mutable [u8]) : unit
+  requires len m = 16
+= let a : mutable [u32] = cast m in
+  if len a = 4 then
+    (a.[2] <- 9;
+     let b : [u32] = cast m in
+     if len b = 4 then assert (b.[2] = 9) else ())
+  else ()
+
+(* Pieces of one buffer keep their facts across writes to the others. *)
+let apart (m : inout mutable [u8]) : unit
+  requires len m = 32
+= let p : mutable [u8] = m.[0 .. 16] in
+  let q : mutable [u8] = m.[16 .. 32] in
+  let a : mutable [u64] = cast p in
+  let c : mutable [u32] = cast q in
+  if len a = 2 && len c = 4 then
+    (a.[0] <- 1;
+     c.[1] <- 2;
+     q.[15] <- 3;
+     let b : [u64] = cast p in
+     if len b = 2 then assert (b.[0] = 1) else ())
+  else ()
+
+(* CHECK: cast_faces.pia:[[@LINE+9]]:24: failed: the assertion holds
+*)
+let over (m : inout mutable [u8]) : unit
+  requires len m = 8
+= let a : mutable [u32] = cast m in
+  if len a = 2 then
+    (a.[0] <- 7;
+     m.[1] <- 3;
+     let b : [u32] = cast m in
+     if len b = 2 then assert (b.[0] = 7) else ())
+  else ()
+
+(* CHECK: cast_faces.pia:[[@LINE+9]]:6: failed: the assertion holds
+*)
+let mixed (m : inout mutable [u8]) : unit
+  requires len m = 16
+= let a : mutable [u64] = cast m in
+  let h : mutable [u16] = cast m in
+  if len a = 2 && len h = 8 then
+    (a.[1] <- 7;
+     h.[5] <- 3;
+     assert (a.[1] = 7))
+  else ()
+
+(* A u32 view from byte 4 overlaps the second u64 of a view from byte 0.
+   Two u64 views 4 bytes apart are never both non-empty: the cast checks
+   alignment. *)
+(* CHECK: cast_faces.pia:[[@LINE+11]]:6: failed: the assertion holds
+*)
+let phase (m : inout mutable [u8]) : unit
+  requires len m = 24
+= let p : mutable [u8] = m.[0 .. 16] in
+  let q : mutable [u8] = m.[4 .. 20] in
+  let a : mutable [u64] = cast p in
+  let c : mutable [u32] = cast q in
+  if len a = 2 && len c = 4 then
+    (a.[1] <- 7;
+     c.[1] <- 3;
+     assert (a.[1] = 7))
+  else ()
+
+(* The bytes after a typed write are unknown. *)
+(* CHECK: cast_faces.pia:[[@LINE+5]]:39: failed: the assertion holds
+*)
+let bytes (m : inout mutable [u8]) : unit
+  requires len m = 8 && m.[0] = 0
+= let a : mutable [u64] = cast m in
+  if len a = 1 then (a.[0] <- 255; assert (m.[0] = 0)) else ()
+
+(* CHECK-NOT: cast_faces.pia:{{[0-9]+}}:{{[0-9]+}}: failed
+   CHECK: 4 failed
+*)

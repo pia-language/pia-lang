@@ -1679,15 +1679,21 @@ public:
     if (!src) return {};
     Value bytes = rootBuffer(src);
     if (bytes.getDefiningOp<ViewOp>()) return {};
-    auto bs = mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(bytes.getType()));
-    auto vs = mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(v.getType()));
-    if (!bs || !vs) return {};
-    auto b8 = mlir::dyn_cast<mlir::smt::BitVectorType>(bs.getRangeType());
-    auto e = mlir::dyn_cast<mlir::smt::BitVectorType>(vs.getRangeType());
-    if (!b8 || b8.getWidth() != 8 || !e) return {};
-    unsigned size = e.getWidth() / 8;
-    if (size != 1 && size != 2 && size != 4 && size != 8) return {};
+    // Integers are wide bit-vectors in the solver, so sizes come from the
+    // Pia types: bytes are 8-bit integers.
+    auto bytesOf = [](Type t) -> unsigned {
+      if (auto i = mlir::dyn_cast<IntType>(t)) return i.getStorageWidth() / 8;
+      if (auto f = mlir::dyn_cast<mlir::FloatType>(t)) return f.getWidth() / 8;
+      return 0;
+    };
+    Type from;
+    if (auto s = mlir::dyn_cast<SliceType>(bytes.getType())) from = s.getElementType();
+    else if (auto a = mlir::dyn_cast<ArrayType>(bytes.getType())) from = a.getElementType();
+    if (!from || !mlir::isa<IntType>(from) || bytesOf(from) != 1) return {};
     Type elem = mlir::cast<SliceType>(v.getType()).getElementType();
+    unsigned size = bytesOf(elem);
+    if (elem == from || (size != 1 && size != 2 && size != 4 && size != 8))
+      return {};
     auto k = std::make_pair(bytes.getAsOpaquePointer(), elem.getAsOpaquePointer());
     auto it = faceKeyOf_.find(k);
     if (it != faceKeyOf_.end()) return it->second;
@@ -2438,8 +2444,15 @@ public:
       // A lender written through a view of one of its faces: the store or
       // call already forgot exactly what overlaps (ADR 0130).
       if (Value by = h.getOwner()) {
-        auto f = faces_.find(rootOf(by));
-        if (f != faces_.end() && f->second.bytes == root) return true;
+        auto bytesOf = [&](Value r) {
+          auto f = faces_.find(r);
+          return f == faces_.end() ? r : f->second.bytes;
+        };
+        Value w = rootOf(by);
+        if (bytesOf(w) == bytesOf(root) &&
+            (faces_.count(w) || faces_.count(root) ||
+             facesOfBytes_.count(bytesOf(root))))
+          return true;
       }
       if (arrays_.count(root))
         havocArray(root);
