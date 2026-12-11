@@ -1,25 +1,68 @@
-(* Runs Pia.Mem's compiled code, linked by pia_binary: a box of u8 that
-   is emptied, filled, removed and freed, over a bump in an arena. The
-   vector, on the default heap, runs in vec_run.pia. It exits 0 when
-   every result is right, and otherwise with the number of the first
-   wrong one. *)
+(* Runs Pia.Mem.Box (ADR 0120, section 6), linked by pia_binary: boxes of
+   u64, of a variant and of a recursive tree, each from its type's object
+   cache, made and ended 100,000 times over, so the caches reuse their
+   slots. It exits 0 when every result is right, and otherwise with the
+   number of the first wrong one. *)
 import Pia.Mem.Alloc.Allocators
-import Pia.Mem.Box.Boxes
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Box.Boxes as B
 
-let boxes (mem : borrowed mutable [u8]) : i32 =
-  let m : mutable Pia.Mem.Alloc.bump u8 = { mem = mem; used = 0 } in
-  match Pia.Mem.Box.make<u8> m 200 with
-  | Err _ -> 10
+let shape = type | Dot | Square of u32 | Rect of { w : u16; h : u16 }
+
+let rec tree = type
+  | Leaf
+  | Node of node
+let rec node = type { left : B.box tree; key : u32; right : B.box tree }
+
+(* A box of u64 made and unboxed: 0, or 1 when the cache had no room. *)
+let words (v : u64) : int{0..2} =
+  match B.make v with
+  | Err _ -> 1
+  | Ok b -> if B.unbox b = v then 0 else 2
+
+(* A box of a shape, emptied, filled again and dropped. *)
+let shapes (s : u32) : int{0..2} =
+  match B.make (Square s) with
+  | Err _ -> 1
   | Ok made ->
-    let b : mutable Pia.Mem.Box.box u8 = made in
-    let x = Pia.Mem.Box.release b in
-    Pia.Mem.Box.fill b (x + 1);
-    let y = Pia.Mem.Box.get b in
-    Pia.Mem.Box.remove b;
-    Pia.Mem.Box.free b;
-    if y <> 201 then 11
-    else if m.used <> 1 then 12
-    else 0
+    let b : mutable = made in
+    let x = B.release b in
+    B.fill b (Rect { w = 3; h = 4 });
+    let y = B.get b in
+    B.drop b;
+    match x with
+    | Square k -> if k = s then 0 else 2
+    | _ -> 2
+
+(* A node over two boxed leaves, taken apart and its boxes unboxed. *)
+let trees (k : u32) : int{0..2} =
+  match B.make Leaf with
+  | Err _ -> 1
+  | Ok l ->
+    match B.make Leaf with
+    | Err _ -> (B.drop l; 1)
+    | Ok r ->
+      match Node { left = l; key = k; right = r } with
+      | Leaf -> 2
+      | Node n ->
+        (match n with
+         | { left; key; right } ->
+           let a = B.unbox left in
+           let b = B.unbox right in
+           match a with
+           | Node m -> (match m with | { left = p; key = _; right = q } -> (B.drop p; B.drop q; 2))
+           | Leaf -> if key = k then 0 else 2)
 
 let main () : i32 =
-  with_arena 16 (let (a) => boxes a.mem)
+  let bad : mutable i32 = 0 in
+  for i in 0..100000 do
+    (if bad = 0 && words i <> 0 then bad <- 1;
+     if bad = 0 && shapes i <> 0 then bad <- 2;
+     if bad = 0 && trees i <> 0 then bad <- 3)
+  done;
+  bad

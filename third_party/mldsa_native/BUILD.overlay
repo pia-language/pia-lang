@@ -1,0 +1,23 @@
+# mldsa-native (Apache-2.0 OR ISC OR MIT), the Post-Quantum Cryptography
+# Alliance's ML-DSA (FIPS 204), built from github.com/pq-code-package/
+# mldsa-native's mldsa/ at the tag MODULE.bazel pins, as one translation
+# unit, without the native assembly backends, which this build does not
+# enable. Pia uses ML-DSA-65 for builder, release and library keys, paired
+# with Ed25519 (ADR 0111, section 10); //third_party/mldsa_native:config
+# picks the parameter set and the symbol prefix.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "mldsa65",
+    srcs = ["mldsa/mldsa_native.c"],
+    hdrs = ["mldsa/mldsa_native.h"],
+    copts = ["-std=c99"],
+    defines = ["MLD_CONFIG_FILE=\\\"pia_mldsa_config.h\\\""],
+    includes = ["mldsa"],
+    textual_hdrs = glob(
+        ["mldsa/src/**"],
+        exclude = ["mldsa/src/native/**"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = ["@@//third_party/mldsa_native:config"],
+)

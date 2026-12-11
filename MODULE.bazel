@@ -134,6 +134,27 @@ http_archive(
     urls = ["https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.350.0.tar.gz"],
 )
 
+# The signing code's cryptography (ADR 0111, section 10; src/sign): HACL*'s
+# Ed25519 and SHA-2 and mldsa-native's ML-DSA-65. Neither is in the Bazel
+# Central Registry. They are fetched with git, pinned to a commit, because
+# cloud sessions reach GitHub's git service but not its archive host;
+# third_party/{hacl,mldsa_native}/BUILD.overlay build them.
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+
+git_repository(
+    name = "hacl_star",
+    build_file = "//third_party/hacl:BUILD.overlay",
+    commit = "f557259007db9933442dde10aa995c1b00bd3446",
+    remote = "https://github.com/hacl-star/hacl-star.git",
+)
+
+git_repository(
+    name = "mldsa_native",
+    build_file = "//third_party/mldsa_native:BUILD.overlay",
+    commit = "c9999d77599a9f0f0281ad745ad59a83f177b22c",  # v2.1.0
+    remote = "https://github.com/pq-code-package/mldsa-native.git",
+)
+
 # Lean 4 checks the proofs of lemmas proved in Lean (ADR 0061). It runs only
 # in pia_lean_proof actions (tools/lean/lean.bzl), never in piac, so it is
 # fetched only when one is built. One release per host, pinned with its hash;
