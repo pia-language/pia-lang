@@ -16,6 +16,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -383,8 +384,9 @@ constexpr unsigned long long kNonExtensionalRlimit = 4000000;
 // The budget of the attempt in `solve` with a successor bound's cases
 // (#1239). Extending a range fact by one point takes 0.17M there and
 // timed out without them; a goal they do not help spends this before the
-// full query.
-constexpr unsigned long long kSuccessorRlimit = 4000000;
+// full query, so it is kept small (4M put five library files over the
+// proof gate, Pia.Linalg +16%).
+constexpr unsigned long long kSuccessorRlimit = 1000000;
 
 // Whether a term of `as` is an array of arrays, as a buffer of slices
 // is: the sort over which Z3's extensionality axioms multiply (#1135).
@@ -713,10 +715,31 @@ std::string successorCases(const std::string &script) {
   }
   if (succ.empty())
     return std::string();
-  // The quantifiers' extents, where a bound is rewritten.
+  // The extents of the goal's quantifiers, where a bound is rewritten. The
+  // goal is the last assertion. A hypothesis's bounds are left alone: the
+  // goals the cases are for are a range `forall` grown by a point, and
+  // casing every assumed range as well only made failed attempts costlier.
+  size_t goalAt = script.rfind("(assert ");
+  if (goalAt == std::string::npos)
+    return std::string();
+  // The indices the hypotheses read an array at. The case `s = b` helps
+  // only when they state something at `b` itself, such as `x.[b] = y.[b +
+  // 1]`; without such a fact the attempt would only spend its budget.
+  llvm::StringSet<> readAt;
+  static const std::string select = "(select ";
+  for (size_t at = script.find(select); at != std::string::npos && at < goalAt;
+       at = script.find(select, at + 1)) {
+    size_t arrEnd = sexprEnd(script, at + select.size());
+    size_t idxAt = arrEnd;
+    while (idxAt < script.size() && isSexprSpace(script[idxAt]))
+      ++idxAt;
+    size_t idxEnd = sexprEnd(script, idxAt);
+    if (idxEnd < script.size() && script[idxEnd] == ')')
+      readAt.insert(llvm::StringRef(script.data() + idxAt, idxEnd - idxAt));
+  }
   std::vector<std::pair<size_t, size_t>> bodies;
   for (const char *q : {"(forall", "(exists"})
-    for (size_t at = script.find(q); at != std::string::npos;
+    for (size_t at = script.find(q, goalAt); at != std::string::npos;
          at = script.find(q, at + 1))
       bodies.emplace_back(at, sexprEnd(script, at));
   auto inside = [&](size_t at) {
@@ -746,7 +769,8 @@ std::string successorCases(const std::string &script) {
     // `s < b + 1`, or `b + 1 > s`.
     llvm::StringRef bound = lt ? b : a, s = lt ? a : b;
     auto it = succ.find(bound);
-    if (it == succ.end() || s.contains('(') || !inside(at))
+    if (it == succ.end() || s.contains('(') || !inside(at) ||
+        !readAt.contains(it->second))
       continue;
     const std::string &base = it->second;
     out.append(script, copied, at - copied);
