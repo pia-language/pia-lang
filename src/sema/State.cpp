@@ -17,6 +17,17 @@ using syntax::Node;
 using syntax::NodeKind;
 using syntax::NodePtr;
 
+bool isImportedStatic(const Node &item) {
+  if (item.kind != NodeKind::LetItem || item.kids.size() < 4 ||
+      item.flags.find("from:") == std::string::npos ||
+      item.text.find('.') == std::string::npos || item.kids[0]->kids.empty())
+    return false;
+  const Node &ret = *item.kids[1];
+  return ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+         ret.kids[0]->kind == NodeKind::Annot &&
+         ret.kids[0]->kids[0]->text.find("mutable") != std::string::npos;
+}
+
 bool isStateItem(const Node &item) {
   if (item.kind != NodeKind::LetItem || item.kids.size() < 4)
     return false;
@@ -116,9 +127,16 @@ struct Rewriter {
       else
         names.insert(n.text);
     }
-    if (n.kind == NodeKind::Assign && !n.kids.empty() && plain(*n.kids[0]) &&
-        states.count(n.kids[0]->text))
-      written.insert(n.kids[0]->text);
+    // `s <- e`, and a write to part of it, `s.f <- e` or `s.[i] <- e`.
+    if (n.kind == NodeKind::Assign && !n.kids.empty()) {
+      const Node *target = n.kids[0].get();
+      while ((target->kind == NodeKind::Field ||
+              target->kind == NodeKind::Index) &&
+             !target->kids.empty())
+        target = target->kids[0].get();
+      if (plain(*target) && states.count(target->text))
+        written.insert(target->text);
+    }
     for (const NodePtr &k : n.kids)
       scan(*k, used, written, names);
   }
@@ -169,6 +187,7 @@ struct Rewriter {
       }
       if (!writes) {
         NodePtr same = makeNode(NodeKind::Binary, item.loc, "=");
+        same->flags = "state_frame";
         same->add(value(s, item.loc));
         NodePtr old = makeNode(NodeKind::Apply, item.loc);
         old->add(makeNode(NodeKind::Name, item.loc, "old"));
@@ -549,6 +568,51 @@ bool namesAny(const Node &n,
 
 namespace {
 
+// Whether `n` is written as a constant a static's instance can start as
+// (ADR 0120, section 4): a literal, a record of constants, a name (a
+// constructor of a constant or of none, which IRGen checks) or `[]`.
+bool constantInit(const Node &n) {
+  switch (n.kind) {
+  case NodeKind::IntLit:
+  case NodeKind::BoolLit:
+  case NodeKind::Name:
+    return true;
+  case NodeKind::Neg:
+    return n.kids.size() == 1 && n.kids[0]->kind == NodeKind::IntLit;
+  case NodeKind::ListLit:
+    return n.kids.empty();
+  case NodeKind::RecordLit:
+    for (const NodePtr &k : n.kids)
+      if (k->kind != NodeKind::FieldInit || k->kids.empty() ||
+          !constantInit(*k->kids[0]))
+        return false;
+    return true;
+  case NodeKind::Apply:
+    // A constructor of a constant payload, `Unmade { k = 0 }`.
+    return n.kids.size() == 2 && n.kids[0]->kind == NodeKind::Name &&
+           constantInit(*n.kids[1]);
+  default:
+    return false;
+  }
+}
+
+// The module an item was imported from, from its `from:M` flag, or "".
+std::string importedFrom(const Node &item) {
+  size_t at = item.flags.find("from:");
+  if (at == std::string::npos)
+    return "";
+  std::string m = item.flags.substr(at + 5);
+  return m.substr(0, m.find(' '));
+}
+
+// Whether an item's result is `mutable`: state, or a static.
+bool isMutableItem(const Node &item) {
+  const Node &ret = *item.kids[1];
+  return ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+         ret.kids[0]->kind == NodeKind::Annot &&
+         ret.kids[0]->kids[0]->text.find("mutable") != std::string::npos;
+}
+
 // Whether a function takes a type parameter, `(t : type)`.
 bool isGenericItem(const Node &item) {
   for (const NodePtr &p : item.kids[0]->kids)
@@ -690,16 +754,23 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
 
   // Statics of generic types, one state per instance: each family's
   // item goes, and its uses become `static_ref` names IRGen threads.
+  // An imported one came with the interface of the module that owns it,
+  // for the generic functions of that module this one instantiates.
   for (auto it = program.kids.begin(); it != program.kids.end();) {
     Node &k = **it;
-    if (k.kind != NodeKind::LetItem || !declared.count(k.text) ||
-        k.kids[0]->kids.empty() ||
-        !types.count(k.text.substr(0, k.text.find('.')))) {
+    std::string origin = importedFrom(k);
+    size_t dot = k.text.rfind('.');
+    bool own = declared.count(k.text) > 0;
+    if (k.kind != NodeKind::LetItem || (!own && origin.empty()) ||
+        k.kids.size() < 4 || k.kids[0]->kids.empty() ||
+        dot == std::string::npos || !types.count(k.text.substr(0, dot)) ||
+        (!own && !isMutableItem(k))) {
       ++it;
       continue;
     }
     StaticFamily f;
     f.name = k.text;
+    f.module = own ? "" : origin;
     f.loc = k.loc;
     bool ok = true;
     for (const NodePtr &p : k.kids[0]->kids) {
@@ -733,15 +804,21 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
           errors.emplace_back(
               c->loc, "a state takes one 'invariant', and no other contract");
       }
-      std::optional<int64_t> v = literal(*k.kids[3]);
-      if (!v)
-        errors.emplace_back(k.kids[3]->loc,
-                            "the initial value of the static '" + k.text +
-                                "' must be a literal for now; a value "
-                                "computed at run time needs the module's "
-                                "@init (ADR 0033), which is not built yet");
-      else
+      // A literal is its own scalar. Any other initial value must be a
+      // constant, which IRGen lays out at each instance (#1254): no
+      // instance runs code at launch (ADR 0120, section 4).
+      if (std::optional<int64_t> v = literal(*k.kids[3]))
         f.init = {*v};
+      else if (constantInit(*k.kids[3]))
+        f.initExpr = syntax::clone(*k.kids[3]);
+      else
+        errors.emplace_back(
+            k.kids[3]->loc,
+            "the initial value of the static '" + k.text +
+                "' is a constant of its type, laid out at each instance: an "
+                "integer or bool literal, a record of constants, a "
+                "constructor of a constant or of none, or '[]' for a slice; a "
+                "value computed at run time goes in the module's @init");
     }
     if (!ok) {
       it = program.kids.erase(it);
@@ -751,6 +828,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     // function over the family's parameters, proved once, whose result is
     // the value and whose postcondition is the invariant.
     NodePtr init = makeNode(NodeKind::LetItem, k.loc, kInitPrefix + f.name);
+    // An imported static's value is its module's code, checked as that
+    // module's, as its sealed types allow.
+    if (!f.module.empty())
+      init->flags = k.flags;
     init->add(syntax::clone(*k.kids[0]));
     NodePtr result = makeNode(NodeKind::RetAnnot, k.loc);
     NodePtr annot = makeNode(NodeKind::Annot, k.loc);
@@ -770,6 +851,26 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   if (!out.families.empty()) {
     for (NodePtr &k : program.kids)
       nameFamilies(k, out.families);
+    // Another module's static is that module's state: only its own
+    // functions, instantiated here, name it (ADR 0120, section 2).
+    for (const NodePtr &k : program.kids) {
+      if (k->kind != NodeKind::LetItem || !importedFrom(*k).empty() ||
+          k->text.rfind(kInitPrefix, 0) == 0)
+        continue;
+      syntax::preorder(*k, [&](const Node &n) {
+        if (n.kind != NodeKind::Name || n.flags != kStaticRefFlag)
+          return true;
+        auto f = out.families.find(n.text);
+        if (f != out.families.end() && !f->second.module.empty())
+          errors.emplace_back(n.loc, "'" + n.text +
+                                         "' is state of the "
+                                         "module " +
+                                         f->second.module +
+                                         ", which only its own functions read "
+                                         "or write (ADR 0120)");
+        return true;
+      });
+    }
     for (auto &[name, f] : out.families) {
       if (!f.invariant)
         continue;
@@ -849,14 +950,23 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   // With statics of generic types, any entered function may reach one
   // through a call, which only IRGen can tell, so each gets a wrapper.
   std::map<std::string, std::string> renamed;
+  // A spec function or lemma is never entered at run time, so it needs none.
+  auto entered = [](const Node &item) {
+    return item.flags.find("spec") == std::string::npos &&
+           item.flags.find("lemma") == std::string::npos;
+  };
   for (auto &[name, item] : before)
     if (out.use.uses.count(name) ||
-        (!out.families.empty() && !isGenericItem(*item)) ||
+        (!out.families.empty() && !isGenericItem(*item) && entered(*item)) ||
         (name == "main" && launch))
       renamed[name] = kStatefulPrefix + name;
   if (renamed.empty() && !exportInit)
     return out;
   for (NodePtr &k : program.kids) {
+    // Another module's generic body calls its own module's functions,
+    // whatever this module names its own.
+    if (k->flags.find("from:") != std::string::npos)
+      continue;
     if (k->kind == NodeKind::LetItem && renamed.count(k->text))
       k->text = renamed[k->text];
     renameCalls(*k, renamed);

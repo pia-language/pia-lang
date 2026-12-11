@@ -1,0 +1,74 @@
+(* Statics and state of record, variant, slice and linear types (ADR 0120,
+   sections 1-3; #1254). A static's initial value is a constant laid out
+   at each instance, so no instance runs code at launch: `Empty`, a
+   constructor without a payload, a record of literals, and `[]`, a slice
+   of no elements. A state of a linear type is in its slot between calls:
+   each function takes it so and gives it back so, so `swap` may move it
+   out as long as it stores a value back. Writing one field of a record
+   state is a write (#1262), and a function that only reads a state
+   proves unchanged each of its fields that has equality. `spill` breaks `box.tally`'s invariant, so it
+   fails.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let slot = let (t : type) => type | Empty | Full of t
+let cell = let (t : type) => type { n : u32; m : t } @linear
+let tally = type { hits : u32; seen : [u8] }
+
+let box = let (t : type) => type { v : t }
+
+let box.held (t : type) : mutable slot (cell t) = Empty
+let box.tally (t : type) : mutable tally invariant (box.tally t).hits <= 9 = { hits = 0; seen = [] }
+
+let pair = type { a : u32; b : u32 }
+let p : mutable pair invariant p.a <= 5 = { a = 0; b = 7 }
+
+let data : [u8; 3] = [5; 6; 7]
+
+let swap (t : type) (x : moved cell t) : slot (cell t) =
+  let prev = box.held t in
+  box.held t <- Full x;
+  prev
+
+let n_of (t : type) (s : moved slot (cell t)) : u32 =
+  match s with | Empty -> 0 | Full c -> (match c with | { n; m } -> n)
+
+let hit (t : type) (x : t) : unit
+  ensures (box.tally t).hits >= 1
+= if (box.tally t).hits < 9 then (box.tally t).hits <- (box.tally t).hits + 1 else ();
+  (box.tally t).seen <- data
+
+let hits (t : type) (x : t) : u32
+  ensures result = (box.tally t).hits
+= (box.tally t).hits
+
+let check (t : type) (x : t) : unit = (hit x; assert hits x >= 1)
+
+let spill (t : type) (x : t) : unit = (box.tally t).hits <- 10
+
+let lift (k : u32) : unit = if p.a < 5 then p.a <- p.a + 1 else ()
+
+let peek (k : u32) : u32 = p.b
+
+let keeps (k : u32) : unit =
+  lift k;
+  let before = p.a in
+  let q = peek k in
+  assert p.a = before
+
+let main () : i32 =
+  let x1 : cell u16 = { n = 1; m = 7 } in
+  let a = n_of (swap x1) in
+  let x2 : cell u16 = { n = 2; m = 8 } in
+  let b = n_of (swap x2) in
+  hit 1u8;
+  assert hits 1u8 >= 1;
+  keeps 1;
+  check 2u16;
+  0
+
+(*
+// CHECK-NOT: error
+// CHECK: failed: the postcondition holds
+// CHECK: proved, 1 failed, 0 skipped
+*)

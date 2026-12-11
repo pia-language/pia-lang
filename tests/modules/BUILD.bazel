@@ -144,6 +144,30 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# A static of a generic type shared across objects (ADR 0120, section 2):
+# Demo.Tally's count8 and the importer's instances of tick name one weak
+# global per instance.
+pia_library(
+    name = "tally_statics",
+    src = "Inputs/tally_statics.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "tally_run",
+    src = "Inputs/tally_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":tally_statics"],
+)
+
+sh_test(
+    name = "tally_run_test",
+    srcs = ["tally_run_test.sh"],
+    args = ["$(rootpath :tally_run)"],
+    data = [":tally_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # A failing @init after three that ran: the launch drops their state in
 # reverse and exits with status 70 before `main`.
 pia_library(

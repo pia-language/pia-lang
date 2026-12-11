@@ -2357,7 +2357,8 @@ int main(int argc, char **argv) {
         (!statics.empty() || moduleInit.has || !moduleInit.imported.empty() ||
          std::any_of(tree->kids.begin(), tree->kids.end(),
                      [](const pia::syntax::NodePtr &k) {
-                       return pia::sema::isStateItem(*k);
+                       return pia::sema::isStateItem(*k) ||
+                              pia::sema::isImportedStatic(*k);
                      }))) {
       std::vector<std::pair<pia::syntax::SourceLoc, std::string>> errs;
       moduleState = pia::sema::moduleState(*tree, statics, &moduleInit, errs);
