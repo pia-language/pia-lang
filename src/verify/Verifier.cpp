@@ -1924,10 +1924,10 @@ public:
           {ObligationKind::emptyslot, "the element written over owns nothing"});
     if (auto store = mlir::dyn_cast<StoreOp>(op);
         store && movesOwner(store) && !boundsShared(op))
-      out.push_back(
-          {ObligationKind::emptyslot, store->hasAttr("pia.fills")
-                                          ? "the slot it fills was moved out of"
-                                          : "the element is in its slot"});
+      out.emplace_back(ObligationKind::emptyslot,
+                       store->hasAttr("pia.fills")
+                           ? "the slot it fills was moved out of"
+                           : "the element is in its slot");
     if (mlir::isa<SliceOp>(op) && !boundsShared(op))
       out.push_back({ObligationKind::inbounds, "the slice is within bounds"});
     if (mlir::isa<AbortOp>(op))
