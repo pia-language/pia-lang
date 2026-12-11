@@ -581,8 +581,24 @@ struct SliceLowering : mlir::OpConversionPattern<SliceOp> {
 // recordBytes sums the same sizes. 0 for anything else.
 uint64_t castLeafBytes(Type leaf) {
   Type e = elementOf(leaf);
-  if (mlir::isa<SliceType>(e))
-    return 16;
+  // A fixed array of scalars (#1325) is a row of its elements.
+  if (auto a = mlir::dyn_cast<ArrayType>(e)) {
+    auto it = mlir::dyn_cast<IntType>(a.getElementType());
+    if (!it)
+      return 0;
+    return a.getLength() *
+           llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
+  }
+  // A slice: its address and length. A slice of slices, a slice field of
+  // a slice of records in an element (#1325), is the address of each of
+  // its parts and their length.
+  if (auto s = mlir::dyn_cast<SliceType>(e)) {
+    uint64_t parts = 1;
+    for (auto in = mlir::dyn_cast<SliceType>(s.getElementType()); in;
+         in = mlir::dyn_cast<SliceType>(in.getElementType()))
+      ++parts;
+    return 8 * (parts + 1);
+  }
   if (auto it = mlir::dyn_cast<IntType>(e))
     return llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
   if (auto ft = mlir::dyn_cast<mlir::FloatType>(e))
@@ -590,6 +606,17 @@ uint64_t castLeafBytes(Type leaf) {
   if (auto it = mlir::dyn_cast<mlir::IntegerType>(e))
     return llvm::PowerOf2Ceil(std::max(1u, (it.getWidth() + 7) / 8));
   return 0;
+}
+
+// The alignment a field's buffer needs in a cast: its bytes, which are a
+// power of two, except for a fixed array's, which is aligned as its
+// element. The cast lays the most aligned first, so every field stays
+// aligned whatever the count.
+uint64_t castLeafAlign(Type leaf) {
+  uint64_t b = castLeafBytes(leaf);
+  if (auto a = mlir::dyn_cast<ArrayType>(elementOf(leaf)))
+    return a.getLength() == 0 ? 0 : b / a.getLength();
+  return b;
 }
 
 // `cast b` to a buffer of records: a view of each field's buffer over the
@@ -624,8 +651,11 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     llvm::SmallVector<unsigned> order(leafTypes.size());
     for (unsigned i = 0; i < order.size(); ++i)
       order[i] = i;
+    llvm::SmallVector<uint64_t> aligns;
+    for (auto [i, t] : llvm::enumerate(leafTypes))
+      aligns.push_back(bytes[i] == 0 ? 0 : castLeafAlign(t));
     std::stable_sort(order.begin(), order.end(), [&](unsigned a, unsigned b) {
-      return bytes[a] > bytes[b];
+      return aligns[a] > aligns[b];
     });
     Value addr = adaptor.getAddress().front();
     Value len = adaptor.getLength().front();
@@ -666,8 +696,8 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
   }
 };
 
-// The address of a buffer of records, cast back to bytes: its largest
-// field's, which a cast laid first.
+// The address of a buffer of records, cast back to bytes: its most
+// aligned field's, which a cast laid first.
 struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
@@ -681,7 +711,7 @@ struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
     unsigned first = 0;
     uint64_t most = 0;
     for (unsigned i = 0; i < buffers.size(); ++i)
-      if (uint64_t b = spec[i] ? 0 : castLeafBytes(buffers[i].getType());
+      if (uint64_t b = spec[i] ? 0 : castLeafAlign(buffers[i].getType());
           b > most) {
         most = b;
         first = i;

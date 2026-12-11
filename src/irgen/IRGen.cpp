@@ -547,9 +547,9 @@ class Gen {
   // (`int`, `real` or a theory's sort), or a record holding one. The
   // verifier sees it and codegen erases it. A buffer of records is one
   // buffer per field, so a spec-only field of its elements is a buffer
-  // codegen erases, as `box`'s state is in a `vec (box t)`. A buffer whose
-  // elements are wholly spec-only cannot be, since its length is in code,
-  // and neither can a buffer nested in an element.
+  // codegen erases, as `box`'s state is in a `vec (box t)`, and so is one
+  // in a buffer nested in an element. A buffer whose elements are wholly
+  // spec-only cannot be, since its length is in code.
   static bool isSpecScalar(Type t) {
     return mlir::isa_and_nonnull<UnboundedIntType, RealType, SortType>(t);
   }
@@ -563,8 +563,12 @@ class Gen {
     if (!hasCodeLeaf(e)) return sema::specOnlyPart(e);
     if (auto r = mlir::dyn_cast<RecordType>(e))
       for (Type f : r.getFieldTypes()) {
+        // A buffer in an element is a buffer of buffers, one per field of
+        // its elements, so a spec-only field of those is erased as well
+        // (#1325): only a wholly spec-only element is not.
         if (mlir::isa<ArrayType, SliceType>(f))
-          if (Type x = sema::specOnlyPart(f)) return x;
+          if (Type x = specInBuffer(f))
+            return x;
         if (mlir::isa<RecordType>(f))
           if (Type x = specInElement(f)) return x;
       }
@@ -585,11 +589,14 @@ class Gen {
     return {};
   }
   std::string specInBufferMessage(Type t) {
-    return "type " + typeName(t) + ", whose buffer elements hold the "
-           "spec-only type " + typeName(specInBuffer(t)) + "; spec-only state "
+    return "type " + typeName(t) +
+           ", whose buffer elements hold the "
+           "spec-only type " +
+           typeName(specInBuffer(t)) +
+           "; spec-only state "
            "can be a parameter, a local, a record field or a field of a "
-           "buffer's records, but not a whole element of a buffer or part "
-           "of a buffer inside one (ADR 0041)";
+           "buffer's records, but not a whole element of a buffer (ADR "
+           "0041)";
   }
 
   // The spec-only `int` and `real` (ADR 0036).
@@ -14557,7 +14564,10 @@ class Gen {
     if (it == sigs_.end() && contract_) {
       Location l = loc(n);
       bool frame = n.flags == "state_frame";
+      const Node *outer = eqNode_;
+      eqNode_ = &n;
       Value eq = sameValue(l, a.value, c.value, a.type, frame);
+      eqNode_ = outer;
       // A state's frame, `s = old s` (sema::rewriteState), says nothing of
       // a field that has no equality here.
       if (!eq && frame)
@@ -14652,6 +14662,9 @@ class Gen {
   // `frame` is for a state's frame, `s = old s`: a field with no equality
   // here, such as a slice, says nothing, so the fields that have one still
   // carry across a call that only reads the state.
+  // The `=` in a contract whose records sameValue compares, for the buffer
+  // comparisons it makes in their fields.
+  const Node *eqNode_ = nullptr;
   Value sameValue(Location l, Value a, Value b, Type t, bool frame = false) {
     // A type parameter's stand-in has no fields, so field by field it would
     // always equal itself: in a generic's proof its values are equal only
@@ -14669,6 +14682,13 @@ class Gen {
       return create<mlir::arith::CmpIOp>(l, mlir::arith::CmpIPredicate::eq,
                                          a, b);
     if (mlir::isa<RecType>(t)) return create<RecEqOp>(l, a, b);
+    // A buffer field, such as a short string's bytes or a lease's slot
+    // (#1325), in a contract's `=` on its record: the same length and
+    // elements, as `=` on two buffers is there.
+    if (mlir::isa<ArrayType, SliceType>(t) && eqNode_ && !frame) {
+      R r = genBufferEq(*eqNode_, "=", TV{a, t}, TV{b, t});
+      return r ? r->value : Value();
+    }
     auto rt = mlir::dyn_cast<RecordType>(t);
     if (!rt) return Value();
     auto field = [&](Value v, llvm::StringRef name, Type ft) -> Value {
@@ -17091,6 +17111,16 @@ class Gen {
         total += b;
         continue;
       }
+      // A fixed array of scalars, such as a short string's bytes (#1325):
+      // codegen keeps a buffer of them as one row per element, its length
+      // times its element's bytes.
+      if (auto a = mlir::dyn_cast<ArrayType>(f)) {
+        uint64_t b = scalarBytes(a.getElementType());
+        if (b == 0 || a.getLength() == 0)
+          return 0;
+        total += b * a.getLength();
+        continue;
+      }
       uint64_t b = scalarBytes(f);
       if (b == 0)
         return 0;
@@ -17122,7 +17152,19 @@ class Gen {
         total += b;
         continue;
       }
-      if (mlir::isa<SliceType>(f) || scalarBytes(f) == 0)
+      // A slice field of plain elements, such as a lease's in a string,
+      // is a buffer of slices in the slice of records: the address of its
+      // addresses, of its lengths, and its length, 24 bytes (#1325).
+      if (auto s = mlir::dyn_cast<SliceType>(f)) {
+        Type e = s.getElementType();
+        if (mlir::isa<SliceType>(e) ||
+            (mlir::isa<RecordType>(e) &&
+             !mlir::cast<RecordType>(e).getFieldTypes().empty()))
+          return 0;
+        total += 24;
+        continue;
+      }
+      if (scalarBytes(f) == 0 && !mlir::isa<ArrayType>(f))
         return 0;
       total += 16;
     }
@@ -17150,9 +17192,13 @@ class Gen {
       if (rt.isSpecField(i) ||
           mlir::isa<UnboundedIntType, RealType, SortType>(f))
         continue;
-      uint64_t bytes = mlir::isa<SliceType>(f)    ? 8
-                       : mlir::isa<RecordType>(f) ? recordAlign(f)
-                                                  : scalarBytes(f);
+      // A fixed array is aligned as its element is.
+      uint64_t bytes =
+          mlir::isa<SliceType>(f)    ? 8
+          : mlir::isa<RecordType>(f) ? recordAlign(f)
+          : mlir::isa<ArrayType>(f)
+              ? scalarBytes(mlir::cast<ArrayType>(f).getElementType())
+              : scalarBytes(f);
       a = std::max<uint64_t>(a, std::min<uint64_t>(8, bytes));
     }
     return a;

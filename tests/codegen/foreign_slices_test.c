@@ -9,6 +9,8 @@ uint64_t run(uint32_t n, uint8_t v);
 uint64_t words(uint32_t n);
 uint64_t skewed(uint32_t n);
 uint64_t leases(uint32_t n);
+uint64_t shorts(uint32_t n);
+uint64_t nests(uint32_t n);
 
 static void *last;
 
@@ -62,6 +64,22 @@ int main(void) {
     if (got != (uint64_t)n * 1000 + 42) {
       fprintf(stderr, "leases(%u) = %llu, want %llu\n", n,
               (unsigned long long)got, (unsigned long long)n * 1000 + 42);
+      bad = 1;
+    }
+  }
+  // Short strings and leases of words (#1325); test_take's blocks leak
+  // here, as leases' do above.
+  for (uint32_t n = 1; n <= 4096; n *= 4) {
+    got = shorts(n);
+    if (got != (uint64_t)n * 1000 + 72) {
+      fprintf(stderr, "shorts(%u) = %llu, want %llu\n", n,
+              (unsigned long long)got, (unsigned long long)n * 1000 + 72);
+      bad = 1;
+    }
+    got = nests(n);
+    if (got != (uint64_t)n * 1000 + 79) {
+      fprintf(stderr, "nests(%u) = %llu, want %llu\n", n,
+              (unsigned long long)got, (unsigned long long)n * 1000 + 79);
       bad = 1;
     }
   }
