@@ -351,6 +351,26 @@ class Expander {
            generics.insert(item->text);
            changed = true;
          }
+       // An interface shows an alias family as its module defines it, so
+       // its lambda becomes the same type item for the definitions to be
+       // compared (#1291).
+       for (NodePtr &item : program_.kids) {
+         if (item->kind != NodeKind::Interface)
+           continue;
+         for (NodePtr &shown : item->kids) {
+           if (shown->kind != NodeKind::SigType || shown->kids.empty() ||
+               shown->kids[0]->kind != NodeKind::Lambda ||
+               shown->kids[0]->kids.back()->kind == NodeKind::TypeValue)
+             continue;
+           auto let = makeNode(NodeKind::LetItem, shown->loc, shown->text);
+           let->add(makeNode(NodeKind::Params, shown->loc));
+           let->add(makeNode(NodeKind::None, shown->loc));
+           let->add(makeNode(NodeKind::Contracts, shown->loc));
+           let->add(std::move(shown->kids[0]));
+           changed |= nameFamily(*let, types, generics);
+           shown->kids[0] = std::move(let->kids[3]);
+         }
+       }
      }
    }
 

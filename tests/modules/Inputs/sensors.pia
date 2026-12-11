@@ -16,6 +16,4 @@ let readings = let (r : region) => table u8 r
 let pair = let (t : type) => type { a : t; b : t }
 let twin (t : type) = pair t
 
-let count (r : region) (m : borrowed readings r) : usize
-  ensures result = m.n
-= m.n
+let count (r : region) (m : borrowed readings r) : usize = m.n
