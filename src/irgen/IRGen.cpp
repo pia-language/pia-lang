@@ -2243,9 +2243,9 @@ class Gen {
       // In usize, not as exact integers: the bounds goals compare
       // bit-vectors, and a fact that converts them to integers is one Z3
       // gives up on. `lo <= hi` makes the wrapping subtraction exact.
-      Value count =
+      Value count = exactWrap(
           create<SubOp>(l, types_.usize(), hi, lo,
-                        OverflowModeAttr::get(&ctx_, OverflowMode::wrap));
+                        OverflowModeAttr::get(&ctx_, OverflowMode::wrap)));
       derivedAssume(l, cmp(l, CmpPredicate::eq, n, count));
     }
     // An instance's value parameters are constants: `n` is 8 in the
@@ -2770,7 +2770,7 @@ class Gen {
                  ? genEnvReferenceCall(bodyNode, sig, entry)
              : box.kind != BoxOp::None ? genBoxOp(bodyNode, box, sig, entry)
              : isExtern ? genForeign(bodyNode, foreign, sig, entry)
-             : isSpec   ? genContractExpr(bodyNode, sig.result)
+             : isSpec   ? genContractExpr(bodyNode, sig.result, true)
                         : genExpr(*bodyPtr, sig.result);
     spread_.reset();
     if (!body) return;
@@ -3040,6 +3040,15 @@ class Gen {
     return create<ConstantOp>(
         l, counterType(),
         b_.getIntegerAttr(b_.getIntegerType(kWidth), llvm::APInt(kWidth, v)));
+  }
+
+  // An op IRGen makes in `wrap` mode, so that it raises no goal, where
+  // other facts or goals keep it from wrapping, such as `hi - lo` under
+  // `lo <= hi`. The verifier reads it exactly, which those facts make the
+  // same value and which is cheaper than reducing it (#1235).
+  Value exactWrap(mlir::Operation *op) {
+    op->setAttr("pia.exact", b_.getUnitAttr());
+    return op->getResult(0);
   }
 
   // `spent + k`, saturating at 2^64 - 1, which no run reaches: a bound
@@ -3315,7 +3324,7 @@ class Gen {
   // on each counter, at the call's arguments. A callee without a clause
   // gets its bound inferred once every function is made (resolveCosts).
   bool countCall(const Node &n, const sema::FuncSig &sig,
-                 llvm::ArrayRef<Value> operands) {
+                 llvm::ArrayRef<Value> operands, mlir::Operation *call) {
     if (sig.item && (hasFlag(*sig.item, "spec") || hasFlag(*sig.item, "lemma")))
       return true;
     Location l = loc(n);
@@ -3347,7 +3356,7 @@ class Gen {
                       "parameter, as in 'costs p <= ...' (ADR 0062)");
           return false;
         }
-        std::optional<Value> v = boundAt(n, *clause, sig, operands);
+        std::optional<Value> v = boundAt(n, *clause, sig, operands, call);
         if (!v)
           return false;
         k.spent->value = addCost(l, k.spent->value, *v);
@@ -3362,7 +3371,7 @@ class Gen {
                       "clause, so it needs a 'decreases' measure (ADR 0062)");
           return false;
         }
-        std::optional<Value> v = boundAt(n, *clause, sig, operands);
+        std::optional<Value> v = boundAt(n, *clause, sig, operands, call);
         if (!v)
           return false;
         part = *v;
@@ -3394,11 +3403,24 @@ class Gen {
   // The callee's bound, with its parameters bound to the call's arguments.
   // A bound with `old` reads an inout or out parameter's new value, which
   // the call hands back, and `old` its argument (ADR 0062, step 4).
+  // The callee proved its bound over the state it was called in, and a
+  // buffer it writes in place holds its new elements after the call, so
+  // the bound is read before the call (#1236), unless it names a threaded
+  // parameter's final value, which only the call gives. Then it is read
+  // after, and each `old` in it before.
   std::optional<Value> boundAt(const Node &n, const Node &clause,
                                const sema::FuncSig &sig,
-                               llvm::ArrayRef<Value> operands) {
-    bool atExit = mentions(*clause.kids[0], "old");
+                               llvm::ArrayRef<Value> operands,
+                               mlir::Operation *call) {
     std::vector<size_t> through = threaded(sig);
+    bool atExit = llvm::any_of(through, [&](size_t i) {
+      return mentionsOutsideOld(*clause.kids[0], sig.params[i].name);
+    });
+    mlir::OpBuilder::InsertionGuard atCall(b_);
+    if (!atExit)
+      b_.setInsertionPoint(call);
+    mlir::Operation *savedCall =
+        std::exchange(boundCall_, atExit ? call : nullptr);
     std::vector<Value> after = threadedResults_;
     auto savedScopes = std::move(scopes_);
     scopes_.clear();
@@ -3435,6 +3457,7 @@ class Gen {
     calleeBound_ = clause.kids[0].get();
     R v = genBound(*clause.kids[0]);
     calleeBound_ = savedCallee;
+    boundCall_ = savedCall;
     argModules_ = std::move(outerModules);
     types_.replaceTypeScopes(std::move(savedTypes));
     scopes_ = std::move(savedScopes);
@@ -4277,12 +4300,28 @@ class Gen {
     return p;
   }
 
-  R genContractExpr(const Node &n, Type expected) {
+  // `ownMode` for a spec function's body, which computes in the mode its
+  // @overflow states, as code does: `mulw a b = a * b` with
+  // @overflow(wrap) is the wrapped product.
+  R genContractExpr(const Node &n, Type expected, bool ownMode = false) {
     bool saved = contract_;
+    bool savedStated = modeStated_;
     contract_ = true;
+    modeStated_ = ownMode;
     R r = genExpr(n, expected);
     contract_ = saved;
+    modeStated_ = savedStated;
     return r;
+  }
+
+  // The overflow mode of arithmetic written here. A contract means exact
+  // mathematics whatever the function's mode, so its arithmetic is
+  // `proof`, which the verifier reads exactly, unless the contract states
+  // a mode itself. Code keeps its mode wherever its value goes, even only
+  // into an assert or a cost counter, so the verifier reads what it
+  // computes (#1235).
+  OverflowMode arithMode() const {
+    return contract_ && !modeStated_ ? OverflowMode::proof : overflow_;
   }
 
   // Every expression in code is checked for a spec-only type, so neither
@@ -4998,7 +5037,7 @@ class Gen {
     Type t = u->first.type;
     Location l = loc(n);
     OverflowMode m =
-        op == "+|" || op == "-|" ? OverflowMode::saturate : overflow_;
+        op == "+|" || op == "-|" ? OverflowMode::saturate : arithMode();
     auto mode = OverflowModeAttr::get(&ctx_, m);
     Value v;
     if (op == "+" || op == "+|")
@@ -5443,7 +5482,7 @@ class Gen {
       lhs = *l2;
       lt = j;
     }
-    auto mode = OverflowModeAttr::get(&ctx_, overflow_);
+    auto mode = OverflowModeAttr::get(&ctx_, arithMode());
     Value v = op == "<<" ? Value(create<ShlOp>(loc(n), lt, lhs.value,
                                                rhs.value, mode))
                          : Value(create<ShrOp>(loc(n), lt, lhs.value,
@@ -6922,13 +6961,16 @@ class Gen {
     if (!m)
       return fail(*n.kids[1], "unknown overflow mode");
     OverflowMode saved = overflow_;
+    bool savedStated = modeStated_;
     const Node *savedNode = statedNode_;
     std::optional<OverflowMode> savedMode = statedMode_;
     overflow_ = *m;
+    modeStated_ = true;
     statedNode_ = n.kids[2].get();
     statedMode_ = *m;
     R r = genExpr(*n.kids[2], expected);
     overflow_ = saved;
+    modeStated_ = savedStated;
     statedNode_ = savedNode;
     statedMode_ = savedMode;
     return r;
@@ -7232,7 +7274,7 @@ class Gen {
       return fail(n, "cannot negate a value of " + typeName(t) +
                          ", whose range does not include 0");
     Value r = create<SubOp>(loc(n), t, zero, v->value,
-                               OverflowModeAttr::get(&ctx_, overflow_));
+                            OverflowModeAttr::get(&ctx_, arithMode()));
     return TV{r, t};
   }
 
@@ -7344,7 +7386,7 @@ class Gen {
     Value bits = create<ToBitsOp>(l, t, v->value);
     // The mask keeps bits in range, so nothing can overflow.
     auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
-    Value masked = create<BAndOp>(l, t, bits, exp, wrap);
+    Value masked = exactWrap(create<BAndOp>(l, t, bits, exp, wrap));
     return TV{cmp(l, CmpPredicate::ne, masked, exp), boolType()};
   }
 
@@ -7746,13 +7788,37 @@ class Gen {
               saved.push_back({b, b->value});
               b->value = b->entry;
             }
+        // A callee's amortised bound at a call (boundAt): its parameters'
+        // entry values are the call's operands already, and what it reads
+        // of a buffer is read before the call, so the value is the state
+        // the call began in. `old` there would read the caller's own entry
+        // state instead, which a buffer argument makes differ.
+        bool atCall = calleeBound_ && boundCall_ && within(*calleeBound_, &n);
+        std::optional<mlir::OpBuilder::InsertionGuard> guard;
+        mlir::Operation *first = nullptr;
+        if (atCall) {
+          guard.emplace(b_);
+          first = boundCall_->getPrevNode();
+          b_.setInsertionPoint(boundCall_);
+        }
         R v = genExpr(*n.kids[1], Type());
         for (auto &[b, value] : saved) b->value = value;
         if (!v) return v;
-        // A callee's amortised bound at a call (boundAt): its parameters'
-        // entry values are the call's operands already, so the value is
-        // the state before the call. `old` there would read the caller's
-        // own entry state instead, which a buffer argument makes differ.
+        if (atCall && holdsBuffer(v->type))
+          return fail(n, "this cost bound names a parameter's final value, "
+                         "so a caller reads it after the call, when a "
+                         "buffer holds its new elements; read what the "
+                         "bound needs of the buffer inside 'old', as in "
+                         "'old (len xs)'");
+        if (atCall) {
+          if (!madeBeforeCall(first, boundCall_))
+            return fail(n, "this 'old' in a callee's cost bound reads a "
+                           "value the bound makes outside it; the caller "
+                           "reads 'old' before the call, so name only the "
+                           "parameters inside 'old'");
+          return v;
+        }
+        // Read before the call whole, the bound's `old` is its value.
         if (calleeBound_ && within(*calleeBound_, &n))
           return v;
         return TV{create<contract::OldOp>(l, v->type, v->value), v->type};
@@ -7982,10 +8048,10 @@ class Gen {
     Span outer = spanOf(l, s.getBuffer());
     // The slice's bounds goals make these sums exact.
     auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
-    Value lo =
-        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getLo()), wrap);
-    Value hi =
-        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getHi()), wrap);
+    Value lo = exactWrap(
+        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getLo()), wrap));
+    Value hi = exactWrap(
+        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getHi()), wrap));
     return Span{outer.buffer, lo, hi};
   }
 
@@ -7997,6 +8063,29 @@ class Gen {
     auto fa = a.getDefiningOp<FieldOp>(), fb = b.getDefiningOp<FieldOp>();
     return fa && fb && fa.getField() == fb.getField() &&
            sameStorage(fa->getOperand(0), fb->getOperand(0));
+  }
+
+  // Where a buffer value's storage is: a value no field read or slice
+  // made, and the fields read from it, outermost first. Reads through
+  // records rebuilt from their fields, as a call that writes `m.a` rebuilds
+  // `m`, follow the field each was built from, so `m.b.s` read before and
+  // after the call name one storage.
+  using StorageKey = std::pair<Value, std::vector<llvm::StringRef>>;
+  static StorageKey storageKey(Value v) {
+    if (auto s = v.getDefiningOp<SliceOp>())
+      return storageKey(s.getBuffer());
+    auto f = v.getDefiningOp<FieldOp>();
+    if (!f)
+      return {v, {}};
+    StorageKey base = storageKey(f->getOperand(0));
+    if (base.second.empty())
+      if (auto rec = base.first.getDefiningOp<RecordOp>()) {
+        auto rt = mlir::cast<RecordType>(rec.getType());
+        if (std::optional<unsigned> i = rt.fieldIndex(f.getField()))
+          return storageKey(rec->getOperand(*i));
+      }
+    base.second.push_back(f.getField());
+    return base;
   }
 
   // A field read through records rebuilt from their fields, as `p.r <- v`
@@ -8508,6 +8597,45 @@ class Gen {
                 target->value = create<FieldOp>(loc(n), rt.getFieldTypes()[*i],
                                                 b->value, field)
                                     .getResult();
+      }
+    // An `out` or `inout` argument that borrows its buffers wrote its
+    // lenders' storage through the call, as `bump c` does when `c` holds a
+    // slice lent from `x` (#1209): each lender's buffers take unknown
+    // elements, all but those the argument is itself, which the call's
+    // write already reached.
+    if (out && !contract_ && !ghost_)
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        if (p.spec || !p.type || !holdsSlice(p.type) ||
+            !(sema::hasModifier(p.modifiers, "out") ||
+              sema::hasModifier(p.modifiers, "inout")))
+          continue;
+        const Node *root = args[i];
+        while (root->kind == NodeKind::Field && !root->kids.empty())
+          root = root->kids[0].get();
+        BindingPtr rb = root->kind == NodeKind::Name && root->flags.empty()
+                            ? lookup(root->text)
+                            : nullptr;
+        if (!rb || !lendsStorage(rb))
+          continue;
+        // The call may write only elements of the argument's slices'
+        // types, as `a.[i] <- v` writes only `v`'s.
+        llvm::SmallVector<Value> self;
+        llvm::SmallVector<mlir::Operation *> fieldReads;
+        sliceLeaves(loc(n), operands[i], p.type, self, fieldReads);
+        llvm::SmallVector<Type> elems;
+        for (Value v : self)
+          if (Type e = elementType(v.getType()); !llvm::is_contained(elems, e))
+            elems.push_back(e);
+        bool ok = llvm::all_of(elems, [&](Type elem) {
+          return wroteThrough(*args[i], rb, self, elem);
+        });
+        // The field reads sliceLeaves made only to name the argument's
+        // buffers are not code: left in, they would keep the record alive
+        // in the proof.
+        eraseDeadFields(fieldReads);
+        if (!ok)
+          return std::nullopt;
       }
     // A `@keeps` call kept the storage its argument's loans view, but may
     // have written its elements: what those loans read is unknown now
@@ -14138,7 +14266,7 @@ class Gen {
     if (contract_)
       call->setAttr("pia.in_contract", b_.getUnitAttr());
     if (!costs_.empty() && !contract_ && !ghost_ &&
-        !countCall(n, sig, operands))
+        !countCall(n, sig, operands, call))
       return std::nullopt;
     // A call left open between overloads told apart by their
     // preconditions: the verifier chooses (verify::resolveOverloads).
@@ -14688,9 +14816,9 @@ class Gen {
                                           ranged->over->name + "'"));
       }
       // The position goal above keeps the subtraction exact.
-      idx = toIndex(
-          il, create<SubOp>(il, types_.usize(), ku->value, lo,
-                            OverflowModeAttr::get(&ctx_, OverflowMode::wrap)));
+      idx = toIndex(il, exactWrap(create<SubOp>(
+                            il, types_.usize(), ku->value, lo,
+                            OverflowModeAttr::get(&ctx_, OverflowMode::wrap))));
     } else {
       idx = genIndexValue(*n.kids[1]);
     }
@@ -17812,13 +17940,15 @@ class Gen {
   }
 
   void forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
-                     Value except = Value()) {
+                     llvm::ArrayRef<Value> except = {}) {
     if (!v || !t)
       return;
     if (auto st = mlir::dyn_cast<SliceType>(t)) {
       if (elem && st.getElementType() != elem)
         return;
-      if (except && sameStorage(fieldSource(bufferOf(v)), except))
+      StorageKey self = storageKey(v);
+      if (llvm::any_of(except,
+                       [&](Value e) { return e && storageKey(e) == self; }))
         return;
       auto h = create<contract::HavocOthersOp>(l, v, v, Value());
       h->setAttr("pia.lent", b_.getUnitAttr());
@@ -17834,6 +17964,69 @@ class Gen {
       forgetBuffers(l, create<FieldOp>(l, ft, v, name).getResult(), ft, elem,
                     except);
     }
+  }
+
+  // The storage of each slice `v`, of type `t`, holds: itself, or every
+  // slice among its fields.
+  void sliceLeaves(Location l, Value v, Type t,
+                   llvm::SmallVectorImpl<Value> &out,
+                   llvm::SmallVectorImpl<mlir::Operation *> &made) {
+    if (!v || !t)
+      return;
+    if (mlir::isa<SliceType>(t)) {
+      out.push_back(fieldSource(bufferOf(v)));
+      return;
+    }
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    if (!rt || !holdsSlice(rt))
+      return;
+    for (auto [j, name] : llvm::enumerate(rt.getFieldNames())) {
+      Type ft = rt.getFieldTypes()[j];
+      if (rt.isSpecField(j) || !holdsSlice(ft))
+        continue;
+      auto f = create<FieldOp>(l, ft, v, name);
+      made.push_back(f);
+      sliceLeaves(l, f.getResult(), ft, out, made);
+    }
+  }
+
+  // Whether every buffer in `self` is one of the buffers `x` holds.
+  bool holdsEach(Location l, const Binding &x, llvm::ArrayRef<Value> self) {
+    if (self.empty() || !x.value || !x.type)
+      return false;
+    llvm::SmallVector<Value> held;
+    llvm::SmallVector<mlir::Operation *> made;
+    sliceLeaves(l, x.value, x.type, held, made);
+    std::vector<StorageKey> keys;
+    for (Value h : held)
+      keys.push_back(storageKey(h));
+    eraseDeadFields(made);
+    return llvm::all_of(self, [&](Value v) {
+      return v && llvm::is_contained(keys, storageKey(v));
+    });
+  }
+
+  // Erases the ops in `made` that nothing uses, last made first.
+  static void eraseDeadFields(llvm::ArrayRef<mlir::Operation *> made) {
+    for (mlir::Operation *op : llvm::reverse(made))
+      if (op->use_empty())
+        op->erase();
+  }
+
+  // Whether `b` borrows, directly or through another borrower, from a
+  // value whose storage a write through `b` could reach: not a region or
+  // an arena, whose loans are fresh memory.
+  static bool lendsStorage(const BindingPtr &b) {
+    std::vector<BindingPtr> work(b->lenders.begin(), b->lenders.end());
+    std::set<Binding *> seen = {b.get()};
+    while (!work.empty()) {
+      BindingPtr x = work.back();
+      work.pop_back();
+      if (!x || !seen.insert(x.get()).second || x->region || x->arena)
+        continue;
+      return true;
+    }
+    return false;
   }
 
   // An element of `lender`'s storage was just written, of type `elem`, so
@@ -17871,9 +18064,16 @@ class Gen {
   // the written buffer itself.
   bool wroteThrough(const Node &at, const BindingPtr &b, Value buffer,
                     Type elem) {
+    Value self = fieldSource(bufferOf(buffer));
+    return wroteThrough(at, b, llvm::ArrayRef<Value>(self), elem);
+  }
+
+  // The same, for a write of every buffer in `written` (their storage, as
+  // fieldSource(bufferOf(.)) gives it); a null `elem` is any element type.
+  bool wroteThrough(const Node &at, const BindingPtr &b,
+                    llvm::ArrayRef<Value> self, Type elem) {
     if (!b || contract_ || ghost_ || b->lenders.empty())
       return true;
-    Value self = fieldSource(bufferOf(buffer));
     std::vector<BindingPtr> work(b->lenders.begin(), b->lenders.end());
     std::set<Binding *> seen = {b.get()};
     while (!work.empty()) {
@@ -17887,11 +18087,16 @@ class Gen {
                      "written through; take '" + x->name + "' 'inout'");
         return false;
       }
+      work.insert(work.end(), x->lenders.begin(), x->lenders.end());
+      // A loan that is one of the lender's own buffers, as `let vs = m.vals`
+      // is, wrote that buffer and no other: the verifier sees the write
+      // in the lender already.
+      if (holdsEach(loc(at), *x, self))
+        continue;
       // A plain slice may be viewed as another type (`cast`), so all of
       // it is forgotten, not only buffers of the written element type.
       forgetBuffers(loc(at), x->value, x->type,
                     mlir::isa<SliceType>(x->type) ? Type() : elem, self);
-      work.insert(work.end(), x->lenders.begin(), x->lenders.end());
     }
     return true;
   }
@@ -20086,6 +20291,36 @@ class Gen {
   // Whether every `old` in a cost bound reads no buffer's element: a
   // caller reads the bound after the call, where a buffer written in
   // place has only its new elements.
+  // Whether the ops made just before `call`, after `prev` (or from the
+  // block's start), use only values that exist before the call.
+  static bool madeBeforeCall(mlir::Operation *prev, mlir::Operation *call) {
+    mlir::Block *block = call->getBlock();
+    mlir::Operation *op = prev ? prev->getNextNode() : &block->front();
+    bool ok = true;
+    for (; op && op != call; op = op->getNextNode())
+      op->walk([&](mlir::Operation *inner) {
+        for (Value v : inner->getOperands()) {
+          mlir::Operation *def = v.getDefiningOp();
+          if (def && def->getBlock() == block && !def->isBeforeInBlock(call))
+            ok = false;
+        }
+      });
+    return ok;
+  }
+
+  // Whether `name` is written in `root` other than inside an `old`.
+  static bool mentionsOutsideOld(const Node &root, llvm::StringRef name) {
+    if (root.kind == NodeKind::Apply && !root.kids.empty() &&
+        root.kids[0]->kind == NodeKind::Name && root.kids[0]->text == "old")
+      return false;
+    if (root.kind == NodeKind::Name && root.text == name)
+      return true;
+    for (const syntax::NodePtr &k : root.kids)
+      if (k && mentionsOutsideOld(*k, name))
+        return true;
+    return false;
+  }
+
   static bool oldReadsNoBuffer(const Node &root) {
     return !syntax::containsNode(root, [&](const Node &n) {
       return n.kind == NodeKind::Apply && !n.kids.empty() &&
@@ -21867,6 +22102,9 @@ class Gen {
   // `old` in its own syntax reads the call's operands; a generic body it
   // makes the generator instantiate keeps its own `old`.
   const Node *calleeBound_ = nullptr;
+  // The call whose callee's bound is being made, before which its `old`
+  // parts are read.
+  mlir::Operation *boundCall_ = nullptr;
   static bool within(const Node &root, const Node *n) {
     if (&root == n)
       return true;
@@ -21897,6 +22135,9 @@ class Gen {
   std::vector<std::map<std::string, BindingPtr>> scopes_;
   bool contract_ = false;
   OverflowMode overflow_ = OverflowMode::proof;
+  // Inside a mode written on an expression, `@overflow(wrap) e`, which a
+  // contract keeps (arithMode).
+  bool modeStated_ = false;
   // @fp(reassoc, contract) on the function being generated (ADR 0012).
   mlir::arith::FastMathFlags fpFlags_ = mlir::arith::FastMathFlags::none;
   // The expression an `@wrap`-style mode was written on, and the mode: an
