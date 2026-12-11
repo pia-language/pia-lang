@@ -2693,16 +2693,18 @@ class Gen {
                          "or take the buffer as 'inout'");
         owned = false;
       }
-      // A @linear element, or one with a drop, that holds no slices has
-      // no empty state to leave behind, so reading it as a value would
-      // copy it: two reads, two consumers (#1210).
+      // A @linear element, or one with a drop, read as a value out of a
+      // buffer this function cannot write would stay in its slot as well:
+      // two reads, two consumers (#1210).
       for (const auto &[node, what] : copiedOwner_) {
         diags_.error(what.first,
-                     "this copies an element of the type " +
+                     "this moves an element of the type " +
                          typeName(what.second) +
-                         ", which is @linear or has a 'drop', out of its "
-                         "buffer, leaving it in both; borrow it, as in a "
-                         "field read or a 'borrowed' argument");
+                         ", which is @linear or has a 'drop', out of a "
+                         "buffer that cannot be written, which would leave "
+                         "it in both; borrow it, as in a field read or a "
+                         "'borrowed' argument, or take the buffer as "
+                         "'inout'");
         owned = false;
       }
       if (!owned) return;
@@ -6605,6 +6607,38 @@ class Gen {
     return r;
   }
 
+  // `moved s.[i]` in a contract (#1227): whether the element in slot `i`
+  // was moved out of it. Only an element that is linear or has a drop and
+  // holds no slices has such a state; one that owns slices says so by
+  // their lengths (ADR 0048, section 6).
+  R genMovedExpr(const Node &n) {
+    const Node &place = *n.kids[1];
+    if (!contract_ && !ghost_)
+      return fail(n, "'moved' as a test is for contracts");
+    if (place.kind != NodeKind::Index || place.kids[1]->kind == NodeKind::Range)
+      return fail(place, "'moved' tests one element of a buffer, as in "
+                         "'moved s.[i]'");
+    R buf = genExpr(*place.kids[0], Type());
+    if (!buf)
+      return buf;
+    Type elem;
+    if (auto st = mlir::dyn_cast<SliceType>(buf->type))
+      elem = st.getElementType();
+    else if (auto at = mlir::dyn_cast<ArrayType>(buf->type))
+      elem = at.getElementType();
+    if (!elem)
+      return fail(place, "'moved' tests an element of a buffer");
+    if (!(isLinear(elem) || hasDrop(elem)) || ownsSlices(elem))
+      return fail(place, "only an element that is @linear or has a 'drop', "
+                         "and holds no slices, is moved out of its slot; " +
+                             typeName(elem) + " is not");
+    std::optional<Value> idx = genIndexValue(*place.kids[1]);
+    if (!idx)
+      return std::nullopt;
+    Value v = create<MovedOp>(loc(n), b_.getI1Type(), buf->value, *idx);
+    return TV{v, types_.boolType()};
+  }
+
   R genModeExpr(const Node &n, Type expected) {
     auto m = symbolizeOverflowMode(n.kids[1]->text);
     if (!m)
@@ -7318,6 +7352,8 @@ class Gen {
       return genModeExpr(n, expected);
     if (fn.flags == "prelude" && fn.text == "#ordered" && argc == 1)
       return genOrderedExpr(n, expected);
+    if (fn.flags == "prelude" && fn.text == "#moved" && argc == 1)
+      return genMovedExpr(n);
     if (!local && isAtomicBuiltin(fn.text))
       return genAtomic(n, fn.text, expected,
                        statedNode_ == &n ? statedMode_ : std::nullopt);
@@ -14362,30 +14398,27 @@ class Gen {
     if (!contract_ && !ghost_ && ownsSlices(elem))
       noteMoveOut(n, buf->value, *idx, v, elem);
     else if (!contract_ && !ghost_ && (isLinear(elem) || hasDrop(elem)) &&
-             !launchItem_ && !ownBufferField(buf->value))
-      // Nothing marks such an element's slot empty, so a read as a value
-      // would leave it in the buffer as well (#1210); only a borrow, which
-      // `keepElement` makes of it, is allowed.
-      copiedOwner_[&n] = {n.loc, elem};
+             !launchItem_)
+      noteMoveOutOwner(n, buf->value, *idx, v, elem);
     return TV{v, elem};
   }
 
-  // Whether `buf` is a field of a record this module declares, as a box's
-  // slot is: that module keeps the record's own record of which slots
-  // hold a value, as a box's `state` does, so it may move a @linear
-  // element out (#1210). Every other module only borrows one.
-  bool ownBufferField(Value buf) {
-    auto f = buf.getDefiningOp<FieldOp>();
-    if (!f)
-      return false;
-    auto rt = mlir::dyn_cast<RecordType>(f->getOperand(0).getType());
-    if (!rt)
-      return false;
-    // An imported type is named through its module, `Pia.Mem.Box.box`.
-    llvm::StringRef name = llvm::StringRef(rt.getName()).split('<').first;
-    if (!moduleName_.empty())
-      name.consume_front(moduleName_ + ".");
-    return !name.contains('.');
+  // `xs.[i]` read as a value moves the element out when it is linear or
+  // has a drop and holds no slices (#1210, #1227). Its slot keeps its
+  // bits, so the store that marks it is of the value read, and the
+  // verifier keeps which slots are empty: the read requires the slot
+  // full and leaves it empty, as `moved xs.[i]` says in a contract. A
+  // read that turns out to be a borrow undoes it (`keepElement`).
+  void noteMoveOutOwner(const Node &n, Value buf, Value idx, Value v,
+                        Type elem) {
+    const Node &place = *n.kids[0];
+    if (!writable(place) && !writablePath(place)) {
+      copiedOwner_[&n] = {n.loc, elem};
+      return;
+    }
+    auto store = create<StoreOp>(loc(n), v, buf, idx);
+    store->setAttr("pia.moved_out", b_.getUnitAttr());
+    movedOut_[&n] = store;
   }
 
   // `xs.[i]` read as a value moves the element out when it owns slices,
@@ -15097,9 +15130,11 @@ class Gen {
 
   // A store of a whole element that owns its slices must find the element
   // empty, so that no box is lost by writing over it (ADR 0048, section
-  // 6). The verifier proves it from the mark.
+  // 6), and so must one that is linear or has a drop, whose slot must
+  // have been moved out of (#1227). The verifier proves it from the mark.
   void fillElement(StoreOp store, Type elem) {
-    if (contract_ || ghost_ || !ownsSlices(elem))
+    if (contract_ || ghost_ || (launchItem_ && !ownsSlices(elem)) ||
+        !(ownsSlices(elem) || isLinear(elem) || hasDrop(elem)))
       return;
     store->setAttr("pia.fills", b_.getUnitAttr());
   }

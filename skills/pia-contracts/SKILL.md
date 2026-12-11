@@ -12,6 +12,7 @@ The verifier proves each function on its own, from its own contracts and the *co
 | `requires p` | precondition |
 | `ensures p` | postcondition; `result` is the returned value |
 | `old e` | in an `ensures`, `e` as it was on entry |
+| `moved s.[i]` | the element in slot `i` of a buffer of `@linear` elements (or ones with a drop) was moved out; a value read needs it false, a store needs it true |
 | `forall (i in lo..hi). p`, `exists (i in lo..hi). p` | bounded quantifiers |
 | `assert p`, `assume p` | proved here; assumed here without proof (avoid `assume`; it needs a `@trusted` file) |
 | `invariant p` | on a loop: holds on entry and after every iteration |
@@ -28,6 +29,7 @@ Write the body with no contracts, run it (`piac --verify`, or a REPL cell), and 
 | `'+' does not overflow T` | callers never pass such values | `requires` that bounds the inputs |
 | | it can happen | change the body: a wider result type, saturating `+|`, a guard, or compare by subtraction (`n - pos < 2` rather than `pos + 2 > n`) |
 | `the index is within bounds` | the length is the caller's business | `requires len xs >= ...` |
+| `the element is in its slot` / `the slot it fills was moved out of` | a linear element's slot is the caller's business | `requires moved s.[i] = false` (before a read) or `requires moved s.[i]` (before a store), and an `ensures` of what the function leaves |
 | | | otherwise guard the access with an `if` |
 | `the precondition of 'f' holds` | | prove it at the call: a guard, a `requires` on this function, or an `ensures` on whatever produced the argument |
 | `the postcondition holds` | the claim is wrong | weaken the `ensures` |

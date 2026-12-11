@@ -1,0 +1,51 @@
+(* A buffer's element that is @linear, or has a drop, and holds no slices
+   leaves its slot when it is read as a value, and a store of a whole one
+   must go where one was moved out (#1210, #1227). Which slots are full is
+   spec-only state the verifier keeps, and a contract names it as
+   `moved s.[i]`: a value read requires `moved s.[i] = false` and leaves
+   `moved s.[i]`, and a store requires `moved s.[i]` and leaves it false.
+   So no element is read twice or written over, in any module, and a
+   record that holds such a buffer, as a box does, says which slot is full
+   in its own contract. A field read only borrows the element.
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let al = type { n : u32 } @linear
+let eat (x : moved al) : unit = match x with | { n } -> ()
+
+(* The slot is full on entry, and empty after. *)
+let take (s : inout mutable [al]) : al
+  requires len s = 1 && moved s.[0] = false
+  ensures moved s.[0]
+= s.[0]
+
+(* Put back where one was moved out. *)
+let put (s : inout mutable [al]) (x : moved al) : unit
+  requires len s = 1 && moved s.[0]
+  ensures moved s.[0] = false
+= s.[0] <- x
+
+(* Through calls, whose contracts say what they do to the slot. *)
+let cycle (s : inout mutable [al]) : unit
+  requires len s = 1 && moved s.[0] = false
+  ensures moved s.[0] = false
+= let a = take s in
+  eat a;
+  put s { n = 1 }
+
+(* A record of this module's that holds the buffer, as a box does. *)
+let cell = let (r : region) => type { slot : borrowed(r) mutable [al]; state : int }
+let release (c : inout mutable cell) : al
+  requires len c.slot = 1 && c.state = 1 && moved c.slot.[0] = false
+  ensures c.state = 0 && moved c.slot.[0]
+= let v = c.slot.[0] in
+  c.state <- 0;
+  v
+
+(* A borrow leaves the element in its slot. *)
+let peek (s : [al]) : u32
+  requires len s = 1
+= s.[0].n
+
+(* CHECK: 0 failed
+*)
