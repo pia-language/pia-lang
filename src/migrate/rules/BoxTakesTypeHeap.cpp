@@ -130,7 +130,7 @@ void find(const Rule &rule, const Node &program, std::string_view src,
 
 Rule boxTakesTypeHeap() {
   return {"box-takes-type-heap",
-          "0.1.0+1180",
+          "0.1.0+1179",
           "Pia.Mem.Box's `box t` takes its slot from its type's object cache, "
           "so `box` takes no region and `make` no allocator",
           "ADR 0120",

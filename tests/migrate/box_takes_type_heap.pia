@@ -1,4 +1,4 @@
-(* Migration rule box-takes-type-heap (ADR 0120, step 8, piac 0.1.0+1180):
+(* Migration rule box-takes-type-heap (ADR 0120, step 8, piac 0.1.0+1179):
    a box takes its slot from its type's object cache, so `box t r` loses
    its region and `make m v` its allocator, through the module's path or a
    name the file imports its interface as. Another module's `box` and
