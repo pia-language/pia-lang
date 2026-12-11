@@ -255,7 +255,7 @@ end
 
 (* C++: std::upper_bound over the c sorted keys of leaf m's row: how many are not above x. *)
 let upper_leaf (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed Pia.Mem.Rows.rows k r) (m : usize) (c : usize) (x : k) : usize
-= Pia.Mem.Map.copied g.v.[m * 8 .. m * 8 + 8] g.v.[m * 8 .. m * 8 + c] c;
+= Pia.Mem.Map.copied g.v.[m * 8 .. m * 8 + 8] g.v.[m * 8 + 0 .. m * 8 + c] (c - 0);
   Pia.Mem.Rows.upper_row g m 0 c x
 
 (* C++: std::lower_bound over internal node n's f - 1 sorted separators from slot 1: how many are below x. *)

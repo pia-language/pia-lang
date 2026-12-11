@@ -636,9 +636,18 @@ let shift_down_row (t : type) (r : region) (g : inout mutable rows t r) (l : usi
   assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
   recouple (old g) g l
 
-(* The first of the n sorted elements of the row at offset o not less than x (lower_row's step). *)
+(* The first of the n sorted elements of the row at offset o not less than x (lower_row's step): a count with no branch over the row's 8 slots, those past n counting none. *)
 let low8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (n : usize) (x : k) : usize
-= Pia.Mem.Map.lower sg.[o .. o + 8] n x
+= let u : mutable usize = 0 in
+  for i in 0 .. 8
+    invariant u <= i && u <= n
+    invariant forall (j in 0 .. u). less sg.[o + j] x
+    invariant forall (j in u .. n). j >= i || less sg.[o + j] x = false
+  do
+    (if u < i && i < n then Pia.Mem.Map.above sg.[o .. o + 8] n u x else ());
+    if i < n && less sg.[o + i] x then u <- u + 1 else ()
+  done;
+  u
 
 (* The first of row l's n sorted elements not less than x. *)
 let lower_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed rows k r) (l : usize) (n : usize) (x : k) : usize
@@ -648,17 +657,17 @@ let lower_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed r
   Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
   low8 g.dir.slot.[s].slot o n x
 
-(* How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step): a count with no branch, as Pia.Mem.Btree.upper. *)
+(* How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step): a count with no branch over the 8 - b slots from b, those past f counting none, so that the loop has a fixed length. *)
 let upper8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (b : usize) (f : usize) (x : k) : usize
 = let c = f - b in
   let u : mutable usize = 0 in
-  for i in 0 .. c
-    invariant u <= i
+  for i in 0 .. 8 - b
+    invariant u <= i && u <= c
     invariant forall (j in 0 .. u). less x sg.[o + b + j] = false
-    invariant forall (j in u .. i). less x sg.[o + b + j]
+    invariant forall (j in u .. c). j >= i || less x sg.[o + b + j]
   do
-    (if u < i then Pia.Mem.Map.beyond sg.[o + b .. o + f] c u x else ());
-    if less x sg.[o + b + i] = false then u <- u + 1 else ()
+    (if u < i && i < c then Pia.Mem.Map.beyond sg.[o + b .. o + f] c u x else ());
+    if i < c && less x sg.[o + b + i] = false then u <- u + 1 else ()
   done;
   u
 
