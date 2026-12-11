@@ -550,7 +550,10 @@ let place_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type wher
 = linked_open ks ids tags g;
   let w = Pia.Mem.Nodes.place g x y in
   let i : u32 = w in
-  Pia.Mem.HashMap.fill ks ids tags m q x i;
+  let h = hash x in
+  let t0 : u64 = (h >> 57) + 128 in
+  let tg : u8 = t0 in
+  Pia.Mem.HashMap.fill ks ids tags m q x i tg;
   assert (forall (y2 : k) (w2 : u32). Pia.Mem.HashMap.live ks ids tags (len ks) y2 w2 ==> (Pia.Mem.Nodes.used g w2 && Pia.Mem.Nodes.key g w2 = y2));
   linked_close ks ids tags g;
   assert (ids.[q] = i && same ks.[q] x && tags.[q] <> 0);
@@ -767,7 +770,7 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
   | Err e -> Err e
   | Ok ->
     (shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
-     Ok (Pia.Mem.HashMap.vacant_from m.keys.slot m.tags.slot m.buckets x))
+     Ok (Pia.Mem.HashMap.vacant_from m.keys.slot m.tags.slot m.buckets x (hash x)))
 
 (* Adds x with value y, unless the map has a key the same as x, and gives
    x's slot and whether it added x: `let e, inserted = insert m x y ?`
@@ -1013,7 +1016,7 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
   | Err e -> Err e
   | Ok ->
     (shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
-     Ok (Pia.Mem.HashMap.vacant_from s.keys.slot s.tags.slot s.buckets x))
+     Ok (Pia.Mem.HashMap.vacant_from s.keys.slot s.tags.slot s.buckets x (hash x)))
 
 (* Adds x unless the set has a key the same as x; true when it did. *)
 let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable hash_set k ka ia ga r) (x : k) : result bool Pia.Mem.Alloc.oom

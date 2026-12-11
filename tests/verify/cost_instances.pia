@@ -1,0 +1,36 @@
+(* A generic function with a cost bound over a concept's requirements is
+   proved once (#1246). Its calls of `same` add `same`'s bound, which the
+   proof reads through the requirement's `weight` and an instance reads
+   through the concrete `same`'s own; the concept's use check proved that
+   one within the other, so the instance is the generic proof's, as one
+   without a bound is.
+// RUN: piac --verify %s | FileCheck %s
+*)
+let meta Weighed (t : type) : concept = sig
+  let weight : (a : t) -> usize
+  let same : (a : t) -> (b : t) -> bool
+    costs calls <= weight b
+    costs iterations <= weight b
+end
+
+let weight (a : u32) : usize = 0
+let same (a : u32) (b : u32) : bool = a = b
+
+(* a + b, or the largest usize when that overflows: how counters add. *)
+let spec sadd (a : usize) (b : usize) : usize =
+  if a <= 18446744073709551615 - b then a + b else 18446744073709551615
+
+let twice (t : type where Weighed t) (a : t) (x : t) : bool
+  costs calls <= sadd (sadd 1 (weight x)) (sadd 1 (weight x))
+  costs iterations <= sadd (weight x) (weight x)
+= let first = same a x in
+  first && same a x
+
+let use (a : u32) : bool = twice a 3
+
+(*
+// CHECK: cost_instances.pia:24:3: proved: the cost on calls is within its bound [generic]
+// CHECK: cost_instances.pia:25:3: proved: the cost on iterations is within its bound [generic]
+// CHECK: cost_instances.pia:23:1: proved: 'twice<u32>' is an instance of the generic proof of 'twice' [generic]
+// CHECK-NOT: failed
+*)
