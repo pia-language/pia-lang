@@ -1517,6 +1517,59 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# ADR 0120 section 7: a B+ tree map and set made with `empty` on their
+# element types' default heaps.
+pia_binary(
+    name = "btree_default_run",
+    src = "Inputs/btree_default_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:btree",
+        "//lib/Pia/Mem:btree_erase",
+        "//lib/Pia/Mem:btree_grow",
+        "//lib/Pia/Mem:btree_inner",
+        "//lib/Pia/Mem:btree_insert",
+        "//lib/Pia/Mem:btree_map",
+        "//lib/Pia/Mem:btree_node_erase",
+        "//lib/Pia/Mem:btree_node_grow",
+        "//lib/Pia/Mem:btree_node_inner",
+        "//lib/Pia/Mem:btree_node_insert",
+        "//lib/Pia/Mem:btree_node_pair",
+        "//lib/Pia/Mem:btree_node_range",
+        "//lib/Pia/Mem:btree_node_rebalance",
+        "//lib/Pia/Mem:btree_node_walk",
+        "//lib/Pia/Mem:btree_nodes",
+        "//lib/Pia/Mem:btree_pools",
+        "//lib/Pia/Mem:cells",
+        "//lib/Pia/Mem:never",
+        "//lib/Pia/Mem:opt_rows",
+        "//lib/Pia/Mem:rows",
+        "//lib/Pia/Mem:btree_rebalance",
+        "//lib/Pia/Mem:btree_split",
+        "//lib/Pia/Mem:btree_walk",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+        "//lib/Pia/Mem:btree_range",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:map",
+    ],
+)
+
+sh_test(
+    name = "btree_default_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :btree_default_run)"],
+    data = [":btree_default_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 pia_binary(
     name = "gif_decode_run",
     src = "Inputs/gif_decode_run.pia",
