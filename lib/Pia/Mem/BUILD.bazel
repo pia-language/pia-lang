@@ -27,6 +27,7 @@ exports_files([
     "BtreePools.pia",
     "Cells.pia",
     "BtreeWalk.pia",
+    "HashKeyed.pia",
     "HashMap.pia",
     "Heap.pia",
     "Keyed.pia",
@@ -569,6 +570,31 @@ pia_library(
         ":alloc",
         ":blocks",
         ":heap",
+        ":map",
+        ":pool",
+        ":release",
+        ":slab",
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+# Search and insert by a borrowed key (ADR 0114, section 3) over the dense
+# map's interface: insert_by makes a key only on a miss.
+# tests/std/hash_keyed.pia checks its goals and uses it generically.
+pia_library(
+    name = "hash_keyed",
+    src = "HashKeyed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":hash_map",
+        ":heap",
+        ":keyed",
         ":map",
         ":pool",
         ":release",

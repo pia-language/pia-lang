@@ -13660,6 +13660,25 @@ class Gen {
     };
     for (const syntax::NodePtr &c : r.kids[1]->kids)
       if (c->kind == NodeKind::Requires) collect(*c);
+    // A parameter the hypotheses never name, such as z in `requires
+    // matches x w ensures same x z = matches z w`, leaves every pattern of
+    // them short of a variable; the conclusion's calls join the pattern
+    // then, or the law gets no trigger and is never a fact (#1324).
+    std::set<std::string> named;
+    for (const Node *c : calls)
+      syntax::preorder(*c, [&](const Node &n) {
+        if (n.kind == NodeKind::Name)
+          named.insert(n.text);
+        return true;
+      });
+    bool uncovered = false;
+    for (const syntax::NodePtr &p : r.kids[0]->kids)
+      if (!sema::isTypeParam(*p) && !p->text.empty() && !named.count(p->text))
+        uncovered = true;
+    if (!calls.empty() && uncovered)
+      for (const syntax::NodePtr &c : r.kids[1]->kids)
+        if (c->kind == NodeKind::Ensures)
+          collect(*c);
     if (calls.size() > 1) {
       Node *trig = attrs->add(syntax::makeNode(NodeKind::Attribute, at, "trigger"));
       for (const Node *c : calls) trig->add(syntax::clone(*c));
