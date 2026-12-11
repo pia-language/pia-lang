@@ -234,6 +234,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreeNodePair.kv p00 p
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 <= old (Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912) + 1
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** The tree whose root is rt: a leaf with no internal node when lf, else the tallest internal node; both pools route and are in order. *)
   let spec tree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (lf : bool) -> bool
     requires Pia.Mem.BtreeNodes.shaped p
@@ -312,6 +313,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreeNodePair.kv p00 p
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = 0
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** The index of internal node n's child whose range holds x, when n's does. *)
   let pick : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (n : usize) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
@@ -351,6 +353,7 @@ interface BtreeNodeInserts = sig
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
     ensures Pia.Mem.BtreeNodePair.kv_but (old p) p (p.lf.keys.v.[l * 8 + i])
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** Puts x with value y into leaf l, which has room and whose range holds x, or gives x the value y when the tree has it and over; true when x is new. *)
   let leaf_add : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (x : k) -> (y : v) -> (over : bool) -> (bool, usize)
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
@@ -365,6 +368,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreeNodePair.kv_but (old p) p x
     ensures result.0 || over || Pia.Mem.BtreeNodePair.kv (old p) p
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** After an inner split: the same keys. *)
   let lemma split_holds : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
     requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.lnopar p0.lf p.lf
@@ -395,6 +399,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures il0.[c] ==> Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 + 3 <= Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
     ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** grow_root, with the leaves kept fine and the keys the same. *)
   let grow_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (c : usize) -> (rt : usize) -> unit
     requires Pia.Mem.BtreeNodePair.kv p00 p
@@ -409,6 +414,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreeNodePair.kv p00 p
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** leaf_add, with the tree at rt kept. *)
   let tree_add : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (spec lf : bool) -> (l : usize) -> (x : k) -> (y : v) -> (over : bool) -> (bool, usize)
     requires Pia.Mem.BtreeNodePair.kv p00 p
@@ -425,6 +431,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = old (Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912)
     ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** Node at, which has room, has its full child c at j split, with the new half taken from the pool; the result is the half whose range holds x. On Err the tree is the same. *)
   let inner_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
     requires Pia.Mem.BtreeNodePair.kv p00 p
@@ -438,6 +445,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
     ensures (match result with | Ok _ -> phi p >= phi (old p) | Err _ -> true)
     ensures phi (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** Node at, of height 1 with room, has its full leaf l at j split, with the new leaf taken from the pool; the result is the leaf whose range holds x. On Err the tree is the same. *)
   let leaf_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
     requires Pia.Mem.BtreeNodePair.kv p00 p
@@ -451,6 +459,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p) && p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
     ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && pt p <= pt (old p) + 1 | Err _ -> true)
     ensures Pia.Mem.BtreePools.lroom (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** Node at, of height 1 with room, gives the leaf at j whose range holds x, split first when full. On Err the tree is the same. *)
   let leaf_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
     requires Pia.Mem.BtreeNodePair.kv p00 p
@@ -464,6 +473,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p) && p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
     ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && pt p <= pt (old p) + 1 | Err _ -> true)
     ensures Pia.Mem.BtreePools.lroom (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** The root leaf rt gets a node taken from the pool above it: the result is the root of a tree of height 1. On Err the tree is the same. *)
   let root_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> result usize Pia.Mem.Alloc.oom
     requires Pia.Mem.BtreeNodePair.kv p00 p
@@ -475,6 +485,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p)
     ensures (match result with | Ok n -> phi p >= phi (old p) - 3 && p.nd.ht.v.[n] = 1 | Err _ -> true)
     ensures phi (old p) >= 3 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** Where the descent for x starts: the root, or when the root is full, the half of it that holds x after a new root went above it. On Err the tree is valid. *)
   let top : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : inout mutable usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
     requires Pia.Mem.BtreeNodePair.kv p00 p
@@ -486,6 +497,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p)
     ensures (match result with | Ok _ -> phi p >= phi (old p) - (if old (p.nd.deg.v.[rt]) < 8 then 0 else 3) && p.nd.ht.v.[rt] <= old (p.nd.ht.v.[rt]) + (if old (p.nd.deg.v.[rt]) < 8 then 0 else 1) | Err _ -> true)
     ensures phi (old p) >= 4 && old (p.nd.ht.v.[rt]) < 4294967295 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** From node at, which has room and whose range holds x, down to the leaf for x, splitting every full node on the way; the leaf has room. On Err the tree is the same. *)
   let descend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
     requires Pia.Mem.BtreeNodePair.kv p00 p
@@ -498,6 +510,7 @@ interface BtreeNodeInserts = sig
     ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && phi p >= phi (old p) - 1 | Err _ -> true)
     ensures phi (old p) >= 1 && Pia.Mem.BtreePools.lroom (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** Puts x with value y into the tree at rt (a leaf when lfy), or gives x the value y when the tree has it and over: true when x is new, and the slot of x. A split takes its node from the pool; when a pool or the height runs out, Err, and the tree holds the same keys. *)
   let pool_insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rt : inout mutable usize) -> (lfy : inout mutable bool) -> (x : k) -> (y : v) -> (over : bool) -> result (bool, usize) Pia.Mem.Alloc.oom
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
@@ -507,6 +520,7 @@ interface BtreeNodeInserts = sig
     ensures (match result with | Ok a -> Pia.Mem.BtreeNodePair.kv_but (old p) p x && (a.0 || over || Pia.Mem.BtreeNodePair.kv (old p) p) | Err _ -> Pia.Mem.BtreeNodePair.kv (old p) p)
     ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && phi p >= phi (old p) - 4 && hgt p rt lfy <= old (hgt p rt lfy) + 1 | Err _ -> true)
     ensures Pia.Mem.BtreePools.lroom (old p) >= 1 && phi (old p) >= 4 && old (hgt p rt lfy) < 4294967294 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
 end
 
 (* The leaves are ok in pool b when they were in pool a, the same leaves

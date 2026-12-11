@@ -47,6 +47,7 @@ interface BtreeNodeGrows = sig
     ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e])
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** Slot u of row n is element n * 8 + u. *)
   let lemma row_of : (n : usize) -> (u : usize) -> unit
     requires n < 536870912 && u < 8
@@ -172,6 +173,7 @@ interface BtreeNodeGrows = sig
     ensures lnopar (old p.lf) p.lf
     ensures il0.[c] ==> Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 + 3 <= Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** The potential of the live nodes of inner segment j: their weights added to acc, the potential of the nodes before the segment. *)
   let seg_pot : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (j : usize) -> (acc : usize) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && j < 8388608

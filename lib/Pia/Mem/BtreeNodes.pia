@@ -177,6 +177,7 @@ interface BtreeNodeKernels = sig
     ensures forall (z : k). Pia.Mem.Btree.has (old p.lf.keys.v) (old p.lf.cnt.v) p.lf.llive.v z ==> holds p z
     ensures forall (z : k). holds p z ==> Pia.Mem.Btree.has (old p.lf.keys.v) (old p.lf.cnt.v) p.lf.llive.v z || Pia.Mem.Map.equiv x z
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
 end
 
 (* The pools' nineteen views have the lengths the Btree specs ask of a
