@@ -261,6 +261,7 @@ lit_tests(
         "//lib/Pia/Mem:Nodes.pia",
         "//lib/Pia/Mem:Rows.pia",
         "//lib/Pia/Mem:OptRows.pia",
+        "//lib/Pia/Mem:Never.pia",
         "//lib/Pia/Mem:Segments.pia",
         "//lib/Pia/Mem:Release.pia",
         "//lib/Pia/Mem:Slab.pia",
