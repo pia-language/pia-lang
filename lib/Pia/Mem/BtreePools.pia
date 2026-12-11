@@ -1070,6 +1070,10 @@ interface BtreePoolStore = sig
   (** No counts, no room. *)
   let lemma rooms_zero : (s : [usize]) -> unit
     ensures rooms s 0 = 0
+  (** Counts of 65 at most leave 64 of room a segment at most. *)
+  let lemma rooms_le : (s : [usize]) -> (H : usize) -> unit
+    requires H <= len s && (forall (i in 0 .. H). s.[i] <= 65)
+    ensures rooms s H <= 64 * int H
   (** A hole among the first H leaves less than none. *)
   let lemma rooms_hole : (s : [usize]) -> (H : usize) -> (j : usize) -> unit
     requires H <= len s && j < len s && s.[j] = 0 && (forall (i in 0 .. H). s.[i] <= 65)
@@ -1530,6 +1534,10 @@ interface BtreePoolStore = sig
     ensures iroom (old p) >= 1 ==> (match result with | Ok _ -> iroom p = iroom (old p) - 1 | Err _ -> false)
     ensures (match result with | Ok _ -> iroom p >= iroom (old p) - 1 | Err _ -> true)
     ensures lroom p = lroom (old p)
+  (** The room of pools that are ok is 2^29 at most: 64 for each of 2^23 segments. *)
+  let lemma room_le : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> unit
+    requires ok p km vm um zm bm
+    ensures lroom p <= 536870912 && iroom p <= 536870912
   (** Reserves a leaf segment: lroom grows by 64 at least, and no live node or its data changes. *)
   let reserve_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result unit Pia.Mem.Alloc.oom
     requires ok p km vm um zm bm
@@ -3724,6 +3732,18 @@ let lemma rooms_zero (s : [usize]) : unit
   with rooms
 = ()
 
+(* Counts of 65 at most leave 64 of room a segment at most. *)
+let lemma rooms_le (s : [usize]) (H : usize) : unit
+  requires H <= len s && (forall (i in 0 .. H). s.[i] <= 65)
+  ensures rooms s H <= 64 * int H
+  decreases H
+= if H = 0 then rooms_zero s
+  else (
+    rooms_le s (H - 1);
+    rooms_back s H;
+    times64 H;
+    assert (rmv s.[H - 1] <= 64))
+
 (* A hole among the first H leaves less than none. *)
 let lemma rooms_hole (s : [usize]) (H : usize) (j : usize) : unit
   requires H <= len s && j < len s && s.[j] = 0 && (forall (i in 0 .. H). s.[i] <= 65)
@@ -4767,6 +4787,18 @@ let alloc_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k
   nkept_mk (old p.nd) p.nd;
   lsame_mk (old p.lf) p.lf;
   res
+
+(* The room of pools that are ok is 2^29 at most. *)
+let lemma room_le (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) : unit
+  requires ok p km vm um zm bm
+  ensures lroom p <= 536870912 && iroom p <= 536870912
+= ok_open p km vm um zm bm;
+  cnt_low p.lf.segn p.lf.held p.lf.low p.lf.llive.v;
+  cnt_le p.lf.segn p.lf.held p.lf.low p.lf.llive.v;
+  rooms_le p.lf.segn.slot p.lf.held;
+  cnt_low p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
+  cnt_le p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
+  rooms_le p.nd.segn.slot p.nd.held
 
 (* Reserves a leaf segment: lroom grows by 64 at least, and no live node or its data changes. *)
 let reserve_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result unit Pia.Mem.Alloc.oom
