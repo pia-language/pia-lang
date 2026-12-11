@@ -176,16 +176,16 @@ interface BtreeNodeErases = sig
     ensures Pia.Mem.BtreeNodePair.kv_but p00 p x
     ensures Pia.Mem.BtreePools.nsame (old p.nd) p.nd
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-  (** Leaf j of leaf-parent a has just lost a key. Under half full, it borrows a key from a sibling or merges with it (fix_leaf); a merge that leaves a, not the root, under half full fixes the path to x again from the root (descend), so every node but the root stays at least half full and nothing is fixed before it needs to be. *)
-  let repair : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> (rt : usize) -> (a : usize) -> (j : usize) -> unit
+  (** Leaf j of leaf-parent a, l, has just lost a key; true when it was fixed. Under half full, it borrows a key from a sibling or merges with it (fix_leaf); a merge that leaves a, not the root, under half full fixes the path to x again from the root (descend), so every node but the root stays at least half full and nothing is fixed before it needs to be. *)
+  let repair : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> (rt : usize) -> (a : usize) -> (j : usize) -> (l : usize) -> bool
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt false
-    requires a < 536870912 && p.nd.ilive.v.[a] && p.nd.ht.v.[a] = 1 && j < p.nd.deg.v.[a]
+    requires a < 536870912 && p.nd.ilive.v.[a] && p.nd.ht.v.[a] = 1 && j < p.nd.deg.v.[a] && (let y : usize = p.nd.kids.v.[a * 8 + j] in y = l)
     requires Pia.Mem.BtreeNodePair.kv_but p00 p x
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodeInsert.tree p rt false
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
     ensures Pia.Mem.BtreeNodePair.kv_but p00 p x
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-  (** Takes x out of the tree at rt, if it has it; true when it had x. It goes down to x's leaf as a lookup does and takes x out; a leaf left under half full then borrows from a sibling or merges with it, and a parent that merge leaves under half full is fixed from the root (`repair`); a root left with one child then gives way to it. Merges and the collapse give the emptied leaves and internal nodes back to their pools. *)
+  (** Takes x out of the tree at rt, if it has it; true when it had x. It goes down to x's leaf as a lookup does and takes x out; a leaf left under half full then borrows from a sibling or merges with it, and a parent that merge leaves under half full is fixed from the root (`repair`); after a fix, a root left with one child gives way to it. Merges and the collapse give the emptied leaves and internal nodes back to their pools. *)
   let pool_erase : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rt : inout mutable usize) -> (lfy : inout mutable bool) -> (x : k) -> bool
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lfy
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodeInsert.tree p rt lfy
@@ -216,9 +216,8 @@ let leaf_del (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
   Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
   Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
   let q = Pia.Mem.Rows.lower_row p.lf.keys l c x in
-  let hit = if q < c then less x (Pia.Mem.BtreeNodes.rk p.lf.keys l q) = false else false in
-  if hit then (
-    let a = Pia.Mem.BtreeNodes.rk p.lf.keys l q in
+  let a = if q < c then Pia.Mem.BtreeNodes.rk p.lf.keys l q else x in
+  if q < c && less x a = false then (
     Pia.Mem.BtreeNodeInsert.slot8 l q;
     Pia.Mem.Btree.has_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + q) x;
     Pia.Mem.Map.nb_def p.lf.keys.v.[l * 8 .. l * 8 + 8];
@@ -479,12 +478,11 @@ let tree_del (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
   Pia.Mem.BtreeNodePair.kvb_trans p00 (old p) p x;
   h
 
-(* Leaf j of leaf-parent a has just lost a key. Under half full, it borrows a key from a sibling or merges with it (fix_leaf); a merge that leaves a, not the root, under half full fixes the path to x again from the root (descend), so every node but the root stays at least half full and nothing is fixed before it needs to be. *)
-let repair (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (x : k) (rt : usize) (a : usize) (j : usize) : unit
+(* Leaf j of leaf-parent a, l, has just lost a key; true when it was fixed. Under half full, it borrows a key from a sibling or merges with it (fix_leaf); a merge that leaves a, not the root, under half full fixes the path to x again from the root (descend), so every node but the root stays at least half full and nothing is fixed before it needs to be. *)
+let repair (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (x : k) (rt : usize) (a : usize) (j : usize) (l : usize) : bool
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm a;
   kid_at p a j;
-  let l : usize = Pia.Mem.BtreeNodes.rk p.nd.kids a j in
   Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
   if Pia.Mem.BtreeNodes.ck p.lf.cnt l < 4 then (
     fix_leaf p km vm um zm bm rt a j;
@@ -494,10 +492,11 @@ let repair (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia
        let _ = descend p km vm um zm bm (old p) rt rt x in ())
      else ());
     Pia.Mem.BtreeNodePair.kvb_of (old p) p x;
-    Pia.Mem.BtreeNodePair.kvb_trans p00 (old p) p x)
-  else ()
+    Pia.Mem.BtreeNodePair.kvb_trans p00 (old p) p x;
+    true)
+  else false
 
-(* Takes x out of the tree at rt, if it has it; true when it had x. It goes down to x's leaf as a lookup does and takes x out; a leaf left under half full then borrows from a sibling or merges with it, and a parent that merge leaves under half full is fixed from the root (`repair`); a root left with one child then gives way to it. Merges and the collapse give the emptied leaves and internal nodes back to their pools. *)
+(* Takes x out of the tree at rt, if it has it; true when it had x. It goes down to x's leaf as a lookup does and takes x out; a leaf left under half full then borrows from a sibling or merges with it, and a parent that merge leaves under half full is fixed from the root (`repair`); after a fix, a root left with one child gives way to it. Merges and the collapse give the emptied leaves and internal nodes back to their pools. *)
 let pool_erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rt : inout mutable usize) (lfy : inout mutable bool) (x : k) : bool
 = Pia.Mem.BtreeNodePair.kv_refl p;
   if lfy then (
@@ -514,6 +513,5 @@ let pool_erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
     let l : usize = Pia.Mem.BtreeNodes.rk p.nd.kids a j in
     let h = tree_del p km vm um zm bm (old p) rt false l x in
     Pia.Mem.BtreePools.nsame_open (old p.nd) p.nd;
-    repair p km vm um zm bm (old p) x rt a j;
-    collapse p km vm um zm bm (old p) x rt lfy;
+    (if repair p km vm um zm bm (old p) x rt a j l then collapse p km vm um zm bm (old p) x rt lfy else ());
     h)
