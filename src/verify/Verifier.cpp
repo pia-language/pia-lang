@@ -1701,6 +1701,9 @@ public:
     if (!src)
       return {};
     Value bytes = rootBuffer(src);
+    if (cur_)
+      if (auto a = cur_->alias.find(bytes); a != cur_->alias.end())
+        bytes = a->second.first;
     if (bytes.getDefiningOp<ViewOp>())
       return {};
     // Integers are wide bit-vectors in the solver, so sizes come from the
@@ -1747,9 +1750,70 @@ public:
     return key;
   }
 
+  // A face's array where a demand first reads it: the walk's, which a face
+  // created now joins, unless the demand reads memory before a call.
+  Value faceArray(Value key, Type sort) {
+    if (!cur_ || cur_->before)
+      return declare(sort, "", false);
+    if (Value a = arrays_.lookup(key))
+      return a;
+    return arrays_[key] = newFace(key, sort);
+  }
+
+  // A face the walk meets for the first time. It is what the bytes held on
+  // entry too, for `old`, if nothing has written them since; otherwise
+  // what it held then is unknown.
+  Value newFace(Value key, Type sort) {
+    Value fresh = declare(sort, "", false);
+    Value bytes = faces_.lookup(key).bytes;
+    Value then = bytes ? entryArrays_.lookup(bytes) : Value();
+    if (then && !entryArrays_.count(key))
+      entryArrays_[key] =
+          then == arrays_.lookup(bytes) ? fresh : declare(sort, "", false);
+    return fresh;
+  }
+
+  // Where a byte buffer passed to a call lies, for the callee's alias: its
+  // byte root and the argument's first byte there, or null when it is not
+  // plain bytes of a known root.
+  std::pair<Value, Value> bytesAt(Value actual,
+                                  llvm::DenseMap<Value, Value> &views) {
+    auto bytesType = [](Type t) {
+      Type e;
+      if (auto sl = mlir::dyn_cast<SliceType>(t))
+        e = sl.getElementType();
+      else if (auto a = mlir::dyn_cast<ArrayType>(t))
+        e = a.getElementType();
+      auto i = mlir::dyn_cast_or_null<IntType>(e);
+      return i && i.getStorageWidth() == 8;
+    };
+    if (!bytesType(actual.getType()))
+      return {};
+    Value root = rootBuffer(actual);
+    if (root.getDefiningOp<ViewOp>() || faceKey(root))
+      return {};
+    Value off = bv(0);
+    if (actual != root) {
+      off = views.lookup(actual);
+      if (!off)
+        off = views_.lookup(actual);
+      if (!off)
+        return {};
+    }
+    if (cur_)
+      if (auto a = cur_->alias.find(root); a != cur_->alias.end())
+        return {a->second.first, bvBin("add", a->second.second, off)};
+    return {root, off};
+  }
+
   // The root whose array holds a buffer's elements: rootBuffer, or the
   // face a cast view reads.
   Value rootOf(Value buffer) {
+    if (cur_)
+      if (Value key = cur_->faced.lookup(buffer))
+        return key;
+    if (Value key = walkFaced_.lookup(buffer))
+      return key;
     Value r = rootBuffer(buffer);
     if (Value key = faceKey(r))
       return key;
@@ -2959,6 +3023,7 @@ public:
       d.inner = entryInner_;
       d.lengths = lengths_;
       d.envForBlockArgs = true;
+      d.before = true;
       if (Value v = demand(old.getValue(), d)) env_[old.getResult()] = v;
       return true;
     }
@@ -3244,7 +3309,9 @@ public:
   // elements `size` bytes apart there.
   Value elementIndex(Value buffer, Value i, llvm::DenseMap<Value, Value> &views) {
     if (!i) return Value();
-    bool faced = faceKey(buffer) != Value();
+    bool faced = faceKey(buffer) != Value() ||
+                 (cur_ && cur_->faced.count(buffer)) ||
+                 walkFaced_.count(buffer);
     if (!faced && !buffer.getDefiningOp<SliceOp>())
       return i;
     Value off = views.lookup(buffer);
@@ -4493,18 +4560,23 @@ public:
         Value off = elementIndex(src, bv(0), views);
         if (!off)
           return false;
+        if (cur_)
+          if (auto a = cur_->alias.find(rootBuffer(src));
+              a != cur_->alias.end())
+            off = bvBin("add", a->second.second, off);
         if (!arrays.count(key))
-          arrays[key] = declare(sort, "", false);
+          arrays[key] =
+              &arrays == &arrays_ ? newFace(key, sort) : faceArray(key, sort);
         views[v.getResult()] = off;
-        Value got = declare(bvType(), "", false);
-        assertTerm(orOf(eq(got, in[1]), eq(got, bv(0))));
-        lengths[v.getResult()] = got;
+        // The run-time check gives every element on aligned bytes and none
+        // on others, so two casts of the same bytes have the same length.
+        Value got = in[1];
         if (f.size > 1)
-          assertTerm(
-              implies(notOf(eq(got, bv(0))),
-                      eq(bvBin("and", bvBin("add", alignOf(f.bytes), off),
-                               bv(f.size - 1)),
-                         bv(0))));
+          got = ite(eq(bvBin("and", bvBin("add", alignOf(f.bytes), off),
+                             bv(f.size - 1)),
+                       bv(0)),
+                    in[1], bv(0));
+        lengths[v.getResult()] = got;
         out.push_back(bv(0)); // a placeholder: buffers are not terms
         return true;
       }
@@ -4870,7 +4942,18 @@ public:
     // contradict (demandSpecCall): kept out of its guard, but passed on as
     // computed to the calls inside it.
     llvm::DenseSet<Value> loose;
+    // A callee's byte buffer parameter, as the caller's byte root and the
+    // byte where the argument starts in it: a cast of the parameter reads
+    // the caller's faces (ADR 0130, decision 4).
+    llvm::DenseMap<Value, std::pair<Value, Value>> alias;
+    // A spec call whose result is a cast view (inlineFacedView): the face
+    // it reads; its byte offset is in `views`.
+    llvm::DenseMap<Value, Value> faced;
+    // The arrays are memory before a call (`old`): a face not among them
+    // is unknown, not the walk's current one.
+    bool before = false;
   };
+  Demand *cur_ = nullptr; // the demand being encoded, for faceKey and rootOf
 
   // --- loops -------------------------------------------------------------
   //
@@ -5753,6 +5836,8 @@ public:
         if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
           pre.arrays[formal] = calleeArray(actual);
           pre.lengths[formal] = lengths_.lookup(actual);
+          if (auto at = bytesAt(actual, views_); at.first)
+            pre.alias[formal] = at;
           if (holdsSlices(actual.getType())) {
             if (Value lens = calleeInner(actual)) pre.inner[formal] = lens;
           } else if (testsMoved(callee, i)) {
@@ -5862,6 +5947,7 @@ public:
           assertTerm(inRange(len, indexRange()));
           lengths_[r] = len;
         }
+        walkFacedView(call, r);
         continue;
       }
       if (auto v = havoc(r.getType())) env_[r] = *v;
@@ -5954,6 +6040,14 @@ public:
     post.memo.clear();
     post.oldArrays = pre.arrays;
     post.oldInner = pre.inner;
+    // The faces the precondition read are memory before the call: after
+    // it, a face is the walk's again.
+    llvm::SmallVector<Value> stale;
+    for (auto &[k, arr] : post.arrays)
+      if (faces_.count(k))
+        stale.push_back(k);
+    for (Value k : stale)
+      post.arrays.erase(k);
     mlir::Block &entry = callee.getBody().front();
     for (unsigned i = 0; i < call.getNumOperands(); ++i)
       if (mlir::isa<ArrayType, SliceType>(call.getOperand(i).getType())) {
@@ -6793,6 +6887,105 @@ public:
     return {arr, len};
   }
 
+  // A demand made inside another reads the faces that one reads: memory
+  // before a call among them.
+  void inheritFaces(Demand &from, Demand &to) {
+    for (auto &[k, arr] : from.arrays)
+      if (faces_.count(k))
+        to.arrays[k] = arr;
+  }
+
+  // A spec function that returns a cast of its bytes, `carve b o n`, is its
+  // body at the call: the view reads the caller's face (ADR 0130, decision
+  // 4), which an uninterpreted function of the bytes' array could not.
+  Value inlineFacedView(mlir::func::CallOp call, unsigned k, Demand &d) {
+    mlir::func::FuncOp callee = calleeOf(call);
+    if (!callee || callee.isExternal() || call->hasAttr("pia.unsafe") ||
+        !mlir::isa<SliceType>(call.getResult(k).getType()))
+      return Value();
+    if (!isSpecFunction(callee) && !isPureFunction(callee))
+      return Value();
+    // Its precondition is a goal where it is called, as for any spec call.
+    mlir::Block &entry = callee.getBody().front();
+    Value ret;
+    callee.walk([&](mlir::func::ReturnOp r) {
+      if (k < r.getNumOperands())
+        ret = r.getOperand(k);
+    });
+    if (!ret || !castSource(ret))
+      return Value();
+    Demand body;
+    body.before = d.before;
+    inheritFaces(d, body);
+    for (unsigned i = 0; i < call.getNumOperands(); ++i) {
+      Value formal = entry.getArgument(i), actual = call.getOperand(i);
+      if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
+        if (holdsSlices(actual.getType()))
+          return Value();
+        auto [arr, len] = bufferArg(actual, d);
+        if (!arr || !len)
+          return Value();
+        body.arrays[formal] = arr;
+        body.lengths[formal] = len;
+        if (auto at = bytesAt(actual, d.views); at.first)
+          body.alias[formal] = at;
+        continue;
+      }
+      Value t = demand(actual, d);
+      if (!t)
+        return Value();
+      body.values[formal] = t;
+    }
+    if (!demand(ret, body))
+      return Value();
+    Value key;
+    {
+      Demand *prev = cur_;
+      cur_ = &body;
+      key = faceKey(ret);
+      cur_ = prev;
+    }
+    Value off = body.views.lookup(ret), len = body.lengths.lookup(ret);
+    Value arr = key ? body.arrays.lookup(key) : Value();
+    if (!key || !off || !len || !arr)
+      return Value();
+    Value v = call.getResult(k);
+    d.faced[v] = key;
+    d.views[v] = off;
+    d.lengths[v] = len;
+    d.arrays[key] = arr;
+    return bv(0); // a placeholder: buffers are not terms
+  }
+
+  // inlineFacedView where the walk meets the call: its result reads the
+  // face, with its offset and length, instead of a fresh array.
+  void walkFacedView(mlir::func::CallOp call, Value r) {
+    Demand w;
+    for (Value a : call.getOperands()) {
+      if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+        Value root = rootOf(a);
+        Value arr = arrays_.lookup(root), len = lengths_.lookup(a);
+        if (!arr || !len)
+          return;
+        w.arrays[root] = arr;
+        w.lengths[a] = len;
+        continue;
+      }
+      Value t = term(a);
+      if (!t)
+        return;
+      w.values[a] = t;
+    }
+    if (!inlineFacedView(call, mlir::cast<mlir::OpResult>(r).getResultNumber(),
+                         w))
+      return;
+    Value key = w.faced.lookup(r);
+    walkFaced_[r] = key;
+    views_[r] = w.views.lookup(r);
+    lengths_[r] = w.lengths.lookup(r);
+  }
+  llvm::DenseMap<Value, Value> walkFaced_; // walkFacedView's results
+
   Value demandSpecCall(mlir::func::CallOp call, unsigned k, Demand &d) {
     mlir::func::FuncOp callee = calleeOf(call);
     if (!callee || callee.isExternal())
@@ -6801,6 +6994,8 @@ public:
       return Value();
     mlir::Block &entry = callee.getBody().front();
     Demand args;
+    args.before = d.before;
+    inheritFaces(d, args);
     struct Through {
       Value formal, param;
       IntType type;
@@ -6814,6 +7009,8 @@ public:
           return Value();
         args.arrays[formal] = arr;
         args.lengths[formal] = len;
+        if (auto at = bytesAt(actual, d.views); at.first)
+          args.alias[formal] = at;
         // `old xs` of a buffer of slices passes its elements' lengths as
         // they were too, or the call cannot be made and stands for an
         // unknown: `used (old g) z` after a call writing g did not meet
@@ -6950,6 +7147,11 @@ public:
   }
 
   Value demand(Value v, Demand &d) {
+    struct Scope {
+      Demand *&cur, *prev;
+      ~Scope() { cur = prev; }
+    } scope{cur_, cur_};
+    cur_ = &d;
     if (Value t = d.values.lookup(v)) return t;
     if (Value t = d.memo.lookup(v)) return t;
     // A record with no fields has one value: the closure of a lambda that
@@ -6979,6 +7181,7 @@ public:
       if (d.oldArrays) {
         inner.arrays = *d.oldArrays;
         inner.inner = d.oldInner ? *d.oldInner : entryInner_;
+        inner.before = true;
       }
       result = demand(old.getValue(), inner);
     } else if (mlir::isa<contract::ForallOp, contract::ExistsOp>(op)) {
@@ -7015,6 +7218,11 @@ public:
         }
       }
       result = abstractCall(calleeOf(call), args);
+    } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+               call &&
+               (result = inlineFacedView(
+                    call, mlir::cast<mlir::OpResult>(v).getResultNumber(),
+                    d))) {
     } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
                call && !call->hasAttr("pia.unsafe") &&
                (isSpecFunction(calleeOf(call)) ||
