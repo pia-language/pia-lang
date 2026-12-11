@@ -1598,6 +1598,7 @@ public:
   // other slice loaded from the buffer is read again from it.
   void setArray(Value root, Value arr) {
     arrays_[root] = arr;
+    heldWritten_.insert(root);
     for (Value child = root;;) {
       auto it = parent_.find(child);
       if (it == parent_.end()) break;
@@ -1659,6 +1660,62 @@ public:
   Value emptyLengths() {
     return create<mlir::smt::ArrayBroadcastOp>(
         mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), bv(0));
+  }
+
+  // Which slots of `root` are full before anything here touched them
+  // (#1227): a parameter's on entry, every slot of an `out` buffer empty,
+  // and anything else, or a buffer written since, unknown.
+  Value heldBaseline(Value root) { return heldBaseline(root, heldWritten_); }
+  Value heldBaseline(Value root, const llvm::DenseSet<Value> &written) {
+    auto sort = mlir::smt::ArrayType::get(ctx_, bvType(), bvType());
+    if (written.contains(root))
+      return declare(sort, "", false);
+    if (outFresh_.contains(root))
+      return emptyLengths();
+    if (Value v = heldEntry_.lookup(root))
+      return v;
+    auto arg = mlir::dyn_cast<mlir::BlockArgument>(root);
+    bool param = arg && arg.getOwner() == &fn_.getBody().front();
+    Value v =
+        param && isWritable(arg) && !hasModifier(arg.getArgNumber(), "inout")
+            ? emptyLengths()
+            : declare(sort, "", false);
+    heldEntry_[root] = v;
+    if (param)
+      entryInner_[root] = v;
+    return v;
+  }
+
+  // Which slots of `root` are full now.
+  Value heldOf(Value root) {
+    if (Value v = innerLengths_.lookup(root))
+      return v;
+    Value v = heldBaseline(root);
+    innerLengths_[root] = v;
+    return v;
+  }
+
+  // `heldOf` as a callee sees it, through a view.
+  Value calleeHeld(Value actual) {
+    heldOf(rootBuffer(actual));
+    return calleeInner(actual);
+  }
+
+  // Whether the callee's contracts or body test `moved` of parameter `i`.
+  bool testsMoved(mlir::func::FuncOp callee, unsigned i) {
+    auto inserted = movedParams_.try_emplace(callee.getOperation());
+    llvm::SmallVector<bool> &tests = inserted.first->second;
+    if (inserted.second) {
+      tests.assign(callee.getNumArguments(), false);
+      if (!callee.isExternal())
+        callee.walk([&](MovedOp m) {
+          if (auto a = mlir::dyn_cast<mlir::BlockArgument>(
+                  rootBuffer(m.getBuffer()));
+              a && a.getOwner() == &callee.getBody().front())
+            tests[a.getArgNumber()] = true;
+        });
+    }
+    return i < tests.size() && tests[i];
   }
 
   bool hasModifier(unsigned index, llvm::StringRef modifier) {
@@ -1772,6 +1829,14 @@ public:
     return op->hasAttr(PiaDialect::getBoundsSharedAttrName());
   }
 
+  // A move of a linear element out of its slot, or a store of one into
+  // it, whose slot's state the verifier keeps (#1227); an element that
+  // owns slices keeps its state in their lengths instead.
+  static bool movesOwner(StoreOp store) {
+    return !mlir::isa<SliceType>(store.getValue().getType()) &&
+           (store->hasAttr("pia.moved_out") || store->hasAttr("pia.fills"));
+  }
+
   // A bounds goal, or only its assumption on an op whose bound is shared.
   void boundsGoal(Operation *op, std::string claim, Value term,
                   bool byIntervals,
@@ -1857,6 +1922,12 @@ public:
         mlir::isa<SliceType>(store.getValue().getType()))
       out.push_back(
           {ObligationKind::emptyslot, "the element written over owns nothing"});
+    if (auto store = mlir::dyn_cast<StoreOp>(op);
+        store && movesOwner(store) && !boundsShared(op))
+      out.emplace_back(ObligationKind::emptyslot,
+                       store->hasAttr("pia.fills")
+                           ? "the slot it fills was moved out of"
+                           : "the element is in its slot");
     if (mlir::isa<SliceOp>(op) && !boundsShared(op))
       out.push_back({ObligationKind::inbounds, "the slice is within bounds"});
     if (mlir::isa<AbortOp>(op))
@@ -2334,6 +2405,20 @@ public:
            andOf(cmp(P::sge, idx, bv(0)), cmp(P::slt, idx, len)),
            indexByIntervals(store.getBuffer(), store.getIndex()),
            {{"index", idx}, {"length", len}});
+      // A linear element read as a value leaves its slot, which must have
+      // held it; a whole one stored goes where one was moved out (#1227).
+      // The first field's store keeps the slot's state.
+      if (movesOwner(store) && !boundsShared(op)) {
+        Value held = heldOf(root);
+        Value cell = create<mlir::smt::ArraySelectOp>(held, at);
+        bool fills = store->hasAttr("pia.fills");
+        goal(ObligationKind::emptyslot, op,
+             fills ? "the slot it fills was moved out of"
+                   : "the element is in its slot",
+             fills ? eq(cell, bv(0)) : notOf(eq(cell, bv(0))), false);
+        innerLengths_[root] = create<mlir::smt::ArrayStoreOp>(
+            held.getType(), held, at, bv(fills ? 1 : 0));
+      }
       // Replacing an element of a buffer of slices stores the slice's
       // contents and its length (ADR 0048).
       if (mlir::isa<SliceType>(store.getValue().getType())) {
@@ -3902,6 +3987,21 @@ public:
       out.push_back(in[0]);
       return true;
     }
+    // `moved xs.[i]` (#1227): the slot's state, which the walk makes when
+    // it is first asked for.
+    if (auto m = mlir::dyn_cast<MovedOp>(op)) {
+      Value root = rootBuffer(m.getBuffer());
+      Value at = elementIndex(m.getBuffer(), in[1], views);
+      Value held = inner ? inner->lookup(root) : Value();
+      if (!held && &arrays == &arrays_)
+        held = heldOf(root);
+      if (!held)
+        held = innerLengths_.lookup(root);
+      if (!held || !at)
+        return false;
+      out.push_back(eq(create<mlir::smt::ArraySelectOp>(held, at), bv(0)));
+      return true;
+    }
     if (auto l = mlir::dyn_cast<LenOp>(op)) {
       Value len = lengths.lookup(l.getBuffer());
       // `len (old xs)`: a slice keeps its length.
@@ -4180,6 +4280,7 @@ public:
     }
     auto before = arrays_;
     auto innerBefore = innerLengths_;
+    auto writtenBefore = heldWritten_;
     llvm::SmallVector<Value> thenYields, elseYields;
     // A buffer result: each branch's elements and length.
     llvm::SmallVector<std::pair<Value, Value>> thenBufs, elseBufs;
@@ -4209,6 +4310,9 @@ public:
     auto thenInner = innerLengths_;
     arrays_ = before;
     innerLengths_ = innerBefore;
+    // The else branch starts from the buffers as they were (#1227).
+    auto thenWritten = std::move(heldWritten_);
+    heldWritten_ = writtenBefore;
     if (!ifOp.getElseRegion().empty()) {
       statementGuards_ += statement;
       pc_.push_back(notOf(c));
@@ -4226,8 +4330,16 @@ public:
     }
     // A buffer of slices' element lengths, which replacing an element in
     // one branch changes (ADR 0048).
+    heldWritten_.insert(thenWritten.begin(), thenWritten.end());
+    // A buffer whose slots' state one branch first asked for (#1227) was
+    // in its state before the `if` on the other.
+    auto heldOnly = [&](Value buffer) {
+      return !holdsSlices(buffer.getType()) && !innerBefore.count(buffer);
+    };
     for (auto &[buffer, lens] : innerLengths_) {
       Value t = thenInner.lookup(buffer);
+      if (!t && heldOnly(buffer))
+        t = heldBaseline(buffer, writtenBefore);
       if (t && t != lens) lens = ite(c, t, lens);
     }
     // A buffer the then branch made, such as a cast's view or an `out`
@@ -4235,7 +4347,9 @@ public:
     // so the branch's yield still says its elements are empty.
     for (auto &[buffer, t] : thenInner)
       if (!innerBefore.count(buffer) && !innerLengths_.count(buffer))
-        innerLengths_[buffer] = t;
+        innerLengths_[buffer] =
+            heldOnly(buffer) ? ite(c, t, heldBaseline(buffer, writtenBefore))
+                             : t;
     for (unsigned i = 0; i < ifOp.getNumResults(); ++i) {
       Value r = ifOp.getResult(i);
       if (mlir::isa<ArrayType, SliceType>(r.getType())) {
@@ -4281,6 +4395,15 @@ public:
           innerLengths_[r] =
               tn || en ? ite(c, tn ? tn : anyLens(), en ? en : anyLens())
                        : anyLens();
+        } else if (i < thenBufs.size() && thenBufs[i].first &&
+                   i < elseBufs.size() && elseBufs[i].first) {
+          // Which slots of linear elements are full, from the branch taken,
+          // when either branch knows (#1227).
+          Value ty = ifOp.thenYield().getOperand(i);
+          Value ey = ifOp.elseYield().getOperand(i);
+          if (innerLengths_.count(rootBuffer(ty)) ||
+              innerLengths_.count(rootBuffer(ey)))
+            innerLengths_[r] = ite(c, calleeHeld(ty), calleeHeld(ey));
         }
         chosen_.insert(r);
         env_[r] = bv(0);  // a placeholder: buffers are not terms
@@ -5194,8 +5317,12 @@ public:
         if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
           pre.arrays[formal] = calleeArray(actual);
           pre.lengths[formal] = lengths_.lookup(actual);
-          if (holdsSlices(actual.getType()))
+          if (holdsSlices(actual.getType())) {
             if (Value lens = calleeInner(actual)) pre.inner[formal] = lens;
+          } else if (testsMoved(callee, i)) {
+            if (Value held = calleeHeld(actual))
+              pre.inner[formal] = held;
+          }
         } else {
           pre.values[formal] = term(actual);
         }
@@ -5284,6 +5411,8 @@ public:
         if (!sort) continue;
         arrays_[r] = declare(sort, "", false);
         // A buffer lent as `out` holds nothing yet.
+        if (callee && callee->hasAttr("pia.out_result"))
+          outFresh_.insert(r);
         if (holdsSlices(r.getType()))
           innerLengths_[r] =
               callee && callee->hasAttr("pia.out_result")
@@ -5379,9 +5508,13 @@ public:
     for (unsigned i = 0; i < call.getNumOperands(); ++i)
       if (mlir::isa<ArrayType, SliceType>(call.getOperand(i).getType())) {
         post.arrays[entry.getArgument(i)] = calleeArray(call.getOperand(i));
-        if (holdsSlices(call.getOperand(i).getType()))
+        if (holdsSlices(call.getOperand(i).getType())) {
           if (Value lens = calleeInner(call.getOperand(i)))
             post.inner[entry.getArgument(i)] = lens;
+        } else if (testsMoved(callee, i)) {
+          if (Value held = calleeHeld(call.getOperand(i)))
+            post.inner[entry.getArgument(i)] = held;
+        }
       }
     callee.walk([&](mlir::func::ReturnOp ret) {
       for (auto [formal, actual] : llvm::zip(ret.getOperands(), call.getResults())) {
@@ -6808,6 +6941,17 @@ public:
   // buffer, and every other slice loaded from it sees the write.
   llvm::DenseMap<Value, Value> innerLengths_;
   llvm::DenseMap<Value, Value> entryInner_;  // innerLengths_ on entry
+  // A buffer of elements that are linear or have a drop and hold no slices
+  // keeps which slots are full in innerLengths_ too, made when something
+  // first asks (#1227): 1 for a full slot, 0 for one moved out of, as a
+  // slice's length is 0 once it is moved out. Each root's state on entry,
+  // the roots written since (whose state is no longer that), and the
+  // buffers an `out` result lent, every slot empty.
+  llvm::DenseMap<Value, Value> heldEntry_;
+  llvm::DenseSet<Value> heldWritten_;
+  llvm::DenseSet<Value> outFresh_;
+  // Per callee, the parameters a `moved` test reads.
+  llvm::DenseMap<Operation *, llvm::SmallVector<bool>> movedParams_;
   llvm::DenseMap<Value, std::pair<Value, Value>> parent_;
   llvm::DenseMap<Value, llvm::SmallVector<Value>> children_;
   llvm::DenseMap<Value, Value> views_;  // a slice's offset in its root buffer
