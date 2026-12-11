@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace pia::sign {
 
@@ -116,6 +117,19 @@ bool fromHex(std::string_view hex, std::uint8_t *out, std::size_t size);
 
 // Fills `out` from the system's random source; false if it cannot.
 bool systemRandom(std::uint8_t *out, std::size_t size);
+
+// Sealed text: a text file signed whole, as verdicts, manifests and
+// receipts are (ADR 0115, decision 8). `text` (which ends in a newline)
+// followed by `signed-by <key id>` and `signature <hex>` lines, the
+// signature over `text` as a `kind`. Null if signing fails.
+std::optional<std::string> seal(std::string_view kind, std::string_view text,
+                                const SecretKey &key);
+// The text `sealed` carries, if it is sealed as a `kind` by one of
+// `trusted`; null for anything else: unsealed, a key not trusted, another
+// kind, or a byte changed.
+std::optional<std::string_view> unseal(std::string_view kind,
+                                       std::string_view sealed,
+                                       const std::vector<PublicKey> &trusted);
 
 } // namespace pia::sign
 

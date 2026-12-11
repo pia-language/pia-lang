@@ -114,6 +114,7 @@ piac --version                             # piac's version, the Pia ABI version
 piac --solver-signature                    # SHA-256 of the pia-solve built with this piac; keys the proof cache (ADR 0115)
 piac --emit=goals -o goals/ f.pia          # write each SMT goal as goals/<sha256>.goal (zstd) instead of solving it
 piac --solve --show goals/<sha256>.goal    # print a goal file's text
+PIA_BUILDER_KEY=$(cat b.secret) pia-solve --signer=<key id> -o verdicts/ goals/   # signed verdicts
 pia-solve -o verdicts/ goals/              # decide them (or piac --solve); a .verdict per goal, none on a wall-clock timeout
 pia-cert dump f.o                          # print the certificate
 pia-cert facts f.o                         # the facts a -g build wrote, kept and dropped

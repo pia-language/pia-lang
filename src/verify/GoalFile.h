@@ -26,6 +26,10 @@
 #include "verify/Solve.h"
 #include "llvm/ADT/StringRef.h"
 
+namespace pia::sign {
+class SecretKey;
+}
+
 namespace pia::verify::solve {
 
 // A goal read back from its file: it owns its queries, and view() is the
@@ -65,9 +69,15 @@ std::string packGoal(llvm::StringRef text);
 // The text of a goal file, packed or not; null for a damaged packed file.
 std::optional<std::string> unpackGoal(llvm::StringRef bytes);
 
-// A verdict file: the verdict, and the solver signature of the code that
-// made it.
-std::string writeVerdict(const Verdict &verdict, llvm::StringRef signature);
+// A verdict file: the SHA-256 of the goal file it decides (so it binds the
+// whole goal, ADR 0115 decision 8's C2), the solver signature of the code
+// that made it, and the verdict.
+std::string writeVerdict(const Verdict &verdict, llvm::StringRef signature,
+                         llvm::StringRef goalHash);
+
+// The environment variable that holds a builder's secret key (the file
+// `pia-cert keygen` writes) for `--signer` (ADR 0115, decision 8).
+inline constexpr const char *kBuilderKeyVariable = "PIA_BUILDER_KEY";
 
 // `pia-solve` and `piac --solve` (`tool`, which starts its messages):
 // decides each goal file named in `inputs`
@@ -76,16 +86,19 @@ std::string writeVerdict(const Verdict &verdict, llvm::StringRef signature);
 // goal stopped by the wall-clock timeout has no deterministic verdict, so
 // it gets none and the run fails (ADR 0115, decision 3). Returns 0, 1 when
 // some goal has no verdict, or 2 for a file that cannot be read or written.
+// With `key`, each verdict is sealed (sign::seal) as a "pia-verdict".
 int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
                    const std::string &outDir, unsigned jobs, unsigned timeoutMs,
-                   llvm::StringRef signature);
+                   llvm::StringRef signature,
+                   const sign::SecretKey *key = nullptr);
 
 // `--show`: writes the text of each goal file named in `inputs` to
 // standard output, unpacked. Returns 0, or 2 for a file it cannot read.
 int showGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs);
 
 // Their command line, after the command and its mode: `[--jobs=N]
-// [--solver-timeout=MS] -o <dir> <goal file or directory>...`, or
+// [--solver-timeout=MS] [--signer=<key id>] -o <dir> <goal file or
+// directory>...`, with --signer's key in kBuilderKeyVariable, or
 // `--show <goal file>...`. The
 // timeout defaults to piac's, 600000 ms, a safety net only. Returns
 // solveGoalFiles()'s result, or 2 for a command line it cannot read.
