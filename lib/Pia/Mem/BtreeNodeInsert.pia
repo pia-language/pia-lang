@@ -897,21 +897,17 @@ let lemma slot8 (n : usize) (i : usize) : unit
    has no x. *)
 let leaf_find (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (x : k) : usize
 = Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
   Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
   let c = Pia.Mem.BtreeNodes.ck p.lf.cnt l in
-  let f : mutable usize = c in
-  for i in 0 .. c
-    invariant f = c || (f < i && Pia.Mem.Map.equiv p.lf.keys.v.[l * 8 + f] x)
-    invariant f = c ==> (forall (t in 0 .. i). Pia.Mem.Map.equiv p.lf.keys.v.[l * 8 + t] x = false)
-  do
-    if f = c then (
-      let a = Pia.Mem.BtreeNodes.rk p.lf.keys l i in
-      if less a x = false && less x a = false then f <- i else ())
-    else ()
-  done;
-  (if f = c then Pia.Mem.Btree.alone p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l x else ());
-  f
+  let q = Pia.Mem.Rows.lower_row p.lf.keys l c x in
+  let hit = if q < c then less x (Pia.Mem.BtreeNodes.rk p.lf.keys l q) = false else false in
+  if hit then q
+  else (
+    (if q < c then Pia.Mem.Map.beyond p.lf.keys.v.[l * 8 .. l * 8 + 8] c q x else ());
+    Pia.Mem.Btree.alone p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l x;
+    c)
 
 (* After a key went into a leaf: still routed, and the keys are p0's and
    x. *)

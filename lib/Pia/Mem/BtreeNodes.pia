@@ -267,20 +267,10 @@ let cv (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (n 
 
 (* C++: std::upper_bound over the f - b sorted elements of node n's row
    from b.
-   As Pia.Mem.Btree.upper: it counts the elements not above x, a loop
-   with no branch, rather than bisecting. *)
+   Pia.Mem.Rows.upper_row: it counts the elements not above x, a loop
+   with no branch, rather than bisecting, in the row's segment. *)
 let upper_at (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed Pia.Mem.Rows.rows k r) (n : usize) (b : usize) (f : usize) (x : k) : usize
-= let c = f - b in
-  let u : mutable usize = 0 in
-  for i in 0 .. c
-    invariant u <= i
-    invariant forall (j in 0 .. u). less x g.v.[n * 8 + b + j] = false
-    invariant forall (j in u .. i). less x g.v.[n * 8 + b + j]
-  do
-    (if u < i then Pia.Mem.Map.beyond g.v.[n * 8 + b .. n * 8 + f] c u x else ());
-    if less x (rk g n (b + i)) = false then u <- u + 1 else ()
-  done;
-  u
+= Pia.Mem.Rows.upper_row g n b f x
 
 (* The child of internal node n whose range holds x, when n's does. *)
 let child (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (n : usize) (x : k) : usize

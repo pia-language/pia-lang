@@ -201,6 +201,20 @@ interface RowStore = sig
     ensures result <= n
     ensures forall (i in 0 .. result). less g.v.[l * 8 + i] x
     ensures forall (i in result .. n). less g.v.[l * 8 + i] x = false
+  (** How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step). *)
+  let upper8 : (k : type where Pia.Core.Order.Ord k) -> (sg : [k]) -> (o : usize) -> (b : usize) -> (f : usize) -> (x : k) -> usize
+    requires o + 8 <= len sg && b <= f && f <= 8
+    requires Pia.Mem.Map.sorted sg.[o + b .. o + f] (f - b)
+    ensures result <= f - b
+    ensures forall (i in 0 .. result). less x sg.[o + b + i] = false
+    ensures forall (i in result .. f - b). less x sg.[o + b + i]
+  (** C++: std::upper_bound over the f - b sorted elements of row l from b: how many are not above x, read from the row's segment, found once. *)
+  let upper_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed rows k r) -> (l : usize) -> (b : usize) -> (f : usize) -> (x : k) -> usize
+    requires coupled g && present g (l / 64)
+    requires b <= f && f <= 8 && Pia.Mem.Map.sorted g.v.[l * 8 + b .. l * 8 + f] (f - b)
+    ensures result <= f - b
+    ensures forall (i in 0 .. result). less x g.v.[l * 8 + b + i] = false
+    ensures forall (i in result .. f - b). less x g.v.[l * 8 + b + i]
   (** The directory and every present segment are live blocks of m, the segments distinct and apart from the directory. *)
   let spec owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> bool @opaque
   (** What owned says of the allocator and the directory. *)
@@ -633,6 +647,28 @@ let lower_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed r
   let o = (l & 63) * 8 in
   Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
   low8 g.dir.slot.[s].slot o n x
+
+(* How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step): a count with no branch, as Pia.Mem.Btree.upper. *)
+let upper8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (b : usize) (f : usize) (x : k) : usize
+= let c = f - b in
+  let u : mutable usize = 0 in
+  for i in 0 .. c
+    invariant u <= i
+    invariant forall (j in 0 .. u). less x sg.[o + b + j] = false
+    invariant forall (j in u .. i). less x sg.[o + b + j]
+  do
+    (if u < i then Pia.Mem.Map.beyond sg.[o + b .. o + f] c u x else ());
+    if less x sg.[o + b + i] = false then u <- u + 1 else ()
+  done;
+  u
+
+(* C++: std::upper_bound over the f - b sorted elements of row l from b: how many are not above x, read from the row's segment, found once. *)
+let upper_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed rows k r) (l : usize) (b : usize) (f : usize) (x : k) : usize
+= row_view g l;
+  let s = l >> 6 in
+  let o = (l & 63) * 8 in
+  Pia.Mem.Map.copied g.v.[l * 8 + b .. l * 8 + f] g.dir.slot.[s].slot.[o + b .. o + f] (f - b);
+  upper8 g.dir.slot.[s].slot o b f x
 
 (* The directory and every present segment are live blocks of m, the segments distinct and apart from the directory. *)
 let spec owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : rows t r) (m : a) : bool @opaque =
