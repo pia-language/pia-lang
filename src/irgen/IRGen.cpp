@@ -1706,10 +1706,14 @@ class Gen {
   }
 
   // The family's invariant at one instance: its uses, at the family's own
-  // parameters, name that instance's buffer.
+  // parameters, name that instance's buffer. It lands in the contract and
+  // the body of every function that holds the instance, in the module and
+  // in its importers, so the names it binds are renamed apart from that
+  // function's locals (#1306).
   syntax::NodePtr instanceInvariant(const sema::StaticFamily &f,
                                     const std::string &key) {
     syntax::NodePtr p = syntax::clone(*f.invariant);
+    syntax::renameBindersApart(*p, "inv");
     std::function<void(syntax::NodePtr &)> go = [&](syntax::NodePtr &n) {
       if (n->kind == NodeKind::Name && n->flags == sema::kStaticRefFlag &&
           n->text == f.name) {
