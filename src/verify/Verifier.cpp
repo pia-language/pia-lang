@@ -1612,7 +1612,11 @@ public:
       child = p;
     }
     refreshChildren(root, Value());
+    // A write that does not say where it fell leaves a byte buffer's faces,
+    // or a face's bytes, unknown (ADR 0130); stores and calls say where.
+    if (!preciseWrite_) forgetFacesOf(root);
   }
+  bool preciseWrite_ = false;
 
   // The slices loaded from the buffer of slices `p`, but `except`, read
   // again from its contents.
@@ -1637,6 +1641,158 @@ public:
     if (innerLengths_.count(root))
       innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
   }
+
+  // Typed faces (ADR 0130). A `cast` view of a byte buffer `m` reads the
+  // face of its element type: one array per (m, t), indexed by byte
+  // position, shared by every view of that type, so a second cast of
+  // unchanged bytes reads what the first wrote. The face stands in for
+  // the views as their root: `faceKey` is a placeholder value that only
+  // keys `arrays_`, never an operand.
+  struct Face {
+    Value bytes;    // the byte buffer, a root
+    unsigned size;  // the element's bytes: 1, 2, 4 or 8
+  };
+  mlir::Block faceKeys_;
+  std::map<std::pair<const void *, const void *>, Value> faceKeyOf_;
+  llvm::DenseMap<Value, Face> faces_;
+  llvm::DenseMap<Value, llvm::SmallVector<Value, 2>> facesOfBytes_;
+  llvm::DenseMap<Value, Value> align_;  // a byte buffer's address mod 8
+
+  // The slice a `cast` view was made from: genCast marks the view
+  // `pia.within` and builds its address from the slice's.
+  static Value castSource(Value v) {
+    auto view = v.getDefiningOp<ViewOp>();
+    if (!view || !view->hasAttr("pia.within")) return {};
+    auto from = view.getAddress().getDefiningOp<FromIndexOp>();
+    auto at = from ? from.getInput().getDefiningOp<AddressOp>() : AddressOp();
+    return at ? at.getSlice() : Value();
+  }
+
+  // The face a view reads, or null. Only a view of plain elements of a
+  // byte buffer has one: a view filled with a default (bool, a ranged
+  // integer) or of leases, and one of a buffer of wider elements, stays a
+  // buffer of its own, which writes on either side forget.
+  Value faceKey(Value view) {
+    auto v = view.getDefiningOp<ViewOp>();
+    if (!v || v->hasAttr("pia.fill") || holdsSlices(v.getType())) return {};
+    Value src = castSource(view);
+    if (!src) return {};
+    Value bytes = rootBuffer(src);
+    if (bytes.getDefiningOp<ViewOp>()) return {};
+    auto bs = mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(bytes.getType()));
+    auto vs = mlir::dyn_cast_or_null<mlir::smt::ArrayType>(sortOf(v.getType()));
+    if (!bs || !vs) return {};
+    auto b8 = mlir::dyn_cast<mlir::smt::BitVectorType>(bs.getRangeType());
+    auto e = mlir::dyn_cast<mlir::smt::BitVectorType>(vs.getRangeType());
+    if (!b8 || b8.getWidth() != 8 || !e) return {};
+    unsigned size = e.getWidth() / 8;
+    if (size != 1 && size != 2 && size != 4 && size != 8) return {};
+    Type elem = mlir::cast<SliceType>(v.getType()).getElementType();
+    auto k = std::make_pair(bytes.getAsOpaquePointer(), elem.getAsOpaquePointer());
+    auto it = faceKeyOf_.find(k);
+    if (it != faceKeyOf_.end()) return it->second;
+    OpBuilder ob(ctx_);
+    ob.setInsertionPointToEnd(&faceKeys_);
+#if LLVM_VERSION_MAJOR >= 21
+    Value key = mlir::UnrealizedConversionCastOp::create(
+                    ob, view.getLoc(), mlir::TypeRange{v.getType()},
+                    mlir::ValueRange{})
+                    .getResult(0);
+#else
+    Value key = ob.create<mlir::UnrealizedConversionCastOp>(
+                      view.getLoc(), mlir::TypeRange{v.getType()},
+                      mlir::ValueRange{})
+                    .getResult(0);
+#endif
+    faceKeyOf_[k] = key;
+    faces_[key] = {bytes, size};
+    facesOfBytes_[bytes].push_back(key);
+    return key;
+  }
+
+  // The root whose array holds a buffer's elements: rootBuffer, or the
+  // face a cast view reads.
+  Value rootOf(Value buffer) {
+    Value r = rootBuffer(buffer);
+    if (Value key = faceKey(r)) return key;
+    return r;
+  }
+
+  // How far apart a buffer's elements are in its root: a face's element
+  // size, else 1.
+  unsigned strideOf(Value buffer) {
+    auto it = faces_.find(rootOf(buffer));
+    return it == faces_.end() ? 1 : it->second.size;
+  }
+
+  // A byte buffer's address modulo 8: the cast's run-time check gives a
+  // non-empty view only on aligned bytes, so two views of one face start
+  // a whole number of elements apart and never overlap in part.
+  Value alignOf(Value bytes) {
+    Value &a = align_[bytes];
+    if (!a) a = declare(bvType(), "", false);
+    return a;
+  }
+
+  // `at`, rounded down to an element of a face of `size`-byte elements.
+  Value faceElementAt(Value bytes, unsigned size, Value at) {
+    if (size == 1) return at;
+    Value mis = bvBin("and", bvBin("add", alignOf(bytes), at), bv(size - 1));
+    return bvBin("sub", at, mis);
+  }
+
+  void forgetCell(Value root, Value at) {
+    Value arr = arrays_.lookup(root);
+    if (!arr) return;
+    auto t = mlir::cast<mlir::smt::ArrayType>(arr.getType());
+    arrays_[root] = create<mlir::smt::ArrayStoreOp>(
+        t, arr, at, declare(t.getRangeType(), "", false));
+  }
+
+  // An element of `size` bytes at byte `at` of `bytes` was just written
+  // through `written` (a face, or the bytes themselves): what the bytes and
+  // every other face held there is unknown now.
+  void forgetOverlap(Value bytes, Value written, Value at, unsigned size) {
+    if (written != bytes)
+      for (unsigned j = 0; j < size; ++j)
+        forgetCell(bytes, bvBin("add", at, bv(j)));
+    for (Value key : facesOfBytes_.lookup(bytes)) {
+      if (key == written || !arrays_.count(key)) continue;
+      unsigned k = faces_[key].size;
+      Value first = faceElementAt(bytes, k, at);
+      for (unsigned j = 0; j * k < size || j == 0; ++j)
+        forgetCell(key, bvBin("add", first, bv(j * k)));
+    }
+  }
+
+  // The bytes [lo, lo + n) of `bytes` were written through `written`, a
+  // face or the bytes: every other one is unknown over them.
+  void forgetOverlapRange(Value bytes, Value written, Value lo, Value n) {
+    if (written != bytes && arrays_.count(bytes))
+      arrays_[bytes] = writtenThrough(arrays_[bytes], lo, n);
+    for (Value key : facesOfBytes_.lookup(bytes)) {
+      if (key == written || !arrays_.count(key)) continue;
+      unsigned k = faces_[key].size;
+      arrays_[key] = writtenThrough(arrays_[key], bvBin("sub", lo, bv(k - 1)),
+                                    bvBin("add", n, bv(k - 1)));
+    }
+  }
+
+  // `root` changed in a way that does not say where: a byte buffer's faces,
+  // or a face's bytes and sibling faces, are unknown.
+  void forgetFacesOf(Value root) {
+    if (forgettingFaces_) return;
+    forgettingFaces_ = true;
+    Value bytes = root;
+    if (auto it = faces_.find(root); it != faces_.end()) bytes = it->second.bytes;
+    if (bytes != root && arrays_.count(bytes))
+      arrays_[bytes] = declare(arrays_[bytes].getType(), "", false);
+    for (Value key : facesOfBytes_.lookup(bytes))
+      if (key != root && arrays_.count(key))
+        arrays_[key] = declare(arrays_[key].getType(), "", false);
+    forgettingFaces_ = false;
+  }
+  bool forgettingFaces_ = false;
 
   // Zero of an element's sort: a spec array may hold `int` or `bool` (ADR
   // 0058), and a float array holds bit patterns of the float's width, whose
@@ -1697,7 +1853,7 @@ public:
 
   // `heldOf` as a callee sees it, through a view.
   Value calleeHeld(Value actual) {
-    heldOf(rootBuffer(actual));
+    heldOf(rootOf(actual));
     return calleeInner(actual);
   }
 
@@ -1710,7 +1866,7 @@ public:
       if (!callee.isExternal())
         callee.walk([&](MovedOp m) {
           if (auto a = mlir::dyn_cast<mlir::BlockArgument>(
-                  rootBuffer(m.getBuffer()));
+                  rootOf(m.getBuffer()));
               a && a.getOwner() == &callee.getBody().front())
             tests[a.getArgNumber()] = true;
         });
@@ -2244,12 +2400,12 @@ public:
       // At the start of a spread's iteration: the cells it owns hold what
       // they held before the loop.
       using P = mlir::smt::BVCmpPredicate;
-      Value root = rootBuffer(h.getBuffer());
+      Value root = rootOf(h.getBuffer());
       Value cur = arrays_.lookup(root), before = spreadBefore_.lookup(root);
       Value len = lengths_.lookup(root);
       Value iv = term(h.getIv());
       Value owner =
-          h.getOwner() ? arrays_.lookup(rootBuffer(h.getOwner())) : Value();
+          h.getOwner() ? arrays_.lookup(rootOf(h.getOwner())) : Value();
       if (!cur || !before || !len || !iv || (h.getOwner() && !owner))
         return true;
       auto at = mlir::cast<mlir::smt::ArrayType>(cur.getType());
@@ -2278,7 +2434,13 @@ public:
       // A loan whose lender a `@keeps` call may have written: its storage
       // is kept, so its length stands, but every element is unknown (ADR
       // 0103, step 2).
-      Value root = rootBuffer(h.getBuffer());
+      Value root = rootOf(h.getBuffer());
+      // A lender written through a view of one of its faces: the store or
+      // call already forgot exactly what overlaps (ADR 0130).
+      if (Value by = h.getOwner()) {
+        auto f = faces_.find(rootOf(by));
+        if (f != faces_.end() && f->second.bytes == root) return true;
+      }
       if (arrays_.count(root))
         havocArray(root);
       return true;
@@ -2288,7 +2450,7 @@ public:
       // After a for loop placed on the GPU: every cell of a buffer it
       // writes is unknown unless the run succeeded, `iv` (ADR 0068,
       // section 5).
-      Value root = rootBuffer(h.getBuffer());
+      Value root = rootOf(h.getBuffer());
       Value old = arrays_.lookup(root);
       Value ok = term(h.getIv());
       if (!old || !ok) {
@@ -2304,11 +2466,11 @@ public:
       // unknown values (ADR 0060): forall c, if the iteration owns c,
       // the new contents at c are the old.
       using P = mlir::smt::BVCmpPredicate;
-      Value root = rootBuffer(h.getBuffer());
+      Value root = rootOf(h.getBuffer());
       Value old = arrays_.lookup(root), len = lengths_.lookup(root);
       Value iv = term(h.getIv());
       Value owner =
-          h.getOwner() ? arrays_.lookup(rootBuffer(h.getOwner())) : Value();
+          h.getOwner() ? arrays_.lookup(rootOf(h.getOwner())) : Value();
       if (!old || !len || !iv || (h.getOwner() && !owner)) {
         havocArray(root); // every cell unknown: sound, and stronger
         return true;
@@ -2373,18 +2535,21 @@ public:
 
     // A copy makes dst's elements src's: arrays are values.
     if (auto copy = mlir::dyn_cast<CopyOp>(op)) {
-      Value root = rootBuffer(copy.getDst());
+      Value root = rootOf(copy.getDst());
       if (chosen_.contains(root)) {
         refuseChosenWrite(op);
         return true;
       }
-      Value src = arrays_.lookup(rootBuffer(copy.getSrc()));
+      Value src = arrays_.lookup(rootOf(copy.getSrc()));
+      // A face's array is indexed by byte, not by element (ADR 0130).
+      if (faces_.count(root) || faces_.count(rootOf(copy.getSrc())))
+        src = Value();
       if (src && arrays_.count(root)) setArray(root, src);
       else if (arrays_.count(root)) havocArray(root);
       // A buffer of slices copies its elements' lengths with their
       // contents (ADR 0048), or, if they are not known, has any.
       if (Value inner = innerLengths_.lookup(root)) {
-        Value from = innerLengths_.lookup(rootBuffer(copy.getSrc()));
+        Value from = innerLengths_.lookup(rootOf(copy.getSrc()));
         innerLengths_[root] =
             src && from ? from : declare(inner.getType(), "", false);
       }
@@ -2393,7 +2558,7 @@ public:
     if (auto store = mlir::dyn_cast<StoreOp>(op)) {
       Value idx = term(store.getIndex());
       Value len = lengths_.lookup(store.getBuffer());
-      Value root = rootBuffer(store.getBuffer());
+      Value root = rootOf(store.getBuffer());
       if (chosen_.contains(root)) {
         refuseChosenWrite(op);
         return true;
@@ -2464,7 +2629,19 @@ public:
         Value stored =
             create<mlir::smt::ArrayStoreOp>(arr.getType(), arr, at, v);
         derived_[stored] = {arr, at, Value(), Value()};
+        // A store to bytes, or through a face, says which bytes it wrote:
+        // only what overlaps them is forgotten (ADR 0130).
+        Value bytes = root;
+        unsigned size = 1;
+        if (auto f = faces_.find(root); f != faces_.end()) {
+          bytes = f->second.bytes;
+          size = f->second.size;
+        }
+        bool faced = bytes != root || facesOfBytes_.count(root);
+        preciseWrite_ = faced;
         setArray(root, stored);
+        preciseWrite_ = false;
+        if (faced) forgetOverlap(bytes, root, at, size);
       }
       return true;
     }
@@ -2576,7 +2753,7 @@ public:
       // memory on entry, with its length, which a slice keeps.
       if (mlir::isa<SliceType, ArrayType>(old.getType())) {
         Value inner = old.getValue();
-        if (inner == rootBuffer(inner))
+        if (inner == rootOf(inner))
           if (Value arr = entryArrays_.lookup(inner)) {
             arrays_[old.getResult()] = arr;
             if (Value len = lengths_.lookup(inner))
@@ -2672,7 +2849,7 @@ public:
       }
       if (auto ld = mlir::dyn_cast<LoadOp>(op); ld && recFacts_)
         if (auto ct = mlir::dyn_cast<RecType>(ld.getType())) {
-          Value root = rootBuffer(ld.getBuffer());
+          Value root = rootOf(ld.getBuffer());
           auto it = recHolder_.find(root);
           Value at = elementIndex(ld.getBuffer(), operands[1], views_);
           Value len = lengths_.lookup(root);
@@ -2864,13 +3041,17 @@ public:
 
   // Where element `i` of `buffer` lives in its root buffer: `i` itself, or
   // the slice's offset plus `i`. Null when a slice's offset is unknown.
+  // A view of a face (ADR 0130) has its byte offset in `views` and its
+  // elements `size` bytes apart there.
   Value elementIndex(Value buffer, Value i, llvm::DenseMap<Value, Value> &views) {
     if (!i) return Value();
-    if (!buffer.getDefiningOp<SliceOp>()) return i;
+    bool faced = faceKey(buffer) != Value();
+    if (!faced && !buffer.getDefiningOp<SliceOp>()) return i;
     Value off = views.lookup(buffer);
     if (!off) off = views_.lookup(buffer);
     if (!off) return Value();
-    return bvBin("add", off, i);
+    unsigned k = strideOf(buffer);
+    return bvBin("add", off, k == 1 ? i : bvBin("mul", i, bv(k)));
   }
 
   // `forall i. 0 <= i < len ==> f(i)`.
@@ -2943,6 +3124,7 @@ public:
     Value root, off, len, array;
     Operation *call; // the call it was made for, if any
     bool spec;       // made for a contract or a spec function
+    unsigned stride; // a face's element size (ADR 0130), else 1
   };
   std::vector<View> viewArrays_;
   // The call whose arguments are being made, and whether it is in a
@@ -2950,14 +3132,15 @@ public:
   Operation *viewCall_ = nullptr;
   bool viewSpec_ = false;
 
-  Value viewArray(Value root, Value off, Value len, bool reuse = false) {
+  Value viewArray(Value root, Value off, Value len, bool reuse = false,
+                  unsigned stride = 1) {
     using P = mlir::smt::BVCmpPredicate;
     // A view from 0 reads what its root does at each index below its
     // length, and nothing else is read through it: it is the root. So
     // `xs.[0 .. n]`, as an array is passed where a slice is wanted, is
     // the same term in code and in a contract, and needs no fact, which a
     // quantifier could not hold.
-    if (isZeroBV(off))
+    if (isZeroBV(off) && stride == 1)
       return root;
     // A spec function applied to a view, `sum_r (w.[k .. k + n]) n` in a
     // contract, and a call passed the same view share one array, as do a
@@ -2971,7 +3154,7 @@ public:
     for (const View &m : viewArrays_)
       if ((spec || m.spec || (viewCall_ && m.call == viewCall_)) &&
           encloses(m.block, block) && sameTerm(m.root, root) &&
-          sameTerm(m.off, off) && sameTerm(m.len, len))
+          sameTerm(m.off, off) && sameTerm(m.len, len) && m.stride == stride)
         return m.array;
     Value v = declare(root.getType(), "", false);
     Type elem = mlir::cast<mlir::smt::ArrayType>(root.getType()).getRangeType();
@@ -2979,10 +3162,12 @@ public:
       Value inside = andOf(cmp(P::sge, i, bv(0)), cmp(P::slt, i, len));
       Value same = eq(create<mlir::smt::ArraySelectOp>(elem, v, i),
                       create<mlir::smt::ArraySelectOp>(
-                          elem, root, bvBin("add", off, i)));
+                          elem, root,
+                          bvBin("add", off,
+                                stride == 1 ? i : bvBin("mul", i, bv(stride)))));
       return implies(inside, same);
     }));
-    viewArrays_.push_back({block, root, off, len, v, viewCall_, spec});
+    viewArrays_.push_back({block, root, off, len, v, viewCall_, spec, stride});
     return v;
   }
 
@@ -3846,7 +4031,7 @@ public:
           continue;
         }
         // A view of a buffer has no contents of its own to hold.
-        if (rootBuffer(operand) != operand) return false;
+        if (rootOf(operand) != operand) return false;
         Value arr = arrays.lookup(operand), len = lengths.lookup(operand);
         if (!arr || !len) return false;
         args.push_back(arr);
@@ -3990,7 +4175,7 @@ public:
     // `moved xs.[i]` (#1227): the slot's state, which the walk makes when
     // it is first asked for.
     if (auto m = mlir::dyn_cast<MovedOp>(op)) {
-      Value root = rootBuffer(m.getBuffer());
+      Value root = rootOf(m.getBuffer());
       Value at = elementIndex(m.getBuffer(), in[1], views);
       Value held = inner ? inner->lookup(root) : Value();
       if (!held && &arrays == &arrays_)
@@ -4015,7 +4200,7 @@ public:
       return true;
     }
     if (auto ld = mlir::dyn_cast<LoadOp>(op)) {
-      Value root = rootBuffer(ld.getBuffer());
+      Value root = rootOf(ld.getBuffer());
       Value arr = arrays.lookup(root);
       Value at = elementIndex(ld.getBuffer(), in[1], views);
       Type sort = sortOf(ld.getType());
@@ -4087,6 +4272,28 @@ public:
     if (auto v = mlir::dyn_cast<ViewOp>(op)) {
       Type sort = sortOf(v.getType());
       if (!sort || !in[1]) return false;
+      // A cast view of bytes reads its type's face from the view's first
+      // byte (ADR 0130): only a non-empty view, which the cast's run-time
+      // check gives only on aligned bytes, has elements to read.
+      if (Value key = faceKey(v.getResult())) {
+        const Face &f = faces_[key];
+        Value src = castSource(v.getResult());
+        Value off = elementIndex(src, bv(0), views);
+        if (!off) return false;
+        if (!arrays.count(key)) arrays[key] = declare(sort, "", false);
+        views[v.getResult()] = off;
+        Value got = declare(bvType(), "", false);
+        assertTerm(orOf(eq(got, in[1]), eq(got, bv(0))));
+        lengths[v.getResult()] = got;
+        if (f.size > 1)
+          assertTerm(implies(
+              notOf(eq(got, bv(0))),
+              eq(bvBin("and", bvBin("add", alignOf(f.bytes), off),
+                       bv(f.size - 1)),
+                 bv(0))));
+        out.push_back(bv(0));  // a placeholder: buffers are not terms
+        return true;
+      }
       arrays[v.getResult()] = declare(sort, "", false);
       lengths[v.getResult()] = in[1];
       // A foreign `@length(n)` result: `n` elements, or none when C failed.
@@ -4401,8 +4608,8 @@ public:
           // when either branch knows (#1227).
           Value ty = ifOp.thenYield().getOperand(i);
           Value ey = ifOp.elseYield().getOperand(i);
-          if (innerLengths_.count(rootBuffer(ty)) ||
-              innerLengths_.count(rootBuffer(ey)))
+          if (innerLengths_.count(rootOf(ty)) ||
+              innerLengths_.count(rootOf(ey)))
             innerLengths_[r] = ite(c, calleeHeld(ty), calleeHeld(ey));
         }
         chosen_.insert(r);
@@ -4521,18 +4728,25 @@ public:
     llvm::SetVector<Value> out;
     loop->walk([&](Operation *op) {
       if (auto st = mlir::dyn_cast<StoreOp>(op))
-        out.insert(rootBuffer(st.getBuffer()));
+        out.insert(rootOf(st.getBuffer()));
       if (auto cp = mlir::dyn_cast<CopyOp>(op))
-        out.insert(rootBuffer(cp.getDst()));
+        out.insert(rootOf(cp.getDst()));
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
         for (unsigned i = 0; i < call.getNumOperands(); ++i)
-          if (callWrites(call, i)) out.insert(rootBuffer(call.getOperand(i)));
+          if (callWrites(call, i)) out.insert(rootOf(call.getOperand(i)));
       // A collective in a loop of a spread's body lets the other
       // iterations' writes in (ADR 0086), so the loop changes the buffer.
       if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
           h && !h->hasAttr("pia.from_start"))
-        out.insert(rootBuffer(h.getBuffer()));
+        out.insert(rootOf(h.getBuffer()));
     });
+    // A write to bytes or through a face writes the others too (ADR 0130).
+    for (Value b : llvm::SmallVector<Value>(out.begin(), out.end())) {
+      Value bytes = b;
+      if (auto f = faces_.find(b); f != faces_.end()) bytes = f->second.bytes;
+      out.insert(bytes);
+      for (Value key : facesOfBytes_.lookup(bytes)) out.insert(key);
+    }
     llvm::SmallVector<Value> tracked;
     for (Value b : out)
       if (arrays_.count(b)) tracked.push_back(b);
@@ -4719,11 +4933,11 @@ public:
       auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
       if (!h || !h->hasAttr("pia.from_start"))
         continue;
-      Value root = rootBuffer(h.getBuffer());
+      Value root = rootOf(h.getBuffer());
       Value cur = arrays_.lookup(root), old = before.lookup(root);
       Value len = lengths_.lookup(root);
       Value owner =
-          h.getOwner() ? arrays_.lookup(rootBuffer(h.getOwner())) : Value();
+          h.getOwner() ? arrays_.lookup(rootOf(h.getOwner())) : Value();
       if (!cur || !old || !len || (h.getOwner() && !owner))
         continue;
       auto at = mlir::cast<mlir::smt::ArrayType>(cur.getType());
@@ -5217,18 +5431,18 @@ public:
   // The array a callee sees for a buffer argument: the root's own array, or
   // for a slice a fresh array of its elements.
   Value calleeArray(Value actual) {
-    Value root = rootBuffer(actual);
+    Value root = rootOf(actual);
     Value arr = arrays_.lookup(root);
     if (!arr || actual == root) return arr;
     Value off = views_.lookup(actual), len = lengths_.lookup(actual);
     if (!off || !len) return declare(arr.getType(), "", false);
-    return viewArray(arr, off, len);
+    return viewArray(arr, off, len, false, strideOf(actual));
   }
 
   // The element lengths a callee sees for a buffer of slices (ADR 0048):
   // the root's own, or for a view of it, those of the elements it views.
   Value calleeInner(Value actual) {
-    Value root = rootBuffer(actual);
+    Value root = rootOf(actual);
     Value lens = innerLengths_.lookup(root);
     if (!lens || actual == root) return lens;
     Value off = views_.lookup(actual), len = lengths_.lookup(actual);
@@ -5480,13 +5694,25 @@ public:
       bindPureCall(callee, pre, results, guard);
     }
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
-      Value actual = call.getOperand(i), root = rootBuffer(actual);
+      Value actual = call.getOperand(i), root = rootOf(actual);
       if (callWrites(call, i) && chosen_.contains(root)) refuseChosenWrite(call);
       if (!callWrites(call, i) || !arrays_.count(root)) continue;
       Value before = arrays_[root];
       Value off = views_.lookup(actual), len = lengths_.lookup(actual);
       if (actual != root && off && len) {
+        // Through a face, or into bytes that have faces, only what overlaps
+        // the bytes written is forgotten (ADR 0130).
+        Value bytes = root;
+        if (auto f = faces_.find(root); f != faces_.end()) {
+          bytes = f->second.bytes;
+          unsigned k = f->second.size;
+          if (k > 1) len = bvBin("mul", len, bv(k));
+        }
+        bool faced = bytes != root || facesOfBytes_.count(root);
+        preciseWrite_ = faced;
         setArray(root, writtenThrough(arrays_[root], off, len));
+        preciseWrite_ = false;
+        if (faced) forgetOverlapRange(bytes, root, off, len);
         if (innerLengths_.count(root))
           innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
       } else {
@@ -6313,7 +6539,7 @@ public:
     // `old xs` passed to a spec function: xs as it was on entry, with its
     // length, which a slice keeps (ADR 0044, `permutation xs (old xs)`).
     if (auto o = actual.getDefiningOp<contract::OldOp>();
-        o && d.oldArrays && o.getValue() == rootBuffer(o.getValue())) {
+        o && d.oldArrays && o.getValue() == rootOf(o.getValue())) {
       Value inner = o.getValue();
       Value arr = d.oldArrays->lookup(inner);
       Value len = d.lengths.lookup(inner);
@@ -6322,7 +6548,7 @@ public:
       return {arr, len};
     }
     (void)demand(actual, d); // a view records its offset and length
-    Value root = rootBuffer(actual);
+    Value root = rootOf(actual);
     Value arr = d.arrays.lookup(root);
     Value len = d.lengths.lookup(actual);
     if (!len)
@@ -6335,9 +6561,10 @@ public:
         off = views_.lookup(actual);
       // A view needs a fact about a fresh array, which a quantifier cannot
       // hold, unless it starts at 0 and is its root.
-      if (!off || (quantifierDepth_ > 0 && !isZeroBV(off)))
+      unsigned k = strideOf(actual);
+      if (!off || (quantifierDepth_ > 0 && (!isZeroBV(off) || k != 1)))
         return {};
-      arr = viewArray(arr, off, len, /*reuse=*/true);
+      arr = viewArray(arr, off, len, /*reuse=*/true, k);
     }
     return {arr, len};
   }
@@ -6368,7 +6595,7 @@ public:
         // unknown: `used (old g) z` after a call writing g did not meet
         // the callee's frame `old (used g z)` (#1130).
         if (auto o = actual.getDefiningOp<contract::OldOp>();
-            o && d.oldArrays && o.getValue() == rootBuffer(o.getValue())) {
+            o && d.oldArrays && o.getValue() == rootOf(o.getValue())) {
           if (holdsSlices(actual.getType())) {
             Value lens = d.oldInner ? d.oldInner->lookup(o.getValue())
                                     : entryInner_.lookup(o.getValue());
@@ -6378,7 +6605,7 @@ public:
           }
           continue;
         }
-        Value root = rootBuffer(actual);
+        Value root = rootOf(actual);
         if (holdsSlices(actual.getType())) {
           Value lens = d.inner.lookup(root);
           if (!lens) lens = innerLengths_.lookup(root);

@@ -17569,7 +17569,7 @@ class Gen {
   }
 
   void forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
-                     Value except = Value()) {
+                     Value except = Value(), Value by = Value()) {
     if (!v || !t)
       return;
     if (auto st = mlir::dyn_cast<SliceType>(t)) {
@@ -17577,7 +17577,15 @@ class Gen {
         return;
       if (except && sameStorage(fieldSource(bufferOf(v)), except))
         return;
-      auto h = create<contract::HavocOthersOp>(l, v, v, Value());
+      // The buffer written through, when it is a plain slice: a write
+      // through a cast view's face says itself which bytes it wrote (ADR
+      // 0130).
+      Value through;
+      if (by)
+        if (auto bt = mlir::dyn_cast<SliceType>(by.getType()))
+          if (mlir::isa<IntType, mlir::FloatType>(bt.getElementType()))
+            through = by;
+      auto h = create<contract::HavocOthersOp>(l, v, v, through);
       h->setAttr("pia.lent", b_.getUnitAttr());
       return;
     }
@@ -17589,7 +17597,7 @@ class Gen {
       if (rt.isSpecField(j) || !holdsSlice(ft))
         continue;
       forgetBuffers(l, create<FieldOp>(l, ft, v, name).getResult(), ft, elem,
-                    except);
+                    except, by);
     }
   }
 
@@ -17647,7 +17655,8 @@ class Gen {
       // A plain slice may be viewed as another type (`cast`), so all of
       // it is forgotten, not only buffers of the written element type.
       forgetBuffers(loc(at), x->value, x->type,
-                    mlir::isa<SliceType>(x->type) ? Type() : elem, self);
+                    mlir::isa<SliceType>(x->type) ? Type() : elem, self,
+                    buffer);
       work.insert(work.end(), x->lenders.begin(), x->lenders.end());
     }
     return true;
