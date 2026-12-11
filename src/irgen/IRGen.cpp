@@ -7562,8 +7562,11 @@ class Gen {
 
   // Whether a value of type `t` is, or holds, a buffer that a call
   // passes by reference.
+  // A spec field is not one: codegen erases it, so a ghost `[u16]` in a
+  // record holds no storage a call could write (#1238).
   bool holdsBuffer(Type t) {
-    return t && (mlir::isa<ArrayType, SliceType>(t) || mayBorrow(t));
+    return t && (mlir::isa<ArrayType, SliceType>(t) ||
+                 mayBorrow(t, 0, /*inCode=*/true));
   }
 
   // The local or parameter an argument names, through fields and
@@ -17155,16 +17158,19 @@ class Gen {
   // Whether a value of type `t` can hold a borrow: it is, or holds, a type
   // that some call's result borrows, such as the `[u8]` of `result
   // (borrowed(m) [u8]) e`. So the error of that result, a copy of a
-  // field, or a length borrows nothing.
-  bool mayBorrow(Type t, unsigned depth = 0) {
+  // field, or a length borrows nothing. With `inCode`, only what code
+  // keeps counts: a record's spec fields are erased with it.
+  bool mayBorrow(Type t, unsigned depth = 0, bool inCode = false) {
     if (!t || copied(t) || depth > 8) return false;
     if (lentTypes_.count(t.getAsOpaquePointer())) return true;
     if (auto rt = mlir::dyn_cast<RecordType>(t)) {
       if (holdsRegionField(rt)) return true;
-      for (Type f : rt.getFieldTypes())
-        if (mayBorrow(f, depth + 1)) return true;
+      for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+        if (!(inCode && rt.isSpecField(i)) && mayBorrow(f, depth + 1, inCode))
+          return true;
     }
-    if (Type e = elementType(t)) return mayBorrow(e, depth + 1);
+    if (Type e = elementType(t))
+      return mayBorrow(e, depth + 1, inCode);
     return false;
   }
 
