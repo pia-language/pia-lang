@@ -216,6 +216,12 @@ NodePtr makeNode(NodeKind kind, SourceLoc loc, std::string text = "");
 // A deep copy of `node`.
 NodePtr clone(const Node &node);
 
+// Renames the names `root` binds itself (match patterns, quantifier
+// binders, `let ... in`) to `name#tag`, and their uses with them, so the
+// expression can be copied into a function whose own locals may share
+// those names (#1306). A name with a `#` is always fresh (ADR 0022).
+void renameBindersApart(Node &root, const std::string &tag);
+
 // Whether a top-level `let` defines a concept (ADR 0034):
 // `let meta C (t : type) : concept = sig ... end`.
 bool isConceptItem(const Node &item);
