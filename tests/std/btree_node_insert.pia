@@ -28,7 +28,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 1851 proved, 0 failed, 0 skipped
+// CHECK: 1856 proved, 0 failed, 0 skipped
 *)
 
 (* The insert keeps the pools' invariant and the tree's whatever happens,
