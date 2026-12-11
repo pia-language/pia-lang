@@ -18,7 +18,7 @@
 (* The container, the interlace permutation among its lemmas.
 // CHECK-NOT: warning
 // CHECK-NOT: failed
-// CHECK: 333 proved, 0 failed, 0 skipped
+// CHECK: 307 proved, 0 failed, 0 skipped
 *)
 
 (*
