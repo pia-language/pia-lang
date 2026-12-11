@@ -7388,8 +7388,8 @@ std::string nameAxioms(const std::string &smtlib,
 // and listing them buried the value that breaks a claim under thousands
 // of zeros and fresh ids (#1264). The goal's own assertion shows every
 // field it names, and a parameter that is not a field is always shown.
-static void foldOpaqueFields(mlir::Block &block, mlir::smt::AssertOp goal,
-                             std::vector<Encoder::Decl> &decls) {
+void foldOpaqueFields(mlir::Block &block, mlir::smt::AssertOp goal,
+                      std::vector<Encoder::Decl> &decls) {
   constexpr size_t kShownFields = 16;
   size_t fields = llvm::count_if(decls, [](const Encoder::Decl &d) {
     return d.display.find('.') != std::string::npos;
