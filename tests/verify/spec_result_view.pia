@@ -1,0 +1,32 @@
+(* A callee's postcondition about `result` through a spec function, where
+   `result` holds a view of an argument (`v = z`), holds at the call: the
+   caller's `result` is the call's own array, not the callee's view of its
+   argument, whose offset the caller never learns, so the fact used to be
+   dropped (#1290). A goal the contract does not give still fails.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let orows = let (t : type) => type { g : bool; spec v : [t] }
+
+let spec some (t : type) (o : orows t) : bool = o.g
+
+let spec wide (t : type) (o : orows t) : bool = len o.v = 16
+
+let none (t : type) (z : [t; 16]) : orows t
+  ensures some result = false && wide result
+= { g = false; v = z }
+
+let f (u : u8) (z : [u32; 16]) : orows u32
+  ensures some result = false
+  ensures wide result
+= none z
+
+let g (u : u8) (z : [u64; 16]) : orows u64
+  ensures some result
+= none z
+
+(*
+// CHECK: spec_result_view.pia:19:3: proved: the postcondition holds
+// CHECK: spec_result_view.pia:20:3: proved: the postcondition holds
+// CHECK: spec_result_view.pia:24:3: failed: the postcondition holds
+// CHECK: 1 failed
+*)

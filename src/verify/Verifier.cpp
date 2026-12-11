@@ -6865,6 +6865,12 @@ public:
         len = lengths_.lookup(inner);
       return {arr, len};
     }
+    // A view the callee returns, seen from its caller: `result` is the
+    // call's own array, not the view of the callee's argument the body
+    // made it from, whose offset the caller never learns (#1290).
+    if (Value arr = d.arrays.lookup(actual))
+      if (Value len = d.lengths.lookup(actual))
+        return {arr, len};
     (void)demand(actual, d); // a view records its offset and length
     Value root = rootOf(actual);
     Value arr = d.arrays.lookup(root);
