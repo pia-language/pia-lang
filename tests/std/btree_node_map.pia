@@ -41,12 +41,18 @@
 // CHECK: 1558 proved, 0 failed, 0 skipped
 *)
 
-(* The map's writers keep its invariant and say what they do to its keys.
+(* The map's invariant is valid_core, which a keys-only set has too, and
+   has_vals, the value rows; its writers keep both and say what they do to
+   its keys, and get needs both.
+// IFACE: let spec valid :
+// IFACE: let get :
+// IFACE-SAME: requires valid m
 // IFACE: let insert :
-// IFACE: requires valid m
-// IFACE: ensures valid m
+// IFACE: requires valid_core m
+// IFACE: ensures valid_core m
+// IFACE: ensures has_vals m = old (has_vals m)
 // IFACE: let erase :
-// IFACE: ensures valid m && holds m x = false
+// IFACE: ensures valid_core m && holds m x = false
 *)
 
 (* reserve makes the next n inserts infallible: it reserves segments of
@@ -54,6 +60,6 @@
 // IFACE: let reserve :
 // IFACE: ensures (match result with | Ok -> spare m n | Err _ -> true)
 // IFACE: let move :
-// IFACE: requires valid m && valid d && spare d (inside m lo hi)
+// IFACE: requires valid_core m && valid_core d && spare d (inside m lo hi) && has_vals m
 // IFACE: let splice :
 *)
