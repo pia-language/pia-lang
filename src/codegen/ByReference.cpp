@@ -242,6 +242,9 @@ private:
   llvm::SetVector<mlir::Operation *> redundant_;
   llvm::SmallVector<mlir::Operation *> helpers_;
   llvm::DenseSet<mlir::Operation *> alive_;
+  // The stores of each value, so that when a call's result is replaced by
+  // what is loaded after it, its stores name the load (#1313).
+  llvm::DenseMap<Value, llvm::SmallVector<mlir::Operation *>> storesOf_;
   // A loop's value that a slot holds where the loop starts its body or
   // hands it on: read from the slot there instead of carried (#1153).
   struct Reload {
@@ -518,6 +521,23 @@ private:
     auto s = make<mlir::LLVM::StoreOp>(b, loc, m, at(b, loc, root, off),
                                        static_cast<unsigned>(kWord));
     access_[s] = {Access::Store, root, off, *bytesOf(t), v};
+    storesOf_[v].push_back(s);
+  }
+
+  // `from` is replaced by `to` everywhere. A callee's stores at its
+  // returns are made before its own calls are rewritten, so a value it
+  // hands back straight from a call is still that call's result: they now
+  // store `to`, which the analysis must see to drop a store of what the
+  // slot already holds, and the call's result is about to be erased.
+  void replace(Value from, Value to) {
+    if (auto it = storesOf_.find(from); it != storesOf_.end()) {
+      llvm::SmallVector<mlir::Operation *> ops = std::move(it->second);
+      storesOf_.erase(it);
+      for (mlir::Operation *op : ops)
+        access_[op].value = to;
+      llvm::append_range(storesOf_[to], ops);
+    }
+    from.replaceAllUsesWith(to);
   }
 
   Value load(mlir::OpBuilder &b, mlir::Location loc, Value root, int64_t off,
@@ -746,10 +766,10 @@ private:
       access_[next] = {Access::Call, root, base, c.size, Value()};
       b.setInsertionPointAfter(next);
       for (unsigned i = 0; i < c.kept; ++i)
-        call.getResult(i).replaceAllUsesWith(next.getResult(i));
+        replace(call.getResult(i), next.getResult(i));
       for (unsigned k = 0; k < c.threaded.size(); ++k) {
         Value v = load(b, loc, root, base + c.offsets[k], c.types[k]);
-        call.getResult(c.kept + k).replaceAllUsesWith(v);
+        replace(call.getResult(c.kept + k), v);
       }
       call.erase();
     }
