@@ -1,7 +1,8 @@
 (* Runs the default heaps of Pia.Mem.Heap (ADR 0120, section 7), linked by
-   pia_binary: leases of u64 and of u8 from each type's default heap, made
-   by its first take, written, read back and given back, then taken again
-   from the heaps the first takes made. 0 when every step holds, otherwise
+   pia_binary: leases of u64 and of u8 from each type's default heap,
+   through a handle (`share`, which makes the heap the first time),
+   written, read back and given back, then taken again from the heaps the
+   first handles made. 0 when every step holds, otherwise
    the number of the step that did not. *)
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol
@@ -23,26 +24,34 @@ let fill (xs : inout mutable [u64]) (a : int{0..1000}) : u64
 (* n u64s from u64's default heap, filled and given back: 0, or the
    failed step. *)
 let words (n : int{1..4096}) : int{0..2} =
-  let got : result (Pia.Mem.Pool.lease u64 program) Pia.Mem.Alloc.oom = H.take_default n in
-  match got with
+  match H.share<u64> with
   | Err _ -> 1
-  | Ok l ->
-    let c : mutable = l in
-    let s = fill c.slot 7 in
-    let last = c.slot.[n - 1] in
-    H.give_default c;
-    if s = 7 * n && last = 7 then 0 else 2
+  | Ok h ->
+    let g : mutable = h in
+    match H.take g n with
+    | Err _ -> (H.close g; 1)
+    | Ok l ->
+      let c : mutable = l in
+      let s = fill c.slot 7 in
+      let last = c.slot.[n - 1] in
+      H.give g c;
+      H.close g;
+      if s = 7 * n && last = 7 then 0 else 2
 
 (* One byte from u8's own default heap, written and read back. *)
 let byte (v : u8) : int{0..2} =
-  let got : result (Pia.Mem.Pool.lease u8 program) Pia.Mem.Alloc.oom = H.take_default 1 in
-  match got with
+  match H.share<u8> with
   | Err _ -> 1
-  | Ok l ->
-    let c : mutable = l in
-    let seen = put c.slot v in
-    H.give_default c;
-    if seen = v then 0 else 2
+  | Ok h ->
+    let g : mutable = h in
+    match H.take g 1 with
+    | Err _ -> (H.close g; 1)
+    | Ok l ->
+      let c : mutable = l in
+      let seen = put c.slot v in
+      H.give g c;
+      H.close g;
+      if seen = v then 0 else 2
 
 (* Writes v to the first byte and reads it. *)
 let put (xs : inout mutable [u8]) (v : u8) : u8

@@ -106,9 +106,10 @@ pia_library(
     ],
 )
 
-# vec t a r, a growable vector over a Freeing allocator it holds (the
-# default heap's typed), with proved cost bounds: tests/std/mem.pia checks
-# its goals, tests/std/vec_edges.pia imports it and :vec_run runs it.
+# vec t a r, a growable vector over a Freeing allocator it holds (a typed
+# heap, or with `empty` its element type's default heap), with proved cost
+# bounds: tests/std/mem.pia checks its goals, tests/std/vec_edges.pia
+# imports it and :vec_run runs it.
 pia_library(
     name = "vec",
     src = "Vec.pia",
@@ -116,10 +117,13 @@ pia_library(
     deps = [
         ":alloc",
         ":blocks",
+        ":heap",
         ":pool",
         ":release",
+        ":slab",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
     ],
 )
 

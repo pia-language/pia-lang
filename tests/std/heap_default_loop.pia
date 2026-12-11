@@ -1,4 +1,4 @@
-(* A loop that calls a function holding the default heap of u64 keeps the
+(* A loop that calls a function sharing the default heap of u64 keeps the
    static's invariant after each iteration and after the loop, from the
    callee's ensures (#1322). Before the fix, a field slice of the static's
    heap read as its own array in the invariant's `ready`, so both goals
@@ -25,9 +25,16 @@ import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 
 let once (v : u64) : int{0..1} =
-  match Pia.Mem.Heap.take_default<u64> 1 with
+  match Pia.Mem.Heap.share<u64> with
   | Err _ -> 1
-  | Ok b -> (Pia.Mem.Heap.give_default b; 0)
+  | Ok g0 ->
+    let g : mutable = g0 in
+    let r : int{0..1} =
+      match Pia.Mem.Heap.take g 1 with
+      | Err _ -> 1
+      | Ok b -> (Pia.Mem.Heap.give g b; 0)
+    in
+    (Pia.Mem.Heap.close g; r)
 
 let main () : i32 =
   for i in 0..10 do

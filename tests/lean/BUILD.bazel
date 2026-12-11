@@ -103,3 +103,11 @@ lean_check_test(
     name = "tokens_test",
     src = "Tokens.lean",
 )
+
+# Handles on a type's default heap (ADR 0120, section 7): a block the heap
+# lends is in no handle's books, and a booked block is live, the two facts
+# Pia.Mem.Heap's `global` take and give assume.
+lean_check_test(
+    name = "handles_test",
+    src = "Handles.lean",
+)

@@ -479,6 +479,8 @@ interface HashMaps = sig
   let spec holds : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : flat_hash_map k v ka va ga r) -> (x : k) -> bool
   (** An empty map with room for n entries before it grows. *)
   let with_capacity : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (km : moved ka) -> (vm : moved va) -> (gm : moved ga) -> (n : usize) -> result (flat_hash_map k v ka va ga r) Pia.Mem.Alloc.oom
+  (** An empty map on its key, value and tag types' default heaps (ADR 0120, section 7), which this makes if nothing has taken from them yet; OutOfMemory when their pages cannot be mapped. *)
+  let empty : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) -> (v : type where Pia.Mem.Release.Release v program) -> result (flat_hash_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
   (** Ends the map's allocators, which it took by move. *)
   let close_map_allocators : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (a : moved ka) -> (c : moved va) -> (g : moved ga) -> unit
     requires ready a && ready c && ready g
@@ -720,6 +722,8 @@ interface HashMaps = sig
   let spec holds : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : flat_hash_set k ka ga r) -> (x : k) -> bool
   (** An empty set with room for n keys before it grows. *)
   let with_capacity : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (km : moved ka) -> (gm : moved ga) -> (n : usize) -> result (flat_hash_set k ka ga r) Pia.Mem.Alloc.oom
+  (** An empty set on its key and tag types' default heaps (ADR 0120, section 7). *)
+  let empty : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) -> result (flat_hash_set k (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
   (** Ends the set's allocators, which it took by move. *)
   let close_set_allocators : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (a : moved ka) -> (g : moved ga) -> unit
     requires ready a && ready g
@@ -2390,6 +2394,17 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
            kept_empty<k, v> ks.slot vs.slot gs.slot g gs.i;
            Ok { kalloc = a; valloc = c; galloc = g; keys = ks; vals = vs; tags = gs; buckets = b; len = 0 })
 
+(* An empty map on its types' default heaps: a handle on each. *)
+let empty (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) (v : type where Pia.Mem.Release.Release v program) : result (flat_hash_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok m -> valid m && m.len = 0 | Err _ -> true)
+= let km = Pia.Mem.Heap.share<k>? in
+  match Pia.Mem.Heap.share<v> with
+  | Err e -> (Pia.Mem.Heap.close km; Err e)
+  | Ok vm ->
+    match Pia.Mem.Heap.share<u8> with
+    | Err e -> (Pia.Mem.Heap.close km; Pia.Mem.Heap.close vm; Err e)
+    | Ok gm -> with_capacity<k, v> km vm gm 0
+
 (* Ends the map's allocators, which it took by move. *)
 let close_map_allocators (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (a : moved ka) (c : moved va) (g : moved ga) : unit
 = close a; close c; close g
@@ -3383,6 +3398,14 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
          blank_table ks.slot ks.slot gs.slot b;
          keys_empty<k> ks.slot gs.slot g gs.i;
          Ok { kalloc = a; galloc = g; keys = ks; tags = gs; buckets = b; len = 0 })
+
+(* An empty set on its types' default heaps: a handle on each. *)
+let empty (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) : result (flat_hash_set k (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok s -> valid s && s.len = 0 | Err _ -> true)
+= let km = Pia.Mem.Heap.share<k>? in
+  match Pia.Mem.Heap.share<u8> with
+  | Err e -> (Pia.Mem.Heap.close km; Err e)
+  | Ok gm -> with_capacity<k> km gm 0
 
 (* Ends the set's allocators, which it took by move. *)
 let close_set_allocators (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (a : moved ka) (g : moved ga) : unit
