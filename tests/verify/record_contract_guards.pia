@@ -1,0 +1,54 @@
+(* A spec function that returns a record has one result per field once
+   records are scalarised, and its precondition is still checked under the
+   short-circuit guard the call sits behind, as a scalar one's is (#282):
+   the call is read wherever any field it gives is read, so its guard is
+   the disjunction of the guards of the fields read. A field read outside
+   the guard still fails (#1307).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let pair = type { x : u8; y : u8 }
+
+let spec h (n : u8) : pair
+  requires n > 0
+= { x = n; y = n }
+
+let anded (n : u8) : unit
+  requires n > 0 && (h n).y = 2
+= ()
+
+let implied (n : u8) : unit
+  ensures n > 0 ==> (h n).x = n
+= ()
+
+let both_fields (n : u8) : unit
+  ensures n = 0 || (h n).x = (h n).y
+= ()
+
+let spec in_spec (n : u8) : bool = n > 0 && (h n).y = n
+
+let uses_spec (n : u8) : unit
+  ensures in_spec n = (n > 0)
+= ()
+
+let unguarded (n : u8) : unit
+  ensures (h n).x = n || n = 0
+= ()
+
+let spec one_field_unguarded (n : u8) : bool =
+  let p = h n in
+  (n > 0 && p.x = n) || p.y = 0
+
+(*
+// CHECK-DAG: record_contract_guards.pia:16:22: proved: the precondition of 'h' holds
+// CHECK-DAG: record_contract_guards.pia:20:22: proved: the precondition of 'h' holds
+// CHECK-DAG: record_contract_guards.pia:20:3: proved: the postcondition holds
+// CHECK-DAG: record_contract_guards.pia:24:21: proved: the precondition of 'h' holds
+// CHECK-DAG: record_contract_guards.pia:24:31: proved: the precondition of 'h' holds
+// CHECK-DAG: record_contract_guards.pia:24:3: proved: the postcondition holds
+// CHECK-DAG: record_contract_guards.pia:27:46: proved: the precondition of 'h' holds
+// CHECK-DAG: record_contract_guards.pia:30:3: proved: the postcondition holds
+// CHECK-DAG: record_contract_guards.pia:34:12: failed: the precondition of 'h' holds
+// CHECK-DAG: record_contract_guards.pia:34:3: proved: the postcondition holds
+// CHECK-DAG: record_contract_guards.pia:38:11: failed: the precondition of 'h' holds
+// CHECK: 9 proved, 2 failed, 0 skipped
+*)

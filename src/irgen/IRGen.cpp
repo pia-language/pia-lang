@@ -13318,6 +13318,33 @@ class Gen {
     // here as a stand-in, it would shadow that instance and never be code
     // (#815). It is made later as an ordinary instance instead.
     std::vector<std::string> atConcrete;
+    // The ordinary instances made below, at concrete types with parameters
+    // that name a stand-in, belong to the proof as its callees. A dropped
+    // proof takes them with it: the generic is then made at each instance,
+    // which makes its own, and a kept one would call what the drop erased
+    // or what was never made (#1292).
+    std::vector<std::string> ordinary;
+    struct Settle {
+      Gen &gen;
+      const std::vector<std::string> &at, &ordinary;
+      std::set<std::string> &kept;
+      std::vector<std::string> &concrete;
+      bool proved = false;
+      ~Settle() {
+        if (proved) {
+          for (const std::string &k : at) {
+            kept.insert(k);
+            concrete.push_back(k);
+          }
+          return;
+        }
+        for (const std::string &k : ordinary) {
+          kept.erase(k);
+          if (auto f = gen.module_.lookupSymbol<mlir::func::FuncOp>(k))
+            f.erase();
+        }
+      }
+    } settle{*this, atConcrete, ordinary, kept, concrete};
     // The instances the body made at the stand-ins are part of its proof;
     // the laws and contracts queued for the stand-ins are not proved, they
     // are what the proof assumes.
@@ -13349,6 +13376,7 @@ class Gen {
         bool saved = std::exchange(checking_, false);
         genFunction(k);
         checking_ = saved;
+        ordinary.push_back(k);
         if (diags_.count() != errors)
           return dropProof(generic, made, errors);
         kept.insert(k);
@@ -13358,6 +13386,18 @@ class Gen {
       genFunction(k);
       made.push_back(k);
       if (diags_.count() != errors) return dropProof(generic, made, errors);
+      // A callee made at the stand-ins that is itself proved only at each
+      // instance, as one that takes `size_of` a type parameter is, has no
+      // body that holds over sorts: the stand-in copy has a made-up size
+      // (#1292). The caller is proved at each instance too.
+      if (!perInstance_.empty()) {
+        std::string why = "it calls '" + k + "', and " + perInstance_;
+        for (size_t i = 1; i < made.size(); ++i)
+          if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(made[i]))
+            g.erase();
+        notParametric(generic, why);
+        return;
+      }
       // Another generic at the stand-ins is that generic's own proof over
       // sorts with the sorts renamed: the verifier takes it as proved by
       // that proof when there is one, and does not prove its body again
@@ -13512,10 +13552,7 @@ class Gen {
       }
       kept.insert(m);
     }
-    for (const std::string &k : atConcrete) {
-      kept.insert(k);
-      concrete.push_back(k);
-    }
+    settle.proved = true;
   }
 
   // Whether no type argument or parameter type of the instance `sig` is,
