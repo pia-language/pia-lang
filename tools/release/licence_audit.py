@@ -46,7 +46,9 @@ def main() -> int:
         if licence is None:
             failures.append(f"{repo}: not in {TABLE.name}; add its licence")
         print(f"{repo}: {licence or '?'}")
-    for name, licence in {**linked, **table["fetched"]}.items():
+    for name, licence in {
+        **linked, **table["fetched"], **table.get("vendored", {})
+    }.items():
         if GPL.search(licence) and name not in exceptions:
             failures.append(f"{name}: {licence}, which no exception explains")
     for name in exceptions:

@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools:copts.bzl", "PIA_COPTS")
 load("//tools:link.bzl", "TOOL_LINKOPTS")
 
@@ -9,5 +10,16 @@ cc_binary(
     copts = PIA_COPTS,
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
-    deps = ["//src/cert"],
+    deps = [
+        "//src/cert",
+        "//src/sign",
+    ],
+)
+
+sh_test(
+    name = "keygen_test",
+    size = "small",
+    srcs = ["keygen_test.sh"],
+    args = ["$(rootpath :pia-cert)"],
+    data = [":pia-cert"],
 )
