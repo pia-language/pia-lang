@@ -27,11 +27,13 @@
      coupled, `ok_kept` carries `ok` across writes that keep the books
      (`kept_leaf_mk`, `kept_inner_mk`), and `ok_gone_leaf` and
      `ok_gone_inner` say a segment with no live node is present in none.
-   - `make` applies Pia.Mem.Rows' and Pia.Mem.Cells' `make` at the key
-     and value types, which fill a view of a type parameter with zeros, so
-     it is proved at each instance; it does only that (`new_ks`, whose
-     result says the opaque `kfresh`) and hands the stores to `build`,
-     which makes the others, the tags and the census and is proved once.
+   - `make` makes the zero views of the key and value types, which fills
+     a view of a type parameter, so it is proved at each instance; it does
+     only that and calls `make_on`, which is generic in every type and
+     proved once: `new_ks` (whose result says the opaque `kfresh`) makes
+     the key-typed stores over those views by Pia.Mem.Rows' and
+     Pia.Mem.Cells' `make_on`, and `build` makes the others, the tags and
+     the census.
      What each operation keeps of the other stores is an opaque bundle
      (`lkept`, `ldata`, `lsame`, `nkept`, `ndata`, `nsame`) that an
      `_open` lemma unpacks, so importers' goals carry no frame they do
@@ -1850,8 +1852,8 @@ interface BtreePoolStore = sig
   let lemma kfresh_held : (k : type) -> (r : region) -> (x : kset k r) -> (o : int) -> (h0 : Pia.Mem.Blocks.Blocks.heap) -> (h : Pia.Mem.Blocks.Blocks.heap) -> unit
     requires kfresh x o h0 h
     ensures x.rs.held = 0 && x.lo.held = 0 && x.hi.held = 0
-  (** Makes the three key-typed stores of a pool from m. It applies Pia.Mem.Rows.make and Pia.Mem.Cells.make at the key type, so it is proved at each instance: its goals are small, and say only kfresh. On OutOfMemory every block taken is given back. *)
-  let new_ks : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (m : inout mutable ka) -> result (kset k r) Pia.Mem.Alloc.oom
+  (** Makes the three key-typed stores of a pool from m, over the zero views zr and zc: its goals say only kfresh. On OutOfMemory every block taken is given back. *)
+  let new_ks : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (m : inout mutable ka) -> (spec zr : [k; 4294967296]) -> (spec zc : [k; 536870912]) -> result (kset k r) Pia.Mem.Alloc.oom
     requires ready m
     ensures ready m && owner m = old (owner m)
     ensures (match result with | Ok x -> kfresh x (owner m) (old (blocks m)) (blocks m) | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
@@ -2008,6 +2010,16 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 && Pia.Mem.OptRows.some p.lf.vals = hv | Err _ -> true)
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live hk0 c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live hv0 c))
+    ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
+    ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks zm) c = Pia.Mem.Blocks.Blocks.live (old (blocks zm)) c))
+    ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks bm) c = Pia.Mem.Blocks.Blocks.live (old (blocks bm)) c))
+  (** make's work over the zero views zk, zc (key rows and cells) and zv (values) make gives: generic in every type, so proved once. *)
+  let make_on : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (hv : bool) -> (spec zk : [k; 4294967296]) -> (spec zc : [k; 536870912]) -> (spec zv : [v; 4294967296]) -> result (pools k v r) Pia.Mem.Alloc.oom
+    requires ready km && ready vm && ready um && ready zm && ready bm
+    ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
+    ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 && Pia.Mem.OptRows.some p.lf.vals = hv | Err _ -> true)
+    ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live (old (blocks km)) c))
+    ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live (old (blocks vm)) c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks zm) c = Pia.Mem.Blocks.Blocks.live (old (blocks zm)) c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks bm) c = Pia.Mem.Blocks.Blocks.live (old (blocks bm)) c))
@@ -5525,8 +5537,7 @@ let fr_l (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g 
   moves_trans h0 (old (blocks m)) (blocks m) t0 tg tg lo T
 (* The three stores of one pool whose element type is the key type: a rows
    store and two cells stores, a leaf's keys and bounds or an inner node's
-   separators and bounds. With the values', the only stores made at each
-   instance (new_ks): every other step of make is proved once, here. *)
+   separators and bounds, made by new_ks over the zero views make gives. *)
 let kset = let (k : type) (r : region) => type { rs : Pia.Mem.Rows.rows k r; lo : Pia.Mem.Cells.cells k r; hi : Pia.Mem.Cells.cells k r } @linear
 
 (* x's stores are fresh from heap h0 to h: coupled and empty, of owner o, each directory a block live in h and not in h0, the three apart, and h is h0 with those three blocks more. Opaque, so its quantifier stays out of make's goals. *)
@@ -5570,23 +5581,23 @@ let lemma kfresh_held (k : type) (r : region) (x : kset k r) (o : int) (h0 : Pia
   with kfresh
 = ()
 
-(* Makes the three key-typed stores of a pool from m. It applies Pia.Mem.Rows.make and Pia.Mem.Cells.make at the key type, so it is proved at each instance: its goals are small, and say only kfresh. On OutOfMemory every block taken is given back. *)
-let new_ks (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (m : inout mutable ka) : result (kset k r) Pia.Mem.Alloc.oom
+(* Makes the three key-typed stores of a pool from m, over the zero views zr and zc: its goals say only kfresh. On OutOfMemory every block taken is given back. *)
+let new_ks (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (m : inout mutable ka) (spec zr : [k; 4294967296]) (spec zc : [k; 536870912]) : result (kset k r) Pia.Mem.Alloc.oom
   requires ready m
   ensures ready m && owner m = old (owner m)
   ensures (match result with | Ok x -> kfresh x (owner m) (old (blocks m)) (blocks m) | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
 = let spec h0 : Pia.Mem.Blocks.Blocks.heap = blocks m in
-  match Pia.Mem.Rows.make<t = k> m with
+  match Pia.Mem.Rows.make_on<t = k> m zr with
   | Err e -> Err e
   | Ok rs ->
     Pia.Mem.Rows.owned_ready rs m;
     let spec h1 : Pia.Mem.Blocks.Blocks.heap = blocks m in
-    match Pia.Mem.Cells.make<t = k> m with
+    match Pia.Mem.Cells.make_on<t = k> m zc with
     | Err e -> (rb_r rs m; Err e)
     | Ok lo ->
       Pia.Mem.Cells.owned_ready lo m;
       let spec h2 : Pia.Mem.Blocks.Blocks.heap = blocks m in
-      match Pia.Mem.Cells.make<t = k> m with
+      match Pia.Mem.Cells.make_on<t = k> m zc with
       | Err e -> (rb_c lo m; rb_r rs m; Err e)
       | Ok hi ->
         Pia.Mem.Cells.owned_ready hi m;
@@ -6017,7 +6028,38 @@ let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (v
               rooms_zero p.lf.segn.slot;
               rooms_zero p.nd.segn.slot;
               Ok p)
-(* Makes empty pools over the map's allocators; on OutOfMemory every block taken is given back. *)
+(* make's work over the zero views zk, zc (key rows and cells) and zv
+   (values) make gives: generic in every type, so proved once. *)
+let make_on (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (hv : bool) (spec zk : [k; 4294967296]) (spec zc : [k; 536870912]) (spec zv : [v; 4294967296]) : result (pools k v r) Pia.Mem.Alloc.oom
+  requires ready km && ready vm && ready um && ready zm && ready bm
+  ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
+  ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 && Pia.Mem.OptRows.some p.lf.vals = hv | Err _ -> true)
+  ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live (old (blocks km)) c))
+  ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live (old (blocks vm)) c))
+  ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
+  ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks zm) c = Pia.Mem.Blocks.Blocks.live (old (blocks zm)) c))
+  ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks bm) c = Pia.Mem.Blocks.Blocks.live (old (blocks bm)) c))
+= match new_ks<k = k> km zk zc with
+  | Err e -> Err e
+  | Ok a ->
+    let spec hk1 : Pia.Mem.Blocks.Blocks.heap = blocks km in
+    match new_ks<k = k> km zk zc with
+    | Err e -> (drop_ks a km (old (blocks km)) hk1; Err e)
+    | Ok b ->
+      let spec hk2 : Pia.Mem.Blocks.Blocks.heap = blocks km in
+      if hv then (
+        match Pia.Mem.Rows.make_on<t = v> vm zv with
+        | Err e -> (drop_ks b km hk1 hk2; drop_ks a km (old (blocks km)) hk1; Err e)
+        | Ok g ->
+          Pia.Mem.Rows.owned_ready g vm;
+          build a b (Pia.Mem.OptRows.of_rows g) km vm um zm bm (old (blocks km)) hk1 (old (blocks vm)) true)
+      else (
+        let o = Pia.Mem.OptRows.none_on<t = v> zv in
+        Pia.Mem.OptRows.none_ok o;
+        build a b o km vm um zm bm (old (blocks km)) hk1 (old (blocks vm)) false)
+
+(* Makes empty pools, the values' rows when hv. It makes the zero views,
+   so it is proved at each instance; make_on is the rest. *)
 let make (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (hv : bool) : result (pools k v r) Pia.Mem.Alloc.oom
   requires ready km && ready vm && ready um && ready zm && ready bm
   ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
@@ -6027,24 +6069,10 @@ let make (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks zm) c = Pia.Mem.Blocks.Blocks.live (old (blocks zm)) c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks bm) c = Pia.Mem.Blocks.Blocks.live (old (blocks bm)) c))
-= match new_ks<k = k> km with
-  | Err e -> Err e
-  | Ok a ->
-    let spec hk1 : Pia.Mem.Blocks.Blocks.heap = blocks km in
-    match new_ks<k = k> km with
-    | Err e -> (drop_ks a km (old (blocks km)) hk1; Err e)
-    | Ok b ->
-      let spec hk2 : Pia.Mem.Blocks.Blocks.heap = blocks km in
-      if hv then (
-        match Pia.Mem.Rows.make<t = v> vm with
-        | Err e -> (drop_ks b km hk1 hk2; drop_ks a km (old (blocks km)) hk1; Err e)
-        | Ok g ->
-          Pia.Mem.Rows.owned_ready g vm;
-          build a b (Pia.Mem.OptRows.of_rows g) km vm um zm bm (old (blocks km)) hk1 (old (blocks vm)) true)
-      else (
-        let o = Pia.Mem.OptRows.none<t = v> in
-        Pia.Mem.OptRows.none_ok o;
-        build a b o km vm um zm bm (old (blocks km)) hk1 (old (blocks vm)) false)
+= let spec zk : [k; 4294967296] = zeros in
+  let spec zc : [k; 536870912] = zeros in
+  let spec zv : [v; 4294967296] = zeros in
+  make_on<k = k, v = v> km vm um zm bm hv zk zc zv
 
 (* Gives every block of the pools back to its allocator. *)
 let free (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : moved pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : unit

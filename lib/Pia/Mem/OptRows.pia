@@ -107,6 +107,9 @@ interface OptRowStore = sig
     requires Pia.Mem.Rows.coupled g
     ensures coupled result && some result && held result = old g.held && dl result = old (len g.dir.slot)
     ensures (match result.g with | Some x -> Pia.Mem.Rows.same_books (old g) x | None -> false)
+  (** No rows, over a given view z: generic in t, so proved once. *)
+  let none_on : (t : type) -> (r : region) -> (spec z : [t; 4294967296]) -> orows t r
+    ensures len result.v = 4294967296 && (match result.g with | Some x -> false | None -> true)
   (** No rows, a view only. Proved at each instance, as Pia.Mem.Rows.make is, since it fills a view of a type parameter. *)
   let none : (t : type) -> (r : region) -> orows t r
     ensures len result.v = 4294967296 && (match result.g with | Some x -> false | None -> true)
@@ -268,7 +271,11 @@ let of_rows (t : type) (r : region) (g : moved Pia.Mem.Rows.rows t r) : orows t 
    function is neither proved nor usable (piac bug, see #1075's notes). *)
 let none (t : type) (r : region) : orows t r
 = let spec z : [t; 4294967296] = zeros in
-  { g = None; v = z }
+  none_on<t = t> z
+
+(* No rows, over a given view z: generic in t, so proved once. *)
+let none_on (t : type) (r : region) (spec z : [t; 4294967296]) : orows t r
+= { g = None; v = z }
 
 (* What none's result is, from its fields. *)
 let lemma none_ok (t : type) (r : region) (o : orows t r) : unit

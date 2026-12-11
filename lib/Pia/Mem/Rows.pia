@@ -387,6 +387,11 @@ interface RowStore = sig
   let lemma fresh_owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> unit
     requires ready m && g.held = 0 && g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i
     ensures owned g m
+  (** make's work over a given view z, the zero view the caller makes: generic in t, so proved once (make, which makes z, is proved at each instance). *)
+  let make_on : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : inout mutable a) -> (spec z : [t; 4294967296]) -> result (rows t r) Pia.Mem.Alloc.oom
+    requires ready m
+    ensures ready m && owner m = old (owner m)
+    ensures (match result with | Ok g -> coupled g && owned g m && g.held = 0 && len g.dir.slot = 1 && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) g.dir.i | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
   (** No segment held, over a directory of one entry from m. *)
   let make : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : inout mutable a) -> result (rows t r) Pia.Mem.Alloc.oom
     requires ready m
@@ -799,16 +804,22 @@ let lemma fresh_owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r 
   with owned
 = ()
 
-(* No segment held, over a directory of one entry from m. *)
-let make (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : inout mutable a) : result (rows t r) Pia.Mem.Alloc.oom
+(* make's work over a given view z, the zero view the caller makes:
+   generic in t, so proved once. *)
+let make_on (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : inout mutable a) (spec z : [t; 4294967296]) : result (rows t r) Pia.Mem.Alloc.oom
 = match take_leases m 1 with
   | Err e -> Err e
   | Ok d ->
-    let spec z : [t; 4294967296] = zeros in
     let g : rows t r = { dir = d; held = 0; v = z } in
     fresh_coupled g;
     fresh_owned g m;
     Ok g
+
+(* No segment held, over a directory of one entry from m. It makes the
+   zero view, so it is proved at each instance; make_on is the rest. *)
+let make (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : inout mutable a) : result (rows t r) Pia.Mem.Alloc.oom
+= let spec z : [t; 4294967296] = zeros in
+  make_on<t = t> m z
 
 (* Moves the first n leases of src into dst's empty entries, leaving src's
    empty; as Pia.Mem.Segments.move_all. `>= 0`: #962. *)

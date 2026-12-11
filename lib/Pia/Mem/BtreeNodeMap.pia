@@ -118,13 +118,13 @@ interface BtreeNodeMaps = sig
   let reclaim : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : moved btree_map k v ka va ua za ba r) -> borrowed(r) (ka, va, ua, za, ba)
     requires valid_core m
     ensures ready result.0 && ready result.1 && ready result.2 && ready result.3 && ready result.4
-  (** An empty map whose value rows are there when hv: pools with no segment yet, over the allocators it takes by move. A keys-only set is one with hv false. On OutOfMemory it ends them. *)
-  let make_with : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> (hv : bool) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+  (** An empty map whose value rows are there when hv: pools with no segment yet, over the allocators it takes by move and the zero views zk, zc and zv. Generic in every type, so proved once; a keys-only set is one with hv false. On OutOfMemory it ends the allocators. *)
+  let make_with : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> (hv : bool) -> (spec zk : [k; 4294967296]) -> (spec zc : [k; 536870912]) -> (spec zv : [v; 4294967296]) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready um && ready zm && ready bm
     ensures (match result with
              | Ok m -> valid_core m && has_vals m = hv && m.len = 0 && (forall (z : k). holds m z = false)
              | Err _ -> true)
-  (** An empty map: pools with no segment yet, over the allocators it takes by move. On OutOfMemory it ends them. *)
+  (** An empty map: pools with no segment yet, over the allocators it takes by move. On OutOfMemory it ends them. It makes the zero views, so it is proved at each instance; make_with is the rest. *)
   let make : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready um && ready zm && ready bm
     ensures (match result with
@@ -718,7 +718,14 @@ interface BtreeNodeMaps = sig
     ensures valid_core m
     ensures result ==> got m xs (i + 1)
     ensures has_vals m = old (has_vals m)
-  (** A map of xs's entries; a key that comes twice keeps its first value. *)
+  (** from_entries over the zero views zk, zc and zv: generic in every type, so proved once. *)
+  let from_entries_on : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> (xs : [Pia.Mem.Map.entry k v]) -> (spec zk : [k; 4294967296]) -> (spec zc : [k; 536870912]) -> (spec zv : [v; 4294967296]) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+    requires ready km && ready vm && ready um && ready zm && ready bm
+    ensures (match result with
+             | Ok m -> valid m && (forall (i in 0 .. len xs). holds m xs.[i].key)
+                       && (forall (i in 0 .. len xs). first_of xs i ==> holds_value m xs.[i].key xs.[i].value)
+             | Err _ -> true)
+  (** A map of xs's entries; a key that comes twice keeps its first value. It makes the zero views, so it is proved at each instance; from_entries_on is the rest. *)
   let from_entries : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> (xs : [Pia.Mem.Map.entry k v]) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready um && ready zm && ready bm
     ensures (match result with
@@ -838,7 +845,13 @@ interface BtreeNodeMaps = sig
     ensures forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w
     ensures (match result with | Ok -> spare m n | Err _ -> true)
     ensures has_vals m = old (has_vals m)
-  (** An empty map with room for n inserts: `with_capacity` then n inserts cannot fail. On OutOfMemory it ends the allocators. *)
+  (** with_capacity over the zero views zk, zc and zv: generic in every type, so proved once. *)
+  let with_capacity_on : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> (n : usize) -> (spec zk : [k; 4294967296]) -> (spec zc : [k; 536870912]) -> (spec zv : [v; 4294967296]) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+    requires ready km && ready vm && ready um && ready zm && ready bm
+    ensures (match result with
+             | Ok m -> valid m && m.len = 0 && (forall (z : k). holds m z = false) && spare m n
+             | Err _ -> true)
+  (** An empty map with room for n inserts: `with_capacity` then n inserts cannot fail. On OutOfMemory it ends the allocators. It makes the zero views, so it is proved at each instance; with_capacity_on is the rest. *)
   let with_capacity : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> (n : usize) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready um && ready zm && ready bm
     ensures (match result with
@@ -984,14 +997,14 @@ let reclaim (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : 
     Pia.Mem.BtreePools.free p a b u z c;
     (a, b, u, z, c)
 
-(* An empty map whose value rows are there when hv: pools with no segment yet, over the allocators it takes by move. A keys-only set is one with hv false. On OutOfMemory it ends them. *)
-let make_with (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (hv : bool) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+(* An empty map whose value rows are there when hv: pools with no segment yet, over the allocators it takes by move and the zero views zk, zc and zv. Generic in every type, so proved once; a keys-only set is one with hv false. On OutOfMemory it ends the allocators. *)
+let make_with (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (hv : bool) (spec zk : [k; 4294967296]) (spec zc : [k; 536870912]) (spec zv : [v; 4294967296]) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
 = let a : mutable ka = km in
   let b : mutable va = vm in
   let u : mutable ua = um in
   let z : mutable za = zm in
   let c : mutable ba = bm in
-  match Pia.Mem.BtreePools.make<k, v> a b u z c hv with
+  match Pia.Mem.BtreePools.make_on<k, v> a b u z c hv zk zc zv with
   | Err e -> (close_map_allocators<k, v> a b u z c; Err e)
   | Ok p ->
     let m : btree_map k v ka va ua za ba r = { kalloc = a; valloc = b; ualloc = u; zalloc = z; balloc = c; p = p; rt = 0; lfy = true; some = false; len = 0 } in
@@ -1000,9 +1013,12 @@ let make_with (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka 
     valid_by m;
     Ok m
 
-(* An empty map: pools with no segment yet, over the allocators it takes by move. On OutOfMemory it ends them. *)
+(* An empty map: pools with no segment yet, over the allocators it takes by move. On OutOfMemory it ends them. It makes the zero views, so it is proved at each instance; make_with is the rest. *)
 let make (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
-= make_with<k, v> km vm um zm bm true
+= let spec zk : [k; 4294967296] = zeros in
+  let spec zc : [k; 536870912] = zeros in
+  let spec zv : [v; 4294967296] = zeros in
+  make_with<k, v> km vm um zm bm true zk zc zv
 
 (* How many entries the map holds. *)
 let size (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) : usize
@@ -1816,9 +1832,9 @@ let step (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : typ
 let gather (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (xs : [Pia.Mem.Map.entry k v]) (i : usize) (ok : bool) : bool
 = if ok then (got_open m xs i; absorb m xs i) else false
 
-(* A map of xs's entries; a key that comes twice keeps its first value. *)
-let from_entries (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (xs : [Pia.Mem.Map.entry k v]) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
-= let m : mutable btree_map k v ka va ua za ba r = make<k, v> km vm um zm bm ? in
+(* from_entries over the zero views zk, zc and zv: generic in every type, so proved once. *)
+let from_entries_on (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (xs : [Pia.Mem.Map.entry k v]) (spec zk : [k; 4294967296]) (spec zc : [k; 536870912]) (spec zv : [v; 4294967296]) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+= let m : mutable btree_map k v ka va ua za ba r = make_with<k, v> km vm um zm bm true zk zc zv ? in
   got_none m xs;
   let ok : mutable bool = true in
   for i in 0 .. len xs
@@ -1827,6 +1843,13 @@ let from_entries (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (
   do ok <- gather m xs i ok
   done;
   if ok then (got_open m xs (len xs); Ok m) else (free m; Err Pia.Mem.Alloc.OutOfMemory)
+
+(* A map of xs's entries; a key that comes twice keeps its first value. It makes the zero views, so it is proved at each instance; from_entries_on is the rest. *)
+let from_entries (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (xs : [Pia.Mem.Map.entry k v]) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+= let spec zk : [k; 4294967296] = zeros in
+  let spec zc : [k; 536870912] = zeros in
+  let spec zv : [v; 4294967296] = zeros in
+  from_entries_on<k, v> km vm um zm bm xs zk zc zv
 
 (* How many keys m holds from lo up to hi. *)
 let spec inside (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (lo : k) (hi : k) : usize
@@ -1996,13 +2019,20 @@ let reserve (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pi
     spare_by m n q ti;
     Ok ())
 
-(* An empty map with room for n inserts: `with_capacity` then n inserts cannot fail. On OutOfMemory it ends the allocators. *)
-let with_capacity (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (n : usize) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
-= let m0 = make<k, v> km vm um zm bm ? in
+(* with_capacity over the zero views zk, zc and zv: generic in every type, so proved once. *)
+let with_capacity_on (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (n : usize) (spec zk : [k; 4294967296]) (spec zc : [k; 536870912]) (spec zv : [v; 4294967296]) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+= let m0 = make_with<k, v> km vm um zm bm true zk zc zv ? in
   let m : mutable btree_map k v ka va ua za ba r = m0 in
   match reserve m n with
   | Err e -> (free m; Err e)
   | Ok () -> Ok m
+
+(* An empty map with room for n inserts: `with_capacity` then n inserts cannot fail. On OutOfMemory it ends the allocators. It makes the zero views, so it is proved at each instance; with_capacity_on is the rest. *)
+let with_capacity (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (n : usize) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+= let spec zk : [k; 4294967296] = zeros in
+  let spec zc : [k; 536870912] = zeros in
+  let spec zv : [v; 4294967296] = zeros in
+  with_capacity_on<k, v> km vm um zm bm n zk zc zv
 
 (* What a key range's walk over a's slots has covered: every live slot of a from lo up to hi below c's key, or all of them at the end, holds a key b has (when has) or lacks. *)
 let spec covered (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : btree_map k v ka va ua za ba r) (b : btree_map k v ka va ua za ba r) (lo : k) (hi : k) (c : usize) (has : bool) : bool
