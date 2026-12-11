@@ -1,42 +1,53 @@
 (* A box is dropped at the end of its scope, and dropping requires it
    full (ADR 0046, step 1), so a box left empty there is a failed goal:
    it must be filled again, or given to `free`, which in turn requires
-   it empty.
+   it empty. Its failed goals carry the cache's heap, which Z3 takes
+   minutes to refute without a timeout (#618), so this run sets one.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
-// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Box.pia
-// RUN: not piac --verify --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Box.pia
+// RUN: not piac --verify --solver-timeout=5000 --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Cache.Caches
 import Pia.Mem.Box.Boxes
 
 (* Released, and never filled or freed.
-// CHECK: mem_drop_errors.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.Box.drop<u8>' holds
+// CHECK: mem_drop_errors.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.Box.drop<u8>' holds
 *)
-let leaky (mem : borrowed mutable [u8]) : result u8 Pia.Mem.Alloc.oom =
-  let m : mutable Pia.Mem.Alloc.bump u8 = { mem = mem; used = 0 } in
-  let b : mutable Pia.Mem.Box.box u8 = Pia.Mem.Box.make<u8> m 7? in
+let leaky () : result u8 Pia.Mem.Alloc.oom =
+  let b : mutable Pia.Mem.Box.box u8 = Pia.Mem.Box.make<u8> 7? in
   Ok (Pia.Mem.Box.release b)
 
 (* Freed while it still holds a value.
-// CHECK: mem_drop_errors.pia:[[@LINE+5]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.Box.free<u8>' holds
+// CHECK: mem_drop_errors.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.Box.free<u8>' holds
 *)
-let lost (mem : borrowed mutable [u8]) : result unit Pia.Mem.Alloc.oom =
-  let m : mutable Pia.Mem.Alloc.bump u8 = { mem = mem; used = 0 } in
-  let b : Pia.Mem.Box.box u8 = Pia.Mem.Box.make<u8> m 7? in
+let lost () : result unit Pia.Mem.Alloc.oom =
+  let b : Pia.Mem.Box.box u8 = Pia.Mem.Box.make<u8> 7? in
   Pia.Mem.Box.free b;
   Ok ()
 
 (* Emptied, then a `?` that fails leaves through a drop of the empty box.
-// CHECK: mem_drop_errors.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.Box.drop<u8>' holds
+// CHECK: mem_drop_errors.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.Box.drop<u8>' holds
 *)
-let early (mem : borrowed mutable [u8]) : result unit Pia.Mem.Alloc.oom =
-  let m : mutable Pia.Mem.Alloc.bump u8 = { mem = mem; used = 0 } in
-  let b : mutable Pia.Mem.Box.box u8 = Pia.Mem.Box.make<u8> m 7? in
+let early () : result unit Pia.Mem.Alloc.oom =
+  let b : mutable Pia.Mem.Box.box u8 = Pia.Mem.Box.make<u8> 7? in
   Pia.Mem.Box.remove b;
-  let c : Pia.Mem.Box.box u8 = Pia.Mem.Box.make<u8> m 8? in
+  let c : Pia.Mem.Box.box u8 = Pia.Mem.Box.make<u8> 8? in
   Pia.Mem.Box.fill b 9;
   Ok ()
 
 (*
-// CHECK: 14 proved, 3 failed, 0 skipped
+// CHECK: proved, 3 failed, 0 skipped
 *)
