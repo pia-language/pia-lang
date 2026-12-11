@@ -9,7 +9,7 @@
 // RUN: piac --emit=interface -o %t %S/Inputs/sums.pia
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 // RUN: piac --emit=goals --no-lint --iface-path=%t -o %t/goals %s
-// RUN: cat %t/goals/*.goal | FileCheck --check-prefix=GOALS %s
+// RUN: piac --solve --show %t/goals/*.goal | FileCheck --check-prefix=GOALS %s
 // GOALS-NOT: spec.has
 // GOALS-NOT: spec.find
 *)

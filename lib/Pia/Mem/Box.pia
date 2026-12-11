@@ -1,5 +1,7 @@
-(* Pia.Mem.Box: `box t r` (ADR 0046), an owning box of one `t` in a slot
-   an allocator lent from the region `r` (ADR 0042).
+(* Pia.Mem.Box: `box t` (ADR 0046, ADR 0120 section 6), an owning box of
+   one `t` in a slot of t's object cache, `Pia.Mem.Cache.objects.cache t`:
+   one lease, one pointer at run time, with no region and no allocator to
+   name, since the cache is a static of t.
 
    Whether a box holds a value is spec-only state, `state`, which codegen
    erases: `get`, `set`, `release` and `remove` require a full box,
@@ -8,102 +10,111 @@
 
    A box has a `drop`, so one left at the end of its scope is dropped
    there, and the drop requires it full: it drops the value, whose own
-   drop runs if its type has one. A box that may be empty at the end of
-   its scope must be filled, or given to `free`, which takes an empty
-   box. The slot lasts as long as its region, so neither gives memory
-   back.
+   drop runs if its type has one, and gives the slot back to the cache.
+   A box that may be empty at the end of its scope must be filled, or
+   given to `free`, which takes an empty box and gives its slot back.
 
-   Not here yet: a box over an allocator that frees one by one, whose
-   drop must give its slot back, and inline storage of small boxes
-   (ADR 0048, section 5). *)
+   A box over an allocator the program already has, shared by many boxes,
+   is `Pia.Mem.Shared.box_in` (ADR 0120, step 9). *)
 module Pia.Mem.Box : Boxes
 
 import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Cache.Caches
 
 interface Boxes = sig
-  (** A box: one slot from the region `r`, and whether it holds a value. *)
-  let box = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
-  (** A box made by `make`: one slot, full or empty. *)
+  (** A box: one slot of t's object cache, and whether it holds a value. *)
+  let box = let (t : type) => type { l : Pia.Mem.Pool.lease t program; state : int }
+  (** A box made by `make`: one slot of t's object cache, full or empty. *)
   let spec ok : (t : type) -> (b : box t) -> bool
   (** The box holds a value. *)
   let spec full : (t : type) -> (b : box t) -> bool
-  (** A full box of `v`, in a slot `m` allocates. `v` is dropped if `m`
-      has no room. *)
-  let make : (t : type) -> (r : region) -> (a : type where Pia.Mem.Alloc.Allocator a t r) -> (m : inout mutable a) -> (v : moved t) -> result (box t r) Pia.Mem.Alloc.oom
-    ensures (match result with | Ok b -> ok b && full b && b.slot.[0] = v | Err _ -> true)
+  (** A full box of `v`, in a slot of t's object cache. `v` is dropped if the cache has no room. *)
+  let make : (t : type) -> (v : moved t) -> result (box t) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok b -> ok b && full b && b.l.slot.[0] = v | Err _ -> true)
   (** The value a full box holds. *)
-  let get : (t : type) -> (r : region) -> (b : borrowed box t r) -> t
+  let get : (t : type) -> (b : borrowed box t) -> t
     requires ok b && full b
-    ensures result = b.slot.[0]
+    ensures result = b.l.slot.[0]
   (** Replaces the value of a full box. *)
-  let set : (t : type) -> (r : region) -> (b : inout mutable box t r) -> (v : t) -> unit
+  let set : (t : type) -> (b : inout mutable box t) -> (v : moved t) -> unit
     requires ok b && full b
-    ensures ok b && full b && b.slot.[0] = v
+    ensures ok b && full b && b.l.slot.[0] = v
   (** Takes the value out of a full box, which is then empty. *)
-  let release : (t : type) -> (r : region) -> (b : inout mutable box t r) -> t
+  let release : (t : type) -> (b : inout mutable box t) -> t
     requires ok b && full b
-    ensures ok b && full b = false && result = old (b.slot.[0])
+    ensures ok b && full b = false && result = old (b.l.slot.[0])
   (** Puts `v` in an empty box. *)
-  let fill : (t : type) -> (r : region) -> (b : inout mutable box t r) -> (v : moved t) -> unit
+  let fill : (t : type) -> (b : inout mutable box t) -> (v : moved t) -> unit
     requires ok b && full b = false
-    ensures ok b && full b && b.slot.[0] = v
+    ensures ok b && full b && b.l.slot.[0] = v
   (** Drops the value of a full box in place, which is then empty. *)
-  let remove : (t : type) -> (r : region) -> (b : inout mutable box t r) -> unit
+  let remove : (t : type) -> (b : inout mutable box t) -> unit
     requires ok b && full b
     ensures ok b && full b = false
-  (** Ends an empty box. *)
-  let free : (t : type) -> (r : region) -> (b : moved box t r) -> unit
+  (** Ends a full box, giving its slot back, and returns its value. *)
+  let unbox : (t : type) -> (b : moved box t) -> t
+    requires ok b && full b
+    ensures result = old (b.l.slot.[0])
+  (** Ends an empty box, giving its slot back. *)
+  let free : (t : type) -> (b : moved box t) -> unit
     requires ok b && full b = false
-  (** Ends a full box, dropping its value: what happens to a box at the
-      end of its scope. *)
-  let drop : (t : type) -> (r : region) -> (b : moved mutable box t r) -> unit
+  (** Ends a full box, dropping its value and giving its slot back: what happens to a box at the end of its scope. *)
+  let drop : (t : type) -> (b : moved mutable box t) -> unit
     requires ok b && full b
 end
 
-let box = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+let box = let (t : type) => type { l : Pia.Mem.Pool.lease t program; state : int }
 
-let spec ok (t : type) (b : box t) : bool = len b.slot = 1 && (b.state = 0 || b.state = 1)
+let spec ok (t : type) (b : box t) : bool =
+  len b.l.slot = 1 && b.l.owner = Pia.Mem.Cache.home && (b.state = 0 || b.state = 1)
 let spec full (t : type) (b : box t) : bool = b.state = 1
 
-let make (t : type) (r : region) (a : type where Pia.Mem.Alloc.Allocator a t r) (m : inout mutable a) (v : moved t) : result (box t r) Pia.Mem.Alloc.oom
-= let s : mutable = alloc m 1? in
-  s.[0] <- v;
-  Ok { slot = s; state = 1 }
+let make (t : type) (v : moved t) : result (box t) Pia.Mem.Alloc.oom
+= let l = Pia.Mem.Cache.take<t>? in
+  let c : mutable = l in
+  (let s : mutable = c.slot in s.[0] <- v);
+  Ok { l = c; state = 1 }
 
-let get (t : type) (r : region) (b : borrowed box t r) : t
-= b.slot.[0]
+let get (t : type) (b : borrowed box t) : t
+= b.l.slot.[0]
 
-let set (t : type) (r : region) (b : inout mutable box t r) (v : t) : unit
-= (let s : mutable = b.slot in s.[0] <- v)
+let set (t : type) (b : inout mutable box t) (v : moved t) : unit
+= (let s : mutable = b.l.slot in s.[0] <- v)
 
-let release (t : type) (r : region) (b : inout mutable box t r) : t
-= (let v = b.slot.[0] in b.state <- 0; v)
+let release (t : type) (b : inout mutable box t) : t
+= (let v = b.l.slot.[0] in b.state <- 0; v)
 
-let fill (t : type) (r : region) (b : inout mutable box t r) (v : moved t) : unit
-= (let s : mutable = b.slot in s.[0] <- v; b.state <- 1)
+let fill (t : type) (b : inout mutable box t) (v : moved t) : unit
+= (let s : mutable = b.l.slot in s.[0] <- v; b.state <- 1)
 
 (* Reading the slot's value moves it out (ADR 0048, section 6), and it is
    dropped at the end of the body. *)
-let remove (t : type) (r : region) (b : inout mutable box t r) : unit
-= (b.state <- 0; let v = b.slot.[0] in ())
+let remove (t : type) (b : inout mutable box t) : unit
+= (b.state <- 0; let v = b.l.slot.[0] in ())
 
-let free (t : type) (r : region) (b : moved box t r) : unit
-= match b with | { slot; _ } -> ()
+let unbox (t : type) (b : moved box t) : t
+= (let v = b.l.slot.[0] in match b with | { l; _ } -> (Pia.Mem.Cache.give l; v))
 
-let drop (t : type) (r : region) (b : moved mutable box t r) : unit
-= (let v = b.slot.[0] in ())
+let free (t : type) (b : moved box t) : unit
+= match b with | { l; _ } -> Pia.Mem.Cache.give l
 
-(* The instances this module proves, at u8 over a bump: a generic over a
-   record is proved at each instance (ADR 0043), and importers prove
-   their own. *)
-let checks (mem : borrowed mutable [u8]) : result u8 Pia.Mem.Alloc.oom =
-  let m : mutable Pia.Mem.Alloc.bump u8 = { mem = mem; used = 0 } in
-  let b : mutable box u8 = make<u8> m 7? in
+let drop (t : type) (b : moved mutable box t) : unit
+= (let v = b.l.slot.[0] in match b with | { l; _ } -> Pia.Mem.Cache.give l)
+
+(* The instances this module proves, at u8: a generic over a record is
+   proved at each instance (ADR 0043), and importers prove their own. *)
+let checks () : result u8 Pia.Mem.Alloc.oom =
+  let b : mutable box u8 = make<u8> 7? in
   set b 9;
   let x = release b in
   fill b (x / 2);
   let y = get b in
   remove b;
   free b;
-  let c : box u8 = make<u8> m y? in
+  let c : box u8 = make<u8> y? in
   Ok y

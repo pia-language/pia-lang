@@ -75,6 +75,7 @@ filegroup(
         "//lib/Pia/Mem:btree_split",
         "//lib/Pia/Mem:btree_walk",
         "//lib/Pia/Mem:btree_range",
+        "//lib/Pia/Mem:cache",
         "//lib/Pia/Mem:hash_map",
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
@@ -210,6 +211,7 @@ lit_tests(
         "//lib/Pia/Mem:Alloc.pia",
         "//lib/Pia/Mem:Blocks.pia",
         "//lib/Pia/Mem:Box.pia",
+        "//lib/Pia/Mem:Cache.pia",
         "//lib/Pia/Mem:Btree.pia",
         "//lib/Pia/Mem:BtreeErase.pia",
         "//lib/Pia/Mem:BtreeGrow.pia",
@@ -989,7 +991,13 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     deps = [
         "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:box",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
     ],
 )
 

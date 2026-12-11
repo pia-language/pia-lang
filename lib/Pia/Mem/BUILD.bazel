@@ -14,6 +14,7 @@ exports_files([
     "Alloc.pia",
     "Blocks.pia",
     "Box.pia",
+    "Cache.pia",
     "Btree.pia",
     "BtreeErase.pia",
     "BtreeGrow.pia",
@@ -63,12 +64,37 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
 )
 
-# box t r, over any Allocator.
+# box t, one slot of its type's object cache (ADR 0120, step 8):
+# tests/std/mem_edges.pia imports it and :box_run runs it.
 pia_library(
     name = "box",
     src = "Box.pia",
     target_compatible_with = PIA_TARGETS,
-    deps = [":alloc"],
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":cache",
+        ":heap",
+        ":pool",
+        ":slab",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+# One object cache per type, the static objects.cache t, a heap that lends
+# only slots of one t (ADR 0120, step 8).
+pia_library(
+    name = "cache",
+    src = "Cache.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":pool",
+        ":slab",
+        "//lib/Pia/Sys:pages",
+    ],
 )
 
 # vec t a r, a growable vector over a Freeing allocator it holds (the

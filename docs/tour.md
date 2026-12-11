@@ -747,6 +747,8 @@ tree.pia:9:3: proved: the value fits in int{0..1000000} [presburger]
 8 proved, 0 failed, 0 skipped
 ```
 
+The library's box is [`Pia.Mem.Box`](library.md#memory)'s `box t`. Each type has its own object cache, a static of the type ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), section 6). So `Pia.Mem.Box.make v ?` names no allocator and no region, and `unbox`, `free` and the box's drop give the slot back. A box of `tree` takes its slots from the cache for `tree`, which lays each node out as its variant is laid out in memory.
+
 Other recursion takes a measure, which may be `depth t` or `size t`, spec-only `int`s that are smaller for a value's parts than for the value. The verifier treats a recursive value as an SMT datatype, so a goal knows which constructor built a value and what it holds. Forgetting `rec` is an error that says so:
 
 <!-- example: chain.pia -->

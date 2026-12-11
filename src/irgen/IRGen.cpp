@@ -1961,6 +1961,30 @@ class Gen {
         if (copy->kids.size() > 3)
           sema::addLoopInvariant(*copy->kids[3], *p);
       }
+      // An instance with a slot state is held across every loop too, as
+      // each call in the loop requires and gives back (#1254).
+      for (auto &[key, inst] : *fp) {
+        const sema::StaticFamily *f = staticFamily(inst.family);
+        auto arr = f ? mlir::dyn_cast_or_null<ArrayType>(instanceType(*f, inst))
+                     : ArrayType();
+        if (!arr || !hasSlotState(arr.getElementType()) ||
+            copy->kids.size() <= 3)
+          continue;
+        syntax::NodePtr idx = syntax::makeNode(NodeKind::Index, orig.loc);
+        idx->add(syntax::makeNode(NodeKind::Name, orig.loc, key));
+        idx->add(syntax::makeNode(NodeKind::IntLit, orig.loc, "0"));
+        syntax::NodePtr moved = syntax::makeNode(NodeKind::Apply, orig.loc);
+        syntax::NodePtr fn =
+            syntax::makeNode(NodeKind::Name, orig.loc, "#moved");
+        fn->flags = "prelude";
+        moved->add(std::move(fn));
+        moved->add(std::move(idx));
+        syntax::NodePtr held =
+            syntax::makeNode(NodeKind::Binary, orig.loc, "=");
+        held->add(std::move(moved));
+        held->add(syntax::makeNode(NodeKind::BoolLit, orig.loc, "false"));
+        sema::addLoopInvariant(*copy->kids[3], *held);
+      }
     }
     sig.item = keep(std::move(copy));
     return true;
@@ -17020,6 +17044,9 @@ class Gen {
       return n;
     if (uint64_t n = recordBytes(t))
       return n;
+    if (auto rec = mlir::dyn_cast_or_null<RecType>(t))
+      if (std::optional<RecLayout> l = recLayout(rec))
+        return l->bytes;
     if (t && t == types_.boolType())
       return 1;
     if (auto it = mlir::dyn_cast_or_null<IntType>(t))
@@ -17049,6 +17076,16 @@ class Gen {
         continue;
       if (auto s = mlir::dyn_cast<SliceType>(f)) {
         uint64_t b = sliceBytes(s.getElementType());
+        if (b == 0)
+          return 0;
+        total += b;
+        continue;
+      }
+      // A record in a record, such as a variant's payload (a variant that
+      // is not recursive is a record of its tag and payloads): codegen
+      // lays out its leaves as the outer record's (ScalarizeRecords).
+      if (mlir::isa<RecordType>(f)) {
+        uint64_t b = recordBytes(f);
         if (b == 0)
           return 0;
         total += b;
@@ -17113,10 +17150,76 @@ class Gen {
       if (rt.isSpecField(i) ||
           mlir::isa<UnboundedIntType, RealType, SortType>(f))
         continue;
-      uint64_t bytes = mlir::isa<SliceType>(f) ? 8 : scalarBytes(f);
+      uint64_t bytes = mlir::isa<SliceType>(f)    ? 8
+                       : mlir::isa<RecordType>(f) ? recordAlign(f)
+                                                  : scalarBytes(f);
       a = std::max<uint64_t>(a, std::min<uint64_t>(8, bytes));
     }
     return a;
+  }
+
+  // A recursive variant's element in a buffer (ADR 0047), as codegen lays
+  // it out (CoreTypes::addDatatypes): an LLVM struct of its tag and every
+  // constructor's payload leaves, in order, a slice as its memref
+  // descriptor and spec-only state as a bit, each at its natural
+  // alignment. `fills` is each field's value in the element a cast starts
+  // with: the first constructor, its integers at their defaults, its
+  // slices empty. None when a leaf is one a cast cannot make from bytes,
+  // such as a fixed array. Codegen checks `bytes` against its data
+  // layout, so the two cannot drift apart unseen.
+  struct RecLayout {
+    uint64_t bytes = 0;
+    uint64_t align = 1;
+    llvm::SmallVector<int64_t> fills;
+  };
+
+  std::optional<RecLayout> recLayout(RecType rec) {
+    std::vector<const sema::Ctor *> ctors = types_.ctorsOf(rec);
+    if (ctors.empty())
+      return std::nullopt;
+    llvm::SmallVector<Type> fields{IntType::get(
+        &ctx_, llvm::APInt(kWidth, 0), llvm::APInt(kWidth, ctors.size() - 1))};
+    for (const sema::Ctor *c : ctors) {
+      if (!c->payload)
+        continue;
+      if (mlir::isa<RecordType>(c->payload))
+        transforms::recordLeaves(c->payload, fields);
+      else
+        fields.push_back(c->payload);
+    }
+    RecLayout out;
+    uint64_t at = 0;
+    for (Type f : fields) {
+      uint64_t size = 0;
+      uint64_t align = 0;
+      int64_t fill = 0;
+      if (mlir::isa<UnboundedIntType, RealType, SortType>(f) ||
+          f == types_.boolType()) {
+        size = align = 1;
+      } else if (auto it = mlir::dyn_cast<IntType>(f)) {
+        size = align = scalarBytes(f);
+        if (!it.contains(llvm::APInt(kWidth, 0)))
+          fill = it.getLo().sextOrTrunc(kWidth).getSExtValue();
+      } else if (auto ft = mlir::dyn_cast<mlir::FloatType>(f)) {
+        size = align = ft.getWidth() / 8;
+      } else if (auto sl = mlir::dyn_cast<SliceType>(f)) {
+        // One descriptor, so its elements must be one buffer: plain, or
+        // a recursive value, not records that split into several.
+        Type e = sl.getElementType();
+        if (!mlir::isa<IntType, mlir::FloatType, RecType>(e) &&
+            e != types_.boolType())
+          return std::nullopt;
+        size = 40;
+        align = 8;
+      } else {
+        return std::nullopt;
+      }
+      at = llvm::alignTo(at, align) + size;
+      out.align = std::max(out.align, align);
+      out.fills.push_back(fill);
+    }
+    out.bytes = llvm::alignTo(at, out.align);
+    return out;
   }
 
   // `size_of t` in code: the bytes an element of `t` takes in a buffer, a
@@ -17264,8 +17367,8 @@ class Gen {
     }
     if (size == 0)
       return fail(n, "'cast' needs its slice type from the context, a slice "
-                     "of integers, floats or bools, as in 'let w : [u32] = "
-                     "cast b'");
+                     "of integers, floats, bools, records or variants of "
+                     "them, as in 'let w : [u32] = cast b'");
     // A bool or a ranged integer has bit patterns that are not values, and
     // the bytes may hold anything, such as another type's elements from a
     // block given back to the heap: the view is filled with the type's
@@ -17298,8 +17401,13 @@ class Gen {
     // A buffer of records of slices and integers is made from bytes and
     // given back as bytes (ADR 0116, step 1): its size is not a power of
     // two, so it is cast to and from '[u8]' only.
-    bool toRecord = recordBytes(sl.getElementType()) != 0;
-    bool fromRecord = recordBytes(bs.getElementType()) != 0;
+    // A recursive variant's element is a struct whose size need not be a
+    // power of two either.
+    auto toRec = mlir::dyn_cast<RecType>(sl.getElementType());
+    std::optional<RecLayout> recLay = toRec ? recLayout(toRec) : std::nullopt;
+    bool toRecord = recordBytes(sl.getElementType()) != 0 || recLay;
+    bool fromRecord = recordBytes(bs.getElementType()) != 0 ||
+                      mlir::isa<RecType>(bs.getElementType());
     if ((toRecord && from != 1) || (fromRecord && size != 1))
       return fail(n, "a buffer of records is cast from bytes and back to "
                      "bytes, '[u8]', as in 'let w : [lease u64] = cast b'");
@@ -17351,11 +17459,18 @@ class Gen {
     op->setAttr("pia.within", b_.getUnitAttr());
     // A record's fields are laid out largest first, each aligned to its
     // own size, at most a word.
-    op->setAttr("pia.align",
-                b_.getI64IntegerAttr(toRecord ? recordAlign(sl.getElementType())
-                                              : size));
+    op->setAttr("pia.align", b_.getI64IntegerAttr(
+                                 recLay     ? recLay->align
+                                 : toRecord ? recordAlign(sl.getElementType())
+                                            : size));
     if (fill)
       op->setAttr("pia.fill", b_.getI64IntegerAttr(*fill));
+    // Each field of a recursive variant's first element, and the size
+    // codegen must find its struct to have.
+    if (recLay) {
+      op->setAttr("pia.fill_fields", b_.getDenseI64ArrayAttr(recLay->fills));
+      op->setAttr("pia.elem_bytes", b_.getI64IntegerAttr(recLay->bytes));
+    }
     if (!contract_ && !ghost_) {
       // A local that only holds a loan from a region, such as bytes from
       // an allocator, is moved into the view, which is then lent from the
