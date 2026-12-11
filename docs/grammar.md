@@ -240,7 +240,7 @@ Modifiers come in a fixed order: ownership, then access, then mutability. Each o
 
 `borrowed(m)` in a function's result type names the parameter `m` that the result is borrowed from, as in `let alloc (m : borrowed arena) (n : usize) : result (borrowed(m) out mutable [u8]) OutOfMemory` (#70). It is written with no space before the parenthesis: `borrowed (t)` is `borrowed` before a parenthesised type. Inside a type argument, such as `result`'s, the parenthesised argument carries the modifiers.
 
-A type value is an expression. A `let` whose value names a type, such as `let byte = u8`, `let percent = int{0..100}` or `let bytes = option byte`, is another name for that type, and `type` makes a new one ([ADR 0064](adr/0064-distinct-types.md)). So `let length = type u32` is a type distinct from `u32`, and `length 5` and `u32 l` convert between them.
+A type value is an expression. A `let` whose value names a type, such as `let byte = u8`, `let percent = int{0..100}` or `let bytes = option byte`, is another name for that type, and `type` makes a new one ([ADR 0064](adr/0064-distinct-types.md)). A `let` whose value is a lambda of types, regions or integer values to a type, `let same = let (t : type) => pair t t`, or the same written as a function, `let same (t : type) = pair t t`, names a family of types: `same u8` is `pair u8 u8` ([ADR 0130](adr/0130-type-aliases-with-parameters.md)). A generic type may be written as a function too, `let cell (t : type) = type { v : t }`. So `let length = type u32` is a type distinct from `u32`, and `length 5` and `u32 l` convert between them.
 
 The type value:
 
@@ -353,6 +353,8 @@ sig_item  = "let" binder ":" annot { attribute } { contract } [ "=" seq ]   (* e
           | "let" binder "=" type_value                           (* exported type *)
           | "let" binder "=" type                                 (* exported alias, "let byte = u8" (ADR 0064) *)
           | "let" binder "=" "let" lparam { lparam } "=>" type_value   (* exported generic type *)
+          | "let" binder "=" "let" lparam { lparam } "=>" type     (* exported alias with parameters (ADR 0130) *)
+          | "let" binder lparam { lparam } "=" ( type_value | type )   (* the same, written as a function *)
           | "..." ;
 sig_value = "sig" { sig_item | concept_item } "end" ;          (* a concept's body *)
 concept_item = "include" type                                  (* "include" is contextual *)

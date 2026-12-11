@@ -824,6 +824,25 @@ static std::vector<std::string> genericParams(const Node &item) {
   return out;
 }
 
+// The body of the type family `g`, which names a type (#1265), with each
+// parameter replaced by its argument in `app`, `log_map r`.
+static syntax::NodePtr unfoldFamily(const Generic &g, const Node &app) {
+  std::function<syntax::NodePtr(const Node &)> put =
+      [&](const Node &n) -> syntax::NodePtr {
+    if (n.kind == NodeKind::TypeName || n.kind == NodeKind::Name) {
+      auto at = std::find(g.params.begin(), g.params.end(), n.text);
+      if (at != g.params.end())
+        return syntax::clone(*app.kids[1 + (at - g.params.begin())]);
+    }
+    syntax::NodePtr copy = syntax::clone(n);
+    copy->kids.clear();
+    for (const syntax::NodePtr &k : n.kids)
+      copy->add(put(*k));
+    return copy;
+  };
+  return put(*g.value->kids[0]);
+}
+
 bool TypeResolver::unify(const Node &written, mlir::Type actual,
                          const std::vector<std::string> &params,
                          std::map<std::string, mlir::Type> &bound) const {
@@ -853,6 +872,11 @@ bool TypeResolver::unify(const Node &written, mlir::Type actual,
       return fresh || it->second == actual;
     }
     case NodeKind::TypeApp: {
+      // `log_map r` names its body with `r` put in, so deduce through that.
+      if (const Generic *g = generic(written.kids[0]->text);
+          g && g->value->flags == "alias" &&
+          g->params.size() + 1 == written.kids.size())
+        return unify(*unfoldFamily(*g, written), actual, params, bound);
       const Instance *inst = instanceOf(actual);
       if (!inst || written.kids[0]->text != inst->generic ||
           inst->args.size() + 1 != written.kids.size())

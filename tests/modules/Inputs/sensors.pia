@@ -1,0 +1,21 @@
+(* A module that exports type aliases with parameters (#1265): importers
+   expand them to the types they name. *)
+module Sensors : Log
+
+interface Log = sig
+  let table = let (t : type) (r : region) => type { vals : borrowed(r) mutable [t]; n : usize }
+  let readings = let (r : region) => table u8 r
+  let pair = let (t : type) => type { a : t; b : t }
+  let twin (t : type) = pair t
+  let count : (r : region) -> (m : borrowed readings r) -> usize
+    ensures result = m.n
+end
+
+let table = let (t : type) (r : region) => type { vals : borrowed(r) mutable [t]; n : usize }
+let readings = let (r : region) => table u8 r
+let pair = let (t : type) => type { a : t; b : t }
+let twin (t : type) = pair t
+
+let count (r : region) (m : borrowed readings r) : usize
+  ensures result = m.n
+= m.n

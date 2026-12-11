@@ -1,0 +1,18 @@
+(* Type aliases with parameters (#1265) that piac refuses: one that names
+   itself, and one whose body is a region rather than a type. Wrong uses
+   are in type_alias_params_uses.pia.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let pair = let (t : type) (u : type) => type { a : t; b : u }
+let same = let (t : type) => pair t t
+let table = let (t : type) (r : region) => type { vals : borrowed(r) mutable [t]; n : usize }
+let bytes (r : region) = table u8 r
+
+let loop = let (t : type) => pair t (loop t)
+let bad = let (r : region) => r
+
+(*
+// CHECK-DAG: type_alias_params_errors.pia:12:1: error: the type alias 'loop' names itself: an alias cannot be recursive; write 'type' to make a recursive type (ADR 0047)
+// CHECK-DAG: type_alias_params_errors.pia:13:31: error: 'bad' would name a type, but its body is the region 'r', which is not a type
+*)

@@ -49,7 +49,7 @@ let count_bright (ys : [u16]) : usize
 
 | Form | Meaning |
 | --- | --- |
-| `let x : t = e`, `let f (a : t) : r = e`, `let rec` | the only binding form. Types are values too: `let byte = u8` names one, and `let length = type u32` makes a distinct one, converted by `length 5` and `u32 l`, with operators only from `@derive(eq, ord, add, scale, bounds)`; importing Pia.Core.Hash gives `@derive(hash)`, and Pia.Text.Json.Derive gives `@derive(json)`, which writes the bare value |
+| `let x : t = e`, `let f (a : t) : r = e`, `let rec` | the only binding form. Types are values too: `let byte = u8` names one, `let same (t : type) = pair t t` (or `let same = let (t : type) => pair t t`) names a family, with type, region and integer parameters, and `let length = type u32` makes a distinct one, converted by `length 5` and `u32 l`, with operators only from `@derive(eq, ord, add, scale, bounds)`; importing Pia.Core.Hash gives `@derive(hash)`, and Pia.Text.Json.Derive gives `@derive(json)`, which writes the bare value |
 | `let ... in e`, `e1; e2`, `x <- e` | local binding, sequencing, assignment to a `mutable` |
 | `let x : mutable = e`, `let s : mutable = m.[0 .. n] in f s` | a mutable local whose type is deduced from `e`; a slice local is written, by index or through an `out`/`inout` parameter, only when it is `mutable` and views a writable buffer (`piac migrate` adds it, rule `slice-locals-mutable`) |
 | `u8`…`u64`, `i8`…`i64`, `usize`, `isize`, `bool`, `int{lo..hi}` | integers are bounded. Widening is implicit and narrowing is a goal. Comparing two different integer types is exact |

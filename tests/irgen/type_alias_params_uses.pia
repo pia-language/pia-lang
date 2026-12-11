@@ -1,0 +1,16 @@
+(* Uses of type aliases with parameters (#1265) that piac refuses: too
+   few or too many arguments, each named at the use. A type where a region
+   goes is in type_alias_params_region.pia.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let pair = let (t : type) (u : type) => type { a : t; b : u }
+let same = let (t : type) => pair t t
+
+let none (x : same) : u8 = 0
+let many (x : same u8 u8) : u8 = 0
+
+(*
+// CHECK-DAG: type_alias_params_uses.pia:10:15: error: 'same' is generic: it takes 1 type argument, as in 'same u8'
+// CHECK-DAG: type_alias_params_uses.pia:11:15: error: 'same' takes 1 type argument, given 2
+*)

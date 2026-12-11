@@ -470,7 +470,25 @@ let longer (a : length) (b : length) : length
 = if u32 a >= u32 b then a else b
 ```
 
-A distinct type can be generic, `let tagged = let (t : type) => type t`, and `tagged x` then makes a `tagged u8` from a u8. A distinct type over a float may carry a float licence, as `fast` does in [Licensed reassociation and FMA](#licensed-reassociation-and-fma).
+A distinct type can be generic, `let tagged = let (t : type) => type t`, and `tagged x` then makes a `tagged u8` from a u8.
+
+An alias can take parameters too: a `let` whose value is a function to a type names a family of types, with nothing new made. It takes what a generic type takes, types, regions and integer values, and is written as a lambda or as a function; the two spellings mean the same, and a generic type may be written either way too, `let cell (t : type) = type { v : t }`. `same u8` is `pair u8 u8`, so a value of one passes for the other, and a generic function deduces `t` through the alias. Messages print the type it stands for ([`type_alias_params`](https://github.com/pia-language/pia-lang/blob/main/tests/verify/type_alias_params.pia)):
+
+```ocaml
+let pair = let (t : type) (u : type) => type { a : t; b : u }
+let same = let (t : type) => pair t t
+let ring (n : usize) = [u8; n]
+
+let swap (p : same u8) : pair u8 u8
+  ensures result.a = p.b && result.b = p.a
+= { a = p.b; b = p.a }
+
+let first (t : type) (p : same t) : t = p.a
+
+let head (x : ring 16) : u8 = x.[0]
+```
+
+This is how a container that names its allocators gets a short name: `let log_map (r : region) = btree_map u16 u8 (on u16 r) (on u8 r) (on u32 r) (on usize r) (on bool r) r`. An alias cannot name itself, and is used with all its arguments; `type` in front of one still makes a new type. A distinct type over a float may carry a float licence, as `fast` does in [Licensed reassociation and FMA](#licensed-reassociation-and-fma).
 
 A length has no operators of its own, so `w * h` is an error rather than a length. Each family of operators is opted into with a derive ([ADR 0064](adr/0064-distinct-types.md)): `ord` compares, `add` gives `+` and `-` between two lengths, `scale` gives `*`, `/` and `%` by a u32 on the right, and `bounds` gives the constants `min_length` and `max_length`. Each is stated in terms of the numbers underneath, and requires that its result fits, so overflow stays the caller's goal:
 
