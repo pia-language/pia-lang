@@ -1,0 +1,243 @@
+(* Pia.Mem.OptRows: rows that may be absent (#1075), the value store of
+   a B+ tree whose leaves may hold no values, as the keys-only set's do.
+
+   - `orows t r`: `g`, Pia.Mem.Rows' rows when they are there, and `v`,
+     the view, a spec field of 2^32 elements either way: the rows' own
+     view when they are there (`coupled`), ghost when they are not.
+   - The operations are Pia.Mem.Rows' with the same contracts on `v`:
+     `get` (rows there), `put`, `shift_up_row`, `shift_down_row`. When
+     there are no rows they write only the view, so a kernel proved over
+     `v` holds for both. `present` is true of every segment then.
+   - `same_books` and `owned` are Rows' when the rows are there; with
+     none, `owned` says only that the allocator is ready. `held`, `dl`
+     and `sl` read the directory's books, 0 when there is none.
+   - A borrowed payload binder (`Some (borrowed g)`) reads the rows in
+     place; writers take the record apart and put it back whole. *)
+module Pia.Mem.OptRows : OptRowStore
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Rows.RowStore
+
+interface OptRowStore = sig
+  (** Rows that may be absent, as a map without values keeps none: the rows when some, and the view `v` either way, ghost when there are none. *)
+  let orows = let (t : type) (r : region) => type { g : Pia.Core.Option.option (Pia.Mem.Rows.rows t r); spec v : [t] } @linear
+  (** The rows are there. *)
+  let spec some : (t : type) -> (r : region) -> (o : orows t r) -> bool
+  (** The view covers 2^32 elements and, when the rows are there, they are coupled and their view is it. *)
+  let spec coupled : (t : type) -> (r : region) -> (o : orows t r) -> bool
+  (** Segment j is present, or there are no rows. *)
+  let spec present : (t : type) -> (r : region) -> (o : orows t r) -> (j : usize) -> bool
+  (** o has o0's books: both rows with the same books, or neither. *)
+  let spec same_books : (t : type) -> (r : region) -> (o0 : orows t r) -> (o : orows t r) -> bool
+  (** The rows are owned by m, or there are none and m is ready. *)
+  let spec owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o : orows t r) -> (m : a) -> bool
+  (** Segments held, 0 when there are no rows. *)
+  let spec held : (t : type) -> (r : region) -> (o : orows t r) -> usize
+  (** The directory's length, 0 when there are no rows. *)
+  let spec dl : (t : type) -> (r : region) -> (o : orows t r) -> usize
+  (** Directory entry h's length, 0 when there are no rows. *)
+  let spec sl : (t : type) -> (r : region) -> (o : orows t r) -> (h : usize) -> usize
+  (** What owned says of the allocator. *)
+  let lemma owned_ready : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o : orows t r) -> (m : a) -> unit
+    requires owned o m
+    ensures ready m
+  (** owned survives a change that keeps the books. *)
+  let lemma owned_kept : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o0 : orows t r) -> (o : orows t r) -> (m : a) -> unit
+    requires owned o0 m && same_books o0 o
+    ensures owned o m
+  (** No call reaches this: it stands for a value where there is none. *)
+  let never : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (e : usize) -> t
+    requires false
+  (** Reads element e of a present segment. *)
+  let get : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (e : usize) -> t
+    requires coupled o && some o && present o (e / 512)
+    ensures result = o.v.[e]
+  (** Writes element e, in the rows when they are there. *)
+  let put : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (e : usize) -> (x : t) -> unit
+    requires coupled o && present o (e / 512) && e < 4294967296
+    ensures coupled o && same_books (old o) o
+    ensures forall (j : usize). present o j = old (present o j)
+    ensures o.v.[e] = x
+    ensures forall (i in 0 .. len o.v). i = e || o.v.[i] = old (o.v.[i])
+  (** A shift up of a row's elements p .. n by one, from index form to offset form. *)
+  let lemma m2p : (t : type) -> (a : [t]) -> (a0 : [t]) -> (b : usize) -> (p : usize) -> (n : usize) -> unit
+    requires b + 8 <= len a && len a = len a0 && p <= n && n < 8
+    requires forall (u in b + p + 1 .. b + n + 1). a.[u] = a0.[u - 1]
+    ensures forall (j in 0 .. n). j < p || a.[b + j + 1] = a0.[b + j]
+  (** A shift down of a row's elements p + 1 .. n by one, from index form to offset form. *)
+  let lemma m2p_dn : (t : type) -> (a : [t]) -> (a0 : [t]) -> (b : usize) -> (p : usize) -> (n : usize) -> unit
+    requires b + 8 <= len a && len a = len a0 && p < n && n <= 8
+    requires forall (u in b + p .. b + n - 1). a.[u] = a0.[u + 1]
+    ensures forall (j in 0 .. n). j < p || j + 1 >= n || a.[b + j] = a0.[b + j + 1]
+  (** Moves elements p .. n of row l up one, in the rows when they are there and in the view. *)
+  let shift_up_row : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (l : usize) -> (p : usize) -> (n : usize) -> unit
+    requires coupled o && present o (l / 64) && l < 536870912
+    requires p <= n && n < 8
+    ensures coupled o && same_books (old o) o
+    ensures forall (j : usize). present o j = old (present o j)
+    ensures forall (i in 0 .. p + 1). o.v.[l * 8 + i] = old (o.v.[l * 8 + i])
+    ensures forall (j in 0 .. n). j < p || o.v.[l * 8 + j + 1] = old (o.v.[l * 8 + j])
+    ensures forall (j in 0 .. 8). j <= n || o.v.[l * 8 + j] = old (o.v.[l * 8 + j])
+    ensures forall (e in 0 .. len o.v). e / 8 = l || o.v.[e] = old (o.v.[e])
+  (** Moves elements p + 1 .. n of row l down one, in the rows when they are there and in the view. *)
+  let shift_down_row : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (l : usize) -> (p : usize) -> (n : usize) -> unit
+    requires coupled o && present o (l / 64) && l < 536870912
+    requires p < n && n <= 8
+    ensures coupled o && same_books (old o) o
+    ensures forall (j : usize). present o j = old (present o j)
+    ensures forall (i in 0 .. p). o.v.[l * 8 + i] = old (o.v.[l * 8 + i])
+    ensures forall (j in 0 .. n). j < p || j + 1 >= n || o.v.[l * 8 + j] = old (o.v.[l * 8 + j + 1])
+    ensures forall (j in 0 .. 8). j + 1 < n || o.v.[l * 8 + j] = old (o.v.[l * 8 + j])
+    ensures forall (e in 0 .. len o.v). e / 8 = l || o.v.[e] = old (o.v.[e])
+  (** The rows g, there. *)
+  let of_rows : (t : type) -> (r : region) -> (g : moved Pia.Mem.Rows.rows t r) -> orows t r
+    requires Pia.Mem.Rows.coupled g
+    ensures coupled result && some result && held result = old g.held && dl result = old (len g.dir.slot)
+    ensures (match result.g with | Some x -> Pia.Mem.Rows.same_books (old g) x | None -> false)
+  (** No rows, a view only. Proved at each instance, as Pia.Mem.Rows.make is, since it fills a view of a type parameter. *)
+  let none : (t : type) -> (r : region) -> orows t r
+    ensures coupled result && some result = false && held result = 0 && dl result = 0
+end
+
+(* Rows that may be absent, as a map without values keeps none: the rows
+   when some, and the view `v` either way, ghost when there are none. *)
+let orows = let (t : type) (r : region) => type { g : Pia.Core.Option.option (Pia.Mem.Rows.rows t r); spec v : [t] } @linear
+
+(* The rows are there. *)
+let spec some (t : type) (r : region) (o : orows t r) : bool =
+  match o.g with | Some g -> true | None -> false
+
+(* The view covers 2^32 elements and, when the rows are there, they are coupled and their view is it. *)
+let spec coupled (t : type) (r : region) (o : orows t r) : bool =
+  len o.v = 4294967296 && (match o.g with | Some g -> Pia.Mem.Rows.coupled g && (forall (e in 0 .. 4294967296). g.v.[e] = o.v.[e]) | None -> true)
+
+(* Segment j is present, or there are no rows. *)
+let spec present (t : type) (r : region) (o : orows t r) (j : usize) : bool =
+  match o.g with | Some g -> Pia.Mem.Rows.present g j | None -> true
+
+(* o has o0's books: both rows with the same books, or neither. *)
+let spec same_books (t : type) (r : region) (o0 : orows t r) (o : orows t r) : bool =
+  match o0.g with
+  | Some g0 -> (match o.g with | Some g -> Pia.Mem.Rows.same_books g0 g | None -> false)
+  | None -> (match o.g with | Some g -> false | None -> true)
+
+(* The rows are owned by m, or there are none and m is ready. *)
+let spec owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (o : orows t r) (m : a) : bool =
+  match o.g with | Some g -> Pia.Mem.Rows.owned g m | None -> ready m
+
+(* Segments held, 0 when there are no rows. *)
+let spec held (t : type) (r : region) (o : orows t r) : usize =
+  match o.g with | Some g -> g.held | None -> 0
+
+(* The directory's length, 0 when there are no rows. *)
+let spec dl (t : type) (r : region) (o : orows t r) : usize =
+  match o.g with | Some g -> len g.dir.slot | None -> 0
+
+(* Directory entry h's length, 0 when there are no rows. *)
+let spec sl (t : type) (r : region) (o : orows t r) (h : usize) : usize =
+  match o.g with | Some g -> (if h < len g.dir.slot then len g.dir.slot.[h].slot else 0) | None -> 0
+
+(* What owned says of the allocator. *)
+let lemma owned_ready (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (o : orows t r) (m : a) : unit
+= match o.g with
+  | Some g -> Pia.Mem.Rows.owned_ready g m
+  | None -> ()
+
+(* owned survives a change that keeps the books. *)
+let lemma owned_kept (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (o0 : orows t r) (o : orows t r) (m : a) : unit
+= match o0.g with
+  | Some g0 -> (match o.g with | Some g -> Pia.Mem.Rows.owned_kept g0 g m | None -> ())
+  | None -> ()
+
+(* No call reaches this: it stands for a value where there is none. *)
+let rec never (t : type) (r : region) (o : borrowed orows t r) (e : usize) : t
+  decreases 0
+= never o e
+
+(* Reads element e of a present segment. *)
+let get (t : type) (r : region) (o : borrowed orows t r) (e : usize) : t
+= match o.g with
+  | Some (borrowed g) -> Pia.Mem.Rows.get g e
+  | None -> never o e
+
+(* Writes element e, in the rows when they are there. *)
+let put (t : type) (r : region) (o : inout mutable orows t r) (e : usize) (x : t) : unit
+= let { g = w; _ } = o in
+  match w with
+  | Some g ->
+    let gm : mutable Pia.Mem.Rows.rows t r = g in
+    Pia.Mem.Rows.put gm e x;
+    o <- { g = Some gm; v = o.v };
+    o.v.[e] <- x
+  | None ->
+    o <- { g = None; v = o.v };
+    o.v.[e] <- x
+
+(* A shift up of a row's elements p .. n by one, from index form to offset form. *)
+let lemma m2p (t : type) (a : [t]) (a0 : [t]) (b : usize) (p : usize) (n : usize) : unit
+= ()
+
+(* A shift down of a row's elements p + 1 .. n by one, from index form to offset form. *)
+let lemma m2p_dn (t : type) (a : [t]) (a0 : [t]) (b : usize) (p : usize) (n : usize) : unit
+= ()
+
+(* Moves elements p .. n of row l up one, in the rows when they are there and in the view. *)
+let shift_up_row (t : type) (r : region) (o : inout mutable orows t r) (l : usize) (p : usize) (n : usize) : unit
+= let b = l * 8 in
+  let { g = w; _ } = o in
+  match w with
+  | Some g ->
+    let gm : mutable Pia.Mem.Rows.rows t r = g in
+    Pia.Mem.Rows.shift_up_row gm l p n;
+    o <- { v = gm.v; g = Some gm }
+  | None ->
+    o <- { g = None; v = o.v };
+    let e : mutable usize = b + n in
+    while e > b + p
+      invariant b + p <= e && e <= b + n && len o.v = 4294967296
+      invariant forall (u in e + 1 .. b + n + 1). o.v.[u] = old (o.v.[u - 1])
+      invariant forall (u in 0 .. len o.v). (e < u && u <= b + n) || o.v.[u] = old (o.v.[u])
+      decreases e
+    do
+      o.v.[e] <- o.v.[e - 1];
+      e <- e - 1
+    done;
+    m2p o.v (old o.v) b p n
+
+(* Moves elements p + 1 .. n of row l down one, in the rows when they are there and in the view. *)
+let shift_down_row (t : type) (r : region) (o : inout mutable orows t r) (l : usize) (p : usize) (n : usize) : unit
+= let b = l * 8 in
+  let { g = w; _ } = o in
+  match w with
+  | Some g ->
+    let gm : mutable Pia.Mem.Rows.rows t r = g in
+    Pia.Mem.Rows.shift_down_row gm l p n;
+    o <- { v = gm.v; g = Some gm }
+  | None ->
+    o <- { g = None; v = o.v };
+    let e : mutable usize = b + p in
+    while e + 1 < b + n
+      invariant b + p <= e && e + 1 <= b + n && len o.v = 4294967296
+      invariant forall (u in b + p .. e). o.v.[u] = old (o.v.[u + 1])
+      invariant forall (u in 0 .. len o.v). (b + p <= u && u < e) || o.v.[u] = old (o.v.[u])
+      decreases b + n - e
+    do
+      o.v.[e] <- o.v.[e + 1];
+      e <- e + 1
+    done;
+    m2p_dn o.v (old o.v) b p n
+
+(* The rows g, there. *)
+let of_rows (t : type) (r : region) (g : moved Pia.Mem.Rows.rows t r) : orows t r
+= { v = g.v; g = Some g }
+
+(* No rows, a view only. Proved at each instance, as Pia.Mem.Rows.make is, since it fills a view of a type parameter. *)
+let none (t : type) (r : region) : orows t r
+= let spec z : [t; 4294967296] = zeros in
+  { g = None; v = z }
