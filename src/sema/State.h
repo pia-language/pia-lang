@@ -63,6 +63,10 @@ struct StateUse {
 // Whether `item` is a state: a `let` with no parameters whose annotation
 // says `mutable`.
 bool isStateItem(const syntax::Node &item);
+// Whether an item is a static of a generic type that came with an imported
+// interface (ADR 0120, section 2): `let M.box.cache (t : type) : mutable
+// ...`, flagged `from:M`.
+bool isImportedStatic(const syntax::Node &item);
 
 // Replaces each state item in `program` by its `__pia_init_` function, and
 // rewrites every definition that uses a state. `extra` are definitions kept
@@ -92,10 +96,17 @@ rewriteState(syntax::Node &program, const std::vector<syntax::Node *> &extra,
 // `box.cache<X>`), since only it knows the type arguments of a call.
 struct StaticFamily {
   std::string name;
+  // The module that owns an imported family, whose functions alone name
+  // it; "" for this module's own.
+  std::string module;
   std::vector<std::string> params;
   syntax::NodePtr type;      // the element type, over `params`
   syntax::NodePtr invariant; // null for none; its uses are at `params`
   std::vector<int64_t> init;
+  // A constant initial value that is not a literal, such as `None` or a
+  // record of literals, laid out by IRGen at each instance; null for a
+  // literal, whose scalar is `init`.
+  syntax::NodePtr initExpr;
   syntax::SourceLoc loc;
 };
 
