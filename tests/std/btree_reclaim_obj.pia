@@ -1,0 +1,98 @@
+(* #1218: compiling the B+ tree map on segmented pools (#1075) aborted in
+   eraseContracts -> eraseSpecState, a call op freed and then written
+   (`malloc(): unsorted double linked list corrupted`). The shape was
+   BtreeMap's reclaim: a record of the pools and five allocators taken by
+   move, the pools freed and the allocators returned as a tuple, compiled
+   with every B+ tree module imported (the crash needed that many). This
+   compiles that shape to an object.
+// RUN: rm -rf %t && mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OptRows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Btree.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeSplit.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeRebalance.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInner.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeErase.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeWalk.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodes.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodePair.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRebalance.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInner.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeErase.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeWalk.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Never.pia
+// RUN: piac --emit=obj --no-lint -o %t/reclaim.o --iface-path=%t %s
+// RUN: test -s %t/reclaim.o
+*)
+
+module Repro : Rs
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Map.Maps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
+import Pia.Mem.Never.Nevers
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeRebalance.Rebalances
+import Pia.Mem.BtreeInner.Inners
+import Pia.Mem.BtreeErase.Erases
+import Pia.Mem.BtreeWalk.Walks
+import Pia.Mem.BtreeRange.Ranges
+import Pia.Mem.BtreeNodes.BtreeNodeKernels
+import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
+import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
+import Pia.Mem.BtreeNodeRebalance.BtreeNodeRebalances
+import Pia.Mem.BtreeNodeInner.BtreeNodeInners
+import Pia.Mem.BtreeNodeErase.BtreeNodeErases
+import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
+import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
+interface Rs = sig
+  let m2 = let (k : type) (v : type) (ka : type) (va : type) (ua : type) (za : type) (ba : type) (r : region) => type { kalloc : ka; valloc : va; ualloc : ua; zalloc : za; balloc : ba; p : Pia.Mem.BtreePools.pools k v r; rt : usize; lfy : bool; some : bool; len : usize }
+  let reclaim : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : moved m2 k v ka va ua za ba r) -> borrowed(r) (ka, va, ua, za, ba)
+    requires Pia.Mem.BtreePools.ok m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc
+end
+
+let m2 = let (k : type) (v : type) (ka : type) (va : type) (ua : type) (za : type) (ba : type) (r : region) => type { kalloc : ka; valloc : va; ualloc : ua; zalloc : za; balloc : ba; p : Pia.Mem.BtreePools.pools k v r; rt : usize; lfy : bool; some : bool; len : usize }
+
+let reclaim (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : moved m2 k v ka va ua za ba r) : borrowed(r) (ka, va, ua, za, ba)
+= match m with
+  | { kalloc = a0; valloc = b0; ualloc = u0; zalloc = z0; balloc = c0; p = p; rt = rt; lfy = lfy; some = some; len = n } ->
+    let a : mutable ka = a0 in
+    let b : mutable va = b0 in
+    let u : mutable ua = u0 in
+    let z : mutable za = z0 in
+    let c : mutable ba = c0 in
+    Pia.Mem.BtreePools.free p a b u z c;
+    (a, b, u, z, c)
