@@ -3234,7 +3234,33 @@ class Gen {
                   "with machine integers");
       return std::nullopt;
     }
+    markCostBound(v->value);
     return v->value;
+  }
+
+  // Marks every call the callee's bound is read through: it reads the
+  // callee's contract, not the caller's body, so a generic proof and its
+  // instance may read it through different calls, such as the abstract
+  // requirement's `weight` and a concrete `same` with a constant bound,
+  // which the concept's use check already proved within it (#1246).
+  static void markCostBound(Value v) {
+    llvm::SmallVector<mlir::Operation *> work;
+    llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+    if (mlir::Operation *d = v.getDefiningOp())
+      work.push_back(d);
+    while (!work.empty()) {
+      mlir::Operation *op = work.pop_back_val();
+      if (!seen.insert(op).second)
+        continue;
+      // The call's arguments are the caller's own values, made by its body.
+      if (!op->hasAttr("pia.in_contract") && mlir::isa<mlir::func::CallOp>(op))
+        continue;
+      if (mlir::isa<mlir::func::CallOp>(op))
+        op->setAttr("pia.cost_bound", mlir::UnitAttr::get(op->getContext()));
+      for (Value o : op->getOperands())
+        if (mlir::Operation *d = o.getDefiningOp())
+          work.push_back(d);
+    }
   }
 
   // The constant bound of a callee without a clause, from its body: what
@@ -5547,6 +5573,9 @@ class Gen {
       // A record or tuple pattern on the payload, `Ok (e, found)`, which
       // takes apart the payload bound to `bind` (ADR 0112).
       const Node *payloadPattern = nullptr;
+      // "borrowed" when `Some (borrowed x)` binds the payload as a ref to
+      // the matched value in place.
+      std::string mode;
     };
     std::vector<ArmInfo> arms;
     std::set<std::string> covered;
@@ -5618,12 +5647,12 @@ class Gen {
             arms.push_back(a);
             continue;
           }
-          if (sub.kind == NodeKind::PVar &&
-              (sub.flags == "borrowed" || sub.flags == "inout"))
-            return fail(sub, "a '" + sub.flags +
-                                 "' binder on a payload is "
-                                 "not supported yet; bind it by value, or "
-                                 "'moved'");
+          if (sub.kind == NodeKind::PVar && sub.flags == "inout")
+            return fail(sub, "an 'inout' binder on a payload is not "
+                             "supported yet; bind it by value, 'moved' or "
+                             "'borrowed'");
+          if (sub.kind == NodeKind::PVar && sub.flags == "borrowed")
+            a.mode = "borrowed";
           if (!only && (sub.kind != NodeKind::PVar ||
                         types_.isCtorName(sub.text)))
             return fail(sub, "only a name, '_' or a variant's only "
@@ -5640,6 +5669,37 @@ class Gen {
                          "constructor, a name or '_'");
       }
       arms.push_back(a);
+    }
+    // A `borrowed` payload binder (ADR 0112, section 2) refers to the
+    // payload in place: a loan of the matched value, which must be a named
+    // value or a field of one, and which the match then leaves whole.
+    std::vector<std::string> refBase;
+    BindingPtr refRoot;
+    {
+      bool refs = false, moves = false;
+      for (const ArmInfo &a : arms) {
+        if (!a.mode.empty())
+          refs = true;
+        else if (!a.bind.empty() && a.ctor && a.ctor->payload &&
+                 owning(a.ctor->payload))
+          moves = true;
+      }
+      if (refs && !contract_ && !ghost_) {
+        refRoot = placeOf(*n.kids[0], refBase);
+        for (const ArmInfo &a : arms)
+          if (!a.mode.empty() && !refRoot)
+            return fail(*a.at, "'" + a.bind +
+                                   "' is bound 'borrowed', a ref to the "
+                                   "matched value's payload in place, but "
+                                   "that value is a temporary; bind it with "
+                                   "'let' first, or bind '" +
+                                   a.bind + "' by value");
+        if (moves)
+          return fail(n, "a 'match' that both refers to a payload and "
+                         "moves one out is not supported yet; bind every "
+                         "payload 'borrowed', or none");
+        unconsume(*n.kids[0]);
+      }
     }
     if (!catchAll) {
       std::string missing;
@@ -5704,6 +5764,8 @@ class Gen {
           value = hiddenName();
         }
         body = letIn(a.bind, a.at->loc, std::move(value), std::move(body));
+        if (!a.mode.empty() && refRoot)
+          refLets_[body.get()] = {refRoot, refBase, a.mode, n.kids[0].get()};
       }
       if (!a.as.empty())
         body = letIn(a.as, a.asAt, hiddenName(), std::move(body));
@@ -14520,11 +14582,21 @@ class Gen {
       return fail(*n.kids[0], "only arrays and slices can be indexed, found " +
                                   typeName(buf->type));
     if (n.kids[1]->kind == NodeKind::Range) {
-      // `xs.[a .. b]`: a view of elements [a, b).
+      // `xs.[a .. b]`: a view of elements [a, b). A missing end is the
+      // buffer's own, `xs.[a ..]` is `xs.[a .. len xs]` and `xs.[.. b]` is
+      // `xs.[0 .. b]`, with no bounds goal on it (ADR 0105, section 1).
       const Node &range = *n.kids[1];
-      auto lo = genIndexValue(*range.kids[0]);
+      Location rl = loc(range);
+      std::optional<Value> lo =
+          range.kids[0]->kind == NodeKind::None
+              ? std::optional<Value>(
+                    create<mlir::arith::ConstantIndexOp>(rl, 0))
+              : genIndexValue(*range.kids[0]);
       if (!lo) return std::nullopt;
-      auto hi = genIndexValue(*range.kids[1]);
+      std::optional<Value> hi = range.kids[1]->kind == NodeKind::None
+                                    ? std::optional<Value>(create<LenOp>(
+                                          rl, b_.getIndexType(), buf->value))
+                                    : genIndexValue(*range.kids[1]);
       if (!hi) return std::nullopt;
       Type t = SliceType::get(&ctx_, elem);
       Value v = create<SliceOp>(loc(n), t, buf->value, *lo, *hi);
@@ -18302,15 +18374,25 @@ class Gen {
     // `m.[lo .. hi]` walks the keys from lo up to hi of an ordered
     // container: the same functions, with the bounds after m, each
     // evaluated once (ADR 0105, section 1).
+    // An open end is the container's own: `m.[lo ..]` and `m.[.. hi]`
+    // pass one bound, marked `from lo` or `until hi` by m's module so the
+    // two overload apart, and `m.[..]` is m itself.
     const Node *range = nullptr;
+    const char *half = nullptr;
     if (src->kind == NodeKind::Index && src->kids.size() == 2 &&
         src->kids[1]->kind == NodeKind::Range) {
       range = src->kids[1].get();
       src = src->kids[0].get();
-      if (range->kids.size() != 2 || range->kids[0]->kind == NodeKind::None ||
-          range->kids[1]->kind == NodeKind::None)
-        return fail(*range, "a walk over a key range takes both bounds, "
-                            "'m.[lo .. hi]', for now");
+      if (range->kids.size() != 2)
+        return fail(*range, "a walk over a key range takes 'm.[lo .. hi]'");
+      bool openLo = range->kids[0]->kind == NodeKind::None;
+      bool openHi = range->kids[1]->kind == NodeKind::None;
+      if (openLo && openHi)
+        range = nullptr;
+      else if (openLo)
+        half = "until";
+      else if (openHi)
+        half = "from";
     }
     // `all m` is m's every entry, which is m itself (ADR 0105, section 1).
     if (!range && src->kind == NodeKind::Apply && src->kids.size() == 2) {
@@ -18378,7 +18460,8 @@ class Gen {
       }
       if (range) {
         c->add(name(lo));
-        c->add(name(hi));
+        if (!half)
+          c->add(name(hi));
       }
     };
     auto call = [&](const std::string &f) {
@@ -18430,8 +18513,34 @@ class Gen {
       // The bounds are keys: of the container's first type argument.
       const sema::Instance *inst = types_.instanceOf(rt);
       Type key = inst && !inst->args.empty() ? inst->args[0] : Type();
+      if (half) {
+        if (!types_.generic(fn(half)) || !key) {
+          popScope();
+          return fail(*range, typeName(rt) +
+                                  " cannot be walked from one bound: '" +
+                                  fn(half) + "' is not defined");
+        }
+        const Node *bound = range->kids[half[0] == 'f' ? 0 : 1].get();
+        Type marked = types_.instantiate(fn(half), {key}, bound->loc);
+        if (!marked) {
+          popScope();
+          return std::nullopt;
+        }
+        syntax::NodePtr lit = syntax::makeNode(NodeKind::RecordLit, at);
+        syntax::NodePtr field = syntax::makeNode(NodeKind::FieldInit, at, "at");
+        field->add(syntax::clone(*bound));
+        lit->add(std::move(field));
+        R v = genExpr(*keep(std::move(lit)), marked);
+        if (!v) {
+          popScope();
+          return v;
+        }
+        bind(lo, v->value, v->type, false);
+      }
       for (auto [bound, hidden] : {std::pair(range->kids[0].get(), lo),
                                    std::pair(range->kids[1].get(), hi)}) {
+        if (half)
+          break;
         R v = genExpr(*bound, key);
         if (v && key)
           v = coerce(*v, key, *bound);

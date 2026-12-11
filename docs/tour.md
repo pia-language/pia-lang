@@ -312,7 +312,7 @@ let last (xs : [u8]) : u8
 = xs.[len xs - 1]
 ```
 
-`xs.[a .. b]` is a slice of elements `a` up to but not including `b`. It is a view, not a copy: it shares the buffer's storage, so a function that writes a slice writes that part of the buffer, and the verifier knows the rest is unchanged. Its bounds are a goal, `0 <= a <= b <= len xs`. An array also passes where a slice is expected, as a slice of all of it. A slice may hold fixed arrays, `[[u32; 4]]`, laid out as C lays out `uint32_t rows[n][4]`: `s.[i]` copies row `i`, and `s.[i] <- r` replaces it ([tests/verify/array_buffers.pia](../tests/verify/array_buffers.pia)).
+`xs.[a .. b]` is a slice of elements `a` up to but not including `b`. It is a view, not a copy: it shares the buffer's storage, so a function that writes a slice writes that part of the buffer, and the verifier knows the rest is unchanged. Its bounds are a goal, `0 <= a <= b <= len xs`. Either end may be left off: `xs.[a ..]` runs to `len xs`, `xs.[.. b]` starts at 0, and `xs.[..]` is all of it ([tests/verify/open_ranges.pia](../tests/verify/open_ranges.pia)). An array also passes where a slice is expected, as a slice of all of it. A slice may hold fixed arrays, `[[u32; 4]]`, laid out as C lays out `uint32_t rows[n][4]`: `s.[i]` copies row `i`, and `s.[i] <- r` replaces it ([tests/verify/array_buffers.pia](../tests/verify/array_buffers.pia)).
 
 ```ocaml
 let fill (dst : out mutable [u8]) (v : u8) : unit =
@@ -617,6 +617,8 @@ let birthday (p : inout mutable person) : unit
 = let { inout age; _ } = p in
   age <- age + 1
 ```
+
+A variant's payload can be bound `borrowed` as well: `match h.b with | Some (borrowed g) -> read g | None -> 0` reads a @linear payload in place, through a record the function only borrows, and leaves `h` whole. The matched value must be a named value or a field of one, every arm that binds a payload binds it `borrowed`, and `g` cannot be moved (`tests/verify/borrow_payload.pia`, `tests/irgen/borrow_payload_errors.pia`). An `inout` binder on a payload is not supported yet.
 
 A parameter the function only borrows cannot have parts taken out of it. An `inout` parameter can, as long as the function assigns it whole again before every exit, as a container swaps in new buffers: take it apart, give the old parts back, and write `p <- { ... }` with the new ones. A ref needs a named value to refer to, so `borrowed` on a call's result is an error that says to bind it first.
 
