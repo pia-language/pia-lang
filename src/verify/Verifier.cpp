@@ -3852,9 +3852,12 @@ public:
       // only slows the query (float_reals' bit tests took minutes).
       auto rt = mlir::cast<IntType>(op->getResult(0).getType());
       // An op IRGen marks `pia.exact` cannot wrap, by the facts or goals
-      // it is made with, so it is read exactly too.
+      // it is made with, so where only contracts read it, it is read
+      // exactly, as they read it; code keeps the reduction, which the
+      // solver searches faster beside the code it guards (Par.pia's
+      // collectives took 1.6 times the cost read exactly everywhere).
       if ((mlir::isa<BAndOp, BOrOp, BXorOp>(op) && wholeWidth(rt)) ||
-          op->hasAttr("pia.exact")) {
+          (op->hasAttr("pia.exact") && isSpecOp(op))) {
         out.push_back(exact);
         return true;
       }
@@ -6786,6 +6789,19 @@ public:
   mlir::MLIRContext *ctx_;
   Location loc_;
   llvm::DenseSet<Operation *> spec_;
+  // The spec ops of other functions, whose contracts are encoded at calls.
+  llvm::DenseMap<Operation *, llvm::DenseSet<Operation *>> calleeSpec_;
+
+  // Whether `op` only feeds a contract, in this function or in the callee
+  // whose contract a call encodes.
+  bool isSpecOp(Operation *op) {
+    auto f = op->getParentOfType<mlir::func::FuncOp>();
+    if (!f || f == fn_) return spec_.contains(op);
+    auto it = calleeSpec_.find(f);
+    if (it == calleeSpec_.end())
+      it = calleeSpec_.try_emplace(f, specOps(f)).first;
+    return it->second.contains(op);
+  }
   mlir::Block *solverBlock_;  // where interpreted functions are declared
   llvm::StringMap<Value> interpreted_;
   llvm::StringMap<Value> embedArrays_;
