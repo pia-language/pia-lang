@@ -47,6 +47,6 @@ let clip (xs : [i32]) (ys : [i32]) (dst : out mutable [i32]) : unit =
 
    LIST: pia.resolved_facts = [
    LIST-SAME: {arg = 0 : i64, class = "proved", function = "first", goals = [], kept = true, kind = "dereferenceable", loc = #loc{{[0-9]*}}, name = "xs"}
-   LIST-SAME: {arg = 0 : i64, class = "proved", function = "clip", goals = [], kept = true, kind = "dereferenceable", loc = #loc{{[0-9]*}}, name = "xs"}
-   LIST-SAME: {arg = 1 : i64, class = "proved", function = "clip", goals = [], kept = true, kind = "dereferenceable", loc = #loc{{[0-9]*}}, name = "ys"}
+   LIST-SAME: {arg = 0 : i64, class = "proved", function = "clip", goals = ["Deref.Kernels.clip.contract/0"], kept = true, kind = "dereferenceable", loc = #loc{{[0-9]*}}, name = "xs"}
+   LIST-SAME: {arg = 1 : i64, class = "proved", function = "clip", goals = ["Deref.Kernels.clip.contract/0"], kept = true, kind = "dereferenceable", loc = #loc{{[0-9]*}}, name = "ys"}
 *)

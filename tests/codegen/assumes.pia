@@ -91,7 +91,7 @@ let guess (n : u32) : u32 =
    O3: ret void
 
    LIST: pia.resolved_facts = [
-   LIST-SAME: {class = "proved", function = "halve", goals = [], kept = true, kind = "assume", loc = #loc{{[0-9]*}}}
+   LIST-SAME: {class = "proved", function = "halve", goals = ["Assumes.Kernels.halve.contract/0"], kept = true, kind = "assume", loc = #loc{{[0-9]*}}}
    LIST-SAME: {class = "trusted", function = "bump", goals = ["poke/0"], kept = false, kind = "assume", loc = #loc{{[0-9]*}}, trusted = ["the contract of the extern 'pick'"]}
    LIST-SAME: {class = "proved", function = "guess", goals = ["guess/0"], kept = true, kind = "assume", loc = #loc{{[0-9]*}}}
 *)

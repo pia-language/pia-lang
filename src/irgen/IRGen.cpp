@@ -11816,12 +11816,11 @@ class Gen {
     bool ownRequires = false;
     for (const syntax::NodePtr &c : found->item->kids[2]->kids)
       ownRequires = ownRequires || c->kind == NodeKind::Requires;
-    // A function that took the interface's contract meets it as stated
-    // (ADR 0077): the lemma would prove each clause from itself, which for
-    // a quantified `ensures` can cost the solver minutes (#1293). For a
-    // collective it could not even be formed, a call outside a spread
+    // A collective that took the interface's contract meets it as stated,
+    // and the lemma, a call of it outside a spread, could not be formed
     // (ADR 0086).
-    if (found->item->kids[2]->flags == "inherited")
+    if (found->item->kids[2]->flags == "inherited" &&
+        collectiveAttrOf(found->item))
       return std::nullopt;
     if (!r->kids[2]->kids.empty() || (strict && ownRequires))
       queueContractLemma(*r, key, names, *found, scope, via);
