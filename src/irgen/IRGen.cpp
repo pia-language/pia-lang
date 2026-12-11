@@ -21873,7 +21873,9 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
     }
     for (auto f : module->getOps<mlir::func::FuncOp>()) {
       llvm::StringRef name = f.getSymName();
-      if (!name.ends_with(">") || f.getNumResults() != 1)
+      // `make_in` also returns its `inout` maker.
+      if (!name.ends_with(">") || f.getNumResults() == 0 ||
+          (f.getNumResults() != 1 && !name.starts_with("make_in<")))
         continue;
       // `widen` returns the box; `make`, through the lease, a result whose
       // value is the box (the 2026-11-30 amendment).
@@ -21882,6 +21884,34 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
       if (name.starts_with("widen<")) {
         rt = mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0));
         open = 6;
+      } else if (name.starts_with("make_in<")) {
+        // In a shared allocator (ADR 0120, step 9): a `box_in_C`, whose
+        // box is its field `b`; the boxed type is the first argument.
+        if (auto r =
+                mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0)))
+          for (Type field : r.getFieldTypes())
+            if (auto fr = mlir::dyn_cast<RecordType>(field);
+                fr && fr.getName().starts_with("box_in_"))
+              for (Type inner : fr.getFieldTypes())
+                if (auto ir = mlir::dyn_cast<RecordType>(inner);
+                    ir && ir.getName().starts_with("box_") &&
+                    !ir.getName().starts_with("box_in_"))
+                  rt = ir;
+        open = 8;
+        if (rt) {
+          std::string args = name.drop_front(open).drop_back(1).str();
+          int depth = 0;
+          for (size_t i = 0; i < args.size(); ++i) {
+            if (args[i] == '<')
+              ++depth;
+            if (args[i] == '>')
+              --depth;
+            if (args[i] == ',' && depth == 0) {
+              name = name.take_front(open + i + 1);
+              break;
+            }
+          }
+        }
       } else if (name.starts_with("make<")) {
         if (auto r =
                 mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0)))
