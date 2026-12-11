@@ -235,6 +235,26 @@ interface BtreeNodeInserts = sig
   let spec phi : (k : type) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> int
   (** The height of the tree at rt: none for a lone leaf, else its root's. *)
   let spec hgt : (k : type) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (lf : bool) -> int
+  (** A split: one node taken, the potential down three: what inserts may spend is no less. *)
+  let lemma phi_split : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires len p0.nd.deg.v = 536870912 && len p0.nd.ilive.v = 536870912 && len p.nd.deg.v = 536870912 && len p.nd.ilive.v = 536870912
+    requires Pia.Mem.BtreePools.iroom p >= Pia.Mem.BtreePools.iroom p0 - 1 && Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 + 3 <= Pia.Mem.BtreeGrow.pot p0.nd.deg.v p0.nd.ilive.v 536870912
+    ensures phi p >= phi p0
+  (** A new root: one node taken, the potential the same: three spent. *)
+  let lemma phi_root : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires len p0.nd.deg.v = 536870912 && len p0.nd.ilive.v = 536870912 && len p.nd.deg.v = 536870912 && len p.nd.ilive.v = 536870912
+    requires Pia.Mem.BtreePools.iroom p >= Pia.Mem.BtreePools.iroom p0 - 1 && Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = Pia.Mem.BtreeGrow.pot p0.nd.deg.v p0.nd.ilive.v 536870912
+    ensures phi p >= phi p0 - 3
+  (** A leaf split: the potential up one at most. *)
+  let lemma pt_bump : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires len p0.nd.deg.v = 536870912 && len p0.nd.ilive.v = 536870912 && len p.nd.deg.v = 536870912 && len p.nd.ilive.v = 536870912
+    requires Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 <= Pia.Mem.BtreeGrow.pot p0.nd.deg.v p0.nd.ilive.v 536870912 + 1
+    ensures pt p <= pt p0 + 1
+  (** A full live node among the first 2^29 and room to spend: the inner pool can take a node. *)
+  let lemma phi_full : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires len p0.nd.deg.v = 536870912 && len p0.nd.ilive.v = 536870912
+    requires Pia.Mem.BtreeGrow.pot p0.nd.deg.v p0.nd.ilive.v 536870912 >= 4
+    ensures phi p0 >= 1 ==> Pia.Mem.BtreePools.iroom p0 >= 2
   (** The tallest node stays the tallest when the heights and live flags of live nodes are the same. *)
   let lemma tall_eq : (hta : [usize]) -> (ila : [bool]) -> (htb : [usize]) -> (ilb : [bool]) -> (c : usize) -> unit
     requires len ila = len hta && len htb = len hta && len ilb = len hta && c < len hta && ila.[c]
@@ -734,6 +754,22 @@ let spec phi (k : type) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k 
 let spec hgt (k : type) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (rt : usize) (lf : bool) : int =
   if lf then 0 else (if rt < len p.nd.ht.v then int p.nd.ht.v.[rt] else 0)
 
+(* A split: one node taken, the potential down three: what inserts may spend is no less. *)
+let lemma phi_split (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= ()
+
+(* A new root: one node taken, the potential the same: three spent. *)
+let lemma phi_root (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= ()
+
+(* A leaf split: the potential up one at most. *)
+let lemma pt_bump (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= ()
+
+(* A full live node among the first 2^29 and room to spend: the inner pool can take a node. *)
+let lemma phi_full (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) : unit
+= ()
+
 (* The tallest node stays the tallest when the heights and live flags of
    live nodes are the same. *)
 let lemma tall_eq (hta : [usize]) (ila : [bool]) (htb : [usize]) (ilb : [bool]) (c : usize) : unit
@@ -950,6 +986,7 @@ let inner_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
   let s = Pia.Mem.BtreeNodes.rk p.nd.seps c 4 in
   Pia.Mem.BtreeGrow.tall_at p.nd.ht.v p.nd.ilive.v rt at;
   Pia.Mem.BtreeGrow.pot_full p.nd.deg.v p.nd.ilive.v c 536870912;
+  phi_full p;
   match Pia.Mem.BtreePools.alloc_inner p km vm um zm bm with
   | Err e ->
     Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
@@ -968,6 +1005,7 @@ let inner_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
     tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v (old p.nd.ilive.v) rt;
     Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
     split_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) rt at j c dn;
+    phi_split (old p) p;
     if less x s then Ok c else Ok dn
 
 (* Splits node at's full leaf at j, with the new leaf from the pool. *)
@@ -993,6 +1031,7 @@ let leaf_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
     tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v p.nd.ilive.v rt;
     Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
     leaf_split<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) (old p.lf.llive.v) at j l mn;
+    pt_bump (old p) p;
     Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
     if less x s then Ok l else Ok mn
 
@@ -1038,6 +1077,7 @@ let top (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Me
   else if Pia.Mem.BtreeNodes.ck p.nd.ht c >= 4294967295 then Err Pia.Mem.Alloc.OutOfMemory
   else (
     Pia.Mem.BtreeGrow.pot_full p.nd.deg.v p.nd.ilive.v c 536870912;
+    phi_full p;
     match Pia.Mem.BtreePools.alloc_inner p km vm um zm bm with
     | Err e ->
       Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
@@ -1056,6 +1096,7 @@ let top (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Me
       Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v (old p.nd.ilive.v) 536870912;
       Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
       grow_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) c rn;
+      phi_root (old p) p;
       rt <- rn;
       inner_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rn rn 0 x)
 
