@@ -143,7 +143,24 @@ let seen () : u32 = first
 
 - **The launch.** A module has an init when one of its states is computed when the program starts or it has an `@init`. Before `main` runs, the program runs every module's init, each after the inits of the modules it needs, and ties go by module name, so the order is the same on every run and machine. A module needs another when its init calls, through any chain, a function that reads that module's state. Each interface records what its functions need (`@initialised("Zulu")`) and the inits below it, so the order comes from the interfaces alone. An init that needs a module it does not import is an error that names the call chain, and so are inits that wait on each other. If an `@init` fails, the program prints `pia: the init of module Mid failed: no_base`, exits with status 70, and `main` never runs. No loader runs any of this: a Pia object has no `__mod_init_func` or `.init_array` ([init.md](init.md), [tests/modules/init_order.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/init_order.pia), [init_unimported.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/init_unimported.pia), [init_cycle.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/init_cycle.pia)). A function C calls through `@abi(c)` may not need an init, since a C host does not run the launch.
 - **Drops at exit.** A state whose type has a `drop` is dropped after `main` returns, the main module's first and then each module's in exact reverse init order; when an init fails, the modules already initialised are dropped in reverse before the program exits ([tests/modules/init_run_test.sh](https://github.com/pia-language/pia-lang/blob/main/tests/modules/init_run_test.sh)).
-- **For now** a state is private and an integer, a `bool` or a record of them, and a static of a generic type starts at a literal. Exported `fixed` state, a generic function that another module instantiates reaching a static, and instances shared between images are the next steps of ADR 0120. The REPL does not take statics or `@init` yet.
+- **Records, variants, slices and linear values.** A static may hold a record, a variant or a slice, and its initial value is a constant laid out in each instance's global, so no instance runs code at launch: a literal, a record of constants, a constructor of a constant or of none such as `Empty`, or `[]`, a slice of no elements. A value computed when the program starts goes in the module's `@init`. A state of a `@linear` type is in its slot between calls: every function that takes it is given it so and gives it back so, so `swap` may move the old value out as long as it stores one back. Writing one field of a record state is a write, and a function that only reads a state is proved to leave each of its fields that has an equality as it was. A state holds only loans from the region `program`, which outlives every call, so storing a local's slice in one is an error ([tests/verify/statics_records.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/statics_records.pia), [tests/irgen/state_loans_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/state_loans_errors.pia)):
+
+```ocaml
+let slot = let (t : type) => type | Empty | Full of t
+let cell = let (t : type) => type { n : u32; m : t } @linear
+let box = let (t : type) => type { v : t }
+
+let box.held (t : type) : mutable slot (cell t) = Empty
+let box.seen (t : type) : mutable [u8] = []
+
+let swap (t : type) (x : moved cell t) : slot (cell t) =
+  let prev = box.held t in
+  box.held t <- Full x;
+  prev
+```
+
+- **Statics across modules.** An interface that lists a generic type lists its statics too, so a generic function of that module that another module instantiates reaches the instance it needs. Only the owning module's functions read or write a static; the importer names it nowhere. Each instance is one weak global named by the owning module, `__pia_static_Demo$Tally$box.n_u8_`, so every object that uses `box.n u8` shares one value ([tests/modules/statics_across.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/statics_across.pia), [tally_run_test.sh](https://github.com/pia-language/pia-lang/blob/main/tests/modules/tally_run_test.sh)).
+- **For now** a state is private, and passing one as an `inout` argument is not supported: move it out and store it back. Exported `fixed` state and instances shared between images are the next steps of ADR 0120. The REPL does not take statics or `@init` yet.
 
 ## Integers
 
@@ -312,7 +329,7 @@ let last (xs : [u8]) : u8
 = xs.[len xs - 1]
 ```
 
-`xs.[a .. b]` is a slice of elements `a` up to but not including `b`. It is a view, not a copy: it shares the buffer's storage, so a function that writes a slice writes that part of the buffer, and the verifier knows the rest is unchanged. Its bounds are a goal, `0 <= a <= b <= len xs`. An array also passes where a slice is expected, as a slice of all of it. A slice may hold fixed arrays, `[[u32; 4]]`, laid out as C lays out `uint32_t rows[n][4]`: `s.[i]` copies row `i`, and `s.[i] <- r` replaces it ([tests/verify/array_buffers.pia](../tests/verify/array_buffers.pia)).
+`xs.[a .. b]` is a slice of elements `a` up to but not including `b`. It is a view, not a copy: it shares the buffer's storage, so a function that writes a slice writes that part of the buffer, and the verifier knows the rest is unchanged. Its bounds are a goal, `0 <= a <= b <= len xs`. Either end may be left off: `xs.[a ..]` runs to `len xs`, `xs.[.. b]` starts at 0, and `xs.[..]` is all of it ([tests/verify/open_ranges.pia](../tests/verify/open_ranges.pia)). An array also passes where a slice is expected, as a slice of all of it. A slice may hold fixed arrays, `[[u32; 4]]`, laid out as C lays out `uint32_t rows[n][4]`: `s.[i]` copies row `i`, and `s.[i] <- r` replaces it ([tests/verify/array_buffers.pia](../tests/verify/array_buffers.pia)).
 
 ```ocaml
 let fill (dst : out mutable [u8]) (v : u8) : unit =
@@ -470,7 +487,25 @@ let longer (a : length) (b : length) : length
 = if u32 a >= u32 b then a else b
 ```
 
-A distinct type can be generic, `let tagged = let (t : type) => type t`, and `tagged x` then makes a `tagged u8` from a u8. A distinct type over a float may carry a float licence, as `fast` does in [Licensed reassociation and FMA](#licensed-reassociation-and-fma).
+A distinct type can be generic, `let tagged = let (t : type) => type t`, and `tagged x` then makes a `tagged u8` from a u8.
+
+An alias can take parameters too: a `let` whose value is a function to a type names a family of types, with nothing new made. It takes what a generic type takes, types, regions and integer values, and is written as a lambda or as a function; the two spellings mean the same, and a generic type may be written either way too, `let cell (t : type) = type { v : t }`. `same u8` is `pair u8 u8`, so a value of one passes for the other, and a generic function deduces `t` through the alias. Messages print the type it stands for ([`type_alias_params`](https://github.com/pia-language/pia-lang/blob/main/tests/verify/type_alias_params.pia)):
+
+```ocaml
+let pair = let (t : type) (u : type) => type { a : t; b : u }
+let same = let (t : type) => pair t t
+let ring (n : usize) = [u8; n]
+
+let swap (p : same u8) : pair u8 u8
+  ensures result.a = p.b && result.b = p.a
+= { a = p.b; b = p.a }
+
+let first (t : type) (p : same t) : t = p.a
+
+let head (x : ring 16) : u8 = x.[0]
+```
+
+This is how a container that names its allocators gets a short name: `let log_map (r : region) = btree_map u16 u8 (on u16 r) (on u8 r) (on u32 r) (on usize r) (on bool r) r`. An alias cannot name itself, and is used with all its arguments; `type` in front of one still makes a new type. A distinct type over a float may carry a float licence, as `fast` does in [Licensed reassociation and FMA](#licensed-reassociation-and-fma).
 
 A length has no operators of its own, so `w * h` is an error rather than a length. Each family of operators is opted into with a derive ([ADR 0064](adr/0064-distinct-types.md)): `ord` compares, `add` gives `+` and `-` between two lengths, `scale` gives `*`, `/` and `%` by a u32 on the right, and `bounds` gives the constants `min_length` and `max_length`. Each is stated in terms of the numbers underneath, and requires that its result fits, so overflow stays the caller's goal:
 
@@ -618,7 +653,25 @@ let birthday (p : inout mutable person) : unit
   age <- age + 1
 ```
 
+A variant's payload can be bound `borrowed` as well: `match h.b with | Some (borrowed g) -> read g | None -> 0` reads a @linear payload in place, through a record the function only borrows, and leaves `h` whole. The matched value must be a named value or a field of one, every arm that binds a payload binds it `borrowed`, and `g` cannot be moved (`tests/verify/borrow_payload.pia`, `tests/irgen/borrow_payload_errors.pia`). An `inout` binder on a payload is not supported yet.
+
 A parameter the function only borrows cannot have parts taken out of it. An `inout` parameter can, as long as the function assigns it whole again before every exit, as a container swaps in new buffers: take it apart, give the old parts back, and write `p <- { ... }` with the new ones. A ref needs a named value to refer to, so `borrowed` on a call's result is an error that says to bind it first.
+
+A buffer's element that is `@linear`, or has a `drop`, and holds no slices leaves its slot when it is read as a value, so it is never in two places. Which slots are full is state the prover keeps, and a contract names it as `moved s.[i]`: a value read requires `moved s.[i] = false` and leaves `moved s.[i]`, a store of a whole element requires `moved s.[i]` and leaves it false, and reading it twice, or writing over a full slot, is a failed goal. A buffer the function cannot write cannot be moved out of at all, an error. A field read or a `borrowed` argument only borrows the element, as `s.[0].id` does (`tests/verify/linear_slots.pia`, `tests/verify/linear_slots_errors.pia`):
+
+```ocaml
+let ticket = type { id : u32 } @linear
+
+let take (s : inout mutable [ticket]) : ticket
+  requires len s = 1 && moved s.[0] = false
+  ensures moved s.[0]
+= s.[0]
+
+let put (s : inout mutable [ticket]) (t : moved ticket) : unit
+  requires len s = 1 && moved s.[0]
+  ensures moved s.[0] = false
+= s.[0] <- t
+```
 
 A parameter can be a pattern too, written `(pattern : type)`, and so can a function literal's. Its contracts name the pieces, as if each were a parameter of its own:
 

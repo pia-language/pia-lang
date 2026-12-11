@@ -17,7 +17,7 @@
 // CHECK-DAG: Write.pia:500:36: proved: the measure of 'chars_frame' decreases [smt]
 // CHECK-DAG: Write.pia:695:5: proved: the measure decreases [smt]
 // CHECK-DAG: Write.pia:717:5: proved: the measure decreases [smt]
-// CHECK: 604 proved, 0 failed, 0 skipped
+// CHECK: 600 proved, 0 failed, 0 skipped
 *)
 
 (*

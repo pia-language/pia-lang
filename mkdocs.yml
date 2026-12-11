@@ -262,3 +262,7 @@ nav:
       - adr/0125-hash-map-layout-from-key-value-and-target-traits.md
       - adr/0127-by-reference-entries-for-exports.md
       - adr/0126-slices-cross-pia-calls-as-two-words.md
+      - adr/0128-dependent-types-checked-by-z3.md
+      - adr/0129-a-catalogue-of-reusable-theories.md
+      - adr/0130-cast-views-read-typed-faces-of-their-bytes.md
+      - adr/0131-type-aliases-with-parameters.md

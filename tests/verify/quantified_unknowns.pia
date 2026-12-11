@@ -1,0 +1,57 @@
+(* An unknown inside a quantifier keeps its quantifier (#1304). When a
+   callee's `ensures` holds something the verifier cannot encode, under a
+   `forall` and reading the bound variable, the fact a caller assumes has
+   a value of its own at each instance: a fresh function of the bound
+   variable, never one constant declared outside, which would say every
+   instance holds the same value and prove false goals.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+(* `old` of a part of a slice is not encoded, so `keep`'s own goal fails,
+   and each `(old xs.[0 .. 2]).[k]` is an unknown of k.
+// CHECK: quantified_unknowns.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let keep (xs : mutable [u8]) : unit
+  requires len xs = 4
+  ensures forall (k in 0 .. 2). xs.[k] = (old xs.[0 .. 2]).[k]
+= ()
+
+(* Read as one value for every k, the fact made the two bytes equal and
+   proved this.
+// CHECK: quantified_unknowns.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let differ (xs : mutable [u8]) : unit
+  requires len xs = 4 && xs.[0] = 1 && xs.[1] = 2
+  ensures xs.[0] = xs.[1]
+= keep xs
+
+(* `old` of a record's slice field, as `Pia.Mem.Nodes`' leases have, is
+   the field's memory before the call, at the call as in the callee's own
+   proof: once records are scalarized the field is a parameter of its own.
+   Before, it was an unknown, and so was each element read through it. *)
+let cell = let (r : region) => type { slot : borrowed(r) mutable [u32]; i : u32 }
+let holder = let (r : region) => type { st : cell r; n : usize }
+
+let bump (r : region) (g : inout mutable holder r) : unit
+  requires len g.st.slot = 2 && g.n < 100
+  ensures len g.st.slot = 2 && g.n = old g.n + 1
+  ensures g.st.slot = old g.st.slot
+  ensures forall (h in 0 .. 2). g.st.slot.[h] = (old g.st.slot).[h]
+= g.n <- g.n + 1
+
+(* What the call keeps reaches the caller. *)
+let kept (r : region) (g : inout mutable holder r) : unit
+  requires len g.st.slot = 2 && g.st.slot.[0] = 1 && g.st.slot.[1] = 2 && g.n < 100
+  ensures g.st.slot.[0] = 1 && g.st.slot.[1] = 2
+= bump g
+
+(* And nothing more: the two elements still differ.
+// CHECK: quantified_unknowns.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let same (r : region) (g : inout mutable holder r) : unit
+  requires len g.st.slot = 2 && g.st.slot.[0] = 1 && g.st.slot.[1] = 2 && g.n < 100
+  ensures g.st.slot.[0] = g.st.slot.[1]
+= bump g
+
+(* CHECK: 8 proved, 3 failed, 0 skipped
+*)

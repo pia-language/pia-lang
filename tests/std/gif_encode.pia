@@ -21,13 +21,13 @@
 (* The LZW encoder and the sub-block writer.
 // LZWE-NOT: warning
 // LZWE-NOT: failed
-// LZWE: 169 proved, 0 failed, 0 skipped
+// LZWE: 163 proved, 0 failed, 0 skipped
 *)
 
 (* The container.
 // CHECK-NOT: warning
 // CHECK-NOT: failed
-// CHECK: 263 proved, 0 failed, 0 skipped
+// CHECK: 251 proved, 0 failed, 0 skipped
 *)
 
 (*

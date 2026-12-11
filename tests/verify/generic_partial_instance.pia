@@ -1,0 +1,28 @@
+(* A generic caller whose proof over sorts is dropped, here because it
+   makes a local array of its type parameter, takes with it the ordinary
+   instances its check made: `each<bool>` at the lambda, which captures
+   `z : [k; 2]`, and the spec instance `ok<bool>` that `each` calls. Kept,
+   they called functions the drop had erased, an internal error, or
+   shadowed the instance `life<u32>` makes (#1292).
+// RUN: piac --verify %s | FileCheck %s
+*)
+let spec ok (v : type) (x : [v]) : bool = len x > 0
+
+let each (v : type) (x : [v]) (p : v -> bool) : bool
+  requires ok x
+= p x.[0]
+
+let life (k : type) (a : [k]) (b : [bool]) : bool
+  requires len a > 0 && len b > 0
+= let z : [k; 2] = [a.[0]; a.[0]] in
+  each b (let [borrowed z] (c : bool) => len z > 1)
+
+let main () : i32 =
+  let xs : [u32; 2] = [3; 4] in
+  let ys : [bool; 1] = [true] in
+  if life xs ys then 0 else 1
+
+(*
+// CHECK: not proved generically: 'life' is proved at each instance, since it applies 'pia.region' to a value of a type parameter [generic]
+// CHECK: 0 failed
+*)

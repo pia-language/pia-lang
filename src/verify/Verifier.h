@@ -33,6 +33,9 @@ struct Outcome {
   std::string method;  // "intervals", "presburger" or "smt" when proved,
                        // else the reason
   std::vector<ModelValue> counterexample;
+  // How many fields the counterexample leaves out because only opaque
+  // functions read them, such as a container's allocator fields (#1264).
+  size_t folded = 0;
   unsigned long long cost = 0;  // Z3's resource count, with reportCost
   // The clauses Z3 made, with reportCost (ADR 0113). They count the
   // circuits it bit-blasts during the search, which `cost` does not.

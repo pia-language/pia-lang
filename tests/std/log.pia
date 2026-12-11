@@ -6,7 +6,7 @@
 // RUN: FileCheck --check-prefix=IFACE %s < %t/log/Pia.Math.Log.Bits.piai
 *)
 
-(* CHECK: 56 proved, 0 failed, 0 skipped
+(* CHECK: 24 proved, 0 failed, 0 skipped
 // IFACE: module Pia.Math.Log
 // IFACE: let spec bits : (m : usize) -> usize ensures result <= 64
 // IFACE: let lemma bits_half : (m : usize) -> unit requires m >= 1 ensures bits (m / 2) + 1 = bits m

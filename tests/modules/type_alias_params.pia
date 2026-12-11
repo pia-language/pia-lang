@@ -1,0 +1,26 @@
+(* An interface lists type aliases with parameters (#1265), in either
+   spelling, and the importer gets the types they name: `Sensors.readings
+   r` is `Sensors.table u8 r`, so the module's functions take either.
+// RUN: piac --emit=interface -o %t %S/Inputs/sensors.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Sensors.Log
+
+let total (r : region) (m : borrowed Sensors.readings r) : usize
+  ensures result = m.n
+= Sensors.count m
+
+let also (r : region) (m : borrowed Sensors.table u8 r) : usize
+  ensures result = m.n
+= Sensors.count m
+
+let swap (p : Sensors.twin u8) : Sensors.pair u8
+  ensures result.a = p.b
+= { a = p.b; b = p.a }
+
+(*
+// CHECK: type_alias_params.pia:10:3: proved: the postcondition holds
+// CHECK: type_alias_params.pia:14:3: proved: the postcondition holds
+// CHECK: type_alias_params.pia:18:3: proved: the postcondition holds
+// CHECK: 0 failed, 0 skipped
+*)

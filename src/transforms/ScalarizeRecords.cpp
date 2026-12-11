@@ -438,8 +438,11 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
     for (auto [v, b] : llvm::zip_equal(adaptor.getValue(), adaptor.getBuffer())) {
       // A field read back from the same place, as `xs.[i].r <- v` leaves
       // the other fields, needs no write.
+      // Not a move out of a linear element, whose mark the verifier reads
+      // on the first store (#1227).
       if (auto load = v.getDefiningOp<LoadOp>();
-          load && load.getBuffer() == b && load.getIndex() == index)
+          load && load.getBuffer() == b && load.getIndex() == index &&
+          !op->hasAttr("pia.moved_out"))
         continue;
       // The first store written carries the bounds goal, whichever field
       // it is.
@@ -710,6 +713,24 @@ struct LenLowering : mlir::OpConversionPattern<LenOp> {
     Value len =
         make<LenOp>(rw, op.getLoc(), rw.getIndexType(), buffers[carrier]);
     rw.replaceOp(op, len);
+    return mlir::success();
+  }
+};
+
+// `moved xs.[i]` of a buffer of records (#1227) reads the slot's state on
+// the first field's buffer, where the first store of a move or a fill
+// keeps it.
+struct MovedLowering : mlir::OpConversionPattern<MovedOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(MovedOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!elementRecord(op.getBuffer().getType()) || adaptor.getBuffer().empty())
+      return mlir::failure();
+    Value moved =
+        make<MovedOp>(rw, op.getLoc(), rw.getI1Type(),
+                      adaptor.getBuffer().front(), adaptor.getIndex().front());
+    rw.replaceOp(op, moved);
     return mlir::success();
   }
 };
@@ -998,7 +1019,7 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     return f && isProof(f) != proofs;
   };
   target.addDynamicallyLegalOp<RecordOp, FieldOp>(otherPass);
-  target.addDynamicallyLegalOp<LoadOp, StoreOp, SliceOp, LenOp>(
+  target.addDynamicallyLegalOp<LoadOp, StoreOp, SliceOp, LenOp, MovedOp>(
       [&](mlir::Operation *op) { return otherPass(op) || types.isLegal(op); });
   target.markUnknownOpDynamicallyLegal(
       [&](mlir::Operation *op) { return otherPass(op) || types.isLegal(op); });
@@ -1010,20 +1031,23 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
   });
 
   mlir::RewritePatternSet patterns(ctx);
-  patterns
-      .add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
-           HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
-           SliceLowering, LenLowering, ViewLowering, AddressLowering,
-           RecMakeLowering, RecPayloadLowering, RegionLowering, StateLowering,
-           CopyLowering, FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
-           FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
-           FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
-           FlattenLowering<BoxGiveOp>, FlattenLowering<ClosureEnvOp>,
-           FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>>(
-          types, ctx);
+  patterns.add<
+      RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
+      HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
+      SliceLowering, LenLowering, MovedLowering, ViewLowering, AddressLowering,
+      RecMakeLowering, RecPayloadLowering, RegionLowering, StateLowering,
+      CopyLowering, FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
+      FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
+      FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
+      FlattenLowering<BoxGiveOp>, FlattenLowering<ClosureEnvOp>,
+      FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>>(types,
+                                                                         ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
-  mlir::populateCallOpTypeConversionPattern(patterns, types);
+  // A call keeps its attributes, as a box op does: MLIR's own call
+  // conversion drops them, and the verifier reads them, such as
+  // `pia.unsafe` and `pia.cost_bound` (#1246).
+  patterns.add<FlattenLowering<mlir::func::CallOp>>(types, ctx);
   mlir::populateReturnOpTypeConversionPattern(patterns, types);
   mlir::scf::populateSCFStructuralTypeConversionsAndLegality(types, patterns,
                                                              target);

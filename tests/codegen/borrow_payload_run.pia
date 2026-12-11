@@ -1,0 +1,33 @@
+(* A `borrowed` payload binder reads a @linear payload in place (ADR 0112,
+   section 2): `peek` reads the token in a record it only borrows, and
+   `main` still owns the record whole afterwards and takes it apart. The
+   exit status is the verdict: 0 when both reads saw 7 and the token was
+   then spent. *)
+
+let maybe = let (t : type) => type | Nothing | Just of t
+
+let tok = type { n : int{0..100}; m : int{0..100} } @linear
+
+let holder = type { b : maybe tok; a : int{0..100} } @linear
+
+let peek (h : borrowed holder) : u32 =
+  match h.b with
+  | Just (borrowed t) -> t.n + t.m
+  | Nothing -> 0
+
+let spend (t : moved tok) : u32 = match t with | { n; m } -> n + m
+
+let finish (h : moved holder) : u32 =
+  match h with
+  | { b; a } ->
+    match b with
+    | Just t -> spend t + a
+    | Nothing -> a
+
+let main () : i32 =
+  let h : mutable holder = { b = Just { n = 3; m = 4 }; a = 0 } in
+  let x = peek h in
+  let y = (match h.b with | Just (borrowed t) -> t.n | Nothing -> 0) in
+  h.a <- 1;
+  let z = finish h in
+  if x = 7 && y = 3 && z = 8 then 0 else 1

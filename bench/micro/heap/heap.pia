@@ -1,0 +1,139 @@
+(* The default heap's take and give (#1153): Pia.Mem.Heap, the allocator
+   every container uses by default, against malloc and free. Each case
+   takes and gives n blocks an iteration, of the size its name gives, one
+   in each of the heap's tiers. It makes one heap with the clock paused,
+   times only take and give between `resume` and `pause`, which
+   bench/micro/driver.cc defines, returns a value made from every block
+   it wrote, and closes the heap. `fail` says memory ran out. heap.cpp and
+   heap.rs are the same cases on malloc and Rust's global allocator. *)
+module HeapBench : Api
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+
+interface Api @abi(c) = sig
+  let mb_pair_64 : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_pair_4k : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_pair_64k : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_pair_1m : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_swap_64 : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_swap_4k : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_swap_64k : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_swap_1m : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+end
+
+(* The driver's clock: it runs from `resume` to `pause`. *)
+let resume (u : i32) : i32
+  ensures true
+= extern "micro_resume"
+
+let pause (u : i32) : i32
+  ensures true
+= extern "micro_pause"
+
+(* Tells the driver the case could not do its work, here because memory
+   ran out, so it reports an error rather than a time. *)
+let fail (code : i32) : i32
+  ensures true
+= extern "micro_fail"
+
+(* Writes v to the block's first byte and reads it back. *)
+let poke (xs : inout mutable [u8]) (v : u8) : u8
+  requires len xs >= 1
+  ensures len xs = old (len xs)
+= xs.[0] <- v;
+  xs.[0]
+
+(* pair: one block of z bytes taken, written and given back, n times an
+   iteration. *)
+let pair (z : int{1..2000000}) (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  match Pia.Mem.Heap.make sp 64 64 64 1 with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok fresh ->
+    let h : mutable Pia.Mem.Heap.heap = fresh in
+    let total : mutable u64 = 0 in
+    let r0 = resume 0 in
+    for it in 0 .. iters
+      invariant Pia.Mem.Heap.ok h
+    do
+     for i in 0 .. n
+       invariant Pia.Mem.Heap.ok h
+     do
+      match Pia.Mem.Heap.take h z with
+      | Err _ -> (let f = fail 1 in ())
+      | Ok a ->
+        let b : mutable Pia.Mem.Pool.lease u8 = a in
+        let v : u8 = i & 255 in
+        total <- total +| poke b.slot v;
+        Pia.Mem.Heap.give h b
+     done
+    done;
+    let p0 = pause 0 in
+    Pia.Mem.Heap.close h;
+    total
+
+(* swap: two blocks of z bytes, the first given back before the second,
+   so the next pair's first block reuses the second's place, n pairs an
+   iteration. *)
+let swap (z : int{1..2000000}) (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  match Pia.Mem.Heap.make sp 64 64 64 1 with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok fresh ->
+    let h : mutable Pia.Mem.Heap.heap = fresh in
+    let total : mutable u64 = 0 in
+    let r0 = resume 0 in
+    for it in 0 .. iters
+      invariant Pia.Mem.Heap.ok h
+    do
+     for i in 0 .. n
+       invariant Pia.Mem.Heap.ok h
+     do
+      match Pia.Mem.Heap.take h z with
+      | Err _ -> (let f = fail 1 in ())
+      | Ok a0 ->
+        match Pia.Mem.Heap.take h z with
+        | Err _ -> (let f = fail 1 in Pia.Mem.Heap.give h a0)
+        | Ok b0 ->
+          let a : mutable Pia.Mem.Pool.lease u8 = a0 in
+          let b : mutable Pia.Mem.Pool.lease u8 = b0 in
+          let v : u8 = i & 255 in
+          let w : u8 = (i + 1) & 255 in
+          total <- total +| poke a.slot v;
+          total <- total +| poke b.slot w;
+          Pia.Mem.Heap.give h a;
+          Pia.Mem.Heap.give h b
+     done
+    done;
+    let p0 = pause 0 in
+    Pia.Mem.Heap.close h;
+    total
+
+let mb_pair_64 (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= pair 64 n iters
+
+let mb_pair_4k (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= pair 4096 n iters
+
+let mb_pair_64k (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= pair 65536 n iters
+
+let mb_pair_1m (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= pair 1048576 n iters
+
+let mb_swap_64 (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= swap 64 n iters
+
+let mb_swap_4k (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= swap 4096 n iters
+
+let mb_swap_64k (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= swap 65536 n iters
+
+let mb_swap_1m (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= swap 1048576 n iters

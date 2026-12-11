@@ -1,0 +1,85 @@
+(* A `let` whose value is a function to a type names a family of types
+   (#1265): `same u8` is `pair u8 u8`, not a new type, so values of either
+   pass for the other, and deduction looks through the alias. It takes
+   types, regions and integer values, as generic types do, and may be
+   written as a lambda or as a function. Only `type` makes a new type.
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let pair = let (t : type) (u : type) => type { a : t; b : u }
+
+(* The lambda spelling and the function spelling mean the same. *)
+let same = let (t : type) => pair t t
+let twin (t : type) = pair t t
+
+(* A generic type may be written as a function too. *)
+let cell (t : type) = type { v : t }
+
+let swap (p : same u8) : twin u8
+  ensures result.a = p.b && result.b = p.a
+= { a = p.b; b = p.a }
+
+(* The full type passes where the alias is asked for, and back. *)
+let mixed (x : pair u8 u8) : same u8
+  ensures result.a = x.b
+= swap x
+
+(* `t` is deduced from a `pair u16 u16` through `same t`. *)
+let first (t : type) (p : same t) : t = p.a
+let use_first (q : pair u16 u16) : u16
+  ensures result = q.a
+= first q
+
+(* A region parameter, and an alias of an alias, used before it is
+   defined. *)
+let words (r : region) = table u32 r
+let table = let (t : type) (r : region) => type { vals : borrowed(r) mutable [t]; n : usize }
+let bytes = let (r : region) => table u8 r
+
+let count (r : region) (m : borrowed bytes r) : usize
+  ensures result = m.n
+= m.n
+
+let count_words (r : region) (m : borrowed words r) : usize
+  ensures result = m.n
+= count_table m
+
+let count_table (r : region) (m : borrowed table u32 r) : usize
+  ensures result = m.n
+= m.n
+
+(* Value parameters, as ADR 0074 allows them. *)
+let vec = let (t : type) (n : usize) => type { xs : [t; n]; k : u8 }
+let quad = let (t : type) => vec t 4
+let ring (n : usize) = [u8; n]
+
+let tag (x : quad u8) : u8
+  ensures result = x.k
+= x.k
+
+let head (x : ring 16) : u8 = x.[0]
+
+(* A type parameter alone is the identity on types. *)
+let id = let (t : type) => t
+let widen (x : id u8) : u16
+  ensures result = x
+= x
+
+let unwrap (c : cell u8) : u8
+  ensures result = c.v
+= c.v
+
+(* Expected report, in order.
+// CHECK: type_alias_params.pia:19:3: proved: the postcondition holds [presburger]
+// CHECK: type_alias_params.pia:24:3: proved: the postcondition holds [presburger]
+// CHECK: type_alias_params.pia:30:3: proved: the postcondition holds [presburger]
+// CHECK: type_alias_params.pia:40:3: proved: the postcondition holds [presburger]
+// CHECK: type_alias_params.pia:44:3: proved: the postcondition holds [presburger]
+// CHECK: type_alias_params.pia:48:3: proved: the postcondition holds [presburger]
+// CHECK: type_alias_params.pia:57:3: proved: the postcondition holds [presburger]
+// CHECK: type_alias_params.pia:60:31: proved: the index is within bounds [intervals]
+// CHECK: type_alias_params.pia:65:3: proved: the postcondition holds [presburger]
+// CHECK: type_alias_params.pia:69:3: proved: the postcondition holds [presburger]
+// CHECK: type_alias_params.pia:28:1: proved: 'first<u16>' is an instance of the generic proof of 'first' [generic]
+// CHECK: 11 proved, 0 failed, 0 skipped
+*)

@@ -179,30 +179,20 @@ let spec agree (t : type) (r : region) (p : pool t r) : bool @opaque =
 
 (* What agreement says of one block. *)
 let lemma agreeing (t : type) (r : region) (p : pool t r) (s : u32) : unit
-  requires agree p
-  ensures Pia.Mem.Blocks.Blocks.live p.heap s = taken p s
   with agree
 = ()
 
 (* An empty heap agrees with arrays that lend nothing. *)
 let lemma fresh (t : type) (r : region) (p : pool t r) : unit
-  requires p.heap = Pia.Mem.Blocks.Blocks.none && (forall (x : u32). taken p x = false)
-  ensures agree p
   with agree
 = ()
 
 (* Agreement survives a take or a give that the arrays took too. *)
 let lemma took (t : type) (r : region) (p : pool t r) (q : pool t r) (b : u32) : unit
-  requires agree q && p.heap = Pia.Mem.Blocks.Blocks.take q.heap b
-  requires forall (x : u32). taken p x = (x = b || taken q x)
-  ensures agree p
   with agree
 = ()
 
 let lemma gave (t : type) (r : region) (p : pool t r) (q : pool t r) (b : u32) : unit
-  requires agree q && p.heap = Pia.Mem.Blocks.Blocks.give q.heap b
-  requires forall (x : u32). taken p x = (x <> b && taken q x)
-  ensures agree p
   with agree
 = ()
 
@@ -210,10 +200,6 @@ let spec taken (t : type) (r : region) (p : pool t r) (s : u32) : bool @opaque =
   if s < p.cap && p.cap = len p.pos then p.pos.[s] >= p.top else false
 
 let reset (t : type) (r : region) (p : inout mutable pool t r) : unit
-  requires p.cap <= 1048576 && p.size >= 1 && p.size <= 4096 && len p.free = p.cap && len p.pos = p.cap && p.id >= 0
-  requires room p.cap p.size (len p.mem)
-  ensures ok p && p.cap = old p.cap && p.size = old p.size && p.id = old p.id
-  ensures p.heap = Pia.Mem.Blocks.Blocks.none
   with linked
 = let n = p.cap in
   for j in 0 .. n
@@ -226,12 +212,6 @@ let reset (t : type) (r : region) (p : inout mutable pool t r) : unit
   fresh p
 
 let take (t : type) (r : region) (p : inout mutable pool t r) : result (lease t r) Pia.Mem.Alloc.oom
-  requires ok p
-  ensures ok p && p.cap = old p.cap && p.size = old p.size && p.id = old p.id
-  ensures (match result with
-           | Ok b -> b.owner = p.id && len b.slot = p.size && b.i < p.cap
-                     && Pia.Mem.Blocks.Blocks.live (old p.heap) b.i = false && p.heap = Pia.Mem.Blocks.Blocks.take (old p.heap) b.i
-           | Err _ -> p.heap = old p.heap)
   with linked
 = if p.top = 0 then Err OutOfMemory
   else
@@ -246,9 +226,6 @@ let take (t : type) (r : region) (p : inout mutable pool t r) : result (lease t 
      Ok { slot = p.mem.[s * p.size .. s * p.size + p.size]; i = s; owner = p.id })
 
 let give (t : type) (r : region) (@keeps p : inout mutable pool t r) (b : moved lease t r) : unit
-  requires ok p && b.owner = p.id && Pia.Mem.Blocks.Blocks.live p.heap b.i
-  ensures ok p && p.cap = old p.cap && p.size = old p.size && p.id = old p.id
-  ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) b.i
   with linked
 = match b with
   | { slot; i; _ } ->

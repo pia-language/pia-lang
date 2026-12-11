@@ -1422,6 +1422,7 @@ struct Session::Impl {
       e.where = whereOf(a, o.where);
       for (const verify::ModelValue &v : o.counterexample)
         e.counterexample.emplace_back(v.name, v.value);
+      e.folded = o.folded;
       bool refinement = o.function.rfind(kRefinesPrefix, 0) == 0;
       if (o.function.rfind(kInitPrefix, 0) == 0)
         e.name = o.function.substr(std::strlen(kInitPrefix));
@@ -2491,6 +2492,10 @@ std::string counterexample(const Event &e) {
   std::string out;
   for (const auto &[n, v] : e.counterexample)
     out += (out.empty() ? "" : ", ") + n + " = " + v;
+  if (e.folded)
+    out += (out.empty() ? "" : ", and ") + std::to_string(e.folded) +
+           (e.folded == 1 ? " field" : " fields") +
+           " only opaque functions read";
   return out;
 }
 
@@ -2549,7 +2554,7 @@ std::string render(const CellResult &result) {
       if (!e.name.empty() && e.status != "failed")
         os << " in '" << e.name << "'";
       os << "\n";
-      if (!e.counterexample.empty())
+      if (!e.counterexample.empty() || e.folded)
         os << "  counterexample: " << counterexample(e) << "\n";
       break;
     case Event::Kind::Error:
@@ -2593,6 +2598,8 @@ lsp::Json toJson(const Event &e) {
       ce[n] = v;
     j["counterexample"] = std::move(ce);
   }
+  if (e.folded)
+    j["folded"] = static_cast<double>(e.folded);
   if (e.where.cell) {
     lsp::Json w;
     w["cell"] = e.where.cell;

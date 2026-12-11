@@ -1,0 +1,41 @@
+# heap, the default heap's take and give
+
+`Pia.Mem.Heap`'s `take` and `give`, the allocator every container uses by default, against glibc's `malloc` and `free` from C++ and from Rust's global allocator ([#1153](https://github.com/pia-language/pia-lang/issues/1153)). Each case does `n` = 1,000 operations an iteration at one block size, one in each of the heap's tiers: 64 B, 4 KiB, 64 KiB and 1 MiB, the last past glibc's first mmap threshold.
+
+| Case | Timed, n operations an iteration |
+| --- | --- |
+| `pair_<size>` | take a block, write its first byte, give it back |
+| `swap_<size>` | take two blocks, write both, give the first back before the second (one operation is the pair) |
+
+The Pia side makes one heap with the clock paused and closes it after; `heap_test` checks that every case returns the same value in all three languages.
+
+## Results
+
+Measured on a 4-core Intel Xeon at 2.10 GHz cloud container, shared with other work, with programs built by `bazel build -c opt` (flags in [bench/codegen/flags.bzl](../../codegen/flags.bzl)). Time per operation is in nanoseconds, the median of 3 repetitions of at least 0.2 s; instructions per operation are cachegrind's.
+
+"Before" is main at 3246f12, where `give` released a freed block of whole 16 KiB pages to the system every time, so a take and give of 64 KiB or more paid for an `madvise` and a page fault. "After" keeps up to 4 MiB of freed pages per heap and releases past that ([ADR 0100](../../../docs/adr/0100-freeing-allocators.md), section 8a, Dean 2026-12-11).
+
+| Case | Pia before | Pia after | C++ | Rust | Pia instructions after | C++ instructions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| pair_64 | 38 | 38 | 8.8 | 11.2 | 359 | 144 |
+| pair_4k | 39 | 39 | 31.3 | 34.2 | 382 | 601 |
+| pair_64k | 1,634 | 44 | 18.4 | 20.2 | 422 | 393 |
+| pair_1m | 1,655 | 42 | 16.8 | 19.8 | 428 | 369 |
+| swap_64 | 68 | 80 | 16.4 | 21.7 | 833 | 287 |
+| swap_4k | 68 | 80 | 64.1 | 70.2 | 877 | 1,213 |
+| swap_64k | 3,186 | 88 | 38.5 | 42.4 | 956 | 803 |
+| swap_1m | 3,458 | 89 | 5,205 | 5,457 | 985 | 1,257 |
+
+"Before" was measured with an earlier shape of the cases (one block size an iteration's `n`), so its swap rows are per pair from that run. glibc maps 1 MiB blocks on their own until a free raises its threshold, which the swap case never lets happen, so malloc pays an `mmap` and `munmap` per block there.
+
+About 140 instructions of every Pia operation are the caller copying the heap's record back out of the block it passes by reference after each call, not the heap's own work (`take` is about 126 instructions, `give` about 89); that copy is the next thing to cut.
+
+## Build times
+
+On the same machine, with `tools/bench/build_times.py --runs 1` and a `piac` from the branch that added this benchmark, in seconds. Pia's clean build proves the seven library modules the cases import; the full table is on [Build times](../../../docs/build-times.md).
+
+| Program | Clean build | Front end | Encoding | Proving | Code generation | Rebuild |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pia | 129.39 | 4.89 | 5.87 | 116.98 | 1.69 | 12.43 |
+| C++ | 0.64 | | | | | 0.64 |
+| Rust | 5.85 | | | | | 5.85 |

@@ -532,6 +532,18 @@ void qualifyCalls(Node &n, const std::string &module,
       qualifyCalls(*k, module, names, params, quoted);
 }
 
+// Whether an item is a static, `let node.count : mutable u32 = 0` or a
+// generic type's `let box.cache (t : type) : mutable ... = ...` (ADR 0120,
+// section 2): a dotted name whose result is `mutable`.
+bool staticItem(const Node &item) {
+  return item.text.find('.') != std::string::npos && item.kids.size() >= 4 &&
+         item.kids[1]->kind == N::RetAnnot && !item.kids[1]->kids.empty() &&
+         item.kids[1]->kids[0]->kind == N::Annot &&
+         !item.kids[1]->kids[0]->kids.empty() &&
+         item.kids[1]->kids[0]->kids[0]->text.find("mutable") !=
+             std::string::npos;
+}
+
 bool inlinedItem(const Node &item) {
   return genericItem(item) || metaprogramItem(item) || specItem(item);
 }
@@ -1568,6 +1580,25 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       a.text += sourcePositions(file, positions);
       a.text += text;
     }
+    // A static of a listed type (ADR 0120, section 2) goes with it, as a
+    // generic definition does: importers instantiate this module's generic
+    // functions, which thread its instances, and lay out each instance's
+    // constant initial value. Only this module's functions may name it
+    // (sema::moduleState); importers' own code may not.
+    for (size_t i = 0; i < program.kids.size(); ++i) {
+      const Node &def = *program.kids[i];
+      if (def.kind != N::LetItem || !staticItem(def) ||
+          !listed.count(def.text.substr(0, def.text.find('.'))))
+        continue;
+      uint32_t end = i + 1 < program.kids.size()
+                         ? program.kids[i + 1]->loc.offset
+                         : static_cast<uint32_t>(source.size());
+      std::vector<std::pair<size_t, SourceLoc>> positions;
+      std::string text = canonicalItem(tokens, def.loc.offset, end,
+                                       bodyStart(def), &positions, qualified);
+      a.text += sourcePositions(file, positions);
+      a.text += text;
+    }
     // An ordinary function an exported metaprogram calls runs compiled in
     // the importer's expansion (ADR 0097), so its definition, and every
     // item of this module that it reaches, goes into the artifact marked
@@ -1952,8 +1983,13 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         out.push_back(std::move(copy));
         continue;
       }
-      if (def.kind != N::LetItem || !inlined.count(def.text) ||
-          !inlinedItem(def)) {
+      // A static of a type the interface lists (ADR 0120, section 2),
+      // which this module's exported generic functions thread.
+      bool isStatic =
+          def.kind == N::LetItem && staticItem(def) &&
+          typesAndConcepts.count(def.text.substr(0, def.text.find('.')));
+      if (!isStatic && (def.kind != N::LetItem || !inlined.count(def.text) ||
+                        !inlinedItem(def))) {
         diags.error(at, "'" + found + "' is not an interface artifact: it "
                         "defines '" + def.text + "', which is not a generic "
                         "function, spec function or concept the interface "
@@ -2214,9 +2250,9 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
 void inheritInterfaceContracts(Node &program, Diagnostics &diags) {
   for (InheritedContract &h : inheritedContracts(program, diags)) {
     Node &contracts = *program.kids[h.item]->kids[2];
-    // Marked, so that IRGen need not prove that the interface's contract
-    // implies itself where a lemma over the definition cannot be formed,
-    // as for a collective's (ADR 0086).
+    // Marked, so that IRGen does not prove that the interface's contract
+    // implies itself (#1293), nor try to where no lemma over the
+    // definition can be formed, as for a collective's (ADR 0086).
     contracts.flags = "inherited";
     // Before any `with`, where the clauses would be written: a spec
     // function's are written so in its interface artifact (#591).

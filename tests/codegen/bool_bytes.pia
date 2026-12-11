@@ -1,0 +1,60 @@
+(* A bool is a byte in memory (#1263). Loops over a `[bool]` that LLVM or
+   MLIR vectorise must step a byte per element: a vector of `i1` in memory
+   is packed bits, so `<128 x i1>` stores cleared 16 of the 128 bytes they
+   stepped over, and `<128 x i1>` loads read bits of 16 bytes. Codegen keeps
+   every buffer of bools as bytes (`boolsAsBytes`), so no vector of `i1`
+   reaches memory; vectors of `i1` stay in registers, as compares' results. `reset` is the reproduction from #1263, and
+   bool_bytes_test.c runs every function against C at every length up to
+   300, with guard bytes past each end.
+// RUN: piac --emit=llvm --target=arm64-apple-macosx14.0.0 --cpu=apple-m1 %s | FileCheck %s
+// RUN: piac --emit=llvm --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s | FileCheck %s
+// CHECK-NOT: {{(store|load) <[0-9]+ x i1>}}
+// CHECK-LABEL: define {{.*}}@"__pia$BoolBytes$negate"
+// CHECK-NOT: {{(store|load) <[0-9]+ x i1>}}
+// CHECK: store <{{[0-9]+}} x i8>
+// CHECK-NOT: {{(store|load) <[0-9]+ x i1>}}
+*)
+module BoolBytes : Kernels
+
+interface Kernels @abi(c) = sig
+  let reset : (xs : inout mutable [bool]) -> unit
+  let fill_true : (xs : inout mutable [bool]) -> unit
+  let negate : (xs : [bool]) -> (dst : out mutable [bool]) -> unit
+    requires len xs = len dst
+  let above : (xs : [i32]) -> (k : i32) -> (dst : out mutable [bool]) -> unit
+    requires len xs = len dst
+  let pick : (flags : [bool]) -> (a : [i32]) -> (b : [i32]) -> (dst : out mutable [i32]) -> unit
+    requires len flags = len dst && len a = len dst && len b = len dst
+  let count : (xs : [bool]) -> usize
+  let flag : (i : usize) -> bool
+    requires i < 4
+end
+
+let reset (xs : inout mutable [bool]) : unit
+= for i in 0 .. len xs do xs.[i] <- false done
+
+let fill_true (xs : inout mutable [bool]) : unit
+= for i in 0 .. len xs do xs.[i] <- true done
+
+let negate (xs : [bool]) (dst : out mutable [bool]) : unit
+= for i in 0 .. len xs do dst.[i] <- xs.[i] = false done
+
+let above (xs : [i32]) (k : i32) (dst : out mutable [bool]) : unit
+= for i in 0 .. len xs do dst.[i] <- xs.[i] > k done
+
+let pick (flags : [bool]) (a : [i32]) (b : [i32]) (dst : out mutable [i32]) : unit
+= for i in 0 .. len dst do
+    dst.[i] <- if flags.[i] then a.[i] else b.[i]
+  done
+
+let count (xs : [bool]) : usize
+= let n : mutable usize = 0 in
+  for i in 0 .. len xs
+    invariant n <= i
+  do
+    if xs.[i] then n <- n + 1
+  done;
+  n
+
+let flag (i : usize) : bool
+= let t : [bool; 4] = [true; false; true; true] in t.[i]

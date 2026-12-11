@@ -4,6 +4,7 @@
 #include "codegen/Affine.h"
 #include "codegen/ArrayResults.h"
 #include "codegen/Backedges.h"
+#include "codegen/BoolBytes.h"
 #include "codegen/ByReference.h"
 #include "codegen/DebugInfo.h"
 #include "codegen/Lowerings.h"
@@ -107,6 +108,10 @@
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
 namespace pia::codegen {
+
+// The symbol prefix of a generic type's static's instance (ADR 0120,
+// section 2), which IRGen names `__pia_static_<module>$<family>_<args>_`.
+constexpr llvm::StringLiteral kStaticPrefix("__pia_static_");
 
 using llvm::APInt;
 using mlir::Location;
@@ -1133,13 +1138,20 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
         getTypeConverter()->convertType(op.getType()));
     if (!type)
       return mlir::failure();
-    auto elem = mlir::dyn_cast<mlir::IntegerType>(type.getElementType());
-    if (!elem || op.getInit().size() != 1)
-      return op.emitError() << "a module state holds an integer or bool for "
-                               "now";
+    // An integer, or an index: half of a slice (splitSliceBuffers).
+    Type elem = type.getElementType();
+    unsigned width = 0;
+    if (auto it = mlir::dyn_cast<mlir::IntegerType>(elem))
+      width = it.getWidth();
+    else if (mlir::isa<mlir::IndexType>(elem))
+      width = mlir::IndexType::kInternalStorageBitWidth;
+    if (!width || op.getInit().size() != 1)
+      return op.emitError() << "a module state holds integers, bools, "
+                               "slices, and records and variants of them, "
+                               "for now";
     APInt v = mlir::cast<mlir::IntegerAttr>(op.getInit()[0])
                   .getValue()
-                  .sextOrTrunc(elem.getWidth());
+                  .sextOrTrunc(width);
     auto init = mlir::DenseIntElementsAttr::get(
         mlir::RankedTensorType::get({type.getDimSize(0)}, elem), {v});
     auto module = op->getParentOfType<mlir::ModuleOp>();
@@ -1147,8 +1159,14 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
     if (!module.lookupSymbol<mlir::memref::GlobalOp>(name)) {
       mlir::OpBuilder::InsertionGuard guard(rw);
       rw.setInsertionPointToStart(module.getBody());
+      // An instance of a generic type's static is shared by every object
+      // that uses it (ADR 0120, section 2): public here, and weak once it
+      // is an LLVM global, so the linker keeps one.
       make<mlir::memref::GlobalOp>(
-          rw, loc, name, rw.getStringAttr("private"), type, init,
+          rw, loc, name,
+          rw.getStringAttr(name.starts_with(kStaticPrefix) ? "public"
+                                                           : "private"),
+          type, init,
           /*constant=*/false, /*alignment=*/mlir::IntegerAttr());
     }
     rw.replaceOpWithNewOp<mlir::memref::GetGlobalOp>(op, type, name);
@@ -1761,6 +1779,21 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
         return mlir::failure();
       block = object.front();
       object = object.drop_front();
+      // In a shared allocator, the block is a buffer of words: its first
+      // element's address.
+      if (auto m = mlir::dyn_cast<mlir::MemRefType>(block.getType())) {
+        auto meta =
+            make<mlir::memref::ExtractStridedMetadataOp>(rw, loc, block);
+        Value base =
+            make<mlir::memref::ExtractAlignedPointerAsIndexOp>(rw, loc, block);
+        Value addr = make<mlir::arith::IndexCastOp>(rw, loc, i64, base);
+        Value off =
+            make<mlir::arith::IndexCastOp>(rw, loc, i64, meta.getOffset());
+        Value width = make<mlir::LLVM::ConstantOp>(
+            rw, loc, i64, rw.getI64IntegerAttr(m.getElementTypeBitWidth() / 8));
+        Value bytes = make<mlir::LLVM::MulOp>(rw, loc, off, width);
+        block = make<mlir::LLVM::AddOp>(rw, loc, addr, bytes);
+      }
     }
     llvm::SmallVector<Type> leaves(object.getTypes());
     BoxLayout layout;
@@ -1839,6 +1872,13 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
 // so its allocator's address is 0. Link-once, so one across a program.
 constexpr llvm::StringLiteral kHeapLease = "pia$l$heap";
 
+// A box made in a shared allocator (Pia.Mem.Shared, ADR 0120 step 9)
+// whose block a `box_in` record beside it holds and gives back: the box
+// only lays its object out in the block, so its lease's `take` does
+// nothing, and `pia$l$words` is how many 8-byte words that block needs.
+constexpr llvm::StringLiteral kHeldLease = "pia$l$held";
+constexpr llvm::StringLiteral kWordsLease = "pia$l$words";
+
 // `pia.box_give`: 1 when the object fits a box's line, so `make` needs no
 // block, else a block from the lease's `give`, called by name since the
 // lease's type is known, or 0 when it has no room.
@@ -1850,7 +1890,7 @@ struct BoxGiveLowering : mlir::OpConversionPattern<BoxGiveOp> {
     Location loc = op.getLoc();
     auto ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
     auto i64 = rw.getI64Type();
-    if (op.getLease() != kHeapLease)
+    if (op.getLease() != kHeapLease && op.getLease() != kWordsLease)
       return op.emitError() << "a box is made through the heap for now";
     llvm::SmallVector<Type> leaves(adaptor.getObject().getTypes());
     BoxLayout layout;
@@ -1858,6 +1898,18 @@ struct BoxGiveLowering : mlir::OpConversionPattern<BoxGiveOp> {
       return op.emitError()
              << "a box over a concept holds integers, floats, bools and "
                 "records of them for now";
+    // The words of a block that holds the object, at least one: a block
+    // of 8-byte words is aligned for 8 bytes.
+    if (op.getLease() == kWordsLease) {
+      if (layout.align > 8)
+        return op.emitError() << "an object aligned to " << layout.align
+                              << " bytes cannot be boxed in a shared "
+                                 "allocator's 8-byte words yet";
+      int64_t n = std::max<int64_t>(1, (layout.size + 7) / 8);
+      rw.replaceOpWithNewOp<mlir::LLVM::ConstantOp>(op, i64,
+                                                    rw.getI64IntegerAttr(n));
+      return mlir::success();
+    }
     auto words = op->getAttrOfType<mlir::IntegerAttr>("pia.words");
     if (!words)
       return op.emitError() << "a box's give does not know the box's size";
@@ -3469,9 +3521,12 @@ void eraseContracts(mlir::ModuleOp module) {
 // The heap's lease, `pia$l$heap` (BoxGiveLowering), defined before the
 // conversion when anything boxes through it: `give` is `malloc`, whose
 // blocks are aligned for every field a box holds, and `take` is `free`.
+static void addHeldLease(mlir::ModuleOp module);
+
 static void addHeapLease(mlir::ModuleOp module) {
+  addHeldLease(module);
   bool used = false;
-  module.walk([&](BoxGiveOp) { used = true; });
+  module.walk([&](BoxGiveOp g) { used |= g.getLease() == kHeapLease; });
   if (!used || module.lookupSymbol(kHeapLease))
     return;
   mlir::MLIRContext *ctx = module.getContext();
@@ -3521,6 +3576,60 @@ static void addHeapLease(mlir::ModuleOp module) {
   auto g = make<mlir::LLVM::GlobalOp>(b, loc, type, /*isConstant=*/true,
                                       mlir::LLVM::Linkage::LinkonceODR,
                                       kHeapLease, mlir::Attribute());
+  OpBuilder in =
+      OpBuilder::atBlockBegin(b.createBlock(&g.getInitializerRegion()));
+  Value v = make<mlir::LLVM::UndefOp>(in, loc, type);
+  v = make<mlir::LLVM::InsertValueOp>(
+      in, loc, v, make<mlir::LLVM::AddressOfOp>(in, loc, ptr, give),
+      llvm::ArrayRef<int64_t>{0});
+  v = make<mlir::LLVM::InsertValueOp>(
+      in, loc, v, make<mlir::LLVM::AddressOfOp>(in, loc, ptr, take),
+      llvm::ArrayRef<int64_t>{1});
+  make<mlir::LLVM::ReturnOp>(in, loc, v);
+}
+
+// The lease of a box made in a shared allocator, `pia$l$held`: the
+// `box_in` beside the box gives its block back, so `take` does nothing,
+// and nothing gives through it.
+static void addHeldLease(mlir::ModuleOp module) {
+  bool used = false;
+  module.walk([&](BoxPackOp p) { used |= p.getLease() == kHeldLease; });
+  if (!used || module.lookupSymbol(kHeldLease))
+    return;
+  mlir::MLIRContext *ctx = module.getContext();
+  OpBuilder b(ctx);
+  Location loc = module.getLoc();
+  auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
+  auto i64 = b.getI64Type();
+  auto none = mlir::LLVM::LLVMVoidType::get(ctx);
+  b.setInsertionPointToEnd(module.getBody());
+  std::string give = (kHeldLease + "$give").str();
+  std::string take = (kHeldLease + "$take").str();
+  auto define = [&](llvm::StringRef name, mlir::LLVM::LLVMFunctionType t) {
+    mlir::OpBuilder::InsertionGuard guard(b);
+    auto f = make<mlir::LLVM::LLVMFuncOp>(b, loc, name, t,
+                                          mlir::LLVM::Linkage::LinkonceODR);
+    mlir::Block *body = f.addEntryBlock(b);
+    b.setInsertionPointToStart(body);
+    return body;
+  };
+  {
+    mlir::Block *body =
+        define(give, mlir::LLVM::LLVMFunctionType::get(ptr, {ptr, i64, i64}));
+    OpBuilder in = OpBuilder::atBlockBegin(body);
+    Value null = make<mlir::LLVM::ZeroOp>(in, loc, ptr);
+    make<mlir::LLVM::ReturnOp>(in, loc, null);
+  }
+  {
+    mlir::Block *body =
+        define(take, mlir::LLVM::LLVMFunctionType::get(none, {ptr, ptr}));
+    OpBuilder in = OpBuilder::atBlockBegin(body);
+    make<mlir::LLVM::ReturnOp>(in, loc, mlir::ValueRange{});
+  }
+  auto type = mlir::LLVM::LLVMStructType::getLiteral(ctx, {ptr, ptr});
+  auto g = make<mlir::LLVM::GlobalOp>(b, loc, type, /*isConstant=*/true,
+                                      mlir::LLVM::Linkage::LinkonceODR,
+                                      kHeldLease, mlir::Attribute());
   OpBuilder in =
       OpBuilder::atBlockBegin(b.createBlock(&g.getInitializerRegion()));
   Value v = make<mlir::LLVM::UndefOp>(in, loc, type);
@@ -5417,6 +5526,10 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     return mlir::failure();
   markLoweringsThatMayNotEnd(module);
   lowerLibCalls(module);
+  // A bool is a byte in memory (#1263), before anything vectorises a loop
+  // over a buffer of them.
+  if (mlir::failed(boolsAsBytes(module)))
+    return mlir::failure();
   bool lowered = takeLoweredMark(module);
   // Loops that are elementwise maps become linalg ops (#676), which the
   // lowerings' vectoriser then takes, before the marks it reads are gone.
@@ -5693,6 +5806,11 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
       ends.insert(e.cname);
   PiaSignatures piaSigs = collectPiaSignatures(module);
   if (mlir::failed(pm.run(module))) return mlir::failure();
+  // One global per instance of a generic type's static in the program,
+  // however many objects define it (ADR 0120, section 2).
+  for (auto g : module.getOps<mlir::LLVM::GlobalOp>())
+    if (g.getSymName().starts_with(kStaticPrefix))
+      g.setLinkage(mlir::LLVM::Linkage::WeakODR);
   settleAliases(module);
   settleRanges(module);
   markNoAlias(module, apartByName);

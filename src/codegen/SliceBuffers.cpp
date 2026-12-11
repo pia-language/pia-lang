@@ -108,6 +108,29 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
   }
 };
 
+// A module state that holds a slice (ADR 0120) is two globals, its address
+// and its length, as a buffer of slices is two buffers. A state starts
+// empty, so both start at zero.
+struct StateLowering : mlir::OpConversionPattern<StateOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(StateOp op, OneToNOpAdaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!heldSlice(op.getType()))
+      return mlir::failure();
+    Type t = indexBuffer(op.getType());
+    llvm::SmallVector<Value> parts;
+    for (const char *part : {"$a", "$l"})
+      parts.push_back(make<StateOp>(
+          rw, op.getLoc(), t, rw.getStringAttr(op.getSymbol() + part),
+          rw.getArrayAttr({rw.getI64IntegerAttr(0)})));
+    llvm::SmallVector<llvm::SmallVector<Value>> results;
+    results.push_back(std::move(parts));
+    rw.replaceOpWithMultiple(op, std::move(results));
+    return mlir::success();
+  }
+};
+
 struct LenLowering : mlir::OpConversionPattern<LenOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
@@ -315,7 +338,7 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
   mlir::RewritePatternSet patterns(ctx);
   patterns.add<LoadLowering, StoreLowering, LenLowering, SliceLowering,
                EmptyLowering, ErasedLowering, ViewLowering, AddressLowering,
-               RegionLowering, CopyLowering>(types, ctx);
+               RegionLowering, CopyLowering, StateLowering>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);

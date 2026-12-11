@@ -833,7 +833,8 @@ std::string abstractArithmetic(const std::string &script, unsigned width) {
 // The values a model gives the symbols a counterexample reports, with
 // bit-vectors of `width` bits read as signed.
 std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
-                                     const Query &answer, unsigned width) {
+                                     const std::vector<Symbol> &symbols,
+                                     unsigned width) {
   auto value = [&](const Symbol &d) -> std::string {
     const char *name = d.exported.c_str();
     if (d.sort == Sort::Uninterpreted) {
@@ -877,8 +878,8 @@ std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
     return signedDecimal(v.get_decimal_string(0), width);
   };
   std::vector<std::string> values;
-  values.reserve(answer.symbols.size());
-  for (const Symbol &d : answer.symbols)
+  values.reserve(symbols.size());
+  for (const Symbol &d : symbols)
     values.push_back(value(d));
   return values;
 }
@@ -1381,7 +1382,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     ctx.check_error();
   }
   z3::model m = last->get_model();
-  out.values = modelValues(ctx, m, *answer, width);
+  out.values = modelValues(ctx, m, answer->symbols, width);
 }
 
 // Z3 reports an internal error, such as an assertion of its own that
@@ -1581,7 +1582,7 @@ bool intBlastCounterexample(const Goal &job,
     charge(solver, before);
     if (r == z3::sat) {
       z3::model m = solver.get_model();
-      values = modelValues(ctx, m, q, job.width);
+      values = modelValues(ctx, m, q.symbols, job.width);
       found = true;
     }
   } catch (const z3::exception &) {
@@ -1635,6 +1636,55 @@ bool intBlastCounterexample(const Goal &job,
 // The Presburger stage, then Z3 (ADR 0020). With --presburger-check, Z3
 // solves a goal FPL proved as well, and a counterexample from Z3 fails it:
 // the two decision procedures must agree.
+// The budget of the lead query of a goal that failed (#1264).
+constexpr unsigned long long kLeadRlimit = 5000000;
+
+bool leadCounterexample(const std::string &script,
+                        const std::vector<Symbol> &symbols, unsigned width,
+                        bool quantifiesBuffers, bool opaqueOk,
+                        const Options &options,
+                        std::vector<std::string> &values, Stats &js) {
+  try {
+    z3::context ctx;
+    z3::solver solver(ctx);
+    z3::params p(ctx);
+    p.set("timeout", options.timeoutMs);
+    p.set("rlimit", static_cast<unsigned>(options.rlimit
+                                              ? std::min<unsigned long long>(
+                                                    options.rlimit, kLeadRlimit)
+                                              : kLeadRlimit));
+    if (quantifiesBuffers) {
+      p.set("auto_config", false);
+      p.set("smt.mbqi", false);
+    }
+    solver.set(p);
+    solver.from_string(script.c_str());
+    // As the goal's own query (solveInContext): a container's allocator
+    // arrays as opaque values, or Z3 decides which of them are equal.
+    if (opaqueOk)
+      if (std::optional<z3::expr_vector> opaque =
+              opaqueArrays(ctx, solver.assertions())) {
+        z3::solver remade(ctx);
+        remade.set(p);
+        for (unsigned i = 0; i < opaque->size(); ++i)
+          remade.add((*opaque)[i]);
+        solver = remade;
+      }
+    SolverCost before = solverCost(solver);
+    z3::check_result r = solver.check();
+    SolverCost spent = solverCost(solver) - before;
+    js.cost += spent.rlimit;
+    js.clauses += spent.clauses;
+    if (r != z3::sat)
+      return false;
+    z3::model m = solver.get_model();
+    values = modelValues(ctx, m, symbols, width);
+    return true;
+  } catch (const z3::exception &) {
+    return false;
+  }
+}
+
 void solveStaged(const Goal &job, const Options &options, Verdict &out,
                  Stats &js) {
   const Query &q = *job.query;
