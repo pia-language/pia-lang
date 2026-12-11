@@ -12030,7 +12030,8 @@ class Gen {
                                    const AdapterInfo *via = nullptr) {
     std::string key = cname + "<" + spellTypes(args) + ">";
     if (via) key += " by " + via->name;
-    if (promised_.count(key)) return std::nullopt;
+    if (promised_.count(key))
+      return std::nullopt;
     // A concept whose subject is a type parameter is met only where the
     // generic's constraints promise it. One whose subject is a concrete
     // type made from type parameters, as `Heap.global t` for `Freeing
