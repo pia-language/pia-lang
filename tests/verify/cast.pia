@@ -74,7 +74,7 @@ let seven (x : inout mutable [u32]) : unit
   ensures x.[0] = 7
 = x.[0] <- 7
 
-(* CHECK: cast.pia:[[@LINE+5]]:48: failed: the assertion holds
+(* CHECK: cast.pia:[[@LINE+6]]:48: failed: the assertion holds
 *)
 let stale_call (b : inout mutable [u8]) : u8
   requires len b = 8

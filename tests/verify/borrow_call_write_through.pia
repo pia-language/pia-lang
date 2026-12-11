@@ -1,0 +1,64 @@
+(* A call that writes a loan reaches its lender too (#1209), as a write
+   of the loan's element does (borrow_write_through.pia). The loan may be
+   a slice or a record holding one, passed to an `inout` parameter. After
+   the call, each of the lender's buffers takes unknown elements, unless
+   the argument is that buffer itself, as a record built from the lender
+   or a slice of it is: then the call's write reached it already. `stale`
+   and `stale_slice` claim the lender's old element and fail. `built` and
+   `sliced` claim the callee's new element and prove.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let al = type { n : u32 }
+let cell = let (r : region) => type { s : borrowed(r) mutable [al] }
+
+let share (r : region) (s : borrowed mutable [al]) : borrowed(s) cell r
+  requires len s = 1
+  ensures len result.s = 1
+= { s = s }
+
+let pass (s : borrowed mutable [al]) : borrowed(s) mutable [al]
+  requires len s = 1
+  ensures len result = 1
+= s
+
+let bump (r : region) (c : inout mutable cell r) : unit
+  requires len c.s = 1
+  ensures c.s.[0].n = 5
+= c.s.[0] <- { n = 5 }
+
+let bump_slice (c : inout mutable [al]) : unit
+  requires len c = 1
+  ensures c.[0].n = 5
+= c.[0] <- { n = 5 }
+
+(* CHECK: borrow_call_write_through.pia:[[@LINE+6]]:3: failed: the assertion holds
+*)
+let stale (x : inout mutable [al]) : unit
+  requires len x = 1 && x.[0].n = 0
+= (let c : mutable cell = share x in
+   bump c);
+  assert (x.[0].n = 0)
+
+(* CHECK: borrow_call_write_through.pia:[[@LINE+6]]:3: failed: the assertion holds
+*)
+let stale_slice (x : inout mutable [al]) : unit
+  requires len x = 1 && x.[0].n = 0
+= (let c : mutable = pass x in
+   bump_slice c);
+  assert (x.[0].n = 0)
+
+(* CHECK-NOT: borrow_call_write_through.pia:{{[0-9]+}}:{{[0-9]+}}: failed
+   CHECK: 2 failed
+*)
+let built (x : inout mutable [al]) : unit
+  requires len x = 1 && x.[0].n = 0
+= (let c : mutable cell = { s = x } in
+   bump c);
+  assert (x.[0].n = 5)
+
+let sliced (x : inout mutable [al]) : unit
+  requires len x = 2 && x.[0].n = 0
+= (let c : mutable = x.[0 .. 1] in
+   bump_slice c);
+  assert (x.[0].n = 5)
