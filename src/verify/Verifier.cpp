@@ -8486,7 +8486,7 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
 // into place, as the proof cache is, since two goals can have one file.
 void writeGoalFile(const Job &job, const solve::Options &options,
                    const std::string &dir, Outcome &out) {
-  std::string text = solve::writeGoal(goalOf(job), options);
+  std::string text = solve::packGoal(solve::writeGoal(goalOf(job), options));
   out.goalFile = solve::sha256(text);
   out.status = Status::Skipped;
   out.method = "encoded to " + out.goalFile + ".goal";

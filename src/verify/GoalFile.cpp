@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Compression.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -18,6 +19,11 @@ namespace {
 
 constexpr llvm::StringLiteral kGoalHeader = "pia-goal 1";
 constexpr llvm::StringLiteral kVerdictHeader = "pia-verdict 1";
+// A packed goal file: this line, then the zstd frame of the text.
+constexpr llvm::StringLiteral kPackedHeader = "pia-goal-zstd 1 ";
+// zstd's level: 3 is its default, and the files are mostly one assertion
+// repeated (#1318, #1320), so a higher level buys little.
+constexpr int kPackLevel = 3;
 
 struct Writer {
   std::string out;
@@ -236,7 +242,42 @@ std::string writeGoal(const Goal &goal, const Options &options) {
   return std::move(w.out);
 }
 
-std::optional<GoalFile> readGoal(llvm::StringRef text) {
+std::string packGoal(llvm::StringRef text) {
+  if (!llvm::compression::zstd::isAvailable())
+    return text.str();
+  llvm::SmallVector<uint8_t, 0> packed;
+  // Long-distance matching finds the plain query, which repeats the script
+  // a whole query later.
+  llvm::compression::zstd::compress(llvm::arrayRefFromStringRef(text), packed,
+                                    kPackLevel, /*EnableLdm=*/true);
+  std::string out = (kPackedHeader + llvm::Twine(text.size()) + "\n").str();
+  out.append(packed.begin(), packed.end());
+  return out;
+}
+
+std::optional<std::string> unpackGoal(llvm::StringRef bytes) {
+  if (!bytes.consume_front(kPackedHeader))
+    return bytes.str();
+  auto [size, frame] = bytes.split('\n');
+  size_t n = 0;
+  if (size.getAsInteger(10, n) || !llvm::compression::zstd::isAvailable())
+    return std::nullopt;
+  llvm::SmallVector<uint8_t, 0> text;
+  if (llvm::Error e = llvm::compression::zstd::decompress(
+          llvm::arrayRefFromStringRef(frame), text, n)) {
+    llvm::consumeError(std::move(e));
+    return std::nullopt;
+  }
+  if (text.size() != n)
+    return std::nullopt;
+  return std::string(text.begin(), text.end());
+}
+
+std::optional<GoalFile> readGoal(llvm::StringRef bytes) {
+  std::optional<std::string> unpacked = unpackGoal(bytes);
+  if (!unpacked)
+    return std::nullopt;
+  llvm::StringRef text = *unpacked;
   Reader r{text};
   if (!r.rest.consume_front(kGoalHeader) || !r.rest.consume_front("\n"))
     return std::nullopt;
@@ -423,11 +464,31 @@ int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
   return result;
 }
 
+int showGoalFiles(llvm::StringRef tool,
+                  const std::vector<std::string> &inputs) {
+  if (inputs.empty())
+    return 2;
+  for (const std::string &input : inputs) {
+    auto buf = llvm::MemoryBuffer::getFile(input, /*IsText=*/false,
+                                           /*RequiresNullTerminator=*/false);
+    std::optional<std::string> text;
+    if (buf)
+      text = unpackGoal((*buf)->getBuffer());
+    if (!text) {
+      llvm::errs() << tool << ": cannot read " << input << "\n";
+      return 2;
+    }
+    llvm::outs() << *text;
+  }
+  return 0;
+}
+
 int solveCommand(llvm::StringRef tool, const std::vector<std::string> &args,
                  llvm::StringRef signature) {
   std::vector<std::string> inputs;
   std::string outDir;
   unsigned jobs = 0, timeoutMs = 600000;
+  bool show = false;
   auto number = [](llvm::StringRef text, unsigned &out) {
     return !text.getAsInteger(10, out) && out > 0;
   };
@@ -441,11 +502,15 @@ int solveCommand(llvm::StringRef tool, const std::vector<std::string> &args,
     } else if (arg.consume_front("--solver-timeout=")) {
       if (!number(arg, timeoutMs))
         return 2;
-    } else if (arg.starts_with("-"))
+    } else if (arg == "--show")
+      show = true;
+    else if (arg.starts_with("-"))
       return 2;
     else
       inputs.push_back(arg.str());
   }
+  if (show)
+    return showGoalFiles(tool, inputs);
   if (outDir.empty() || inputs.empty())
     return 2;
   return solveGoalFiles(tool, inputs, outDir, jobs, timeoutMs, signature);
