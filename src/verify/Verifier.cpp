@@ -3851,7 +3851,10 @@ public:
       // is one of that type, so its mode changes nothing, and reducing it
       // only slows the query (float_reals' bit tests took minutes).
       auto rt = mlir::cast<IntType>(op->getResult(0).getType());
-      if (mlir::isa<BAndOp, BOrOp, BXorOp>(op) && wholeWidth(rt)) {
+      // An op IRGen marks `pia.exact` cannot wrap, by the facts or goals
+      // it is made with, so it is read exactly too.
+      if ((mlir::isa<BAndOp, BOrOp, BXorOp>(op) && wholeWidth(rt)) ||
+          op->hasAttr("pia.exact")) {
         out.push_back(exact);
         return true;
       }

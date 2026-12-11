@@ -2023,9 +2023,9 @@ class Gen {
       // In usize, not as exact integers: the bounds goals compare
       // bit-vectors, and a fact that converts them to integers is one Z3
       // gives up on. `lo <= hi` makes the wrapping subtraction exact.
-      Value count =
+      Value count = exactWrap(
           create<SubOp>(l, types_.usize(), hi, lo,
-                        OverflowModeAttr::get(&ctx_, OverflowMode::wrap));
+                        OverflowModeAttr::get(&ctx_, OverflowMode::wrap)));
       derivedAssume(l, cmp(l, CmpPredicate::eq, n, count));
     }
     // An instance's value parameters are constants: `n` is 8 in the
@@ -2785,6 +2785,15 @@ class Gen {
     return create<ConstantOp>(
         l, counterType(),
         b_.getIntegerAttr(b_.getIntegerType(kWidth), llvm::APInt(kWidth, v)));
+  }
+
+  // An op IRGen makes in `wrap` mode, so that it raises no goal, where
+  // other facts or goals keep it from wrapping, such as `hi - lo` under
+  // `lo <= hi`. The verifier reads it exactly, which those facts make the
+  // same value and which is cheaper than reducing it (#1235).
+  Value exactWrap(mlir::Operation *op) {
+    op->setAttr("pia.exact", b_.getUnitAttr());
+    return op->getResult(0);
   }
 
   // `spent + k`, saturating at 2^64 - 1, which no run reaches: a bound
@@ -7065,7 +7074,7 @@ class Gen {
     Value bits = create<ToBitsOp>(l, t, v->value);
     // The mask keeps bits in range, so nothing can overflow.
     auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
-    Value masked = create<BAndOp>(l, t, bits, exp, wrap);
+    Value masked = exactWrap(create<BAndOp>(l, t, bits, exp, wrap));
     return TV{cmp(l, CmpPredicate::ne, masked, exp), boolType()};
   }
 
@@ -7492,6 +7501,9 @@ class Gen {
                            "parameters inside 'old'");
           return v;
         }
+        // Read before the call whole, the bound's `old` is its value.
+        if (calleeBound_ && within(*calleeBound_, &n))
+          return v;
         return TV{create<contract::OldOp>(l, v->type, v->value), v->type};
       }
       // `spent iterations`: what the function has spent so far on a
@@ -7716,10 +7728,10 @@ class Gen {
     Span outer = spanOf(l, s.getBuffer());
     // The slice's bounds goals make these sums exact.
     auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
-    Value lo =
-        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getLo()), wrap);
-    Value hi =
-        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getHi()), wrap);
+    Value lo = exactWrap(
+        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getLo()), wrap));
+    Value hi = exactWrap(
+        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getHi()), wrap));
     return Span{outer.buffer, lo, hi};
   }
 
@@ -14401,9 +14413,9 @@ class Gen {
                                           ranged->over->name + "'"));
       }
       // The position goal above keeps the subtraction exact.
-      idx = toIndex(
-          il, create<SubOp>(il, types_.usize(), ku->value, lo,
-                            OverflowModeAttr::get(&ctx_, OverflowMode::wrap)));
+      idx = toIndex(il, exactWrap(create<SubOp>(
+                            il, types_.usize(), ku->value, lo,
+                            OverflowModeAttr::get(&ctx_, OverflowMode::wrap))));
     } else {
       idx = genIndexValue(*n.kids[1]);
     }
