@@ -1,0 +1,15 @@
+(* A static's invariant is assumed in every function that uses its
+   instance, an importer's too: the names it binds are its own, so they
+   do not shadow the importer's `m` and `p` (#1306).
+// RUN: piac --emit=interface -o %t %S/Inputs/cell_statics.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Cell.Cells
+
+let go (m : u8) (p : u8) : u8
+= Demo.Cell.bump<u16>;
+  m / 2 + p / 2
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)

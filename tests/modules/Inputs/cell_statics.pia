@@ -1,0 +1,20 @@
+(* A static whose invariant binds names in a match: `m` and `p`, which an
+   importer's own function also names (#1306). *)
+module Demo.Cell : Cells
+
+interface Cells = sig
+  let cell = let (t : type) => type | Empty of u8 | Full of u64
+  let bump : (t : type) -> unit
+end
+
+let cell = let (t : type) => type | Empty of u8 | Full of u64
+
+let cell.st (t : type) : mutable cell t
+  invariant (match cell.st t with | Full m -> m < 100 | Empty p -> p = 0)
+= Empty 0
+
+let bump (t : type) : unit
+= let c = cell.st t in
+  match c with
+  | Full x -> cell.st t <- Full (if x < 99 then x + 1 else 0)
+  | Empty _ -> cell.st t <- Full 1

@@ -81,6 +81,9 @@ using R = std::optional<TV>;
 // `value`, and structured control flow threads the binding through
 // `scf.if` results and loop-carried values (docs/irgen.md).
 struct Binding {
+  // A static's buffer: module state, in the region `program` (ADR 0120,
+  // section 3), so what is read from it may outlive every local.
+  bool state = false;
   std::string name;
   Value value;
   Type type;
@@ -2032,6 +2035,8 @@ class Gen {
       b->modifiers = "borrowed inout mutable";
       b->writable = true;
       b->entry = op.getResult();
+      b->state = true;
+      b->lenders.push_back(regionBinding("program"));
       if (!assumeStateHeld(item, op.getResult(), t, true))
         return false;
       if (f->invariant) {
@@ -2239,6 +2244,13 @@ class Gen {
       b->keeps = p.keeps;
       b->entry = entry->getArgument(i);
       for (const std::string &r : p.regions) b->lenders.push_back(regionBinding(r));
+      // A static's buffer is module state, in the region `program`, which
+      // outlives every call: what is borrowed from it may be returned
+      // (ADR 0120, section 3).
+      if (p.isStatic) {
+        b->state = true;
+        b->lenders.push_back(regionBinding("program"));
+      }
       // A parameter of a type with regions, which names none, has one of
       // its own.
       if (p.regions.empty() && holdsRegionField(p.type))
@@ -2900,6 +2912,10 @@ class Gen {
         }
       }
       for (const BindingPtr &l : lendersOf(*bodyPtr)) {
+        // Module state outlives every call (ADR 0120, section 3): what a
+        // static lends, such as a lease from a heap it holds, may leave.
+        if (l->region && l->regionOf.empty() && l->name == "program")
+          continue;
         if (l->region && !l->regionOf.empty()) {
           fail(bodyNode, "'" + name + "' returns a value borrowed from what '" +
                              l->regionOf + "' borrows from; give '" +
@@ -11938,6 +11954,14 @@ class Gen {
     return std::nullopt;
   }
 
+  // Whether `t` is a type made from type parameters, a record such as
+  // `Heap.global<t>`, whose module's generic functions may meet a concept
+  // for every argument (#849).
+  bool isBlanketSubject(Type t) {
+    auto rec = mlir::dyn_cast_or_null<RecordType>(t);
+    return rec && llvm::StringRef(rec.getName()).contains('<');
+  }
+
   // Why `args` do not meet the concept `cname`, or nothing when they do. Decided
   // once per concept and arguments; laws and requirement contracts become
   // lemmas, proved for those arguments.
@@ -11946,11 +11970,17 @@ class Gen {
                                    const AdapterInfo *via = nullptr) {
     std::string key = cname + "<" + spellTypes(args) + ">";
     if (via) key += " by " + via->name;
+    if (promised_.count(key)) return std::nullopt;
+    // A concept whose subject is a type parameter is met only where the
+    // generic's constraints promise it. One whose subject is a concrete
+    // type made from type parameters, as `Heap.global t` for `Freeing
+    // (Heap.global t) t`, is decided like any other: its requirements are
+    // met by functions generic in those parameters, or not (#849).
+    if (!args.empty() && archetypes_.count(args[0]))
+      return "it is not promised by " + constraintsText(args[0]);
     for (Type t : args)
-      if (archetypes_.count(t)) {
-        if (promised_.count(key)) return std::nullopt;
+      if (archetypes_.count(t) && !isBlanketSubject(args[0]))
         return "it is not promised by " + constraintsText(t);
-      }
     // A generic that meets a requirement only if its own arguments already
     // meet the concept would be circular (genericMeeting).
     if (deciding_.count(key) && meetingGeneric_)
@@ -22349,6 +22379,13 @@ class Gen {
       if (valueNode.kind != NodeKind::Name)
         b->arrowType = types_.bareArrow(ft);
     b->lenders = lendersOf(valueNode);
+    // A value moved out of a static is lent from `program` (ADR 0120,
+    // section 3), however its read was generated.
+    if (valueNode.kind == NodeKind::Index && !valueNode.kids.empty() &&
+        valueNode.kids[0]->kind == NodeKind::Name &&
+        valueNode.kids[0]->flags.empty())
+      if (BindingPtr s = lookup(valueNode.kids[0]->text); s && s->state)
+        addLenders(b->lenders, s->lenders);
     if (isRefType(v->type) && valueNode.kind == NodeKind::Index) {
       if (!stableKey(*valueNode.kids[1]))
         return fail(*valueNode.kids[1], "the key of 'let " + n.text +

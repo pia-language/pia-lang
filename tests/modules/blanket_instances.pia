@@ -1,0 +1,18 @@
+(* Generic code may use a type made from its own type parameters, such as
+   `Demo.Pile.pile t`, where a concept is required: the concept is decided
+   for every `t` from the type's generic functions, and its requirement
+   contracts are proved for every `t` too (#849). `heap t` meets Counted's
+   names but not its contracts, so using it fails.
+// RUN: piac --emit=interface -o %t %S/Inputs/piles.pia
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Demo.Pile.Piles
+
+let good (t : type) (x : Demo.Pile.pile t) : u8 = Demo.Pile.total<t> x
+
+let bad (t : type) (x : Demo.Pile.heap t) : u8 = Demo.Pile.total<t> x
+
+(*
+// CHECK: piles.pia:{{[0-9]+}}:5: failed: the postcondition holds [generic]
+// CHECK: 1 failed
+*)
