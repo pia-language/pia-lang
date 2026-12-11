@@ -12,7 +12,7 @@
 (* Every function of the module is proved over its type parameter.
 // CHECK-NOT: failed
 // CHECK-NOT: not proved generically
-// CHECK: 144 proved, 0 failed, 0 skipped
+// CHECK: 135 proved, 0 failed, 0 skipped
 *)
 
 (*

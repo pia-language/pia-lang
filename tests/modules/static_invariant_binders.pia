@@ -1,0 +1,24 @@
+(* A static's invariant that binds names in a match is copied into every
+   function that holds the instance, in its module and in importers, so
+   its binders are renamed apart from that function's own names (#1306):
+   `go`'s parameter `m` and `Cell.poke`'s do not clash with the
+   invariant's `| Full m -> ...`.
+// RUN: piac --verify %S/Inputs/cell_state.pia | FileCheck --check-prefix=MOD %s
+// RUN: piac --emit=interface -o %t %S/Inputs/cell_state.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Cell.Cells
+
+let go (m : u8) (p : u64) : u8
+= Cell.bump<u16>;
+  Cell.poke p;
+  m
+
+(*
+// MOD-NOT: shadows
+// MOD-NOT: failed
+// MOD: 9 proved, 0 failed, 0 skipped
+// CHECK-NOT: shadows
+// CHECK-NOT: failed
+// CHECK: 3 proved, 0 failed, 0 skipped
+*)

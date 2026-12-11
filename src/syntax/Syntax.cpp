@@ -101,6 +101,39 @@ NodePtr clone(const Node &node) {
   return root;
 }
 
+void renameBindersApart(Node &root, const std::string &tag) {
+  // Pia has no shadowing, so a name the expression binds means that binder
+  // wherever the expression names it, and renaming every use of the name
+  // in it is enough.
+  std::map<std::string, std::string> to;
+  preorder(root, [&](const Node &n) {
+    bool binds = n.kind == NodeKind::PVar || n.kind == NodeKind::PAs ||
+                 n.kind == NodeKind::Binder ||
+                 n.kind == NodeKind::RangeBinder || n.kind == NodeKind::LetIn ||
+                 n.kind == NodeKind::Param;
+    if (binds && !n.text.empty() && n.text.find('#') == std::string::npos)
+      to.emplace(n.text, n.text + "#" + tag);
+    return n.kind != NodeKind::Quote;
+  });
+  if (to.empty())
+    return;
+  preorder(root, [&](Node &n) {
+    if (n.kind == NodeKind::Quote)
+      return false;
+    // A flagged name was resolved elsewhere: to the prelude, a top-level
+    // item or a static, never to a binder.
+    bool renames = (n.kind == NodeKind::Name && n.flags.empty()) ||
+                   n.kind == NodeKind::Capture || n.kind == NodeKind::PVar ||
+                   n.kind == NodeKind::PAs || n.kind == NodeKind::Binder ||
+                   n.kind == NodeKind::RangeBinder ||
+                   n.kind == NodeKind::LetIn || n.kind == NodeKind::Param;
+    if (renames)
+      if (auto it = to.find(n.text); it != to.end())
+        n.text = it->second;
+    return true;
+  });
+}
+
 bool isConceptItem(const Node &item) {
   if (item.kind != NodeKind::LetItem || item.kids.size() < 4 ||
       item.flags.find("meta") == std::string::npos)

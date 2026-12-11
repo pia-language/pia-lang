@@ -14,5 +14,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 2891 proved, 0 failed, 0 skipped
+// CHECK: 2888 proved, 0 failed, 0 skipped
 *)

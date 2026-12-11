@@ -7,5 +7,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 58 proved, 0 failed, 0 skipped
+// CHECK: 53 proved, 0 failed, 0 skipped
 *)

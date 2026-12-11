@@ -1706,10 +1706,14 @@ class Gen {
   }
 
   // The family's invariant at one instance: its uses, at the family's own
-  // parameters, name that instance's buffer.
+  // parameters, name that instance's buffer. It lands in the contract and
+  // the body of every function that holds the instance, in the module and
+  // in its importers, so the names it binds are renamed apart from that
+  // function's locals (#1306).
   syntax::NodePtr instanceInvariant(const sema::StaticFamily &f,
                                     const std::string &key) {
     syntax::NodePtr p = syntax::clone(*f.invariant);
+    syntax::renameBindersApart(*p, "inv");
     std::function<void(syntax::NodePtr &)> go = [&](syntax::NodePtr &n) {
       if (n->kind == NodeKind::Name && n->flags == sema::kStaticRefFlag &&
           n->text == f.name) {
@@ -10591,7 +10595,22 @@ class Gen {
           allSpec &= t && isSpecScalar(t) && (!spec || spec == t);
           spec = t;
         }
+        // Where every candidate takes a spec parameter here, the argument
+        // is specification (ADR 0058), as it is once one is chosen: a spec
+        // local passed to it reads no spec state in code (#1297, as #1215
+        // for a deduced argument). A generic candidate's parameter is read
+        // from its node.
+        bool specParam = llvm::all_of(set, [&](const sema::FuncSig *cand) {
+          if (!cand->isGeneric())
+            return i < cand->params.size() && cand->params[i].spec;
+          std::vector<const Node *> vps = valueParamsOf(*cand);
+          return i < vps.size() && vps[i]->flags == "spec";
+        });
+        bool savedContract = contract_;
+        if (specParam && !set.empty())
+          contract_ = true;
         early[i] = genExpr(*args[i], allSpec ? spec : Type());
+        contract_ = savedContract;
         if (!early[i]) return std::nullopt;
         // Made before a candidate is chosen, a linear name reads as
         // consumed, so a later argument could not borrow it (`has c c.n`,
@@ -12170,11 +12189,12 @@ class Gen {
     bool ownRequires = false;
     for (const syntax::NodePtr &c : found->item->kids[2]->kids)
       ownRequires = ownRequires || c->kind == NodeKind::Requires;
-    // A collective that took the interface's contract meets it as stated,
-    // and the lemma, a call of it outside a spread, could not be formed
-    // (ADR 0086).
-    if (found->item->kids[2]->flags == "inherited" &&
-        collectiveAttrOf(found->item))
+    // A function that took the interface's contract meets it as stated:
+    // every interface of its file that lists it gives the same one (ADR
+    // 0077), so the lemma would prove each clause from itself, and a
+    // quantified one can time out doing it (#1293). For a collective the
+    // lemma, a call outside a spread, could not be formed at all (ADR 0086).
+    if (found->item->kids[2]->flags == "inherited")
       return std::nullopt;
     if (!r->kids[2]->kids.empty() || (strict && ownRequires))
       queueContractLemma(*r, key, names, *found, scope, via);
@@ -13342,6 +13362,33 @@ class Gen {
     // here as a stand-in, it would shadow that instance and never be code
     // (#815). It is made later as an ordinary instance instead.
     std::vector<std::string> atConcrete;
+    // The ordinary instances made below, at concrete types with parameters
+    // that name a stand-in, belong to the proof as its callees. A dropped
+    // proof takes them with it: the generic is then made at each instance,
+    // which makes its own, and a kept one would call what the drop erased
+    // or what was never made (#1292).
+    std::vector<std::string> ordinary;
+    struct Settle {
+      Gen &gen;
+      const std::vector<std::string> &at, &ordinary;
+      std::set<std::string> &kept;
+      std::vector<std::string> &concrete;
+      bool proved = false;
+      ~Settle() {
+        if (proved) {
+          for (const std::string &k : at) {
+            kept.insert(k);
+            concrete.push_back(k);
+          }
+          return;
+        }
+        for (const std::string &k : ordinary) {
+          kept.erase(k);
+          if (auto f = gen.module_.lookupSymbol<mlir::func::FuncOp>(k))
+            f.erase();
+        }
+      }
+    } settle{*this, atConcrete, ordinary, kept, concrete};
     // The instances the body made at the stand-ins are part of its proof;
     // the laws and contracts queued for the stand-ins are not proved, they
     // are what the proof assumes.
@@ -13373,6 +13420,7 @@ class Gen {
         bool saved = std::exchange(checking_, false);
         genFunction(k);
         checking_ = saved;
+        ordinary.push_back(k);
         if (diags_.count() != errors)
           return dropProof(generic, made, errors);
         kept.insert(k);
@@ -13382,6 +13430,18 @@ class Gen {
       genFunction(k);
       made.push_back(k);
       if (diags_.count() != errors) return dropProof(generic, made, errors);
+      // A callee made at the stand-ins that is itself proved only at each
+      // instance, as one that takes `size_of` a type parameter is, has no
+      // body that holds over sorts: the stand-in copy has a made-up size
+      // (#1292). The caller is proved at each instance too.
+      if (!perInstance_.empty()) {
+        std::string why = "it calls '" + k + "', and " + perInstance_;
+        for (size_t i = 1; i < made.size(); ++i)
+          if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(made[i]))
+            g.erase();
+        notParametric(generic, why);
+        return;
+      }
       // Another generic at the stand-ins is that generic's own proof over
       // sorts with the sorts renamed: the verifier takes it as proved by
       // that proof when there is one, and does not prove its body again
@@ -13536,10 +13596,7 @@ class Gen {
       }
       kept.insert(m);
     }
-    for (const std::string &k : atConcrete) {
-      kept.insert(k);
-      concrete.push_back(k);
-    }
+    settle.proved = true;
   }
 
   // Whether no type argument or parameter type of the instance `sig` is,

@@ -25,17 +25,17 @@
 
 (*
 // HUFF-NOT: failed
-// HUFF: 864 proved, 0 failed, 0 skipped
+// HUFF: 785 proved, 0 failed, 0 skipped
 // SPEC-NOT: failed
 // SPEC: 46 proved, 0 failed, 0 skipped
 // REF-NOT: failed
-// REF: 789 proved, 0 failed, 0 skipped
+// REF: 444 proved, 0 failed, 0 skipped
 // INFL-NOT: warning
 // INFL-NOT: failed
-// INFL: 716 proved, 0 failed, 0 skipped
+// INFL: 713 proved, 0 failed, 0 skipped
 // ZLIB-NOT: warning
 // ZLIB-NOT: failed
-// ZLIB: 96 proved, 0 failed, 0 skipped
+// ZLIB: 86 proved, 0 failed, 0 skipped
 *)
 
 (*

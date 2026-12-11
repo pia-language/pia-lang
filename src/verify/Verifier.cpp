@@ -2542,7 +2542,7 @@ public:
 
   // The guard of an op in a spec function's body: see contractGuard.
   Value specBodyGuard(Operation *op) {
-    if (op->getNumResults() != 1)
+    if (op->getNumResults() == 0)
       return Value();
     auto f = op->getParentOfType<mlir::func::FuncOp>();
     if (!f || !f->hasAttr(PiaDialect::getSpecAttrName()))
@@ -5763,10 +5763,32 @@ public:
   // encode yet, which only leaves the goal stronger (#282).
   // With `build` false it only says whether there is one: any non-null
   // value, with no term made for it.
+  // A call with several results (one per field once ScalarizeRecords has
+  // split a record) is read wherever any result it gives is read, so its
+  // guard is the disjunction of its used results' guards, and it has none
+  // if any of them has none (#1307).
   Value contractGuard(Operation *op, bool build = true) {
+    if (op->getNumResults() == 1)
+      return resultGuard(op->getResult(0), build);
     Value acc;
-    for (Operation *cur = op; cur->getNumResults() == 1;) {
-      Value v = cur->getResult(0);
+    for (Value r : op->getResults()) {
+      if (r.use_empty())
+        continue;
+      Value g = resultGuard(r, build);
+      if (!g)
+        return Value();
+      if (!acc)
+        acc = g;
+      else if (build)
+        acc = orOf(acc, g);
+    }
+    return acc;
+  }
+
+  // The guard of one value on its way to a contract: see contractGuard.
+  Value resultGuard(Value v, bool build) {
+    Value acc;
+    for (;;) {
       if (!v.hasOneUse()) break;
       Operation *u = *v.getUsers().begin();
       bool isOr = mlir::isa<mlir::arith::OrIOp>(u);
@@ -5789,8 +5811,9 @@ public:
         Value g = isOr != negated ? notOf(left) : left;
         acc = acc ? andOf(acc, g) : g;
       }
-      if (isContractSink(u)) break;
-      cur = u;
+      if (isContractSink(u) || u->getNumResults() != 1)
+        break;
+      v = u->getResult(0);
     }
     return acc;
   }
@@ -6865,6 +6888,12 @@ public:
         len = lengths_.lookup(inner);
       return {arr, len};
     }
+    // A view the callee returns, seen from its caller: `result` is the
+    // call's own array, not the view of the callee's argument the body
+    // made it from, whose offset the caller never learns (#1290).
+    if (Value arr = d.arrays.lookup(actual))
+      if (Value len = d.lengths.lookup(actual))
+        return {arr, len};
     (void)demand(actual, d); // a view records its offset and length
     Value root = rootOf(actual);
     Value arr = d.arrays.lookup(root);
@@ -7175,7 +7204,28 @@ public:
     Operation *op = v.getDefiningOp();
     if (!op) return d.envForBlockArgs ? env_.lookup(v) : Value();
     Value result;
-    if (auto old = mlir::dyn_cast<contract::OldOp>(op)) {
+    if (auto old = mlir::dyn_cast<contract::OldOp>(op);
+        old && d.oldArrays && mlir::isa<ArrayType, SliceType>(v.getType()) &&
+        old.getValue() == rootOf(old.getValue()) &&
+        d.oldArrays->lookup(old.getValue())) {
+      // `old xs` of a whole buffer: its memory before, which a load through
+      // it reads, with its length, which a slice keeps. A record's slice
+      // field is a parameter of its own once records are scalarized, so
+      // `old g.st.slot` in a callee's `ensures` is one of these, at a call
+      // as in the callee's own proof (#1304).
+      Value inner = old.getValue();
+      d.arrays[v] = d.oldArrays->lookup(inner);
+      Value len = d.lengths.lookup(inner);
+      if (!len)
+        len = lengths_.lookup(inner);
+      if (len)
+        d.lengths[v] = len;
+      if (holdsSlices(v.getType()))
+        if (Value lens = d.oldInner ? d.oldInner->lookup(inner)
+                                    : entryInner_.lookup(inner))
+          d.inner[v] = lens;
+      result = bv(0); // a placeholder: buffers are not terms
+    } else if (auto old = mlir::dyn_cast<contract::OldOp>(op)) {
       Demand inner = d;
       inner.memo.clear();
       if (d.oldArrays) {
@@ -7255,11 +7305,18 @@ public:
         if (steppedOldCall(call, v, d))
           result = env_.lookup(v);
     if (!result) {
-      // A call or an op the verifier does not model: any value of its type.
+      // A call or an op the verifier does not model: any value of its type,
+      // or, inside a quantifier, of its type at each value of the bound
+      // variables it reads.
       ++unknowns_;
-      auto h = havoc(v.getType());
-      if (!h) return Value();
-      result = *h;
+      if (quantifierDepth_ > 0)
+        result = boundUnknown(op, v, d);
+      if (!result) {
+        auto h = havoc(v.getType());
+        if (!h)
+          return Value();
+        result = *h;
+      }
     }
     // A call in a quantifier's body keeps its source text on its term, so
     // a counterexample to the quantifier can name its value (#1264).
@@ -7270,6 +7327,84 @@ public:
         t->setAttr("pia.text", text);
     d.memo[v] = result;
     return result;
+  }
+
+  // An op the verifier does not model, inside a quantifier's body, whose
+  // operands read the bound variables: a fresh function of every bound
+  // variable in scope that it reads, so each instance has a value of its
+  // own (#1304). A fresh constant, declared outside, would say that every
+  // instance holds the one same value, which no contract promised: assumed
+  // at a call, a callee's `forall (h in ..). mask_at (old s) h = ...` then
+  // made every mask equal and proved false goals (#1287). The function's
+  // range holds at every argument, asserted once at the top of the query.
+  // An op that reads no bound variable gets no value here, and its havoc
+  // constant is sound, since it is one value.
+  Value boundUnknown(Operation *op, Value v, Demand &d) {
+    Type sort = sortOf(v.getType());
+    if (!sort)
+      return Value();
+    // The bound variables the operands' terms read, through any nested
+    // quantifier in them too. Buffers are left out: their contents are
+    // arrays, not terms, and their placeholders read nothing.
+    llvm::DenseSet<Value> read;
+    llvm::SmallPtrSet<Operation *, 32> seen;
+    llvm::SmallVector<Value> work;
+    for (Value o : op->getOperands())
+      if (!mlir::isa<ArrayType, SliceType>(o.getType()))
+        if (Value t = demand(o, d))
+          work.push_back(t);
+    while (!work.empty()) {
+      Value t = work.pop_back_val();
+      if (mlir::isa<mlir::BlockArgument>(t)) {
+        if (llvm::is_contained(boundVars_, t))
+          read.insert(t);
+        continue;
+      }
+      Operation *def = t.getDefiningOp();
+      if (!def || !seen.insert(def).second)
+        continue;
+      def->walk([&](Operation *in) {
+        for (Value x : in->getOperands())
+          work.push_back(x);
+      });
+    }
+    if (read.empty())
+      return Value();
+    // In the order they were bound, outermost first, so the function's
+    // arguments do not depend on the walk.
+    llvm::SmallVector<Value> args;
+    for (Value x : boundVars_)
+      if (read.contains(x))
+        args.push_back(x);
+    llvm::SmallVector<Type> domain;
+    for (Value a : args)
+      domain.push_back(a.getType());
+    IntType range;
+    if (auto it = mlir::dyn_cast<IntType>(v.getType()))
+      range = it;
+    else if (mlir::isa<mlir::IndexType>(v.getType()))
+      range = indexRange();
+    Value f;
+    {
+      OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPointToStart(solverBlock_);
+      f = create<mlir::smt::DeclareFunOp>(
+          mlir::smt::SMTFuncType::get(ctx_, domain, sort),
+          b_.getStringAttr("pia_" + std::to_string(nextName_++)));
+      if (range) {
+        auto all = create<mlir::smt::ForallOp>(
+            mlir::TypeRange(domain),
+            [&](OpBuilder &ob, Location, mlir::ValueRange xs) -> Value {
+              OpBuilder::InsertionGuard inner(b_);
+              b_.setInsertionPoint(ob.getInsertionBlock(),
+                                   ob.getInsertionPoint());
+              return inRange(create<mlir::smt::ApplyFuncOp>(sort, f, xs),
+                             range);
+            });
+        assertTerm(all.getResult());
+      }
+    }
+    return create<mlir::smt::ApplyFuncOp>(sort, f, mlir::ValueRange(args));
   }
 
   // `forall (x in lo..hi). p` and `exists`, as SMT quantifiers over the
@@ -7300,6 +7435,7 @@ public:
         if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
           range = andOf(range, inRange(var, it));
       }
+      BoundScope scope(boundVars_, vars);
       auto yield = mlir::cast<contract::YieldOp>(body.getTerminator());
       size_t mark = pendingDefs_.size();
       mlir::Block *savedLoadBlock = bodyLoadBlock_;
@@ -7397,6 +7533,7 @@ public:
           if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
             range = andOf(range, inRange(var, it));
         }
+        BoundScope scope(boundVars_, vars);
         auto yield = mlir::cast<contract::YieldOp>(body.getTerminator());
         size_t mark = pendingDefs_.size();
         if (!demand(yield.getPredicate(), d)) again = true;
@@ -7584,6 +7721,17 @@ public:
     return it->second.contains(op);
   }
   mlir::Block *solverBlock_;  // where interpreted functions are declared
+  // The SMT variables of the quantifiers being built, outermost first.
+  llvm::SmallVector<Value> boundVars_;
+  struct BoundScope {
+    llvm::SmallVectorImpl<Value> &stack;
+    size_t mark;
+    BoundScope(llvm::SmallVectorImpl<Value> &s, mlir::ValueRange vars)
+        : stack(s), mark(s.size()) {
+      stack.append(vars.begin(), vars.end());
+    }
+    ~BoundScope() { stack.resize(mark); }
+  };
   llvm::StringMap<Value> interpreted_;
   llvm::StringMap<Value> embedArrays_;
   // Recursive types (ADR 0047): each datatype's constructors at this

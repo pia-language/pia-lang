@@ -1,6 +1,6 @@
 # Signed provenance: deciding whether to trust the compiler that built a module
 
-Status: design, accepted in [ADR 0111](adr/0111-signed-provenance-for-modules.md). Nothing on this page is built yet.
+Status: design, accepted in [ADR 0111](adr/0111-signed-provenance-for-modules.md). The signatures themselves are built: composite ML-DSA-65 + Ed25519 signing and checking on proved code, and `pia-cert keygen`, which makes a key pair (step 2, crypto half; see [Composite signatures](#composite-signatures-as-built)). Statements, envelopes, policy and the rest of this page are not built yet.
 
 A Pia module ships its interfaces and a certificate that says its goals were proved ([abi.md](abi.md), [ADR 0024](adr/0024-published-proof-certificates.md)), who proved them and with which engines ([ADR 0073](adr/0073-prover-identity-abi-version-and-advisories.md)), and, once [ADR 0079](adr/0079-pia-module-format.md) lands, the hashes of its Pia IR and proof table. All of that is a claim made by whatever wrote the bytes. A certificate makes honest-but-buggy builds safe to combine. It does nothing against a tampered compiler, a tampered build machine, or someone who edits a `.piai` and its certificate together, because anyone can write a `prover piac 0.2.0` line.
 
@@ -272,3 +272,18 @@ So the signatures answer "is this the compiler the Pia project built from this c
 - **Go's checksum database** and **Certificate Transparency** make a signed history public, which this repository's `security/releases/` plays for releases.
 - **Apple notarization and code signing**, **Authenticode**: platform signatures over the whole binary, which say who shipped it but not which compiler built it.
 - **Thompson (1984)**, **Wheeler (2009)**: the limit, and the diverse-compilation answer to it.
+
+## Composite signatures, as built
+
+`src/sign` signs with ML-DSA-65 (FIPS 204, from mldsa-native, whose C code CBMC proves free of undefined behaviour) and Ed25519 (RFC 8032, from HACL\*, proved correct and constant-time in F\*) over the same bytes, and a signature verifies only when both halves do (ADR 0111, section 10.2). The bytes signed are `PIASIG2`, then the algorithm id `mldsa65+ed25519`, the kind of statement (such as `pia-verdicts`) and the statement, each after its length as four big-endian bytes, so a signature over one kind never passes as another. ML-DSA signs hedged, in its pure mode with the context `pia`. A key id is the SHA-256 of the algorithm id and the 1,984-byte public key; a signature is 3,373 bytes.
+
+`pia-cert keygen` makes a key pair and writes it as two text files. The secret one holds the two 32-byte seeds the key is derived from, is created readable by its owner only, and is never overwritten:
+
+```sh
+pia-cert keygen --name=builder-2026-12 builder.secret builder.pub
+```
+
+It prints `key ` and the new key's id, 64 hex digits.
+
+Both files name the key id, and reading either one checks that the id matches the key. The CI checks run RFC 8032's Ed25519 vectors and NIST's ACVP ML-DSA-65 key generation and signature verification cases against the vendored code (`//src/sign:sign_test`).
+
