@@ -1,0 +1,34 @@
+(* Migration rule box-takes-type-heap (ADR 0120, step 8, piac 0.1.0+1180):
+   a box takes its slot from its type's object cache, so `box t r` loses
+   its region and `make m v` its allocator, through the module's path or a
+   name the file imports its interface as. Another module's `box` and
+   `make`, and the new forms, are left alone. The rule reads the syntax
+   only, so this needs no interfaces.
+// RUN: cp %s %t.pia
+// RUN: not piac migrate --check --from=0.1.0+1170 %t.pia | FileCheck %s
+// RUN: piac migrate --from=0.1.0+1170 %t.pia
+// RUN: piac migrate --check --from=0.1.0+1170 %t.pia | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t.pia
+*)
+import Pia.Mem.Box.Boxes as B
+
+let uses (m : inout mutable bump u8) (b : Pia.Mem.Box.box u8 r) : u8 =
+  let c : B.box u32 r = B.make<u32> m 7? in
+  let d = Pia.Mem.Box.make m (f 7)? in
+  let e : B.box u32 = B.make 8? in
+  let g : Other.box u8 r = Other.make m 9? in
+  0
+
+(* Expected: the first four are rewritten, the rest are not.
+// CHECK: {{.*}}:15:62: [box-takes-type-heap]
+// CHECK: {{.*}}:16:21: [box-takes-type-heap]
+// CHECK: {{.*}}:16:37: [box-takes-type-heap]
+// CHECK: {{.*}}:17:28: [box-takes-type-heap]
+// CHECK-NOT: box-takes-type-heap
+// NONE-NOT: {{.}}
+// MIGRATED: let uses (m : inout mutable bump u8) (b : Pia.Mem.Box.box u8) : u8 =
+// MIGRATED: let c : B.box u32 = B.make<u32> 7? in
+// MIGRATED: let d = Pia.Mem.Box.make (f 7)? in
+// MIGRATED: let e : B.box u32 = B.make 8? in
+// MIGRATED: let g : Other.box u8 r = Other.make m 9? in
+*)

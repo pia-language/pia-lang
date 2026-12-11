@@ -1,8 +1,9 @@
 (* Pia.Mem (ADR 0026, ADR 0041, ADR 0046): the allocators, box and vec
    are each proved at the u8 instances their modules make, since a
-   generic over a record is proved at each instance (ADR 0043). Box is
-   generic over the Allocator concept, which the bump's generic `alloc`
-   meets (ADR 0034); Vec over the Freeing concept (ADR 0100), so it gives
+   generic over a record is proved at each instance (ADR 0043). Box takes
+   its slots from its type's object cache (ADR 0120, section 6), and its
+   count includes that cache's heap at u8; Vec is generic over the
+   Freeing concept (ADR 0100), so it gives
    its old buffer back when it grows. Their interfaces carry regions
    (ADR 0042).
 // RUN: FileCheck --check-prefix=ALLOC %s < %S/../../lib/Pia/Mem/alloc.goals
@@ -15,7 +16,7 @@
 // ALLOC-NOT: failed
 // ALLOC: 8 proved, 0 failed, 0 skipped
 // BOX-NOT: failed
-// BOX: 34 proved, 0 failed, 0 skipped
+// BOX: 291 proved, 0 failed, 0 skipped
 // VEC-NOT: failed
 // VEC: 108 proved, 0 failed, 0 skipped
 *)

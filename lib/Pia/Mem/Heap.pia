@@ -102,12 +102,13 @@ interface Heaps = sig
   (** The owner of every default heap, below every owner `make` mints. *)
   let spec home : int
   (** The right to make one default heap, which each type's static starts with. *)
-  let permit = type { k : u8 } @linear @sealed
+  let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache")
   (** A default heap, or the permit to make it. *)
   let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r
   (** A default heap of owner home, for a permit; the permit back when the pages could not be mapped. *)
   let start : (p : moved permit) -> result (heap program) permit
-    ensures (match result with | Ok h -> ok h && h.id = home && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> true)
+    requires p.k <= 1
+    ensures (match result with | Ok h -> ok h && h.id = home - p.k && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> q.k = p.k)
   (** A lease of n elements of t from t's default heap, which its first take makes (ADR 0120, section 7). *)
   let take_default : (t : type) -> (n : usize) -> result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
     ensures (match result with | Ok b -> b.owner = home && len b.slot = n | Err _ -> true)
@@ -781,7 +782,7 @@ let make (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (n0 : i
 (* A heap of owner id. Only make, with a minted owner, and the default
    heaps, with theirs, call it, so no two heaps share an owner. *)
 let build (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (id : int) (n0 : int{1..2097152}) (n1 : int{1..2097152}) (n2 : int{1..2097152}) (n3 : int{1..1048576}) : result (heap r) Pia.Mem.Alloc.oom
-  requires id < 0 && id >= 0 - 36893488147419103232
+  requires id < 0 && id >= 0 - 36893488147419103233
   ensures (match result with | Ok h -> ok h && h.id = id && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> true)
 = (
   let b0 = slab_bytes (pages (n0 * 64 * 8)) n0 in
@@ -969,21 +970,20 @@ let spec home : int = 0 - 36893488147419103232
 (* The right to make one default heap: each type's static starts with
    one. Sealed, so only this module makes one, and linear, so it is used
    once: no two default heaps of one type exist. *)
-let permit = type { k : u8 } @linear @sealed
+let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache")
 
 (* A default heap, or the permit to make it. *)
 let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r
 
 let typed.default (t : type) : mutable made t program
-  invariant (match typed.default t with | Made m -> ready m && owner m = home | Unmade p -> true)
+  invariant (match typed.default t with | Made m -> ready m && owner m = home | Unmade p -> p.k = 0)
 = Unmade { k = 0 }
 
 (* A default heap of owner home, for a permit; the permit back when the
    pages could not be mapped. *)
 let start (p : moved permit) : result (heap program) permit
-  ensures (match result with | Ok h -> ok h && h.id = home && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> true)
 = let sp : mutable Pia.Sys.Pages.space program = { maps = 0 } in
-  match build sp home 4096 1024 256 16 with
+  match build sp (home - p.k) 4096 1024 256 16 with
   | Ok h -> (match p with | { k } -> Ok h)
   | Err _ -> Err p
 

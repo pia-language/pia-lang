@@ -557,19 +557,34 @@ Value narrowValue(OpBuilder &b, Location loc, Value v, Type to) {
 // An element's size in bytes, as LLVM stores it: a power of two for a
 // scalar, and for a fixed array (a struct of one LLVM array), its length
 // times its element's.
-int64_t elementBytes(Type t) {
+// The size and alignment of a type held in memory, as LLVM lays it out on
+// both targets (ADR 0049): integers, floats and pointers at their natural
+// alignment, a struct's fields in order with padding, an array of its
+// elements. A recursive value's struct (CoreTypes::addDatatypes) holds
+// pointers and padding, so its size is not the sum of its fields'.
+std::pair<int64_t, int64_t> layoutOf(Type t) {
   if (auto s = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(t)) {
-    int64_t bytes = 0;
+    int64_t at = 0;
+    int64_t align = 1;
     for (Type f : s.getBody()) {
-      auto a = mlir::dyn_cast<mlir::LLVM::LLVMArrayType>(f);
-      bytes += a ? a.getNumElements() * elementBytes(a.getElementType())
-                 : elementBytes(f);
+      auto [size, a] = layoutOf(f);
+      at = llvm::alignTo(at, a) + size;
+      align = std::max(align, a);
     }
-    return bytes;
+    return {static_cast<int64_t>(llvm::alignTo(at, align)), align};
   }
+  if (auto a = mlir::dyn_cast<mlir::LLVM::LLVMArrayType>(t)) {
+    auto [size, align] = layoutOf(a.getElementType());
+    return {size * static_cast<int64_t>(a.getNumElements()), align};
+  }
+  if (mlir::isa<mlir::LLVM::LLVMPointerType>(t))
+    return {8, 8};
   unsigned bits = t.isIndex() ? 64 : t.getIntOrFloatBitWidth();
-  return llvm::PowerOf2Ceil(std::max(1u, (bits + 7) / 8));
+  int64_t bytes = llvm::PowerOf2Ceil(std::max(1u, (bits + 7) / 8));
+  return {bytes, bytes};
 }
+
+int64_t elementBytes(Type t) { return layoutOf(t).first; }
 
 // The address of a buffer's first element, in bytes: its storage's
 // aligned pointer plus its offset.
@@ -2203,10 +2218,47 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       Location loc = op.getLoc();
       // A buffer of slices' addresses and lengths are indices.
       Type et = type.getElementType();
-      if (!mlir::isa<mlir::IntegerType, mlir::IndexType>(et))
+      Value value;
+      if (auto st = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(et)) {
+        // A recursive variant's buffer (ADR 0047): IRGen sized each
+        // element for this struct, so a struct of any other size would
+        // hand out blocks too small for it.
+        auto want = op->getAttrOfType<mlir::IntegerAttr>("pia.elem_bytes");
+        auto fields =
+            op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.fill_fields");
+        if (!want || !fields ||
+            fields.size() != static_cast<int64_t>(st.getBody().size()))
+          return op.emitOpError("a cast to a recursive variant without its "
+                                "layout from IRGen");
+        if (layoutOf(st).first != want.getInt())
+          return op.emitOpError("a cast lays out " +
+                                std::to_string(want.getInt()) +
+                                " bytes per element, but codegen lays the "
+                                "element out in " +
+                                std::to_string(layoutOf(st).first));
+        // The first constructor, its integers at their defaults, its
+        // slices empty: every field zero but those.
+        value = make<mlir::LLVM::ZeroOp>(rw, loc, st);
+        for (auto [i, f] : llvm::enumerate(st.getBody())) {
+          int64_t v = fields[i];
+          if (v == 0)
+            continue;
+          auto it = mlir::dyn_cast<mlir::IntegerType>(f);
+          if (!it)
+            return op.emitOpError("a nonzero fill for a field that is not "
+                                  "an integer");
+          Value c = make<mlir::LLVM::ConstantOp>(rw, loc, it,
+                                                 rw.getIntegerAttr(it, v));
+          value = make<mlir::LLVM::InsertValueOp>(
+              rw, loc, value, c,
+              llvm::ArrayRef<int64_t>{static_cast<int64_t>(i)});
+        }
+      } else if (!mlir::isa<mlir::IntegerType, mlir::IndexType>(et)) {
         return mlir::failure();
-      Value value = make<mlir::arith::ConstantOp>(
-          rw, loc, rw.getIntegerAttr(et, fill.getInt()));
+      } else {
+        value = make<mlir::arith::ConstantOp>(
+            rw, loc, rw.getIntegerAttr(et, fill.getInt()));
+      }
       Value zero = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
       Value one = make<mlir::arith::ConstantIndexOp>(rw, loc, 1);
       make<mlir::scf::ForOp>(
