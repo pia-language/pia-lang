@@ -5,12 +5,14 @@
    writes `xs`, with `old` or without it (#1236). A bound that names an
    `inout` scalar's final value, as `bump`'s does, is read after the call,
    and each `old` in it before. A record parameter named only inside
-   `old`, as `rb`'s is, is read before the call too.
+   `old`, as `rb`'s is, is read before the call too, and compiles inside
+   an `if`, as in `maybe`.
 
    A count saturates at 2^64 - 1, and the verifier reads the saturating
    adds as code computes them, so the largest bound holds after a call
    bounded by the largest `usize`, as does a saturating sum (#1235).
 // RUN: piac --verify %s | FileCheck %s
+// RUN: piac --emit=obj -o %t.o %s
 *)
 
 let spec h (xs : [u8]) : usize
@@ -69,6 +71,11 @@ let room (t : inout mutable keyed) : unit
 = rb t;
   assert (spent calls = 6)
 
+let maybe (t : inout mutable keyed) (c : bool) : unit
+  requires 0 < len t.keys && t.keys.[0] = 0
+  costs calls <= 6
+= if c then () else rb t
+
 let spec sadd (a : usize) (b : usize) : usize
 = if a <= 18446744073709551615 - b then a + b else 18446744073709551615
 
@@ -86,5 +93,5 @@ let largest (n : usize) : unit
   assert (spent calls <= 18446744073709551615)
 
 (*
-// CHECK: 39 proved, 0 failed, 0 skipped
+// CHECK: 42 proved, 0 failed, 0 skipped
 *)
