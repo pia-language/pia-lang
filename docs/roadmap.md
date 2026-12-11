@@ -110,7 +110,7 @@ The demo is the Pia front end compiling the standard library and every earlier d
 
 ## Later
 
-A growing catalogue of theories (numerics, geometry, network protocols, storage, concurrency, graphs and more), each domain starting as trusted items and proved step by step; domain languages built as separate projects on metaprograms and `@lower`; Windows and Linux on arm64 as targets; and a solver path that no longer needs Z3.
+A growing catalogue of theories (numerics, geometry, network protocols, storage, concurrency, graphs and more), each shipped with the Pia code that refines it and starting from orders, graphs and automata ([ADR 0129](adr/0129-a-catalogue-of-reusable-theories.md)); domain languages built as separate projects on metaprograms and `@lower`; Windows and Linux on arm64 as targets; and a solver path that no longer needs Z3.
 
 ## How the work is tracked
 
