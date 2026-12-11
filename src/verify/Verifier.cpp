@@ -8941,9 +8941,15 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   auto proof = module.lookupSymbol<mlir::func::FuncOp>("definition of " + generic);
   if (!proof) return false;
   llvm::SmallVector<mlir::func::CallOp> mine, theirs;
+  // A callee's cost bound is read through calls of its contract, which
+  // may differ at the instance (a concrete requirement with a constant
+  // bound), and which the concept's use check proved within the
+  // requirement's bound the proof reads (#1246).
   // Where the proof has `=` on a stand-in, the instance at a record calls
   // the record's derived equality, which is the same relation.
   inst.walk([&](mlir::func::CallOp c) {
+    if (c->hasAttr("pia.cost_bound"))
+      return;
     auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
     if (!callee || !callee->hasAttr("pia.structural_eq"))
       mine.push_back(c);
@@ -8953,7 +8959,7 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   // checked at the instance by its concrete callee instead, on a contract
   // the use check proved weaker.
   proof.walk([&](mlir::func::CallOp c) {
-    if (c->hasAttr("pia.requirement_pre"))
+    if (c->hasAttr("pia.requirement_pre") || c->hasAttr("pia.cost_bound"))
       return;
     auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
     if (!callee || !callee->hasAttr("pia.generic_eq"))
