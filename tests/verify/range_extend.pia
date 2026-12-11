@@ -34,6 +34,6 @@ let lemma extend_without_point (a : [i32]) (b : [i32]) (lo : usize) (e : usize) 
 // CHECK: range_extend.pia:15:3: proved: the postcondition holds [generic]
 // CHECK: range_extend.pia:23:3: proved: the postcondition holds [smt]
 // CHECK: range_extend.pia:30:3: failed: the postcondition holds
-// CHECK-NEXT: counterexample: len a = {{[0-9]+}}, len b = {{[0-9]+}}, lo = {{[0-9]+}}, e = {{[0-9]+}}
+// CHECK-NEXT: counterexample: {{.*}}len a = {{[0-9]+}}, len b = {{[0-9]+}}, lo = {{[0-9]+}}, e = {{[0-9]+}}
 // CHECK: 2 proved, 1 failed, 0 skipped
 *)
