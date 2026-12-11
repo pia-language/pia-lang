@@ -113,6 +113,16 @@ Each remaining goal becomes one query in the upstream `smt` dialect. The query i
 
 **Counterexamples** name the parameters, using the names IRGen records in the block arguments' locations, and slice lengths as `len xs`. They add the values that explain the goal: `result` for an overflow, `index` and `length` for bounds. Array contents are not shown yet.
 
+A goal that is a `forall`, or holds one where it is not negated, as in `ensures` or a `match` arm, names its witness ([#1264](https://github.com/pia-language/pia-lang/issues/1264)). The negated goal is an `exists`, so beside the goal's query the encoding makes a lead query, in which the quantifier is its body at a constant of its own, as Z3 skolemizes it anyway, and each call in the body that reads the constant is named by its source text. The lead query is solved only once the goal has failed, with a budget of 5,000,000, so a proof's query and its cost are what they were; its model gives the counterexample, which shows the constant under the bound variable's name, then each of those calls with its value there, first. If the lead query finds no model within its budget, the goal's own counterexample is shown. In a query with more than 16 fields, a field that no assertion relates to anything but through an uninterpreted function explains nothing, so it is counted rather than listed; an assertion about the field alone, such as its range, does not count, and the goal's own assertion shows every field it names: a container's specs, `valid s` and `holds s z`, take every field of every allocator, and a postcondition over three B+ tree sets once listed about 40,000 characters of zeros and fresh ids without the key that breaks it. Written with `a | b` where `a & b` was meant, its failure now reads:
+
+```
+f.pia:25:3: failed: the postcondition holds
+  counterexample: z = 0, holds s z = true, holds (old s) z = false, holds a z = true, holds b z = false, and 825 fields only opaque functions read
+  hint: 'Pia.Mem.BtreeMap.holds#2' is opaque here; 'with Pia.Mem.BtreeMap.holds#2' may prove it (ADR 0063)
+```
+
+The key 0 is in `a` and not in `b`, and `extend` put it in `s`. `tests/verify/quantifier_witness.pia` has a smaller one, and nested quantifiers, `forall (i : u16) (j : u16)`, name both variables.
+
 ## Parallel, sliced and cached proving
 
 Build time is a benchmark ([ADR 0032](adr/0032-parallel-sliced-cached-proving.md)). Goals are listed in walk order on one thread. Their SMT queries are then encoded on a pool of threads, one per core unless `--jobs=N` says otherwise, each goal in a scratch module of its own, and decided on such a pool, each in its own Z3 context. A query is the same text on any number of threads, so the proof cache keys do not change. The report keeps the walk order, and under an rlimit every goal has the same result on any number of threads.

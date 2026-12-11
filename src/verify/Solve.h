@@ -165,6 +165,14 @@ struct Stats {
 // Decides a goal with Z3 (and the proof cache).
 void solve(const Goal &goal, const Options &options, Verdict &out,
            Stats &stats);
+// A failed goal's lead query (#1264): its script and the symbols its
+// counterexample reads. Gives their values in its model, or false when
+// the solver finds none within its budget.
+bool leadCounterexample(const std::string &script,
+                        const std::vector<Symbol> &symbols, unsigned width,
+                        bool quantifiesBuffers, bool opaqueOk,
+                        const Options &options,
+                        std::vector<std::string> &values, Stats &stats);
 // The Presburger stage, then solve().
 void solveStaged(const Goal &goal, const Options &options, Verdict &out,
                  Stats &stats);
