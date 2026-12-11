@@ -2542,7 +2542,7 @@ public:
 
   // The guard of an op in a spec function's body: see contractGuard.
   Value specBodyGuard(Operation *op) {
-    if (op->getNumResults() != 1)
+    if (op->getNumResults() == 0)
       return Value();
     auto f = op->getParentOfType<mlir::func::FuncOp>();
     if (!f || !f->hasAttr(PiaDialect::getSpecAttrName()))
@@ -5763,10 +5763,32 @@ public:
   // encode yet, which only leaves the goal stronger (#282).
   // With `build` false it only says whether there is one: any non-null
   // value, with no term made for it.
+  // A call with several results (one per field once ScalarizeRecords has
+  // split a record) is read wherever any result it gives is read, so its
+  // guard is the disjunction of its used results' guards, and it has none
+  // if any of them has none (#1307).
   Value contractGuard(Operation *op, bool build = true) {
+    if (op->getNumResults() == 1)
+      return resultGuard(op->getResult(0), build);
     Value acc;
-    for (Operation *cur = op; cur->getNumResults() == 1;) {
-      Value v = cur->getResult(0);
+    for (Value r : op->getResults()) {
+      if (r.use_empty())
+        continue;
+      Value g = resultGuard(r, build);
+      if (!g)
+        return Value();
+      if (!acc)
+        acc = g;
+      else if (build)
+        acc = orOf(acc, g);
+    }
+    return acc;
+  }
+
+  // The guard of one value on its way to a contract: see contractGuard.
+  Value resultGuard(Value v, bool build) {
+    Value acc;
+    for (;;) {
       if (!v.hasOneUse()) break;
       Operation *u = *v.getUsers().begin();
       bool isOr = mlir::isa<mlir::arith::OrIOp>(u);
@@ -5789,8 +5811,9 @@ public:
         Value g = isOr != negated ? notOf(left) : left;
         acc = acc ? andOf(acc, g) : g;
       }
-      if (isContractSink(u)) break;
-      cur = u;
+      if (isContractSink(u) || u->getNumResults() != 1)
+        break;
+      v = u->getResult(0);
     }
     return acc;
   }
