@@ -167,5 +167,5 @@ let life_reserved (r : region) (a1 : moved Pia.Mem.Heap.typed u32 r) (a2 : moved
     res
 
 (* CHECK-NOT: failed
-// CHECK: 820 proved, 0 failed, 0 skipped
+// CHECK: 824 proved, 0 failed, 0 skipped
 *)
