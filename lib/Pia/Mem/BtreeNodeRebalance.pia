@@ -27,6 +27,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
 import Pia.Mem.Cells.CellStore
 import Pia.Mem.BtreePools.BtreePoolStore
 import Pia.Mem.Btree.Btrees
@@ -38,6 +39,29 @@ import Pia.Mem.BtreeNodes.BtreeNodeKernels
 import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
 import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
 import Pia.Mem.BtreeNodePair.BtreeNodePairs
+
+(* Row l takes row m's first cm keys after its own cl; only row l from
+   cl changes. *)
+let lm_keys (k : type) (r : region) (keys : inout mutable Pia.Mem.Rows.rows k r) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+= for i in 0 .. cm
+    invariant Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.same_books (old keys) keys && (forall (h : usize). Pia.Mem.Rows.present keys h = old (Pia.Mem.Rows.present keys h))
+    invariant forall (e in 0 .. len keys.v). (l * 8 + cl <= e && e < l * 8 + cl + i) || keys.v.[e] = old (keys.v.[e])
+    invariant forall (h in 0 .. i). keys.v.[l * 8 + cl + h] = old (keys.v.[m * 8 + h])
+  do
+    let x = Pia.Mem.BtreeNodes.rk keys m i in
+    Pia.Mem.BtreeNodes.wk keys l (cl + i) x
+  done
+
+(* Row l takes row m's first cm values after its own cl, in the rows
+   when they are there; only row l from cl changes. *)
+let lm_vals (v : type) (r : region) (vals : inout mutable Pia.Mem.OptRows.orows v r) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+= for i in 0 .. cm
+    invariant Pia.Mem.OptRows.coupled vals && Pia.Mem.OptRows.same_books (old vals) vals && (forall (h : usize). Pia.Mem.OptRows.present vals h = old (Pia.Mem.OptRows.present vals h))
+    invariant forall (e in 0 .. len vals.v). (l * 8 + cl <= e && e < l * 8 + cl + i) || vals.v.[e] = old (vals.v.[e])
+    invariant forall (h in 0 .. i). vals.v.[l * 8 + cl + h] = old (vals.v.[m * 8 + h])
+  do
+    Pia.Mem.BtreeNodes.cv vals l (cl + i) m i
+  done
 
 interface BtreeNodeRebalances = sig
   (** Leaf l takes leaf m's first key at its end, and m's others move down one; l's count grows by one and m's shrinks by one. The values move with lb_row_r. *)
@@ -54,6 +78,12 @@ interface BtreeNodeRebalances = sig
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (l / 64) && Pia.Mem.Rows.present g (m / 64) && len g.v = 4294967296 && l < 536870912 && m < 536870912 && l <> m
     requires cl < 8 && 2 <= cm && cm <= 8
     ensures Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h))
+    ensures Pia.Mem.BtreeNodePair.rowr (old g.v) g.v l m cl cm
+  (** Row l takes row m's first element at cl, and m's others move down one. *)
+  let lb_row_r_v : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.OptRows.orows t r) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (l / 64) && Pia.Mem.OptRows.present g (m / 64) && len g.v = 4294967296 && l < 536870912 && m < 536870912 && l <> m
+    requires cl < 8 && 2 <= cm && cm <= 8
+    ensures Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g && (forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h))
     ensures Pia.Mem.BtreeNodePair.rowr (old g.v) g.v l m cl cm
   (** borrow_leaves_r and borrow_model_r, from what lb_keys_r says, in a context of their own. *)
   let lemma br_r_ok : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (ca : [usize]) -> (kb : [k]) -> (cb : [usize]) -> (lpar : [u32]) -> (lo : [k]) -> (lop : [bool]) -> (hi : [k]) -> (hop : [bool]) -> (llive : [bool]) -> (lo2 : [k]) -> (hi2 : [k]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
@@ -96,6 +126,12 @@ interface BtreeNodeRebalances = sig
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (l / 64) && Pia.Mem.Rows.present g (m / 64) && len g.v = 4294967296 && l < 536870912 && m < 536870912 && l <> m
     requires 2 <= cl && cl <= 8 && cm < 8
     ensures Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h))
+    ensures Pia.Mem.BtreeNodePair.rowl (old g.v) g.v l m cl cm
+  (** Row m takes row l's element cl - 1 at its front, and its own move up one. *)
+  let lb_row_l_v : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.OptRows.orows t r) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (l / 64) && Pia.Mem.OptRows.present g (m / 64) && len g.v = 4294967296 && l < 536870912 && m < 536870912 && l <> m
+    requires 2 <= cl && cl <= 8 && cm < 8
+    ensures Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g && (forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h))
     ensures Pia.Mem.BtreeNodePair.rowl (old g.v) g.v l m cl cm
   (** borrow_leaves_l and borrow_model_l, from what lb_keys_l says, in a context of their own. *)
   let lemma br_l_ok : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (ca : [usize]) -> (kb : [k]) -> (cb : [usize]) -> (lpar : [u32]) -> (lo : [k]) -> (lop : [bool]) -> (hi : [k]) -> (hop : [bool]) -> (llive : [bool]) -> (lo2 : [k]) -> (hi2 : [k]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
@@ -188,12 +224,26 @@ interface BtreeNodeRebalances = sig
     ensures (forall (t in pn * 8 + j + 1 .. pn * 8 + d - 1). p.nd.seps.v.[t] = p0.nd.seps.v.[t + 1] && p.nd.kids.v.[t] = p0.nd.kids.v.[t + 1])
     ensures (forall (t in 0 .. 4294967296). (pn * 8 <= t && t < pn * 8 + 8) || (p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t]))
     ensures (forall (n in 0 .. 536870912). p.nd.ht.v.[n] = p0.nd.ht.v.[n] && p.nd.ipar.v.[n] = p0.nd.ipar.v.[n] && p.nd.ilo.v.[n] = p0.nd.ilo.v.[n] && p.nd.ilop.v.[n] = p0.nd.ilop.v.[n] && p.nd.ihi.v.[n] = p0.nd.ihi.v.[n] && p.nd.ihop.v.[n] = p0.nd.ihop.v.[n] && p.nd.ilive.v.[n] = p0.nd.ilive.v.[n])
+  (** Row l takes row m's first cm keys after its own cl; only row l from cl changes. *)
+  let lm_keys : (k : type) -> (r : region) -> (keys : inout mutable Pia.Mem.Rows.rows k r) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.present keys (l / 64) && Pia.Mem.Rows.present keys (m / 64)
+    requires len keys.v = 4294967296 && l < 536870912 && m < 536870912 && l <> m && cl + cm <= 8
+    ensures Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.same_books (old keys) keys && (forall (h : usize). Pia.Mem.Rows.present keys h = old (Pia.Mem.Rows.present keys h))
+    ensures forall (e in 0 .. len keys.v). (l * 8 + cl <= e && e < l * 8 + cl + cm) || keys.v.[e] = old (keys.v.[e])
+    ensures forall (h in 0 .. cm). keys.v.[l * 8 + cl + h] = old (keys.v.[m * 8 + h])
+  (** Row l takes row m's first cm values after its own cl, in the rows when they are there; only row l from cl changes. *)
+  let lm_vals : (v : type) -> (r : region) -> (vals : inout mutable Pia.Mem.OptRows.orows v r) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires Pia.Mem.OptRows.coupled vals && Pia.Mem.OptRows.present vals (l / 64) && Pia.Mem.OptRows.present vals (m / 64)
+    requires len vals.v = 4294967296 && l < 536870912 && m < 536870912 && l <> m && cl + cm <= 8
+    ensures Pia.Mem.OptRows.coupled vals && Pia.Mem.OptRows.same_books (old vals) vals && (forall (h : usize). Pia.Mem.OptRows.present vals h = old (Pia.Mem.OptRows.present vals h))
+    ensures forall (e in 0 .. len vals.v). (l * 8 + cl <= e && e < l * 8 + cl + cm) || vals.v.[e] = old (vals.v.[e])
+    ensures forall (h in 0 .. cm). vals.v.[l * 8 + cl + h] = old (vals.v.[m * 8 + h])
   (** Leaf l takes leaf m's cm keys and values after its own cl; l's count becomes cl + cm, and m's row and every other leaf's stay. *)
-  let lm_rows : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (keys : inout mutable Pia.Mem.Rows.rows k r) -> (vals : inout mutable Pia.Mem.Rows.rows v r) -> (cnt : inout mutable Pia.Mem.Cells.cells usize r) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
-    requires Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.present keys (l / 64) && Pia.Mem.Rows.present keys (m / 64) && Pia.Mem.Rows.coupled vals && Pia.Mem.Rows.present vals (l / 64) && Pia.Mem.Rows.present vals (m / 64) && Pia.Mem.Cells.coupled cnt && Pia.Mem.Cells.present cnt (l / 64) && Pia.Mem.Cells.present cnt (m / 64)
+  let lm_rows : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (keys : inout mutable Pia.Mem.Rows.rows k r) -> (vals : inout mutable Pia.Mem.OptRows.orows v r) -> (cnt : inout mutable Pia.Mem.Cells.cells usize r) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.present keys (l / 64) && Pia.Mem.Rows.present keys (m / 64) && Pia.Mem.OptRows.coupled vals && Pia.Mem.OptRows.present vals (l / 64) && Pia.Mem.OptRows.present vals (m / 64) && Pia.Mem.Cells.coupled cnt && Pia.Mem.Cells.present cnt (l / 64) && Pia.Mem.Cells.present cnt (m / 64)
     requires len cnt.v = 536870912 && len keys.v = 4294967296 && len vals.v = len keys.v && l < 536870912 && m < 536870912 && l <> m
     requires cnt.v.[l] = cl && cnt.v.[m] = cm && cl + cm <= 8
-    ensures Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.same_books (old keys) keys && (forall (h : usize). Pia.Mem.Rows.present keys h = old (Pia.Mem.Rows.present keys h)) && Pia.Mem.Rows.coupled vals && Pia.Mem.Rows.same_books (old vals) vals && (forall (h : usize). Pia.Mem.Rows.present vals h = old (Pia.Mem.Rows.present vals h)) && Pia.Mem.Cells.coupled cnt && Pia.Mem.Cells.same_books (old cnt) cnt && (forall (h : usize). Pia.Mem.Cells.present cnt h = old (Pia.Mem.Cells.present cnt h))
+    ensures Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.same_books (old keys) keys && (forall (h : usize). Pia.Mem.Rows.present keys h = old (Pia.Mem.Rows.present keys h)) && Pia.Mem.OptRows.coupled vals && Pia.Mem.OptRows.same_books (old vals) vals && (forall (h : usize). Pia.Mem.OptRows.present vals h = old (Pia.Mem.OptRows.present vals h)) && Pia.Mem.Cells.coupled cnt && Pia.Mem.Cells.same_books (old cnt) cnt && (forall (h : usize). Pia.Mem.Cells.present cnt h = old (Pia.Mem.Cells.present cnt h))
     ensures len cnt.v = 536870912 && cnt.v.[l] = cl + cm
     ensures forall (n in 0 .. len cnt.v). n = l || cnt.v.[n] = old (cnt.v.[n])
     ensures forall (e in 0 .. len keys.v). (l * 8 + cl <= e && e < l * 8 + 8) || keys.v.[e] = old (keys.v.[e])
@@ -372,6 +422,12 @@ let lb_row_r (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (
   Pia.Mem.Rows.shift_down_row g m 0 cm;
   Pia.Mem.BtreeNodePair.rowr_mk (old g.v) g.v l m cl cm
 
+(* Row l takes row m's first element at cl, and m's others move down one. *)
+let lb_row_r_v (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+= Pia.Mem.BtreeNodes.cv g l cl m 0;
+  Pia.Mem.OptRows.shift_down_row g m 0 cm;
+  Pia.Mem.BtreeNodePair.rowr_mk (old g.v) g.v l m cl cm
+
 (* Leaf l, child j of the height-1 node pn, takes the first key and value of leaf m, child j + 1, which has two or more, and pn's separator j + 1 moves up to m's new first key. The tree stays ok and holds the same keys; only l's and m's keys, values, counts and bounds and pn's separator j + 1 change. *)
 let route_borrow_right (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (pn : usize) (j : usize) : unit
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
@@ -397,7 +453,7 @@ let route_borrow_right (k : type where Pia.Core.Order.Ord k) (v : type) (ka : ty
   Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v m;
   Pia.Mem.BtreeRebalance.inner_b (old p.nd.seps.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v (old p.lf.keys.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.cnt.v p.lf.lpar.v (old p.lf.llo.v) p.lf.llop.v (old p.lf.lhi.v) p.lf.lhop.v p.lf.llive.v p.lf.llo.v p.lf.lhi.v pn j l m;
   assert (p.lf.vals.v = old (p.lf.vals.v));
-  lb_row_r p.lf.vals l m cl cm;
+  lb_row_r_v p.lf.vals l m cl cm;
   Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
   Pia.Mem.BtreeNodes.ok_rekept (old p) p km vm um zm bm;
   Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
@@ -416,6 +472,12 @@ let lb_row_l (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (
 = let x = Pia.Mem.BtreeNodes.rk g l (cl - 1) in
   Pia.Mem.Rows.shift_up_row g m 0 cm;
   Pia.Mem.BtreeNodes.wk g m 0 x;
+  Pia.Mem.BtreeNodePair.rowl_mk (old g.v) g.v l m cl cm
+
+(* Row m takes row l's element cl - 1 at its front, and its own move up one. *)
+let lb_row_l_v (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+= Pia.Mem.OptRows.shift_up_row g m 0 cm;
+  Pia.Mem.BtreeNodes.cv g m 0 l (cl - 1);
   Pia.Mem.BtreeNodePair.rowl_mk (old g.v) g.v l m cl cm
 
 (* Leaf m, child j + 1 of the height-1 node pn, takes the last key and value of leaf l, child j, which has two or more, and pn's separator j + 1 moves down to that key. The tree stays ok and holds the same keys; only l's and m's keys, values, counts and bounds and pn's separator j + 1 change. *)
@@ -443,7 +505,7 @@ let route_borrow_left (k : type where Pia.Core.Order.Ord k) (v : type) (ka : typ
   Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v m;
   Pia.Mem.BtreeRebalance.inner_b (old p.nd.seps.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v (old p.lf.keys.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.cnt.v p.lf.lpar.v (old p.lf.llo.v) p.lf.llop.v (old p.lf.lhi.v) p.lf.lhop.v p.lf.llive.v p.lf.llo.v p.lf.lhi.v pn j l m;
   assert (p.lf.vals.v = old (p.lf.vals.v));
-  lb_row_l p.lf.vals l m cl cm;
+  lb_row_l_v p.lf.vals l m cl cm;
   Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
   Pia.Mem.BtreeNodes.ok_rekept (old p) p km vm um zm bm;
   Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
@@ -505,19 +567,9 @@ let lemma mrn_open (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.p
 = ()
 
 (* Leaf l takes leaf m's cm keys and values after its own cl; l's count becomes cl + cm, and m's row and every other leaf's stay. *)
-let lm_rows (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (keys : inout mutable Pia.Mem.Rows.rows k r) (vals : inout mutable Pia.Mem.Rows.rows v r) (cnt : inout mutable Pia.Mem.Cells.cells usize r) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
-= for i in 0 .. cm
-    invariant Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.same_books (old keys) keys && (forall (h : usize). Pia.Mem.Rows.present keys h = old (Pia.Mem.Rows.present keys h)) && Pia.Mem.Rows.coupled vals && Pia.Mem.Rows.same_books (old vals) vals && (forall (h : usize). Pia.Mem.Rows.present vals h = old (Pia.Mem.Rows.present vals h))
-    invariant forall (e in 0 .. len keys.v). (l * 8 + cl <= e && e < l * 8 + cl + i) || keys.v.[e] = old (keys.v.[e])
-    invariant forall (h in 0 .. i). keys.v.[l * 8 + cl + h] = old (keys.v.[m * 8 + h])
-    invariant forall (e in 0 .. len vals.v). (l * 8 + cl <= e && e < l * 8 + cl + i) || vals.v.[e] = old (vals.v.[e])
-    invariant forall (h in 0 .. i). vals.v.[l * 8 + cl + h] = old (vals.v.[m * 8 + h])
-  do
-    let x = Pia.Mem.BtreeNodes.rk keys m i in
-    let y = Pia.Mem.BtreeNodes.rk vals m i in
-    Pia.Mem.BtreeNodes.wk keys l (cl + i) x;
-    Pia.Mem.BtreeNodes.wk vals l (cl + i) y
-  done;
+let lm_rows (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (keys : inout mutable Pia.Mem.Rows.rows k r) (vals : inout mutable Pia.Mem.OptRows.orows v r) (cnt : inout mutable Pia.Mem.Cells.cells usize r) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+= lm_vals vals l m cl cm;
+  lm_keys keys l m cl cm;
   Pia.Mem.Cells.put cnt l (cl + cm)
 
 (* A frame that leaves only row l's last elements from cl changed leaves every row but l unchanged. *)

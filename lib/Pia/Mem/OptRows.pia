@@ -65,6 +65,13 @@ interface OptRowStore = sig
     ensures forall (j : usize). present o j = old (present o j)
     ensures o.v.[e] = x
     ensures forall (i in 0 .. len o.v). i = e || o.v.[i] = old (o.v.[i])
+  (** Copies element s to element d, in the rows when they are there and in the view. *)
+  let copy : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (d : usize) -> (s : usize) -> unit
+    requires coupled o && present o (d / 512) && present o (s / 512) && d < 4294967296 && s < 4294967296
+    ensures coupled o && same_books (old o) o
+    ensures forall (j : usize). present o j = old (present o j)
+    ensures o.v.[d] = old (o.v.[s])
+    ensures forall (i in 0 .. len o.v). i = d || o.v.[i] = old (o.v.[i])
   (** A shift up of a row's elements p .. n by one, from index form to offset form. *)
   let lemma m2p : (t : type) -> (a : [t]) -> (a0 : [t]) -> (b : usize) -> (p : usize) -> (n : usize) -> unit
     requires b + 8 <= len a && len a = len a0 && p <= n && n < 8
@@ -178,6 +185,20 @@ let put (t : type) (r : region) (o : inout mutable orows t r) (e : usize) (x : t
   | None ->
     o <- { g = None; v = o.v };
     o.v.[e] <- x
+
+(* Copies element s to element d, in the rows when they are there and in the view. *)
+let copy (t : type) (r : region) (o : inout mutable orows t r) (d : usize) (s : usize) : unit
+= let { g = w; _ } = o in
+  match w with
+  | Some g ->
+    let gm : mutable Pia.Mem.Rows.rows t r = g in
+    let x = Pia.Mem.Rows.get gm s in
+    Pia.Mem.Rows.put gm d x;
+    o <- { g = Some gm; v = o.v };
+    o.v.[d] <- x
+  | None ->
+    o <- { g = None; v = o.v };
+    o.v.[d] <- o.v.[s]
 
 (* A shift up of a row's elements p .. n by one, from index form to offset form. *)
 let lemma m2p (t : type) (a : [t]) (a0 : [t]) (b : usize) (p : usize) (n : usize) : unit

@@ -26,6 +26,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
 import Pia.Mem.Cells.CellStore
 import Pia.Mem.BtreePools.BtreePoolStore
 import Pia.Mem.Btree.Btrees
@@ -177,16 +178,23 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h))
     ensures forall (t in 0 .. 4). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
     ensures forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + 8) || g.v.[e] = old (g.v.[e])
+  (** Row m's first four elements take row l's last four; only row m changes. *)
+  let half4_v : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.OptRows.orows t r) -> (l : usize) -> (m : usize) -> unit
+    requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (l / 64) && Pia.Mem.OptRows.present g (m / 64)
+    requires l < 536870912 && m < 536870912 && l <> m
+    ensures Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g && (forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h))
+    ensures forall (t in 0 .. 4). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
+    ensures forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + 8) || g.v.[e] = old (g.v.[e])
   (** Leaf l keeps its first four keys and values, leaf m takes the last four, and each has four. *)
-  let leaf_keys : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (keys : inout mutable Pia.Mem.Rows.rows k r) -> (vals : inout mutable Pia.Mem.Rows.rows v r) -> (cnt : inout mutable Pia.Mem.Cells.cells usize r) -> (l : usize) -> (m : usize) -> (spec la : [bool]) -> (spec lb : [bool]) -> unit
+  let leaf_keys : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (keys : inout mutable Pia.Mem.Rows.rows k r) -> (vals : inout mutable Pia.Mem.OptRows.orows v r) -> (cnt : inout mutable Pia.Mem.Cells.cells usize r) -> (l : usize) -> (m : usize) -> (spec la : [bool]) -> (spec lb : [bool]) -> unit
     requires len keys.v = 4294967296 && len vals.v = 4294967296 && len la = 536870912 && len lb = 536870912 && cnt.v.[l] = 8
     requires la.[l] && la.[m] = false && lb.[m] && (forall (n in 0 .. 536870912). n = m || lb.[n] = la.[n])
     requires Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.present keys (l / 64) && Pia.Mem.Rows.present keys (m / 64)
-    requires Pia.Mem.Rows.coupled vals && Pia.Mem.Rows.present vals (l / 64) && Pia.Mem.Rows.present vals (m / 64)
+    requires Pia.Mem.OptRows.coupled vals && Pia.Mem.OptRows.present vals (l / 64) && Pia.Mem.OptRows.present vals (m / 64)
     requires Pia.Mem.Cells.coupled cnt && Pia.Mem.Cells.present cnt (l / 64) && Pia.Mem.Cells.present cnt (m / 64)
     requires len cnt.v = 536870912 && l < 536870912 && m < 536870912 && l <> m
     ensures Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.same_books (old keys) keys && (forall (h : usize). Pia.Mem.Rows.present keys h = old (Pia.Mem.Rows.present keys h))
-    ensures Pia.Mem.Rows.coupled vals && Pia.Mem.Rows.same_books (old vals) vals && (forall (h : usize). Pia.Mem.Rows.present vals h = old (Pia.Mem.Rows.present vals h))
+    ensures Pia.Mem.OptRows.coupled vals && Pia.Mem.OptRows.same_books (old vals) vals && (forall (h : usize). Pia.Mem.OptRows.present vals h = old (Pia.Mem.OptRows.present vals h))
     ensures Pia.Mem.Cells.coupled cnt && Pia.Mem.Cells.same_books (old cnt) cnt && (forall (h : usize). Pia.Mem.Cells.present cnt h = old (Pia.Mem.Cells.present cnt h))
     ensures len cnt.v = 536870912 && cnt.v.[l] = 4 && cnt.v.[m] = 4
     ensures Pia.Mem.BtreeSplit.low4 (old keys.v) keys.v l && Pia.Mem.BtreeSplit.high4 (old keys.v) keys.v l m && Pia.Mem.BtreeSplit.kframe (old keys.v) (old cnt.v) keys.v cnt.v l m
@@ -673,11 +681,21 @@ let half4 (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (l :
     Pia.Mem.BtreeNodes.wk g m i x
   done
 
+(* Row m's first four elements take row l's last four. *)
+let half4_v (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (l : usize) (m : usize) : unit
+= for i in 0 .. 4
+    invariant Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g && (forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h))
+    invariant forall (t in 0 .. i). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
+    invariant forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + i) || g.v.[e] = old (g.v.[e])
+  do
+    Pia.Mem.BtreeNodes.cv g m i l (4 + i)
+  done
+
 (* Leaf l keeps its first four keys and values, leaf m takes the last
    four. *)
-let leaf_keys (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (keys : inout mutable Pia.Mem.Rows.rows k r) (vals : inout mutable Pia.Mem.Rows.rows v r) (cnt : inout mutable Pia.Mem.Cells.cells usize r) (l : usize) (m : usize) (spec la : [bool]) (spec lb : [bool]) : unit
+let leaf_keys (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (keys : inout mutable Pia.Mem.Rows.rows k r) (vals : inout mutable Pia.Mem.OptRows.orows v r) (cnt : inout mutable Pia.Mem.Cells.cells usize r) (l : usize) (m : usize) (spec la : [bool]) (spec lb : [bool]) : unit
 = half4 keys l m;
-  half4 vals l m;
+  half4_v vals l m;
   Pia.Mem.Cells.put cnt l 4;
   Pia.Mem.Cells.put cnt m 4;
   Pia.Mem.BtreeSplit.low4_by (old keys.v) keys.v l;
@@ -891,7 +909,7 @@ let lemma put_kept (k : type where Pia.Core.Order.Ord k) (v : type) (r : region)
 let leaf_set (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (i : usize) (y : v) : unit
 = Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
   Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
-  Pia.Mem.BtreeNodes.wk p.lf.vals l i y;
+  Pia.Mem.BtreeNodes.wv p.lf.vals l i y;
   Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
   Pia.Mem.BtreeNodes.ok_rekept (old p) p km vm um zm bm;
   Pia.Mem.BtreePools.nsame_mk (old p.nd) p.nd;

@@ -37,6 +37,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
 import Pia.Mem.Cells.CellStore
 import Pia.Mem.BtreePools.BtreePoolStore
 import Pia.Mem.Btree.Btrees

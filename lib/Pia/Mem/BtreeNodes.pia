@@ -29,6 +29,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
 import Pia.Mem.Cells.CellStore
 import Pia.Mem.BtreePools.BtreePoolStore
 import Pia.Mem.Btree.Btrees
@@ -82,6 +83,24 @@ interface BtreeNodeKernels = sig
     ensures forall (j : usize). Pia.Mem.Rows.present g j = old (Pia.Mem.Rows.present g j)
     ensures g.v.[n * 8 + i] = x
     ensures forall (e in 0 .. len g.v). e = n * 8 + i || g.v.[e] = old (g.v.[e])
+  (** Reads element i of node n's value row; the rows must be there. *)
+  let rv : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> t
+    requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.some g && Pia.Mem.OptRows.present g (n / 64) && n < 536870912 && i < 8
+    ensures result = g.v.[n * 8 + i]
+  (** Writes element i of node n's value row, in the rows when they are there; the books and every other element stay. *)
+  let wv : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> (x : t) -> unit
+    requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (n / 64) && n < 536870912 && i < 8
+    ensures Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g
+    ensures forall (j : usize). Pia.Mem.OptRows.present g j = old (Pia.Mem.OptRows.present g j)
+    ensures g.v.[n * 8 + i] = x
+    ensures forall (e in 0 .. len g.v). e = n * 8 + i || g.v.[e] = old (g.v.[e])
+  (** Copies element j of node m's value row to element i of node n's, in the rows when they are there; the books and every other element stay. *)
+  let cv : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> (m : usize) -> (j : usize) -> unit
+    requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (n / 64) && Pia.Mem.OptRows.present g (m / 64) && n < 536870912 && i < 8 && m < 536870912 && j < 8
+    ensures Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g
+    ensures forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h)
+    ensures g.v.[n * 8 + i] = old (g.v.[m * 8 + j])
+    ensures forall (e in 0 .. len g.v). e = n * 8 + i || g.v.[e] = old (g.v.[e])
   (** C++: std::upper_bound over the f - b sorted elements of node n's row from b: the first whose key is greater than x. *)
   let upper_at : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed Pia.Mem.Rows.rows k r) -> (n : usize) -> (b : usize) -> (f : usize) -> (x : k) -> usize
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (n / 64) && n < 536870912 && b <= f && f <= 8
@@ -124,7 +143,7 @@ interface BtreeNodeKernels = sig
   let lemma ok_rekept : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> unit
     requires Pia.Mem.BtreePools.ok p0 km vm um zm bm
     requires Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Rows.same_books p0.lf.keys p.lf.keys
-    requires Pia.Mem.Rows.coupled p.lf.vals && Pia.Mem.Rows.same_books p0.lf.vals p.lf.vals
+    requires Pia.Mem.OptRows.coupled p.lf.vals && Pia.Mem.OptRows.same_books p0.lf.vals p.lf.vals
     requires Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.same_books p0.lf.cnt p.lf.cnt
     requires Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Cells.same_books p0.lf.lpar p.lf.lpar
     requires Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.same_books p0.lf.llo p.lf.llo
@@ -226,6 +245,25 @@ let wk (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (n : us
 = row_seg n i;
   Pia.Mem.Rows.put g (n * 8 + i) x
 
+(* Reads element i of node n's value row; the rows must be there. *)
+let rv (t : type) (r : region) (g : borrowed Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) : t
+= row_seg n i;
+  Pia.Mem.OptRows.get g (n * 8 + i)
+
+(* Writes element i of node n's value row, in the rows when they are
+   there; the books and every other element stay. *)
+let wv (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) (x : t) : unit
+= row_seg n i;
+  Pia.Mem.OptRows.put g (n * 8 + i) x
+
+(* Copies element j of node m's value row to element i of node n's, in
+   the rows when they are there; the books and every other element
+   stay. *)
+let cv (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) (m : usize) (j : usize) : unit
+= row_seg n i;
+  row_seg m j;
+  Pia.Mem.OptRows.copy g (n * 8 + i) (m * 8 + j)
+
 (* C++: std::upper_bound over the f - b sorted elements of node n's row
    from b.
    As Pia.Mem.Btree.upper: it counts the elements not above x, a loop
@@ -320,8 +358,8 @@ let leaf_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
   Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
   Pia.Mem.Btree.absent_in p.lf.keys.v p.lf.cnt.v p.lf.llive.v l x;
   let q = Pia.Mem.Rows.insert_row p.lf.keys l c x in
-  Pia.Mem.Rows.shift_up_row p.lf.vals l q c;
-  wk p.lf.vals l q y;
+  Pia.Mem.OptRows.shift_up_row p.lf.vals l q c;
+  wv p.lf.vals l q y;
   Pia.Mem.Cells.put p.lf.cnt l (c + 1);
   Pia.Mem.Btree.put_leaves (old p.lf.keys.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l q x;
   Pia.Mem.Btree.put_model (old p.lf.keys.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.cnt.v p.lf.llive.v l q x;
