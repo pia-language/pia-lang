@@ -3234,7 +3234,33 @@ class Gen {
                   "with machine integers");
       return std::nullopt;
     }
+    markCostBound(v->value);
     return v->value;
+  }
+
+  // Marks every call the callee's bound is read through: it reads the
+  // callee's contract, not the caller's body, so a generic proof and its
+  // instance may read it through different calls, such as the abstract
+  // requirement's `weight` and a concrete `same` with a constant bound,
+  // which the concept's use check already proved within it (#1246).
+  static void markCostBound(Value v) {
+    llvm::SmallVector<mlir::Operation *> work;
+    llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+    if (mlir::Operation *d = v.getDefiningOp())
+      work.push_back(d);
+    while (!work.empty()) {
+      mlir::Operation *op = work.pop_back_val();
+      if (!seen.insert(op).second)
+        continue;
+      // The call's arguments are the caller's own values, made by its body.
+      if (!op->hasAttr("pia.in_contract") && mlir::isa<mlir::func::CallOp>(op))
+        continue;
+      if (mlir::isa<mlir::func::CallOp>(op))
+        op->setAttr("pia.cost_bound", mlir::UnitAttr::get(op->getContext()));
+      for (Value o : op->getOperands())
+        if (mlir::Operation *d = o.getDefiningOp())
+          work.push_back(d);
+    }
   }
 
   // The constant bound of a callee without a clause, from its body: what
