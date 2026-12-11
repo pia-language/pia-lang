@@ -1,9 +1,9 @@
 (* Importers of Pia.Mem.BtreePools prove their own instances from its
    interface (ADR 0043): pools of u32 keys and u64 values over the default
    heap's typed allocators, one per element type, as the B+ tree map keeps
-   them. Only `make` and `new_ks`, which make the key- and value-typed
-   stores, are proved here at each instance, and their goals say only
-   `kfresh`; every other step is proved once in the module. A whole life,
+   them. Only `make`, which makes the zero views of the key and value
+   types and hands them to `make_on`, is proved here at each instance;
+   every other step is proved once in the module. A whole life,
    in steps that each state what they keep: made empty; a leaf taken, its
    first key written through Pia.Mem.Rows the way a kernel does
    (`ok_kept`), and released, which leaves its segment with no live node,
@@ -167,5 +167,5 @@ let life_reserved (r : region) (a1 : moved Pia.Mem.Heap.typed u32 r) (a2 : moved
     res
 
 (* CHECK-NOT: failed
-// CHECK: 871 proved, 0 failed, 0 skipped
+// CHECK: 820 proved, 0 failed, 0 skipped
 *)
