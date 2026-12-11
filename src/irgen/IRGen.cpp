@@ -2671,7 +2671,22 @@ class Gen {
                        "'" + p.name + "' is borrowed by this function, so it "
                        "cannot be consumed here; take it as 'moved'");
           owned = false;
-        }
+        } else if (!sema::hasModifier(p.modifiers, "inout"))
+          for (auto it = parts_.lower_bound({b.get(), ""});
+               it != parts_.end() && it->first.first == b.get(); ++it)
+            if (auto m = moved_.find(it->second); m != moved_.end()) {
+              // The caller still owns the field, so a move out of it
+              // would leave it in both (#1225).
+              diags_.error(m->second.at,
+                           "'" + it->second->name + "' is " + m->second.what +
+                               ", but '" + p.name +
+                               "' is borrowed by this function, which "
+                               "leaves the field in both; borrow '" +
+                               it->second->name + "', or take '" + p.name +
+                               "' as 'moved'");
+              owned = false;
+              break;
+            }
         if (sema::hasModifier(p.modifiers, "inout"))
           for (auto it = parts_.lower_bound({b.get(), ""});
                it != parts_.end() && it->first.first == b.get(); ++it)
@@ -7547,8 +7562,11 @@ class Gen {
 
   // Whether a value of type `t` is, or holds, a buffer that a call
   // passes by reference.
+  // A spec field is not one: codegen erases it, so a ghost `[u16]` in a
+  // record holds no storage a call could write (#1238).
   bool holdsBuffer(Type t) {
-    return t && (mlir::isa<ArrayType, SliceType>(t) || mayBorrow(t));
+    return t && (mlir::isa<ArrayType, SliceType>(t) ||
+                 mayBorrow(t, 0, /*inCode=*/true));
   }
 
   // The local or parameter an argument names, through fields and
@@ -14752,6 +14770,9 @@ class Gen {
     if (rt.isSpecField(*i))
       specFieldSeen_ = true;
     Value v = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+    // The outer read of a chain, `x.b` in `x.b.c`, borrows this one.
+    if (!inFieldChain_)
+      consumeField(n, ft);
     return stored(n, TV{v, ft});
   }
 
@@ -14897,6 +14918,16 @@ class Gen {
         contract_ = false;
       if (!c)
         return std::nullopt;
+      // The field holds a value again, as a moved local does once it is
+      // assigned (#1225).
+      std::string key = place.text;
+      for (auto it = parts_.lower_bound({b.get(), key});
+           it != parts_.end() && it->first.first == b.get() &&
+           llvm::StringRef(it->first.second).starts_with(key);
+           ++it)
+        if (it->first.second.size() == key.size() ||
+            it->first.second[key.size()] == '.')
+          moved_.erase(it->second);
       Location l = loc(n);
       llvm::SmallVector<Value> fields;
       for (auto [j, name] : llvm::enumerate(rt.getFieldNames()))
@@ -17127,16 +17158,19 @@ class Gen {
   // Whether a value of type `t` can hold a borrow: it is, or holds, a type
   // that some call's result borrows, such as the `[u8]` of `result
   // (borrowed(m) [u8]) e`. So the error of that result, a copy of a
-  // field, or a length borrows nothing.
-  bool mayBorrow(Type t, unsigned depth = 0) {
+  // field, or a length borrows nothing. With `inCode`, only what code
+  // keeps counts: a record's spec fields are erased with it.
+  bool mayBorrow(Type t, unsigned depth = 0, bool inCode = false) {
     if (!t || copied(t) || depth > 8) return false;
     if (lentTypes_.count(t.getAsOpaquePointer())) return true;
     if (auto rt = mlir::dyn_cast<RecordType>(t)) {
       if (holdsRegionField(rt)) return true;
-      for (Type f : rt.getFieldTypes())
-        if (mayBorrow(f, depth + 1)) return true;
+      for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+        if (!(inCode && rt.isSpecField(i)) && mayBorrow(f, depth + 1, inCode))
+          return true;
     }
-    if (Type e = elementType(t)) return mayBorrow(e, depth + 1);
+    if (Type e = elementType(t))
+      return mayBorrow(e, depth + 1, inCode);
     return false;
   }
 
@@ -17538,11 +17572,42 @@ class Gen {
         n.loc, "consumed by its use as a value", false, &n, false, loopDepth_};
   }
 
+  // A field of a local read as a value, `x.b`, where the field is @linear
+  // or has a drop: it moves the field out of `x`, as a use of a local as
+  // a value moves the local, so a second use of `x.b`, or of `x` whole,
+  // is refused (#1225). `unconsume` takes the move back when the read
+  // turns out to be a borrow.
+  void consumeField(const Node &n, Type ft) {
+    if (contract_ || ghost_ || specPlace_ || writingBack_)
+      return;
+    if (!(isLinear(ft) || hasDrop(ft)) || isRefType(ft))
+      return;
+    std::vector<std::string> path;
+    BindingPtr b = placeOf(n, path);
+    if (!b || path.empty() || !b->refMode.empty())
+      return;
+    moved_[part(b, path)] = Move{
+        n.loc, "moved out by its use as a value", false, &n, false, loopDepth_};
+  }
+
   // `n` was only borrowed: a field read, `len`, or an argument of a
   // borrowed parameter.
   void unconsume(const Node &n) {
     if (n.kind == NodeKind::Index)
       keepElement(n);
+    if (n.kind == NodeKind::Field && !parts_.empty()) {
+      std::vector<std::string> path;
+      BindingPtr b = placeOf(n, path);
+      if (!b || path.empty())
+        return;
+      auto it = parts_.find({b.get(), llvm::join(path, ".")});
+      if (it == parts_.end())
+        return;
+      auto m = moved_.find(it->second);
+      if (m != moved_.end() && m->second.node == &n)
+        moved_.erase(m);
+      return;
+    }
     if (n.kind != NodeKind::Name || !n.flags.empty()) return;
     BindingPtr b = lookup(n.text);
     if (!b) return;
@@ -21814,7 +21879,9 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
     }
     for (auto f : module->getOps<mlir::func::FuncOp>()) {
       llvm::StringRef name = f.getSymName();
-      if (!name.ends_with(">") || f.getNumResults() != 1)
+      // `make_in` also returns its `inout` maker.
+      if (!name.ends_with(">") || f.getNumResults() == 0 ||
+          (f.getNumResults() != 1 && !name.starts_with("make_in<")))
         continue;
       // `widen` returns the box; `make`, through the lease, a result whose
       // value is the box (the 2026-11-30 amendment).
@@ -21823,6 +21890,34 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
       if (name.starts_with("widen<")) {
         rt = mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0));
         open = 6;
+      } else if (name.starts_with("make_in<")) {
+        // In a shared allocator (ADR 0120, step 9): a `box_in_C`, whose
+        // box is its field `b`; the boxed type is the first argument.
+        if (auto r =
+                mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0)))
+          for (Type field : r.getFieldTypes())
+            if (auto fr = mlir::dyn_cast<RecordType>(field);
+                fr && fr.getName().starts_with("box_in_"))
+              for (Type inner : fr.getFieldTypes())
+                if (auto ir = mlir::dyn_cast<RecordType>(inner);
+                    ir && ir.getName().starts_with("box_") &&
+                    !ir.getName().starts_with("box_in_"))
+                  rt = ir;
+        open = 8;
+        if (rt) {
+          std::string args = name.drop_front(open).drop_back(1).str();
+          int depth = 0;
+          for (size_t i = 0; i < args.size(); ++i) {
+            if (args[i] == '<')
+              ++depth;
+            if (args[i] == '>')
+              --depth;
+            if (args[i] == ',' && depth == 0) {
+              name = name.take_front(open + i + 1);
+              break;
+            }
+          }
+        }
       } else if (name.starts_with("make<")) {
         if (auto r =
                 mlir::dyn_cast<RecordType>(f.getFunctionType().getResult(0)))
