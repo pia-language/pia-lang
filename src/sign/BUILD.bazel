@@ -12,8 +12,8 @@ cc_library(
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
     deps = [
-        "//third_party/hacl:ed25519",
-        "//third_party/mldsa_native:mldsa65",
+        "@hacl_star//:ed25519",
+        "@mldsa_native//:mldsa65",
     ],
 )
 
@@ -30,8 +30,8 @@ cc_test(
     copts = PIA_COPTS,
     deps = [
         ":sign",
-        "//third_party/hacl:ed25519",
-        "//third_party/mldsa_native:mldsa65",
+        "@hacl_star//:ed25519",
+        "@mldsa_native//:mldsa65",
         "@googletest//:gtest_main",
     ],
 )
