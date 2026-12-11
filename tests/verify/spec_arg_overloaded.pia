@@ -1,0 +1,23 @@
+(* A spec local passed to an overloaded function's spec parameter is
+   specification, as it is with one overload: every candidate takes a spec
+   parameter there, so the argument is made as spec before one is chosen
+   (#1297, ADR 0058).
+// RUN: piac --verify %s | FileCheck %s
+*)
+let f (t : type) (n : u32) (spec z : [t; 4]) : u32 = n
+let f (t : type) (n : u64) (spec z : [t; 4]) : u64 = n
+
+let h (n : u32) (spec z : [u8; 4]) : u32 = n
+let h (n : u64) (spec z : [u8; 4]) : u64 = n
+
+let g (t : type) (n : u32) : u32
+= let spec z : [t; 4] = zeros in
+  f<t = t> n z
+
+let k (n : u64) : u64
+= let spec z : [u8; 4] = zeros in
+  h n z
+
+(*
+// CHECK: 0 failed
+*)

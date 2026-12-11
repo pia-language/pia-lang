@@ -10567,7 +10567,22 @@ class Gen {
           allSpec &= t && isSpecScalar(t) && (!spec || spec == t);
           spec = t;
         }
+        // Where every candidate takes a spec parameter here, the argument
+        // is specification (ADR 0058), as it is once one is chosen: a spec
+        // local passed to it reads no spec state in code (#1297, as #1215
+        // for a deduced argument). A generic candidate's parameter is read
+        // from its node.
+        bool specParam = llvm::all_of(set, [&](const sema::FuncSig *cand) {
+          if (!cand->isGeneric())
+            return i < cand->params.size() && cand->params[i].spec;
+          std::vector<const Node *> vps = valueParamsOf(*cand);
+          return i < vps.size() && vps[i]->flags == "spec";
+        });
+        bool savedContract = contract_;
+        if (specParam && !set.empty())
+          contract_ = true;
         early[i] = genExpr(*args[i], allSpec ? spec : Type());
+        contract_ = savedContract;
         if (!early[i]) return std::nullopt;
         // Made before a candidate is chosen, a linear name reads as
         // consumed, so a later argument could not borrow it (`has c c.n`,
