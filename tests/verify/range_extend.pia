@@ -2,9 +2,9 @@
    known below `e` and at `e`, the fact holds below `e + 1`. Z3 took 60 s and
    gave up on this one quantifier instance: from `s < e + 1` and not `s < e`
    its bit-vector solver cannot cheaply see that the skolem `s` is `e`, so
-   the fact at `e` never meets it. The verifier now states `u < e + 1` inside
-   a quantifier as `u < e or u = e` (with `e` below the largest value), and
-   the goals take milliseconds. The timeout below keeps them that way.
+   the fact at `e` never meets it. The verifier now first tries such a goal
+   with `u < e or u = e` beside `u < e + 1`, and it takes milliseconds.
+   The timeout below keeps it that way.
 // RUN: not piac --verify --solver-timeout=5000 %s | FileCheck %s
 *)
 
