@@ -1,0 +1,43 @@
+(* Ranges with an open end (ADR 0105, section 1): a missing end is the
+   buffer's own, so `xs.[i ..]` is `xs.[i .. len xs]`, `xs.[.. j]` is
+   `xs.[0 .. j]` and `xs.[..]` is all of xs. The bounds goal is only on
+   the end that is written.
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
+
+let total (xs : [u8]) : u32
+  requires len xs <= 1000
+  ensures result <= 255 * len xs
+= let t : mutable u32 = 0 in
+  for i in 0 .. len xs invariant t <= 255 * i do
+    t <- t + xs.[i]
+  done;
+  t
+
+(* The tail from i: its length is what is left, and its first element is
+   xs's i-th. *)
+let tail (xs : [u8]) (i : usize) : [u8]
+  requires i <= len xs
+  ensures len result = len xs - i
+  ensures forall (k in 0 .. len result). result.[k] = xs.[i + k]
+= xs.[i ..]
+
+(* The head up to j. *)
+let head (xs : [u8]) (j : usize) : [u8]
+  requires j <= len xs
+  ensures len result = j
+  ensures forall (k in 0 .. j). result.[k] = xs.[k]
+= xs.[.. j]
+
+(* All of it. *)
+let whole (xs : [u8]) : [u8]
+  ensures len result = len xs
+  ensures forall (k in 0 .. len xs). result.[k] = xs.[k]
+= xs.[..]
+
+(* A head and a tail split at i add up to the whole. *)
+let split (xs : [u8]) (i : usize) : u32
+  requires i <= len xs && len xs <= 1000
+= total xs.[.. i] + total xs.[i ..]
