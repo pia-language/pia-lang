@@ -29,6 +29,12 @@ records in docs/adr/: an ADR records a design, it does not teach a user.
    tests/docs/BUILD.bazel, or is listed below with the reason it is not.
 5. Every relative link from a public page to a file outside docs/, such as
    ../tests/verify/loops.pia, names a file or directory that exists.
+6. Every literate page, docs/**/*.pia.md with ```pia blocks, is built:
+   it is the `src` of a pia_object or pia_library target in some
+   BUILD.bazel, so `bazel build //...` proves it, or it proves itself with
+   a `$ piac --verify <page>` console block on a page tests/docs runs. A
+   language change that breaks a literate page then fails CI, and a new
+   literate page cannot be added without a build.
 
 Exit status: 0 when everything holds, 1 otherwise, with one line per
 problem.
@@ -258,6 +264,22 @@ def main():
             if not os.path.exists(path):
                 problems.append(f"{p}: links to {target}, which does not exist")
 
+    # 6. Literate pages are built.
+    srcs = set()
+    src_line = re.compile(r'src\s*=\s*"//docs:([^"]+\.pia\.md)"')
+    for b in files_under(".", ("BUILD.bazel", "BUILD")):
+        if "/." in b or b.startswith("./bazel-"):
+            continue
+        srcs.update(src_line.findall(read(b)))
+    literate = [p for p in files_under("docs", (".pia.md",))
+                if re.search(r"^```pia\b", read(p), re.M)]
+    for p in literate:
+        name = p[len("docs/"):]
+        self_proved = (f"$ piac --verify {os.path.basename(p)}" in read(p)
+                       and f'"//docs:{name}"' in build)
+        if name not in srcs and not self_proved:
+            problems.append(f"{p}: a literate page that nothing builds; make it the src of a pia_object or pia_library (as examples/streams/BUILD.bazel does), or prove it whole with a `$ piac --verify {os.path.basename(p)}` block and add it to tests/docs/BUILD.bazel")
+
     for p in problems:
         print(p)
     if problems:
@@ -266,7 +288,8 @@ def main():
     print(f"docs: {len(pages)} pages cover {len(keywords)} keywords, "
           f"{len(flags)} flags, {len(attributes)} attributes, {len(lints)} "
           f"lints, {len(verify) - len(VERIFY_EXEMPT)} feature tests and "
-          f"{len(modules)} library modules")
+          f"{len(modules)} library modules; {len(literate)} literate pages "
+          f"are built")
     return 0
 
 

@@ -1,4 +1,4 @@
-# 130. A `let` of a function to a type names a family of types; `type` still makes new ones
+# 131. A `let` of a function to a type names a family of types; `type` still makes new ones
 
 Date: 2026-12-11
 
