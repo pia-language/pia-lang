@@ -1119,6 +1119,15 @@ interface Grows = sig
     requires forall (n in 0 .. len da). n = c || n = d || ib.[n] = ia.[n]
     requires da.[p] < 8 && db.[p] = da.[p] + 1 && da.[c] = 8 && db.[c] = 4 && db.[d] = 4 && ia.[d] = false
     ensures ia.[c] ==> pot db ib (len da) + 3 <= pot da ia (len da)
+  (** A live full node weighs four: the potential is four at least. *)
+  let lemma pot_full : (deg : [usize]) -> (ilive : [bool]) -> (c : usize) -> (n : usize) -> unit
+    requires len ilive = len deg && len deg <= 4294967295 && n <= len deg && c < n && ilive.[c] && deg.[c] = 8
+    ensures pot deg ilive n >= 4
+  (** Potentials over the same live flags and the same degrees at live nodes are the same: dead nodes weigh nothing. *)
+  let lemma pot_eq : (da : [usize]) -> (ia : [bool]) -> (db : [usize]) -> (ib : [bool]) -> (n : usize) -> unit
+    requires len ia = len da && len db = len da && len ib = len da && len da <= 4294967295 && n <= len da
+    requires forall (i in 0 .. len da). ib.[i] = ia.[i] && (ia.[i] ==> db.[i] = da.[i])
+    ensures pot db ib n = pot da ia n
   (** A new root over c weighs nothing: its degree is one. *)
   let lemma root_pot : (k : type where Pia.Core.Order.Ord k) -> (da : [usize]) -> (db : [usize]) -> (hta : [usize]) -> (htb : [usize]) -> (iloa : [k]) -> (ilob : [k]) -> (ilopa : [bool]) -> (ilopb : [bool]) -> (ihia : [k]) -> (ihib : [k]) -> (ihopa : [bool]) -> (ihopb : [bool]) -> (ilva : [bool]) -> (ilvb : [bool]) -> (r : usize) -> unit
     requires len db = len da && len hta = len da && len htb = len da && len iloa = len da && len ilob = len da && len ilopa = len da && len ilopb = len da
@@ -2510,6 +2519,27 @@ let lemma split_pot (da : [usize]) (ia : [bool]) (db : [usize]) (ib : [bool]) (p
   ensures ia.[c] ==> pot db ib (len da) + 3 <= pot da ia (len da)
   with degs
 = pot_frame da ia db ib p c d (len da)
+
+(* A live full node weighs four: the potential is four at least. *)
+let lemma pot_full (deg : [usize]) (ilive : [bool]) (c : usize) (n : usize) : unit
+  requires len ilive = len deg && len deg <= 4294967295 && n <= len deg && c < n && ilive.[c] && deg.[c] = 8
+  ensures pot deg ilive n >= 4
+  decreases n
+  with pot
+= if n = c + 1 then assert (wt deg ilive c = 4) else pot_full deg ilive c (n - 1)
+
+(* Potentials over the same live flags and the same degrees at live nodes are the same. *)
+let lemma pot_eq (da : [usize]) (ia : [bool]) (db : [usize]) (ib : [bool]) (n : usize) : unit
+  requires len ia = len da && len db = len da && len ib = len da && len da <= 4294967295 && n <= len da
+  requires forall (i in 0 .. len da). ib.[i] = ia.[i] && (ia.[i] ==> db.[i] = da.[i])
+  ensures pot db ib n = pot da ia n
+  decreases n
+  with pot
+= if n = 0 then ()
+  else (
+    pot_eq da ia db ib (n - 1);
+    assert (ib.[n - 1] = ia.[n - 1] && (ia.[n - 1] ==> db.[n - 1] = da.[n - 1]));
+    assert (wt db ib (n - 1) = wt da ia (n - 1)))
 
 (* A new root over c weighs nothing: its degree is one. *)
 let lemma root_pot (k : type where Pia.Core.Order.Ord k) (da : [usize]) (db : [usize]) (hta : [usize]) (htb : [usize]) (iloa : [k]) (ilob : [k]) (ilopa : [bool]) (ilopb : [bool]) (ihia : [k]) (ihib : [k]) (ihopa : [bool]) (ihopb : [bool]) (ilva : [bool]) (ilvb : [bool]) (r : usize) : unit

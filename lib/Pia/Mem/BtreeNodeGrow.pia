@@ -44,6 +44,8 @@ interface BtreeNodeGrows = sig
     ensures p.nd.deg.v.[c] = old (p.nd.deg.v.[c]) && p.nd.ht.v.[c] = old (p.nd.ht.v.[c]) && p.nd.ipar.v.[c] = rt && p.nd.ilop.v.[c] = old (p.nd.ilop.v.[c]) && p.nd.ihop.v.[c] = old (p.nd.ihop.v.[c])
     ensures Pia.Mem.BtreePools.lsame (old p.lf) p.lf
     ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e])
+    ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
   (** Slot u of row n is element n * 8 + u. *)
   let lemma row_of : (n : usize) -> (u : usize) -> unit
     requires n < 536870912 && u < 8
@@ -167,6 +169,8 @@ interface BtreeNodeGrows = sig
     ensures Pia.Mem.BtreeGrow.scal (old p.nd.ht.v) (old p.nd.ilo.v) (old p.nd.ilop.v) (old p.nd.ihi.v) (old p.nd.ihop.v) il0 p.nd.ht.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v c d
     ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e])
     ensures lnopar (old p.lf) p.lf
+    ensures il0.[c] ==> Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 + 3 <= Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
 end
 
 (* The inner pool's live flags, with node d clear: the tree's flags before
@@ -191,6 +195,7 @@ let grow_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
   Pia.Mem.Cells.put p.nd.ihop rt true;
   Pia.Mem.Cells.put p.nd.ipar c ru;
   Pia.Mem.BtreeGrow.rframe_by (old p.nd.deg.v) p.nd.deg.v (old p.nd.ht.v) p.nd.ht.v (old p.nd.ilo.v) p.nd.ilo.v (old p.nd.ilop.v) p.nd.ilop.v (old p.nd.ihi.v) p.nd.ihi.v (old p.nd.ihop.v) p.nd.ihop.v il0 p.nd.ilive.v rt;
+  Pia.Mem.BtreeGrow.root_pot (old p.nd.deg.v) p.nd.deg.v (old p.nd.ht.v) p.nd.ht.v (old p.nd.ilo.v) p.nd.ilo.v (old p.nd.ilop.v) p.nd.ilop.v (old p.nd.ihi.v) p.nd.ihi.v (old p.nd.ihop.v) p.nd.ihop.v il0 p.nd.ilive.v rt;
   Pia.Mem.BtreeGrow.pframe_by (old p.nd.ipar.v) p.nd.ipar.v c;
   Pia.Mem.BtreeGrow.sframe_by (old p.nd.seps.v) (old p.nd.kids.v) p.nd.seps.v p.nd.kids.v rt;
   Pia.Mem.BtreeGrow.rooted (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) (old p.nd.ht.v) (old p.nd.ipar.v) (old p.nd.ilo.v) (old p.nd.ilop.v) (old p.nd.ihi.v) (old p.nd.ihop.v) il0 p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v rt c;
@@ -354,5 +359,6 @@ let inner_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
   Pia.Mem.BtreeGrow.inner_grow (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) (old p.nd.ht.v) (old p.nd.ipar.v) (old p.nd.ilo.v) (old p.nd.ilop.v) (old p.nd.ihi.v) (old p.nd.ihop.v) il0 p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v (old p.lf.lpar.v) p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v pn j c d;
   Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
   Pia.Mem.BtreePools.kept_leaf_mk (old p.lf) p.lf;
+  Pia.Mem.BtreeGrow.split_pot (old p.nd.deg.v) il0 p.nd.deg.v p.nd.ilive.v pn c d;
   Pia.Mem.BtreePools.ok_kept (old p) p km vm um zm bm;
   lnopar_mk (old p.lf) p.lf
