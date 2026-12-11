@@ -718,7 +718,7 @@ std::string successorCases(const std::string &script) {
   for (const char *q : {"(forall", "(exists"})
     for (size_t at = script.find(q); at != std::string::npos;
          at = script.find(q, at + 1))
-      bodies.push_back({at, sexprEnd(script, at)});
+      bodies.emplace_back(at, sexprEnd(script, at));
   auto inside = [&](size_t at) {
     for (auto [from, to] : bodies)
       if (from < at && at < to)
@@ -750,8 +750,17 @@ std::string successorCases(const std::string &script) {
       continue;
     const std::string &base = it->second;
     out.append(script, copied, at - copied);
-    out += "(and " + script.substr(at, bEnd + 1 - at) + " (or (bvslt " +
-           s.str() + " " + base + ") (= " + s.str() + " " + base + ")))";
+    out += "(and ";
+    out.append(script, at, bEnd + 1 - at);
+    out += " (or (bvslt ";
+    out += s;
+    out += " ";
+    out += base;
+    out += ") (= ";
+    out += s;
+    out += " ";
+    out += base;
+    out += ")))";
     copied = bEnd + 1;
     at = bEnd;
   }
