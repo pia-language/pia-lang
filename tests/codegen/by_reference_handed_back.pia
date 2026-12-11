@@ -1,0 +1,39 @@
+(* A function that goes by reference and hands back what a call of its
+   own handed it (#1313): `both` passes `t.b` and then `t.a` by reference
+   in its own block, and returns what they left there. Each call writes
+   only its part, so nothing is loaded after a call to be stored back at
+   the return: before the fix, `both` reloaded `t.b` after the first call
+   and stored it all back after the second, which LLVM cannot drop.
+// RUN: piac -O2 --emit=llvm --no-lint %s 2>/dev/null | FileCheck %s
+// CHECK-LABEL: define internal {{.*}}void @both(
+// CHECK: call {{.*}}void @bump(
+// CHECK-NEXT: call {{.*}}void @bump(
+// CHECK-NEXT: ret void
+*)
+module ByReferenceHandedBack : Api
+
+interface Api @abi(c) = sig
+  let run : (x : u64) -> (d : u8) -> u64
+end
+
+let part = type { p0 : u64; p1 : u64; p2 : u64; p3 : u64; p4 : u64; p5 : u64; p6 : u64; p7 : u64; p8 : u64; p9 : u64 }
+let whole = type { a : part; b : part }
+
+(* Recursion keeps `bump` and `both` out of line. *)
+let bump (q : inout mutable part) (x : u64) (d : u8) : unit
+  decreases d
+= q.p0 <- q.p0 +| x;
+  q.p9 <- q.p9 ^ x;
+  if d = 0 then () else bump q (x / 2) (d - 1)
+
+let both (t : inout mutable whole) (x : u64) (d : u8) : unit
+  decreases d
+= if d = 0 then () else both t (x +| 1) (d - 1);
+  bump t.b x 2;
+  bump t.a x 3
+
+let run (x : u64) (d : u8) : u64
+= let z : part = { p0 = 0; p1 = 1; p2 = 2; p3 = 3; p4 = 4; p5 = 5; p6 = 6; p7 = 7; p8 = 8; p9 = 9 } in
+  let t : mutable whole = { a = z; b = z } in
+  both t x d;
+  t.a.p0 +| t.a.p9 +| t.b.p0 +| t.b.p9 +| t.b.p5
