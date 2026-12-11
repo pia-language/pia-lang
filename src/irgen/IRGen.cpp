@@ -2546,7 +2546,7 @@ class Gen {
                  ? genEnvReferenceCall(bodyNode, sig, entry)
              : box.kind != BoxOp::None ? genBoxOp(bodyNode, box, sig, entry)
              : isExtern ? genForeign(bodyNode, foreign, sig, entry)
-             : isSpec   ? genContractExpr(bodyNode, sig.result)
+             : isSpec   ? genContractExpr(bodyNode, sig.result, true)
                         : genExpr(*bodyPtr, sig.result);
     spread_.reset();
     if (!body) return;
@@ -3060,7 +3060,7 @@ class Gen {
   // on each counter, at the call's arguments. A callee without a clause
   // gets its bound inferred once every function is made (resolveCosts).
   bool countCall(const Node &n, const sema::FuncSig &sig,
-                 llvm::ArrayRef<Value> operands) {
+                 llvm::ArrayRef<Value> operands, mlir::Operation *call) {
     if (sig.item && (hasFlag(*sig.item, "spec") || hasFlag(*sig.item, "lemma")))
       return true;
     Location l = loc(n);
@@ -3092,7 +3092,7 @@ class Gen {
                       "parameter, as in 'costs p <= ...' (ADR 0062)");
           return false;
         }
-        std::optional<Value> v = boundAt(n, *clause, sig, operands);
+        std::optional<Value> v = boundAt(n, *clause, sig, operands, call);
         if (!v)
           return false;
         k.spent->value = addCost(l, k.spent->value, *v);
@@ -3107,7 +3107,7 @@ class Gen {
                       "clause, so it needs a 'decreases' measure (ADR 0062)");
           return false;
         }
-        std::optional<Value> v = boundAt(n, *clause, sig, operands);
+        std::optional<Value> v = boundAt(n, *clause, sig, operands, call);
         if (!v)
           return false;
         part = *v;
@@ -3139,11 +3139,24 @@ class Gen {
   // The callee's bound, with its parameters bound to the call's arguments.
   // A bound with `old` reads an inout or out parameter's new value, which
   // the call hands back, and `old` its argument (ADR 0062, step 4).
+  // The callee proved its bound over the state it was called in, and a
+  // buffer it writes in place holds its new elements after the call, so
+  // the bound is read before the call (#1236), unless it names a threaded
+  // parameter's final value, which only the call gives. Then it is read
+  // after, and each `old` in it before.
   std::optional<Value> boundAt(const Node &n, const Node &clause,
                                const sema::FuncSig &sig,
-                               llvm::ArrayRef<Value> operands) {
-    bool atExit = mentions(*clause.kids[0], "old");
+                               llvm::ArrayRef<Value> operands,
+                               mlir::Operation *call) {
     std::vector<size_t> through = threaded(sig);
+    bool atExit = llvm::any_of(through, [&](size_t i) {
+      return mentionsOutsideOld(*clause.kids[0], sig.params[i].name);
+    });
+    mlir::OpBuilder::InsertionGuard atCall(b_);
+    if (!atExit)
+      b_.setInsertionPoint(call);
+    mlir::Operation *savedCall =
+        std::exchange(boundCall_, atExit ? call : nullptr);
     std::vector<Value> after = threadedResults_;
     auto savedScopes = std::move(scopes_);
     scopes_.clear();
@@ -3180,6 +3193,7 @@ class Gen {
     calleeBound_ = clause.kids[0].get();
     R v = genBound(*clause.kids[0]);
     calleeBound_ = savedCallee;
+    boundCall_ = savedCall;
     argModules_ = std::move(outerModules);
     types_.replaceTypeScopes(std::move(savedTypes));
     scopes_ = std::move(savedScopes);
@@ -4022,12 +4036,28 @@ class Gen {
     return p;
   }
 
-  R genContractExpr(const Node &n, Type expected) {
+  // `ownMode` for a spec function's body, which computes in the mode its
+  // @overflow states, as code does: `mulw a b = a * b` with
+  // @overflow(wrap) is the wrapped product.
+  R genContractExpr(const Node &n, Type expected, bool ownMode = false) {
     bool saved = contract_;
+    bool savedStated = modeStated_;
     contract_ = true;
+    modeStated_ = ownMode;
     R r = genExpr(n, expected);
     contract_ = saved;
+    modeStated_ = savedStated;
     return r;
+  }
+
+  // The overflow mode of arithmetic written here. A contract means exact
+  // mathematics whatever the function's mode, so its arithmetic is
+  // `proof`, which the verifier reads exactly, unless the contract states
+  // a mode itself. Code keeps its mode wherever its value goes, even only
+  // into an assert or a cost counter, so the verifier reads what it
+  // computes (#1235).
+  OverflowMode arithMode() const {
+    return contract_ && !modeStated_ ? OverflowMode::proof : overflow_;
   }
 
   // Every expression in code is checked for a spec-only type, so neither
@@ -4738,7 +4768,7 @@ class Gen {
     Type t = u->first.type;
     Location l = loc(n);
     OverflowMode m =
-        op == "+|" || op == "-|" ? OverflowMode::saturate : overflow_;
+        op == "+|" || op == "-|" ? OverflowMode::saturate : arithMode();
     auto mode = OverflowModeAttr::get(&ctx_, m);
     Value v;
     if (op == "+" || op == "+|")
@@ -5183,7 +5213,7 @@ class Gen {
       lhs = *l2;
       lt = j;
     }
-    auto mode = OverflowModeAttr::get(&ctx_, overflow_);
+    auto mode = OverflowModeAttr::get(&ctx_, arithMode());
     Value v = op == "<<" ? Value(create<ShlOp>(loc(n), lt, lhs.value,
                                                rhs.value, mode))
                          : Value(create<ShrOp>(loc(n), lt, lhs.value,
@@ -6610,13 +6640,16 @@ class Gen {
     if (!m)
       return fail(*n.kids[1], "unknown overflow mode");
     OverflowMode saved = overflow_;
+    bool savedStated = modeStated_;
     const Node *savedNode = statedNode_;
     std::optional<OverflowMode> savedMode = statedMode_;
     overflow_ = *m;
+    modeStated_ = true;
     statedNode_ = n.kids[2].get();
     statedMode_ = *m;
     R r = genExpr(*n.kids[2], expected);
     overflow_ = saved;
+    modeStated_ = savedStated;
     statedNode_ = savedNode;
     statedMode_ = savedMode;
     return r;
@@ -6920,7 +6953,7 @@ class Gen {
       return fail(n, "cannot negate a value of " + typeName(t) +
                          ", whose range does not include 0");
     Value r = create<SubOp>(loc(n), t, zero, v->value,
-                               OverflowModeAttr::get(&ctx_, overflow_));
+                            OverflowModeAttr::get(&ctx_, arithMode()));
     return TV{r, t};
   }
 
@@ -7429,15 +7462,36 @@ class Gen {
               saved.push_back({b, b->value});
               b->value = b->entry;
             }
+        // A callee's amortised bound at a call (boundAt): its parameters'
+        // entry values are the call's operands already, and what it reads
+        // of a buffer is read before the call, so the value is the state
+        // the call began in. `old` there would read the caller's own entry
+        // state instead, which a buffer argument makes differ.
+        bool atCall = calleeBound_ && boundCall_ && within(*calleeBound_, &n);
+        std::optional<mlir::OpBuilder::InsertionGuard> guard;
+        mlir::Operation *first = nullptr;
+        if (atCall) {
+          guard.emplace(b_);
+          first = boundCall_->getPrevNode();
+          b_.setInsertionPoint(boundCall_);
+        }
         R v = genExpr(*n.kids[1], Type());
         for (auto &[b, value] : saved) b->value = value;
         if (!v) return v;
-        // A callee's amortised bound at a call (boundAt): its parameters'
-        // entry values are the call's operands already, so the value is
-        // the state before the call. `old` there would read the caller's
-        // own entry state instead, which a buffer argument makes differ.
-        if (calleeBound_ && within(*calleeBound_, &n))
+        if (atCall && holdsBuffer(v->type))
+          return fail(n, "this cost bound names a parameter's final value, "
+                         "so a caller reads it after the call, when a "
+                         "buffer holds its new elements; read what the "
+                         "bound needs of the buffer inside 'old', as in "
+                         "'old (len xs)'");
+        if (atCall) {
+          if (!madeBeforeCall(first, boundCall_))
+            return fail(n, "this 'old' in a callee's cost bound reads a "
+                           "value the bound makes outside it; the caller "
+                           "reads 'old' before the call, so name only the "
+                           "parameters inside 'old'");
           return v;
+        }
         return TV{create<contract::OldOp>(l, v->type, v->value), v->type};
       }
       // `spent iterations`: what the function has spent so far on a
@@ -13810,7 +13864,7 @@ class Gen {
     if (contract_)
       call->setAttr("pia.in_contract", b_.getUnitAttr());
     if (!costs_.empty() && !contract_ && !ghost_ &&
-        !countCall(n, sig, operands))
+        !countCall(n, sig, operands, call))
       return std::nullopt;
     // A call left open between overloads told apart by their
     // preconditions: the verifier chooses (verify::resolveOverloads).
@@ -19590,6 +19644,36 @@ class Gen {
   // Whether every `old` in a cost bound reads no buffer's element: a
   // caller reads the bound after the call, where a buffer written in
   // place has only its new elements.
+  // Whether the ops made just before `call`, after `prev` (or from the
+  // block's start), use only values that exist before the call.
+  static bool madeBeforeCall(mlir::Operation *prev, mlir::Operation *call) {
+    mlir::Block *block = call->getBlock();
+    mlir::Operation *op = prev ? prev->getNextNode() : &block->front();
+    bool ok = true;
+    for (; op && op != call; op = op->getNextNode())
+      op->walk([&](mlir::Operation *inner) {
+        for (Value v : inner->getOperands()) {
+          mlir::Operation *def = v.getDefiningOp();
+          if (def && def->getBlock() == block && !def->isBeforeInBlock(call))
+            ok = false;
+        }
+      });
+    return ok;
+  }
+
+  // Whether `name` is written in `root` other than inside an `old`.
+  static bool mentionsOutsideOld(const Node &root, llvm::StringRef name) {
+    if (root.kind == NodeKind::Apply && !root.kids.empty() &&
+        root.kids[0]->kind == NodeKind::Name && root.kids[0]->text == "old")
+      return false;
+    if (root.kind == NodeKind::Name && root.text == name)
+      return true;
+    for (const syntax::NodePtr &k : root.kids)
+      if (k && mentionsOutsideOld(*k, name))
+        return true;
+    return false;
+  }
+
   static bool oldReadsNoBuffer(const Node &root) {
     return !syntax::containsNode(root, [&](const Node &n) {
       return n.kind == NodeKind::Apply && !n.kids.empty() &&
@@ -21367,6 +21451,9 @@ class Gen {
   // `old` in its own syntax reads the call's operands; a generic body it
   // makes the generator instantiate keeps its own `old`.
   const Node *calleeBound_ = nullptr;
+  // The call whose callee's bound is being made, before which its `old`
+  // parts are read.
+  mlir::Operation *boundCall_ = nullptr;
   static bool within(const Node &root, const Node *n) {
     if (&root == n)
       return true;
@@ -21397,6 +21484,9 @@ class Gen {
   std::vector<std::map<std::string, BindingPtr>> scopes_;
   bool contract_ = false;
   OverflowMode overflow_ = OverflowMode::proof;
+  // Inside a mode written on an expression, `@overflow(wrap) e`, which a
+  // contract keeps (arithMode).
+  bool modeStated_ = false;
   // @fp(reassoc, contract) on the function being generated (ADR 0012).
   mlir::arith::FastMathFlags fpFlags_ = mlir::arith::FastMathFlags::none;
   // The expression an `@wrap`-style mode was written on, and the mode: an
