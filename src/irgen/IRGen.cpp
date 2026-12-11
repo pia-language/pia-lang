@@ -5573,6 +5573,9 @@ class Gen {
       // A record or tuple pattern on the payload, `Ok (e, found)`, which
       // takes apart the payload bound to `bind` (ADR 0112).
       const Node *payloadPattern = nullptr;
+      // "borrowed" when `Some (borrowed x)` binds the payload as a ref to
+      // the matched value in place.
+      std::string mode;
     };
     std::vector<ArmInfo> arms;
     std::set<std::string> covered;
@@ -5644,12 +5647,12 @@ class Gen {
             arms.push_back(a);
             continue;
           }
-          if (sub.kind == NodeKind::PVar &&
-              (sub.flags == "borrowed" || sub.flags == "inout"))
-            return fail(sub, "a '" + sub.flags +
-                                 "' binder on a payload is "
-                                 "not supported yet; bind it by value, or "
-                                 "'moved'");
+          if (sub.kind == NodeKind::PVar && sub.flags == "inout")
+            return fail(sub, "an 'inout' binder on a payload is not "
+                             "supported yet; bind it by value, 'moved' or "
+                             "'borrowed'");
+          if (sub.kind == NodeKind::PVar && sub.flags == "borrowed")
+            a.mode = "borrowed";
           if (!only && (sub.kind != NodeKind::PVar ||
                         types_.isCtorName(sub.text)))
             return fail(sub, "only a name, '_' or a variant's only "
@@ -5666,6 +5669,37 @@ class Gen {
                          "constructor, a name or '_'");
       }
       arms.push_back(a);
+    }
+    // A `borrowed` payload binder (ADR 0112, section 2) refers to the
+    // payload in place: a loan of the matched value, which must be a named
+    // value or a field of one, and which the match then leaves whole.
+    std::vector<std::string> refBase;
+    BindingPtr refRoot;
+    {
+      bool refs = false, moves = false;
+      for (const ArmInfo &a : arms) {
+        if (!a.mode.empty())
+          refs = true;
+        else if (!a.bind.empty() && a.ctor && a.ctor->payload &&
+                 owning(a.ctor->payload))
+          moves = true;
+      }
+      if (refs && !contract_ && !ghost_) {
+        refRoot = placeOf(*n.kids[0], refBase);
+        for (const ArmInfo &a : arms)
+          if (!a.mode.empty() && !refRoot)
+            return fail(*a.at, "'" + a.bind +
+                                   "' is bound 'borrowed', a ref to the "
+                                   "matched value's payload in place, but "
+                                   "that value is a temporary; bind it with "
+                                   "'let' first, or bind '" +
+                                   a.bind + "' by value");
+        if (moves)
+          return fail(n, "a 'match' that both refers to a payload and "
+                         "moves one out is not supported yet; bind every "
+                         "payload 'borrowed', or none");
+        unconsume(*n.kids[0]);
+      }
     }
     if (!catchAll) {
       std::string missing;
@@ -5730,6 +5764,8 @@ class Gen {
           value = hiddenName();
         }
         body = letIn(a.bind, a.at->loc, std::move(value), std::move(body));
+        if (!a.mode.empty() && refRoot)
+          refLets_[body.get()] = {refRoot, refBase, a.mode, n.kids[0].get()};
       }
       if (!a.as.empty())
         body = letIn(a.as, a.asAt, hiddenName(), std::move(body));

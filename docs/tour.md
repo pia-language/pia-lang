@@ -618,6 +618,8 @@ let birthday (p : inout mutable person) : unit
   age <- age + 1
 ```
 
+A variant's payload can be bound `borrowed` as well: `match h.b with | Some (borrowed g) -> read g | None -> 0` reads a @linear payload in place, through a record the function only borrows, and leaves `h` whole. The matched value must be a named value or a field of one, every arm that binds a payload binds it `borrowed`, and `g` cannot be moved (`tests/verify/borrow_payload.pia`, `tests/irgen/borrow_payload_errors.pia`). An `inout` binder on a payload is not supported yet.
+
 A parameter the function only borrows cannot have parts taken out of it. An `inout` parameter can, as long as the function assigns it whole again before every exit, as a container swaps in new buffers: take it apart, give the old parts back, and write `p <- { ... }` with the new ones. A ref needs a named value to refer to, so `borrowed` on a call's result is an error that says to bind it first.
 
 A buffer's element that is `@linear`, or has a `drop`, and holds no slices leaves its slot when it is read as a value, so it is never in two places. Which slots are full is state the prover keeps, and a contract names it as `moved s.[i]`: a value read requires `moved s.[i] = false` and leaves `moved s.[i]`, a store of a whole element requires `moved s.[i]` and leaves it false, and reading it twice, or writing over a full slot, is a failed goal. A buffer the function cannot write cannot be moved out of at all, an error. A field read or a `borrowed` argument only borrows the element, as `s.[0].id` does (`tests/verify/linear_slots.pia`, `tests/verify/linear_slots_errors.pia`):
