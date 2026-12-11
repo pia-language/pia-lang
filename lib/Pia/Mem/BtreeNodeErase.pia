@@ -358,12 +358,18 @@ let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
   else (
     Pia.Mem.BtreePools.ok_inner p km vm um zm bm m0;
     let low = Pia.Mem.BtreeNodes.ck p.nd.deg m0 < 5 in
-    (if low then fix_inner p km vm um zm bm rt at j else Pia.Mem.BtreeNodePair.kv_refl p);
-    Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
-    Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
-    Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
-    let i = if low then Pia.Mem.BtreeNodeInsert.pick p km vm um zm bm at x else j in
-    let c : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at i in
+    let c : usize =
+      if low then (
+        fix_inner p km vm um zm bm rt at j;
+        Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+        Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
+        Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
+        let i = Pia.Mem.BtreeNodeInsert.pick p km vm um zm bm at x in
+        Pia.Mem.BtreeNodes.rk p.nd.kids at i)
+      else (
+        Pia.Mem.BtreeNodePair.kv_refl p;
+        Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+        m0) in
     descend p km vm um zm bm p00 rt c x)
 
 (* With no live internal node, the internal nodes route. *)
