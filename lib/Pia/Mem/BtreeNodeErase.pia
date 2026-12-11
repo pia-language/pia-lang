@@ -206,7 +206,7 @@ let leaf_del (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
      else ());
     Pia.Mem.Map.beyond p.lf.keys.v.[l * 8 .. l * 8 + 8] c (q + 1) x;
     Pia.Mem.Rows.erase_row p.lf.keys l c q;
-    Pia.Mem.Rows.shift_down_row p.lf.vals l q c;
+    Pia.Mem.OptRows.shift_down_row p.lf.vals l q c;
     Pia.Mem.Cells.put p.lf.cnt l (c - 1);
     for i in 0 .. c - 1
       invariant forall (h in 0 .. i). less p.lf.keys.v.[l * 8 + h] x || less x p.lf.keys.v.[l * 8 + h]
