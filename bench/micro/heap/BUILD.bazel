@@ -1,0 +1,21 @@
+load("//bench/micro:defs.bzl", "micro_benchmark")
+
+# Pia.Mem.Heap's take and give (#1153) against malloc and free, from C++
+# and from Rust's global allocator: one block taken and given back, and
+# two, at one size in each of the heap's tiers.
+micro_benchmark(
+    name = "heap",
+    cases = "cases.h",
+    cpp = "heap.cpp",
+    pia = "heap.pia",
+    pia_deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+    rust = "heap.rs",
+)

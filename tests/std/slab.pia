@@ -7,5 +7,5 @@
 
 (*
 // SLAB-NOT: failed
-// SLAB: 498 proved, 0 failed, 0 skipped
+// SLAB: 500 proved, 0 failed, 0 skipped
 *)
