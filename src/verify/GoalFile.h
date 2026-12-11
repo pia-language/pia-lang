@@ -28,6 +28,7 @@
 
 namespace pia::sign {
 class SecretKey;
+struct PublicKey;
 }
 
 namespace pia::verify::solve {
@@ -74,6 +75,23 @@ std::optional<std::string> unpackGoal(llvm::StringRef bytes);
 // that made it, and the verdict.
 std::string writeVerdict(const Verdict &verdict, llvm::StringRef signature,
                          llvm::StringRef goalHash);
+
+// A verdict file read back.
+struct VerdictFile {
+  std::string goal, solver; // the goal file's SHA-256, the solver signature
+  Verdict verdict;
+};
+// Null for text writeVerdict() did not write.
+std::optional<VerdictFile> readVerdict(llvm::StringRef text);
+
+// The verdict in `dir` for the goal file whose SHA-256 is `goalHash`, if
+// one of `keys` sealed it, it names that goal and `solverSignature`, and it
+// reads back (ADR 0115, decision 8: C2, C3 and C4; the caller computed the
+// goal from the source, C1). Null for anything else, unsealed included.
+std::optional<Verdict> trustedVerdict(llvm::StringRef dir,
+                                      llvm::StringRef goalHash,
+                                      llvm::StringRef solverSignature,
+                                      const std::vector<sign::PublicKey> &keys);
 
 // The environment variable that holds a builder's secret key (the file
 // `pia-cert keygen` writes) for `--signer` (ADR 0115, decision 8).

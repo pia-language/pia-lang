@@ -8421,10 +8421,13 @@ std::string displayValue(const Encoder::Decl &d, const std::string &value) {
 // verdict, and what the report adds from the query that answered, such
 // as the counterexample's source names and a hint.
 void solveJob(const Job &job, const solve::Options &options, Outcome &out,
-              solve::Stats &stats, bool staged) {
+              solve::Stats &stats, bool staged,
+              const solve::Verdict *given = nullptr) {
   solve::Verdict v;
   solve::Goal goal = goalOf(job);
-  if (staged)
+  if (given)
+    v = *given;
+  else if (staged)
     solve::solveStaged(goal, options, v, stats);
   else
     solve::solve(goal, options, v, stats);
@@ -8693,6 +8696,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
   solve::Options solving = solveOptions(options);
   std::vector<solve::Stats> js(jobs.size());
   std::atomic<size_t> next{0};
+  std::atomic<unsigned> signedVerdicts{0};
   auto worker = [&] {
     for (size_t k; (k = next.fetch_add(1)) < order.size();) {
       size_t i = order[k];
@@ -8701,6 +8705,21 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
       if (!options.goalsDir.empty()) {
         writeGoalFile(jobs[i], solving, options.goalsDir, out);
         continue;
+      }
+      // A signed verdict for exactly this goal file proves it (ADR 0115).
+      // Only a proof is taken: a failed goal is solved here, so its
+      // counterexample and hints come from this piac.
+      if (!options.proofsDir.empty()) {
+        std::string file =
+            solve::packGoal(solve::writeGoal(goalOf(jobs[i]), solving));
+        std::optional<solve::Verdict> v =
+            solve::trustedVerdict(options.proofsDir, solve::sha256(file),
+                                  solving.signature, options.trustedKeys);
+        if (v && v->proved) {
+          solveJob(jobs[i], solving, out, js[i], /*staged=*/true, &*v);
+          ++signedVerdicts;
+          continue;
+        }
       }
       solveJob(jobs[i], solving, out, js[i], /*staged=*/true);
       // A failed goal's cost is every query it took to find that it fails,
@@ -8718,6 +8737,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
   for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
   worker();
   for (std::thread &t : pool) t.join();
+  st.signedVerdicts += signedVerdicts;
   for (const solve::Stats &j : js) {
     st.solved += j.solved;
     st.cached += j.cached;

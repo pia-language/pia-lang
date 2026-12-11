@@ -55,6 +55,8 @@
 //                                   location file:line[:col]; repeatable
 //   piac --proof-cache=DIR ...      skip goals proved before, keyed by the
 //                                   hash of each query
+//   piac --proofs=DIR ...           take each goal a builder-signed
+//                                   verdict in DIR proves (ADR 0115)
 //   piac --slice ...                first try each goal with only the
 //                                   assumptions it shares symbols with
 //                                   (by default, only in a function with
@@ -191,6 +193,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
 #include "pia-solve/Signature.h"
+#include "security/builders/Builders.h"
 #include "sema/State.h"
 #include "verify/GoalFile.h"
 #include "verify/Verifier.h"
@@ -218,7 +221,8 @@ int usage() {
          "[--jobs=<n>]\n"
          "             "
          "[--verify-only=<function>|<file.pia>|<file:line[:col]>]...\n"
-         "             [--proof-cache=<dir>] [--slice | --no-slice] "
+         "             [--proof-cache=<dir>] [--proofs=<dir>] "
+         "[--slice | --no-slice] "
          "[--no-int-blast] [--no-presburger] [--presburger-check] "
          "[--verify-stats] [--stats=<file>] [--trust-report [--why]] "
          "[--check-vacuity]\n"
@@ -739,9 +743,10 @@ void printStats(const pia::verify::Stats &st) {
   std::cerr << "verify-stats: goals=" << st.goals
             << " unselected=" << st.unselected << " intervals=" << st.intervals
             << " skipped=" << st.skipped << " solved=" << st.solved
-            << " cached=" << st.cached << " sliced=" << st.sliced
-            << " unsliced=" << st.unsliced << " opaque=" << st.opaque
-            << " threads=" << st.threads << " cost=" << st.cost
+            << " cached=" << st.cached << " signed=" << st.signedVerdicts
+            << " sliced=" << st.sliced << " unsliced=" << st.unsliced
+            << " opaque=" << st.opaque << " threads=" << st.threads
+            << " cost=" << st.cost
             << " encode_ms=" << static_cast<long long>(st.encodeMs)
             << " solve_ms=" << static_cast<long long>(st.solveMs)
             << " type=" << st.typeGoals << " type_smt=" << st.typeSmt
@@ -1177,6 +1182,8 @@ proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
     engines.push_back("int-blast");
   if (stats.cached > 0)
     engines.push_back("proof-cache");
+  if (stats.signedVerdicts > 0)
+    engines.push_back("signed-verdict");
   if (generic)
     engines.push_back("generic");
   if (lean)
@@ -1830,6 +1837,7 @@ int main(int argc, char **argv) {
   std::vector<pia::testmode::RunCase> runCases;
   std::vector<std::string> leanReceipts;
   std::string proofCache;
+  std::string proofsDir;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -1949,6 +1957,7 @@ int main(int argc, char **argv) {
       // Read by loadAdvisories, which sees every argument.
       {"--advisories=", [](llvm::StringRef v) { return !v.empty(); }},
       {"--proof-cache=", text(proofCache)},
+      {"--proofs=", text(proofsDir)},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -2483,6 +2492,8 @@ int main(int argc, char **argv) {
                       : slice < 0 ? pia::verify::Options::Slice::Off
                                   : pia::verify::Options::Slice::Auto;
       options.cacheDir = proofCache;
+      options.proofsDir = proofsDir;
+      options.trustedKeys = pia::builders::trusted();
       // A proof by a revoked piac or solver is refused by pia-cert later,
       // so say so now. A cache entry is keyed by the solver's version, so
       // with a revoked solver every entry this run could read came from
@@ -2502,6 +2513,13 @@ int main(int argc, char **argv) {
                      "advisory revokes z3 "
                   << pia::verify::solverVersion() << "\n";
         options.cacheDir.clear();
+      }
+      if (!proofsDir.empty() &&
+          !pia::cert::revoking(toolchain(true), advisories).empty()) {
+        std::cerr << "piac: warning: --proofs is not used, since an "
+                     "advisory revokes z3 "
+                  << pia::verify::solverVersion() << "\n";
+        options.proofsDir.clear();
       }
       // Goal files are what is cached, by their names (ADR 0115), so the
       // proof cache is not read: a goal it held would have no file.

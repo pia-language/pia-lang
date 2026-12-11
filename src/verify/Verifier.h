@@ -14,6 +14,7 @@
 #include "dialect/ContractDialect.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
+#include "sign/Sign.h"
 
 namespace pia::verify {
 
@@ -112,6 +113,13 @@ struct Options {
   // named by its SHA-256, instead of solving it. The goal's outcome is
   // skipped, with the name in `goalFile`.
   std::string goalsDir;
+  // `piac --proofs=<dir>` (ADR 0115, decision 8): a goal whose verdict in
+  // this directory is `proved`, names the goal file piac computes for it
+  // and piac's solver signature, and is sealed by one of `trustedKeys` (the
+  // builders' keys compiled into piac) is proved without solving it. Any
+  // other goal is solved as usual.
+  std::string proofsDir;
+  std::vector<sign::PublicKey> trustedKeys;
   // Prove only the goals these specs select: a function name, a module
   // (its file name, such as "edges.pia"), or a location "file:line" or
   // "file:line:col". Empty selects every goal. Unselected goals are left out
@@ -188,6 +196,7 @@ struct Stats {
   unsigned skipped = 0;
   unsigned solved = 0;       // queries sent to Z3
   unsigned cached = 0;       // goals the proof cache answered
+  unsigned signedVerdicts = 0; // goals a signed verdict proved (--proofs)
   // --check-vacuity: the goals checked, those proved from a contradiction,
   // those the check's budget could not decide, and Z3's resource count.
   unsigned vacuityChecks = 0, vacuous = 0, vacuityUnknown = 0;

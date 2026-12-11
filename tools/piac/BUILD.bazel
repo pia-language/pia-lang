@@ -2,43 +2,60 @@ load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 load("//tools:link.bzl", "TOOL_LINKOPTS")
 
+PIAC_SRCS = [
+    "Refine.cpp",
+    "Refine.h",
+    "Stats.cpp",
+    "Stats.h",
+    "TestMode.cpp",
+    "TestMode.h",
+    "TestRun.cpp",
+    "TestRun.h",
+    "piac.cpp",
+]
+
+PIAC_DEPS = [
+    "//src/cert",
+    "//src/codegen",
+    "//src/comptime",
+    "//src/dialect",
+    "//src/gpu",
+    "//src/irgen",
+    "//src/meta",
+    "//src/migrate",
+    "//src/sema",
+    "//src/syntax",
+    "//tools/pia-solve:signature",
+    "//src/verify",
+    "//src/verify:solve",
+    "//src/version",
+    "@llvm-project//llvm:Core",
+    "@llvm-project//llvm:Support",
+    "@llvm-project//mlir:FuncDialect",
+    "@llvm-project//mlir:IR",
+    "@llvm-project//mlir:Parser",
+]
+
 cc_binary(
     name = "piac",
-    srcs = [
-        "Refine.cpp",
-        "Refine.h",
-        "Stats.cpp",
-        "Stats.h",
-        "TestMode.cpp",
-        "TestMode.h",
-        "TestRun.cpp",
-        "TestRun.h",
-        "piac.cpp",
-    ],
+    srcs = PIAC_SRCS,
     copts = PIA_MLIR_COPTS,
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
-    deps = [
-        "//src/cert",
-        "//src/codegen",
-        "//src/comptime",
-        "//src/dialect",
-        "//src/gpu",
-        "//src/irgen",
-        "//src/meta",
-        "//src/migrate",
-        "//src/sema",
-        "//src/syntax",
-        "//tools/pia-solve:signature",
-        "//src/verify",
-        "//src/verify:solve",
-        "//src/version",
-        "@llvm-project//llvm:Core",
-        "@llvm-project//llvm:Support",
-        "@llvm-project//mlir:FuncDialect",
-        "@llvm-project//mlir:IR",
-        "@llvm-project//mlir:Parser",
-    ],
+    deps = PIAC_DEPS + ["//security/builders"],
+)
+
+# piac trusting only security/builders/test's key, whose secret is in the
+# repository, so tests can sign verdicts it accepts (ADR 0115, decision 8).
+# Never released: a key anyone can read signs nothing.
+cc_binary(
+    name = "piac_test_builders",
+    testonly = True,
+    srcs = PIAC_SRCS,
+    copts = PIA_MLIR_COPTS,
+    linkopts = TOOL_LINKOPTS,
+    visibility = ["//visibility:public"],
+    deps = PIAC_DEPS + ["//security/builders:test"],
 )
 
 # The platforms piac compiles for (tools/piac/targets.bzl, ADR 0049).

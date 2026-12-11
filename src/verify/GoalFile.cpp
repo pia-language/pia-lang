@@ -390,6 +390,86 @@ bool timedOut(const Verdict &v) {
 
 } // namespace
 
+std::optional<VerdictFile> readVerdict(llvm::StringRef text) {
+  Reader r{text};
+  if (!r.rest.consume_front(kVerdictHeader) || !r.rest.consume_front("\n"))
+    return std::nullopt;
+  VerdictFile f;
+  Verdict &v = f.verdict;
+  for (;;) {
+    auto [key, value] = r.next();
+    if (!r.ok)
+      return std::nullopt;
+    if (key.empty())
+      break;
+    if (key == "goal")
+      f.goal = value.str();
+    else if (key == "solver")
+      f.solver = value.str();
+    else if (key == "result") {
+      if (value != "proved" && value != "failed")
+        return std::nullopt;
+      v.proved = value == "proved";
+    } else if (key == "method")
+      v.method = r.blob(value);
+    else if (key == "cost")
+      v.cost = r.number<unsigned long long>(value);
+    else if (key == "clauses")
+      v.clauses = r.number<unsigned long long>(value);
+    else if (key == "axiom-used")
+      v.axiomsUsed.push_back(r.blob(value));
+    else if (key == "fallback")
+      v.fallback = r.number<unsigned>(value);
+    else if (key == "answer") {
+      if (value == "witness")
+        v.answer = Answer::Witness;
+      else if (value == "fallback")
+        v.answer = Answer::Fallback;
+      else if (value == "goal")
+        v.answer = Answer::Goal;
+      else
+        return std::nullopt;
+    } else if (key == "undecided")
+      v.undecided = r.number<unsigned>(value);
+    else if (key == "own-axioms")
+      v.ownAxioms = r.number<unsigned>(value);
+    else if (key == "value")
+      v.values.push_back(r.blob(value));
+    else
+      return std::nullopt;
+    if (!r.ok)
+      return std::nullopt;
+  }
+  if (f.goal.empty() || f.solver.empty())
+    return std::nullopt;
+  return f;
+}
+
+std::optional<Verdict>
+trustedVerdict(llvm::StringRef dir, llvm::StringRef goalHash,
+               llvm::StringRef solverSignature,
+               const std::vector<sign::PublicKey> &keys) {
+  if (keys.empty())
+    return std::nullopt;
+  llvm::SmallString<256> path(dir);
+  llvm::sys::path::append(path, goalHash + ".verdict");
+  auto buf = llvm::MemoryBuffer::getFile(path, /*IsText=*/false,
+                                         /*RequiresNullTerminator=*/false);
+  if (!buf)
+    return std::nullopt;
+  llvm::StringRef bytes = (*buf)->getBuffer();
+  std::optional<std::string_view> text = sign::unseal(
+      kVerdictKind, std::string_view(bytes.data(), bytes.size()), keys);
+  if (!text)
+    return std::nullopt;
+  std::optional<VerdictFile> f =
+      readVerdict(llvm::StringRef(text->data(), text->size()));
+  // The verdict must be for this goal, by this solver (C2, C3).
+  if (!f || f->goal != goalHash || f->solver != solverSignature)
+    return std::nullopt;
+  return std::move(f->verdict);
+}
+
 int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
                    const std::string &outDir, unsigned jobs, unsigned timeoutMs,
                    llvm::StringRef signature, const sign::SecretKey *key) {
