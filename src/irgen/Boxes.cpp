@@ -719,11 +719,24 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         // An object with a drop has one owner: widen moves it out of the
         // `box t` into the new box and leaves the `box t` empty, as `take`
         // does the other way.
-        src += "let widen (b : inout mutable " + box + " " + t +
-               ") : " + boxType + full + "\n  ensures " + holdsT +
-               " result\n  ensures len b.slot = 1 && b.state = 0\n= " + theory +
-               "_check b;\n  let r = " + pack +
-               " b.slot.[0] in\n  b.state <- 0;\n  r\n\n";
+        // The slot it moves out of must be full, and is left moved out
+        // of (#1227).
+        src += "let widen (b : inout mutable ";
+        src += box;
+        src += " ";
+        src += t;
+        src += ") : ";
+        src += boxType;
+        src += full;
+        src += "\n  requires len b.slot = 1 && moved b.slot.[0] = false"
+               "\n  ensures ";
+        src += holdsT;
+        src += " result\n  ensures len b.slot = 1 && b.state = 0 && moved "
+               "b.slot.[0]\n= ";
+        src += theory;
+        src += "_check b;\n  let r = ";
+        src += pack;
+        src += " b.slot.[0] in\n  b.state <- 0;\n  r\n\n";
       }
       // Making one through the lease (the 2026-11-30 amendment): a block
       // from the heap when the object is too large for the line, which
@@ -780,16 +793,35 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         unchanged += " && " + theory + ".holds_" + u + " b = old (" + theory +
                      ".holds_" + u + " b)";
       const std::string emptied = theory + ".full_box b = false";
-      src += "let take (b : inout mutable " + boxType +
-             ") (d : inout mutable " + box + " " + t +
-             ") : result unit box_mismatch"
-             "\n  requires len d.slot = 1 && d.state = 0"
-             "\n  ensures len d.slot = 1"
-             "\n  ensures (match result with | Ok -> d.state = 1 && " +
-             emptied + " | Err _ -> d.state = 0 && " + unchanged + ")\n= if " +
-             holds + " b then\n    (d.slot.[0] <- " + unpack +
-             " b;\n     b <- " + empty +
-             " b;\n     d.state <- 1;"
+      // An object with a drop goes into a slot it was moved out of, and
+      // fills it (#1227).
+      const std::string slotEmpty = dropped ? " && moved d.slot.[0]" : "";
+      const std::string slotFull =
+          dropped ? " && moved d.slot.[0] = false" : "";
+      const std::string slotKept = dropped ? " && moved d.slot.[0]" : "";
+      src += "let take (b : inout mutable ";
+      src += boxType;
+      src += ") (d : inout mutable ";
+      src += box;
+      src += " ";
+      src += t;
+      src += ") : result unit box_mismatch"
+             "\n  requires len d.slot = 1 && d.state = 0";
+      src += slotEmpty;
+      src += "\n  ensures len d.slot = 1"
+             "\n  ensures (match result with | Ok -> d.state = 1 && ";
+      src += emptied;
+      src += slotFull;
+      src += " | Err _ -> d.state = 0 && ";
+      src += unchanged;
+      src += slotKept;
+      src += ")\n= if ";
+      src += holds;
+      src += " b then\n    (d.slot.[0] <- ";
+      src += unpack;
+      src += " b;\n     b <- ";
+      src += empty;
+      src += " b;\n     d.state <- 1;"
              "\n     Ok ())\n  else Err Mismatch\n\n";
       // The where is written as the operator expands, since this source
       // is parsed after expansion.

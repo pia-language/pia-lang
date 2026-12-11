@@ -2285,6 +2285,19 @@ class Parser {
       n->add(unary());
       return n;
     }
+    // `moved s.[i]` in a contract: whether a linear element was moved out
+    // of its slot (#1227). It is the builtin `#moved e`, which IRGen takes
+    // only in contracts and spec code; nothing else starts an expression
+    // with `moved`.
+    if (at(K::Moved)) {
+      auto n = makeNode(N::Apply, loc());
+      auto fn = makeNode(N::Name, loc(), "#moved");
+      fn->flags = "prelude";
+      n->add(std::move(fn));
+      take();
+      n->add(unary());
+      return n;
+    }
     // `@ordered e`: a relaxed load the program asks to be ordered before
     // the rest of its thread (ADR 0052). It is the builtin `#ordered e`.
     if (at(K::Attr) && tok().text == "@ordered") {

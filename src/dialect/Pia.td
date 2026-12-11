@@ -584,6 +584,20 @@ def Pia_StoreOp : Pia_Op<"store", [MemoryEffects<[MemWrite]>]> {
   let hasVerifier = 1;
 }
 
+def Pia_MovedOp : Pia_Op<"moved", [MemoryEffects<[MemRead]>]> {
+  let summary = "whether a buffer's element was moved out of its slot";
+  let description = [{
+    `moved s.[i]` in a contract (#1227): an element of a buffer whose type
+    is `@linear` or has a drop but holds no slices leaves its slot when it
+    is read as a value (a store marked `pia.moved_out`), and a store of a
+    whole element (`pia.fills`) puts one back. The verifier keeps which
+    slots are empty; the op is spec-only and never reaches codegen.
+  }];
+  let arguments = (ins Pia_Buffer:$buffer, Index:$index);
+  let results = (outs I1:$result);
+  let assemblyFormat = "$buffer `[` $index `]` attr-dict `:` type($buffer)";
+}
+
 def Pia_ConstArrayOp : Pia_Op<"const_array", [Pure]> {
   let summary = "an array of constant integers, placed in read-only data";
   let description = [{
