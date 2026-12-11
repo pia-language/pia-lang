@@ -52,6 +52,13 @@ let meta operator ( & ) : prec 6.5 left = let (a) (b) => `( band $a $b )
    `reserve d n ?` first. *)
 let meta operator ( ~> ) : prec 1.5 left = let (a) (b) => `( move $a $b )
 
+(* `v |> f` passes the view v to the adaptor f, the last argument of its
+   call (ADR 0105, section 5): `m.[lo .. hi] |> filter p |> map g` is
+   `map g (filter p m.[lo .. hi])`. It binds looser than everything but
+   `~>`, `==>` and `<==>`, so a pipeline of set operators needs no
+   parentheses and its end may be moved with `~>`. *)
+let meta operator ( |> ) : prec 1.7 left = let (a) (b) => `( $b $a )
+
 (* The conjunction of a list of conditions, `true` when it is empty. *)
 let meta fold_and (xs : list) : expr =
   fold (let (acc) (x) => `( $acc && $x )) `( true ) xs

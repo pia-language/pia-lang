@@ -1983,10 +1983,11 @@ class Parser {
         expect(K::In, "'in'");
         {
           // Nothing in a loop's header is a match arm, so `|` is the
-          // operator there, as in `for x in a | b` (ADR 0105, section 4).
+          // operator there, as in `for x in a | b` (ADR 0105, section 4),
+          // and a pipeline `v |> filter p` (level 17) is walked whole.
           bool bitOr = bitOr_;
           bitOr_ = true;
-          n->add(binary(20));
+          n->add(binary(17));
           bitOr_ = bitOr;
         }
         // A `for` takes its attributes after its step, such as the

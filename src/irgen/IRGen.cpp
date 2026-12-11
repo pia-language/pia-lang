@@ -18348,11 +18348,127 @@ class Gen {
            f.ends_with(".move");
   }
 
+  // A pipeline stage of a walk's source, `filter p v` or `map g v` (`v |>
+  // filter p` in the prelude): its kind and function, or null for any
+  // other expression. `next` is set to the view it adapts.
+  struct Stage {
+    bool keep; // filter, else map
+    const Node *fn;
+  };
+  static std::optional<Stage> stageOf(const Node &n, const Node *&next) {
+    if (n.kind != NodeKind::Apply)
+      return std::nullopt;
+    // `filter p v`, or `(filter p) v` as the prelude's `$b $a` may build.
+    const Node *head = nullptr, *fn = nullptr;
+    if (n.kids.size() == 3) {
+      head = n.kids[0].get();
+      fn = n.kids[1].get();
+      next = n.kids[2].get();
+    } else if (n.kids.size() == 2 && n.kids[0]->kind == NodeKind::Apply &&
+               n.kids[0]->kids.size() == 2) {
+      head = n.kids[0]->kids[0].get();
+      fn = n.kids[0]->kids[1].get();
+      next = n.kids[1].get();
+    } else {
+      return std::nullopt;
+    }
+    if (head->kind != NodeKind::Name || !head->flags.empty())
+      return std::nullopt;
+    llvm::StringRef f = head->text;
+    if (f == "filter" || f == "Pia.Range.filter")
+      return Stage{true, fn};
+    if (f == "map" || f == "Pia.Range.map")
+      return Stage{false, fn};
+    return std::nullopt;
+  }
+
+  // `f x` as syntax: a lambda `let (y) => e` is applied by binding y to x
+  // in e, so the stage inlines into the walk; any other function is
+  // called.
+  syntax::NodePtr applyStage(const Node &f, const std::string &x,
+                             syntax::SourceLoc at) {
+    if (f.kind == NodeKind::Lambda && !f.kids.empty()) {
+      const Node *param = nullptr, *ret = nullptr;
+      size_t params = 0;
+      for (const syntax::NodePtr &k : f.kids) {
+        if (k->kind == NodeKind::LParam) {
+          param = k.get();
+          ++params;
+        } else if (k->kind == NodeKind::RetAnnot) {
+          ret = k.get();
+        } else if (k->kind == NodeKind::Contracts &&
+                   k.get() != f.kids.back().get()) {
+          // Inlined, a lambda's requires and ensures would be checked by
+          // nothing: name a function with them instead.
+          return nullptr;
+        }
+      }
+      if (params == 1 && param->kids.size() == 2 &&
+          param->kids[0]->kind == NodeKind::PVar) {
+        // `let y : t = x in body`, and `let #r : u = body in #r` for a
+        // result type, so the stage's value has the type it says.
+        auto bindAs = [&](const std::string &v, const Node &type,
+                          syntax::NodePtr value, syntax::NodePtr in) {
+          syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, v);
+          madeLets_.insert(let.get());
+          let->add(syntax::makeNode(NodeKind::Params, at));
+          if (type.kind == NodeKind::Annot) {
+            syntax::NodePtr r = syntax::makeNode(NodeKind::RetAnnot, at);
+            r->add(syntax::clone(type));
+            r->add(syntax::makeNode(NodeKind::Attrs, at));
+            let->add(std::move(r));
+          } else {
+            let->add(syntax::clone(type));
+          }
+          let->add(syntax::makeNode(NodeKind::Contracts, at));
+          let->add(std::move(value));
+          let->add(std::move(in));
+          return let;
+        };
+        syntax::NodePtr bodyExpr = syntax::clone(*f.kids.back());
+        if (ret) {
+          std::string r = x + "r";
+          bodyExpr = bindAs(r, *ret, std::move(bodyExpr),
+                            syntax::makeNode(NodeKind::Name, at, r));
+        }
+        return bindAs(param->kids[0]->text, *param->kids[1],
+                      syntax::makeNode(NodeKind::Name, at, x),
+                      std::move(bodyExpr));
+      }
+    }
+    syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+    c->add(syntax::clone(f));
+    c->add(syntax::makeNode(NodeKind::Name, at, x));
+    return c;
+  }
+
   R genWalk(const Node &n) {
     const Node &pattern = *n.kids[0];
     const Node *src = n.kids[1].get();
     const Node &annots = *n.kids[3];
     const Node &body = *n.kids[4];
+    // `v |> filter p |> map g` walks v, and each entry passes through the
+    // stages in order inside the loop: a filter skips the rest of the body
+    // when p says no, a map binds g's result for the next stage. A
+    // pipeline written where it is walked is one loop with no view value
+    // (ADR 0105, section 5, amended 2026-12-11).
+    std::vector<Stage> stages;
+    for (;;) {
+      const Node *next = nullptr;
+      std::optional<Stage> st = stageOf(*src, next);
+      if (!st)
+        break;
+      stages.push_back(*st);
+      src = next;
+    }
+    std::reverse(stages.begin(), stages.end());
+    for (const Stage &st : stages)
+      if (st.fn->kind == NodeKind::Lambda)
+        for (const syntax::NodePtr &k : st.fn->kids)
+          if (k->kind == NodeKind::Contracts && k != st.fn->kids.back())
+            return fail(*k, "a lambda in a pipeline is inlined into the "
+                            "walk, where its requires and ensures would be "
+                            "checked by nothing; name a function with them");
     // `m.[lo .. hi]` walks the keys from lo up to hi of an ordered
     // container: the same functions, with the bounds after m, each
     // evaluated once (ADR 0105, section 1).
@@ -18470,14 +18586,53 @@ class Gen {
       dec->add(call(fn("left")));
       loopAnnots->add(std::move(dec));
     }
-    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+    // The entry's name, bound to `item`, or with stages, to the last
+    // stage's value; each stage binds the name the next one reads.
+    std::string entry = stages.empty() ? pattern.text : cursor + "e0";
+    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, entry);
     madeLets_.insert(let.get());
     let->loc = pattern.loc;
     let->add(syntax::makeNode(NodeKind::Params, at));
     let->add(syntax::makeNode(NodeKind::None, at));
     let->add(syntax::makeNode(NodeKind::Contracts, at));
     let->add(call(fn("item")));
-    let->add(syntax::clone(body));
+    {
+      std::function<syntax::NodePtr(size_t, const std::string &)> through =
+          [&](size_t i, const std::string &x) -> syntax::NodePtr {
+        if (i == stages.size()) {
+          if (stages.empty())
+            return syntax::clone(body);
+          syntax::NodePtr last =
+              syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+          madeLets_.insert(last.get());
+          last->loc = pattern.loc;
+          last->add(syntax::makeNode(NodeKind::Params, at));
+          last->add(syntax::makeNode(NodeKind::None, at));
+          last->add(syntax::makeNode(NodeKind::Contracts, at));
+          last->add(name(x));
+          last->add(syntax::clone(body));
+          return last;
+        }
+        const Stage &st = stages[i];
+        if (st.keep) {
+          syntax::NodePtr cond = syntax::makeNode(NodeKind::If, at);
+          cond->add(applyStage(*st.fn, x, at));
+          cond->add(through(i + 1, x));
+          cond->add(syntax::makeNode(NodeKind::Unit, at));
+          return cond;
+        }
+        std::string y = cursor + "e" + std::to_string(i + 1);
+        syntax::NodePtr m = syntax::makeNode(NodeKind::LetIn, at, y);
+        madeLets_.insert(m.get());
+        m->add(syntax::makeNode(NodeKind::Params, at));
+        m->add(syntax::makeNode(NodeKind::None, at));
+        m->add(syntax::makeNode(NodeKind::Contracts, at));
+        m->add(applyStage(*st.fn, x, at));
+        m->add(through(i + 1, y));
+        return m;
+      };
+      let->add(through(0, entry));
+    }
     syntax::NodePtr step = syntax::makeNode(NodeKind::Assign, at);
     step->add(name(cursor));
     step->add(call(fn("advance")));

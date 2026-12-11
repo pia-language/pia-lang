@@ -4,7 +4,8 @@
    from a capacity of one,
    a key inserted twice, assigned, written through its spot and erased,
    walks over every entry and over key ranges closed and open, a set
-   built from a slice with a repeated key, and the set operators.
+   built from a slice with a repeated key, the set operators, and
+   pipelines of them.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
@@ -117,6 +118,21 @@ let walks (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.type
   for e in m.[..] invariant t <= 1000 do
     assert Pia.Mem.BtreeMap.holds_value m e.key e.value;
     t <- (if t < 700 then t + e.value else t)
+  done;
+  t
+
+(* A pipeline is walked where it is written: a key range, filtered, then
+   mapped, and a set operation filtered, each one loop. *)
+let pipelines (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (a : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (b : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : u32
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid a && Pia.Mem.BtreeMap.valid b
+= let t : mutable u32 = 0 in
+  for v in m.[10 .. 30] |> filter (let (e : Pia.Mem.Map.entry u16 u8) => e.value > 2) |> map (let (e : Pia.Mem.Map.entry u16 u8) => e.value) invariant t <= 1000 do
+    assert v > 2;
+    t <- (if t < 700 then t + v else t)
+  done;
+  for x in a & b |> filter (let (y : u16) => y % 2 = 0) invariant t <= 1000 do
+    assert x % 2 = 0 && Pia.Mem.BtreeMap.holds a x && Pia.Mem.BtreeMap.holds b x;
+    t <- (if t < 1000 then t + 1 else t)
   done;
   t
 

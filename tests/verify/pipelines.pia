@@ -1,0 +1,52 @@
+(* Pipelines walked where they are written (ADR 0105, section 5, amended
+   2026-12-11): `for x in v |> filter p |> map g` is one loop over v's
+   walk, each entry passing through the stages in order. A filter skips
+   the rest of the body when p says no, so the body knows p of the entry;
+   a map binds g's result, so the body knows what g's contract or body
+   says of it. A lambda stage is inlined; a named function is called.
+// RUN: piac --verify %s | FileCheck %s
+*)
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+
+let spec cursor (b : bag) (c : usize) : bool = c <= b.n
+let begin (b : bag) : usize ensures cursor b result = 0
+let more (b : bag) (c : usize) : bool requires cursor b c ensures result <==> c < b.n = c < b.n
+let item (b : bag) (c : usize) : u8 requires cursor b c && c < b.n ensures result = b.xs.[c] = b.xs.[c]
+let advance (b : bag) (c : usize) : usize requires cursor b c && c < b.n ensures cursor b result && result = c + 1 = c + 1
+let spec left (b : bag) (c : usize) : usize requires cursor b c = b.n - c
+
+(* Only the items above 100 reach the body. *)
+let big (b : bag) : u32
+= let t : mutable u32 = 0 in
+  for x in b |> filter (let (y : u8) => y > 100) invariant t <= 255 * 8 do
+    assert x > 100;
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+(* A map's result is what its lambda computes. *)
+let doubled (b : bag) : bool
+= let ok : mutable bool = true in
+  for x in b |> map (let (y : u8) : u32 => 2 * y) do
+    assert x <= 510 && x % 2 = 0;
+    ok <- ok && x <= 510
+  done;
+  ok
+
+let half (y : u8) : int{0..127} = y / 2
+let even (y : u8) : bool ensures result <==> y % 2 = 0 = y % 2 = 0
+
+(* Named stages are called, and their contracts carry the facts. Stages
+   run in the order written: filter, then map, then filter again. *)
+let chain (b : bag) : u32
+= let t : mutable u32 = 0 in
+  for x in b |> filter even |> map half |> filter (let (z : int{0..127}) => z > 10) invariant t <= 127 * 8 do
+    assert 10 < x && x <= 127;
+    t <- (if t < 127 * 7 then t + x else t)
+  done;
+  t
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
