@@ -222,6 +222,12 @@ SharedNames sharedNames(const Node &program) {
 // outlive the allocator, and `@linear`, so `drop_in` gives every block
 // back. `make_in` makes one, each requirement is forwarded to its box,
 // and `x.b` lends the box to anything else that takes one.
+// Appends each piece to `out` in turn.
+template <typename... Pieces>
+void append(std::string &out, const Pieces &...pieces) {
+  (out.append(pieces), ...);
+}
+
 std::string sharedSource(
     const std::string &boxType, const std::string &theory,
     const std::string &cref, const std::vector<std::string> *closed,
@@ -231,80 +237,83 @@ std::string sharedSource(
     const std::function<std::string(const Requirement &, const std::string &)>
         &requires) {
   const std::string held = "box_in_" + boxType.substr(4);
-  const std::string lease = conceptRef(sh.pool + ".Lease") + " a u64 r";
-  std::string src = "let " + held +
-                    " = let (a : type) (r : region) => type { b : " + boxType +
-                    "; h : " + sh.shared + ".box_in u64 a r } @linear\n\n";
-  const std::string makerArgs = " (c : inout mutable " + sh.shared +
-                                ".maker a u64 r) (g : " + sh.shared +
-                                ".giver a u64 r)";
+  std::string lease = conceptRef(sh.pool + ".Lease");
+  lease += " a u64 r";
+  const std::string freeBlock = conceptRef(sh.shared + ".free_block");
+  const std::string blockIn = conceptRef(sh.shared + ".block_in");
+  std::string src;
+  append(src, "let ", held,
+         " = let (a : type) (r : region) => type { b : ", boxType,
+         "; h : ", sh.shared, ".box_in u64 a r } @linear\n\n");
+  std::string makerArgs;
+  append(makerArgs, " (c : inout mutable ", sh.shared,
+         ".maker a u64 r) (g : ", sh.shared, ".giver a u64 r)");
   // Before the widened types are known, stand-ins: `make_in<t>`'s
   // instances say which types the module boxes in a shared allocator.
   if (!closed) {
-    src += "let make_in (t : type where " + cref +
-           " t) (r : region) (a : type "
-           "where " +
-           lease + ")" + makerArgs + " (v : t) : result (" + held + " a r) " +
-           sh.alloc + ".oom\n= Err OutOfMemory\n\n";
-    src += "let drop_in (r : region) (a : type where " + lease +
-           ") (x : moved " + held +
-           " a r) : unit\n= match x with | { b; h } "
-           "-> " +
-           conceptRef(sh.shared + ".free_block") + " h\n\n";
+    append(src, "let make_in (t : type where ", cref,
+           " t) (r : region) (a : type where ", lease, ")", makerArgs,
+           " (v : t) : result (", held, " a r) ", sh.alloc,
+           ".oom\n= Err OutOfMemory\n\n");
+    append(src, "let drop_in (r : region) (a : type where ", lease,
+           ") (x : moved ", held, " a r) : unit\n= match x with | { b; h } -> ",
+           freeBlock, " h\n\n");
   }
   for (const std::string &t : closed ? *closed : std::vector<std::string>{}) {
     const bool dropped = drops.count(t) != 0;
-    const std::string wordsOf = theory + "_words_" + t;
-    const std::string lay = theory + "_lay_" + t;
+    std::string wordsOf = theory, lay = theory, pack = theory, holdsT = theory;
+    append(wordsOf, "_words_", t);
+    append(lay, "_lay_", t);
+    append(pack, "_pack_", t);
+    append(holdsT, ".holds_", t);
     BoxOp g;
     g.kind = BoxOp::Give;
     g.lease = "pia$l$words";
     g.words = words;
     ops[wordsOf] = g;
-    BoxOp l = ops.at(theory + "_pack_" + t);
+    BoxOp l = ops.at(pack);
     l.lease = "pia$l$held";
     ops[lay] = l;
-    const std::string holdsT = theory + ".holds_" + t;
-    src += "let " + wordsOf + " (v : borrowed " + t +
-           ") : usize\n  ensures result >= 1\n= abort ()\n\n";
-    src += "let " + lay +
-           " (blk : borrowed [u64]) (v : " + (dropped ? "moved " : "") + t +
-           ") : " + boxType + "\n  requires len blk >= 1\n  ensures " + holdsT +
-           " result\n= abort ()\n\n";
-    src += "let make_in (r : region) (a : type where " + lease + ")" +
-           makerArgs + " (v : moved " + t + ") : result (" + held + " a r) " +
-           sh.alloc +
+    append(src, "let ", wordsOf, " (v : borrowed ", t,
+           ") : usize\n  ensures result >= 1\n= abort ()\n\n");
+    append(src, "let ", lay,
+           " (blk : borrowed [u64]) (v : ", dropped ? "moved " : "", t,
+           ") : ", boxType, "\n  requires len blk >= 1\n  ensures ", holdsT,
+           " result\n= abort ()\n\n");
+    append(src, "let make_in (r : region) (a : type where ", lease, ")",
+           makerArgs, " (v : moved ", t, ") : result (", held, " a r) ",
+           sh.alloc,
            ".oom\n  requires len c.s = 1 && len g.s = 1 && g.own = c.own"
            "\n  ensures len c.s = 1 && c.own = old c.own"
-           "\n  ensures (match result with | Ok x -> " +
-           holdsT + " x.b | Err _ -> true)\n= match " +
-           conceptRef(sh.shared + ".block_in") + " c g (" + wordsOf +
-           " v) with\n  | Err e -> Err e\n  | Ok h -> Ok { b = " + lay +
-           " h.l.slot v; h = h }\n\n";
+           "\n  ensures (match result with | Ok x -> ",
+           holdsT, " x.b | Err _ -> true)\n= match ", blockIn, " c g (",
+           wordsOf, " v) with\n  | Err e -> Err e\n  | Ok h -> Ok { b = ", lay,
+           " h.l.slot v; h = h }\n\n");
   }
   if (closed)
-    src += "let drop_in (r : region) (a : type where " + lease +
-           ") (x : moved " + held +
-           " a r) : unit\n= match x with | { b; h } "
-           "-> (drop b; " +
-           conceptRef(sh.shared + ".free_block") + " h)\n\n";
+    append(src, "let drop_in (r : region) (a : type where ", lease,
+           ") (x : moved ", held,
+           " a r) : unit\n= match x with | { b; h } -> (drop b; ", freeBlock,
+           " h)\n\n");
   // Each requirement, called on the box the `box_in` holds.
   for (const Requirement *q : callable) {
     std::string recv, ps, inner, outer;
     for (const Param &p : q->params) {
       if (p.receiver) {
         recv = p.name;
-        ps += " (" + p.name + " : borrowed " + held + " la_ lr_)";
+        append(ps, " (", p.name, " : borrowed ", held, " la_ lr_)");
+        append(inner, " ", p.name, ".b");
+        append(outer, " (", p.name, ".b)");
       } else {
-        ps += " (" + p.name + " : " + p.type + ")";
+        append(ps, " (", p.name, " : ", p.type, ")");
+        append(inner, " ", p.name);
+        append(outer, " ", p.name);
       }
-      inner += " " + (p.receiver ? p.name + ".b" : p.name);
-      outer += " " + (p.receiver ? "(" + p.name + ".b)" : p.name);
     }
-    src += "let " + q->name + " (la_ : type) (lr_ : region)" + ps + " : " +
-           q->result + requires(*q, recv) + "\n  requires " + theory +
-           ".full_box (" + recv + ".b)\n  ensures result = " + theory + "." +
-           q->name + "_of" + outer + "\n= " + q->name + inner + "\n\n";
+    append(src, "let ", q->name, " (la_ : type) (lr_ : region)", ps, " : ",
+           q->result, requires(*q, recv), "\n  requires ", theory,
+           ".full_box (", recv, ".b)\n  ensures result = ", theory, ".",
+           q->name, "_of", outer, "\n= ", q->name, inner, "\n\n");
   }
   return src;
 }
@@ -784,16 +793,16 @@ std::string erasedSource(const std::string &cname, const Node &concept,
              "\n     Ok ())\n  else Err Mismatch\n\n";
       // The where is written as the operator expands, since this source
       // is parsed after expansion.
-      src += "let consume (t : type where eq t " + t + ") (b : inout mutable " +
-             boxType + ") : result " + t +
-             " box_mismatch\n  ensures (match result with | Ok _ -> " +
-             emptied + " | Err _ -> " + unchanged + ")\n= if " + holds +
-             " b then\n    (let v = " + unpack + " b in\n     b <- " + empty +
-             " b;\n     Ok v)\n  else Err Mismatch\n\n";
+      append(src, "let consume (t : type where eq t ", t,
+             ") (b : inout mutable ", boxType, ") : result ", t,
+             " box_mismatch\n  ensures (match result with | Ok _ -> ", emptied,
+             " | Err _ -> ", unchanged, ")\n= if ", holds,
+             " b then\n    (let v = ", unpack, " b in\n     b <- ", empty,
+             " b;\n     Ok v)\n  else Err Mismatch\n\n");
       // Which type a box holds, read at run time: `is<t> b`.
-      src += "let is (t : type where eq t " + t + ") (b : " + lent +
-             ") : bool\n  ensures result = " + holdsT + " b\n= " + holds +
-             " b\n\n";
+      append(src, "let is (t : type where eq t ", t, ") (b : ", lent,
+             ") : bool\n  ensures result = ", holdsT, " b\n= ", holds,
+             " b\n\n");
     }
   }
   if (!shared.shared.empty())
@@ -1211,14 +1220,15 @@ void expandErasedBoxes(
         std::string states;
         const Node &ps = *d->second->kids[0];
         for (size_t i = 0; i + 1 < ps.kids.size(); ++i)
-          states += std::string(i ? ", " : "") + "'" + ps.kids[i]->text + "'";
-        diags.error(d->second->loc,
-                    "a box over '" + c + "' holds a '" + t +
-                        "', whose drop uses the module state " + states +
-                        ", but a box drops what it holds through its "
-                        "descriptor, where no state is passed (#1226); keep "
-                        "the drop off module state, or do not box a '" +
-                        t + "'");
+          append(states, i ? ", '" : "'", ps.kids[i]->text, "'");
+        std::string message;
+        append(message, "a box over '", c, "' holds a '", t,
+               "', whose drop uses the module state ", states,
+               ", but a box drops what it holds through its descriptor, "
+               "where no state is passed (#1226); keep the drop off module "
+               "state, or do not box a '",
+               t, "'");
+        diags.error(d->second->loc, message);
       }
     if (diags.hasErrors())
       return;
@@ -1248,9 +1258,10 @@ void expandErasedBoxes(
     syntax::Diagnostics local;
     NodePtr extra = syntax::parseProgram(src, local);
     if (local.hasErrors() || !extra) {
-      diags.error(cs.at(c)->loc, "the box over '" + c + "' could not be "
-                                 "made from this concept's requirements:\n" +
-                                 src);
+      std::string message;
+      append(message, "the box over '", c,
+             "' could not be made from this concept's requirements:\n", src);
+      diags.error(cs.at(c)->loc, message);
       return;
     }
     std::map<std::string, int> seen;
