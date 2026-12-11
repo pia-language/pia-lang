@@ -8282,6 +8282,32 @@ class Gen {
             sig.params[through[k]].keeps)
           forgetLoans(loc(n), rebind[k].b, rebound);
     }
+    // An `out` or `inout` buffer the call wrote in place is lent from other
+    // storage, as a `cast` view is from its bytes: the call wrote that
+    // storage too, exactly as `a.[i] <- v` through the loan does (#1252).
+    if (out && !contract_ && !ghost_)
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        if (!(sema::hasModifier(p.modifiers, "out") ||
+              sema::hasModifier(p.modifiers, "inout")) ||
+            !p.type || !mlir::isa<ArrayType, SliceType>(p.type))
+          continue;
+        const Node *a = args[i];
+        while (a->kind == NodeKind::Index && a->kids.size() > 1 &&
+               a->kids[1]->kind == NodeKind::Range)
+          a = a->kids[0].get();
+        if (a->kind != NodeKind::Name || !a->flags.empty())
+          continue;
+        BindingPtr b = lookup(a->text);
+        if (!b)
+          continue;
+        Type elem = elementType(b->type);
+        if (!elem)
+          continue;
+        if (!wroteThrough(*a, b, b->value, elem))
+          return std::nullopt;
+        forgetBorrowers(loc(n), b, elem);
+      }
     // A lambda passed for a borrowed reference that writes what it
     // captures stored its closure back: the captured variables are read
     // from it, any value of their types as far as the verifier knows.

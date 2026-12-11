@@ -68,6 +68,20 @@ let stale_bytes (b : inout mutable [u8]) : u32
 = let w : mutable [u32] = cast b in
   if len w = 2 then (w.[0] <- 7; b.[0] <- 1; let x = w.[0] in assert (x = 7); x) else 0
 
+(* A call that writes through the view writes the bytes too (#1252). *)
+let seven (x : inout mutable [u32]) : unit
+  requires len x = 2
+  ensures x.[0] = 7
+= x.[0] <- 7
+
+(* CHECK: cast.pia:[[@LINE+5]]:48: failed: the assertion holds
+*)
+let stale_call (b : inout mutable [u8]) : u8
+  requires len b = 8
+= let y = b.[0] in
+  let w : mutable [u32] = cast b in
+  if len w = 2 then (seven w; let x = b.[0] in assert (x = y); x) else 0
+
 (* CHECK: cast.pia:[[@LINE+4]]:19: failed: the slice is a whole number of 'u32' (4 bytes each)
 *)
 let ragged (b : inout mutable [u8]) : usize
@@ -76,7 +90,7 @@ let ragged (b : inout mutable [u8]) : usize
   len w
 
 (* CHECK-NOT: cast.pia:{{[0-9]+}}:{{[0-9]+}}: failed
-   CHECK: 3 failed
+   CHECK: 4 failed
 *)
 
 (* A cast to bools or a ranged integer fills the view with the type's
