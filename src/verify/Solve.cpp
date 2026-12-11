@@ -1708,10 +1708,15 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
         solve(job, options, out, js);
         return;
       }
+      // The entry records what the stage's linear check cost Z3; a cached
+      // goal counts it as a solved one does, so a run that found it in a
+      // cache another file filled reports the same cost (#1189).
       js.cached = true;
+      js.cachedCost += cost.rlimit;
+      js.cachedClauses += cost.clauses;
       out.proved = true;
       out.method = "presburger";
-      out.cost = 0;
+      out.cost = options.reportCost ? cost.rlimit : 0;
       out.axiomsUsed = fplPremises(q);
       return;
     }
