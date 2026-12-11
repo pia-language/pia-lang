@@ -4,7 +4,7 @@ Date: 2026-12-11
 
 Status: Accepted (2026-12-11, with Dean's answers below). Extends [ADR 0036](0036-library-theories.md), [ADR 0088](0088-theories-cross-module-boundaries.md) and [ADR 0102](0102-theories-and-models-are-checked-not-trusted.md). The design was reviewed as a visual document first: [A catalogue of reusable theories](https://claude.ai/artifact/Wycod6EeBU7wUWPmj8s4Vv), which holds the diagrams and the worked examples this ADR cites.
 
-Priority (Dean, 2026-12-11): low, behind the release being cut now. Its issues are labelled `release: later`.
+Priority (Dean, 2026-12-11): parked for the next minor release, behind the release being cut now. Its issues are labelled `release: next`.
 
 ## Context
 
@@ -106,7 +106,7 @@ A `Types` entry, for the soundness of a table of typing rules, follows once mode
 ## Checklist ([README](README.md#before-you-propose-an-adr))
 
 - **Strongest guarantee by default.** Entries enter `@modelled`. A result proved only outside Pia is trusted, listed in the trust report, and needs `trusting`. An engine's answer counts as checked only through the proved checker.
-- **No version numbers.** The work is `release: later`, behind the release being cut now.
+- **No version numbers.** The work is `release: next`, the next minor release, behind the release being cut now.
 - **Deferred steps.** The `Types` entry waits on recursive types in models; nothing ships under its name meanwhile. Engines (step 5) wait on ADR 0122's checker; until then an entry's goals go to the ladder and Z3 as today, and nothing claims to be checked. No shipped abstraction is weaker than its name.
 - **No workarounds in public APIs.** Composition is a language feature, not a convention of passing strings to metaprograms. `Pia.Graph`'s containers take their allocator once.
 - **Like-for-like benchmarks.** `Pia.Graph`'s benchmark frees what it allocates, does not presize, and reports build times.
@@ -135,4 +135,4 @@ Each step is one PR with tests, docs and skill changes. Steps 1 and 2 are indepe
 - **How theories compose** (Dean, 2026-12-09, decision card): theories take theories as parameters, over sharing clauses or metaprograms alone.
 - **Metaprograms** (Dean, 2026-12-10): theory-building metaprograms and their combinations are not disallowed; where they are the better way, they are used.
 - **How "least" is said** (Dean, 2026-12-09, decision card): `let inductive`, models by measure, invariant certificates for "never", over sending every such proof to Lean or allowing only finite carriers.
-- **Where it lives and what comes first** (Dean, 2026-12-11): `lib/Pia/Theory/`, first cut `Order`, `Graph` and `Automata`, each shipped with Pia code that refines it; `release: later`.
+- **Where it lives and what comes first** (Dean, 2026-12-11): `lib/Pia/Theory/`, first cut `Order`, `Graph` and `Automata`, each shipped with Pia code that refines it; parked for the next minor release, `release: next`.
