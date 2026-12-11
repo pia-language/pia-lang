@@ -21,6 +21,13 @@ What the model takes from Pia's checks:
   twice; nothing here is claimed about such leases.
 * `Heap.take` lends a block that was not live (`take`), and `Heap.give`
   needs the block live (`give`).
+* The default heaps (ADR 0120, section 7): each type's static starts with
+  one `permit`, `@linear @sealed`, and `Heap.start` spends it to make that
+  type's default heap (`home`). All of them have the owner `home`, below
+  every minted one, and a lease of t is given back only to a heap of t, so
+  a type's default heap is keyed here by its type, `homeKey ty`: a lease
+  of `homeKey ty` is a lease of type ty with owner `home`. `make` refuses
+  past 2^64 - 1 heaps, so minted owners stay above every home key.
 * SparseHash takes a lease apart into its memory and a tag (`stash`) and
   rebuilds it only as the argument of `give`, for a block its own books
   prove live (`regive`). That it rebuilds no block it still holds a lease
@@ -28,7 +35,11 @@ What the model takes from Pia's checks:
   the four modules `lease` is sealed to.
 
 `hold_sound`: in every world reachable from the empty one, a lease with a
-negative owner whose heap is open names a live block of that heap.
+negative owner whose heap is open names a live block of that heap. So
+does a lease of a default heap that is made, which is what
+`give_default` trusts; and before a type's default heap is made, no lease
+of it exists (`home_unmade`), which is why `give_default` may take that
+branch as unreachable.
 -/
 
 namespace Tokens
@@ -42,6 +53,20 @@ structure World where
   heaps : Int → Option (Nat → Bool)
   leases : Lease → Nat
   minted : Nat
+  /-- Whether type ty's static still holds its permit. -/
+  permits : Nat → Bool
+
+/-- The owner key of type ty's default heap: below every minted owner. -/
+def homeKey (ty : Nat) : Int := -36893488147419103232 - ty
+
+/-- An owner some heap was given: minted, or a type's default heap made. -/
+def Owned (m : Nat) (p : Nat → Bool) (o : Int) : Prop :=
+  (o < 0 ∧ -(m : Int) ≤ o) ∨ ∃ ty, o = homeKey ty ∧ p ty = false
+
+theorem owned_neg {m p o} (h : Owned m p o) : o < 0 := by
+  rcases h with h | ⟨ty, e, _⟩
+  · exact h.1
+  · subst e; simp [homeKey]; omega
 
 def add (f : Lease → Nat) (l : Lease) : Lease → Nat :=
   fun x => if x = l then f x + 1 else f x
@@ -56,13 +81,18 @@ def setHeap (h : Int → Option (Nat → Bool)) (o : Int) (v : Option (Nat → B
 def mark (s : Nat → Bool) (i : Nat) (b : Bool) : Nat → Bool :=
   fun j => if j = i then b else s j
 
-def empty : World := { heaps := fun _ => none, leases := fun _ => 0, minted := 0 }
+def empty : World :=
+  { heaps := fun _ => none, leases := fun _ => 0, minted := 0, permits := fun _ => true }
 
 inductive Step : World → World → Prop
-  /-- `Heap.make`: a new heap, owner `-1 - minted`. -/
-  | make (w : World) :
+  /-- `Heap.make`: a new heap, owner `-1 - minted`, refused past 2^64 - 1. -/
+  | make (w : World) : w.minted + 1 < 18446744073709551616 →
       Step w { w with heaps := setHeap w.heaps (-(w.minted : Int) - 1) (some fun _ => false),
                       minted := w.minted + 1 }
+  /-- `Heap.start`: type ty's permit is spent on its default heap. -/
+  | home (w : World) (ty : Nat) : w.permits ty = true →
+      Step w { w with heaps := setHeap w.heaps (homeKey ty) (some fun _ => false),
+                      permits := fun x => if x = ty then false else w.permits x }
   /-- `Heap.close`: the heap is gone; its owner is never made again. -/
   | close (w : World) (o : Int) : Step w { w with heaps := setHeap w.heaps o none }
   /-- `Heap.take`: a block that was not live becomes live, and its lease exists. -/
@@ -93,37 +123,84 @@ inductive Reach : World → Prop
 
 /-- What holds of every reachable world. -/
 structure Inv (w : World) : Prop where
-  /-- Open heaps have owners `make` has handed out. -/
-  heaps_minted : ∀ o, w.heaps o ≠ none → o < 0 ∧ -(w.minted : Int) ≤ o
-  /-- Leases with a negative owner have owners `make` has handed out. -/
-  leases_minted : ∀ l, 0 < w.leases l → l.owner < 0 → -(w.minted : Int) ≤ l.owner
+  bound : w.minted < 18446744073709551616
+  /-- Open heaps have owners some heap was given. -/
+  heaps_owned : ∀ o, w.heaps o ≠ none → Owned w.minted w.permits o
+  /-- So do leases with a negative owner. -/
+  leases_owned : ∀ l, 0 < w.leases l → l.owner < 0 → Owned w.minted w.permits l.owner
   /-- At most one lease of each block of a heap. -/
   one : ∀ l, l.owner < 0 → w.leases l ≤ 1
   /-- What `hold` says. -/
   live : ∀ l s, 0 < w.leases l → l.owner < 0 → w.heaps l.owner = some s → s l.i = true
 
 theorem inv_empty : Inv empty := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> intros <;> simp_all [empty]
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> intros <;> simp_all [empty]
+
+/-- A minted owner is no type's home key. -/
+theorem minted_not_home {m : Nat} {o : Int} (hb : m < 18446744073709551616)
+    (h : -(m : Int) ≤ o) (ty : Nat) : o ≠ homeKey ty := by
+  simp [homeKey]; omega
+
+/-- A new minted owner, -1 - m, was no one's yet. -/
+theorem fresh_minted {m p o} (hb : m + 1 < 18446744073709551616) (h : Owned m p o) :
+    o ≠ -(m : Int) - 1 := by
+  rcases h with h | ⟨ty, e, _⟩
+  · omega
+  · subst e; simp [homeKey]; omega
+
+/-- A type whose permit is unspent has a home key no one owns. -/
+theorem fresh_home {m p o ty} (hb : m < 18446744073709551616) (hp : p ty = true)
+    (h : Owned m p o) : o ≠ homeKey ty := by
+  rcases h with h | ⟨ty', e, hf⟩
+  · exact minted_not_home hb h.2 ty
+  · intro e'; subst e
+    have : ty' = ty := by simp [homeKey] at e'; omega
+    subst this; simp_all
+
+theorem owned_make {m p o} (h : Owned m p o) : Owned (m + 1) p o := by
+  rcases h with h | h
+  · left; constructor
+    · exact h.1
+    · have := h.2; push_cast; omega
+  · right; exact h
+
+theorem owned_home {m p o ty} (h : Owned m p o) :
+    Owned m (fun x => if x = ty then false else p x) o := by
+  rcases h with h | ⟨ty', e, hf⟩
+  · left; exact h
+  · right; refine ⟨ty', e, ?_⟩; by_cases q : ty' = ty <;> simp [q, hf]
 
 theorem inv_step (w w' : World) (h : Inv w) (st : Step w w') : Inv w' := by
-  obtain ⟨hm, lm, one, live⟩ := h
+  obtain ⟨hb, hm, lm, one, live⟩ := h
   cases st with
-  | make =>
-    refine ⟨?_, ?_, ?_, ?_⟩
+  | make hmb =>
+    refine ⟨hmb, ?_, ?_, one, ?_⟩
     · intro o ho
       simp only [setHeap] at ho
       by_cases e : o = -(w.minted : Int) - 1
-      · subst e; simp; omega
-      · simp [e] at ho; have := hm o ho; simp; omega
-    · intro l hl hn; have := lm l hl hn; simp; omega
-    · exact one
+      · subst e; left; constructor <;> push_cast <;> omega
+      · simp [e] at ho; exact owned_make (hm o ho)
+    · intro l hl hn; exact owned_make (lm l hl hn)
     · intro l s hl hn hs
       simp only [setHeap] at hs
       by_cases e : l.owner = -(w.minted : Int) - 1
-      · have := lm l hl hn; omega
+      · exact absurd e (fresh_minted hmb (lm l hl hn))
+      · simp [e] at hs; exact live l s hl hn hs
+  | home ty hp =>
+    refine ⟨hb, ?_, ?_, one, ?_⟩
+    · intro o ho
+      simp only [setHeap] at ho
+      by_cases e : o = homeKey ty
+      · subst e; right; exact ⟨ty, rfl, by simp⟩
+      · simp [e] at ho; exact owned_home (hm o ho)
+    · intro l hl hn; exact owned_home (lm l hl hn)
+    · intro l s hl hn hs
+      simp only [setHeap] at hs
+      by_cases e : l.owner = homeKey ty
+      · exact absurd e (fresh_home hb hp (lm l hl hn))
       · simp [e] at hs; exact live l s hl hn hs
   | close o =>
-    refine ⟨?_, lm, one, ?_⟩
+    refine ⟨hb, ?_, lm, one, ?_⟩
     · intro x hx
       simp only [setHeap] at hx
       by_cases e : x = o
@@ -135,8 +212,8 @@ theorem inv_step (w w' : World) (h : Inv w) (st : Step w w') : Inv w' := by
       · simp [e] at hs
       · simp [e] at hs; exact live l s hl hn hs
   | take o s i hs hi =>
-    have ho : o < 0 ∧ -(w.minted : Int) ≤ o := hm o (by simp [hs])
-    refine ⟨?_, ?_, ?_, ?_⟩
+    have ho : Owned w.minted w.permits o := hm o (by simp [hs])
+    refine ⟨hb, ?_, ?_, ?_, ?_⟩
     · intro x hx
       simp only [setHeap] at hx
       by_cases e : x = o
@@ -145,7 +222,7 @@ theorem inv_step (w w' : World) (h : Inv w) (st : Step w w') : Inv w' := by
     · intro l hl hn
       simp only [add] at hl
       by_cases e : l = ⟨o, i⟩
-      · subst e; exact ho.2
+      · subst e; exact ho
       · simp [e] at hl; exact lm l hl hn
     · intro l hn
       simp only [add]
@@ -174,7 +251,7 @@ theorem inv_step (w w' : World) (h : Inv w) (st : Step w w') : Inv w' := by
         simp [e] at hl
         exact live l t hl hn ht
   | give s g hg hs hi =>
-    refine ⟨?_, ?_, ?_, ?_⟩
+    refine ⟨hb, ?_, ?_, ?_, ?_⟩
     · intro x hx
       simp only [setHeap] at hx
       by_cases e : x = g.owner
@@ -204,7 +281,7 @@ theorem inv_step (w w' : World) (h : Inv w) (st : Step w w') : Inv w' := by
           · simp [ei]; exact live l s hl hn (by rw [eo]; exact hs)
         · simp [eo] at ht; exact live l t hl hn ht
   | lend l hp =>
-    refine ⟨hm, ?_, ?_, ?_⟩
+    refine ⟨hb, hm, ?_, ?_, ?_⟩
     · intro x hx hn
       simp only [add] at hx
       by_cases e : x = l
@@ -221,7 +298,7 @@ theorem inv_step (w w' : World) (h : Inv w) (st : Step w w') : Inv w' := by
       · subst e; omega
       · simp [e] at hx; exact live x t hx hn ht
   | back l hp hl =>
-    refine ⟨hm, ?_, ?_, ?_⟩
+    refine ⟨hb, hm, ?_, ?_, ?_⟩
     · intro x hx hn
       simp only [sub] at hx
       by_cases e : x = l
@@ -238,7 +315,7 @@ theorem inv_step (w w' : World) (h : Inv w) (st : Step w w') : Inv w' := by
       · subst e; omega
       · simp [e] at hx; exact live x t hx hn ht
   | stash l hl =>
-    refine ⟨hm, ?_, ?_, ?_⟩
+    refine ⟨hb, hm, ?_, ?_, ?_⟩
     · intro x hx hn
       simp only [sub] at hx
       by_cases e : x = l
@@ -255,7 +332,7 @@ theorem inv_step (w w' : World) (h : Inv w) (st : Step w w') : Inv w' := by
       · subst e; exact live x t hl hn ht
       · simp [e] at hx; exact live x t hx hn ht
   | regive s g h0 hs hi =>
-    refine ⟨?_, lm, one, ?_⟩
+    refine ⟨hb, ?_, lm, one, ?_⟩
     · intro x hx
       simp only [setHeap] at hx
       by_cases e : x = g.owner
@@ -281,8 +358,18 @@ theorem inv_reach (w : World) (r : Reach w) : Inv w := by
 theorem hold_sound (w : World) (r : Reach w) (l : Lease) (s : Nat → Bool)
     (hl : 0 < w.leases l) (hs : w.heaps l.owner = some s) : s l.i = true := by
   have i := inv_reach w r
-  have : l.owner < 0 := (i.heaps_minted l.owner (by simp [hs])).1
+  have : l.owner < 0 := owned_neg (i.heaps_owned l.owner (by simp [hs]))
   exact i.live l s hl this hs
+
+/-- `Pia.Mem.Heap.give_default`'s other branch: while type ty's static
+still holds its permit, no lease of its default heap exists. -/
+theorem home_unmade (w : World) (r : Reach w) (ty : Nat) (hp : w.permits ty = true)
+    (l : Lease) (e : l.owner = homeKey ty) : w.leases l = 0 := by
+  have i := inv_reach w r
+  have hn : l.owner < 0 := by rw [e]; simp [homeKey]; omega
+  rcases Nat.eq_zero_or_pos (w.leases l) with h0 | hl
+  · exact h0
+  · exact absurd e (fresh_home i.bound hp (i.leases_owned l hl hn))
 
 /-- Why pools and slabs stay out: two copies of one pool lend one block
 twice, so giving one lease back leaves the other naming a block that is
@@ -295,4 +382,5 @@ theorem copies_break : ∃ (l : Lease) (s : Nat → Bool), 2 ≤ (add (add (fun 
 end Tokens
 
 #print axioms Tokens.hold_sound
+#print axioms Tokens.home_unmade
 #print axioms Tokens.copies_break
