@@ -1060,6 +1060,18 @@ interface BtreePoolStore = sig
   let lemma rooms_hole : (s : [usize]) -> (H : usize) -> (j : usize) -> unit
     requires H <= len s && j < len s && s.[j] = 0 && (forall (i in 0 .. H). s.[i] <= 65)
     ensures rooms s H <= 64 * int H && (j < H ==> rooms s H + 1099511627776 <= 64 * int H)
+  (** Prep's census at j: a reservation (65) cleared to none, any other count kept, a new segment counted none; and j was not full. *)
+  let spec taken : (s0 : [usize]) -> (H0 : usize) -> (s : [usize]) -> (j : usize) -> bool @opaque
+  (** taken, from what it says. *)
+  let lemma taken_mk : (s0 : [usize]) -> (H0 : usize) -> (s : [usize]) -> (j : usize) -> unit
+    requires j < len s && (j < H0 ==> j < len s0)
+    requires s.[j] = (if j < H0 && s0.[j] <> 65 then s0.[j] else 0) && (j < H0 ==> s0.[j] <> 64 && s0.[j] <= 65)
+    ensures taken s0 H0 s j
+  (** What taken says. *)
+  let lemma taken_open : (s0 : [usize]) -> (H0 : usize) -> (s : [usize]) -> (j : usize) -> unit
+    requires taken s0 H0 s j
+    ensures j < len s && (j < H0 ==> j < len s0)
+    ensures s.[j] = (if j < H0 && s0.[j] <> 65 then s0.[j] else 0) && (j < H0 ==> s0.[j] <> 64 && s0.[j] <= 65)
   (** An allocation's census: count j taken up by one (from a reservation, a hole or a new segment H0, to one), every other the same; the room falls by one at most, and by exactly one when j was neither a hole nor new. *)
   let lemma rooms_take : (s0 : [usize]) -> (s : [usize]) -> (H0 : usize) -> (H : usize) -> (j : usize) -> unit
     requires H0 <= len s0 && H <= len s && ((j < H0 && H = H0) || (j = H0 && H = H0 + 1))
@@ -1146,7 +1158,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok j -> (forall (i in 0 .. j). lf.segn.slot.[i] = 64) | Err _ -> true)
     ensures (match result with | Ok j -> j <= old lf.held && lf.held = (if j = old lf.held then j + 1 else old lf.held) && j < len lf.segn.slot && old lf.held <= len lf.segn.slot | Err _ -> true)
     ensures (match result with | Ok j -> (forall (i in 0 .. old lf.held). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i])) | Err _ -> true)
-    ensures (match result with | Ok j -> lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0) && (j < old lf.held ==> old (lf.segn.slot.[j]) <> 64 && old (lf.segn.slot.[j]) <= 65) | Err _ -> true)
+    ensures (match result with | Ok j -> taken (old lf.segn.slot) (old lf.held) lf.segn.slot j | Err _ -> true)
     ensures old (rooms lf.segn.slot lf.held) >= 1 ==> (match result with | Ok j -> j < old lf.held && old (lf.segn.slot.[j]) <> 0 | Err _ -> false)
     ensures (match result with | Ok j -> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> true)
   (** Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
@@ -1213,7 +1225,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok j -> (forall (i in 0 .. j). nd.segn.slot.[i] = 64) | Err _ -> true)
     ensures (match result with | Ok j -> j <= old nd.held && nd.held = (if j = old nd.held then j + 1 else old nd.held) && j < len nd.segn.slot && old nd.held <= len nd.segn.slot | Err _ -> true)
     ensures (match result with | Ok j -> (forall (i in 0 .. old nd.held). i = j || nd.segn.slot.[i] = old (nd.segn.slot.[i])) | Err _ -> true)
-    ensures (match result with | Ok j -> nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0) && (j < old nd.held ==> old (nd.segn.slot.[j]) <> 64 && old (nd.segn.slot.[j]) <= 65) | Err _ -> true)
+    ensures (match result with | Ok j -> taken (old nd.segn.slot) (old nd.held) nd.segn.slot j | Err _ -> true)
     ensures old (rooms nd.segn.slot nd.held) >= 1 ==> (match result with | Ok j -> j < old nd.held && old (nd.segn.slot.[j]) <> 0 | Err _ -> false)
     ensures (match result with | Ok j -> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j | Err _ -> true)
   (** Marks the first free node of segment j live and counts it: the second half of alloc_inner. *)
@@ -3625,6 +3637,27 @@ let lemma rooms_hole (s : [usize]) (H : usize) (j : usize) : unit
     assert (rmv s.[H - 1] <= 64);
     assert (j = H - 1 ==> rmv s.[H - 1] = 0 - 1099511627776))
 
+(* Prep's census at j. Opaque: as a plain postcondition it times out. *)
+let spec taken (s0 : [usize]) (H0 : usize) (s : [usize]) (j : usize) : bool @opaque =
+  j < len s && (j < H0 ==> j < len s0)
+  && s.[j] = (if j < H0 && s0.[j] <> 65 then s0.[j] else 0) && (j < H0 ==> s0.[j] <> 64 && s0.[j] <= 65)
+
+(* taken, from what it says. *)
+let lemma taken_mk (s0 : [usize]) (H0 : usize) (s : [usize]) (j : usize) : unit
+  requires j < len s && (j < H0 ==> j < len s0)
+  requires s.[j] = (if j < H0 && s0.[j] <> 65 then s0.[j] else 0) && (j < H0 ==> s0.[j] <> 64 && s0.[j] <= 65)
+  ensures taken s0 H0 s j
+  with taken
+= ()
+
+(* What taken says. *)
+let lemma taken_open (s0 : [usize]) (H0 : usize) (s : [usize]) (j : usize) : unit
+  requires taken s0 H0 s j
+  ensures j < len s && (j < H0 ==> j < len s0)
+  ensures s.[j] = (if j < H0 && s0.[j] <> 65 then s0.[j] else 0) && (j < H0 ==> s0.[j] <> 64 && s0.[j] <= 65)
+  with taken
+= ()
+
 (* An allocation's census: the room falls by one at most, and by exactly
    one when j was neither a hole nor new. *)
 let lemma rooms_take (s0 : [usize]) (s : [usize]) (H0 : usize) (H : usize) (j : usize) : unit
@@ -3805,7 +3838,7 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   ensures (match result with | Ok j -> (forall (i in 0 .. j). lf.segn.slot.[i] = 64) | Err _ -> true)
   ensures (match result with | Ok j -> j <= old lf.held && lf.held = (if j = old lf.held then j + 1 else old lf.held) && j < len lf.segn.slot && old lf.held <= len lf.segn.slot | Err _ -> true)
   ensures (match result with | Ok j -> (forall (i in 0 .. old lf.held). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i])) | Err _ -> true)
-  ensures (match result with | Ok j -> lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0) && (j < old lf.held ==> old (lf.segn.slot.[j]) <> 64 && old (lf.segn.slot.[j]) <= 65) | Err _ -> true)
+  ensures (match result with | Ok j -> taken (old lf.segn.slot) (old lf.held) lf.segn.slot j | Err _ -> true)
   ensures old (rooms lf.segn.slot lf.held) >= 1 ==> (match result with | Ok j -> j < old lf.held && old (lf.segn.slot.[j]) <> 0 | Err _ -> false)
   ensures (match result with | Ok j -> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> true)
 =   moves_here (blocks km) tk.tg 1 3;
@@ -3839,7 +3872,8 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
       cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
   lfol_set (old lf) 8388608 lf j j;
       assert (Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
-      assert (lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0));
+      assert (lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0) && (j < old lf.held ==> old (lf.segn.slot.[j]) <> 64 && old (lf.segn.slot.[j]) <= 65));
+      taken_mk (old lf.segn.slot) (old lf.held) lf.segn.slot j;
       Ok j)
     else (
       seg_zero lf.llive.v j;
@@ -3857,7 +3891,8 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
         cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
   lfol_set (old lf) 8388608 lf j j;
         assert (Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
-        assert (lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0));
+        assert (lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0) && (j < old lf.held ==> old (lf.segn.slot.[j]) <> 64 && old (lf.segn.slot.[j]) <= 65));
+        taken_mk (old lf.segn.slot) (old lf.held) lf.segn.slot j;
         Ok j)))
 
 (* Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
@@ -3972,7 +4007,7 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
   ensures (match result with | Ok j -> (forall (i in 0 .. j). nd.segn.slot.[i] = 64) | Err _ -> true)
   ensures (match result with | Ok j -> j <= old nd.held && nd.held = (if j = old nd.held then j + 1 else old nd.held) && j < len nd.segn.slot && old nd.held <= len nd.segn.slot | Err _ -> true)
   ensures (match result with | Ok j -> (forall (i in 0 .. old nd.held). i = j || nd.segn.slot.[i] = old (nd.segn.slot.[i])) | Err _ -> true)
-  ensures (match result with | Ok j -> nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0) && (j < old nd.held ==> old (nd.segn.slot.[j]) <> 64 && old (nd.segn.slot.[j]) <= 65) | Err _ -> true)
+  ensures (match result with | Ok j -> taken (old nd.segn.slot) (old nd.held) nd.segn.slot j | Err _ -> true)
   ensures old (rooms nd.segn.slot nd.held) >= 1 ==> (match result with | Ok j -> j < old nd.held && old (nd.segn.slot.[j]) <> 0 | Err _ -> false)
   ensures (match result with | Ok j -> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j | Err _ -> true)
 =   moves_here (blocks km) tk.tg 4 6;
@@ -4005,7 +4040,8 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
       cnt_upd (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
   nfol_set (old nd) 8388608 nd j j;
       assert (Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j);
-      assert (nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0));
+      assert (nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0) && (j < old nd.held ==> old (nd.segn.slot.[j]) <> 64 && old (nd.segn.slot.[j]) <= 65));
+      taken_mk (old nd.segn.slot) (old nd.held) nd.segn.slot j;
       Ok j)
     else (
       seg_zero nd.ilive.v j;
@@ -4023,7 +4059,8 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
         cnt_upd (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
   nfol_set (old nd) 8388608 nd j j;
         assert (Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j);
-        assert (nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0));
+        assert (nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0) && (j < old nd.held ==> old (nd.segn.slot.[j]) <> 64 && old (nd.segn.slot.[j]) <= 65));
+        taken_mk (old nd.segn.slot) (old nd.held) nd.segn.slot j;
         Ok j)))
 
 (* Marks the first free node of segment j live and counts it: the second half of alloc_inner. *)
@@ -4403,6 +4440,7 @@ let alloc_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
     match prep_leaf p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm with
     | Err e -> Err e
     | Ok j -> (
+      taken_open (old p.lf.segn.slot) (old p.lf.held) p.lf.segn.slot j;
       let n = mark_leaf p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm j in
       rooms_take (old p.lf.segn.slot) p.lf.segn.slot (old p.lf.held) p.lf.held j;
       Ok n) in
@@ -4491,6 +4529,7 @@ let alloc_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k
     match prep_inner p.nd p.tk p.tu p.tz p.tb km um zm bm with
     | Err e -> Err e
     | Ok j -> (
+      taken_open (old p.nd.segn.slot) (old p.nd.held) p.nd.segn.slot j;
       let n = mark_inner p.nd p.tk p.tu p.tz p.tb km um zm bm j in
       rooms_take (old p.nd.segn.slot) p.nd.segn.slot (old p.nd.held) p.nd.held j;
       Ok n) in
