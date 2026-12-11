@@ -8,6 +8,17 @@
 let held = type { fd : i32; len : usize } @linear
 let text = type | Inline of u8 | Held of held @linear
 
+(* A view of what a borrowed payload holds is lent from the matched value,
+   so it may leave the arm and the function. *)
+let line = let (r : region) => type { bytes : borrowed(r) [u8]; n : usize } @linear
+let rope = let (r : region) => type | Short of line r | Long of line r @linear
+
+let view (r : region) (x : borrowed rope r) : borrowed(x) [u8]
+  ensures (match x with | Short _ -> len result = 0 | Long l -> len result = len l.bytes)
+= match x with
+  | Short l -> l.bytes.[0 .. 0]
+  | Long l -> l.bytes
+
 let length (x : borrowed text) : usize
   ensures (match x with | Inline i -> result = i | Held h -> result = h.len)
 = match x with
@@ -28,5 +39,5 @@ let same (x : moved text) : bool
   free x;
   n = m
 
-(* CHECK: 2 proved, 0 failed
+(* CHECK: 4 proved, 0 failed
 *)

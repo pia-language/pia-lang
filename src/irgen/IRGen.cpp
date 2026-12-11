@@ -5577,7 +5577,7 @@ class Gen {
                                "'moved'");
         catchAll = true;
         if (pat.text != "_") a.bind = pat.text;
-        else if (a.as.empty())
+        else if (a.as.empty() && !borrowedSource && !contract_ && !ghost_)
           for (const sema::Ctor *c : ctors)
             if (!covered.count(c->name) && c->payload && isLinear(c->payload))
               return fail(pat, "this arm drops the @linear payload of '" +
@@ -5633,7 +5633,10 @@ class Gen {
             return fail(sub, "only a name, '_' or a variant's only "
                              "constructor can match a payload for now");
           if (!only && sub.text != "_") a.bind = sub.text;
-          if (!only && sub.text == "_" && a.as.empty() && isLinear(c->payload))
+          // A borrowed scrutinee, or one a contract reads, gives up
+          // nothing, so '_' drops nothing either (#1279).
+          if (!only && sub.text == "_" && a.as.empty() &&
+              isLinear(c->payload) && !borrowedSource && !contract_ && !ghost_)
             return fail(sub, "'_' drops this @linear payload; bind it with a "
                              "name and consume it");
         }
@@ -17895,6 +17898,13 @@ class Gen {
         !b->isParam && !b->isMutable && !b->lenders.empty() &&
         llvm::all_of(b->lenders,
                      [](const BindingPtr &x) { return x && x->region; })) {
+      out.erase(std::remove(out.begin(), out.end(), b), out.end());
+      addLenders(out, b->lenders);
+    }
+    // A payload a match binds out of a value this function only borrows
+    // owns nothing (#1241, #1279): what is borrowed from it is borrowed
+    // from what the matched value is, so a view of it may leave the arm.
+    if (llvm::is_contained(out, b) && b->borrowedPart && !b->lenders.empty()) {
       out.erase(std::remove(out.begin(), out.end(), b), out.end());
       addLenders(out, b->lenders);
     }
