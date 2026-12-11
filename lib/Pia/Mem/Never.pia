@@ -40,6 +40,7 @@ interface Nevers = sig
     requires false
     costs calls <= 0
     costs iterations <= 0
+    decreases 0
   (** Never called: no block of it is live. *)
   let give : (t : type) -> (r : region) -> (@keeps m : inout mutable never t r) -> (b : moved Pia.Mem.Pool.lease t r) -> unit
     requires ready m && b.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b.i
@@ -91,6 +92,7 @@ let take (t : type) (r : region) (m : inout mutable never t r) (n : usize) : res
 
 (* A lease that cannot exist: no block of a never is live. *)
 let rec sink (t : type) (r : region) (b : moved Pia.Mem.Pool.lease t r) : unit
+  decreases 0
 = sink b
 
 let give (t : type) (r : region) (@keeps m : inout mutable never t r) (b : moved Pia.Mem.Pool.lease t r) : unit
