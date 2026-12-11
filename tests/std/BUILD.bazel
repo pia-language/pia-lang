@@ -1610,6 +1610,30 @@ sh_test(
 )
 
 pia_binary(
+    name = "shared_run",
+    src = "Inputs/shared_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:shared",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "shared_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :shared_run)"],
+    data = [":shared_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
     name = "segments_run",
     src = "Inputs/segments_run.pia",
     target_compatible_with = PIA_TARGETS,

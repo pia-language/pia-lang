@@ -104,5 +104,5 @@ let liveness (r : region) (a : moved Pia.Mem.Heap.typed bool r) : result bool Pi
       Ok true
 
 (* CHECK-NOT: failed
-// CHECK: 311 proved, 0 failed, 0 skipped
+// CHECK: 314 proved, 0 failed, 0 skipped
 *)

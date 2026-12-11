@@ -98,7 +98,7 @@ void find(const Rule &rule, const Node &program, std::string_view src,
 
 Rule heapMakesOwner() {
   return {"heap-makes-owner",
-          "0.1.0+1135",
+          "0.1.0+1146",
           "Pia.Mem.Heap's `make` picks the heap's owner itself, so it takes "
           "no id argument",
           "ADR 0120",

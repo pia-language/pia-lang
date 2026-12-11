@@ -181,6 +181,21 @@ pia_library(
     ],
 )
 
+# One heap shared by many boxes (ADR 0120, step 9): a maker that takes, a
+# giver per box, and box_in, proved through Pia.Mem.Pool.Lease's hold.
+# tests/std/shared.pia checks its goals; tests/std:shared_run_test runs a
+# request that boxes on a heap of its own and hands the heap back.
+pia_library(
+    name = "shared",
+    src = "Shared.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
+    ],
+)
+
 # The entry store under the node maps and sets (ADR 0092, amendment of
 # 2026-12-08, #1075): entries by id on segments of 2^bits, each given back
 # to its allocators when an erase empties it. tests/std/nodes.pia checks

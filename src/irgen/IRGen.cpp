@@ -14382,9 +14382,12 @@ class Gen {
     if (!rt)
       return false;
     // An imported type is named through its module, `Pia.Mem.Box.box`.
+    // An imported generic body is that module's own code, so its
+    // records count as declared here (as for @sealed).
+    const std::string &here = adlModule_.empty() ? moduleName_ : adlModule_;
     llvm::StringRef name = llvm::StringRef(rt.getName()).split('<').first;
-    if (!moduleName_.empty())
-      name.consume_front(moduleName_ + ".");
+    if (!here.empty())
+      name.consume_front(here + ".");
     return !name.contains('.');
   }
 

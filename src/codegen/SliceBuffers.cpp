@@ -159,6 +159,44 @@ struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
   }
 };
 
+// A local array of slices, such as a cell holding an allocator: zeroed
+// addresses and zeroed lengths, so every element is empty, as the
+// verifier models it.
+struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(RegionOp op, OneToNOpAdaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!heldSlice(op.getType()))
+      return mlir::failure();
+    Type t = indexBuffer(op.getType());
+    llvm::SmallVector<Value> both{make<RegionOp>(rw, op.getLoc(), t),
+                                  make<RegionOp>(rw, op.getLoc(), t)};
+    llvm::SmallVector<llvm::SmallVector<Value>> results;
+    results.push_back(std::move(both));
+    rw.replaceOpWithMultiple(op, std::move(results));
+    return mlir::success();
+  }
+};
+
+// Copying an array of slices copies their addresses and their lengths.
+struct CopyLowering : mlir::OpConversionPattern<CopyOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(CopyOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!heldSlice(op.getSrc().getType()))
+      return mlir::failure();
+    auto src = adaptor.getSrc(), dst = adaptor.getDst();
+    if (src.size() != 2 || dst.size() != 2)
+      return mlir::failure();
+    for (unsigned i = 0; i < 2; ++i)
+      make<CopyOp>(rw, op.getLoc(), src[i], dst[i]);
+    rw.eraseOp(op);
+    return mlir::success();
+  }
+};
+
 // An erased buffer of slices, such as a spec field's in a directory of
 // leases of records (ADR 0116): erased addresses and erased lengths.
 struct ErasedLowering : mlir::OpConversionPattern<ErasedOp> {
@@ -276,8 +314,8 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
   });
   mlir::RewritePatternSet patterns(ctx);
   patterns.add<LoadLowering, StoreLowering, LenLowering, SliceLowering,
-               EmptyLowering, ErasedLowering, ViewLowering, AddressLowering>(
-      types, ctx);
+               EmptyLowering, ErasedLowering, ViewLowering, AddressLowering,
+               RegionLowering, CopyLowering>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);

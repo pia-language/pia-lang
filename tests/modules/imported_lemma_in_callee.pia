@@ -1,9 +1,17 @@
-(* A call of an imported lemma has no effect a caller could see: codegen
-   erases it, as it does a local lemma's (#1201). So a function whose body
-   calls one, here after a loop, is still deterministic, and a caller's
-   loop condition that calls it is rebuilt from its value.
+(* A function whose body calls an imported lemma, here after a loop, is
+   not a term a caller can rebuild (#1201): a caller's loop condition that
+   calls it is walked again after the loop, so the call's postcondition
+   holds of the value that ended the loop.
+
+   Nor is the call made an application of an uninterpreted function over
+   its arguments, which over a record of buffers cost far more than it
+   gave (#1223): no goal declares `spec.has` or `spec.find`.
 // RUN: piac --emit=interface -o %t %S/Inputs/sums.pia
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=goals --no-lint --iface-path=%t -o %t/goals %s
+// RUN: cat %t/goals/*.goal | FileCheck --check-prefix=GOALS %s
+// GOALS-NOT: spec.has
+// GOALS-NOT: spec.find
 *)
 import Calc.Sums.Facts as F
 
@@ -31,7 +39,7 @@ let has (t : type where Eq t) (xs : [t]) (x : t) : bool
 = find xs x < len xs
 
 (* Relies only on has's contract, two calls away from the lemma.
-// CHECK-DAG: ghost_import_pure.pia:[[@LINE+4]]:3: proved: the postcondition holds [generic]
+// CHECK-DAG: imported_lemma_in_callee.pia:[[@LINE+4]]:3: proved: the postcondition holds [generic]
 *)
 let seek (t : type where Eq t) (xs : [t]) (ys : [t]) (c : usize) : usize
   requires c <= len xs
