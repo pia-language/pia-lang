@@ -8081,7 +8081,7 @@ class Gen {
   // The slice a `cast` view was made from (genCast marks it `pia.within`:
   // it covers its source's bytes and no others); null for any other value.
   static Value castSource(Value v) {
-    auto view = v.getDefiningOp<ViewOp>();
+    auto view = v ? v.getDefiningOp<ViewOp>() : ViewOp();
     if (!view || !view->hasAttr("pia.within"))
       return {};
     auto from = view.getAddress().getDefiningOp<FromIndexOp>();
@@ -8705,7 +8705,8 @@ class Gen {
           if (Type e = elementType(v.getType()); !llvm::is_contained(elems, e))
             elems.push_back(e);
         bool ok = llvm::all_of(elems, [&](Type elem) {
-          return wroteThrough(*args[i], rb, self, elem);
+          return wroteThrough(*args[i], rb, self, elem,
+                              self.size() == 1 ? self[0] : Value());
         });
         // The field reads sliceLeaves made only to name the argument's
         // buffers are not code: left in, they would keep the record alive
@@ -15603,7 +15604,7 @@ class Gen {
         if (rb && !wroteThrough(obj, rb, buf->value, elem))
           return std::nullopt;
         if (rb)
-          forgetBorrowers(loc(n), rb, elem);
+          forgetBorrowers(loc(n), rb, elem, {}, nullptr, false, buf->value);
         return unit();
       }
       if (obj.kind != NodeKind::Name)
@@ -15660,7 +15661,7 @@ class Gen {
       addLenders(b->lenders, frameLenders(valueNode));
       if (!wroteThrough(obj, b, b->value, elem))
         return std::nullopt;
-      forgetBorrowers(loc(n), b, elem);
+      forgetBorrowers(loc(n), b, elem, {}, nullptr, false, b->value);
       return unit();
     }
     return fail(place, "only a name or an element can be assigned");
@@ -18027,7 +18028,7 @@ class Gen {
   }
 
   void forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
-                     llvm::ArrayRef<Value> except = {}) {
+                     llvm::ArrayRef<Value> except = {}, Value by = Value()) {
     if (!v || !t)
       return;
     if (auto st = mlir::dyn_cast<SliceType>(t)) {
@@ -18037,7 +18038,15 @@ class Gen {
       if (llvm::any_of(except,
                        [&](Value e) { return e && storageKey(e) == self; }))
         return;
-      auto h = create<contract::HavocOthersOp>(l, v, v, Value());
+      // The buffer written through, when it is a plain slice: a write
+      // through a cast view's face, or into bytes that have faces, says
+      // itself which bytes it wrote (ADR 0130).
+      Value through;
+      if (by)
+        if (auto bt = mlir::dyn_cast<SliceType>(by.getType()))
+          if (mlir::isa<IntType, mlir::FloatType>(bt.getElementType()))
+            through = by;
+      auto h = create<contract::HavocOthersOp>(l, v, v, through);
       h->setAttr("pia.lent", b_.getUnitAttr());
       return;
     }
@@ -18049,7 +18058,7 @@ class Gen {
       if (rt.isSpecField(j) || !holdsSlice(ft))
         continue;
       forgetBuffers(l, create<FieldOp>(l, ft, v, name).getResult(), ft, elem,
-                    except);
+                    except, by);
     }
   }
 
@@ -18122,12 +18131,21 @@ class Gen {
   // of a borrower of a plain slice, which may view it as another type
   // (`cast`, ADR 0100). Before this, a read through the loan could prove
   // the value it held before the write.
-  void forgetBorrowers(Location l, const BindingPtr &lender, Type elem) {
+  //
+  // `skip`, a borrower that did the writing, and the storage `except` it
+  // writes keep what they know: wroteThrough forgets the rest of its
+  // lenders' loans.
+  void forgetBorrowers(Location l, const BindingPtr &lender, Type elem,
+                       llvm::ArrayRef<Value> except = {},
+                       Binding *skip = nullptr, bool castsOnly = false,
+                       Value by = Value()) {
     if (contract_ || ghost_ || !lender)
       return;
     bool bytes = mlir::isa<SliceType>(lender->type);
     std::vector<BindingPtr> work = {lender};
     std::set<Binding *> seen = {lender.get()};
+    if (skip)
+      seen.insert(skip);
     while (!work.empty()) {
       BindingPtr from = work.back();
       work.pop_back();
@@ -18138,7 +18156,10 @@ class Gen {
             continue;
           seen.insert(x.get());
           work.push_back(x);
-          forgetBuffers(l, x->value, x->type, bytes ? Type() : elem);
+          if (castsOnly && !castSource(bufferOf(x->value)))
+            continue;
+          forgetBuffers(l, x->value, x->type, bytes ? Type() : elem, except,
+                        by);
         }
     }
   }
@@ -18152,13 +18173,13 @@ class Gen {
   bool wroteThrough(const Node &at, const BindingPtr &b, Value buffer,
                     Type elem) {
     Value self = fieldSource(bufferOf(buffer));
-    return wroteThrough(at, b, llvm::ArrayRef<Value>(self), elem);
+    return wroteThrough(at, b, llvm::ArrayRef<Value>(self), elem, buffer);
   }
 
   // The same, for a write of every buffer in `written` (their storage, as
   // fieldSource(bufferOf(.)) gives it); a null `elem` is any element type.
   bool wroteThrough(const Node &at, const BindingPtr &b,
-                    llvm::ArrayRef<Value> self, Type elem) {
+                    llvm::ArrayRef<Value> self, Type elem, Value by = Value()) {
     if (!b || contract_ || ghost_ || b->lenders.empty())
       return true;
     std::vector<BindingPtr> work(b->lenders.begin(), b->lenders.end());
@@ -18183,7 +18204,15 @@ class Gen {
       // A plain slice may be viewed as another type (`cast`), so all of
       // it is forgotten, not only buffers of the written element type.
       forgetBuffers(loc(at), x->value, x->type,
-                    mlir::isa<SliceType>(x->type) ? Type() : elem, self);
+                    mlir::isa<SliceType>(x->type) ? Type() : elem, self, by);
+      // So did its other loans that view it as other elements: a cast
+      // view of the same bytes, or any loan when the write went through a
+      // cast (#1277). A plain loan beside a plain loan keeps what it knew,
+      // as two slices from one allocator do.
+      forgetBorrowers(
+          loc(at), x, elem, self, b.get(),
+          llvm::none_of(self, [](Value v) { return castSource(v) != Value(); }),
+          by);
     }
     return true;
   }
