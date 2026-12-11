@@ -57,6 +57,7 @@ exports_files([
     "Segments.pia",
     "Release.pia",
     "Rows.pia",
+    "OptRows.pia",
     "Slab.pia",
     "SparseHash.pia",
     "Vec.pia",
@@ -230,6 +231,25 @@ pia_library(
     ],
 )
 
+# Rows that may be absent (#1075): Pia.Mem.Rows inside an option, with a
+# view that stands for them either way, so the B+ tree's value rows can be
+# left out for a keys-only set. tests/std/opt_rows.pia checks its goals.
+pia_library(
+    name = "opt_rows",
+    src = "OptRows.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
 # One element per node on segments of 64 that never move, over a Freeing
 # allocator the caller passes in (#1075): the B+ tree's per-node fields
 # beside its rows in :rows, segment for segment. tests/std/cells.pia
@@ -258,6 +278,7 @@ pia_library(
         ":blocks",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -280,6 +301,7 @@ pia_library(
         ":btree_pools",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -305,6 +327,7 @@ pia_library(
         ":btree_split",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -331,6 +354,7 @@ pia_library(
         ":btree_split",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -360,6 +384,7 @@ pia_library(
         ":btree_split",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -390,6 +415,7 @@ pia_library(
         ":btree_split",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -422,6 +448,7 @@ pia_library(
         ":btree_split",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -457,6 +484,7 @@ pia_library(
         ":btree_split",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -487,6 +515,7 @@ pia_library(
         ":btree_walk",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -518,6 +547,7 @@ pia_library(
         ":btree_walk",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -557,6 +587,7 @@ pia_library(
         ":btree_walk",
         ":cells",
         ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",

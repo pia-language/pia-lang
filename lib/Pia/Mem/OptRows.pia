@@ -109,7 +109,11 @@ interface OptRowStore = sig
     ensures (match result.g with | Some x -> Pia.Mem.Rows.same_books (old g) x | None -> false)
   (** No rows, a view only. Proved at each instance, as Pia.Mem.Rows.make is, since it fills a view of a type parameter. *)
   let none : (t : type) -> (r : region) -> orows t r
-    ensures coupled result && some result = false && held result = 0 && dl result = 0
+    ensures len result.v = 4294967296 && (match result.g with | Some x -> false | None -> true)
+  (** What none's result is, from its fields: coupled, no rows, nothing held. *)
+  let lemma none_ok : (t : type) -> (r : region) -> (o : orows t r) -> unit
+    requires len o.v = 4294967296 && (match o.g with | Some x -> false | None -> true)
+    ensures coupled o && some o = false && held o = 0 && dl o = 0
 end
 
 (* Rows that may be absent, as a map without values keeps none: the rows
@@ -258,7 +262,14 @@ let shift_down_row (t : type) (r : region) (o : inout mutable orows t r) (l : us
 let of_rows (t : type) (r : region) (g : moved Pia.Mem.Rows.rows t r) : orows t r
 = { v = g.v; g = Some g }
 
-(* No rows, a view only. Proved at each instance, as Pia.Mem.Rows.make is, since it fills a view of a type parameter. *)
+(* No rows, a view only. Proved at each instance, as Pia.Mem.Rows.make is, since it fills a view of a type parameter.
+   It states only its fields, and none_ok turns them into coupled and the
+   rest: at a concrete type, a postcondition about `result` through a spec
+   function is neither proved nor usable (piac bug, see #1075's notes). *)
 let none (t : type) (r : region) : orows t r
 = let spec z : [t; 4294967296] = zeros in
   { g = None; v = z }
+
+(* What none's result is, from its fields. *)
+let lemma none_ok (t : type) (r : region) (o : orows t r) : unit
+= ()

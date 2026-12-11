@@ -1,0 +1,29 @@
+(* Pia.Mem.OptRows (#1075): Pia.Mem.Rows that may be absent, with a view
+   that stands for them either way, proved once for every element type
+   (none, which fills a ghost view with zeros, at each instance). The B+
+   tree's value rows are these, so a keys-only set keeps no values.
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/opt_rows.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OptRows.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.OptRows.OptRowStore.piai
+*)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: 89 proved, 0 failed, 0 skipped
+*)
+
+(* A read needs the rows; a write keeps the books whether or not they are
+   there.
+// IFACE: let get : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (e : usize) -> t
+// IFACE-SAME: requires coupled o && some o && present o (e / 512)
+// IFACE: let put : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (e : usize) -> (x : t) -> unit
+// IFACE-SAME: ensures coupled o && same_books (old o) o
+*)

@@ -11,6 +11,7 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OptRows.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Btree.pia
@@ -20,7 +21,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 416 proved, 0 failed, 0 skipped
+// CHECK: 441 proved, 0 failed, 0 skipped
 *)
 
 (* Kernels take the pools whole under their invariant, and say what a

@@ -6041,7 +6041,10 @@ let make (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va
         | Ok g ->
           Pia.Mem.Rows.owned_ready g vm;
           build a b (Pia.Mem.OptRows.of_rows g) km vm um zm bm (old (blocks km)) hk1 (old (blocks vm)) true)
-      else build a b Pia.Mem.OptRows.none<t = v> km vm um zm bm (old (blocks km)) hk1 (old (blocks vm)) false
+      else (
+        let o = Pia.Mem.OptRows.none<t = v> in
+        Pia.Mem.OptRows.none_ok o;
+        build a b o km vm um zm bm (old (blocks km)) hk1 (old (blocks vm)) false)
 
 (* Gives every block of the pools back to its allocator. *)
 let free (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : moved pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : unit

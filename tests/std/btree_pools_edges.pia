@@ -22,6 +22,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Release.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Map.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OptRows.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
@@ -37,6 +38,7 @@ import Pia.Mem.Heap.Heaps
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
 import Pia.Mem.Cells.CellStore
 import Pia.Mem.BtreePools.BtreePoolStore as B
 
@@ -114,7 +116,7 @@ let life (r : region) (a1 : moved Pia.Mem.Heap.typed u32 r) (a2 : moved Pia.Mem.
   let um : mutable Pia.Mem.Heap.typed u32 r = a3 in
   let zm : mutable Pia.Mem.Heap.typed usize r = a4 in
   let bm : mutable Pia.Mem.Heap.typed bool r = a5 in
-  match B.make<k = u32, v = u64> km vm um zm bm with
+  match B.make<k = u32, v = u64> km vm um zm bm true with
   | Err e -> (close_all km vm um zm bm; Err e)
   | Ok p0 ->
     let p : mutable B.pools u32 u64 r = p0 in
@@ -155,7 +157,7 @@ let life_reserved (r : region) (a1 : moved Pia.Mem.Heap.typed u32 r) (a2 : moved
   let um : mutable Pia.Mem.Heap.typed u32 r = a3 in
   let zm : mutable Pia.Mem.Heap.typed usize r = a4 in
   let bm : mutable Pia.Mem.Heap.typed bool r = a5 in
-  match B.make<k = u32, v = u64> km vm um zm bm with
+  match B.make<k = u32, v = u64> km vm um zm bm true with
   | Err e -> (close_all km vm um zm bm; Err e)
   | Ok p0 ->
     let p : mutable B.pools u32 u64 r = p0 in
@@ -165,5 +167,5 @@ let life_reserved (r : region) (a1 : moved Pia.Mem.Heap.typed u32 r) (a2 : moved
     res
 
 (* CHECK-NOT: failed
-// CHECK: 839 proved, 0 failed, 0 skipped
+// CHECK: 871 proved, 0 failed, 0 skipped
 *)
