@@ -5807,35 +5807,9 @@ public:
   // With `build` false it only says whether there is one: any non-null
   // value, with no term made for it.
   Value contractGuard(Operation *op, bool build = true) {
-    // A call ScalarizeRecords split into a result per field is needed
-    // where any field it gives is: under one of their guards (#1307).
-    if (op->getNumResults() > 1) {
-      Value any;
-      for (Value r : op->getResults()) {
-        if (r.use_empty())
-          continue;
-        Value g = guardOf(r, build);
-        if (!g)
-          return Value();
-        if (!build)
-          return g;
-        any = any ? orOf(any, g) : g;
-      }
-      return any;
-    }
-    if (op->getNumResults() != 1)
-      return Value();
-    return guardOf(op->getResult(0), build);
-  }
-
-  // contractGuard of one value: the conditions of the `&&` and `||`
-  // chain that it feeds, up to the contract.
-  Value guardOf(Value start, bool build) {
     Value acc;
-    for (Operation *cur = start.getDefiningOp(); cur->getNumResults() >= 1;) {
-      Value v = cur == start.getDefiningOp() ? start : cur->getResult(0);
-      if (cur != start.getDefiningOp() && cur->getNumResults() != 1)
-        break;
+    for (Operation *cur = op; cur->getNumResults() == 1;) {
+      Value v = cur->getResult(0);
       if (!v.hasOneUse()) break;
       Operation *u = *v.getUsers().begin();
       bool isOr = mlir::isa<mlir::arith::OrIOp>(u);
