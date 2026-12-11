@@ -88,6 +88,7 @@ filegroup(
         "//lib/Pia/Mem:hash_map",
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:never",
         "//lib/Pia/Mem:opt_rows",
         "//lib/Pia/Mem:capacity",
         "//lib/Pia/Mem:cells",

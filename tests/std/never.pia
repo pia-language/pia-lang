@@ -1,0 +1,24 @@
+(* Pia.Mem.Never (#1075): an allocator that never lends a block, a
+   Pia.Mem.Pool.Freeing instance whose take always fails. A keys-only
+   B+ tree set holds one for its value rows, which it never makes.
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/never.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Never.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.Never.Nevers.piai
+*)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: 17 proved, 0 failed, 0 skipped
+*)
+
+(* take never lends, and nothing it lends is live, so give is never called.
+// IFACE: let take :
+// IFACE-SAME: ensures (match result with | Ok b -> false | Err _ -> true)
+// IFACE: let give :
+// IFACE-SAME: requires ready m && b.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b.i
+*)

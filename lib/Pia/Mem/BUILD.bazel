@@ -42,6 +42,7 @@ exports_files([
     "Map.pia",
     "NodeHash.pia",
     "NodeSparse.pia",
+    "Never.pia",
     "Nodes.pia",
     "Pool.pia",
     "RbTree.pia",
@@ -228,6 +229,20 @@ pia_library(
         ":release",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+    ],
+)
+
+# An allocator that never lends a block (#1075): a Freeing instance whose
+# take always fails, for storage a container keeps none of, such as a
+# keys-only set's value rows. tests/std/never.pia checks its goals.
+pia_library(
+    name = "never",
+    src = "Never.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
     ],
 )
 

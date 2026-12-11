@@ -118,6 +118,12 @@ interface BtreeNodeMaps = sig
   let reclaim : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : moved btree_map k v ka va ua za ba r) -> borrowed(r) (ka, va, ua, za, ba)
     requires valid_core m
     ensures ready result.0 && ready result.1 && ready result.2 && ready result.3 && ready result.4
+  (** An empty map whose value rows are there when hv: pools with no segment yet, over the allocators it takes by move. A keys-only set is one with hv false. On OutOfMemory it ends them. *)
+  let make_with : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> (hv : bool) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+    requires ready km && ready vm && ready um && ready zm && ready bm
+    ensures (match result with
+             | Ok m -> valid_core m && has_vals m = hv && m.len = 0 && (forall (z : k). holds m z = false)
+             | Err _ -> true)
   (** An empty map: pools with no segment yet, over the allocators it takes by move. On OutOfMemory it ends them. *)
   let make : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready um && ready zm && ready bm
@@ -978,14 +984,14 @@ let reclaim (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : 
     Pia.Mem.BtreePools.free p a b u z c;
     (a, b, u, z, c)
 
-(* An empty map: pools with no segment yet, over the allocators it takes by move. On OutOfMemory it ends them. *)
-let make (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+(* An empty map whose value rows are there when hv: pools with no segment yet, over the allocators it takes by move. A keys-only set is one with hv false. On OutOfMemory it ends them. *)
+let make_with (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (hv : bool) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
 = let a : mutable ka = km in
   let b : mutable va = vm in
   let u : mutable ua = um in
   let z : mutable za = zm in
   let c : mutable ba = bm in
-  match Pia.Mem.BtreePools.make<k, v> a b u z c true with
+  match Pia.Mem.BtreePools.make<k, v> a b u z c hv with
   | Err e -> (close_map_allocators<k, v> a b u z c; Err e)
   | Ok p ->
     let m : btree_map k v ka va ua za ba r = { kalloc = a; valloc = b; ualloc = u; zalloc = z; balloc = c; p = p; rt = 0; lfy = true; some = false; len = 0 } in
@@ -993,6 +999,10 @@ let make (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : typ
     none_live m;
     valid_by m;
     Ok m
+
+(* An empty map: pools with no segment yet, over the allocators it takes by move. On OutOfMemory it ends them. *)
+let make (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+= make_with<k, v> km vm um zm bm true
 
 (* How many entries the map holds. *)
 let size (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) : usize
