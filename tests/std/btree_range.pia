@@ -1,5 +1,5 @@
-(* Pia.Mem.BtreeRange (ADR 0092, step 2, #661): the B+ tree's walk over
-   a key range, the keys from lo up to hi written in order, proved sorted
+(* Pia.Mem.BtreeRange (ADR 0092, step 2, #661): the theory of the B+ tree's
+   walk over a key range, the keys from lo up to hi written in order, proved sorted
    and complete once for every ordered key type.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_range.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
@@ -16,5 +16,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 153 proved, 0 failed, 0 skipped
+// CHECK: 45 proved, 0 failed, 0 skipped
 *)

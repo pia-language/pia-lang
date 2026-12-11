@@ -1,6 +1,6 @@
-(* Pia.Mem.Btree (ADR 0092, step 2, #661): the B+ tree's pools, its
-   invariant and its model, with the search kernels, proved once for every
-   ordered key type.
+(* Pia.Mem.Btree (ADR 0092, step 2, #661): the B+ tree's invariant and
+   its model over flat views of its pools, proved once for every ordered
+   key type.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
@@ -11,5 +11,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 671 proved, 0 failed, 0 skipped
+// CHECK: 481 proved, 0 failed, 0 skipped
 *)

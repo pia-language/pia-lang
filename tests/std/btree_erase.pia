@@ -1,5 +1,5 @@
-(* Pia.Mem.BtreeErase (ADR 0092, step 2, #661): taking a key out of the
-   leaf whose range holds it, proved once for every ordered key type.
+(* Pia.Mem.BtreeErase (ADR 0092, step 2, #661): the theory of taking a key
+   out of the leaf whose range holds it, proved once for every ordered key type.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_erase.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
@@ -16,5 +16,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 730 proved, 0 failed, 0 skipped
+// CHECK: 90 proved, 0 failed, 0 skipped
 *)

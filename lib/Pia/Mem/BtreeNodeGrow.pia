@@ -81,7 +81,7 @@ interface BtreeNodeGrows = sig
     ensures len x.llop.v = len x0.llop.v && (forall (e in 0 .. len x.llop.v). x.llop.v.[e] = x0.llop.v.[e])
     ensures len x.lhop.v = len x0.lhop.v && (forall (e in 0 .. len x.lhop.v). x.lhop.v.[e] = x0.lhop.v.[e])
     ensures len x.llive.v = len x0.llive.v && (forall (e in 0 .. len x.llive.v). x.llive.v.[e] = x0.llive.v.[e])
-  (** Node p gains separator s and child m at j + 1; only p's slots change: Pia.Mem.BtreeGrow.put_sep on the stores. *)
+  (** Node p gains separator s and child m at j + 1; only p's slots change. *)
   let put_sep : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (seps : inout mutable Pia.Mem.Rows.rows k r) -> (kids : inout mutable Pia.Mem.Rows.rows u32 r) -> (deg : inout mutable Pia.Mem.Cells.cells usize r) -> (p : usize) -> (j : usize) -> (s : k) -> (m : usize) -> unit
     requires Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.present seps (p / 64) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.present kids (p / 64) && Pia.Mem.Cells.coupled deg && Pia.Mem.Cells.present deg (p / 64)
     requires p < 536870912 && deg.v.[p] < 8 && j < deg.v.[p] && m < 536870912 && m <> p
@@ -105,7 +105,7 @@ interface BtreeNodeGrows = sig
     ensures forall (t in 0 .. 4). seps.v.[d * 8 + t] = old (seps.v.[c * 8 + 4 + t]) && kids.v.[d * 8 + t] = old (kids.v.[c * 8 + 4 + t])
     ensures forall (t in 0 .. len seps.v). (d * 8 <= t && t < d * 8 + 8) || seps.v.[t] = old (seps.v.[t])
     ensures forall (t in 0 .. len kids.v). (d * 8 <= t && t < d * 8 + 8) || kids.v.[t] = old (kids.v.[t])
-  (** p gains c's middle separator and child d at j + 1, d's slots take c's last four, and c and d have four children each; only p's and d's slots change: Pia.Mem.BtreeGrow.split_slots on the stores. *)
+  (** p gains c's middle separator and child d at j + 1, d's slots take c's last four, and c and d have four children each; only p's and d's slots change. *)
   let split_slots : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (seps : inout mutable Pia.Mem.Rows.rows k r) -> (kids : inout mutable Pia.Mem.Rows.rows u32 r) -> (deg : inout mutable Pia.Mem.Cells.cells usize r) -> (p : usize) -> (j : usize) -> (c : usize) -> (d : usize) -> unit
     requires Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.present seps (p / 64) && Pia.Mem.Rows.present seps (c / 64) && Pia.Mem.Rows.present seps (d / 64)
     requires Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.present kids (p / 64) && Pia.Mem.Rows.present kids (c / 64) && Pia.Mem.Rows.present kids (d / 64)
@@ -119,7 +119,7 @@ interface BtreeNodeGrows = sig
     ensures seps.v.[p * 8 + j + 1] = old (seps.v.[c * 8 + 4]) && kids.v.[p * 8 + j + 1] = d && kids.v.[p * 8 + j] = old (kids.v.[p * 8 + j])
     ensures Pia.Mem.BtreeGrow.upper4 (old seps.v) (old kids.v) seps.v kids.v c d && Pia.Mem.BtreeGrow.slots (old seps.v) (old kids.v) seps.v kids.v p d && Pia.Mem.BtreeGrow.degs (old deg.v) deg.v p c d
     ensures Pia.Mem.BtreeSplit.prefix (old seps.v) (old kids.v) seps.v kids.v p j && Pia.Mem.BtreeSplit.shifted (old seps.v) (old kids.v) seps.v kids.v p j (old (deg.v.[p]))
-  (** c's last four children name d as their parent, and d names p: Pia.Mem.BtreeGrow.reparent on the stores. *)
+  (** c's last four children name d as their parent, and d names p. *)
   let reparent : (r : region) -> (ht : borrowed Pia.Mem.Cells.cells usize r) -> (kids : borrowed Pia.Mem.Rows.rows u32 r) -> (ipar : inout mutable Pia.Mem.Cells.cells u32 r) -> (lpar : inout mutable Pia.Mem.Cells.cells u32 r) -> (c : usize) -> (d : usize) -> (p : usize) -> unit
     requires Pia.Mem.Cells.coupled ht && Pia.Mem.Cells.present ht (c / 64) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.present kids (c / 64)
     requires Pia.Mem.Cells.coupled ipar && Pia.Mem.Cells.present ipar (d / 64) && Pia.Mem.Cells.coupled lpar
@@ -130,7 +130,7 @@ interface BtreeNodeGrows = sig
     ensures Pia.Mem.Cells.coupled lpar && Pia.Mem.Cells.same_books (old lpar) lpar && (forall (h : usize). Pia.Mem.Cells.present lpar h = old (Pia.Mem.Cells.present lpar h))
     ensures ipar.v.[d] = p && (c = d || ipar.v.[c] = old (ipar.v.[c]))
     ensures Pia.Mem.BtreeGrow.moved4 kids.v ht.v ipar.v lpar.v c d && Pia.Mem.BtreeGrow.pars kids.v (old ipar.v) ipar.v c d && Pia.Mem.BtreeGrow.lpars kids.v (old lpar.v) lpar.v c d
-  (** d takes c's height and upper bound, and s for its lower bound; c's upper bound becomes s. Only c and d change; d's live flag is the pool's, il1 against the tree's il0 from before. Pia.Mem.BtreeGrow.set_scal on the stores. *)
+  (** d takes c's height and upper bound, and s for its lower bound; c's upper bound becomes s. Only c and d change; d's live flag is the pool's, il1 against the tree's il0 from before. *)
   let set_scal : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ht : inout mutable Pia.Mem.Cells.cells usize r) -> (ilo : inout mutable Pia.Mem.Cells.cells k r) -> (ilop : inout mutable Pia.Mem.Cells.cells bool r) -> (ihi : inout mutable Pia.Mem.Cells.cells k r) -> (ihop : inout mutable Pia.Mem.Cells.cells bool r) -> (spec il0 : [bool]) -> (spec il1 : [bool]) -> (c : usize) -> (d : usize) -> (p : usize) -> (s : k) -> unit
     requires Pia.Mem.Cells.coupled ht && Pia.Mem.Cells.present ht (c / 64) && Pia.Mem.Cells.present ht (d / 64)
     requires Pia.Mem.Cells.coupled ilo && Pia.Mem.Cells.present ilo (c / 64) && Pia.Mem.Cells.present ilo (d / 64)
@@ -154,7 +154,7 @@ interface BtreeNodeGrows = sig
     requires c < 536870912 && p.nd.deg.v.[c] = 8 && Pia.Mem.Btree.routes p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c
     ensures forall (e in c * 8 + 4 .. c * 8 + 8). (let x : usize = p.nd.kids.v.[e] in
       if p.nd.ht.v.[c] = 1 then x < 536870912 && p.lf.lpar.v.[x] = c && Pia.Mem.Cells.present p.lf.lpar (x / 64) else x < 536870912 && p.nd.ipar.v.[x] = c && x <> d && Pia.Mem.Cells.present p.nd.ipar (x / 64))
-  (** Child j of internal node pn, the full node c, gives its upper four children and separators to d, just taken from the pool, and pn gets d's separator and d as child j + 1. Every node still routes, every leaf is still ok, and pn's range is the same: Pia.Mem.BtreeGrow.inner_split on the pools. *)
+  (** Child j of internal node pn, the full node c, gives its upper four children and separators to d, just taken from the pool, and pn gets d's separator and d as child j + 1. Every node still routes, every leaf is still ok, and pn's range is the same. *)
   let inner_split : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec il0 : [bool]) -> (pn : usize) -> (j : usize) -> (c : usize) -> (d : usize) -> unit
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && but p il0 d
     requires Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v
@@ -248,8 +248,7 @@ let lemma lnopar_open (k : type) (v : type) (r : region) (x0 : Pia.Mem.BtreePool
   with lnopar
 = ()
 
-(* Node p gains separator s and child m at j + 1; only p's slots change:
-   Pia.Mem.BtreeGrow.put_sep on the stores. *)
+(* Node p gains separator s and child m at j + 1; only p's slots change. *)
 let put_sep (k : type where Pia.Core.Order.Ord k) (r : region) (seps : inout mutable Pia.Mem.Rows.rows k r) (kids : inout mutable Pia.Mem.Rows.rows u32 r) (deg : inout mutable Pia.Mem.Cells.cells usize r) (p : usize) (j : usize) (s : k) (m : usize) : unit
 = let d = Pia.Mem.BtreeNodes.ck deg p in
   Pia.Mem.Rows.shift_up_row seps p (j + 1) d;
@@ -278,7 +277,7 @@ let copy4 (k : type where Pia.Core.Order.Ord k) (r : region) (seps : inout mutab
 
 (* p gains c's middle separator and child d at j + 1, d's slots take c's
    last four, and c and d have four children each; only p's and d's slots
-   change: Pia.Mem.BtreeGrow.split_slots on the stores. *)
+   change. *)
 let split_slots (k : type where Pia.Core.Order.Ord k) (r : region) (seps : inout mutable Pia.Mem.Rows.rows k r) (kids : inout mutable Pia.Mem.Rows.rows u32 r) (deg : inout mutable Pia.Mem.Cells.cells usize r) (p : usize) (j : usize) (c : usize) (d : usize) : unit
 = let s = Pia.Mem.BtreeNodes.rk seps c 4 in
   copy4 seps kids c d;
@@ -291,8 +290,7 @@ let split_slots (k : type where Pia.Core.Order.Ord k) (r : region) (seps : inout
   Pia.Mem.BtreeGrow.prefix_by (old seps.v) (old kids.v) seps.v kids.v p j;
   Pia.Mem.BtreeGrow.shifted_by (old seps.v) (old kids.v) seps.v kids.v p j (old (deg.v.[p]))
 
-(* c's last four children name d as their parent, and d names p:
-   Pia.Mem.BtreeGrow.reparent on the stores. *)
+(* c's last four children name d as their parent, and d names p. *)
 let reparent (r : region) (ht : borrowed Pia.Mem.Cells.cells usize r) (kids : borrowed Pia.Mem.Rows.rows u32 r) (ipar : inout mutable Pia.Mem.Cells.cells u32 r) (lpar : inout mutable Pia.Mem.Cells.cells u32 r) (c : usize) (d : usize) (p : usize) : unit
 = let du : u32 = d in
   let hc = Pia.Mem.BtreeNodes.ck ht c in
@@ -318,8 +316,7 @@ let reparent (r : region) (ht : borrowed Pia.Mem.Cells.cells usize r) (kids : bo
 
 (* d takes c's height and upper bound, and s for its lower bound; c's
    upper bound becomes s. Only c and d change; d's live flag is the
-   pool's, il1 against the tree's il0 from before.
-   Pia.Mem.BtreeGrow.set_scal on the stores. *)
+   pool's, il1 against the tree's il0 from before. *)
 let set_scal (k : type where Pia.Core.Order.Ord k) (r : region) (ht : inout mutable Pia.Mem.Cells.cells usize r) (ilo : inout mutable Pia.Mem.Cells.cells k r) (ilop : inout mutable Pia.Mem.Cells.cells bool r) (ihi : inout mutable Pia.Mem.Cells.cells k r) (ihop : inout mutable Pia.Mem.Cells.cells bool r) (spec il0 : [bool]) (spec il1 : [bool]) (c : usize) (d : usize) (p : usize) (s : k) : unit
 = let hc = Pia.Mem.BtreeNodes.ck ht c in
   let hic = Pia.Mem.BtreeNodes.ck ihi c in
@@ -350,8 +347,7 @@ let lemma kids_here (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type 
 (* Child j of internal node pn, the full node c, gives its upper four
    children and separators to d, just taken from the pool, and pn gets
    d's separator and d as child j + 1. Every node still routes, every
-   leaf is still ok, and pn's range is the same:
-   Pia.Mem.BtreeGrow.inner_split on the pools. *)
+   leaf is still ok, and pn's range is the same. *)
 let inner_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec il0 : [bool]) (pn : usize) (j : usize) (c : usize) (d : usize) : unit
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v pn;
