@@ -59,6 +59,26 @@ let empty (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result u16 Pia.Mem
   assert v.len = 1 && len v.buf.slot = 1;
   Ok (Pia.Mem.Vec.get v 0)
 
+(* A vector made with `empty`, on u16's default heap (ADR 0120, section
+   7), which names no allocator. *)
+let on_default (k : u16) : result u16 Pia.Mem.Alloc.oom
+= let v : mutable = Pia.Mem.Vec.empty<u16>? in
+  defer Pia.Mem.Vec.free v;
+  Pia.Mem.Vec.push v k?;
+  assert v.len = 1;
+  Ok (Pia.Mem.Vec.get v 0)
+
+(* And from generic code, at its own element type: `Heap.global t` meets
+   Freeing for every t (#849). *)
+let any_default (t : type where Pia.Mem.Release.Release t program) (x : t) : result usize Pia.Mem.Alloc.oom
+  requires holding x = false
+= let v : mutable = Pia.Mem.Vec.empty<t>? in
+  defer Pia.Mem.Vec.free v;
+  Pia.Mem.Vec.push v x?;
+  Ok v.len
+
+let any_u64 (x : u64) : result usize Pia.Mem.Alloc.oom = any_default x
+
 (* Vec's amortised cost through its interface (ADR 0062, step 4): a
    push costs 2 iterations plus what it takes out of the potential
    `phi`, so the loop keeps `spent iterations + phi` within 3 per push,
@@ -102,5 +122,5 @@ let grow_on_heap (r : region) (m : moved Pia.Mem.Heap.typed u16 r) : result unit
 
 (*
 // CHECK-NOT: failed
-// CHECK: 174 proved, 0 failed, 0 skipped
+// CHECK: 1268 proved, 0 failed, 0 skipped
 *)

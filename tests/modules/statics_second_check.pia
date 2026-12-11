@@ -1,0 +1,20 @@
+(* Two generics over the same stand-in name reach another module's static
+   (#1329): the first, proved at each instance, drops what its check made,
+   and the second's check makes `tick<t>` again with its instance buffer,
+   so it is still proved once, generically.
+// RUN: piac --emit=interface -o %t %S/Inputs/tally_statics.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Tally.Tallies
+
+let first (t : type) (x : t) : u32 =
+  if size_of t > 8 then 0 else Demo.Tally.tick x
+let second (t : type) (x : t) : u32 = Demo.Tally.tick x
+
+let main () : i32 = if first 1u8 = 1 && second 2u8 = 2 then 0 else 1
+
+(*
+// CHECK-DAG: 'first' is proved at each instance, since 'size_of t'
+// CHECK-DAG: 'second<u8>' is an instance of the generic proof of 'second'
+// CHECK: 0 failed, 0 skipped
+*)

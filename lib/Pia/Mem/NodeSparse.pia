@@ -248,6 +248,9 @@ interface NodeSparses = sig
     ensures (match result with
              | Ok m -> valid m && m.len = 0 && (forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = false)
              | Err _ -> true)
+  (** An empty sparse hash map on its types' default heaps (ADR 0120, section 7), which this makes if nothing has taken from them yet; OutOfMemory when their pages cannot be mapped. *)
+  let empty : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) -> (v : type where Pia.Mem.Release.Release v program) -> result (sparse_hash_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok m -> valid m && m.len = 0 | Err _ -> true)
   (** Gives the table back, then the store's segments, and ends the allocators. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : moved sparse_hash_map k v ka va ia wa ua ca r) -> unit
     requires valid m
@@ -368,6 +371,9 @@ interface NodeSparses = sig
     ensures (match result with
              | Ok s -> valid s && s.map.len = 0 && (forall (z : k). Pia.Mem.SparseHash.keyed s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot z = false)
              | Err _ -> true)
+  (** An empty sparse hash set on its types' default heaps (ADR 0120, section 7), which this makes if nothing has taken from them yet; OutOfMemory when their pages cannot be mapped. *)
+  let empty : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) -> result (sparse_hash_set k (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global u8) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok m -> valid m | Err _ -> true)
   (** Gives the table back, then the store's segments, and ends the allocators. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : moved sparse_hash_set k ka va ia wa ua ca r) -> unit
     requires valid s
@@ -680,6 +686,27 @@ let spec holds (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
 let spec binds (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) (x : k) (y : v) : bool
 = valued m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x y
 
+(* An empty sparse hash map on its types' default heaps: a handle on each. *)
+let empty (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) (v : type where Pia.Mem.Release.Release v program) : result (sparse_hash_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok m -> valid m && m.len = 0 | Err _ -> true)
+= let km = Pia.Mem.Heap.share<k>? in
+  match Pia.Mem.Heap.share<v> with
+  | Err e -> (Pia.Mem.Heap.close km; Err e)
+  | Ok vm ->
+    match Pia.Mem.Heap.share<u32> with
+    | Err e -> (Pia.Mem.Heap.close km; Pia.Mem.Heap.close vm; Err e)
+    | Ok im ->
+      match Pia.Mem.Heap.share<u64> with
+      | Err e -> (Pia.Mem.Heap.close km; Pia.Mem.Heap.close vm; Pia.Mem.Heap.close im; Err e)
+      | Ok wm ->
+        match Pia.Mem.Heap.share<u32> with
+        | Err e -> (Pia.Mem.Heap.close km; Pia.Mem.Heap.close vm; Pia.Mem.Heap.close im; Pia.Mem.Heap.close wm; Err e)
+        | Ok um ->
+          match Pia.Mem.Heap.share<u8> with
+          | Err e -> (Pia.Mem.Heap.close km; Pia.Mem.Heap.close vm; Pia.Mem.Heap.close im; Pia.Mem.Heap.close wm; Pia.Mem.Heap.close um; Err e)
+          | Ok cm ->
+            with_capacity<k, v> km vm im wm um cm 0
+
 (* An empty map with room for n entries before its table grows: n + n / 3
    + 8 buckets and n / 32 + 8 spans; the entries take 64-entry segments
    as they come. *)
@@ -981,6 +1008,27 @@ let spec valid (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
 (* The set's model: it has a key the same as x. *)
 let spec holds (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) (x : k) : bool
 = Pia.Mem.SparseHash.keyed s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot x
+
+(* An empty sparse hash set on its types' default heaps: a handle on each. *)
+let empty (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) : result (sparse_hash_set k (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global u8) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok m -> valid m | Err _ -> true)
+= let km = Pia.Mem.Heap.share<k>? in
+  match Pia.Mem.Heap.share<u8> with
+  | Err e -> (Pia.Mem.Heap.close km; Err e)
+  | Ok vm ->
+    match Pia.Mem.Heap.share<u32> with
+    | Err e -> (Pia.Mem.Heap.close km; Pia.Mem.Heap.close vm; Err e)
+    | Ok im ->
+      match Pia.Mem.Heap.share<u64> with
+      | Err e -> (Pia.Mem.Heap.close km; Pia.Mem.Heap.close vm; Pia.Mem.Heap.close im; Err e)
+      | Ok wm ->
+        match Pia.Mem.Heap.share<u32> with
+        | Err e -> (Pia.Mem.Heap.close km; Pia.Mem.Heap.close vm; Pia.Mem.Heap.close im; Pia.Mem.Heap.close wm; Err e)
+        | Ok um ->
+          match Pia.Mem.Heap.share<u8> with
+          | Err e -> (Pia.Mem.Heap.close km; Pia.Mem.Heap.close vm; Pia.Mem.Heap.close im; Pia.Mem.Heap.close wm; Pia.Mem.Heap.close um; Err e)
+          | Ok cm ->
+            with_capacity<k> km vm im wm um cm 0
 
 (* An empty set with room for n keys before its table grows. *)
 let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (km : moved ka) (vm : moved va) (im : moved ia) (wm : moved wa) (um : moved ua) (cm : moved ca) (n : usize) : result (sparse_hash_set k ka va ia wa ua ca r) Pia.Mem.Alloc.oom

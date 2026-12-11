@@ -1,0 +1,31 @@
+(* A concept on a pair of types, and two generic types that are meant
+   to meet it for every element type: `pile t` does, and `heap t` does
+   not, since its `count` promises less than the concept asks (#849). *)
+module Demo.Pile : Piles
+
+interface Piles = sig
+  (** A thing of `a` that counts at most ten `t`. *)
+  let meta Counted : concept
+  let pile = let (t : type) => type { n : u8 }
+  let heap = let (t : type) => type { n : u8 }
+  let count : (t : type) -> (x : pile t) -> u8
+    ensures result <= 10
+  let count : (t : type) -> (x : heap t) -> u8
+    ensures result <= 20
+  (** The count of any `a` that meets Counted, which is at most ten. *)
+  let total : (t : type) -> (a : type where Counted a t) -> (x : a) -> u8
+    ensures result <= 10
+end
+
+let meta Counted (a : type) (t : type) : concept = sig
+  let count : (x : a) -> u8
+    ensures result <= 10
+end
+
+let pile = let (t : type) => type { n : u8 }
+let heap = let (t : type) => type { n : u8 }
+
+let count (t : type) (x : pile t) : u8 = if x.n <= 10 then x.n else 10
+let count (t : type) (x : heap t) : u8 = if x.n <= 20 then x.n else 20
+
+let total (t : type) (a : type where Counted a t) (x : a) : u8 = count x

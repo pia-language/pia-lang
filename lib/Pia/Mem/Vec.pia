@@ -42,6 +42,9 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
 
 interface Vectors = sig
   (** A vector: its allocator, the block it lent, and how many elements it holds. *)
@@ -101,6 +104,9 @@ interface Vectors = sig
     ensures (match result with | Ok v -> valid v && v.len = 0 && len v.buf.slot = n && closing v.alloc <= closing m + 1 | Err _ -> true)
     costs calls <= 26 + closing m
     costs iterations <= 1 + closing m
+  (** An empty vector on t's default heap (ADR 0120, section 7), which this makes if nothing has taken from it yet; OutOfMemory when its pages cannot be mapped. *)
+  let empty : (t : type where Pia.Mem.Release.Release t program) -> result (vec t (Pia.Mem.Heap.global t) program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok v -> valid v && v.len = 0 | Err _ -> true)
   (** Appends `x`. The earlier elements stay, and with room the buffer
       does too. A growth gives the old buffer back. It fails only when
       full, and then nothing changes. *)
@@ -221,6 +227,10 @@ let with_capacity (t : type where Pia.Mem.Release.Release t r) (r : region) (a :
      match take mm n with
      | Err e -> (close mm; Err e)
      | Ok b -> (plain_none<t> b.slot; Ok { alloc = mm; buf = b; len = 0 }))
+
+let empty (t : type where Pia.Mem.Release.Release t program) : result (vec t (Pia.Mem.Heap.global t) program) Pia.Mem.Alloc.oom
+= let g = Pia.Mem.Heap.share<t>? in
+  with_capacity<t> g 0
 
 let push (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (v : inout mutable vec t a r) (x : t) : result unit Pia.Mem.Alloc.oom
 = if v.len = len v.buf.slot then
