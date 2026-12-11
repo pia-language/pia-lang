@@ -29,7 +29,7 @@
 namespace pia::sign {
 class SecretKey;
 struct PublicKey;
-}
+} // namespace pia::sign
 
 namespace pia::verify::solve {
 
