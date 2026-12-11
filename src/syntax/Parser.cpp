@@ -1092,6 +1092,31 @@ class Parser {
           // `let byte = u8`: another name for a type (ADR 0064).
           t->add(aliasValue(type()));
         n.add(std::move(t));
+      } else if (!meta && !spec && !lemma && at(K::LParen)) {
+        // `let log_map (r : region) = btree u16 u8 r`: a type alias or
+        // generic type written as a function is (#1265), shown as the
+        // lambda it stands for, `let log_map = let (r : region) => ...`.
+        auto t = makeNode(N::SigType, start, name);
+        if (rec)
+          t->flags = "rec";
+        auto fn = makeNode(N::Lambda, start);
+        while (at(K::LParen)) {
+          auto p = makeNode(N::LParam, loc());
+          take();
+          Bracket b(*this);
+          if (!at(K::Ident))
+            fail("expected a parameter's name");
+          p->add(makeNode(N::PVar, loc(), std::string(take().text)));
+          expect(K::Colon,
+                 "':' and the parameter's kind, as in '(r : region)'");
+          p->add(annot());
+          expect(K::RParen, "')' after the parameter");
+          fn->add(std::move(p));
+        }
+        expect(K::Eq, "'=' and the type it names");
+        fn->add(at(K::Type) ? typeValue() : seq());
+        t->add(std::move(fn));
+        n.add(std::move(t));
       } else {
         fail("expected ':' or '=' after the name");
       }
@@ -1983,10 +2008,11 @@ class Parser {
         expect(K::In, "'in'");
         {
           // Nothing in a loop's header is a match arm, so `|` is the
-          // operator there, as in `for x in a | b` (ADR 0105, section 4).
+          // operator there, as in `for x in a | b` (ADR 0105, section 4),
+          // and a pipeline `v |> filter p` (level 17) is walked whole.
           bool bitOr = bitOr_;
           bitOr_ = true;
-          n->add(binary(20));
+          n->add(binary(17));
           bitOr_ = bitOr;
         }
         // A `for` takes its attributes after its step, such as the
@@ -2225,6 +2251,10 @@ class Parser {
       if (info.level <= 40 && (at(K::Forall) || at(K::Exists))) {
         rhs = quantifier();
         quantified = true;
+      } else if (op.kind == K::DotDot && at(K::RBracket)) {
+        // `xs.[lo ..]`: the upper end is the container's own (ADR 0105,
+        // section 1), written as a missing bound.
+        rhs = makeNode(N::None, op.loc);
       } else if (isApprox(op)) {
         // The real `e` ends at `within`, which is not an argument.
         bool saved = tolerance_;
@@ -2378,7 +2408,17 @@ class Parser {
         Bracket b(*this);
         auto ix = makeNode(N::Index, e->loc);
         ix->add(std::move(e));
-        ix->add(seq());
+        if (at(K::DotDot)) {
+          // `xs.[.. hi]` and `xs.[..]`: the lower end, or both, are the
+          // container's own (ADR 0105, section 1).
+          auto r = makeNode(N::Range, loc());
+          r->add(makeNode(N::None, loc()));
+          take();
+          r->add(at(K::RBracket) ? makeNode(N::None, loc()) : seq());
+          ix->add(std::move(r));
+        } else {
+          ix->add(seq());
+        }
         expect(K::RBracket, "']'");
         e = std::move(ix);
       } else if (at(K::TargsOpen)) {

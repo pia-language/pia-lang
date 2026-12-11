@@ -15,6 +15,8 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -379,6 +381,13 @@ constexpr unsigned long long kIntBlastRlimit = 5000000;
 // prove there; each of those spends this before the full query.
 constexpr unsigned long long kNonExtensionalRlimit = 4000000;
 
+// The budget of the attempt in `solve` with a successor bound's cases
+// (#1239). Extending a range fact by one point takes 0.17M there and
+// timed out without them; a goal they do not help spends this before the
+// full query, so it is kept small (4M put five library files over the
+// proof gate, Pia.Linalg +16%).
+constexpr unsigned long long kSuccessorRlimit = 1000000;
+
 // Whether a term of `as` is an array of arrays, as a buffer of slices
 // is: the sort over which Z3's extensionality axioms multiply (#1135).
 bool nestsArrays(const z3::expr_vector &as) {
@@ -648,6 +657,143 @@ std::string shiftsAsProducts(const std::string &script) {
   return out;
 }
 
+// `script` with `s < b + 1` inside its quantifiers stated beside its two
+// cases, `s < b or s = b`, or empty when it has no such comparison. The two
+// say the same thing, and `s < b + 1` stays, so the conjunction is exact
+// even where `b + 1` wraps. Z3's bit-vector solver cannot cheaply tell that
+// a skolem below `b + 1` and not below `b` is `b`: their bits are equal
+// only through the carry chain, so the equality never reaches congruence
+// closure, and a fact stated at `b` (`x.[b] = y.[b + 1]`) never meets the
+// skolem's terms. Extending `forall (u in lo .. e). b.[u] = a.[u + 1]` by
+// the point `e` gave up after 60 s on one quantifier instance; with the
+// cases it takes milliseconds. Stated in every query, the cases slowed
+// other goals as much (Pia.Par's `most` invariant, Pia.Mem.BtreeWalk's
+// `uniq_all` timed out), so they are an attempt of their own.
+//
+// The exporter binds every term with `let`, so `b + 1` is
+// `(let ((tmp_N (bvadd b #x..1))) ...` and the bound `(bvslt s tmp_N)`, or
+// `(bvsgt tmp_N s)`, inside that `let`'s body, where `b` is still in scope.
+std::string successorCases(const std::string &script) {
+  if (script.find("(forall") == std::string::npos &&
+      script.find("(exists") == std::string::npos)
+    return std::string();
+  auto isOne = [](llvm::StringRef t) {
+    if (!t.consume_front("#x") && !t.consume_front("#b"))
+      return false;
+    t = t.ltrim('0');
+    return t == "1";
+  };
+  // Each `let` name bound to an increment, with what it increments.
+  llvm::StringMap<std::string> succ;
+  static const std::string let = "(let ((";
+  for (size_t at = script.find(let); at != std::string::npos;
+       at = script.find(let, at + 1)) {
+    size_t nameAt = at + let.size();
+    size_t nameEnd = sexprEnd(script, nameAt);
+    size_t termAt = nameEnd;
+    while (termAt < script.size() && isSexprSpace(script[termAt]))
+      ++termAt;
+    static const std::string add = "(bvadd ";
+    if (script.compare(termAt, add.size(), add) != 0)
+      continue;
+    size_t lhsAt = termAt + add.size();
+    size_t lhsEnd = sexprEnd(script, lhsAt);
+    size_t rhsAt = lhsEnd;
+    while (rhsAt < script.size() && isSexprSpace(script[rhsAt]))
+      ++rhsAt;
+    size_t rhsEnd = sexprEnd(script, rhsAt);
+    if (rhsEnd >= script.size() || script[rhsEnd] != ')')
+      continue;
+    llvm::StringRef lhs(script.data() + lhsAt, lhsEnd - lhsAt);
+    llvm::StringRef rhs(script.data() + rhsAt, rhsEnd - rhsAt);
+    lhs = lhs.trim();
+    llvm::StringRef base = isOne(rhs) ? lhs : isOne(lhs) ? rhs : "";
+    if (base.empty() || base.contains('('))
+      continue;
+    succ[llvm::StringRef(script.data() + nameAt, nameEnd - nameAt)] =
+        base.str();
+  }
+  if (succ.empty())
+    return std::string();
+  // The extents of the goal's quantifiers, where a bound is rewritten. The
+  // goal is the last assertion. A hypothesis's bounds are left alone: the
+  // goals the cases are for are a range `forall` grown by a point, and
+  // casing every assumed range as well only made failed attempts costlier.
+  size_t goalAt = script.rfind("(assert ");
+  if (goalAt == std::string::npos)
+    return std::string();
+  // The indices the hypotheses read an array at. The case `s = b` helps
+  // only when they state something at `b` itself, such as `x.[b] = y.[b +
+  // 1]`; without such a fact the attempt would only spend its budget.
+  llvm::StringSet<> readAt;
+  static const std::string select = "(select ";
+  for (size_t at = script.find(select); at != std::string::npos && at < goalAt;
+       at = script.find(select, at + 1)) {
+    size_t arrEnd = sexprEnd(script, at + select.size());
+    size_t idxAt = arrEnd;
+    while (idxAt < script.size() && isSexprSpace(script[idxAt]))
+      ++idxAt;
+    size_t idxEnd = sexprEnd(script, idxAt);
+    if (idxEnd < script.size() && script[idxEnd] == ')')
+      readAt.insert(llvm::StringRef(script.data() + idxAt, idxEnd - idxAt));
+  }
+  std::vector<std::pair<size_t, size_t>> bodies;
+  for (const char *q : {"(forall", "(exists"})
+    for (size_t at = script.find(q, goalAt); at != std::string::npos;
+         at = script.find(q, at + 1))
+      bodies.emplace_back(at, sexprEnd(script, at));
+  auto inside = [&](size_t at) {
+    for (auto [from, to] : bodies)
+      if (from < at && at < to)
+        return true;
+    return false;
+  };
+  std::string out;
+  size_t copied = 0;
+  static const std::string cmp = "(bvs";
+  for (size_t at = script.find(cmp); at != std::string::npos;
+       at = script.find(cmp, at + 1)) {
+    bool lt = script.compare(at, 7, "(bvslt ") == 0;
+    if (!lt && script.compare(at, 7, "(bvsgt ") != 0)
+      continue;
+    size_t aAt = at + 7;
+    size_t aEnd = sexprEnd(script, aAt);
+    size_t bAt = aEnd;
+    while (bAt < script.size() && isSexprSpace(script[bAt]))
+      ++bAt;
+    size_t bEnd = sexprEnd(script, bAt);
+    if (bEnd >= script.size() || script[bEnd] != ')')
+      continue;
+    llvm::StringRef a = llvm::StringRef(script.data() + aAt, aEnd - aAt).trim();
+    llvm::StringRef b(script.data() + bAt, bEnd - bAt);
+    // `s < b + 1`, or `b + 1 > s`.
+    llvm::StringRef bound = lt ? b : a, s = lt ? a : b;
+    auto it = succ.find(bound);
+    if (it == succ.end() || s.contains('(') || !inside(at) ||
+        !readAt.contains(it->second))
+      continue;
+    const std::string &base = it->second;
+    out.append(script, copied, at - copied);
+    out += "(and ";
+    out.append(script, at, bEnd + 1 - at);
+    out += " (or (bvslt ";
+    out += s;
+    out += " ";
+    out += base;
+    out += ") (= ";
+    out += s;
+    out += " ";
+    out += base;
+    out += ")))";
+    copied = bEnd + 1;
+    at = bEnd;
+  }
+  if (copied == 0)
+    return std::string();
+  out.append(script, copied, std::string::npos);
+  return out;
+}
+
 // `script` with signed division, remainder and multiplication as the
 // uninterpreted functions `pia.sdiv`, `pia.srem` and `pia.mul` over its
 // `width`-bit integers, or empty when it does not divide.
@@ -687,7 +833,8 @@ std::string abstractArithmetic(const std::string &script, unsigned width) {
 // The values a model gives the symbols a counterexample reports, with
 // bit-vectors of `width` bits read as signed.
 std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
-                                     const Query &answer, unsigned width) {
+                                     const std::vector<Symbol> &symbols,
+                                     unsigned width) {
   auto value = [&](const Symbol &d) -> std::string {
     const char *name = d.exported.c_str();
     if (d.sort == Sort::Uninterpreted) {
@@ -731,8 +878,8 @@ std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
     return signedDecimal(v.get_decimal_string(0), width);
   };
   std::vector<std::string> values;
-  values.reserve(answer.symbols.size());
-  for (const Symbol &d : answer.symbols)
+  values.reserve(symbols.size());
+  for (const Symbol &d : symbols)
     values.push_back(value(d));
   return values;
 }
@@ -1069,6 +1216,49 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
       }
     } catch (const z3::exception &) {
     }
+  // A quantified goal whose range bounds are successors, `u < e + 1`, is
+  // next tried with each such bound's two cases beside it
+  // (successorCases). Exact, so unsat is a proof; anything else is decided
+  // by the full query below. In a context of its own, as the attempts
+  // above, with a budget of its own.
+  if (last != &witness && first == &full)
+    if (std::string cased = successorCases(*job.script); !cased.empty())
+      try {
+        z3::context sctx;
+        z3::solver split = solverFor(sctx, job.strategy);
+        z3::params sp(sctx);
+        sp.set("timeout", options.timeoutMs);
+        sp.set("rlimit",
+               static_cast<unsigned>(options.rlimit
+                                         ? std::min<unsigned long long>(
+                                               options.rlimit, kSuccessorRlimit)
+                                         : kSuccessorRlimit));
+        if (q.quantifiesBuffers ||
+            (job.fallback && job.fallback->quantifiesBuffers)) {
+          sp.set("auto_config", false);
+          sp.set("smt.mbqi", false);
+        }
+        split.set(sp);
+        split.from_string(cased.c_str());
+        SolverCost before = solverCost(split);
+        z3::check_result r = split.check();
+        SolverCost spent = charge(solverCost(split) - before);
+        if (r == z3::unsat) {
+          out.proved = true;
+          out.method = "smt";
+          report(spent);
+          if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
+            out.axiomsUsed = used(full, q);
+          if (!key.empty() && options.cacheWrites &&
+              (options.trackAxioms || out.axiomsUsed.empty())) {
+            SolverCost total = spentSoFar();
+            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+                       /*presburger=*/false, &total);
+          }
+          return;
+        }
+      } catch (const z3::exception &) {
+      }
   if (last != &witness)
     try {
       SolverCost before = solverCost(*first);
@@ -1192,7 +1382,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     ctx.check_error();
   }
   z3::model m = last->get_model();
-  out.values = modelValues(ctx, m, *answer, width);
+  out.values = modelValues(ctx, m, answer->symbols, width);
 }
 
 // Z3 reports an internal error, such as an assertion of its own that
@@ -1392,7 +1582,7 @@ bool intBlastCounterexample(const Goal &job,
     charge(solver, before);
     if (r == z3::sat) {
       z3::model m = solver.get_model();
-      values = modelValues(ctx, m, q, job.width);
+      values = modelValues(ctx, m, q.symbols, job.width);
       found = true;
     }
   } catch (const z3::exception &) {
@@ -1446,6 +1636,55 @@ bool intBlastCounterexample(const Goal &job,
 // The Presburger stage, then Z3 (ADR 0020). With --presburger-check, Z3
 // solves a goal FPL proved as well, and a counterexample from Z3 fails it:
 // the two decision procedures must agree.
+// The budget of the lead query of a goal that failed (#1264).
+constexpr unsigned long long kLeadRlimit = 5000000;
+
+bool leadCounterexample(const std::string &script,
+                        const std::vector<Symbol> &symbols, unsigned width,
+                        bool quantifiesBuffers, bool opaqueOk,
+                        const Options &options,
+                        std::vector<std::string> &values, Stats &js) {
+  try {
+    z3::context ctx;
+    z3::solver solver(ctx);
+    z3::params p(ctx);
+    p.set("timeout", options.timeoutMs);
+    p.set("rlimit", static_cast<unsigned>(options.rlimit
+                                              ? std::min<unsigned long long>(
+                                                    options.rlimit, kLeadRlimit)
+                                              : kLeadRlimit));
+    if (quantifiesBuffers) {
+      p.set("auto_config", false);
+      p.set("smt.mbqi", false);
+    }
+    solver.set(p);
+    solver.from_string(script.c_str());
+    // As the goal's own query (solveInContext): a container's allocator
+    // arrays as opaque values, or Z3 decides which of them are equal.
+    if (opaqueOk)
+      if (std::optional<z3::expr_vector> opaque =
+              opaqueArrays(ctx, solver.assertions())) {
+        z3::solver remade(ctx);
+        remade.set(p);
+        for (unsigned i = 0; i < opaque->size(); ++i)
+          remade.add((*opaque)[i]);
+        solver = remade;
+      }
+    SolverCost before = solverCost(solver);
+    z3::check_result r = solver.check();
+    SolverCost spent = solverCost(solver) - before;
+    js.cost += spent.rlimit;
+    js.clauses += spent.clauses;
+    if (r != z3::sat)
+      return false;
+    z3::model m = solver.get_model();
+    values = modelValues(ctx, m, symbols, width);
+    return true;
+  } catch (const z3::exception &) {
+    return false;
+  }
+}
+
 void solveStaged(const Goal &job, const Options &options, Verdict &out,
                  Stats &js) {
   const Query &q = *job.query;

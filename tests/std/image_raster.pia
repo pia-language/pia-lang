@@ -9,7 +9,7 @@
 (* Every goal is proved, with no warning.
 // CHECK-NOT: warning
 // CHECK-NOT: failed
-// CHECK: 50 proved, 0 failed, 0 skipped
+// CHECK: 39 proved, 0 failed, 0 skipped
 *)
 
 (*

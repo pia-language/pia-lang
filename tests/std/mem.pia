@@ -17,5 +17,5 @@
 // BOX-NOT: failed
 // BOX: 34 proved, 0 failed, 0 skipped
 // VEC-NOT: failed
-// VEC: 108 proved, 0 failed, 0 skipped
+// VEC: 101 proved, 0 failed, 0 skipped
 *)

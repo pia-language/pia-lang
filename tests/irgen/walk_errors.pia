@@ -34,3 +34,10 @@ let mixed (p : pair) (x : u8) : unit
 *)
 let computed (p : pair) (x : u8) : unit
 = for e in p | mk x do () done
+
+(* A lambda in a pipeline is inlined into the walk, so a contract on it
+   would be checked by nothing (ADR 0105, section 5).
+   CHECK: walk_errors.pia:[[@LINE+3]]:45: error: a lambda in a pipeline is inlined into the walk, where its requires and ensures would be checked by nothing; name a function with them
+*)
+let stated (p : pair) : unit
+= for e in p |> filter (let (y : u8) : bool ensures result => y > 1) do () done

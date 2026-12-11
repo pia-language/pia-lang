@@ -179,6 +179,7 @@ pia_library(
         ":pool",
         ":slab",
         "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
     ],
 )
 

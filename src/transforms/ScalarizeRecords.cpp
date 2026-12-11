@@ -1044,7 +1044,10 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
                                                                          ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
-  mlir::populateCallOpTypeConversionPattern(patterns, types);
+  // A call keeps its attributes, as a box op does: MLIR's own call
+  // conversion drops them, and the verifier reads them, such as
+  // `pia.unsafe` and `pia.cost_bound` (#1246).
+  patterns.add<FlattenLowering<mlir::func::CallOp>>(types, ctx);
   mlir::populateReturnOpTypeConversionPattern(patterns, types);
   mlir::scf::populateSCFStructuralTypeConversionsAndLegality(types, patterns,
                                                              target);

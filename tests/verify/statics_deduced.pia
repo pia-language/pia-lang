@@ -1,0 +1,32 @@
+(* A generic call whose type argument comes from the type it is expected
+   to have, `pick 1` as a `result u8 u32`, passes the buffer of each
+   static's instance it reaches after its written arguments, at u8 and at
+   u64 alike (#1289: these were read past the arguments made early).
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let box = let (t : type) => type { v : t }
+let box.n (t : type) : mutable u32 invariant box.n t <= 1 = 0
+
+let pick (t : type) (n : u32) : result t u32
+  ensures box.n t = 1
+= box.n t <- 1;
+  Err n
+
+let one (k : u8) : u32 =
+  let r : result u8 u32 = pick 1 in
+  match r with | Ok _ -> 0 | Err e -> e
+
+let two (k : u8) : u32 =
+  let r : result u64 u32 = pick 2 in
+  match r with | Ok _ -> 0 | Err e -> e
+
+let main () : i32 =
+  let a = one 1 in
+  let b = two 2 in
+  if a = b then 1 else 0
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)

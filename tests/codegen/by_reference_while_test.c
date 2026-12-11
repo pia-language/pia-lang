@@ -1,7 +1,8 @@
 // Runs by_reference_while.pia, compiled by piac --emit=obj, against the same
 // program in C. Its record of twelve words goes by reference to `settle`,
 // whose `while` loop calls `pop`, and to `scan`, which reads it through a
-// `borrowed` accessor (#1119), and every field must come back as the C
+// `borrowed` accessor (#1119), and to `churn`, whose nested loops read it
+// from its block (#1153), and every field must come back as the C
 // program leaves it.
 
 #include <stdint.h>
@@ -64,12 +65,30 @@ static uint64_t scan(struct book *k, uint8_t m, uint8_t d) {
   return sat(sat(r, t), k->n);
 }
 
+static uint64_t churn(struct book *k, uint8_t m, uint8_t d) {
+  for (uint8_t p = 0; p < m; ++p)
+    for (uint8_t j = 0; j < m; ++j) {
+      if (k->n > 2) {
+        pop(k, m % 2);
+        pop(k, m % 3);
+      } else if (k->top % 2 == 0) {
+        push(k, sat(k->top, 5), m % 2);
+      } else {
+        push(k, sat(k->sum, 3), m % 3);
+      }
+    }
+  if (d == 0)
+    return sat(k->a, k->top);
+  uint64_t r = churn(k, m, d - 1);
+  return sat(r, k->sum);
+}
 static uint64_t expected(uint64_t x, uint8_t n) {
   struct book k = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
   uint64_t acc = 0;
   for (uint8_t j = 0; j < n; ++j) {
     acc = sat(acc, settle(&k, sat(x, j), 2));
     acc = sat(acc, scan(&k, 3, n));
+    acc = sat(acc, churn(&k, n % 5, n % 3));
   }
   uint64_t fields[] = {k.n, k.top, k.sum, k.a, k.b, k.i};
   for (unsigned f = 0; f < sizeof fields / sizeof fields[0]; ++f)

@@ -23,6 +23,7 @@ Port one function at a time, callee first, and read each failed goal as a questi
 | integers | `u8`…`u64`, `i8`…`i64`, `usize`, `isize`, all bounded | UB on signed overflow, unsigned wraps | panics in debug, wraps in release | 63-bit, wraps | illegal behaviour |
 | a bounded value | `int{0..99}`, `[int{0..15}]` | a comment | a newtype with a check | a private type | `u7`, a check |
 | type alias | `let byte = u8` | `using byte = uint8_t` | `type Byte = u8` | `type byte = int` | `const Byte = u8` |
+| alias template / generic type alias | `let same (t : type) = pair t t`, `let ring (n : usize) = [u8; n]` | `template <class T> using same = pair<T, T>` | `type Same<T> = Pair<T, T>` | `type 'a same = ('a, 'a) pair` | `fn Same(comptime T: type) type { return Pair(T, T); }` |
 | distinct type (newtype) | `let length = type u32`; `length 5` wraps, `u32 l` unwraps, no implicit conversion; operators from `@derive(ord, add, scale)`, `@derive(hash)` and `@derive(json)` from their modules | `enum class`, a one-field struct | `struct Length(u32)` | a private type | `enum(u32)` |
 | wraparound | `@overflow(wrap)` after the result type | unsigned arithmetic | `wrapping_add`, `Wrapping<T>` | the default | `+%` |
 | saturation | `+\|`, `-\|`, or `@overflow(saturate)` | by hand | `saturating_add` | by hand | `+\|` |

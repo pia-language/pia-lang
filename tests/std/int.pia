@@ -14,7 +14,7 @@
 // CHECK-DAG: proved: the precondition of 'quot_rem(i8, i8)' holds
 // CHECK-DAG: proved: the precondition of 'quot_rem({{i64|isize}}, {{i64|isize}})' holds
 // CHECK-DAG: proved: the precondition of 'div_sat({{u64|usize}}, {{u64|usize}})' holds
-// CHECK: 513 proved, 0 failed, 0 skipped
+// CHECK: 509 proved, 0 failed, 0 skipped
 *)
 
 (* Four functions at each unsigned width, five at each signed width, and

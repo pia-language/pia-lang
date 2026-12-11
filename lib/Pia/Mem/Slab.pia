@@ -66,6 +66,9 @@ interface Slabs = sig
   let spec size : (i : u32) -> int{1..128}
   let spec csize : (c : u32) -> usize
   let spec base : (i : u32) -> usize
+  (** Where block i starts: its place in its span times its size. *)
+  let lemma based : (i : u32) -> unit
+    ensures base i = (i >> 9) * 64 + ((i >> 3) & 63) * size i
   let mask : (c : int{0..6}) -> u64
     ensures result = full c
     costs calls <= 0
@@ -350,6 +353,10 @@ let lemma gave (t : type) (r : region) (p : slab t r) (q : slab t r) (b : u32) :
 let spec size (i : u32) : int{1..128} = let one : int{1..128} = 1 in one << (i & 7)
 let spec csize (c : u32) : usize = if c < 8 then 1 << c else 0
 let spec base (i : u32) : usize @opaque = (i >> 9) * 64 + ((i >> 3) & 63) * size i
+
+let lemma based (i : u32) : unit
+  with base
+= ()
 
 let mask (c : int{0..6}) : u64
 = let w : u64 = 18446744073709551615 in let c8 : u8 = c in let sixty4 : u8 = 64 in w >> (sixty4 - (sixty4 >> c8))

@@ -124,13 +124,25 @@
       "cpp_variants": {
         "absl": {
           "src": "bench/micro/btree/btree.cpp",
-          "defines": ["MICRO_ABSL"],
-          "includes": ["@abseil-cpp+"]
+          "defines": [
+            "MICRO_ABSL"
+          ],
+          "includes": [
+            "@abseil-cpp+"
+          ]
         },
         "boost_flat": {
           "src": "bench/micro/btree/btree.cpp",
-          "defines": ["MICRO_BOOST_FLAT"],
-          "includes": ["@boost.container+/include", "@boost.config+/include", "@boost.move+/include", "@boost.intrusive+/include", "@boost.assert+/include"]
+          "defines": [
+            "MICRO_BOOST_FLAT"
+          ],
+          "includes": [
+            "@boost.container+/include",
+            "@boost.config+/include",
+            "@boost.move+/include",
+            "@boost.intrusive+/include",
+            "@boost.assert+/include"
+          ]
         }
       },
       "rust": "bench/micro/btree/btree.rs"
@@ -140,23 +152,38 @@
       "cpp": "bench/micro/btree_calls/btree_calls.cpp",
       "rust": "bench/micro/btree_calls/btree_calls.rs"
     },
+    "heap": {
+      "pia": "bench/micro/heap/heap.pia",
+      "cpp": "bench/micro/heap/heap.cpp",
+      "rust": "bench/micro/heap/heap.rs"
+    },
     "hash_map": {
       "pia": "bench/micro/hash_map/hash_map.pia",
       "cpp": "bench/micro/hash_map/hash_map.cpp",
       "cpp_variants": {
         "cpp_mix": {
           "src": "bench/micro/hash_map/hash_map.cpp",
-          "defines": ["MICRO_MIX"]
+          "defines": [
+            "MICRO_MIX"
+          ]
         },
         "absl": {
           "src": "bench/micro/hash_map/hash_map.cpp",
-          "defines": ["MICRO_ABSL"],
-          "includes": ["@abseil-cpp+"]
+          "defines": [
+            "MICRO_ABSL"
+          ],
+          "includes": [
+            "@abseil-cpp+"
+          ]
         },
         "ankerl": {
           "src": "bench/micro/hash_map/hash_map.cpp",
-          "defines": ["MICRO_ANKERL"],
-          "includes": ["third_party/unordered_dense"]
+          "defines": [
+            "MICRO_ANKERL"
+          ],
+          "includes": [
+            "third_party/unordered_dense"
+          ]
         }
       },
       "rust": "bench/micro/hash_map/hash_map.rs"
@@ -166,14 +193,24 @@
       "cpp_variants": {
         "sparsehash_mix": {
           "src": "bench/micro/sparse_hash/sparse_hash.cpp",
-          "defines": ["MICRO_MIX"],
-          "includes": ["@+http_archive+sparsehash/src"],
-          "headers": {"sparsehash/internal/sparseconfig.h": "third_party/sparsehash/sparseconfig.h"}
+          "defines": [
+            "MICRO_MIX"
+          ],
+          "includes": [
+            "@+http_archive+sparsehash/src"
+          ],
+          "headers": {
+            "sparsehash/internal/sparseconfig.h": "third_party/sparsehash/sparseconfig.h"
+          }
         },
         "sparsehash": {
           "src": "bench/micro/sparse_hash/sparse_hash.cpp",
-          "includes": ["@+http_archive+sparsehash/src"],
-          "headers": {"sparsehash/internal/sparseconfig.h": "third_party/sparsehash/sparseconfig.h"}
+          "includes": [
+            "@+http_archive+sparsehash/src"
+          ],
+          "headers": {
+            "sparsehash/internal/sparseconfig.h": "third_party/sparsehash/sparseconfig.h"
+          }
         }
       }
     }

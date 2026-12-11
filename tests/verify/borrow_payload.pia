@@ -40,5 +40,5 @@ let bump (h : inout mutable holder) : unit
 = let x = (match h.b with | Just (borrowed t) -> t.n | Nothing -> 0) in
   h.a <- x + 1
 
-(* CHECK: 5 proved, 0 failed
+(* CHECK: 6 proved, 0 failed
 *)

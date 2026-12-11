@@ -80,6 +80,7 @@ ProofReport checkProofs(std::string_view source, const std::string &path,
     g.method = o.method;
     for (const verify::ModelValue &v : o.counterexample)
       g.counterexample.emplace_back(v.name, v.value);
+    g.folded = o.folded;
     report.goals.push_back(std::move(g));
   }
   return report;

@@ -9,6 +9,7 @@
 //   pia-solve --signature   the SHA-256 of this binary, measured now
 //   pia-solve --version     the solver signature and Z3's version
 //   pia-solve [--jobs=N] [--solver-timeout=MS] -o <dir> <goals>...
+//   pia-solve --show <file.goal>...   each goal file's text, unpacked
 //                           decide each goal file `piac --emit=goals`
 //                           wrote (a `.goal` file or a directory of them),
 //                           writing `<name>.verdict` to <dir>
@@ -50,7 +51,8 @@ int usage() {
   std::cerr << "usage: pia-solve --signature\n"
                "       pia-solve --version\n"
                "       pia-solve [--jobs=<n>] [--solver-timeout=<ms>] -o <dir> "
-               "<file.goal | dir>...\n";
+               "<file.goal | dir>...\n"
+               "       pia-solve --show <file.goal>...\n";
   return 2;
 }
 

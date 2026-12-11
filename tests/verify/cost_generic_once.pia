@@ -1,0 +1,64 @@
+(* A generic function whose body calls a requirement with a cost bound
+   is proved once, over its type parameters, and each instance stands on
+   that proof (#1246). The proof reads the requirement's bound at the
+   call, `weight b`; an instance calls the function that meets the
+   requirement, whose own bound may be tighter (a constant here). The use
+   check proved that bound within the requirement's, so the calls each
+   bound makes are left out when the instance is matched with its proof.
+   A type whose `same` costs more than its weight fails that check, so no
+   instance stands on a proof its callee does not meet.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+// RUN: not piac --verify --no-lint %s | FileCheck --check-prefix=ONCE %s
+*)
+let meta Weighed (t : type) : concept = sig
+  let weight : (a : t) -> usize
+  let same : (a : t) -> (b : t) -> bool
+    costs iterations <= weight b
+end
+
+let weight (a : u32) : usize = 2
+let same (a : u32) (b : u32) : bool = a = b
+
+(* u8's `same` loops 8 times, past its weight of 1, which its own bound says. *)
+let weight (a : u8) : usize = 1
+let same (a : u8) (b : u8) : bool
+  costs iterations <= 8
+=
+  let i : mutable = 0 in
+  while i < 8
+    invariant i <= 8 && spent iterations <= i
+    decreases 8 - i
+  do i <- i + 1 done;
+  a = b
+
+(* A spec over the requirement, which the instance calls at u32. *)
+let spec twice (t : type where Weighed t) (x : t) : usize = weight x
+
+let direct (t : type where Weighed t) (a : t) (x : t) : bool
+  costs iterations <= weight x
+= same a x
+
+let through (t : type where Weighed t) (a : t) (x : t) : bool
+  costs iterations <= twice x
+= same a x
+
+(* A generic callee's bound, read at the call, names the requirement too. *)
+let nested (t : type where Weighed t) (a : t) (x : t) : bool
+  costs iterations <= weight x
+= direct a x
+
+let use (a : u32) : bool = direct a 3 && through a 3 && nested a 3
+
+let misuse (a : u8) : bool = direct a a
+
+(* CHECK-DAG: cost_generic_once.pia:38:3: proved: the cost on iterations is within its bound [generic]
+   CHECK-DAG: cost_generic_once.pia:42:3: proved: the cost on iterations is within its bound [generic]
+   CHECK-DAG: cost_generic_once.pia:47:3: proved: the cost on iterations is within its bound [generic]
+   CHECK-DAG: cost_generic_once.pia:16:5: proved: the cost on iterations is within its bound
+   CHECK-DAG: cost_generic_once.pia:16:5: failed: the cost on iterations is within its bound
+   CHECK-DAG: 'direct<u32>' is an instance of the generic proof of 'direct'
+   CHECK-DAG: 'through<u32>' is an instance of the generic proof of 'through'
+   CHECK-DAG: 'nested<u32>' is an instance of the generic proof of 'nested'
+   CHECK: 14 proved, 1 failed, 0 skipped
+   No instance's cost goal is proved again at its types.
+   ONCE-NOT: :{{38|42|47}}:3: proved: {{.*}}[presburger] *)

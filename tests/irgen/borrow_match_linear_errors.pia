@@ -1,0 +1,38 @@
+(* A @linear payload bound out of a value this function only borrows is a
+   loan (#1279): it cannot be moved, since the caller still owns it.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let held = type { fd : i32; len : usize } @linear
+let text = type | Inline of u8 | Held of held @linear
+
+let close (h : moved held) : unit = match h with | { fd; len = n } -> ()
+
+(* CHECK: error: 'h' is part of a value this function only borrows, so it cannot be
+*)
+let steal (x : borrowed text) : unit
+= match x with
+  | Inline _ -> ()
+  | Held h -> close h
+
+(* A view lent from a borrowed payload is a loan of the matched value.
+   CHECK: error: 'y' is lent to 'v', so it cannot be moved to 'drop_rope' here
+*)
+let line = let (r : region) => type { bytes : borrowed(r) [u8]; n : usize } @linear
+let rope = let (r : region) => type | Short of line r | Long of line r @linear
+
+let view (r : region) (x : borrowed rope r) : borrowed(x) [u8]
+= match x with
+  | Short l -> l.bytes.[0 .. 0]
+  | Long l -> l.bytes
+
+let drop_line (r : region) (l : moved line r) : unit = match l with | { bytes; n } -> ()
+let drop_rope (r : region) (x : moved rope r) : unit
+= match x with
+  | Short l -> drop_line l
+  | Long l -> drop_line l
+
+let late (r : region) (y : moved rope r) : usize
+= let v = view y in
+  drop_rope y;
+  len v

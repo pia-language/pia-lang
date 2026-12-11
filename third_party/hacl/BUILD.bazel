@@ -1,0 +1,29 @@
+# HACL* (Apache-2.0, LICENSE; the generated C is also offered under MIT),
+# the F*-verified cryptographic library, unmodified: Ed25519 and the SHA-2
+# code it uses, from github.com/hacl-star/hacl-star's dist/gcc-compatible at
+# f557259007db9933442dde10aa995c1b00bd3446, with the KaRaMeL headers from
+# dist/karamel that they include. VENDORED.md lists each file's SHA-256.
+# F* proves this code memory safe, functionally correct against the RFC
+# 8032 spec and free of secret-dependent timing. Pia pairs Ed25519 with
+# ML-DSA-65 for its signatures (ADR 0111, section 10).
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "ed25519",
+    srcs = [
+        "Hacl_Curve25519_51.c",
+        "Hacl_Ed25519.c",
+        "Hacl_Hash_SHA2.c",
+    ],
+    hdrs = ["Hacl_Ed25519.h"],
+    copts = ["-std=gnu11"],
+    includes = [
+        ".",
+        "minimal",
+    ],
+    textual_hdrs = glob(
+        ["**/*.h"],
+        exclude = ["Hacl_Ed25519.h"],
+    ),
+    visibility = ["//src/sign:__pkg__"],
+)

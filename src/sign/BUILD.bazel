@@ -1,0 +1,37 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("//tools:copts.bzl", "PIA_COPTS")
+
+# Composite ML-DSA-65 + Ed25519 signatures over Pia's framed statements
+# (ADR 0111, section 10.2), on proved code: mldsa-native and HACL*. No LLVM,
+# so every tool can link it.
+cc_library(
+    name = "sign",
+    srcs = ["Sign.cpp"],
+    hdrs = ["Sign.h"],
+    copts = PIA_COPTS,
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//third_party/hacl:ed25519",
+        "//third_party/mldsa_native:mldsa65",
+    ],
+)
+
+# Known-answer tests: RFC 8032's Ed25519 vectors, mldsa-native's ML-DSA-65
+# vector and the NIST ACVP ML-DSA-65 sigVer cases, round trips, and that
+# neither half of a composite signature passes alone.
+cc_test(
+    name = "sign_test",
+    size = "small",
+    srcs = [
+        "SignTest.cpp",
+        "Vectors.inc",
+    ],
+    copts = PIA_COPTS,
+    deps = [
+        ":sign",
+        "//third_party/hacl:ed25519",
+        "//third_party/mldsa_native:mldsa65",
+        "@googletest//:gtest_main",
+    ],
+)

@@ -4,6 +4,7 @@
 #include "codegen/Affine.h"
 #include "codegen/ArrayResults.h"
 #include "codegen/Backedges.h"
+#include "codegen/BoolBytes.h"
 #include "codegen/ByReference.h"
 #include "codegen/DebugInfo.h"
 #include "codegen/Lowerings.h"
@@ -107,6 +108,10 @@
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 
 namespace pia::codegen {
+
+// The symbol prefix of a generic type's static's instance (ADR 0120,
+// section 2), which IRGen names `__pia_static_<module>$<family>_<args>_`.
+constexpr llvm::StringLiteral kStaticPrefix("__pia_static_");
 
 using llvm::APInt;
 using mlir::Location;
@@ -1133,13 +1138,20 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
         getTypeConverter()->convertType(op.getType()));
     if (!type)
       return mlir::failure();
-    auto elem = mlir::dyn_cast<mlir::IntegerType>(type.getElementType());
-    if (!elem || op.getInit().size() != 1)
-      return op.emitError() << "a module state holds an integer or bool for "
-                               "now";
+    // An integer, or an index: half of a slice (splitSliceBuffers).
+    Type elem = type.getElementType();
+    unsigned width = 0;
+    if (auto it = mlir::dyn_cast<mlir::IntegerType>(elem))
+      width = it.getWidth();
+    else if (mlir::isa<mlir::IndexType>(elem))
+      width = mlir::IndexType::kInternalStorageBitWidth;
+    if (!width || op.getInit().size() != 1)
+      return op.emitError() << "a module state holds integers, bools, "
+                               "slices, and records and variants of them, "
+                               "for now";
     APInt v = mlir::cast<mlir::IntegerAttr>(op.getInit()[0])
                   .getValue()
-                  .sextOrTrunc(elem.getWidth());
+                  .sextOrTrunc(width);
     auto init = mlir::DenseIntElementsAttr::get(
         mlir::RankedTensorType::get({type.getDimSize(0)}, elem), {v});
     auto module = op->getParentOfType<mlir::ModuleOp>();
@@ -1147,8 +1159,14 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
     if (!module.lookupSymbol<mlir::memref::GlobalOp>(name)) {
       mlir::OpBuilder::InsertionGuard guard(rw);
       rw.setInsertionPointToStart(module.getBody());
+      // An instance of a generic type's static is shared by every object
+      // that uses it (ADR 0120, section 2): public here, and weak once it
+      // is an LLVM global, so the linker keeps one.
       make<mlir::memref::GlobalOp>(
-          rw, loc, name, rw.getStringAttr("private"), type, init,
+          rw, loc, name,
+          rw.getStringAttr(name.starts_with(kStaticPrefix) ? "public"
+                                                           : "private"),
+          type, init,
           /*constant=*/false, /*alignment=*/mlir::IntegerAttr());
     }
     rw.replaceOpWithNewOp<mlir::memref::GetGlobalOp>(op, type, name);
@@ -5508,6 +5526,10 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     return mlir::failure();
   markLoweringsThatMayNotEnd(module);
   lowerLibCalls(module);
+  // A bool is a byte in memory (#1263), before anything vectorises a loop
+  // over a buffer of them.
+  if (mlir::failed(boolsAsBytes(module)))
+    return mlir::failure();
   bool lowered = takeLoweredMark(module);
   // Loops that are elementwise maps become linalg ops (#676), which the
   // lowerings' vectoriser then takes, before the marks it reads are gone.
@@ -5784,6 +5806,11 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
       ends.insert(e.cname);
   PiaSignatures piaSigs = collectPiaSignatures(module);
   if (mlir::failed(pm.run(module))) return mlir::failure();
+  // One global per instance of a generic type's static in the program,
+  // however many objects define it (ADR 0120, section 2).
+  for (auto g : module.getOps<mlir::LLVM::GlobalOp>())
+    if (g.getSymName().starts_with(kStaticPrefix))
+      g.setLinkage(mlir::LLVM::Linkage::WeakODR);
   settleAliases(module);
   settleRanges(module);
   markNoAlias(module, apartByName);

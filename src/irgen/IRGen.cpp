@@ -1559,13 +1559,66 @@ class Gen {
       b->modifiers = "borrowed inout mutable";
       b->writable = true;
       b->entry = op.getResult();
-      if (decl.entryInvariant && !llvm::is_contained(fresh, n)) {
+      bool isFresh = llvm::is_contained(fresh, n);
+      if (!assumeStateHeld(item, op.getResult(), t, !isFresh))
+        return false;
+      if (decl.entryInvariant && !isFresh) {
         R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
         if (!p)
           return false;
         derivedAssume(loc(item), p->value);
       }
     }
+    return true;
+  }
+
+  // Whether an element of type `elem` has a slot state, `moved s.[i]`
+  // (#1227): it is linear or has a drop, and owns no slices.
+  bool hasSlotState(Type elem) {
+    return elem && (isLinear(elem) || hasDrop(elem)) && !ownsSlices(elem);
+  }
+
+  // The parameters of `sig` that are states, of the module's own or of a
+  // static's instance, whose element has a slot state: a function takes
+  // each with its value in its slot and gives it back so (#1254).
+  std::vector<size_t> heldStates(const sema::FuncSig &sig) {
+    std::vector<size_t> out;
+    const sema::ModuleState *ms = options_.moduleState;
+    if (!ms)
+      return out;
+    for (size_t i = 0; i < sig.params.size(); ++i) {
+      const sema::Param &p = sig.params[i];
+      if (!p.isStatic && !ms->states.count(p.name))
+        continue;
+      auto arr = mlir::dyn_cast_or_null<ArrayType>(p.type);
+      if (arr && hasSlotState(arr.getElementType()))
+        out.push_back(i);
+    }
+    return out;
+  }
+
+  // `moved s.[0] = false`: the state's value is in its slot.
+  Value stateHeld(const Node &at, Value buf) {
+    std::optional<Value> zero =
+        genIndexValue(*keep(syntax::makeNode(NodeKind::IntLit, at.loc, "0")));
+    Value moved = create<MovedOp>(loc(at), b_.getI1Type(), buf, *zero);
+    return create<mlir::arith::XOrIOp>(loc(at), moved,
+                                       boolConst(loc(at), true));
+  }
+
+  // A state of a linear type, or one with a drop, holds its value between
+  // calls into the module: each function that takes it gives it back
+  // before it returns (sema::rewriteState says so in its contract). So an
+  // entry wrapper assumes its slot is full, or, for a state its launch
+  // stores at run time, empty until the store (#1254).
+  bool assumeStateHeld(const Node &at, Value buf, Type bufType, bool held) {
+    auto arr = mlir::dyn_cast<ArrayType>(bufType);
+    if (!arr || !hasSlotState(arr.getElementType()))
+      return true;
+    Value h = stateHeld(at, buf);
+    if (!held)
+      h = create<mlir::arith::XOrIOp>(loc(at), h, boolConst(loc(at), true));
+    derivedAssume(loc(at), h);
     return true;
   }
 
@@ -1633,11 +1686,34 @@ class Gen {
     return true;
   }
 
+  // The instances `n` assigns, `key <- e` or a write to part of one.
+  static void assignedInstances(const Node &n,
+                                const std::map<std::string, StaticInstance> &in,
+                                std::set<std::string> &out) {
+    if (n.kind == NodeKind::Quote)
+      return;
+    if (n.kind == NodeKind::Assign && !n.kids.empty()) {
+      const Node *target = n.kids[0].get();
+      while ((target->kind == NodeKind::Field ||
+              target->kind == NodeKind::Index) &&
+             !target->kids.empty())
+        target = target->kids[0].get();
+      if (target->kind == NodeKind::Name && in.count(target->text))
+        out.insert(target->text);
+    }
+    for (const syntax::NodePtr &k : n.kids)
+      assignedInstances(*k, in, out);
+  }
+
   // The family's invariant at one instance: its uses, at the family's own
-  // parameters, name that instance's buffer.
+  // parameters, name that instance's buffer. It lands in the contract and
+  // the body of every function that holds the instance, in the module and
+  // in its importers, so the names it binds are renamed apart from that
+  // function's locals (#1306).
   syntax::NodePtr instanceInvariant(const sema::StaticFamily &f,
                                     const std::string &key) {
     syntax::NodePtr p = syntax::clone(*f.invariant);
+    syntax::renameBindersApart(*p, "inv");
     std::function<void(syntax::NodePtr &)> go = [&](syntax::NodePtr &n) {
       if (n->kind == NodeKind::Name && n->flags == sema::kStaticRefFlag &&
           n->text == f.name) {
@@ -1651,6 +1727,115 @@ class Gen {
     return p;
   }
 
+  // The scalars of the constant `e` at type `t`, in the order
+  // ScalarizeRecords gives its leaves, which a static's global starts with
+  // (#1254): an integer or bool literal, a record literal of constants, a
+  // constructor of a constant or of none (its tag, its payload's leaves,
+  // and zero for every other payload's), and `[]` for a slice, which
+  // starts empty.
+  bool constantLeaves(const Node &e, Type t,
+                      llvm::SmallVectorImpl<int64_t> &out) {
+    auto zeros = [&](Type u) {
+      llvm::SmallVector<Type> leaves;
+      transforms::recordLeaves(u, leaves);
+      out.append(leaves.size(), 0);
+    };
+    auto notConstant = [&]() {
+      fail(e,
+           "a static's initial value is a constant of its type " + typeName(t) +
+               ": an integer or bool literal, a record of constants, a "
+               "constructor of a constant or of none, or '[]' for a slice; a "
+               "value computed at run time goes in the module's @init");
+      return false;
+    };
+    if (auto rt = mlir::dyn_cast<RecordType>(t); rt && types_.isVariant(t)) {
+      // `C`, or `C v` with v a constant of C's payload.
+      bool applied = e.kind == NodeKind::Apply && e.kids.size() == 2 &&
+                     e.kids[0]->kind == NodeKind::Name;
+      if (e.kind != NodeKind::Name && !applied)
+        return notConstant();
+      std::string name = applied ? e.kids[0]->text : e.text;
+      name = name.substr(
+          name.rfind('.') == std::string::npos ? 0 : name.rfind('.') + 1);
+      const sema::Ctor *ctor = nullptr;
+      for (const sema::Ctor *c : types_.ctorsOf(t))
+        if (c->name == name)
+          ctor = c;
+      if (!ctor || bool(ctor->payload) != applied)
+        return notConstant();
+      for (auto [fname, ft] :
+           llvm::zip(rt.getFieldNames(), rt.getFieldTypes())) {
+        llvm::StringRef field = mlir::cast<mlir::StringAttr>(fname).getValue();
+        if (field == "tag")
+          out.push_back(ctor->tag);
+        else if (applied && field == ctor->name) {
+          if (!constantLeaves(*e.kids[1], ft, out))
+            return false;
+        } else
+          zeros(ft);
+      }
+      return true;
+    }
+    if (auto rt = mlir::dyn_cast<RecordType>(t)) {
+      if (e.kind != NodeKind::RecordLit)
+        return notConstant();
+      for (auto [i, fname, ft] :
+           llvm::enumerate(rt.getFieldNames(), rt.getFieldTypes())) {
+        // A spec field's leaves are erased by codegen; the proof of the
+        // initial value (sema::moduleState) is what reads its value.
+        if (rt.isSpecField(i)) {
+          zeros(ft);
+          continue;
+        }
+        const Node *v = nullptr;
+        for (const syntax::NodePtr &k : e.kids)
+          if (k->kind == NodeKind::FieldInit &&
+              k->text == mlir::cast<mlir::StringAttr>(fname).getValue() &&
+              !k->kids.empty())
+            v = k->kids[0].get();
+        if (!v)
+          return notConstant();
+        if (!constantLeaves(*v, ft, out))
+          return false;
+      }
+      return true;
+    }
+    if (mlir::isa<SliceType>(t)) {
+      if (e.kind != NodeKind::ListLit || !e.kids.empty())
+        return notConstant();
+      zeros(t);
+      return true;
+    }
+    if (e.kind == NodeKind::BoolLit) {
+      out.push_back(e.text == "true" ? 1 : 0);
+      return true;
+    }
+    bool negative = e.kind == NodeKind::Neg && e.kids.size() == 1;
+    const Node &lit = negative ? *e.kids[0] : e;
+    if (lit.kind != NodeKind::IntLit)
+      return notConstant();
+    auto v = sema::parseIntLiteral(lit.text);
+    if (!v)
+      return notConstant();
+    llvm::APInt x = negative ? -v->value : v->value;
+    out.push_back(x.getSExtValue());
+    return true;
+  }
+
+  // The family's type as IRGen sees it: the result type of the function
+  // that proves its initial value, which is in the program and so has
+  // had its region arguments erased (`hold program` is `hold`).
+  const Node &familyType(const sema::StaticFamily &f) {
+    auto it = sigs_.find(std::string(sema::kInitPrefix) + f.name);
+    if (it != sigs_.end() && it->second.item) {
+      const Node &ret = *it->second.item->kids[1];
+      if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+          ret.kids[0]->kind == NodeKind::Annot)
+        return *ret.kids[0]->kids[1];
+    }
+    return *f.type;
+  }
+
   // `borrowed inout mutable [T; 1]`, T the family's type at the instance.
   Type instanceType(const sema::StaticFamily &f, const StaticInstance &inst) {
     std::map<std::string, Type> scope;
@@ -1662,7 +1847,7 @@ class Gen {
     annot->add(
         syntax::makeNode(NodeKind::Modifiers, f.loc, "borrowed inout mutable"));
     syntax::NodePtr arr = syntax::makeNode(NodeKind::ArrayType, f.loc);
-    arr->add(syntax::clone(*f.type));
+    arr->add(syntax::clone(familyType(f)));
     arr->add(syntax::makeNode(NodeKind::IntLit, f.loc, "1"));
     annot->add(std::move(arr));
     annot->add(syntax::makeNode(NodeKind::None, f.loc));
@@ -1727,11 +1912,41 @@ class Gen {
     if (options_.collect) {
       for (auto &[k, i] : direct)
         options_.collect->direct[sig.name].emplace(k, i);
+      assignedInstances(*copy, direct,
+                        options_.collect->directWrites[sig.name]);
       entry = direct;
     } else if (fp && isStateEntry(orig)) {
       entry = *fp;
     } else if (fp) {
       Node &contracts = *copy->kids[2];
+      // An instance the function never assigns, itself or through a call,
+      // keeps its value, as a module state it only reads does (#1254).
+      const std::set<std::string> *wrote = nullptr;
+      if (auto w = options_.footprints->writes.find(sig.name);
+          w != options_.footprints->writes.end())
+        wrote = &w->second;
+      for (auto &[key, inst] : *fp) {
+        if (wrote && wrote->count(key))
+          continue;
+        syntax::NodePtr same =
+            syntax::makeNode(NodeKind::Binary, orig.loc, "=");
+        same->flags = "state_frame";
+        const std::string &name = key;
+        auto value = [&] {
+          syntax::NodePtr i = syntax::makeNode(NodeKind::Index, orig.loc);
+          i->add(syntax::makeNode(NodeKind::Name, orig.loc, name));
+          i->add(syntax::makeNode(NodeKind::IntLit, orig.loc, "0"));
+          return i;
+        };
+        same->add(value());
+        syntax::NodePtr old = syntax::makeNode(NodeKind::Apply, orig.loc);
+        old->add(syntax::makeNode(NodeKind::Name, orig.loc, "old"));
+        old->add(value());
+        same->add(std::move(old));
+        syntax::NodePtr e = syntax::makeNode(NodeKind::Ensures, orig.loc);
+        e->add(std::move(same));
+        contracts.add(std::move(e));
+      }
       for (auto &[key, inst] : *fp) {
         const sema::StaticFamily *f = staticFamily(inst.family);
         if (!f || !f->invariant)
@@ -1756,21 +1971,33 @@ class Gen {
   // and every function that takes the buffer keeps it).
   bool bindInstances(const Node &item,
                      const std::map<std::string, StaticInstance> &insts) {
-    std::string prefix = moduleName_;
-    std::replace(prefix.begin(), prefix.end(), '.', '$');
     for (auto &[key, inst] : insts) {
       if (lookup(key))
         continue;
       const sema::StaticFamily *f = staticFamily(inst.family);
+      // Named by the module that owns the static, so every object that
+      // uses an instance names one global (ADR 0120, section 2).
+      std::string prefix = f && !f->module.empty() ? f->module : moduleName_;
+      std::replace(prefix.begin(), prefix.end(), '.', '$');
       Type t = f ? instanceType(*f, inst) : Type();
       if (!t)
         return false;
+      llvm::SmallVector<int64_t> scalars(f->init.begin(), f->init.end());
+      if (f->initExpr &&
+          !constantLeaves(*f->initExpr,
+                          mlir::cast<ArrayType>(t).getElementType(), scalars))
+        return false;
       llvm::SmallVector<mlir::Attribute> init;
-      for (int64_t v : f->init)
+      for (int64_t v : scalars)
         init.push_back(b_.getI64IntegerAttr(v));
+      // An imported family's key carries its module's name already.
+      std::string own = key;
+      if (f && !f->module.empty() &&
+          llvm::StringRef(own).starts_with(f->module + "."))
+        own = own.substr(f->module.size() + 1);
       std::string symbol =
-          "__pia_state_" + (prefix.empty() ? "" : prefix + "$");
-      for (char c : key)
+          "__pia_static_" + (prefix.empty() ? "" : prefix + "$");
+      for (char c : own)
         symbol += std::isalnum(static_cast<unsigned char>(c)) || c == '.' ||
                           c == '_' || c == '$'
                       ? c
@@ -1781,6 +2008,8 @@ class Gen {
       b->modifiers = "borrowed inout mutable";
       b->writable = true;
       b->entry = op.getResult();
+      if (!assumeStateHeld(item, op.getResult(), t, true))
+        return false;
       if (f->invariant) {
         R p = genPredicate(*keep(instanceInvariant(*f, key)));
         if (!p)
@@ -2272,6 +2501,10 @@ class Gen {
     }
 
     const Node &contracts = *item.kids[2];
+    // A state's slot is full when the function is called (#1254).
+    for (size_t i : heldStates(sig))
+      create<contract::RequiresOp>(loc(item),
+                                   stateHeld(item, entry->getArgument(i)));
     for (const syntax::NodePtr &c : contracts.kids) {
       if (c->kind == NodeKind::Requires) {
         R p = genPredicate(*c->kids[0]);
@@ -2563,9 +2796,24 @@ class Gen {
         BindingPtr b = lookup(p.name);
         if (!b)
           continue;
+        bool state = p.isStatic || (options_.moduleState &&
+                                    options_.moduleState->states.count(p.name));
         for (const BindingPtr &l : b->lenders) {
           if (!l->frame || l == b)
             continue;
+          if (state) {
+            std::string m = "'" + name;
+            m.append("' stores in the state '")
+                .append(b->name)
+                .append("' a value borrowed from '")
+                .append(l->name)
+                .append("', which ends with '")
+                .append(name)
+                .append("'; a state holds only loans from 'program', which "
+                        "outlives every call (ADR 0120)");
+            fail(bodyNode, m);
+            return;
+          }
           fail(bodyNode, "'" + name + "' stores in '" + b->name +
                              "' a value borrowed from '" + l->name +
                              "', which ends with '" + name + "'; '" + b->name +
@@ -2773,6 +3021,10 @@ class Gen {
         if (!refine(rets[k++], sig.params[i].type, true))
           return;
     }
+    // And full again when it returns.
+    for (size_t i : heldStates(sig))
+      create<contract::EnsuresOp>(
+          loc(item), stateHeld(item, fn.getBody().front().getArgument(i)));
     for (const syntax::NodePtr &c : contracts.kids) {
       if (c->kind != NodeKind::Ensures) continue;
       R p = genPredicate(*c->kids[0]);
@@ -3234,7 +3486,33 @@ class Gen {
                   "with machine integers");
       return std::nullopt;
     }
+    markCostBound(v->value);
     return v->value;
+  }
+
+  // Marks every call the callee's bound is read through: it reads the
+  // callee's contract, not the caller's body, so a generic proof and its
+  // instance may read it through different calls, such as the abstract
+  // requirement's `weight` and a concrete `same` with a constant bound,
+  // which the concept's use check already proved within it (#1246).
+  static void markCostBound(Value v) {
+    llvm::SmallVector<mlir::Operation *> work;
+    llvm::SmallPtrSet<mlir::Operation *, 16> seen;
+    if (mlir::Operation *d = v.getDefiningOp())
+      work.push_back(d);
+    while (!work.empty()) {
+      mlir::Operation *op = work.pop_back_val();
+      if (!seen.insert(op).second)
+        continue;
+      // The call's arguments are the caller's own values, made by its body.
+      if (!op->hasAttr("pia.in_contract") && mlir::isa<mlir::func::CallOp>(op))
+        continue;
+      if (mlir::isa<mlir::func::CallOp>(op))
+        op->setAttr("pia.cost_bound", mlir::UnitAttr::get(op->getContext()));
+      for (Value o : op->getOperands())
+        if (mlir::Operation *d = o.getDefiningOp())
+          work.push_back(d);
+    }
   }
 
   // The constant bound of a callee without a clause, from its body: what
@@ -4155,8 +4433,16 @@ class Gen {
         return genBinary(n, n.text, *n.kids[0], *n.kids[1], expected);
       case NodeKind::Neg:
         return genNeg(n, expected);
-      case NodeKind::Apply:
-        return genApply(n, expected);
+      case NodeKind::Apply: {
+        R r = genApply(n, expected);
+        // A call in a quantifier's body carries its source text, so a
+        // counterexample can name its value at the quantifier's witness,
+        // as `holds a z = true` (#1264).
+        if (r && quantifierDepth_ > 0)
+          if (auto call = r->value.getDefiningOp<mlir::func::CallOp>())
+            call->setAttr("pia.text", b_.getStringAttr(termText(n)));
+        return r;
+      }
       case NodeKind::Instantiate: {
         const Node &f = *n.kids[0];
         auto set = f.kind == NodeKind::Name
@@ -4171,6 +4457,11 @@ class Gen {
       case NodeKind::Index:
         return genIndex(n);
       case NodeKind::ListLit: {
+        // `[]` where a slice is expected: a slice of no elements, as a
+        // record of slices starts before it is lent any (#1254).
+        if (auto st = mlir::dyn_cast_or_null<SliceType>(expected);
+            st && n.kids.empty())
+          return TV{create<EmptyOp>(loc(n), st).getResult(), st};
         auto arr = mlir::dyn_cast_or_null<ArrayType>(expected);
         if (!arr)
           return fail(n, "an array literal needs its type from the context, "
@@ -5533,6 +5824,10 @@ class Gen {
             !root->refMode.empty() || root->borrowedPart ||
             (root->isParam && !sema::hasModifier(root->modifiers, "moved"));
     }
+    // Reading a borrowed @linear value to test its tag moves nothing out
+    // of it (#1279); its payloads are loans, checked in `consumed`.
+    if (borrowedSource && isLinear(s->type))
+      unconsume(*n.kids[0]);
 
     // Each arm: the constructor it tests (null for a catch-all) and the name
     // it binds (empty for none, or `_`).
@@ -5576,7 +5871,7 @@ class Gen {
                                "'moved'");
         catchAll = true;
         if (pat.text != "_") a.bind = pat.text;
-        else if (a.as.empty())
+        else if (a.as.empty() && !borrowedSource && !contract_ && !ghost_)
           for (const sema::Ctor *c : ctors)
             if (!covered.count(c->name) && c->payload && isLinear(c->payload))
               return fail(pat, "this arm drops the @linear payload of '" +
@@ -5632,7 +5927,10 @@ class Gen {
             return fail(sub, "only a name, '_' or a variant's only "
                              "constructor can match a payload for now");
           if (!only && sub.text != "_") a.bind = sub.text;
-          if (!only && sub.text == "_" && a.as.empty() && isLinear(c->payload))
+          // A borrowed scrutinee, or one a contract reads, gives up
+          // nothing, so '_' drops nothing either (#1279).
+          if (!only && sub.text == "_" && a.as.empty() &&
+              isLinear(c->payload) && !borrowedSource && !contract_ && !ghost_)
             return fail(sub, "'_' drops this @linear payload; bind it with a "
                              "name and consume it");
         }
@@ -6741,7 +7039,7 @@ class Gen {
     bool param = standIns_.contains(elem) ||
                  (rt && rt.getFieldNames().empty() &&
                   !llvm::StringRef(rt.getName()).contains('.'));
-    if (!param && (!(isLinear(elem) || hasDrop(elem)) || ownsSlices(elem)))
+    if (!param && !hasSlotState(elem))
       return fail(place, "only an element that is @linear or has a 'drop', "
                          "and holds no slices, is moved out of its slot; " +
                              typeName(elem) + " is not");
@@ -7422,8 +7720,11 @@ class Gen {
         if (targs)
           return fail(*targs, "'" + fn.text + "' is not generic, so it takes "
                               "no type arguments");
-        // `add 1`, with arguments left, is a function of the rest.
-        if (args.size() < sig.params.size() && !args.empty() && !contract_ &&
+        // `add 1`, with arguments left, is a function of the rest. The
+        // buffers of statics' instances a callee takes are passed for it,
+        // not left (#1271).
+        ensureStaticParams(sig);
+        if (args.size() < writtenParams(sig) && !args.empty() && !contract_ &&
             !ghost_)
           if (const Node *lam = partialLambda(n, sig))
             return genExpr(*lam, expected);
@@ -7799,7 +8100,7 @@ class Gen {
   // The slice a `cast` view was made from (genCast marks it `pia.within`:
   // it covers its source's bytes and no others); null for any other value.
   static Value castSource(Value v) {
-    auto view = v.getDefiningOp<ViewOp>();
+    auto view = v ? v.getDefiningOp<ViewOp>() : ViewOp();
     if (!view || !view->hasAttr("pia.within"))
       return {};
     auto from = view.getAddress().getDefiningOp<FromIndexOp>();
@@ -8215,7 +8516,9 @@ class Gen {
       }
       if (specArg)
         contract_ = true;
-      R a = early && (*early)[i] ? (*early)[i]
+      // A static's buffer, after the written arguments, was not made
+      // early: `early` has one entry per written argument.
+      R a = early && i < early->size() && (*early)[i] ? (*early)[i]
             : types_.borrowedArrow(sig.params[i].type)
                 ? genBorrowedArgument(*args[i], sig, i)
                 : genExpr(*args[i], sig.params[i].type);
@@ -8421,7 +8724,8 @@ class Gen {
           if (Type e = elementType(v.getType()); !llvm::is_contained(elems, e))
             elems.push_back(e);
         bool ok = llvm::all_of(elems, [&](Type elem) {
-          return wroteThrough(*args[i], rb, self, elem);
+          return wroteThrough(*args[i], rb, self, elem,
+                              self.size() == 1 ? self[0] : Value());
         });
         // The field reads sliceLeaves made only to name the argument's
         // buffers are not code: left in, they would keep the record alive
@@ -9772,7 +10076,15 @@ class Gen {
     std::vector<sema::FuncSig *> set = overloadSet(n.kids[0]->text);
     if (set.size() != 1 || set[0]->isGeneric() || set[0]->isHigherOrder())
       return nullptr;
-    return set[0]->params.size() > n.kids.size() - 1 ? set[0] : nullptr;
+    ensureStaticParams(*set[0]);
+    return writtenParams(*set[0]) > n.kids.size() - 1 ? set[0] : nullptr;
+  }
+
+  // The parameters a call writes arguments for: all but the buffers of
+  // statics' instances, which the caller passes for it (ADR 0120).
+  static size_t writtenParams(const sema::FuncSig &sig) {
+    return static_cast<size_t>(llvm::count_if(
+        sig.params, [](const sema::Param &p) { return !p.isStatic; }));
   }
 
   // `f a` with parameters left is `let [a] (x : t) => f a x`: a local
@@ -10266,7 +10578,22 @@ class Gen {
           allSpec &= t && isSpecScalar(t) && (!spec || spec == t);
           spec = t;
         }
+        // Where every candidate takes a spec parameter here, the argument
+        // is specification (ADR 0058), as it is once one is chosen: a spec
+        // local passed to it reads no spec state in code (#1297, as #1215
+        // for a deduced argument). A generic candidate's parameter is read
+        // from its node.
+        bool specParam = llvm::all_of(set, [&](const sema::FuncSig *cand) {
+          if (!cand->isGeneric())
+            return i < cand->params.size() && cand->params[i].spec;
+          std::vector<const Node *> vps = valueParamsOf(*cand);
+          return i < vps.size() && vps[i]->flags == "spec";
+        });
+        bool savedContract = contract_;
+        if (specParam && !set.empty())
+          contract_ = true;
         early[i] = genExpr(*args[i], allSpec ? spec : Type());
+        contract_ = savedContract;
         if (!early[i]) return std::nullopt;
         // Made before a candidate is chosen, a linear name reads as
         // consumed, so a later argument could not borrow it (`has c c.n`,
@@ -11845,11 +12172,12 @@ class Gen {
     bool ownRequires = false;
     for (const syntax::NodePtr &c : found->item->kids[2]->kids)
       ownRequires = ownRequires || c->kind == NodeKind::Requires;
-    // A collective that took the interface's contract meets it as stated,
-    // and the lemma, a call of it outside a spread, could not be formed
-    // (ADR 0086).
-    if (found->item->kids[2]->flags == "inherited" &&
-        collectiveAttrOf(found->item))
+    // A function that took the interface's contract meets it as stated:
+    // every interface of its file that lists it gives the same one (ADR
+    // 0077), so the lemma would prove each clause from itself, and a
+    // quantified one can time out doing it (#1293). For a collective the
+    // lemma, a call outside a spread, could not be formed at all (ADR 0086).
+    if (found->item->kids[2]->flags == "inherited")
       return std::nullopt;
     if (!r->kids[2]->kids.empty() || (strict && ownRequires))
       queueContractLemma(*r, key, names, *found, scope, via);
@@ -13017,6 +13345,33 @@ class Gen {
     // here as a stand-in, it would shadow that instance and never be code
     // (#815). It is made later as an ordinary instance instead.
     std::vector<std::string> atConcrete;
+    // The ordinary instances made below, at concrete types with parameters
+    // that name a stand-in, belong to the proof as its callees. A dropped
+    // proof takes them with it: the generic is then made at each instance,
+    // which makes its own, and a kept one would call what the drop erased
+    // or what was never made (#1292).
+    std::vector<std::string> ordinary;
+    struct Settle {
+      Gen &gen;
+      const std::vector<std::string> &at, &ordinary;
+      std::set<std::string> &kept;
+      std::vector<std::string> &concrete;
+      bool proved = false;
+      ~Settle() {
+        if (proved) {
+          for (const std::string &k : at) {
+            kept.insert(k);
+            concrete.push_back(k);
+          }
+          return;
+        }
+        for (const std::string &k : ordinary) {
+          kept.erase(k);
+          if (auto f = gen.module_.lookupSymbol<mlir::func::FuncOp>(k))
+            f.erase();
+        }
+      }
+    } settle{*this, atConcrete, ordinary, kept, concrete};
     // The instances the body made at the stand-ins are part of its proof;
     // the laws and contracts queued for the stand-ins are not proved, they
     // are what the proof assumes.
@@ -13048,6 +13403,7 @@ class Gen {
         bool saved = std::exchange(checking_, false);
         genFunction(k);
         checking_ = saved;
+        ordinary.push_back(k);
         if (diags_.count() != errors)
           return dropProof(generic, made, errors);
         kept.insert(k);
@@ -13057,6 +13413,18 @@ class Gen {
       genFunction(k);
       made.push_back(k);
       if (diags_.count() != errors) return dropProof(generic, made, errors);
+      // A callee made at the stand-ins that is itself proved only at each
+      // instance, as one that takes `size_of` a type parameter is, has no
+      // body that holds over sorts: the stand-in copy has a made-up size
+      // (#1292). The caller is proved at each instance too.
+      if (!perInstance_.empty()) {
+        std::string why = "it calls '" + k + "', and " + perInstance_;
+        for (size_t i = 1; i < made.size(); ++i)
+          if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(made[i]))
+            g.erase();
+        notParametric(generic, why);
+        return;
+      }
       // Another generic at the stand-ins is that generic's own proof over
       // sorts with the sorts renamed: the verifier takes it as proved by
       // that proof when there is one, and does not prove its body again
@@ -13211,10 +13579,7 @@ class Gen {
       }
       kept.insert(m);
     }
-    for (const std::string &k : atConcrete) {
-      kept.insert(k);
-      concrete.push_back(k);
-    }
+    settle.proved = true;
   }
 
   // Whether no type argument or parameter type of the instance `sig` is,
@@ -14148,7 +14513,12 @@ class Gen {
     // definition, where it was accepted.
     if (it == sigs_.end() && contract_) {
       Location l = loc(n);
-      Value eq = sameValue(l, a.value, c.value, a.type);
+      bool frame = n.flags == "state_frame";
+      Value eq = sameValue(l, a.value, c.value, a.type, frame);
+      // A state's frame, `s = old s` (sema::rewriteState), says nothing of
+      // a field that has no equality here.
+      if (!eq && frame)
+        return TV{boolConst(l, true), boolType()};
       if (!eq)
         return fail(n, "comparing values of type " + name + " with '" + op +
                            "' in a contract is not supported yet: a field's "
@@ -14236,7 +14606,10 @@ class Gen {
   // bools compare, records field by field, and variants by tag and then by
   // the payload of the constructor they hold. Null when some part of `t`
   // has no such equality (a buffer).
-  Value sameValue(Location l, Value a, Value b, Type t) {
+  // `frame` is for a state's frame, `s = old s`: a field with no equality
+  // here, such as a slice, says nothing, so the fields that have one still
+  // carry across a call that only reads the state.
+  Value sameValue(Location l, Value a, Value b, Type t, bool frame = false) {
     // A type parameter's stand-in has no fields, so field by field it would
     // always equal itself: in a generic's proof its values are equal only
     // when they are the same element of its sort (ADR 0043).
@@ -14264,8 +14637,11 @@ class Gen {
       Value all = cmp(l, CmpPredicate::eq, ta, tb);
       for (const sema::Ctor *c : types_.ctorsOf(t)) {
         if (!c->payload) continue;
-        Value same = sameValue(l, field(a, c->name, c->payload),
-                               field(b, c->name, c->payload), c->payload);
+        Value same =
+            sameValue(l, field(a, c->name, c->payload),
+                      field(b, c->name, c->payload), c->payload, frame);
+        if (!same && frame)
+          same = boolConst(l, true);
         if (!same) return Value();
         Value k = create<ConstantOp>(
             l, tt,
@@ -14279,7 +14655,9 @@ class Gen {
     Value all = boolConst(l, true);
     for (auto [name, ft] : llvm::zip(rt.getFieldNames(), rt.getFieldTypes())) {
       Value same = sameValue(l, field(a, name.getValue(), ft),
-                             field(b, name.getValue(), ft), ft);
+                             field(b, name.getValue(), ft), ft, frame);
+      if (!same && frame)
+        continue;
       if (!same) return Value();
       all = create<mlir::arith::AndIOp>(l, all, same);
     }
@@ -14556,11 +14934,21 @@ class Gen {
       return fail(*n.kids[0], "only arrays and slices can be indexed, found " +
                                   typeName(buf->type));
     if (n.kids[1]->kind == NodeKind::Range) {
-      // `xs.[a .. b]`: a view of elements [a, b).
+      // `xs.[a .. b]`: a view of elements [a, b). A missing end is the
+      // buffer's own, `xs.[a ..]` is `xs.[a .. len xs]` and `xs.[.. b]` is
+      // `xs.[0 .. b]`, with no bounds goal on it (ADR 0105, section 1).
       const Node &range = *n.kids[1];
-      auto lo = genIndexValue(*range.kids[0]);
+      Location rl = loc(range);
+      std::optional<Value> lo =
+          range.kids[0]->kind == NodeKind::None
+              ? std::optional<Value>(
+                    create<mlir::arith::ConstantIndexOp>(rl, 0))
+              : genIndexValue(*range.kids[0]);
       if (!lo) return std::nullopt;
-      auto hi = genIndexValue(*range.kids[1]);
+      std::optional<Value> hi = range.kids[1]->kind == NodeKind::None
+                                    ? std::optional<Value>(create<LenOp>(
+                                          rl, b_.getIndexType(), buf->value))
+                                    : genIndexValue(*range.kids[1]);
       if (!hi) return std::nullopt;
       Type t = SliceType::get(&ctx_, elem);
       Value v = create<SliceOp>(loc(n), t, buf->value, *lo, *hi);
@@ -15045,6 +15433,11 @@ class Gen {
                                      .getResult());
     create<StoreOp>(l, create<RecordOp>(l, rt, fields).getResult(), b->value,
                     *idx);
+    // The buffer now holds what the value borrows, as a whole element
+    // stored would: a local's storage kept in an inout buffer, or in a
+    // module state, would outlive the frame (#1270).
+    if (!specValue)
+      addLenders(b->lenders, frameLenders(*n.kids[1]));
     return unit();
   }
 
@@ -15283,7 +15676,7 @@ class Gen {
         if (rb && !wroteThrough(obj, rb, buf->value, elem))
           return std::nullopt;
         if (rb)
-          forgetBorrowers(loc(n), rb, elem);
+          forgetBorrowers(loc(n), rb, elem, {}, nullptr, false, buf->value);
         return unit();
       }
       if (obj.kind != NodeKind::Name)
@@ -15340,7 +15733,7 @@ class Gen {
       addLenders(b->lenders, frameLenders(valueNode));
       if (!wroteThrough(obj, b, b->value, elem))
         return std::nullopt;
-      forgetBorrowers(loc(n), b, elem);
+      forgetBorrowers(loc(n), b, elem, {}, nullptr, false, b->value);
       return unit();
     }
     return fail(place, "only a name or an element can be assigned");
@@ -16711,6 +17104,49 @@ class Gen {
   // constant. Of a type parameter it is known only at each instance, so a
   // generic that asks is proved at each instance.
   // A dotted name, `Pia.Mem.Pool.lease`, as one name's text, or "".
+  // An expression as a counterexample shows it: a call by its function's
+  // last name, `holds (old s) z`, and its arguments parenthesised where
+  // they are applications themselves.
+  static std::string termText(const Node &n, bool nested = false) {
+    switch (n.kind) {
+    case NodeKind::Name: {
+      // `Pia.Mem.BtreeMap.holds` is `holds`.
+      size_t dot = n.text.rfind('.');
+      if (dot != std::string::npos && !n.text.empty() &&
+          std::isupper(static_cast<unsigned char>(n.text[0])))
+        return n.text.substr(dot + 1);
+      return n.text;
+    }
+    case NodeKind::IntLit:
+    case NodeKind::BoolLit:
+      return n.text;
+    case NodeKind::Field:
+      if (n.kids.size() != 1)
+        return "...";
+      // A qualified function, `Pia.Mem.BtreeMap.holds`, is its own name;
+      // a field of a value, `s.len`, is the field of the object.
+      if (!dottedName(n).empty() && !n.text.empty() &&
+          std::isupper(static_cast<unsigned char>(dottedName(n)[0])))
+        return n.text;
+      return termText(*n.kids[0], true) + "." + n.text;
+    case NodeKind::Binary: {
+      std::string out = termText(*n.kids[0], true) + " " + n.text + " " +
+                        termText(*n.kids[1], true);
+      return nested ? "(" + out + ")" : out;
+    }
+    case NodeKind::Index:
+      return termText(*n.kids[0], true) + ".[" + termText(*n.kids[1]) + "]";
+    case NodeKind::Apply: {
+      std::string out;
+      for (size_t i = 0; i < n.kids.size(); ++i)
+        out += (i ? " " : "") + termText(*n.kids[i], i > 0);
+      return nested ? "(" + out + ")" : out;
+    }
+    default:
+      return "...";
+    }
+  }
+
   static std::string dottedName(const Node &n) {
     if (n.kind == NodeKind::Name)
       return n.text;
@@ -17707,7 +18143,7 @@ class Gen {
   }
 
   void forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
-                     llvm::ArrayRef<Value> except = {}) {
+                     llvm::ArrayRef<Value> except = {}, Value by = Value()) {
     if (!v || !t)
       return;
     if (auto st = mlir::dyn_cast<SliceType>(t)) {
@@ -17717,7 +18153,15 @@ class Gen {
       if (llvm::any_of(except,
                        [&](Value e) { return e && storageKey(e) == self; }))
         return;
-      auto h = create<contract::HavocOthersOp>(l, v, v, Value());
+      // The buffer written through, when it is a plain slice: a write
+      // through a cast view's face, or into bytes that have faces, says
+      // itself which bytes it wrote (ADR 0130).
+      Value through;
+      if (by)
+        if (auto bt = mlir::dyn_cast<SliceType>(by.getType()))
+          if (mlir::isa<IntType, mlir::FloatType>(bt.getElementType()))
+            through = by;
+      auto h = create<contract::HavocOthersOp>(l, v, v, through);
       h->setAttr("pia.lent", b_.getUnitAttr());
       return;
     }
@@ -17729,7 +18173,7 @@ class Gen {
       if (rt.isSpecField(j) || !holdsSlice(ft))
         continue;
       forgetBuffers(l, create<FieldOp>(l, ft, v, name).getResult(), ft, elem,
-                    except);
+                    except, by);
     }
   }
 
@@ -17802,12 +18246,21 @@ class Gen {
   // of a borrower of a plain slice, which may view it as another type
   // (`cast`, ADR 0100). Before this, a read through the loan could prove
   // the value it held before the write.
-  void forgetBorrowers(Location l, const BindingPtr &lender, Type elem) {
+  //
+  // `skip`, a borrower that did the writing, and the storage `except` it
+  // writes keep what they know: wroteThrough forgets the rest of its
+  // lenders' loans.
+  void forgetBorrowers(Location l, const BindingPtr &lender, Type elem,
+                       llvm::ArrayRef<Value> except = {},
+                       Binding *skip = nullptr, bool castsOnly = false,
+                       Value by = Value()) {
     if (contract_ || ghost_ || !lender)
       return;
     bool bytes = mlir::isa<SliceType>(lender->type);
     std::vector<BindingPtr> work = {lender};
     std::set<Binding *> seen = {lender.get()};
+    if (skip)
+      seen.insert(skip);
     while (!work.empty()) {
       BindingPtr from = work.back();
       work.pop_back();
@@ -17818,7 +18271,10 @@ class Gen {
             continue;
           seen.insert(x.get());
           work.push_back(x);
-          forgetBuffers(l, x->value, x->type, bytes ? Type() : elem);
+          if (castsOnly && !castSource(bufferOf(x->value)))
+            continue;
+          forgetBuffers(l, x->value, x->type, bytes ? Type() : elem, except,
+                        by);
         }
     }
   }
@@ -17832,13 +18288,13 @@ class Gen {
   bool wroteThrough(const Node &at, const BindingPtr &b, Value buffer,
                     Type elem) {
     Value self = fieldSource(bufferOf(buffer));
-    return wroteThrough(at, b, llvm::ArrayRef<Value>(self), elem);
+    return wroteThrough(at, b, llvm::ArrayRef<Value>(self), elem, buffer);
   }
 
   // The same, for a write of every buffer in `written` (their storage, as
   // fieldSource(bufferOf(.)) gives it); a null `elem` is any element type.
   bool wroteThrough(const Node &at, const BindingPtr &b,
-                    llvm::ArrayRef<Value> self, Type elem) {
+                    llvm::ArrayRef<Value> self, Type elem, Value by = Value()) {
     if (!b || contract_ || ghost_ || b->lenders.empty())
       return true;
     std::vector<BindingPtr> work(b->lenders.begin(), b->lenders.end());
@@ -17863,7 +18319,15 @@ class Gen {
       // A plain slice may be viewed as another type (`cast`), so all of
       // it is forgotten, not only buffers of the written element type.
       forgetBuffers(loc(at), x->value, x->type,
-                    mlir::isa<SliceType>(x->type) ? Type() : elem, self);
+                    mlir::isa<SliceType>(x->type) ? Type() : elem, self, by);
+      // So did its other loans that view it as other elements: a cast
+      // view of the same bytes, or any loan when the write went through a
+      // cast (#1277). A plain loan beside a plain loan keeps what it knew,
+      // as two slices from one allocator do.
+      forgetBorrowers(
+          loc(at), x, elem, self, b.get(),
+          llvm::none_of(self, [](Value v) { return castSource(v) != Value(); }),
+          by);
     }
     return true;
   }
@@ -17927,6 +18391,13 @@ class Gen {
         !b->isParam && !b->isMutable && !b->lenders.empty() &&
         llvm::all_of(b->lenders,
                      [](const BindingPtr &x) { return x && x->region; })) {
+      out.erase(std::remove(out.begin(), out.end(), b), out.end());
+      addLenders(out, b->lenders);
+    }
+    // A payload a match binds out of a value this function only borrows
+    // owns nothing (#1241, #1279): what is borrowed from it is borrowed
+    // from what the matched value is, so a view of it may leave the arm.
+    if (llvm::is_contained(out, b) && b->borrowedPart && !b->lenders.empty()) {
       out.erase(std::remove(out.begin(), out.end(), b), out.end());
       addLenders(out, b->lenders);
     }
@@ -18036,6 +18507,21 @@ class Gen {
                        "cannot be " +
                        m->second.what +
                        "; bind the element by value or 'moved' to own it");
+      return false;
+    }
+    // A payload a match binds out of a value this function only borrows
+    // is a loan too (#1241): the caller still owns it and consumes it, so
+    // an arm that reads it consumes nothing (#1279).
+    if (b->borrowedPart && isLinear(b->type)) {
+      auto m = moved_.find(b);
+      if (m == moved_.end())
+        return true;
+      diags_.error(m->second.at,
+                   "'" + b->name +
+                       "' is part of a value this function only "
+                       "borrows, so it cannot be " +
+                       m->second.what +
+                       "; take the value as 'moved' to own its parts");
       return false;
     }
     if (!isLinear(b->type))
@@ -18312,23 +18798,149 @@ class Gen {
            f.ends_with(".move");
   }
 
+  // A pipeline stage of a walk's source, `filter p v` or `map g v` (`v |>
+  // filter p` in the prelude): its kind and function, or null for any
+  // other expression. `next` is set to the view it adapts.
+  struct Stage {
+    bool keep; // filter, else map
+    const Node *fn;
+  };
+  static std::optional<Stage> stageOf(const Node &n, const Node *&next) {
+    if (n.kind != NodeKind::Apply)
+      return std::nullopt;
+    // `filter p v`, or `(filter p) v` as the prelude's `$b $a` may build.
+    const Node *head = nullptr, *fn = nullptr;
+    if (n.kids.size() == 3) {
+      head = n.kids[0].get();
+      fn = n.kids[1].get();
+      next = n.kids[2].get();
+    } else if (n.kids.size() == 2 && n.kids[0]->kind == NodeKind::Apply &&
+               n.kids[0]->kids.size() == 2) {
+      head = n.kids[0]->kids[0].get();
+      fn = n.kids[0]->kids[1].get();
+      next = n.kids[1].get();
+    } else {
+      return std::nullopt;
+    }
+    if (head->kind != NodeKind::Name || !head->flags.empty())
+      return std::nullopt;
+    llvm::StringRef f = head->text;
+    if (f == "filter" || f == "Pia.Range.filter")
+      return Stage{true, fn};
+    if (f == "map" || f == "Pia.Range.map")
+      return Stage{false, fn};
+    return std::nullopt;
+  }
+
+  // `f x` as syntax: a lambda `let (y) => e` is applied by binding y to x
+  // in e, so the stage inlines into the walk; any other function is
+  // called.
+  syntax::NodePtr applyStage(const Node &f, const std::string &x,
+                             syntax::SourceLoc at) {
+    if (f.kind == NodeKind::Lambda && !f.kids.empty()) {
+      const Node *param = nullptr, *ret = nullptr;
+      size_t params = 0;
+      for (const syntax::NodePtr &k : f.kids) {
+        if (k->kind == NodeKind::LParam) {
+          param = k.get();
+          ++params;
+        } else if (k->kind == NodeKind::RetAnnot) {
+          ret = k.get();
+        } else if (k->kind == NodeKind::Contracts &&
+                   k.get() != f.kids.back().get()) {
+          // Inlined, a lambda's requires and ensures would be checked by
+          // nothing: name a function with them instead.
+          return nullptr;
+        }
+      }
+      if (params == 1 && param->kids.size() == 2 &&
+          param->kids[0]->kind == NodeKind::PVar) {
+        // `let y : t = x in body`, and `let #r : u = body in #r` for a
+        // result type, so the stage's value has the type it says.
+        auto bindAs = [&](const std::string &v, const Node &type,
+                          syntax::NodePtr value, syntax::NodePtr in) {
+          syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, v);
+          madeLets_.insert(let.get());
+          let->add(syntax::makeNode(NodeKind::Params, at));
+          if (type.kind == NodeKind::Annot) {
+            syntax::NodePtr r = syntax::makeNode(NodeKind::RetAnnot, at);
+            r->add(syntax::clone(type));
+            r->add(syntax::makeNode(NodeKind::Attrs, at));
+            let->add(std::move(r));
+          } else {
+            let->add(syntax::clone(type));
+          }
+          let->add(syntax::makeNode(NodeKind::Contracts, at));
+          let->add(std::move(value));
+          let->add(std::move(in));
+          return let;
+        };
+        syntax::NodePtr bodyExpr = syntax::clone(*f.kids.back());
+        if (ret) {
+          std::string r = x + "r";
+          bodyExpr = bindAs(r, *ret, std::move(bodyExpr),
+                            syntax::makeNode(NodeKind::Name, at, r));
+        }
+        return bindAs(param->kids[0]->text, *param->kids[1],
+                      syntax::makeNode(NodeKind::Name, at, x),
+                      std::move(bodyExpr));
+      }
+    }
+    syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+    c->add(syntax::clone(f));
+    c->add(syntax::makeNode(NodeKind::Name, at, x));
+    return c;
+  }
+
   R genWalk(const Node &n) {
     const Node &pattern = *n.kids[0];
     const Node *src = n.kids[1].get();
     const Node &annots = *n.kids[3];
     const Node &body = *n.kids[4];
+    // `v |> filter p |> map g` walks v, and each entry passes through the
+    // stages in order inside the loop: a filter skips the rest of the body
+    // when p says no, a map binds g's result for the next stage. A
+    // pipeline written where it is walked is one loop with no view value
+    // (ADR 0105, section 5, amended 2026-12-11).
+    std::vector<Stage> stages;
+    for (;;) {
+      const Node *next = nullptr;
+      std::optional<Stage> st = stageOf(*src, next);
+      if (!st)
+        break;
+      stages.push_back(*st);
+      src = next;
+    }
+    std::reverse(stages.begin(), stages.end());
+    for (const Stage &st : stages)
+      if (st.fn->kind == NodeKind::Lambda)
+        for (const syntax::NodePtr &k : st.fn->kids)
+          if (k->kind == NodeKind::Contracts && k != st.fn->kids.back())
+            return fail(*k, "a lambda in a pipeline is inlined into the "
+                            "walk, where its requires and ensures would be "
+                            "checked by nothing; name a function with them");
     // `m.[lo .. hi]` walks the keys from lo up to hi of an ordered
     // container: the same functions, with the bounds after m, each
     // evaluated once (ADR 0105, section 1).
+    // An open end is the container's own: `m.[lo ..]` and `m.[.. hi]`
+    // pass one bound, marked `from lo` or `until hi` by m's module so the
+    // two overload apart, and `m.[..]` is m itself.
     const Node *range = nullptr;
+    const char *half = nullptr;
     if (src->kind == NodeKind::Index && src->kids.size() == 2 &&
         src->kids[1]->kind == NodeKind::Range) {
       range = src->kids[1].get();
       src = src->kids[0].get();
-      if (range->kids.size() != 2 || range->kids[0]->kind == NodeKind::None ||
-          range->kids[1]->kind == NodeKind::None)
-        return fail(*range, "a walk over a key range takes both bounds, "
-                            "'m.[lo .. hi]', for now");
+      if (range->kids.size() != 2)
+        return fail(*range, "a walk over a key range takes 'm.[lo .. hi]'");
+      bool openLo = range->kids[0]->kind == NodeKind::None;
+      bool openHi = range->kids[1]->kind == NodeKind::None;
+      if (openLo && openHi)
+        range = nullptr;
+      else if (openLo)
+        half = "until";
+      else if (openHi)
+        half = "from";
     }
     // `all m` is m's every entry, which is m itself (ADR 0105, section 1).
     if (!range && src->kind == NodeKind::Apply && src->kids.size() == 2) {
@@ -18396,7 +19008,8 @@ class Gen {
       }
       if (range) {
         c->add(name(lo));
-        c->add(name(hi));
+        if (!half)
+          c->add(name(hi));
       }
     };
     auto call = [&](const std::string &f) {
@@ -18423,14 +19036,53 @@ class Gen {
       dec->add(call(fn("left")));
       loopAnnots->add(std::move(dec));
     }
-    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+    // The entry's name, bound to `item`, or with stages, to the last
+    // stage's value; each stage binds the name the next one reads.
+    std::string entry = stages.empty() ? pattern.text : cursor + "e0";
+    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, entry);
     madeLets_.insert(let.get());
     let->loc = pattern.loc;
     let->add(syntax::makeNode(NodeKind::Params, at));
     let->add(syntax::makeNode(NodeKind::None, at));
     let->add(syntax::makeNode(NodeKind::Contracts, at));
     let->add(call(fn("item")));
-    let->add(syntax::clone(body));
+    {
+      std::function<syntax::NodePtr(size_t, const std::string &)> through =
+          [&](size_t i, const std::string &x) -> syntax::NodePtr {
+        if (i == stages.size()) {
+          if (stages.empty())
+            return syntax::clone(body);
+          syntax::NodePtr last =
+              syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+          madeLets_.insert(last.get());
+          last->loc = pattern.loc;
+          last->add(syntax::makeNode(NodeKind::Params, at));
+          last->add(syntax::makeNode(NodeKind::None, at));
+          last->add(syntax::makeNode(NodeKind::Contracts, at));
+          last->add(name(x));
+          last->add(syntax::clone(body));
+          return last;
+        }
+        const Stage &st = stages[i];
+        if (st.keep) {
+          syntax::NodePtr cond = syntax::makeNode(NodeKind::If, at);
+          cond->add(applyStage(*st.fn, x, at));
+          cond->add(through(i + 1, x));
+          cond->add(syntax::makeNode(NodeKind::Unit, at));
+          return cond;
+        }
+        std::string y = cursor + "e" + std::to_string(i + 1);
+        syntax::NodePtr m = syntax::makeNode(NodeKind::LetIn, at, y);
+        madeLets_.insert(m.get());
+        m->add(syntax::makeNode(NodeKind::Params, at));
+        m->add(syntax::makeNode(NodeKind::None, at));
+        m->add(syntax::makeNode(NodeKind::Contracts, at));
+        m->add(applyStage(*st.fn, x, at));
+        m->add(through(i + 1, y));
+        return m;
+      };
+      let->add(through(0, entry));
+    }
     syntax::NodePtr step = syntax::makeNode(NodeKind::Assign, at);
     step->add(name(cursor));
     step->add(call(fn("advance")));
@@ -18448,8 +19100,34 @@ class Gen {
       // The bounds are keys: of the container's first type argument.
       const sema::Instance *inst = types_.instanceOf(rt);
       Type key = inst && !inst->args.empty() ? inst->args[0] : Type();
+      if (half) {
+        if (!types_.generic(fn(half)) || !key) {
+          popScope();
+          return fail(*range, typeName(rt) +
+                                  " cannot be walked from one bound: '" +
+                                  fn(half) + "' is not defined");
+        }
+        const Node *bound = range->kids[half[0] == 'f' ? 0 : 1].get();
+        Type marked = types_.instantiate(fn(half), {key}, bound->loc);
+        if (!marked) {
+          popScope();
+          return std::nullopt;
+        }
+        syntax::NodePtr lit = syntax::makeNode(NodeKind::RecordLit, at);
+        syntax::NodePtr field = syntax::makeNode(NodeKind::FieldInit, at, "at");
+        field->add(syntax::clone(*bound));
+        lit->add(std::move(field));
+        R v = genExpr(*keep(std::move(lit)), marked);
+        if (!v) {
+          popScope();
+          return v;
+        }
+        bind(lo, v->value, v->type, false);
+      }
       for (auto [bound, hidden] : {std::pair(range->kids[0].get(), lo),
                                    std::pair(range->kids[1].get(), hi)}) {
+        if (half)
+          break;
         R v = genExpr(*bound, key);
         if (v && key)
           v = coerce(*v, key, *bound);
@@ -21751,8 +22429,13 @@ class Gen {
     pushScope();
     Value x = block->getArgument(0);
     bind(binder.text, x, t, false);
+    // The bound variable's name, for the witness a counterexample to the
+    // quantifier shows (#1264).
+    q->setAttr("pia.binder", b_.getStringAttr(binder.text));
+    ++quantifierDepth_;
     R inner = innermost ? genPredicate(*n.kids.back())
                         : genQuantifier(n, index + 1);
+    --quantifierDepth_;
     popScope();
     if (!inner) return inner;
     Value body = inner->value;
@@ -21841,6 +22524,8 @@ class Gen {
   // at exit, which moves each state out of its global (#1210).
   bool launchItem_ = false;
   unsigned loopDepth_ = 0;
+  // How many quantifiers enclose the expression being generated.
+  unsigned quantifierDepth_ = 0;
   // What each expression generated so far is borrowed from (#70).
   std::map<const Node *, std::vector<BindingPtr>> lent_;
   // What a record literal holds without borrowing it (#677): heldBy.
@@ -22095,16 +22780,23 @@ bool claimsOwnInterface(const syntax::Node &program) {
 
 void Options::StaticFootprints::close() {
   footprint = direct;
+  writes = directWrites;
   for (bool changed = true; changed;) {
     changed = false;
     for (auto &[f, callees] : calls)
       for (const std::string &c : callees) {
-        auto it = footprint.find(c);
-        if (it == footprint.end() || c == f)
+        if (c == f)
           continue;
-        std::map<std::string, Instance> add = it->second;
-        for (auto &[k, i] : add)
-          changed |= footprint[f].emplace(k, i).second;
+        if (auto it = footprint.find(c); it != footprint.end()) {
+          std::map<std::string, Instance> add = it->second;
+          for (auto &[k, i] : add)
+            changed |= footprint[f].emplace(k, i).second;
+        }
+        if (auto it = writes.find(c); it != writes.end()) {
+          std::set<std::string> add = it->second;
+          for (const std::string &k : add)
+            changed |= writes[f].insert(k).second;
+        }
       }
   }
 }

@@ -1,0 +1,44 @@
+(* A callee's `ensures` about each element of the slice it returns reaches
+   the caller about that slice (#1287): `v.[k]` below is the callee's
+   `result.[k]`, at every k. Before the fix the caller saw one value for
+   every element, which proved the false goal at the end.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let front (xs : [u8]) : borrowed(xs) [u8]
+  requires len xs >= 2
+  ensures len result = 2
+  ensures forall (k in 0 .. 2). result.[k] = xs.[k]
+= xs.[0 .. 2]
+
+let pair = type { b : [u8; 4]; n : int{0..4} }
+
+let used (x : pair) : borrowed(x) [u8]
+  ensures len result = x.n
+  ensures forall (k in 0 .. x.n). result.[k] = x.b.[k]
+= x.b.[0 .. x.n]
+
+(* The caller reads the callee's facts back element by element. *)
+let second (xs : [u8]) : u8
+  requires len xs >= 2
+  ensures result = xs.[1]
+= let v = front xs in
+  v.[1]
+
+let last (x : pair) : u8
+  requires x.n = 3
+  ensures result = x.b.[2]
+= let v = used x in
+  v.[2]
+
+(* The two bytes differ, so `len v = 2` is true and this must fail.
+// CHECK: call_slice_result.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let differ (xs : [u8]) : bool
+  requires len xs = 2 && xs.[0] = 1 && xs.[1] = 2
+  ensures result = false
+= let v = front xs in
+  len v = 2
+
+(* CHECK: 12 proved, 1 failed, 0 skipped
+*)

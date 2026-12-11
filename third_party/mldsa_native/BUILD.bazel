@@ -1,0 +1,21 @@
+# mldsa-native v2.1.0 (Apache-2.0 OR ISC OR MIT, LICENSE), the Post-Quantum
+# Cryptography Alliance's ML-DSA (FIPS 204), unmodified: `mldsa_native.c`,
+# `mldsa_native.h` and `src/` from github.com/pq-code-package/mldsa-native
+# at tag v2.1.0 (c9999d77599a9f0f0281ad745ad59a83f177b22c), without the
+# native assembly backends, which this build does not enable. VENDORED.md
+# lists each file's SHA-256. Pia uses ML-DSA-65 for builder, release and
+# library keys, paired with Ed25519 (ADR 0111, section 10). It is kept here
+# because it is not in the Bazel Central Registry and the reviewed bytes
+# should be the built bytes.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "mldsa65",
+    srcs = ["mldsa_native.c"],
+    hdrs = ["mldsa_native.h"],
+    copts = ["-std=c99"],
+    defines = ["MLD_CONFIG_FILE=\\\"pia_mldsa_config.h\\\""],
+    includes = ["."],
+    textual_hdrs = glob(["src/**"]) + ["pia_mldsa_config.h"],
+    visibility = ["//src/sign:__pkg__"],
+)
