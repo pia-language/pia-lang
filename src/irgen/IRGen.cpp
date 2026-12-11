@@ -7763,7 +7763,7 @@ class Gen {
   // The slice a `cast` view was made from (genCast marks it `pia.within`:
   // it covers its source's bytes and no others); null for any other value.
   static Value castSource(Value v) {
-    auto view = v.getDefiningOp<ViewOp>();
+    auto view = v ? v.getDefiningOp<ViewOp>() : ViewOp();
     if (!view || !view->hasAttr("pia.within"))
       return {};
     auto from = view.getAddress().getDefiningOp<FromIndexOp>();
@@ -8410,32 +8410,6 @@ class Gen {
             sig.params[through[k]].keeps)
           forgetLoans(loc(n), rebind[k].b, rebound);
     }
-    // An `out` or `inout` buffer the call wrote in place is lent from other
-    // storage, as a `cast` view is from its bytes: the call wrote that
-    // storage too, exactly as `a.[i] <- v` through the loan does (#1252).
-    if (out && !contract_ && !ghost_)
-      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
-        const sema::Param &p = sig.params[i];
-        if (!(sema::hasModifier(p.modifiers, "out") ||
-              sema::hasModifier(p.modifiers, "inout")) ||
-            !p.type || !mlir::isa<ArrayType, SliceType>(p.type))
-          continue;
-        const Node *a = args[i];
-        while (a->kind == NodeKind::Index && a->kids.size() > 1 &&
-               a->kids[1]->kind == NodeKind::Range)
-          a = a->kids[0].get();
-        if (a->kind != NodeKind::Name || !a->flags.empty())
-          continue;
-        BindingPtr b = lookup(a->text);
-        if (!b)
-          continue;
-        Type elem = elementType(b->type);
-        if (!elem)
-          continue;
-        if (!wroteThrough(*a, b, b->value, elem))
-          return std::nullopt;
-        forgetBorrowers(loc(n), b, elem);
-      }
     // A lambda passed for a borrowed reference that writes what it
     // captures stored its closure back: the captured variables are read
     // from it, any value of their types as far as the verifier knows.
@@ -17797,8 +17771,8 @@ class Gen {
   // writes keep what they know: wroteThrough forgets the rest of its
   // lenders' loans.
   void forgetBorrowers(Location l, const BindingPtr &lender, Type elem,
-                       Value except = Value(), Binding *skip = nullptr,
-                       bool castsOnly = false) {
+                       llvm::ArrayRef<Value> except = {},
+                       Binding *skip = nullptr, bool castsOnly = false) {
     if (contract_ || ghost_ || !lender)
       return;
     bool bytes = mlir::isa<SliceType>(lender->type);
@@ -17869,7 +17843,9 @@ class Gen {
       // cast (#1277). A plain loan beside a plain loan keeps what it knew,
       // as two slices from one allocator do.
       forgetBorrowers(loc(at), x, elem, self, b.get(),
-                      !castSource(bufferOf(buffer)));
+                      llvm::none_of(self, [](Value v) {
+                        return castSource(v) != Value();
+                      }));
     }
     return true;
   }
