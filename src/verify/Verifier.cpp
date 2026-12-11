@@ -1325,18 +1325,21 @@ public:
   // equality offered as a case it takes milliseconds.
   Value belowSuccessor(Value a, Value c) {
     auto add = c.getDefiningOp<mlir::smt::BVAddOp>();
-    if (!add) return Value();
+    if (!add)
+      return Value();
     Value base;
     for (auto [x, k] : {std::pair{add.getLhs(), add.getRhs()},
                         std::pair{add.getRhs(), add.getLhs()}}) {
       auto one = k.getDefiningOp<mlir::smt::BVConstantOp>();
-      if (one && one.getValue().getValue().isOne()) base = x;
+      if (one && one.getValue().getValue().isOne())
+        base = x;
     }
-    if (!base) return Value();
+    if (!base)
+      return Value();
     Value top = bv(APInt::getSignedMaxValue(width_));
-    return andOf(notOf(eq(base, top)),
-                 orOf(cmp(mlir::smt::BVCmpPredicate::slt, a, base),
-                      eq(a, base)));
+    return andOf(
+        notOf(eq(base, top)),
+        orOf(cmp(mlir::smt::BVCmpPredicate::slt, a, base), eq(a, base)));
   }
   Value andOf(Value a, Value c) {
     return create<mlir::smt::AndOp>(boolType(), mlir::ValueRange{a, c});
@@ -3880,12 +3883,14 @@ public:
         case CmpPredicate::ne: r = notOf(eq(in[0], in[1])); break;
         case CmpPredicate::lt:
           r = insideQuantifier(op) ? belowSuccessor(in[0], in[1]) : Value();
-          if (!r) r = cmp(P::slt, in[0], in[1]);
+          if (!r)
+            r = cmp(P::slt, in[0], in[1]);
           break;
         case CmpPredicate::le: r = cmp(P::sle, in[0], in[1]); break;
         case CmpPredicate::gt:
           r = insideQuantifier(op) ? belowSuccessor(in[1], in[0]) : Value();
-          if (!r) r = cmp(P::sgt, in[0], in[1]);
+          if (!r)
+            r = cmp(P::sgt, in[0], in[1]);
           break;
         case CmpPredicate::ge: r = cmp(P::sge, in[0], in[1]); break;
       }
