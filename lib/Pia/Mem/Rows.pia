@@ -636,7 +636,7 @@ let shift_down_row (t : type) (r : region) (g : inout mutable rows t r) (l : usi
   assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
   recouple (old g) g l
 
-(* The first of the n sorted elements of the row at offset o not less than x (lower_row's step): a count with no branch over the row's 8 slots, those past n counting none, each slot's 0 or 1 added, so the count can be done on all 8 slots at once. *)
+(* The first of the n sorted elements of the row at offset o not less than x (lower_row's step): a count with no branch over the row's 8 slots, those past n counting none. *)
 let low8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (n : usize) (x : k) : usize
 = let u : mutable usize = 0 in
   for i in 0 .. 8
@@ -645,9 +645,7 @@ let low8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (n : usize
     invariant forall (j in u .. n). j >= i || less sg.[o + j] x = false
   do
     (if u < i && i < n then Pia.Mem.Map.above sg.[o .. o + 8] n u x else ());
-    let inr : usize = if i < n then 1 else 0 in
-    let below : usize = if less sg.[o + i] x then 1 else 0 in
-    u <- u + (inr & below)
+    if i < n && less sg.[o + i] x then u <- u + 1 else ()
   done;
   u
 
@@ -659,19 +657,17 @@ let lower_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed r
   Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
   low8 g.dir.slot.[s].slot o n x
 
-(* How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step): a count with no branch over the row's 8 slots, those outside b .. f counting none, each slot's 0 or 1 added, so the count can be done on all 8 slots at once. *)
+(* How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step): a count with no branch over the 8 - b slots from b, those past f counting none, so that the loop has a fixed length. *)
 let upper8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (b : usize) (f : usize) (x : k) : usize
 = let c = f - b in
   let u : mutable usize = 0 in
-  for i in 0 .. 8
-    invariant u <= c && (i <= b ==> u = 0) && (b < i ==> u <= i - b)
+  for i in 0 .. 8 - b
+    invariant u <= i && u <= c
     invariant forall (j in 0 .. u). less x sg.[o + b + j] = false
-    invariant forall (j in u .. c). b + j >= i || less x sg.[o + b + j]
+    invariant forall (j in u .. c). j >= i || less x sg.[o + b + j]
   do
-    (if b <= i && u + b < i && i < f then Pia.Mem.Map.beyond sg.[o + b .. o + f] c u x else ());
-    let inr : usize = if b <= i && i < f then 1 else 0 in
-    let notup : usize = if less x sg.[o + i] then 0 else 1 in
-    u <- u + (inr & notup)
+    (if u < i && i < c then Pia.Mem.Map.beyond sg.[o + b .. o + f] c u x else ());
+    if i < c && less x sg.[o + b + i] = false then u <- u + 1 else ()
   done;
   u
 
