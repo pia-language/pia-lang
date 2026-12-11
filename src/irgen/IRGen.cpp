@@ -5533,6 +5533,10 @@ class Gen {
             !root->refMode.empty() || root->borrowedPart ||
             (root->isParam && !sema::hasModifier(root->modifiers, "moved"));
     }
+    // Reading a borrowed @linear value to test its tag moves nothing out
+    // of it (#1279); its payloads are loans, checked in `consumed`.
+    if (borrowedSource && isLinear(s->type))
+      unconsume(*n.kids[0]);
 
     // Each arm: the constructor it tests (null for a catch-all) and the name
     // it binds (empty for none, or `_`).
@@ -18000,6 +18004,21 @@ class Gen {
                        "cannot be " +
                        m->second.what +
                        "; bind the element by value or 'moved' to own it");
+      return false;
+    }
+    // A payload a match binds out of a value this function only borrows
+    // is a loan too (#1241): the caller still owns it and consumes it, so
+    // an arm that reads it consumes nothing (#1279).
+    if (b->borrowedPart && isLinear(b->type)) {
+      auto m = moved_.find(b);
+      if (m == moved_.end())
+        return true;
+      diags_.error(m->second.at,
+                   "'" + b->name +
+                       "' is part of a value this function only "
+                       "borrows, so it cannot be " +
+                       m->second.what +
+                       "; take the value as 'moved' to own its parts");
       return false;
     }
     if (!isLinear(b->type))

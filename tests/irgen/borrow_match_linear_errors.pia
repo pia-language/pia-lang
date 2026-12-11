@@ -1,0 +1,16 @@
+(* A @linear payload bound out of a value this function only borrows is a
+   loan (#1279): it cannot be moved, since the caller still owns it.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let held = type { fd : i32; len : usize } @linear
+let text = type | Inline of u8 | Held of held @linear
+
+let close (h : moved held) : unit = match h with | { fd; len = n } -> ()
+
+(* CHECK: error: 'h' is part of a value this function only borrows, so it cannot be
+*)
+let steal (x : borrowed text) : unit
+= match x with
+  | Inline _ -> ()
+  | Held h -> close h
