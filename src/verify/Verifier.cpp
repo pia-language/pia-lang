@@ -1648,6 +1648,11 @@ public:
       return boolConst(false);
     if (auto b = mlir::dyn_cast<mlir::smt::BitVectorType>(sort))
       return create<mlir::smt::BVConstantOp>(APInt(b.getWidth(), 0));
+    if (auto a = mlir::dyn_cast<mlir::smt::ArrayType>(sort))
+      return create<mlir::smt::ArrayBroadcastOp>(a, zeroOf(a.getRangeType()));
+    // A sort with no zero, such as a theory's: some value of it.
+    if (sort)
+      return declare(sort, "", false);
     return bv(0);
   }
 
@@ -2376,6 +2381,13 @@ public:
       Value src = arrays_.lookup(rootBuffer(copy.getSrc()));
       if (src && arrays_.count(root)) setArray(root, src);
       else if (arrays_.count(root)) havocArray(root);
+      // A buffer of slices copies its elements' lengths with their
+      // contents (ADR 0048), or, if they are not known, has any.
+      if (Value inner = innerLengths_.lookup(root)) {
+        Value from = innerLengths_.lookup(rootBuffer(copy.getSrc()));
+        innerLengths_[root] =
+            src && from ? from : declare(inner.getType(), "", false);
+      }
       return true;
     }
     if (auto store = mlir::dyn_cast<StoreOp>(op)) {
@@ -4102,6 +4114,10 @@ public:
       arrays[r.getResult()] = create<mlir::smt::ArrayBroadcastOp>(sort, zero);
       lengths[r.getResult()] =
           bv(static_cast<int64_t>(r.getType().getLength()));
+      // Its elements are zero, so each slice in them is empty: without
+      // lengths, a store into it would forget the slice it stores.
+      if (holdsSlices(r.getType()))
+        innerLengths_[r.getResult()] = emptyLengths();
       out.push_back(bv(0));  // a placeholder: buffers are not terms
       return true;
     }
@@ -5706,12 +5722,15 @@ public:
             ok = false;
           return;
         }
-        // An imported lemma or spec function is a ghost: codegen erases
-        // its calls, so it does nothing a caller could see (#1201).
+        // An imported lemma or spec function (`pia.import_ghost`) has no
+        // effect either, but its caller stays out: a pure function's calls
+        // become applications of a function over all their arguments, and
+        // over a record of buffers that costs far more than the facts it
+        // adds (#1223). A loop condition that calls one is walked again
+        // after the loop instead (stepWhile, #1201).
         if (callee->hasAttr(PiaDialect::getLemmaAttrName()) ||
             callee->hasAttr("pia.generic_eq") || isSpecFunction(callee) ||
-            isAbstract(callee) || contractOnly(callee) ||
-            callee->hasAttr("pia.import_ghost"))
+            isAbstract(callee) || contractOnly(callee))
           return;
         if (callee.isExternal() || callee->hasAttr("pia.extern") ||
             callee->hasAttr("pia.proxy") ||

@@ -83,6 +83,23 @@ let after (t : type) (d : borrowed inout mutable [[t]]) (s : usize) (o : int{0..
 = keep d.[s] o n;
   need d.[s].[o .. o + 8] n
 
+(* A local array of records holding slices starts with every element
+   empty, and a store or a copy into it keeps the length of the slice it
+   writes, as an opaque fact about the element needs. *)
+let pt = let (r : region) => type { b : borrowed(r) mutable [u64]; x : u64 }
+
+let spec good (r : region) (p : pt r) : bool @opaque = p.x > 0 && len p.b > 0
+
+let one (r : region) (p : pt r) : [pt r; 1]
+  requires good p
+  ensures good result.[0] && len result.[0].b = len p.b
+= [p]
+
+let copied (r : region) (p : pt r) : unit
+  requires good p
+= let a : mutable [pt r; 1] = one p in
+  assert (good a.[0] && len a.[0].b = len p.b)
+
 (* Expected report, in order: the generic proofs first.
 // CHECK: slice_buffer_lengths.pia:70:3: proved: the precondition of 'need<t>' holds [generic]
 // CHECK: slice_buffer_lengths.pia:84:3: proved: the precondition of 'need<t>' holds [generic]
@@ -97,5 +114,7 @@ let after (t : type) (d : borrowed inout mutable [[t]]) (s : usize) (o : int{0..
 // CHECK: slice_buffer_lengths.pia:45:3: failed: the assertion holds
 // CHECK-NEXT: counterexample: lens xs.ys = {{-?[0-9]+}}, len xs.ys = {{-?[0-9]+}}
 // CHECK: slice_buffer_lengths.pia:51:5: proved: '+' does not overflow usize
-// CHECK: 28 proved, 1 failed, 0 skipped
+// CHECK: slice_buffer_lengths.pia:95:3: proved: the postcondition holds [smt]
+// CHECK: slice_buffer_lengths.pia:101:3: proved: the assertion holds [presburger]
+// CHECK: 32 proved, 1 failed, 0 skipped
 *)

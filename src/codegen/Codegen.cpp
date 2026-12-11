@@ -1259,7 +1259,8 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
     if (!type) return mlir::failure();
     Type elem = type.getElementType();
     auto fn = op->getParentOfType<mlir::func::FuncOp>();
-    if (!mlir::isa<mlir::IntegerType, mlir::FloatType>(elem) || !fn)
+    if (!mlir::isa<mlir::IntegerType, mlir::IndexType, mlir::FloatType>(elem) ||
+        !fn)
       return mlir::failure();
     Value storage;
     {
@@ -1268,9 +1269,13 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
       storage = make<mlir::memref::AllocaOp>(rw, loc, type);
     }
     // Zero is all bits clear for an integer and for a float (+0.0).
+    // An array of indices is a lowered array of slices' addresses or
+    // lengths (splitSliceBuffers): zero is an empty slice.
     mlir::TypedAttr zeroAttr =
         mlir::isa<mlir::FloatType>(elem)
             ? mlir::TypedAttr(rw.getFloatAttr(elem, 0.0))
+        : mlir::isa<mlir::IndexType>(elem)
+            ? mlir::TypedAttr(rw.getIndexAttr(0))
             : mlir::TypedAttr(rw.getIntegerAttr(elem, 0));
     Value zero = make<mlir::arith::ConstantOp>(rw, loc, elem, zeroAttr);
     Value lo = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
@@ -3004,7 +3009,15 @@ void eraseSpecState(mlir::ModuleOp module) {
   for (mlir::Operation *op : doomed)
     op->erase();
   // A spec result goes from the function, its returns and its calls,
-  // whose uses of it went with the spec state above.
+  // whose uses of it went with the spec state above. The returns go
+  // first: a function may return a spec result of a call it makes, and
+  // that call is rebuilt below, so a return still using it would hold a
+  // use of an erased op.
+  for (auto &entry : specResults) {
+    const llvm::BitVector &r = entry.second;
+    mlir::cast<mlir::func::FuncOp>(entry.first)
+        .walk([&](mlir::func::ReturnOp ret) { ret->eraseOperands(r); });
+  }
   llvm::SmallVector<mlir::func::CallOp> calls;
   module.walk([&](mlir::func::CallOp call) { calls.push_back(call); });
   for (mlir::func::CallOp call : calls) {
@@ -3028,7 +3041,6 @@ void eraseSpecState(mlir::ModuleOp module) {
   for (auto &entry : specResults) {
     auto f = mlir::cast<mlir::func::FuncOp>(entry.first);
     const llvm::BitVector &r = entry.second;
-    f.walk([&](mlir::func::ReturnOp ret) { ret->eraseOperands(r); });
     (void)f.eraseResults(r);
   }
   for (auto f : module.getOps<mlir::func::FuncOp>()) {

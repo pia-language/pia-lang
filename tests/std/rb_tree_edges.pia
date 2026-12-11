@@ -30,7 +30,7 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 1026 proved, 0 failed, 0 skipped
+// CHECK: 1029 proved, 0 failed, 0 skipped
 *)
 
 import Pia.Core.Order.Ops
