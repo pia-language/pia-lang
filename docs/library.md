@@ -360,6 +360,7 @@ let btrees (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : re
 
 | Module | What it gives |
 | --- | --- |
+| [`Pia.Text.String`](../lib/Pia/Text/String.pia) | `string r`, owned text of 32 bytes: up to 30 inline, or a lease on a buffer of whole cache lines from the owner's allocator, never grown by copying. `copy m w` makes one, `view s` lends its bytes, `free m s` gives the buffer back, and it meets `Eq` and `Hash` by content and `Release`, so a container gives back what it holds ([ADR 0114](adr/0114-owned-strings-and-maps-that-give-back-what-they-hold.md)) |
 | [`Pia.Text.Json.Spec`](../lib/Pia/Text/Json/Spec.pia) | RFC 8259's token grammar, as spec functions over bytes, which the rest of the JSON modules are proved against ([ADR 0045](adr/0045-json-derived-codecs-and-conforming-dom.md)) |
 | [`Pia.Text.Json.Lex`](../lib/Pia/Text/Json/Lex.pia) | A JSON tokenizer over a byte slice that never reads outside its input and always ends |
 | [`Pia.Text.Json.Write`](../lib/Pia/Text/Json/Write.pia) | A JSON writer into a caller's buffer, whose room is its precondition, so nothing fails at run time |
