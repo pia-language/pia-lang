@@ -17604,7 +17604,8 @@ class Gen {
   // writes keep what they know: wroteThrough forgets the rest of its
   // lenders' loans.
   void forgetBorrowers(Location l, const BindingPtr &lender, Type elem,
-                       Value except = Value(), Binding *skip = nullptr) {
+                       Value except = Value(), Binding *skip = nullptr,
+                       bool castsOnly = false) {
     if (contract_ || ghost_ || !lender)
       return;
     bool bytes = mlir::isa<SliceType>(lender->type);
@@ -17622,6 +17623,8 @@ class Gen {
             continue;
           seen.insert(x.get());
           work.push_back(x);
+          if (castsOnly && !castSource(bufferOf(x->value)))
+            continue;
           forgetBuffers(l, x->value, x->type, bytes ? Type() : elem, except);
         }
     }
@@ -17655,9 +17658,12 @@ class Gen {
       // it is forgotten, not only buffers of the written element type.
       forgetBuffers(loc(at), x->value, x->type,
                     mlir::isa<SliceType>(x->type) ? Type() : elem, self);
-      // So did its other loans: another cast view of the same bytes reads
-      // them as its own elements (#1277).
-      forgetBorrowers(loc(at), x, elem, self, b.get());
+      // So did its other loans that view it as other elements: a cast
+      // view of the same bytes, or any loan when the write went through a
+      // cast (#1277). A plain loan beside a plain loan keeps what it knew,
+      // as two slices from one allocator do.
+      forgetBorrowers(loc(at), x, elem, self, b.get(),
+                      !castSource(bufferOf(buffer)));
       work.insert(work.end(), x->lenders.begin(), x->lenders.end());
     }
     return true;
