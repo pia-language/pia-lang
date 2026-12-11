@@ -12134,8 +12134,10 @@ class Gen {
                                         pendingInstances_.end());
         if (!unmet(cname, {t})) continue;
         // Unmet: what it queued for the requirements it did meet goes.
-        for (size_t i = queued; i < queuedLog_.size(); ++i)
+        for (size_t i = queued; i < queuedLog_.size(); ++i) {
+          staticParamsAdded_.erase(queuedLog_[i]);
           sigs_.erase(queuedLog_[i]);
+        }
         pendingInstances_.assign(before.begin(), before.end());
         queuedLog_.resize(queued);
       }
@@ -13252,10 +13254,17 @@ class Gen {
     // Nothing else the check made survives it.
     if (!kept.count(key))
       if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(key)) f.erase();
-    for (auto it = sigs_.begin(); it != sigs_.end();)
-      it = before.count(it->first) || kept.count(it->first)
-               ? std::next(it)
-               : sigs_.erase(it);
+    for (auto it = sigs_.begin(); it != sigs_.end();) {
+      if (before.count(it->first) || kept.count(it->first)) {
+        ++it;
+        continue;
+      }
+      // A signature made again later, such as `share<k>` in the next
+      // generic's check or `share<u8>` after a dropped proof, takes its
+      // instance buffers again (ensureStaticParams, #1329).
+      staticParamsAdded_.erase(it->first);
+      it = sigs_.erase(it);
+    }
     pendingInstances_.resize(pending);
     // The instances at concrete types that the kept proof calls are made
     // as ordinary instances, outside the check (#815).
