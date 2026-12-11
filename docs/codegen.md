@@ -44,6 +44,8 @@ How long each stage takes, for the demos and the codegen benchmarks, is on [Buil
 
 A range type is stored in the smallest machine integer that holds its range: 8, 16, 32, 64 or 128 bits. It is signed if the range contains a negative value. So `u8` and `int{0..200}` become `i8`, `i8` stays `i8`, and `int{-1..200}` becomes `i16`. `bool` is `i1`, and an index is `index`.
 
+A `bool` is `i1` only in registers. In memory it is a byte, as C's `bool` is (#1263): core MLIR keeps a buffer of bools as `memref<... x i1>`, and the first step of lowering to LLVM, `boolsAsBytes` (`src/codegen/BoolBytes.cpp`), makes every such buffer `memref<... x i8>`, in signatures, globals and locals alike. A load reads the byte and compares it with zero, so any byte but zero is true, as C reads it; a store writes the bool zero-extended. Without it, a loop over a `[bool]` that the vectorisers below take would load and store `<N x i1>`, which LLVM keeps as N packed bits: a loop clearing 128 bools wrote 16 bytes. tests/codegen/bool_bytes.pia checks that no vector of `i1` is loaded or stored on either target, and bool_bytes_test.c runs its loops against C at every length up to 300.
+
 | Pia | Core MLIR |
 | --- | --- |
 | `!pia.int<lo, hi>` | `iN`, as above |

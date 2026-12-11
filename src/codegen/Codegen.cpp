@@ -4,6 +4,7 @@
 #include "codegen/Affine.h"
 #include "codegen/ArrayResults.h"
 #include "codegen/Backedges.h"
+#include "codegen/BoolBytes.h"
 #include "codegen/ByReference.h"
 #include "codegen/DebugInfo.h"
 #include "codegen/Lowerings.h"
@@ -5508,6 +5509,10 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     return mlir::failure();
   markLoweringsThatMayNotEnd(module);
   lowerLibCalls(module);
+  // A bool is a byte in memory (#1263), before anything vectorises a loop
+  // over a buffer of them.
+  if (mlir::failed(boolsAsBytes(module)))
+    return mlir::failure();
   bool lowered = takeLoweredMark(module);
   // Loops that are elementwise maps become linalg ops (#676), which the
   // lowerings' vectoriser then takes, before the marks it reads are gone.
