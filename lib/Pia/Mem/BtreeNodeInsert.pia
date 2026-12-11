@@ -324,6 +324,7 @@ interface BtreeNodeInserts = sig
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z) || Pia.Mem.Map.equiv x z
     ensures Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v result.1 x
     ensures Pia.Mem.BtreeNodePair.kv_but (old p) p x
+    ensures result.0 || over || Pia.Mem.BtreeNodePair.kv (old p) p
   (** After an inner split: the same keys. *)
   let lemma split_holds : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
     requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.lnopar p0.lf p.lf
@@ -375,6 +376,7 @@ interface BtreeNodeInserts = sig
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z) || Pia.Mem.Map.equiv x z
     ensures Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v result.1 x
     ensures Pia.Mem.BtreeNodePair.kv_but p00 p x
+    ensures result.0 || over || Pia.Mem.BtreeNodePair.kv p00 p
   (** Node at, which has room, has its full child c at j split, with the new half taken from the pool; the result is the half whose range holds x. On Err the tree is the same. *)
   let inner_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
     requires Pia.Mem.BtreeNodePair.kv p00 p
@@ -436,8 +438,7 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
     ensures (match result with | Ok a -> Pia.Mem.BtreeNodes.holds p x && ((a.0 || over) ==> Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x y) && a.0 = (old (Pia.Mem.BtreeNodes.holds p x) = false) && Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v a.1 x | Err _ -> true)
     ensures (match result with | Ok _ -> (forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) ==> Pia.Mem.BtreeNodes.holds p z) && (forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z) || Pia.Mem.Map.equiv x z) | Err _ -> forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z))
-    ensures (match result with | Ok a -> (forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) ==> Pia.Mem.BtreeNodes.holds p z) && (forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z) || Pia.Mem.Map.equiv x z) | Err _ -> forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z))
-    ensures (match result with | Ok _ -> Pia.Mem.BtreeNodePair.kv_but (old p) p x | Err _ -> Pia.Mem.BtreeNodePair.kv (old p) p)
+    ensures (match result with | Ok a -> Pia.Mem.BtreeNodePair.kv_but (old p) p x && (a.0 || over || Pia.Mem.BtreeNodePair.kv (old p) p) | Err _ -> Pia.Mem.BtreeNodePair.kv (old p) p)
 end
 
 (* The leaves are ok in pool b when they were in pool a, the same leaves
@@ -880,6 +881,7 @@ let tree_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
   tree_kept (old p) p rt lf;
   Pia.Mem.BtreeNodePair.kvb_of p00 (old p) x;
   Pia.Mem.BtreeNodePair.kvb_trans p00 (old p) p x;
+  (if a.0 || over then () else Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p);
   a
 
 (* Splits node at's full child at j, with the new half from the pool. *)
