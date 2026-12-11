@@ -312,6 +312,17 @@ Value rootBuffer(Value buffer) {
   return buffer;
 }
 
+// The buffer whose array `arrays` holds for a value's storage: as
+// rootBuffer, but stopping at a slice that has an array of its own, as a
+// callee's returned slice has at a call (#1287).
+Value anchoredBuffer(Value buffer, const llvm::DenseMap<Value, Value> &arrays) {
+  while (auto s = buffer.getDefiningOp<SliceOp>()) {
+    if (arrays.count(buffer)) break;
+    buffer = s.getBuffer();
+  }
+  return buffer;
+}
+
 std::string shiftClaim(Operation *op) {
   return "the shift amount is less than " + std::to_string(shiftWidth(op));
 }
@@ -4035,9 +4046,12 @@ public:
       return true;
     }
     if (auto ld = mlir::dyn_cast<LoadOp>(op)) {
-      Value root = rootBuffer(ld.getBuffer());
+      Value root = anchoredBuffer(ld.getBuffer(), arrays);
       Value arr = arrays.lookup(root);
-      Value at = elementIndex(ld.getBuffer(), in[1], views);
+      // A slice with an array of its own, a callee's `result` (#1287), is
+      // indexed from its own start.
+      Value at = root == ld.getBuffer() ? in[1]
+                                        : elementIndex(ld.getBuffer(), in[1], views);
       Type sort = sortOf(ld.getType());
       if (!arr || !at || !sort) return false;
       // An element of a buffer of slices is a slice: its contents and its
@@ -4221,7 +4235,10 @@ public:
     if (auto sl = mlir::dyn_cast<SliceOp>(op)) {
       Value lo = in[1], hi = in[2];
       if (!lo || !hi) return false;
-      Value base = elementIndex(sl.getBuffer(), lo, views);
+      Value base = sl.getBuffer().getDefiningOp<SliceOp>() &&
+                           arrays.lookup(sl.getBuffer())
+                       ? lo
+                       : elementIndex(sl.getBuffer(), lo, views);
       if (!base) return false;
       views[sl.getResult()] = base;
       lengths[sl.getResult()] = bvBin("sub", hi, lo);
@@ -5573,7 +5590,9 @@ public:
     });
     bool assumed = false;
     callee.walk([&](contract::EnsuresOp e) {
-      if (Value p = demand(e.getPredicate(), post)) {
+      unsigned bound = boundUnknowns_;
+      Value p = demand(e.getPredicate(), post);
+      if (p && boundUnknowns_ == bound) {
         labelPremise(assume(guard ? implies(guard, p) : p),
                      "contract " + callee.getSymName().str());
         assumed = true;
@@ -6618,6 +6637,7 @@ public:
     if (!result) {
       // A call or an op the verifier does not model: any value of its type.
       ++unknowns_;
+      if (quantifierDepth_ > 0) ++boundUnknowns_;
       auto h = havoc(v.getType());
       if (!h) return Value();
       result = *h;
@@ -7025,6 +7045,10 @@ public:
   // facts for the enclosing quantifier's definitions, never hypotheses.
   llvm::DenseSet<Value> nestedDefs_;
   unsigned unknowns_ = 0;  // values demand() could not encode
+  // Of those, the ones under a quantifier: one fresh value stands for a
+  // term that may differ at each bound value, so a fact holding one is
+  // not assumed (#1287).
+  unsigned boundUnknowns_ = 0;
   bool done_ = false;
   // Theories (ADR 0036): the theory functions the query applies, the
   // negated goal (axioms are asserted before it, so it stays last for
