@@ -2250,6 +2250,10 @@ class Parser {
       if (info.level <= 40 && (at(K::Forall) || at(K::Exists))) {
         rhs = quantifier();
         quantified = true;
+      } else if (op.kind == K::DotDot && at(K::RBracket)) {
+        // `xs.[lo ..]`: the upper end is the container's own (ADR 0105,
+        // section 1), written as a missing bound.
+        rhs = makeNode(N::None, op.loc);
       } else if (isApprox(op)) {
         // The real `e` ends at `within`, which is not an argument.
         bool saved = tolerance_;
@@ -2403,7 +2407,17 @@ class Parser {
         Bracket b(*this);
         auto ix = makeNode(N::Index, e->loc);
         ix->add(std::move(e));
-        ix->add(seq());
+        if (at(K::DotDot)) {
+          // `xs.[.. hi]` and `xs.[..]`: the lower end, or both, are the
+          // container's own (ADR 0105, section 1).
+          auto r = makeNode(N::Range, loc());
+          r->add(makeNode(N::None, loc()));
+          take();
+          r->add(at(K::RBracket) ? makeNode(N::None, loc()) : seq());
+          ix->add(std::move(r));
+        } else {
+          ix->add(seq());
+        }
         expect(K::RBracket, "']'");
         e = std::move(ix);
       } else if (at(K::TargsOpen)) {
