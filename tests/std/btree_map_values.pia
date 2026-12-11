@@ -1,4 +1,4 @@
-(* Value frames (#1230) through Pia.Mem.BtreeNodeMap, the ordered map on
+(* Value frames (#1230) through Pia.Mem.BtreeMap, the ordered map on
    the segmented node pools, from its interface alone: writing one key
    leaves every other key's value alone, so after `insert a 1; insert b 2`
    a lookup of a still finds 1, and erasing b or assigning to b does not
@@ -36,7 +36,8 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeErase.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeWalk.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRange.pia
-// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeMap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Never.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeMap.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Core.Order.Ops
@@ -71,81 +72,82 @@ import Pia.Mem.BtreeNodeInner.BtreeNodeInners
 import Pia.Mem.BtreeNodeErase.BtreeNodeErases
 import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
 import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
-import Pia.Mem.BtreeNodeMap.BtreeNodeMaps
+import Pia.Mem.Never.Nevers
+import Pia.Mem.BtreeMap.BtreeMaps
 
 (* insert a 1; insert b 2; get a = Some 1: the second insert keeps a's
    value. Into a map that holds neither key; false when memory ran out.
    The keys are typed lets, so the solver sees u32 keys that are apart. *)
-let two (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeNodeMap.valid m
-  requires Pia.Mem.BtreeNodeMap.holds m 10 = false && Pia.Mem.BtreeNodeMap.holds m 20 = false
-  ensures Pia.Mem.BtreeNodeMap.valid m
+let two (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.holds m 10 = false && Pia.Mem.BtreeMap.holds m 20 = false
+  ensures Pia.Mem.BtreeMap.valid m
 = let a : u32 = 10 in
   let b : u32 = 20 in
   assert (Pia.Mem.Map.equiv b a = false);
-  match Pia.Mem.BtreeNodeMap.insert m a 1 with
+  match Pia.Mem.BtreeMap.insert m a 1 with
   | Err _ -> false
   | Ok _ -> (
-    assert (Pia.Mem.BtreeNodeMap.holds_value m a 1);
-    match Pia.Mem.BtreeNodeMap.insert m b 2 with
+    assert (Pia.Mem.BtreeMap.holds_value m a 1);
+    match Pia.Mem.BtreeMap.insert m b 2 with
     | Err _ -> false
     | Ok _ -> (
-      assert (Pia.Mem.BtreeNodeMap.holds_value m a 1);
-      match Pia.Mem.BtreeNodeMap.get m a with
+      assert (Pia.Mem.BtreeMap.holds_value m a 1);
+      match Pia.Mem.BtreeMap.get m a with
       | Some y -> (assert (y = 1); true)
       | None -> (assert false; false)))
 
 (* Erasing b, and assigning to b, leave a's value: get a = Some 1 still. *)
-let others (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeNodeMap.valid m && Pia.Mem.BtreeNodeMap.holds m 10 && Pia.Mem.BtreeNodeMap.holds_value m 10 1
-  ensures Pia.Mem.BtreeNodeMap.valid m
+let others (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 10 && Pia.Mem.BtreeMap.holds_value m 10 1
+  ensures Pia.Mem.BtreeMap.valid m
 = let a : u32 = 10 in
   let b : u32 = 20 in
   assert (Pia.Mem.Map.equiv b a = false);
-  let _ = Pia.Mem.BtreeNodeMap.erase m b in
-  assert (Pia.Mem.BtreeNodeMap.holds m a && Pia.Mem.BtreeNodeMap.holds_value m a 1);
-  (match Pia.Mem.BtreeNodeMap.get m a with
+  let _ = Pia.Mem.BtreeMap.erase m b in
+  assert (Pia.Mem.BtreeMap.holds m a && Pia.Mem.BtreeMap.holds_value m a 1);
+  (match Pia.Mem.BtreeMap.get m a with
    | Some y -> assert (y = 1)
    | None -> assert false);
-  match Pia.Mem.BtreeNodeMap.assign m b 7 with
+  match Pia.Mem.BtreeMap.assign m b 7 with
   | Err _ -> false
   | Ok _ -> (
-    assert (Pia.Mem.BtreeNodeMap.holds_value m a 1);
-    match Pia.Mem.BtreeNodeMap.get m a with
+    assert (Pia.Mem.BtreeMap.holds_value m a 1);
+    match Pia.Mem.BtreeMap.get m a with
     | Some y -> (assert (y = 1); true)
     | None -> (assert false; false))
 
 (* Erasing a takes its value with it: get a = None. *)
-let gone (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeNodeMap.valid m
-  ensures Pia.Mem.BtreeNodeMap.valid m
+let gone (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeMap.valid m
+  ensures Pia.Mem.BtreeMap.valid m
 = let a : u32 = 10 in
-  let _ = Pia.Mem.BtreeNodeMap.erase m a in
-  match Pia.Mem.BtreeNodeMap.get m a with
+  let _ = Pia.Mem.BtreeMap.erase m a in
+  match Pia.Mem.BtreeMap.get m a with
   | Some _ -> (assert false; false)
   | None -> true
 
 (* insert a 2 into a map where a has 1 keeps 1: insert never overwrites. *)
-let again (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeNodeMap.valid m && Pia.Mem.BtreeNodeMap.holds m 10 && Pia.Mem.BtreeNodeMap.holds_value m 10 1
-  ensures Pia.Mem.BtreeNodeMap.valid m
+let again (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 10 && Pia.Mem.BtreeMap.holds_value m 10 1
+  ensures Pia.Mem.BtreeMap.valid m
 = let a : u32 = 10 in
-  match Pia.Mem.BtreeNodeMap.insert m a 2 with
+  match Pia.Mem.BtreeMap.insert m a 2 with
   | Err _ -> false
   | Ok (_, added) -> (
     assert (added = false);
-    match Pia.Mem.BtreeNodeMap.get m a with
+    match Pia.Mem.BtreeMap.get m a with
     | Some y -> (assert (y = 1); true)
     | None -> (assert false; false))
 
 (* extend m src keeps the value of every key m had, even where src has the key too. *)
-let union (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (src : borrowed Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeNodeMap.valid m && Pia.Mem.BtreeNodeMap.valid src
-  requires Pia.Mem.BtreeNodeMap.holds m 10 && Pia.Mem.BtreeNodeMap.holds_value m 10 1
-  ensures Pia.Mem.BtreeNodeMap.valid m
+let union (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (src : borrowed Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid src
+  requires Pia.Mem.BtreeMap.holds m 10 && Pia.Mem.BtreeMap.holds_value m 10 1
+  ensures Pia.Mem.BtreeMap.valid m
 = let a : u32 = 10 in
-  let _ = Pia.Mem.BtreeNodeMap.extend m src in
-  match Pia.Mem.BtreeNodeMap.get m a with
+  let _ = Pia.Mem.BtreeMap.extend m src in
+  match Pia.Mem.BtreeMap.get m a with
   | Some y -> (assert (y = 1); true)
   | None -> (assert false; false)
 
@@ -154,39 +156,39 @@ let firsts (r : region) (xs : [Pia.Mem.Map.entry u32 u8]) (km : moved Pia.Mem.He
   requires len xs = 2 && xs.[0].key = 10 && xs.[0].value = 1 && xs.[1].key = 10 && xs.[1].value = 2
   requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready zm && Pia.Mem.Heap.ready bm
 = let a : u32 = 10 in
-  match Pia.Mem.BtreeNodeMap.from_entries<k = u32, v = u8> km vm um zm bm xs with
+  match Pia.Mem.BtreeMap.from_entries<k = u32, v = u8> km vm um zm bm xs with
   | Err _ -> false
   | Ok m -> (
-    assert (Pia.Mem.BtreeNodeMap.first_of xs 0);
-    let ok = (match Pia.Mem.BtreeNodeMap.get m a with
+    assert (Pia.Mem.BtreeMap.first_of xs 0);
+    let ok = (match Pia.Mem.BtreeMap.get m a with
               | Some y -> (assert (y = 1); true)
               | None -> (assert false; false)) in
-    Pia.Mem.BtreeNodeMap.free m;
+    Pia.Mem.BtreeMap.free m;
     ok)
 
 (* splice m.[5 .. 15] d carries a's value into d: get d a = Some 1; a
    key m keeps keeps its value, and d's keys outside the range keep theirs. *)
-let spliced (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (d : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeNodeMap.valid m && Pia.Mem.BtreeNodeMap.valid d
-  requires Pia.Mem.BtreeNodeMap.holds m 10 && Pia.Mem.BtreeNodeMap.holds_value m 10 1 && Pia.Mem.BtreeNodeMap.holds m 30 && Pia.Mem.BtreeNodeMap.holds_value m 30 3 && Pia.Mem.BtreeNodeMap.holds d 40 && Pia.Mem.BtreeNodeMap.holds_value d 40 4
-  ensures Pia.Mem.BtreeNodeMap.valid m && Pia.Mem.BtreeNodeMap.valid d
+let spliced (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (d : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
+  requires Pia.Mem.BtreeMap.holds m 10 && Pia.Mem.BtreeMap.holds_value m 10 1 && Pia.Mem.BtreeMap.holds m 30 && Pia.Mem.BtreeMap.holds_value m 30 3 && Pia.Mem.BtreeMap.holds d 40 && Pia.Mem.BtreeMap.holds_value d 40 4
+  ensures Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
 = let a : u32 = 10 in
   let b : u32 = 30 in
   let c : u32 = 40 in
   let lo : u32 = 5 in
   let hi : u32 = 15 in
-  match Pia.Mem.BtreeNodeMap.splice m lo hi d with
+  match Pia.Mem.BtreeMap.splice m lo hi d with
   | Err _ -> false
   | Ok () -> (
     assert (less c hi = false);
-    assert (Pia.Mem.BtreeNodeMap.holds_value d c 4);
-    let ga = (match Pia.Mem.BtreeNodeMap.get d a with
+    assert (Pia.Mem.BtreeMap.holds_value d c 4);
+    let ga = (match Pia.Mem.BtreeMap.get d a with
               | Some y -> (assert (y = 1); true)
               | None -> (assert false; false)) in
-    let gb = (match Pia.Mem.BtreeNodeMap.get m b with
+    let gb = (match Pia.Mem.BtreeMap.get m b with
               | Some y -> (assert (y = 3); true)
               | None -> (assert false; false)) in
-    let gc = (match Pia.Mem.BtreeNodeMap.get d c with
+    let gc = (match Pia.Mem.BtreeMap.get d c with
               | Some y -> (assert (y = 4); true)
               | None -> (assert false; false)) in
     ga && gb && gc)
