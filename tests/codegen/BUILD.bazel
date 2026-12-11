@@ -178,6 +178,26 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# bool_bytes.pia, loops over buffers of bools, which are bytes in memory
+# (#1263), against C at every length up to 300.
+genrule(
+    name = "bool_bytes_obj",
+    srcs = ["bool_bytes.pia"],
+    outs = ["bool_bytes.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "bool_bytes_run_test",
+    srcs = [
+        "bool_bytes_test.c",
+        ":bool_bytes_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # raise_loops.pia, plain loops raised to linalg.generic and vectorised in
 # MLIR (#676), against C bit for bit at every length up to 70.
 genrule(
