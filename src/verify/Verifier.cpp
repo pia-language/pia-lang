@@ -6922,8 +6922,6 @@ public:
   mlir::MLIRContext *ctx_;
   Location loc_;
   llvm::DenseSet<Operation *> spec_;
-<<<<<<< ours
-=======
   // The spec ops of other functions, whose contracts are encoded at calls.
   llvm::DenseMap<Operation *, llvm::DenseSet<Operation *>> calleeSpec_;
 
@@ -6937,7 +6935,6 @@ public:
       it = calleeSpec_.try_emplace(f, specOps(f)).first;
     return it->second.contains(op);
   }
->>>>>>> theirs
   mlir::Block *solverBlock_;  // where interpreted functions are declared
   llvm::StringMap<Value> interpreted_;
   llvm::StringMap<Value> embedArrays_;
