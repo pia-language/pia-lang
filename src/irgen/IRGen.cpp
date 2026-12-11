@@ -14527,11 +14527,21 @@ class Gen {
       return fail(*n.kids[0], "only arrays and slices can be indexed, found " +
                                   typeName(buf->type));
     if (n.kids[1]->kind == NodeKind::Range) {
-      // `xs.[a .. b]`: a view of elements [a, b).
+      // `xs.[a .. b]`: a view of elements [a, b). A missing end is the
+      // buffer's own, `xs.[a ..]` is `xs.[a .. len xs]` and `xs.[.. b]` is
+      // `xs.[0 .. b]`, with no bounds goal on it (ADR 0105, section 1).
       const Node &range = *n.kids[1];
-      auto lo = genIndexValue(*range.kids[0]);
+      Location rl = loc(range);
+      std::optional<Value> lo =
+          range.kids[0]->kind == NodeKind::None
+              ? std::optional<Value>(
+                    create<mlir::arith::ConstantIndexOp>(rl, 0))
+              : genIndexValue(*range.kids[0]);
       if (!lo) return std::nullopt;
-      auto hi = genIndexValue(*range.kids[1]);
+      std::optional<Value> hi = range.kids[1]->kind == NodeKind::None
+                                    ? std::optional<Value>(create<LenOp>(
+                                          rl, b_.getIndexType(), buf->value))
+                                    : genIndexValue(*range.kids[1]);
       if (!hi) return std::nullopt;
       Type t = SliceType::get(&ctx_, elem);
       Value v = create<SliceOp>(loc(n), t, buf->value, *lo, *hi);
@@ -18313,15 +18323,25 @@ class Gen {
     // `m.[lo .. hi]` walks the keys from lo up to hi of an ordered
     // container: the same functions, with the bounds after m, each
     // evaluated once (ADR 0105, section 1).
+    // An open end is the container's own: `m.[lo ..]` and `m.[.. hi]`
+    // pass one bound, marked `from lo` or `until hi` by m's module so the
+    // two overload apart, and `m.[..]` is m itself.
     const Node *range = nullptr;
+    const char *half = nullptr;
     if (src->kind == NodeKind::Index && src->kids.size() == 2 &&
         src->kids[1]->kind == NodeKind::Range) {
       range = src->kids[1].get();
       src = src->kids[0].get();
-      if (range->kids.size() != 2 || range->kids[0]->kind == NodeKind::None ||
-          range->kids[1]->kind == NodeKind::None)
-        return fail(*range, "a walk over a key range takes both bounds, "
-                            "'m.[lo .. hi]', for now");
+      if (range->kids.size() != 2)
+        return fail(*range, "a walk over a key range takes 'm.[lo .. hi]'");
+      bool openLo = range->kids[0]->kind == NodeKind::None;
+      bool openHi = range->kids[1]->kind == NodeKind::None;
+      if (openLo && openHi)
+        range = nullptr;
+      else if (openLo)
+        half = "until";
+      else if (openHi)
+        half = "from";
     }
     // `all m` is m's every entry, which is m itself (ADR 0105, section 1).
     if (!range && src->kind == NodeKind::Apply && src->kids.size() == 2) {
@@ -18389,7 +18409,8 @@ class Gen {
       }
       if (range) {
         c->add(name(lo));
-        c->add(name(hi));
+        if (!half)
+          c->add(name(hi));
       }
     };
     auto call = [&](const std::string &f) {
@@ -18441,8 +18462,34 @@ class Gen {
       // The bounds are keys: of the container's first type argument.
       const sema::Instance *inst = types_.instanceOf(rt);
       Type key = inst && !inst->args.empty() ? inst->args[0] : Type();
+      if (half) {
+        if (!types_.generic(fn(half)) || !key) {
+          popScope();
+          return fail(*range, typeName(rt) +
+                                  " cannot be walked from one bound: '" +
+                                  fn(half) + "' is not defined");
+        }
+        const Node *bound = range->kids[half[0] == 'f' ? 0 : 1].get();
+        Type marked = types_.instantiate(fn(half), {key}, bound->loc);
+        if (!marked) {
+          popScope();
+          return std::nullopt;
+        }
+        syntax::NodePtr lit = syntax::makeNode(NodeKind::RecordLit, at);
+        syntax::NodePtr field = syntax::makeNode(NodeKind::FieldInit, at, "at");
+        field->add(syntax::clone(*bound));
+        lit->add(std::move(field));
+        R v = genExpr(*keep(std::move(lit)), marked);
+        if (!v) {
+          popScope();
+          return v;
+        }
+        bind(lo, v->value, v->type, false);
+      }
       for (auto [bound, hidden] : {std::pair(range->kids[0].get(), lo),
                                    std::pair(range->kids[1].get(), hi)}) {
+        if (half)
+          break;
         R v = genExpr(*bound, key);
         if (v && key)
           v = coerce(*v, key, *bound);
