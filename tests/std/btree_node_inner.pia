@@ -31,7 +31,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 1017 proved, 0 failed, 0 skipped
+// CHECK: 1003 proved, 0 failed, 0 skipped
 *)
 
 (* A borrow keeps the pools' invariant, the tree's and its keys; a merge

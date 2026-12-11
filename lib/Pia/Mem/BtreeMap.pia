@@ -469,8 +469,10 @@ interface BtreeMaps = sig
     requires valid_core m && cursor m lo hi c && c < 4294967296 && less m.p.lf.keys.v.[c] hi
     ensures cursor m lo hi result
     ensures left m lo hi result < left m lo hi c
-  (** The bound of a half-open key range: `m.[lo ..]` walks from `from lo`, `m.[.. hi]` up to `until hi`. *)
+  (** The lower bound of a half-open key range, `m.[lo ..]`: `from lo`, and `until hi` is the upper, so the two overload apart. *)
   let from = let (k : type) => type { at : k }
+  (** The upper bound of a half-open key range, `m.[.. hi]`. *)
+  let until = let (k : type) => type { at : k }
   (** A walk's place in the keys from lo.at on: a slot holding a key not less than lo.at, or the end, and its leaf's hint. *)
   let spec cursor : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (lo : from k) -> (c : (usize, usize)) -> bool
     requires valid_core m
@@ -1923,8 +1925,10 @@ let advance (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pi
 = valid_open m;
   walk_step m c
 
-(* The bound of a half-open key range: `m.[lo ..]` walks from `from lo`, `m.[.. hi]` up to `until hi`. *)
+(* The lower bound of a half-open key range, `m.[lo ..]`: `from lo`, and `until hi` is the upper, so the two overload apart. *)
 let from = let (k : type) => type { at : k }
+
+(* The upper bound of a half-open key range, `m.[.. hi]`. *)
 let until = let (k : type) => type { at : k }
 
 (* A walk's place in the keys from lo.at on: a slot holding a key not less than lo.at, or the end, and its leaf's hint. *)
