@@ -312,6 +312,18 @@ Value rootBuffer(Value buffer) {
   return buffer;
 }
 
+// The buffer whose array `arrays` holds for a value's storage: as
+// rootBuffer, but stopping at a slice that has an array of its own, as a
+// callee's returned slice has at a call (#1287).
+Value anchoredBuffer(Value buffer, const llvm::DenseMap<Value, Value> &arrays) {
+  while (auto s = buffer.getDefiningOp<SliceOp>()) {
+    if (arrays.count(buffer))
+      break;
+    buffer = s.getBuffer();
+  }
+  return buffer;
+}
+
 std::string shiftClaim(Operation *op) {
   return "the shift amount is less than " + std::to_string(shiftWidth(op));
 }
@@ -4500,9 +4512,13 @@ public:
       return true;
     }
     if (auto ld = mlir::dyn_cast<LoadOp>(op)) {
-      Value root = rootOf(ld.getBuffer());
+      // A slice with an array of its own, a callee's `result` (#1287), is
+      // indexed from its own start.
+      bool own = ld.getBuffer().getDefiningOp<SliceOp>() &&
+                 anchoredBuffer(ld.getBuffer(), arrays) == ld.getBuffer();
+      Value root = own ? ld.getBuffer() : rootOf(ld.getBuffer());
       Value arr = arrays.lookup(root);
-      Value at = elementIndex(ld.getBuffer(), in[1], views);
+      Value at = own ? in[1] : elementIndex(ld.getBuffer(), in[1], views);
       Type sort = sortOf(ld.getType());
       if (!arr || !at || !sort) return false;
       // An element of a buffer of slices is a slice: its contents and its
@@ -4719,7 +4735,10 @@ public:
     if (auto sl = mlir::dyn_cast<SliceOp>(op)) {
       Value lo = in[1], hi = in[2];
       if (!lo || !hi) return false;
-      Value base = elementIndex(sl.getBuffer(), lo, views);
+      Value base = sl.getBuffer().getDefiningOp<SliceOp>() &&
+                           arrays.lookup(sl.getBuffer())
+                       ? lo
+                       : elementIndex(sl.getBuffer(), lo, views);
       if (!base) return false;
       views[sl.getResult()] = base;
       lengths[sl.getResult()] = bvBin("sub", hi, lo);

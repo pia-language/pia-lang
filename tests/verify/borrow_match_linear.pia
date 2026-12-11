@@ -1,0 +1,43 @@
+(* Matching a value this function only borrows binds a @linear payload as
+   a loan (#1279, after #1241 for payloads with a `drop`): the caller still
+   owns it, so an arm that only reads it consumes nothing. A string that is
+   small inline or holds a lease is read this way (ADR 0114).
+// RUN: piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let held = type { fd : i32; len : usize } @linear
+let text = type | Inline of u8 | Held of held @linear
+
+(* A view of what a borrowed payload holds is lent from the matched value,
+   so it may leave the arm and the function. *)
+let line = let (r : region) => type { bytes : borrowed(r) [u8]; n : usize } @linear
+let rope = let (r : region) => type | Short of line r | Long of line r @linear
+
+let view (r : region) (x : borrowed rope r) : borrowed(x) [u8]
+  ensures (match x with | Short _ -> len result = 0 | Long l -> len result = len l.bytes)
+= match x with
+  | Short l -> l.bytes.[0 .. 0]
+  | Long l -> l.bytes
+
+let length (x : borrowed text) : usize
+  ensures (match x with | Inline i -> result = i | Held h -> result = h.len)
+= match x with
+  | Inline i -> i
+  | Held h -> h.len
+
+let close (h : moved held) : unit = match h with | { fd; len = n } -> ()
+
+let free (x : moved text) : unit
+= match x with
+  | Inline _ -> ()
+  | Held h -> close h
+
+let same (x : moved text) : bool
+  ensures result
+= let n = length x in
+  let m = length x in
+  free x;
+  n = m
+
+(* CHECK: 4 proved, 0 failed
+*)
