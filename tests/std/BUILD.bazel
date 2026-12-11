@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tests/lit:lit.bzl", "lit_tests")
 load("//tools/piac:pia.bzl", "pia_binary", "pia_library", "pia_test", "pia_test_harness")
@@ -1611,6 +1611,37 @@ sh_test(
     srcs = ["map_run_test.sh"],
     args = ["$(rootpath :shared_run)"],
     data = [":shared_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+cc_library(
+    name = "shared_box_drops",
+    srcs = ["Inputs/shared_box_drops.c"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "shared_box_run",
+    src = "Inputs/shared_box_run.pia",
+    cc_deps = [":shared_box_drops"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:shared",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "shared_box_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :shared_box_run)"],
+    data = [":shared_box_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

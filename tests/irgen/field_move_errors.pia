@@ -71,3 +71,13 @@ let looped (x : moved pair) (k : u32) : unit
 = for i in 0 .. k do
     drop x.b
   done
+
+(* A record holding a field with a drop owns it, so a use of it as a
+   value moves it (#1241).
+   CHECK: field_move_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'x' is borrowed by this function, so it cannot be consumed here; take it as 'moved'
+*)
+let copy (x : pair) : u64 = let y = x in y.n
+
+(* CHECK: field_move_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'x' was consumed by its use as a value at [[@LINE+2]]:44, so it can no longer be used here
+*)
+let reuse (x : moved pair) : u64 = let y = x in x.n
