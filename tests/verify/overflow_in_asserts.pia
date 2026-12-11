@@ -1,0 +1,30 @@
+(* Code computes in its overflow mode wherever its value goes, even when
+   only an assert reads it, while a contract's arithmetic is exact
+   whatever the function's mode (#1235). `200 +| 200` is 255, and in an
+   @overflow(wrap) function `200 + 200` is 144, so neither assert holds.
+   `wrapped`'s postcondition means the true sum, which a wrapped result
+   meets only when it fits.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let clamped (a : u8) (b : u8) : unit
+= let x = a +| b in
+  assert (int x = int a + int b)
+
+let wrapped (a : u8) (b : u8) : u8 @overflow(wrap)
+  ensures int a + int b <= 255 ==> int result = int a + int b
+= let x = a + b in
+  assert (int x = int a + int b);
+  x
+
+let sat_fits (a : u8) (b : u8) : unit
+= let x = a +| b in
+  assert (x <= 255 && (int a + int b <= 255 ==> int x = int a + int b))
+
+(*
+// CHECK: overflow_in_asserts.pia:12:3: failed: the assertion holds
+// CHECK: overflow_in_asserts.pia:17:3: failed: the assertion holds
+// CHECK: overflow_in_asserts.pia:15:3: proved: the postcondition holds
+// CHECK: overflow_in_asserts.pia:22:3: proved: the assertion holds
+// CHECK: 2 proved, 2 failed, 0 skipped
+*)
