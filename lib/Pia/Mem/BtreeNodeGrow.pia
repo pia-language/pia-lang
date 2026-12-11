@@ -180,7 +180,7 @@ interface BtreeNodeGrows = sig
   (** The potential of the inner pool, Pia.Mem.BtreeGrow.pot, by one pass over its live nodes, segment by segment: a segment counted none or reserved has none. *)
   let ipot : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
-    ensures result = Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912
+    ensures result = Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 && result <= 2147483648
 end
 
 (* The inner pool's live flags, with node d clear: the tree's flags before

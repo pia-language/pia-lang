@@ -720,6 +720,100 @@ interface BtreeNodeMaps = sig
   let count : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> usize
     requires valid m
     ensures result = inside m lo hi
+  (** The numbers reserve asks the pools for: three times a third, rounded up, is no less, and fits; the heights left cover n. *)
+  let lemma res_arith : (n : usize) -> (q : usize) -> (h : usize) -> unit
+    requires n <= 536870912 && q <= 2147483648 && h <= 4294967293 && n <= 4294967293 - h
+    ensures 3 * ((4 * n + q + 2) / 3) >= 4 * n + q && (4 * n + q + 2) / 3 <= 4294967296
+    ensures int h + int n <= 4294967293
+  (** One more leaf, or none, counted in usize and in int alike. *)
+  let lemma plus_int : (n : usize) -> (b : bool) -> unit
+    requires n <= 536870912
+    ensures int (n + (if b then 0 else 1)) = int n + (if b then 0 else 1)
+  (** A height read from the root's cell is the one hgt counts. *)
+  let lemma hgt_is : (k : type) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (h : usize) -> unit
+    requires rt < len p.nd.ht.v && h = p.nd.ht.v.[rt]
+    ensures Pia.Mem.BtreeNodeInsert.hgt p rt false = int h
+  (** No tree, or a lone leaf: no height. *)
+  let lemma no_hgt : (k : type) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (lf : bool) -> (some : bool) -> unit
+    requires some = false || lf
+    ensures (if some then Pia.Mem.BtreeNodeInsert.hgt p rt lf else 0) = 0
+  (** The height at the root of m's tree, when it is more than a leaf. *)
+  let root_ht : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> usize
+    requires valid m && m.some && m.lfy = false
+    ensures Pia.Mem.BtreeNodeInsert.hgt m.p m.rt false = int result
+  (** The height of m's tree, as hgt counts it, none for an empty map. *)
+  let height : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> usize
+    requires valid m
+    ensures int result = (if m.some then Pia.Mem.BtreeNodeInsert.hgt m.p m.rt m.lfy else 0)
+  (** The same potential and inner room: the same pt and phi. *)
+  let lemma pt_kept : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires len p.nd.ilive.v = 536870912 && len p.nd.deg.v = 536870912 && len p0.nd.ilive.v = 536870912 && len p0.nd.deg.v = 536870912
+    requires Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = Pia.Mem.BtreeGrow.pot p0.nd.deg.v p0.nd.ilive.v 536870912
+    ensures Pia.Mem.BtreeNodeInsert.pt p = Pia.Mem.BtreeNodeInsert.pt p0
+    ensures Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom p0 ==> Pia.Mem.BtreeNodeInsert.phi p = Pia.Mem.BtreeNodeInsert.phi p0
+  (** The same height at the root: the same hgt. *)
+  let lemma hgt_kept : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (lf : bool) -> unit
+    requires len p.nd.ht.v = len p0.nd.ht.v
+    requires lf = false ==> rt < len p0.nd.ht.v && p.nd.ht.v.[rt] = p0.nd.ht.v.[rt]
+    ensures Pia.Mem.BtreeNodeInsert.hgt p rt lf = Pia.Mem.BtreeNodeInsert.hgt p0 rt lf
+  (** The pools gave the leaf pool a reserved segment, or failed to: the map is as valid as it was, with the same entries, the same inner pool and room, and its tree's height. *)
+  let lemma kept_leaves : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m0 : btree_map k v ka va ua za ba r) -> (m : btree_map k v ka va ua za ba r) -> unit
+    requires valid m0 && Pia.Mem.BtreePools.ok m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc
+    requires m.some = m0.some && m.rt = m0.rt && m.lfy = m0.lfy
+    requires Pia.Mem.BtreePools.lkept m0.p.lf m.p.lf && Pia.Mem.BtreePools.nsame m0.p.nd m.p.nd
+    requires forall (e in 0 .. len m.p.lf.llive.v). m.p.lf.llive.v.[e] = m0.p.lf.llive.v.[e]
+    requires Pia.Mem.BtreePools.iroom m.p = Pia.Mem.BtreePools.iroom m0.p
+    ensures valid m
+    ensures forall (z : k). holds m z = holds m0 z
+    ensures forall (z : k) (w : v). holds_value m z w = holds_value m0 z w
+    ensures Pia.Mem.BtreeNodeInsert.phi m.p = Pia.Mem.BtreeNodeInsert.phi m0.p && (m.some ==> Pia.Mem.BtreeNodeInsert.hgt m.p m.rt m.lfy = Pia.Mem.BtreeNodeInsert.hgt m0.p m0.rt m0.lfy)
+  (** The pools gave the inner pool a reserved segment, or failed to: as kept_leaves, with the leaf pool and its room the same, and the potential. *)
+  let lemma kept_inners : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m0 : btree_map k v ka va ua za ba r) -> (m : btree_map k v ka va ua za ba r) -> unit
+    requires valid m0 && Pia.Mem.BtreePools.ok m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc
+    requires m.some = m0.some && m.rt = m0.rt && m.lfy = m0.lfy
+    requires Pia.Mem.BtreePools.nkept m0.p.nd m.p.nd && Pia.Mem.BtreePools.lsame m0.p.lf m.p.lf
+    requires forall (e in 0 .. len m.p.nd.ilive.v). m.p.nd.ilive.v.[e] = m0.p.nd.ilive.v.[e]
+    requires Pia.Mem.BtreePools.lroom m.p = Pia.Mem.BtreePools.lroom m0.p
+    ensures valid m
+    ensures forall (z : k). holds m z = holds m0 z
+    ensures forall (z : k) (w : v). holds_value m z w = holds_value m0 z w
+    ensures Pia.Mem.BtreeNodeInsert.pt m.p = Pia.Mem.BtreeNodeInsert.pt m0.p && (m.some ==> Pia.Mem.BtreeNodeInsert.hgt m.p m.rt m.lfy = Pia.Mem.BtreeNodeInsert.hgt m0.p m0.rt m0.lfy)
+  (** Reserves leaf segments until the leaf pool has room for t leaves. *)
+  let more_leaves : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (t : usize) -> result unit Pia.Mem.Alloc.oom
+    requires valid m && t <= 4294967296
+    ensures valid m && m.len = old m.len && m.some = old m.some && m.rt = old m.rt && m.lfy = old m.lfy
+    ensures forall (z : k). holds m z = holds (old m) z
+    ensures forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w
+    ensures Pia.Mem.BtreeNodeInsert.phi m.p = Pia.Mem.BtreeNodeInsert.phi (old m.p) && (m.some ==> Pia.Mem.BtreeNodeInsert.hgt m.p m.rt m.lfy = Pia.Mem.BtreeNodeInsert.hgt (old m.p) (old m.rt) (old m.lfy))
+    ensures (match result with | Ok -> Pia.Mem.BtreePools.lroom m.p >= int t | Err _ -> true)
+  (** Reserves inner segments until the inner pool has room for t nodes. *)
+  let more_inners : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (t : usize) -> result unit Pia.Mem.Alloc.oom
+    requires valid m && t <= 4294967296
+    ensures valid m && m.len = old m.len && m.some = old m.some && m.rt = old m.rt && m.lfy = old m.lfy
+    ensures forall (z : k). holds m z = holds (old m) z
+    ensures forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w
+    ensures Pia.Mem.BtreePools.lroom m.p = Pia.Mem.BtreePools.lroom (old m.p) && Pia.Mem.BtreeNodeInsert.pt m.p = Pia.Mem.BtreeNodeInsert.pt (old m.p) && (m.some ==> Pia.Mem.BtreeNodeInsert.hgt m.p m.rt m.lfy = Pia.Mem.BtreeNodeInsert.hgt (old m.p) (old m.rt) (old m.lfy))
+    ensures (match result with | Ok -> Pia.Mem.BtreePools.iroom m.p >= int t | Err _ -> true)
+  (** Room for n inserts, from the numbers reserve makes sure of. *)
+  let lemma spare_by : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (n : usize) -> (q : usize) -> (ti : usize) -> unit
+    requires valid m && n <= 4294967293
+    requires Pia.Mem.BtreePools.lroom m.p >= int n + (if m.some || n = 0 then 0 else 1)
+    requires int q = Pia.Mem.BtreeNodeInsert.pt m.p && Pia.Mem.BtreePools.iroom m.p >= int ti && 3 * ti >= 4 * n + q && ti <= 4294967296 && q <= 2147483648
+    requires (if m.some then Pia.Mem.BtreeNodeInsert.hgt m.p m.rt m.lfy else 0) + int n <= 4294967293
+    ensures spare m n
+  (** Makes room in m for n more inserts, reserving segments of its pools, so that n inserts after it cannot fail: `reserve d n ?` before `m.[lo .. hi] ~> d`. Its entries stay. *)
+  let reserve : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (n : usize) -> result unit Pia.Mem.Alloc.oom
+    requires valid m
+    ensures valid m && m.len = old m.len
+    ensures forall (z : k). holds m z = holds (old m) z
+    ensures forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w
+    ensures (match result with | Ok -> spare m n | Err _ -> true)
+  (** An empty map with room for n inserts: `with_capacity` then n inserts cannot fail. On OutOfMemory it ends the allocators. *)
+  let with_capacity : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (vm : moved va) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> (n : usize) -> result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+    requires ready km && ready vm && ready um && ready zm && ready bm
+    ensures (match result with
+             | Ok m -> valid m && m.len = 0 && (forall (z : k). holds m z = false) && spare m n
+             | Err _ -> true)
 end
 
 (* The map: its five allocators, taken once when it is made, its pools, the root rt (a leaf when lfy) when some, and how many entries it holds. *)
@@ -1680,3 +1774,133 @@ let count (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
   done;
   (if c < 4294967296 then Pia.Mem.BtreeWalk.none_in m.p.lf.keys.v m.p.lf.cnt.v m.p.lf.llive.v m.p.lf.keys.v.[c] hi 4294967296 else ());
   n
+
+(* The numbers reserve asks the pools for: three times a third, rounded up, is no less, and fits; the heights left cover n. *)
+let lemma res_arith (n : usize) (q : usize) (h : usize) : unit
+= ()
+
+(* One more leaf, or none, counted in usize and in int alike. *)
+let lemma plus_int (n : usize) (b : bool) : unit
+= ()
+
+(* A height read from the root's cell is the one hgt counts. *)
+let lemma hgt_is (k : type) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (rt : usize) (h : usize) : unit
+= ()
+
+(* No tree, or a lone leaf: no height. *)
+let lemma no_hgt (k : type) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (rt : usize) (lf : bool) (some : bool) : unit
+= ()
+
+(* The height at the root of m's tree, when it is more than a leaf. *)
+let root_ht (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) : usize
+= valid_open m;
+  Pia.Mem.BtreePools.ok_inner m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt;
+  let h = Pia.Mem.BtreeNodes.ck m.p.nd.ht m.rt in
+  hgt_is m.p m.rt h;
+  h
+
+(* The height of m's tree, as hgt counts it, none for an empty map. *)
+let height (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) : usize
+= if m.some && m.lfy = false then root_ht m
+  else (no_hgt m.p m.rt m.lfy m.some; 0)
+
+(* The same potential and inner room: the same pt and phi. *)
+let lemma pt_kept (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= ()
+
+(* The same height at the root: the same hgt. *)
+let lemma hgt_kept (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (rt : usize) (lf : bool) : unit
+= if lf then () else (hgt_is p rt p.nd.ht.v.[rt]; hgt_is p0 rt p.nd.ht.v.[rt])
+
+(* The pools gave the leaf pool a reserved segment, or failed to: the map is as valid as it was, with the same entries, the same inner pool and room, and its tree's height. *)
+let lemma kept_leaves (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m0 : btree_map k v ka va ua za ba r) (m : btree_map k v ka va ua za ba r) : unit
+= valid_open m0;
+  Pia.Mem.BtreeNodes.ok_shaped m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
+  Pia.Mem.BtreePools.nsame_open m0.p.nd m.p.nd;
+  Pia.Mem.BtreePools.lkept_open m0.p.lf m.p.lf;
+  Pia.Mem.BtreeGrow.pot_eq m0.p.nd.deg.v m0.p.nd.ilive.v m.p.nd.deg.v m.p.nd.ilive.v 536870912;
+  pt_kept m0.p m.p;
+  Pia.Mem.BtreeNodePair.kv_lkept m0.p m.p;
+  Pia.Mem.BtreeNodePair.kv_maps m0.p m.p;
+  (if m.some then (
+     Pia.Mem.BtreeNodeInsert.lf_kept m0.p m.p m.p.lf.llive.v;
+     (if m.lfy then () else Pia.Mem.BtreeNodeInsert.tall_eq m0.p.nd.ht.v m0.p.nd.ilive.v m.p.nd.ht.v m.p.nd.ilive.v m.rt);
+     hgt_kept m0.p m.p m.rt m.lfy)
+   else (none_live m0; none_live m));
+  valid_by m
+
+(* The pools gave the inner pool a reserved segment, or failed to: as kept_leaves, with the leaf pool and its room the same, and the potential. *)
+let lemma kept_inners (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m0 : btree_map k v ka va ua za ba r) (m : btree_map k v ka va ua za ba r) : unit
+= valid_open m0;
+  Pia.Mem.BtreeNodes.ok_shaped m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
+  Pia.Mem.BtreePools.nkept_open m0.p.nd m.p.nd;
+  Pia.Mem.BtreePools.lsame_open m0.p.lf m.p.lf;
+  Pia.Mem.BtreeGrow.pot_eq m0.p.nd.deg.v m0.p.nd.ilive.v m.p.nd.deg.v m.p.nd.ilive.v 536870912;
+  pt_kept m0.p m.p;
+  Pia.Mem.BtreeNodePair.kv_lsame m0.p m.p;
+  Pia.Mem.BtreeNodePair.kv_maps m0.p m.p;
+  (if m.some then (
+     Pia.Mem.BtreeNodeInsert.nf_kept m0.p m.p m.p.nd.ilive.v;
+     Pia.Mem.BtreeNodeInsert.same_leaves m0.p m.p;
+     (if m.lfy then () else Pia.Mem.BtreeNodeInsert.tall_eq m0.p.nd.ht.v m0.p.nd.ilive.v m.p.nd.ht.v m.p.nd.ilive.v m.rt);
+     hgt_kept m0.p m.p m.rt m.lfy)
+   else (none_live m0; none_live m));
+  valid_by m
+
+(* Reserves leaf segments until the leaf pool has room for t leaves. *)
+let rec more_leaves (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (t : usize) : result unit Pia.Mem.Alloc.oom
+  decreases 536870912 - Pia.Mem.BtreePools.lroom m.p
+= valid_open m;
+  Pia.Mem.BtreePools.room_le m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
+  if Pia.Mem.BtreePools.lroom_ge m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc t then Ok ()
+  else (
+    match Pia.Mem.BtreePools.reserve_leaf m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc with
+    | Err e -> (kept_leaves (old m) m; Err e)
+    | Ok () -> (kept_leaves (old m) m; more_leaves m t))
+
+(* Reserves inner segments until the inner pool has room for t nodes. *)
+let rec more_inners (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (t : usize) : result unit Pia.Mem.Alloc.oom
+  decreases 536870912 - Pia.Mem.BtreePools.iroom m.p
+= valid_open m;
+  Pia.Mem.BtreePools.room_le m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
+  if Pia.Mem.BtreePools.iroom_ge m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc t then Ok ()
+  else (
+    match Pia.Mem.BtreePools.reserve_inner m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc with
+    | Err e -> (kept_inners (old m) m; Err e)
+    | Ok () -> (kept_inners (old m) m; more_inners m t))
+
+(* Room for n inserts, from the numbers reserve makes sure of. *)
+let lemma spare_by (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (n : usize) (q : usize) (ti : usize) : unit
+= ()
+
+(* Makes room in m for n more inserts, reserving segments of its pools, so that n inserts after it cannot fail: `reserve d n ?` before `m.[lo .. hi] ~> d`. Its entries stay. *)
+let reserve (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (n : usize) : result unit Pia.Mem.Alloc.oom
+= valid_open m;
+  let h = height m in
+  if h > 4294967293 || n > 4294967293 - h || n > 536870912 then Err Pia.Mem.Alloc.OutOfMemory
+  else (
+    let tl : usize = n + (if m.some || n = 0 then 0 else 1) in
+    plus_int n (m.some || n = 0);
+    more_leaves m tl ?;
+    assert (Pia.Mem.BtreePools.lroom m.p >= int tl);
+    assert ((if m.some then Pia.Mem.BtreeNodeInsert.hgt m.p m.rt m.lfy else 0) = int h);
+    valid_open m;
+    Pia.Mem.BtreeNodes.ok_shaped m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
+    let q = Pia.Mem.BtreeNodeGrow.ipot<ka = ka, va = va, ua = ua, za = za, ba = ba> m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc in
+    assert (int q = Pia.Mem.BtreeNodeInsert.pt m.p);
+    let ti : usize = (4 * n + q + 2) / 3 in
+    res_arith n q h;
+    more_inners m ti ?;
+    assert (Pia.Mem.BtreePools.lroom m.p >= int tl);
+    assert ((if m.some then Pia.Mem.BtreeNodeInsert.hgt m.p m.rt m.lfy else 0) = int h);
+    assert (int q = Pia.Mem.BtreeNodeInsert.pt m.p);
+    spare_by m n q ti;
+    Ok ())
+
+(* An empty map with room for n inserts: `with_capacity` then n inserts cannot fail. On OutOfMemory it ends the allocators. *)
+let with_capacity (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (vm : moved va) (um : moved ua) (zm : moved za) (bm : moved ba) (n : usize) : result (btree_map k v ka va ua za ba r) Pia.Mem.Alloc.oom
+= let m0 = make<k, v> km vm um zm bm ? in
+  let m : mutable btree_map k v ka va ua za ba r = m0 in
+  match reserve m n with
+  | Err e -> (free m; Err e)
+  | Ok () -> Ok m
