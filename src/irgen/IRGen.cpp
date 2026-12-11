@@ -17599,12 +17599,19 @@ class Gen {
   // of a borrower of a plain slice, which may view it as another type
   // (`cast`, ADR 0100). Before this, a read through the loan could prove
   // the value it held before the write.
-  void forgetBorrowers(Location l, const BindingPtr &lender, Type elem) {
+  //
+  // `skip`, a borrower that did the writing, and the storage `except` it
+  // writes keep what they know: wroteThrough forgets the rest of its
+  // lenders' loans.
+  void forgetBorrowers(Location l, const BindingPtr &lender, Type elem,
+                       Value except = Value(), Binding *skip = nullptr) {
     if (contract_ || ghost_ || !lender)
       return;
     bool bytes = mlir::isa<SliceType>(lender->type);
     std::vector<BindingPtr> work = {lender};
     std::set<Binding *> seen = {lender.get()};
+    if (skip)
+      seen.insert(skip);
     while (!work.empty()) {
       BindingPtr from = work.back();
       work.pop_back();
@@ -17615,7 +17622,7 @@ class Gen {
             continue;
           seen.insert(x.get());
           work.push_back(x);
-          forgetBuffers(l, x->value, x->type, bytes ? Type() : elem);
+          forgetBuffers(l, x->value, x->type, bytes ? Type() : elem, except);
         }
     }
   }
@@ -17648,6 +17655,9 @@ class Gen {
       // it is forgotten, not only buffers of the written element type.
       forgetBuffers(loc(at), x->value, x->type,
                     mlir::isa<SliceType>(x->type) ? Type() : elem, self);
+      // So did its other loans: another cast view of the same bytes reads
+      // them as its own elements (#1277).
+      forgetBorrowers(loc(at), x, elem, self, b.get());
       work.insert(work.end(), x->lenders.begin(), x->lenders.end());
     }
     return true;
