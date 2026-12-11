@@ -265,3 +265,4 @@ nav:
       - adr/0128-dependent-types-checked-by-z3.md
       - adr/0129-a-catalogue-of-reusable-theories.md
       - adr/0130-cast-views-read-typed-faces-of-their-bytes.md
+      - adr/0131-type-aliases-with-parameters.md

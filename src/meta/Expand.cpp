@@ -95,8 +95,12 @@ std::string dottedName(const Node &e) {
 // `option u8`, `Pia.Core.Option.option u8`, `[u8; 4]` and `[u8]`. A type
 // is a value, so `let byte = u8` is another name for `u8`, while
 // `let length = type u32` makes a new type.
+//
+// `values`, when given, names the value parameters of a type family in
+// scope (#1265), which may stand for an array's length, `[u8; n]`.
 NodePtr asType(const Node &e, const std::set<std::string> &types,
-               const std::set<std::string> &generics) {
+               const std::set<std::string> &generics,
+               const std::set<std::string> *values = nullptr) {
   if (e.kind == NodeKind::TypeValue && e.flags == "alias")
     return clone(*e.kids[0]);
   std::string name = dottedName(e);
@@ -112,7 +116,7 @@ NodePtr asType(const Node &e, const std::set<std::string> &types,
       e.kids[0]->flags == "prelude") {
     auto u = makeNode(NodeKind::UnionType, e.loc);
     for (size_t i = 1; i < 3; ++i) {
-      NodePtr t = asType(*e.kids[i], types, generics);
+      NodePtr t = asType(*e.kids[i], types, generics, values);
       if (!t)
         return nullptr;
       // `a | b | c` is `bor (bor a b) c`: one union of all three.
@@ -137,7 +141,7 @@ NodePtr asType(const Node &e, const std::set<std::string> &types,
         app->add(clone(a));
         continue;
       }
-      NodePtr t = asType(a, types, generics);
+      NodePtr t = asType(a, types, generics, values);
       if (!t)
         return nullptr;
       app->add(std::move(t));
@@ -146,7 +150,7 @@ NodePtr asType(const Node &e, const std::set<std::string> &types,
   }
   if (e.kind == NodeKind::ListLit &&
       (e.kids.size() == 1 || e.kids.size() == 2)) {
-    NodePtr elem = asType(*e.kids[0], types, generics);
+    NodePtr elem = asType(*e.kids[0], types, generics, values);
     if (!elem)
       return nullptr;
     if (e.kids.size() == 1) {
@@ -154,7 +158,10 @@ NodePtr asType(const Node &e, const std::set<std::string> &types,
       slice->add(std::move(elem));
       return slice;
     }
-    if (e.kids[1]->kind != NodeKind::IntLit)
+    bool length = e.kids[1]->kind == NodeKind::IntLit ||
+                  (values && e.kids[1]->kind == NodeKind::Name &&
+                   values->count(e.kids[1]->text));
+    if (!length)
       return nullptr;
     auto array = makeNode(NodeKind::ArrayType, e.loc);
     array->add(std::move(elem));
@@ -339,7 +346,181 @@ class Expander {
          types.insert(item->text);
          changed = true;
        }
+       for (NodePtr &item : program_.kids)
+         if (nameFamily(*item, types, generics)) {
+           generics.insert(item->text);
+           changed = true;
+         }
+       // An interface shows an alias family as its module defines it, so
+       // its lambda becomes the same type item for the definitions to be
+       // compared (#1291).
+       for (NodePtr &item : program_.kids) {
+         if (item->kind != NodeKind::Interface)
+           continue;
+         for (NodePtr &shown : item->kids) {
+           if (shown->kind != NodeKind::SigType || shown->kids.empty() ||
+               shown->kids[0]->kind != NodeKind::Lambda ||
+               shown->kids[0]->kids.back()->kind == NodeKind::TypeValue)
+             continue;
+           auto let = makeNode(NodeKind::LetItem, shown->loc, shown->text);
+           let->add(makeNode(NodeKind::Params, shown->loc));
+           let->add(makeNode(NodeKind::None, shown->loc));
+           let->add(makeNode(NodeKind::Contracts, shown->loc));
+           let->add(std::move(shown->kids[0]));
+           changed |= nameFamily(*let, types, generics);
+           shown->kids[0] = std::move(let->kids[3]);
+         }
+       }
      }
+   }
+
+   // The name a parameter of a type family binds, `(t : type)`, `(r :
+   // region)`, or a value `(n : usize)` or `(s : shape)` (ADR 0074), or ""
+   // for any other parameter. `p` is a lambda's LParam or a function's Param.
+   static std::string familyParam(const Node &p) {
+     const Node *annot = nullptr;
+     std::string name;
+     if (p.kind == NodeKind::LParam && p.kids.size() == 2 &&
+         p.kids[0]->kind == NodeKind::PVar) {
+       name = p.kids[0]->text;
+       annot = p.kids[1].get();
+     } else if (p.kind == NodeKind::Param && p.kids.size() == 1) {
+       name = p.text;
+       annot = p.kids[0].get();
+     }
+     if (!annot || annot->kind != NodeKind::Annot || annot->kids.size() < 2 ||
+         !annot->kids[0]->kids.empty())
+       return "";
+     const Node &t = *annot->kids[1];
+     if (t.kind == NodeKind::TypeKind)
+       return name;
+     if (t.kind != NodeKind::TypeName)
+       return "";
+     static const std::set<std::string> kinds = {
+         "region", "shape", "u8",  "u16", "u32",   "u64",
+         "i8",     "i16",   "i32", "i64", "usize", "isize"};
+     return kinds.count(t.text) ? name : "";
+   }
+
+   // A type family that names types rather than making them (#1265):
+   //
+   //   let log_map = let (r : region) => btree u16 u8 r
+   //   let log_map (r : region) = btree u16 u8 r          (the same)
+   //
+   // A `let` of a lambda whose parameters are types, regions or values and
+   // whose body names a type becomes the generic type item whose body is
+   // that type marked "alias", as `let byte = u8` becomes `type u8` marked
+   // "alias": `log_map r` is the type it stands for, with nothing new made,
+   // and is never a distinct type, which only `type` makes. The function
+   // spelling is rewritten to the lambda one, and so is a generic type
+   // written that way, `let pair (t : type) = type { a : t; b : t }`.
+   // True when `item` changed.
+   // Whether `name` is declared among `declared` as a value, `(n : usize)`,
+   // rather than a region.
+   static bool isValueParam(const std::vector<const Node *> &declared,
+                            const std::string &name) {
+     for (const Node *p : declared) {
+       if (familyParam(*p) != name)
+         continue;
+       const Node &annot =
+           p->kind == NodeKind::LParam ? *p->kids[1] : *p->kids[0];
+       return annot.kids[1]->kind == NodeKind::TypeName &&
+              annot.kids[1]->text != "region";
+     }
+     return false;
+   }
+
+   bool nameFamily(Node &item, const std::set<std::string> &types,
+                   const std::set<std::string> &generics) {
+     if (item.kind != NodeKind::LetItem || item.kids.size() != 4 ||
+         isMetaItem(item) || item.kids[1]->kind != NodeKind::None ||
+         !item.kids[2]->kids.empty())
+       return false;
+     const Node &params = *item.kids[0];
+     bool spelledAsFunction = !params.kids.empty();
+     if (!spelledAsFunction &&
+         (item.kids[3]->kind != NodeKind::Lambda || isGenericTypeItem(item)))
+       return false;
+     const Node &value = *item.kids[3];
+     std::vector<const Node *> declared;
+     if (spelledAsFunction) {
+       for (const NodePtr &p : params.kids)
+         declared.push_back(p.get());
+     } else {
+       for (size_t i = 0; i + 1 < value.kids.size(); ++i)
+         declared.push_back(value.kids[i].get());
+     }
+     if (declared.empty())
+       return false;
+     std::set<std::string> inScope = types;
+     std::set<std::string> names, notTypes;
+     for (const Node *p : declared) {
+       std::string n = familyParam(*p);
+       if (n.empty() || !names.insert(n).second)
+         return false;
+       inScope.insert(n);
+       const Node &annot =
+           p->kind == NodeKind::LParam ? *p->kids[1] : *p->kids[0];
+       if (annot.kids[1]->kind != NodeKind::TypeKind)
+         notTypes.insert(n);
+     }
+     const Node &body = spelledAsFunction ? value : *value.kids.back();
+     NodePtr type;
+     if (!(spelledAsFunction && body.kind == NodeKind::TypeValue)) {
+       // A lone parameter that is not a type, `let id (n : usize) = n`, is
+       // a function of a value: a family's body names a type.
+       if (body.kind == NodeKind::Name && notTypes.count(body.text)) {
+         if (!isValueParam(declared, body.text) &&
+             familyErrors_.insert(item.text).second)
+           diags_.error(body.loc, "'" + item.text +
+                                      "' would name a type, but its body is "
+                                      "the region '" +
+                                      body.text + "', which is not a type");
+         return false;
+       }
+       std::set<std::string> values;
+       for (const std::string &n : notTypes)
+         values.insert(n);
+       type = asType(body, inScope, generics, &values);
+       if (!type) {
+         // `let loop = let (t : type) => pair t (loop t)`: it would name a
+         // type if it could name itself, which an alias cannot.
+         std::set<std::string> withSelf = generics;
+         withSelf.insert(item.text);
+         if (asType(body, inScope, withSelf, &values) &&
+             familyErrors_.insert(item.text).second)
+           diags_.error(item.loc,
+                        "the type alias '" + item.text +
+                            "' names itself: an alias cannot be recursive; "
+                            "write 'type' to make a recursive type (ADR 0047)");
+         return false;
+       }
+     }
+     NodePtr typeValue;
+     if (type) {
+       typeValue = makeNode(NodeKind::TypeValue, body.loc);
+       typeValue->flags = "alias";
+       typeValue->add(std::move(type));
+       typeValue->add(makeNode(NodeKind::Attrs, body.loc));
+       typeValue->add(makeNode(NodeKind::None, body.loc));
+     } else {
+       typeValue = std::move(item.kids[3]);
+     }
+     if (!spelledAsFunction) {
+       item.kids[3]->kids.back() = std::move(typeValue);
+       return true;
+     }
+     auto lambda = makeNode(NodeKind::Lambda, item.loc);
+     for (const NodePtr &p : params.kids) {
+       auto lp = makeNode(NodeKind::LParam, p->loc);
+       lp->add(makeNode(NodeKind::PVar, p->loc, p->text));
+       lp->add(clone(*p->kids[0]));
+       lambda->add(std::move(lp));
+     }
+     lambda->add(std::move(typeValue));
+     item.kids[0]->kids.clear();
+     item.kids[3] = std::move(lambda);
+     return true;
    }
 
    // An interface's `let meta m : item` (any result but `concept`) lists a
@@ -388,6 +569,7 @@ class Expander {
        bool generic = isGenericTypeItem(*item);
        if ((!isTypeItem(*item) && !generic) ||
            (!generic && item->kids[3]->flags == "alias") ||
+           (generic && item->kids[3]->kids.back()->flags == "alias") ||
            item->flags.find("distinct") != std::string::npos) {
          out.push_back(std::move(item));
          continue;
@@ -1543,6 +1725,9 @@ class Expander {
   // the names that unwrap one (makeDistinct).
   std::map<std::string, NodePtr> distinct_;
   std::set<std::string> unwrapHeads_;
+  // Type aliases already reported as malformed, so each is reported once
+  // across expansion passes (#1265).
+  std::set<std::string> familyErrors_;
   std::set<std::string> arrowTypes_; // distinct arrow types
   std::set<std::string> producers_;
   SourceLoc producerLoc_;  // where the first of them ran in the last pass

@@ -1,0 +1,25 @@
+(* A module that shows a type alias with parameters in its interface meets
+   it (#1291): the interface's alias and the module's are compared as the
+   same type item, in either spelling. piac once spun forever here; the
+   test's own time limit catches that.
+// RUN: piac --verify %s | FileCheck %s
+*)
+module H : Hs
+
+interface Hs = sig
+  let pair = let (k : type) (v : type) => type { a : k; b : v }
+  let same = let (k : type) => pair k k
+  let twin (k : type) = pair k k
+  let swap : (p : same u8) -> twin u8
+    ensures result.a = p.b
+end
+
+let pair = let (k : type) (v : type) => type { a : k; b : v }
+let same = let (k : type) => pair k k
+let twin (k : type) = pair k k
+
+let swap (p : same u8) : twin u8 = { a = p.b; b = p.a }
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)
