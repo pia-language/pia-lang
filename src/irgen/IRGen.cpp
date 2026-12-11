@@ -3191,7 +3191,15 @@ class Gen {
         std::exchange(argModules_, recordModules(typeArgs));
     const Node *savedCallee = calleeBound_;
     calleeBound_ = clause.kids[0].get();
+    // The calls the bound makes are marked, so that an instance whose
+    // callee meets a requirement with a tighter bound of its own still
+    // matches its generic proof call for call (#1246).
+    Inserted made;
+    mlir::OpBuilder::Listener *outer = b_.getListener();
+    b_.setListener(&made);
     R v = genBound(*clause.kids[0]);
+    b_.setListener(outer);
+    markBoundCalls(made.ops, call);
     calleeBound_ = savedCallee;
     boundCall_ = savedCall;
     argModules_ = std::move(outerModules);
@@ -3206,6 +3214,32 @@ class Gen {
       return std::nullopt;
     }
     return v->value;
+  }
+
+  // The operations a builder inserts while it listens.
+  struct Inserted : mlir::OpBuilder::Listener {
+    std::vector<mlir::Operation *> ops;
+    void notifyOperationInserted(mlir::Operation *op,
+                                 mlir::OpBuilder::InsertPoint) override {
+      ops.push_back(op);
+    }
+  };
+
+  // Marks each call that a callee's bound made in the caller with
+  // `pia.cost_bound`. The verifier matches an instance with its generic
+  // proof without them: the bound at an instance is the callee's own,
+  // which the use check proved within the requirement's bound that the
+  // proof read (#1246). Functions the bound instantiates are left alone.
+  void markBoundCalls(llvm::ArrayRef<mlir::Operation *> ops,
+                      mlir::Operation *call) {
+    auto caller = call->getParentOfType<mlir::func::FuncOp>();
+    for (mlir::Operation *op : ops) {
+      if (op->getParentOfType<mlir::func::FuncOp>() != caller)
+        continue;
+      op->walk([&](mlir::func::CallOp c) {
+        c->setAttr("pia.cost_bound", b_.getUnitAttr());
+      });
+    }
   }
 
   // The constant bound of a callee without a clause, from its body: what

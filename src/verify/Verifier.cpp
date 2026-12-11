@@ -8509,7 +8509,13 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   llvm::SmallVector<mlir::func::CallOp> mine, theirs;
   // Where the proof has `=` on a stand-in, the instance at a record calls
   // the record's derived equality, which is the same relation.
+  // A callee's cost bound read at a call (`pia.cost_bound`) is the
+  // callee's own at the instance and the requirement's in the proof; the
+  // use check proved the first within the second, so neither side counts
+  // its calls (#1246). The calls it bounds are matched as any other.
   inst.walk([&](mlir::func::CallOp c) {
+    if (c->hasAttr("pia.cost_bound"))
+      return;
     auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
     if (!callee || !callee->hasAttr("pia.structural_eq"))
       mine.push_back(c);
@@ -8519,7 +8525,7 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   // checked at the instance by its concrete callee instead, on a contract
   // the use check proved weaker.
   proof.walk([&](mlir::func::CallOp c) {
-    if (c->hasAttr("pia.requirement_pre"))
+    if (c->hasAttr("pia.requirement_pre") || c->hasAttr("pia.cost_bound"))
       return;
     auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
     if (!callee || !callee->hasAttr("pia.generic_eq"))
