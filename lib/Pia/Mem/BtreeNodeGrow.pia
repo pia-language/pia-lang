@@ -171,6 +171,16 @@ interface BtreeNodeGrows = sig
     ensures lnopar (old p.lf) p.lf
     ensures il0.[c] ==> Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 + 3 <= Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+  (** The potential of the live nodes of inner segment j: their weights added to acc, the potential of the nodes before the segment. *)
+  let seg_pot : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (j : usize) -> (acc : usize) -> usize
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && j < 8388608
+    requires Pia.Mem.Cells.coupled p.nd.ilive && Pia.Mem.Cells.present p.nd.ilive j && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.present p.nd.deg j
+    requires acc = Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v (j * 64) && acc <= 4 * (j * 64)
+    ensures result = Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v (j * 64 + 64) && result <= 4 * (j * 64 + 64)
+  (** The potential of the inner pool, Pia.Mem.BtreeGrow.pot, by one pass over its live nodes, segment by segment: a segment counted none or reserved has none. *)
+  let ipot : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> usize
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
+    ensures result = Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912
 end
 
 (* The inner pool's live flags, with node d clear: the tree's flags before
@@ -362,3 +372,37 @@ let inner_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
   Pia.Mem.BtreeGrow.split_pot (old p.nd.deg.v) il0 p.nd.deg.v p.nd.ilive.v pn c d;
   Pia.Mem.BtreePools.ok_kept (old p) p km vm um zm bm;
   lnopar_mk (old p.lf) p.lf
+
+(* The potential of the live nodes of inner segment j: their weights added to acc, the potential of the nodes before the segment. *)
+let seg_pot (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (j : usize) (acc : usize) : usize
+= let a : mutable usize = acc in
+  for o in 0 .. 64
+    invariant a = Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v (j * 64 + o) && a <= 4 * (j * 64 + o)
+  do
+    let n = j * 64 + o in
+    assert (n / 64 = j && n < 536870912);
+    Pia.Mem.BtreeGrow.pot_step p.nd.deg.v p.nd.ilive.v n;
+    if Pia.Mem.Cells.get p.nd.ilive n then (
+      let d = Pia.Mem.Cells.get p.nd.deg n in
+      if 4 < d && d <= 8 then a <- a + (d - 4) else ())
+    else ()
+  done;
+  a
+
+(* The potential of the inner pool, Pia.Mem.BtreeGrow.pot, by one pass over its live nodes, segment by segment: a segment counted none or reserved has none. *)
+let ipot (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) : usize
+= Pia.Mem.BtreePools.ok_seg_inner p km vm um zm bm 0;
+  let acc : mutable usize = 0 in
+  Pia.Mem.BtreeGrow.pot_dead p.nd.deg.v p.nd.ilive.v 0 0;
+  for j in 0 .. p.nd.held
+    invariant acc = Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v (j * 64) && acc <= 4 * (j * 64)
+  do
+    Pia.Mem.BtreePools.ok_seg_inner p km vm um zm bm j;
+    let c = p.nd.segn.slot.[j] in
+    if c = 0 || c = 65 then (
+      Pia.Mem.BtreeGrow.pot_dead p.nd.deg.v p.nd.ilive.v (j * 64) (j * 64 + 64))
+    else acc <- seg_pot<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm j acc
+  done;
+  assert (forall (i in p.nd.held * 64 .. 536870912). i / 64 >= p.nd.held);
+  Pia.Mem.BtreeGrow.pot_dead p.nd.deg.v p.nd.ilive.v (p.nd.held * 64) 536870912;
+  acc

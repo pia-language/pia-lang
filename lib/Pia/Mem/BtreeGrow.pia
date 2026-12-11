@@ -1128,6 +1128,16 @@ interface Grows = sig
     requires len ia = len da && len db = len da && len ib = len da && len da <= 4294967295 && n <= len da
     requires forall (i in 0 .. len da). ib.[i] = ia.[i] && (ia.[i] ==> db.[i] = da.[i])
     ensures pot db ib n = pot da ia n
+  (** The potential of one node more: its weight added. *)
+  let lemma pot_step : (deg : [usize]) -> (ilive : [bool]) -> (n : usize) -> unit
+    requires len ilive = len deg && len deg <= 4294967295 && n < len deg
+    ensures pot deg ilive (n + 1) = pot deg ilive n + wt deg ilive n
+    ensures wt deg ilive n = (if ilive.[n] && 4 < deg.[n] && deg.[n] <= 8 then deg.[n] - 4 else 0)
+  (** Dead nodes weigh nothing: over a run of them the potential stays. *)
+  let lemma pot_dead : (deg : [usize]) -> (ilive : [bool]) -> (a : usize) -> (b : usize) -> unit
+    requires len ilive = len deg && len deg <= 4294967295 && a <= b && b <= len deg
+    requires forall (i in a .. b). ilive.[i] = false
+    ensures pot deg ilive b = pot deg ilive a
   (** A new root over c weighs nothing: its degree is one. *)
   let lemma root_pot : (k : type where Pia.Core.Order.Ord k) -> (da : [usize]) -> (db : [usize]) -> (hta : [usize]) -> (htb : [usize]) -> (iloa : [k]) -> (ilob : [k]) -> (ilopa : [bool]) -> (ilopb : [bool]) -> (ihia : [k]) -> (ihib : [k]) -> (ihopa : [bool]) -> (ihopb : [bool]) -> (ilva : [bool]) -> (ilvb : [bool]) -> (r : usize) -> unit
     requires len db = len da && len hta = len da && len htb = len da && len iloa = len da && len ilob = len da && len ilopa = len da && len ilopb = len da
@@ -2540,6 +2550,23 @@ let lemma pot_eq (da : [usize]) (ia : [bool]) (db : [usize]) (ib : [bool]) (n : 
     pot_eq da ia db ib (n - 1);
     assert (ib.[n - 1] = ia.[n - 1] && (ia.[n - 1] ==> db.[n - 1] = da.[n - 1]));
     assert (wt db ib (n - 1) = wt da ia (n - 1)))
+
+(* The potential of one node more: its weight added. *)
+let lemma pot_step (deg : [usize]) (ilive : [bool]) (n : usize) : unit
+  requires len ilive = len deg && len deg <= 4294967295 && n < len deg
+  ensures pot deg ilive (n + 1) = pot deg ilive n + wt deg ilive n
+  ensures wt deg ilive n = (if ilive.[n] && 4 < deg.[n] && deg.[n] <= 8 then deg.[n] - 4 else 0)
+  with pot
+= ()
+
+(* Dead nodes weigh nothing: over a run of them the potential stays. *)
+let lemma pot_dead (deg : [usize]) (ilive : [bool]) (a : usize) (b : usize) : unit
+  requires len ilive = len deg && len deg <= 4294967295 && a <= b && b <= len deg
+  requires forall (i in a .. b). ilive.[i] = false
+  ensures pot deg ilive b = pot deg ilive a
+  decreases b - a
+  with pot
+= if a = b then () else pot_dead deg ilive a (b - 1)
 
 (* A new root over c weighs nothing: its degree is one. *)
 let lemma root_pot (k : type where Pia.Core.Order.Ord k) (da : [usize]) (db : [usize]) (hta : [usize]) (htb : [usize]) (iloa : [k]) (ilob : [k]) (ilopa : [bool]) (ilopb : [bool]) (ihia : [k]) (ihib : [k]) (ihopa : [bool]) (ihopb : [bool]) (ilva : [bool]) (ilvb : [bool]) (r : usize) : unit

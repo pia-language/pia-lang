@@ -1571,7 +1571,7 @@ interface BtreePoolStore = sig
     ensures p.nd.held <= 8388608 && p.nd.held <= len p.nd.segn.slot
     ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] ==> e / 64 < p.nd.held
     ensures j < p.nd.held && p.nd.segn.slot.[j] <> 0 && p.nd.segn.slot.[j] <> 65 ==> Pia.Mem.Cells.coupled p.nd.ilive && Pia.Mem.Cells.present p.nd.ilive j && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.present p.nd.deg j
-    ensures j < p.nd.held && (p.nd.segn.slot.[j] = 0 || p.nd.segn.slot.[j] = 65) ==> (forall (o in 0 .. 64). p.nd.ilive.v.[j * 64 + o] = false)
+    ensures j < p.nd.held && (p.nd.segn.slot.[j] = 0 || p.nd.segn.slot.[j] = 65) ==> (forall (e in j * 64 .. j * 64 + 64). p.nd.ilive.v.[e] = false)
   (** Reserves a leaf segment: lroom grows by 64 at least, and no live node or its data changes. *)
   let reserve_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result unit Pia.Mem.Alloc.oom
     requires ok p km vm um zm bm
@@ -4912,14 +4912,14 @@ let lemma ok_seg_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freei
   ensures p.nd.held <= 8388608 && p.nd.held <= len p.nd.segn.slot
   ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] ==> e / 64 < p.nd.held
   ensures j < p.nd.held && p.nd.segn.slot.[j] <> 0 && p.nd.segn.slot.[j] <> 65 ==> Pia.Mem.Cells.coupled p.nd.ilive && Pia.Mem.Cells.present p.nd.ilive j && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.present p.nd.deg j
-  ensures j < p.nd.held && (p.nd.segn.slot.[j] = 0 || p.nd.segn.slot.[j] = 65) ==> (forall (o in 0 .. 64). p.nd.ilive.v.[j * 64 + o] = false)
+  ensures j < p.nd.held && (p.nd.segn.slot.[j] = 0 || p.nd.segn.slot.[j] = 65) ==> (forall (e in j * 64 .. j * 64 + 64). p.nd.ilive.v.[e] = false)
 = ok_open p km vm um zm bm;
   cnt_get p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
   if j < p.nd.held then (
     cnt_at p.nd.segn p.nd.held p.nd.low p.nd.ilive.v j;
     nfol_at p.nd 8388608 j;
     ok_coupled p km vm um zm bm;
-    (if p.nd.segn.slot.[j] = 0 || p.nd.segn.slot.[j] = 65 then (seg_zero p.nd.ilive.v j; assert (forall (o in 0 .. 64). (j * 64 + o) / 64 = j)) else ()))
+    (if p.nd.segn.slot.[j] = 0 || p.nd.segn.slot.[j] = 65 then (seg_zero p.nd.ilive.v j; assert (forall (e in j * 64 .. j * 64 + 64). e / 64 = j)) else ()))
   else ()
 
 (* Reserves a leaf segment: lroom grows by 64 at least, and no live node or its data changes. *)
