@@ -183,3 +183,33 @@ TEST(Keys, RejectsWrongIdAndAlgorithm) {
 }
 
 } // namespace
+
+// Sealed text (verdicts, manifests): only the exact text, sealed as that
+// kind by a trusted key, comes back.
+TEST(Seal, RoundTripsAndRefusesTampering) {
+  SecretKey key = testKey(7), other = testKey(8);
+  // The text may itself hold lines that look like a seal's.
+  std::string text = "pia-verdict 1\nsigned-by nobody\nresult proved\n";
+  std::optional<std::string> sealed = seal("pia-verdict", text, key);
+  ASSERT_TRUE(sealed);
+  std::vector<PublicKey> trusted{key.publicKey()};
+  std::optional<std::string_view> back =
+      unseal("pia-verdict", *sealed, trusted);
+  ASSERT_TRUE(back);
+  EXPECT_EQ(*back, text);
+
+  EXPECT_FALSE(unseal("pia-manifest", *sealed, trusted));
+  EXPECT_FALSE(unseal("pia-verdict", *sealed, {other.publicKey()}));
+  EXPECT_FALSE(unseal("pia-verdict", *sealed, {}));
+  EXPECT_FALSE(unseal("pia-verdict", text, trusted));
+  std::string changed = *sealed;
+  changed.replace(changed.find("proved"), 6, "failed");
+  EXPECT_FALSE(unseal("pia-verdict", changed, trusted));
+  // Another trusted key's seal is fine; the signed-by line picks the key.
+  std::optional<std::string> byOther = seal("pia-verdict", text, other);
+  ASSERT_TRUE(byOther);
+  EXPECT_TRUE(
+      unseal("pia-verdict", *byOther, {key.publicKey(), other.publicKey()}));
+  // Text must end in a newline, so the seal's lines stay apart from it.
+  EXPECT_FALSE(seal("pia-verdict", "no newline", key));
+}
