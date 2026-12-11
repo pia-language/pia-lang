@@ -4116,8 +4116,16 @@ class Gen {
         return genBinary(n, n.text, *n.kids[0], *n.kids[1], expected);
       case NodeKind::Neg:
         return genNeg(n, expected);
-      case NodeKind::Apply:
-        return genApply(n, expected);
+      case NodeKind::Apply: {
+        R r = genApply(n, expected);
+        // A call in a quantifier's body carries its source text, so a
+        // counterexample can name its value at the quantifier's witness,
+        // as `holds a z = true` (#1264).
+        if (r && quantifierDepth_ > 0)
+          if (auto call = r->value.getDefiningOp<mlir::func::CallOp>())
+            call->setAttr("pia.text", b_.getStringAttr(termText(n)));
+        return r;
+      }
       case NodeKind::Instantiate: {
         const Node &f = *n.kids[0];
         auto set = f.kind == NodeKind::Name
@@ -16609,6 +16617,49 @@ class Gen {
   // constant. Of a type parameter it is known only at each instance, so a
   // generic that asks is proved at each instance.
   // A dotted name, `Pia.Mem.Pool.lease`, as one name's text, or "".
+  // An expression as a counterexample shows it: a call by its function's
+  // last name, `holds (old s) z`, and its arguments parenthesised where
+  // they are applications themselves.
+  static std::string termText(const Node &n, bool nested = false) {
+    switch (n.kind) {
+    case NodeKind::Name: {
+      // `Pia.Mem.BtreeMap.holds` is `holds`.
+      size_t dot = n.text.rfind('.');
+      if (dot != std::string::npos && !n.text.empty() &&
+          std::isupper(static_cast<unsigned char>(n.text[0])))
+        return n.text.substr(dot + 1);
+      return n.text;
+    }
+    case NodeKind::IntLit:
+    case NodeKind::BoolLit:
+      return n.text;
+    case NodeKind::Field:
+      if (n.kids.size() != 1)
+        return "...";
+      // A qualified function, `Pia.Mem.BtreeMap.holds`, is its own name;
+      // a field of a value, `s.len`, is the field of the object.
+      if (!dottedName(n).empty() && !n.text.empty() &&
+          std::isupper(static_cast<unsigned char>(dottedName(n)[0])))
+        return n.text;
+      return termText(*n.kids[0], true) + "." + n.text;
+    case NodeKind::Binary: {
+      std::string out = termText(*n.kids[0], true) + " " + n.text + " " +
+                        termText(*n.kids[1], true);
+      return nested ? "(" + out + ")" : out;
+    }
+    case NodeKind::Index:
+      return termText(*n.kids[0], true) + ".[" + termText(*n.kids[1]) + "]";
+    case NodeKind::Apply: {
+      std::string out;
+      for (size_t i = 0; i < n.kids.size(); ++i)
+        out += (i ? " " : "") + termText(*n.kids[i], i > 0);
+      return nested ? "(" + out + ")" : out;
+    }
+    default:
+      return "...";
+    }
+  }
+
   static std::string dottedName(const Node &n) {
     if (n.kind == NodeKind::Name)
       return n.text;
@@ -21619,8 +21670,13 @@ class Gen {
     pushScope();
     Value x = block->getArgument(0);
     bind(binder.text, x, t, false);
+    // The bound variable's name, for the witness a counterexample to the
+    // quantifier shows (#1264).
+    q->setAttr("pia.binder", b_.getStringAttr(binder.text));
+    ++quantifierDepth_;
     R inner = innermost ? genPredicate(*n.kids.back())
                         : genQuantifier(n, index + 1);
+    --quantifierDepth_;
     popScope();
     if (!inner) return inner;
     Value body = inner->value;
@@ -21709,6 +21765,8 @@ class Gen {
   // at exit, which moves each state out of its global (#1210).
   bool launchItem_ = false;
   unsigned loopDepth_ = 0;
+  // How many quantifiers enclose the expression being generated.
+  unsigned quantifierDepth_ = 0;
   // What each expression generated so far is borrowed from (#70).
   std::map<const Node *, std::vector<BindingPtr>> lent_;
   // What a record literal holds without borrowing it (#677): heldBy.

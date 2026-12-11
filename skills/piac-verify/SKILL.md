@@ -52,7 +52,9 @@ A counterexample is one assignment to the function's inputs that makes the claim
 - parameters by name, `len xs` for a slice's length, `p.r` for a record field;
 - `result` for the exact value an overflowing operation would have produced;
 - `index` and `length` for an out-of-bounds index;
-- `amount` for a shift.
+- `amount` for a shift;
+- for a failed `forall`, its bound variable first (`z = 0`), then each call in its body on that value, by its source text (`holds a z = true, holds b z = false`): the key or index that breaks the claim;
+- `and 825 fields only opaque functions read`: in a query with more than 16 fields, those that only opaque specs relate to anything, such as a container's allocator fields, counted rather than listed. Their values explain nothing; read the calls on the witness instead.
 
 Z3 returns whichever model it finds first, so the values often look arbitrary or huge. Do not read meaning into the particular numbers. Ask instead what *class* of input they belong to: here `x = 254` passes the inner call, which returns 255, which breaks the outer call. The values can also differ between Z3 versions, so never assert on them in your own tests unless the docs tests pin the same Z3.
 
