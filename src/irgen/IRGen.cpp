@@ -6628,7 +6628,14 @@ class Gen {
       elem = at.getElementType();
     if (!elem)
       return fail(place, "'moved' tests an element of a buffer");
-    if (!(isLinear(elem) || hasDrop(elem)) || ownsSlices(elem))
+    // A type parameter's element, in a generic body proved once, may be
+    // linear at an instance, so it may be tested too. Its stand-in is a
+    // record with no fields, and so is one an importer makes of it again.
+    auto rt = mlir::dyn_cast<RecordType>(elem);
+    bool param = standIns_.contains(elem) ||
+                 (rt && rt.getFieldNames().empty() &&
+                  !llvm::StringRef(rt.getName()).contains('.'));
+    if (!param && (!(isLinear(elem) || hasDrop(elem)) || ownsSlices(elem)))
       return fail(place, "only an element that is @linear or has a 'drop', "
                          "and holds no slices, is moved out of its slot; " +
                              typeName(elem) + " is not");
