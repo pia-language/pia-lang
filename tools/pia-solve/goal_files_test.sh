@@ -1,7 +1,7 @@
 #!/bin/sh
 # Goal files and verdicts (ADR 0115, step 3). For each Pia file:
 #  - `piac --emit=goals` writes the same goal files on 1 thread and on 4,
-#    each named by the SHA-256 of its bytes;
+#    each packed and named by the SHA-256 of its bytes;
 #  - `pia-solve` and `piac --solve` write byte-identical verdicts for them,
 #    one per goal file;
 #  - when `piac --verify` proves the file, every verdict is "proved", and
@@ -40,6 +40,11 @@ for file in "$@"; do
     goals=$((goals + 1))
     [ "$(sum "$g")" = "$(basename "$g" .goal)" ] ||
       fail "$name: $(basename "$g") is not named by its SHA-256"
+    # Stored packed (#1318); --show gives the text back.
+    head -c 16 "$g" | grep -q '^pia-goal-zstd 1 ' ||
+      fail "$name: $(basename "$g") is not packed"
+    "$solve" --show "$g" | head -1 | grep -qx 'pia-goal 1' ||
+      fail "$name: pia-solve --show $(basename "$g") gave no goal text"
   done
   [ "$goals" -gt 0 ] || fail "$name: no goal files"
   s1=0

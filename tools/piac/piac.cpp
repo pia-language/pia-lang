@@ -109,6 +109,7 @@
 //                                   instead of solving it (ADR 0115)
 //   piac --solve -o DIR GOALS...    decide goal files as pia-solve does,
 //                                   writing a .verdict for each to DIR
+//   piac --solve --show GOALS...    print each goal file's text, unpacked
 //   piac migrate [--from=V] [--check] file...
 //                                   rewrite old forms to new ones and list
 //                                   what needs a person, then prove each
@@ -237,6 +238,7 @@ int usage() {
          "options\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] -o <dir> "
          "<file.goal | dir>...\n"
+         "       piac --solve --show <file.goal>...\n"
          "       piac migrate [--from=<version>] [--check] <file>...\n"
          "       piac --emit=interface -o <dir> <file.pia>\n"
          "       piac --emit=lean [-o <Statements.lean>] <file.pia>\n"
@@ -1778,10 +1780,15 @@ int main(int argc, char **argv) {
   // the signature of the pia-solve built with this piac.
   for (int i = 1; i < argc; ++i)
     if (std::string_view(argv[i]) == "--solve") {
+      // Code generation's options mean nothing to solving; the lit
+      // runner passes every piac a target.
       std::vector<std::string> args;
-      for (int j = 1; j < argc; ++j)
-        if (j != i)
+      for (int j = 1; j < argc; ++j) {
+        std::string_view arg = argv[j];
+        if (j != i && arg.substr(0, 9) != "--target=" &&
+            arg.substr(0, 6) != "--cpu=")
           args.push_back(argv[j]);
+      }
       int status = pia::verify::solve::solveCommand("piac", args,
                                                     pia::solver::signature());
       return status == 2 && args.size() < 3 ? usage() : status;

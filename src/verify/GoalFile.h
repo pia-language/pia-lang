@@ -4,14 +4,15 @@
 // fallback and witness queries the encoder made for it, what solving reads
 // of each (axioms, assumptions, tracked assertions, the Presburger stage's
 // translation), the strategy, the rlimit and the options that change a
-// verdict. `piac --emit=goals` writes one per SMT goal, named by the
-// SHA-256 of its bytes; `pia-solve` and `piac --solve` decide them and write
-// a verdict file for each. What only a report needs (source locations,
-// counterexamples' source names, hints) is not in it, so a compiler change
-// that leaves the queries alone leaves the goal files byte-identical.
+// verdict. `piac --emit=goals` writes one per SMT goal, packed
+// (packGoal()) and named by the SHA-256 of its bytes; `pia-solve` and
+// `piac --solve` decide them and write a verdict file for each. What only a
+// report needs (source locations, counterexamples' source names, hints) is not
+// in it, so a compiler change that leaves the queries alone leaves the goal
+// files byte-identical.
 //
-// Both formats are text: a header line, then `key value` lines, and
-// `key <length>` lines followed by that many bytes and a newline for
+// Both formats are text, before packing: a header line, then `key value` lines,
+// and `key <length>` lines followed by that many bytes and a newline for
 // queries and other text that may hold anything. Every list is written in
 // a fixed order, so the bytes depend only on the goal.
 
@@ -50,8 +51,19 @@ struct GoalFile {
 // change a verdict are written; the cache, the wall-clock timeout and the
 // signature are the solver's own.
 std::string writeGoal(const Goal &goal, const Options &options);
-// Null for text writeGoal() did not write.
-std::optional<GoalFile> readGoal(llvm::StringRef text);
+// Null for bytes that are not writeGoal()'s text, packed or not.
+std::optional<GoalFile> readGoal(llvm::StringRef bytes);
+
+// A goal file as stored: writeGoal()'s text compressed with zstd, behind a
+// header line that gives the text's length (#1318). The text repeats one
+// assertion hundreds of times, and the plain query repeats the script, so
+// a 6 to 36 MB goal packs about 20 times smaller. zstd on one thread is
+// deterministic, so the packed bytes, and the name, depend only on the
+// goal. The solver reads the same query either way: dropping the repeats
+// from the query instead changes Z3's search (#1320).
+std::string packGoal(llvm::StringRef text);
+// The text of a goal file, packed or not; null for a damaged packed file.
+std::optional<std::string> unpackGoal(llvm::StringRef bytes);
 
 // A verdict file: the verdict, and the solver signature of the code that
 // made it.
@@ -68,8 +80,13 @@ int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
                    const std::string &outDir, unsigned jobs, unsigned timeoutMs,
                    llvm::StringRef signature);
 
+// `--show`: writes the text of each goal file named in `inputs` to
+// standard output, unpacked. Returns 0, or 2 for a file it cannot read.
+int showGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs);
+
 // Their command line, after the command and its mode: `[--jobs=N]
-// [--solver-timeout=MS] -o <dir> <goal file or directory>...`. The
+// [--solver-timeout=MS] -o <dir> <goal file or directory>...`, or
+// `--show <goal file>...`. The
 // timeout defaults to piac's, 600000 ms, a safety net only. Returns
 // solveGoalFiles()'s result, or 2 for a command line it cannot read.
 int solveCommand(llvm::StringRef tool, const std::vector<std::string> &args,
