@@ -514,7 +514,7 @@ bool report(const std::vector<pia::verify::Outcome> &outcomes, std::ostream &os,
         // A goal with no values to show, false in a model (ADR 0036).
         if (o.counterexample.empty() && !o.model.empty())
           os << "  false in the model '" << o.model << "'\n";
-        if (!o.counterexample.empty()) {
+        if (!o.counterexample.empty() || o.folded) {
           os << "  counterexample";
           if (!o.model.empty()) os << " in the model '" << o.model << "'";
           os << ":";
@@ -523,6 +523,11 @@ bool report(const std::vector<pia::verify::Outcome> &outcomes, std::ostream &os,
             os << sep << v.name << " = " << v.value;
             sep = ", ";
           }
+          // The fields only opaque functions read, counted (#1264).
+          if (o.folded)
+            os << sep << (o.counterexample.empty() ? "" : "and ") << o.folded
+               << (o.folded == 1 ? " field" : " fields")
+               << " only opaque functions read";
           os << "\n";
         }
         if (!o.hint.empty()) os << "  hint: " << o.hint << "\n";

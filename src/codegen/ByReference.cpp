@@ -1,6 +1,7 @@
 #include "codegen/ByReference.h"
 #include "codegen/SlimSlices.h"
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <vector>
@@ -203,14 +204,20 @@ public:
       Contents s;
       analyse(f.getBody().front(), s, /*mark=*/true);
     }
+    reload();
     for (mlir::Operation *op : redundant_)
       op->erase();
-    // What fed the dropped stores, and loads nothing uses, last first.
-    for (auto it = helpers_.rbegin(); it != helpers_.rend(); ++it)
-      if (alive_.contains(*it) && (*it)->use_empty()) {
-        alive_.erase(*it);
-        (*it)->erase();
-      }
+    // What fed the dropped stores, and loads nothing uses, last first,
+    // until none is left: a reload can feed a helper made before it.
+    for (bool erased = true; erased;) {
+      erased = false;
+      for (auto it = helpers_.rbegin(); it != helpers_.rend(); ++it)
+        if (alive_.contains(*it) && (*it)->use_empty()) {
+          alive_.erase(*it);
+          (*it)->erase();
+          erased = true;
+        }
+    }
   }
 
   // Functions that go by reference whatever they wrap: the exporting
@@ -235,6 +242,49 @@ private:
   llvm::SetVector<mlir::Operation *> redundant_;
   llvm::SmallVector<mlir::Operation *> helpers_;
   llvm::DenseSet<mlir::Operation *> alive_;
+  // A loop's value that a slot holds where the loop starts its body or
+  // hands it on: read from the slot there instead of carried (#1153).
+  struct Reload {
+    Value value;
+    mlir::Block *start;     // load at the start of this block, or
+    mlir::Operation *after; // just after this operation
+    Value root;
+    int64_t off;
+  };
+  llvm::SmallVector<Reload> reloads_;
+
+  // A loop carries each value from one iteration to the next, and LLVM
+  // keeps every one of them in a register or a spill slot, reloading the
+  // whole record after each call. Where a slot already holds the value
+  // on entry to the body and when the loop ends, read it from there: the
+  // carried copy, and the loads after each call that fed it, go dead.
+  void reload() {
+    for (Reload &r : reloads_) {
+      if (r.value.use_empty())
+        continue;
+      mlir::OpBuilder b(r.value.getContext());
+      if (r.start)
+        b.setInsertionPointToStart(r.start);
+      else
+        b.setInsertionPointAfter(r.after);
+      Value v = load(b, r.value.getLoc(), r.root, r.off, r.value.getType());
+      r.value.replaceUsesWithIf(v, [&](mlir::OpOperand &use) {
+        return use.getOwner() != v.getDefiningOp();
+      });
+    }
+  }
+
+  void reloadFrom(const Contents &s, mlir::ValueRange values,
+                  mlir::Block *start, mlir::Operation *after) {
+    for (auto &[key, held] : s)
+      for (Value v : values)
+        if (held.first == v) {
+          reloads_.push_back({v, start, after,
+                              Value::getFromOpaquePointer(key.first),
+                              key.second});
+          break;
+        }
+  }
 
   Callee *calleeOf(mlir::func::CallOp call) {
     auto it = byName_.find(call.getCallee());
@@ -739,18 +789,35 @@ private:
           return a->kind == Access::Load && a->root == into->root &&
                  a->off == into->off;
         };
-        Value next = yield->getOperand(i);
-        bool there = loadedThere(next);
-        if (!there)
-          if (auto branch = next.getDefiningOp<mlir::scf::IfOp>()) {
-            unsigned r = mlir::cast<mlir::OpResult>(next).getResultNumber();
-            Value t = branch.thenYield().getOperand(r);
-            Value e =
-                branch.elseBlock() ? branch.elseYield().getOperand(r) : Value();
-            there = e && (loadedThere(t) || t == carried) &&
-                    (loadedThere(e) || e == carried);
+        // A branch hands on the slot's value if each arm does, however
+        // deeply the branches nest.
+        std::function<bool(Value, int)> handsOn = [&](Value v, int depth) {
+          if (v == carried || loadedThere(v))
+            return true;
+          if (depth > 8)
+            return false;
+          // An inner loop's value: its first, and each it hands on.
+          if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v))
+            if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(
+                    arg.getOwner()->getParentOp());
+                inner && inner != loop && arg.getArgNumber() > 0)
+              return handsOn(inner.getInitArgs()[arg.getArgNumber() - 1],
+                             depth + 1);
+          if (auto inner = v.getDefiningOp<mlir::scf::ForOp>()) {
+            unsigned r = mlir::cast<mlir::OpResult>(v).getResultNumber();
+            return handsOn(inner.getInitArgs()[r], depth + 1) &&
+                   handsOn(inner.getBody()->getTerminator()->getOperand(r),
+                           depth + 1);
           }
-        if (!there)
+          auto branch = v.getDefiningOp<mlir::scf::IfOp>();
+          if (!branch || !branch.elseBlock())
+            return false;
+          unsigned r = mlir::cast<mlir::OpResult>(v).getResultNumber();
+          return handsOn(branch.thenYield().getOperand(r), depth + 1) &&
+                 handsOn(branch.elseYield().getOperand(r), depth + 1);
+        };
+        Value next = yield->getOperand(i);
+        if (next == carried || !handsOn(next, 0))
           continue;
         mlir::OpBuilder b(loop);
         Value root = into->root;
@@ -864,6 +931,8 @@ private:
         assumed.clear();
       Contents body = assumed;
       analyse(*loop.getBody(), body, mark);
+      if (mark)
+        reloadFrom(assumed, loop.getRegionIterArgs(), loop.getBody(), nullptr);
       s.clear();
       for (auto &[key, held] : assumed) {
         Value v = held.first;
@@ -872,6 +941,8 @@ private:
           v = loop.getResult(arg.getArgNumber() - 1);
         s[key] = {v, held.second};
       }
+      if (mark)
+        reloadFrom(s, loop.getResults(), nullptr, loop);
       return;
     }
     if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(op);
@@ -952,8 +1023,14 @@ private:
     Contents mid = assumed;
     analyse(before, mid, mark);
     Contents body = rename(mid, cond.getArgs(), after.getArguments(), nullptr);
+    if (mark) {
+      reloadFrom(assumed, before.getArguments(), &before, nullptr);
+      reloadFrom(body, after.getArguments(), &after, nullptr);
+    }
     analyse(after, body, mark);
     s = rename(mid, cond.getArgs(), loop.getResults(), loop);
+    if (mark)
+      reloadFrom(s, loop.getResults(), nullptr, loop);
   }
 };
 

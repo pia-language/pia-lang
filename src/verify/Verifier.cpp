@@ -763,6 +763,13 @@ public:
     std::string exported;  // the SMT-LIB name
     std::string display;   // the name shown in a counterexample
     Sort sort;
+    // A quantifier's witness, or a call's value at it, which the
+    // counterexample shows first (#1264).
+    bool lead = false;
+    // A field the query only passes to uninterpreted functions or compares
+    // with constants, such as a container's allocator fields: its value
+    // explains nothing, so the counterexample only counts it (#1264).
+    bool folded = false;
   };
 
   void run() {
@@ -812,6 +819,18 @@ public:
   bool reachedTarget() const { return done_; }
   // The assertion of the target goal's negation, once it is reached.
   mlir::smt::AssertOp goalAssertion() const { return goalAssert_; }
+  // The negated goal with its witnesses named, if it has any (#1264).
+  Value leadTerm() const { return leadTerm_; }
+  const std::vector<Decl> &leads() const { return leads_; }
+  // Erases the lead query's own ops, once it is exported, so the goal's
+  // query is the one it was without it.
+  void dropLeads() {
+    for (Operation *o : llvm::reverse(leadOps_))
+      if (o->use_empty())
+        o->erase();
+    leadOps_.clear();
+    leadTerm_ = Value();
+  }
   // Whether a recursive spec function was left uninterpreted at its fuel.
   bool truncated() const { return truncated_; }
   const std::set<std::string> &opaqueHidden() const { return opaqueHidden_; }
@@ -1957,6 +1976,117 @@ public:
   // assumed as written, so the queries after it are the same as without.
   Value assumeAs_;
 
+  // `t`, a goal, with each `forall` the negated goal makes an `exists` (a
+  // `forall` where `t` is not negated, an `exists` where it is) replaced
+  // by its body at constants of its own: Z3 does the same, but this way
+  // the constants are ours, so a counterexample shows the value that
+  // breaks the claim, `z = 3`, and the value of each call in the body that
+  // reads it, `holds a z = true`, rather than only the parameters, which
+  // for a container are its allocators' fields (#1264).
+  Value witnessed(Value t, bool positive) {
+    Operation *def = t.getDefiningOp();
+    if (!def)
+      return t;
+    auto rebuilt = [&](llvm::ArrayRef<bool> polarity) -> Value {
+      llvm::SmallVector<Value> parts;
+      bool changed = false;
+      for (auto [o, p] : llvm::zip(def->getOperands(), polarity)) {
+        parts.push_back(witnessed(o, p));
+        changed = changed || parts.back() != o;
+      }
+      if (!changed)
+        return t;
+      if (mlir::isa<mlir::smt::AndOp>(def))
+        return create<mlir::smt::AndOp>(boolType(), parts);
+      if (mlir::isa<mlir::smt::OrOp>(def))
+        return create<mlir::smt::OrOp>(boolType(), parts);
+      if (mlir::isa<mlir::smt::ImpliesOp>(def))
+        return implies(parts[0], parts[1]);
+      if (mlir::isa<mlir::smt::NotOp>(def))
+        return notOf(parts[0]);
+      return create<mlir::smt::IteOp>(parts[0], parts[1], parts[2]);
+    };
+    if (mlir::isa<mlir::smt::AndOp, mlir::smt::OrOp>(def))
+      return rebuilt(llvm::SmallVector<bool>(def->getNumOperands(), positive));
+    if (mlir::isa<mlir::smt::ImpliesOp>(def))
+      return rebuilt({!positive, positive});
+    if (mlir::isa<mlir::smt::NotOp>(def))
+      return rebuilt({!positive});
+    if (auto ite = mlir::dyn_cast<mlir::smt::IteOp>(def)) {
+      if (ite.getType() != boolType())
+        return t;
+      // The condition is read both ways; only the branches keep the sign.
+      llvm::SmallVector<Value> parts{ite.getCond(),
+                                     witnessed(ite.getThenValue(), positive),
+                                     witnessed(ite.getElseValue(), positive)};
+      if (parts[1] == ite.getThenValue() && parts[2] == ite.getElseValue())
+        return t;
+      return create<mlir::smt::IteOp>(parts[0], parts[1], parts[2]);
+    }
+    bool forall = mlir::isa<mlir::smt::ForallOp>(def);
+    if (!(forall && positive) &&
+        !(mlir::isa<mlir::smt::ExistsOp>(def) && !positive))
+      return t;
+    // At most a few levels, `forall (i in ..) (j in ..)`, and never one
+    // nested in a term another witness's body copies.
+    if (witnessDepth_ >= 4)
+      return t;
+    mlir::Block &body = def->getRegion(0).front();
+    auto binder = def->getAttrOfType<mlir::StringAttr>("pia.binder");
+    mlir::IRMapping map;
+    // What reads a witness, this one or an enclosing quantifier's: `holds s
+    // i` is in the body of `forall (j : u16)` nested in `forall (i : u16)`.
+    llvm::DenseSet<Value> &reads = witnessReads_;
+    for (mlir::BlockArgument a : body.getArguments()) {
+      Value c = declare(a.getType(), "", false);
+      map.map(a, c);
+      reads.insert(c);
+      std::string name = binder ? binder.getValue().str() : "witness";
+      leads_.push_back({mlir::cast<mlir::smt::DeclareFunOp>(c.getDefiningOp())
+                            .getNamePrefix()
+                            ->str(),
+                        name, sortKind(a.getType()), /*lead=*/true});
+    }
+    // The body's calls on the witness, by their source text, each once.
+    llvm::SmallVector<std::pair<std::string, Value>> calls;
+    llvm::StringSet<> shown;
+    for (Operation &o : body.without_terminator()) {
+      Operation *c = b_.clone(o, map);
+      bool readsWitness = llvm::any_of(
+          c->getOperands(), [&](Value v) { return reads.contains(v); });
+      if (!readsWitness)
+        continue;
+      for (Value r : c->getResults())
+        reads.insert(r);
+      auto text = c->getAttrOfType<mlir::StringAttr>("pia.text");
+      if (text && c->getNumResults() == 1 &&
+          shown.insert(text.getValue()).second)
+        calls.push_back({text.getValue().str(), c->getResult(0)});
+    }
+    for (auto &[label, value] : calls) {
+      Value w = declare(value.getType(), "", false);
+      leads_.push_back({mlir::cast<mlir::smt::DeclareFunOp>(w.getDefiningOp())
+                            .getNamePrefix()
+                            ->str(),
+                        label, sortKind(value.getType()), /*lead=*/true});
+      leadValues_.push_back(eq(w, value));
+    }
+    Value inner = map.lookupOrDefault(body.getTerminator()->getOperand(0));
+    ++witnessDepth_;
+    Value out = witnessed(inner, positive);
+    --witnessDepth_;
+    return out;
+  }
+  unsigned witnessDepth_ = 0;
+  llvm::DenseSet<Value> witnessReads_;
+  // The witnesses and the calls' values at them, which only the lead query
+  // declares; the equalities that name the calls' values; the negated goal
+  // with them; and the ops built for it alone.
+  std::vector<Decl> leads_;
+  llvm::SmallVector<Value> leadValues_;
+  Value leadTerm_;
+  std::vector<Operation *> leadOps_;
+
   // Registers goal number `counter_`. In the listing walk it records the
   // goal; in a query it asserts the negation at the target and assumes
   // the goal everywhere before it.
@@ -1999,9 +2129,34 @@ public:
     }
     // The vacuity check (ADR 0036, step 7) asks whether the hypotheses
     // hold at all, so it asserts them without the negated goal.
-    goalAssert_ = create<mlir::smt::AssertOp>(
-        vacuity_ ? andOf(pathCondition(), boolConst(true))
-                 : andOf(pathCondition(), notOf(goalTerm(term))));
+    if (vacuity_) {
+      goalAssert_ =
+          create<mlir::smt::AssertOp>(andOf(pathCondition(), boolConst(true)));
+      done_ = true;
+      return;
+    }
+    Value path = pathCondition();
+    Value asked = goalTerm(term);
+    Value negated = andOf(path, notOf(asked));
+    // The negated goal with its quantifiers' witnesses named (witnessed),
+    // for the counterexample alone: solved only once the goal has failed,
+    // so a proof's query, and its cost, stay what they were (#1264). Its
+    // terms are the ops built from here to the goal's assertion, which
+    // buildQuery exports and then erases.
+    mlir::Block *block = b_.getInsertionBlock();
+    mlir::Block::iterator at = b_.getInsertionPoint();
+    Operation *before = at == block->begin() ? nullptr : &*std::prev(at);
+    Value shown = witnessed(asked, true);
+    if (!leads_.empty()) {
+      Value led = andOf(path, notOf(shown));
+      for (Value e : leadValues_)
+        led = andOf(led, e);
+      leadTerm_ = led;
+      for (Operation *o = before ? before->getNextNode() : &block->front();
+           o && (at == block->end() || o != &*at); o = o->getNextNode())
+        leadOps_.push_back(o);
+    }
+    goalAssert_ = create<mlir::smt::AssertOp>(negated);
     done_ = true;
   }
 
@@ -6898,6 +7053,13 @@ public:
       if (!h) return Value();
       result = *h;
     }
+    // A call in a quantifier's body keeps its source text on its term, so
+    // a counterexample to the quantifier can name its value (#1264).
+    if (auto text = op->getAttrOfType<mlir::StringAttr>("pia.text"))
+      if (Operation *t = result.getDefiningOp();
+          t && quantifierDepth_ > 0 && t->getNumRegions() == 0 &&
+          !t->hasTrait<mlir::OpTrait::ConstantLike>())
+        t->setAttr("pia.text", text);
     d.memo[v] = result;
     return result;
   }
@@ -6989,6 +7151,8 @@ public:
       eraseTerm(q);
       return Value();
     }
+    if (auto binder = op->getAttrOfType<mlir::StringAttr>("pia.binder"))
+      q->setAttr("pia.binder", binder);
     if (goalBody) {
       mlir::IRMapping copied;
       OpBuilder::InsertionGuard guard(b_);
@@ -7413,6 +7577,12 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
 struct Query : solve::Query {
   std::string smtlib;
   std::vector<Encoder::Decl> decls, witnesses;
+  // The lead query, which names a failed goal's witnesses (#1264): its
+  // script, its witnesses and the calls at them, and the symbols its
+  // counterexample reads, the goal's and then those.
+  std::string leadSmtlib;
+  std::vector<Encoder::Decl> leads;
+  std::vector<solve::Symbol> leadSymbols;
   bool reached = false;
   bool theories = false;              // it applies a theory function
   std::set<std::string> opaque;       // opaque functions left unrevealed
@@ -7485,6 +7655,68 @@ std::string nameAxioms(const std::string &smtlib,
   return out;
 }
 
+// Marks the fields among `decls` whose values say nothing a reader can
+// follow, in a query with more fields than a reader takes in: no assertion
+// relates such a field to anything but through an uninterpreted function,
+// as `valid s` and `holds s z` take every field of a container, and an
+// assertion that names it alone, as its range does, says nothing of the
+// goal. A container's model is such a function of its allocators' fields,
+// and listing them buried the value that breaks a claim under thousands
+// of zeros and fresh ids (#1264). The goal's own assertion shows every
+// field it names, and a parameter that is not a field is always shown.
+void foldOpaqueFields(mlir::Block &block, mlir::smt::AssertOp goal,
+                      std::vector<Encoder::Decl> &decls) {
+  constexpr size_t kShownFields = 16;
+  size_t fields = llvm::count_if(decls, [](const Encoder::Decl &d) {
+    return d.display.find('.') != std::string::npos;
+  });
+  if (fields <= kShownFields)
+    return;
+  llvm::DenseMap<Value, std::string> declared;
+  block.walk([&](mlir::smt::DeclareFunOp d) {
+    if (auto name = d.getNamePrefix())
+      declared[d.getResult()] = name->str();
+  });
+  // The declared constants an assertion reads other than as the argument
+  // of an uninterpreted function.
+  llvm::StringSet<> shown;
+  for (Operation &op : block) {
+    auto a = mlir::dyn_cast<mlir::smt::AssertOp>(op);
+    if (!a)
+      continue;
+    llvm::SmallPtrSet<Operation *, 32> seen;
+    llvm::SmallVector<Value> work{a.getInput()};
+    llvm::SmallVector<llvm::StringRef, 2> named;
+    auto push = [&](Operation *o) {
+      for (Value v : o->getOperands())
+        work.push_back(v);
+    };
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (auto it = declared.find(v); it != declared.end()) {
+        if (!llvm::is_contained(named, it->second))
+          named.push_back(it->second);
+        continue;
+      }
+      Operation *def = v.getDefiningOp();
+      if (!def || !seen.insert(def).second ||
+          mlir::isa<mlir::smt::ApplyFuncOp>(def))
+        continue;
+      push(def);
+      def->walk([&](Operation *in) {
+        if (in != def && !mlir::isa<mlir::smt::ApplyFuncOp>(in))
+          push(in);
+      });
+    }
+    if (named.size() > 1 || a == goal)
+      for (llvm::StringRef n : named)
+        shown.insert(n);
+  }
+  for (Encoder::Decl &d : decls)
+    d.folded =
+        d.display.find('.') != std::string::npos && !shown.contains(d.exported);
+}
+
 Query buildQuery(
     mlir::ModuleOp module, const ModuleScan &scan, mlir::func::FuncOp fn,
     unsigned width, int target, std::vector<Goal> &goals,
@@ -7522,6 +7754,23 @@ Query buildQuery(
   b.create<mlir::smt::YieldOp>(b.getUnknownLoc());
 #endif
   Query q;
+  // The lead query: the goal's, with the negated goal's witnesses named
+  // (#1264). It is exported first, and its own ops then erased, so the
+  // goal's query is exactly what it is without it.
+  std::string leadText;
+  if (Value lead = enc.leadTerm(); lead && target >= 0 && enc.goalAssertion()) {
+    mlir::smt::AssertOp goal = enc.goalAssertion();
+    Value asked = goal.getInput();
+    goal.getInputMutable().assign(lead);
+    llvm::raw_string_ostream os(leadText);
+    mlir::smt::SMTEmissionOptions options;
+    options.emitReset = false;
+    if (mlir::failed(mlir::smt::exportSMTLIB(*scratch, os, options)))
+      leadText.clear();
+    goal.getInputMutable().assign(asked);
+    q.leads = enc.leads();
+  }
+  enc.dropLeads();
   q.decls = enc.decls();
   q.witnesses = enc.witnesses();
   q.reached = enc.reachedTarget();
@@ -7534,6 +7783,8 @@ Query buildQuery(
   q.assumes = enc.sentAssumes();
   q.contracts = enc.sentContracts();
   q.untrackedContracts = enc.untrackedContracts();
+  if (target >= 0)
+    foldOpaqueFields(*block, enc.goalAssertion(), q.decls);
   for (const auto *list : {&q.decls, &q.witnesses})
     for (const Encoder::Decl &d : *list)
       q.symbols.push_back({d.exported, d.sort});
@@ -7563,7 +7814,17 @@ Query buildQuery(
       q.plain = withDatatypes(declareSorts(text, enc.sorts()), recs);
     q.smtlib = withDatatypes(
         declareSorts(nameAxioms(text, axiomNames), enc.sorts()), recs);
+    if (!leadText.empty())
+      q.leadSmtlib = withDatatypes(
+          declareSorts(nameAxioms(interpretedSMTLIB(leadText), axiomNames),
+                       enc.sorts()),
+          recs);
   }
+  if (q.leadSmtlib.empty())
+    q.leads.clear();
+  for (const auto *list : {&q.decls, &q.witnesses, &q.leads})
+    for (const Encoder::Decl &d : *list)
+      q.leadSymbols.push_back({d.exported, d.sort});
   // Intervals, then Presburger, then SMT (ADR 0020): FPL reads the query
   // while its block lives, and a goal it proves never reaches Z3. A goal
   // whose answer the proof cache already holds (`known`) needs neither.
@@ -7781,13 +8042,42 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
                       "no proof and no counterexample (ADR 0036)";
     out.hint = out.hint.empty() ? own : out.hint + "; " + own;
   }
+  // A goal that failed with a quantifier where it is not negated is asked
+  // again with the quantifier's witness named: the lead query, whose model
+  // gives every value the counterexample shows. Without its model, the
+  // goal's own counterexample stands.
+  bool led = false;
+  if (!v.proved && v.method == "counterexample" &&
+      v.answer == solve::Answer::Goal && !job.query.leadSmtlib.empty()) {
+    std::vector<std::string> values;
+    const Query &q = job.query;
+    if (solve::leadCounterexample(
+            q.leadSmtlib, q.leadSymbols, job.width, q.quantifiesBuffers,
+            job.strategy.empty() && q.axioms.empty() && q.assumes.empty(),
+            options, values, stats)) {
+      v.values = std::move(values);
+      led = true;
+    }
+  }
+  // A quantifier's witness and the calls at it come first: they say why
+  // the claim fails (#1264). The fields only opaque functions read are
+  // counted, not listed.
   size_t k = 0;
-  for (const auto *list : {&answer.decls, &answer.witnesses})
+  std::vector<ModelValue> lead;
+  static const std::vector<Encoder::Decl> none;
+  for (const auto *list :
+       {&answer.decls, &answer.witnesses, led ? &answer.leads : &none})
     for (const Encoder::Decl &d : *list) {
       if (k >= v.values.size())
-        return;
-      out.counterexample.push_back({d.display, displayValue(d, v.values[k++])});
+        break;
+      std::string value = displayValue(d, v.values[k++]);
+      if (d.folded)
+        ++out.folded;
+      else
+        (d.lead ? lead : out.counterexample).push_back({d.display, value});
     }
+  out.counterexample.insert(out.counterexample.begin(), lead.begin(),
+                            lead.end());
 }
 
 // `--emit=goals` (ADR 0115): writes the job's goal file to `dir`, named by
