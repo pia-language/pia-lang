@@ -1,0 +1,39 @@
+(* Extending a range fact by its last point (#1239). With `b.[u] = a.[u + 1]`
+   known below `e` and at `e`, the fact holds below `e + 1`. Z3 took 60 s and
+   gave up on this one quantifier instance: from `s < e + 1` and not `s < e`
+   its bit-vector solver cannot cheaply see that the skolem `s` is `e`, so
+   the fact at `e` never meets it. The verifier now first tries such a goal
+   with `u < e or u = e` beside `u < e + 1`, and it takes milliseconds.
+   The timeout below keeps it that way.
+// RUN: not piac --verify --solver-timeout=5000 %s | FileCheck %s
+*)
+
+let lemma extend (t : type) (a : [t]) (b : [t]) (lo : usize) (e : usize) : unit
+  requires len b = len a && e + 1 < len a && lo <= e
+  requires forall (u in lo .. e). b.[u] = a.[u + 1]
+  requires b.[e] = a.[e + 1]
+  ensures forall (u in lo .. e + 1). b.[u] = a.[u + 1]
+= ()
+
+(* The same bound written the other way round. *)
+let lemma extend_flipped (a : [i32]) (b : [i32]) (lo : usize) (e : usize) : unit
+  requires len b = len a && e + 1 < len a && lo <= e
+  requires forall (u : usize). lo <= u && e > u ==> b.[u] = a.[u + 1]
+  requires b.[e] = a.[e + 1]
+  ensures forall (u : usize). lo <= u && e + 1 > u ==> b.[u] = a.[u + 1]
+= ()
+
+(* Without the fact at `e` the extension is false, and still fails. *)
+let lemma extend_without_point (a : [i32]) (b : [i32]) (lo : usize) (e : usize) : unit
+  requires len b = len a && e + 1 < len a && lo <= e
+  requires forall (u in lo .. e). b.[u] = a.[u + 1]
+  ensures forall (u in lo .. e + 1). b.[u] = a.[u + 1]
+= ()
+
+(*
+// CHECK: range_extend.pia:15:3: proved: the postcondition holds [generic]
+// CHECK: range_extend.pia:23:3: proved: the postcondition holds [smt]
+// CHECK: range_extend.pia:30:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: {{.*}}len a = {{[0-9]+}}, len b = {{[0-9]+}}, lo = {{[0-9]+}}, e = {{[0-9]+}}
+// CHECK: 2 proved, 1 failed, 0 skipped
+*)

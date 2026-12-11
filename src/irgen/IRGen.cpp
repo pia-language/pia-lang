@@ -5848,6 +5848,10 @@ class Gen {
             !root->refMode.empty() || root->borrowedPart ||
             (root->isParam && !sema::hasModifier(root->modifiers, "moved"));
     }
+    // Reading a borrowed @linear value to test its tag moves nothing out
+    // of it (#1279); its payloads are loans, checked in `consumed`.
+    if (borrowedSource && isLinear(s->type))
+      unconsume(*n.kids[0]);
 
     // Each arm: the constructor it tests (null for a catch-all) and the name
     // it binds (empty for none, or `_`).
@@ -5891,7 +5895,7 @@ class Gen {
                                "'moved'");
         catchAll = true;
         if (pat.text != "_") a.bind = pat.text;
-        else if (a.as.empty())
+        else if (a.as.empty() && !borrowedSource && !contract_ && !ghost_)
           for (const sema::Ctor *c : ctors)
             if (!covered.count(c->name) && c->payload && isLinear(c->payload))
               return fail(pat, "this arm drops the @linear payload of '" +
@@ -5947,7 +5951,10 @@ class Gen {
             return fail(sub, "only a name, '_' or a variant's only "
                              "constructor can match a payload for now");
           if (!only && sub.text != "_") a.bind = sub.text;
-          if (!only && sub.text == "_" && a.as.empty() && isLinear(c->payload))
+          // A borrowed scrutinee, or one a contract reads, gives up
+          // nothing, so '_' drops nothing either (#1279).
+          if (!only && sub.text == "_" && a.as.empty() &&
+              isLinear(c->payload) && !borrowedSource && !contract_ && !ghost_)
             return fail(sub, "'_' drops this @linear payload; bind it with a "
                              "name and consume it");
         }
@@ -18502,6 +18509,13 @@ class Gen {
       out.erase(std::remove(out.begin(), out.end(), b), out.end());
       addLenders(out, b->lenders);
     }
+    // A payload a match binds out of a value this function only borrows
+    // owns nothing (#1241, #1279): what is borrowed from it is borrowed
+    // from what the matched value is, so a view of it may leave the arm.
+    if (llvm::is_contained(out, b) && b->borrowedPart && !b->lenders.empty()) {
+      out.erase(std::remove(out.begin(), out.end(), b), out.end());
+      addLenders(out, b->lenders);
+    }
     if (llvm::find(out, b) != out.end()) {
       fail(*n.kids[4], "this value is borrowed from '" + b->name +
                            "', so it cannot outlive '" + b->name +
@@ -18608,6 +18622,21 @@ class Gen {
                        "cannot be " +
                        m->second.what +
                        "; bind the element by value or 'moved' to own it");
+      return false;
+    }
+    // A payload a match binds out of a value this function only borrows
+    // is a loan too (#1241): the caller still owns it and consumes it, so
+    // an arm that reads it consumes nothing (#1279).
+    if (b->borrowedPart && isLinear(b->type)) {
+      auto m = moved_.find(b);
+      if (m == moved_.end())
+        return true;
+      diags_.error(m->second.at,
+                   "'" + b->name +
+                       "' is part of a value this function only "
+                       "borrows, so it cannot be " +
+                       m->second.what +
+                       "; take the value as 'moved' to own its parts");
       return false;
     }
     if (!isLinear(b->type))

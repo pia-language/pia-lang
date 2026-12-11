@@ -312,6 +312,18 @@ Value rootBuffer(Value buffer) {
   return buffer;
 }
 
+// The buffer whose array `arrays` holds for a value's storage: as
+// rootBuffer, but stopping at a slice that has an array of its own, as a
+// callee's returned slice has at a call (#1287).
+Value anchoredBuffer(Value buffer, const llvm::DenseMap<Value, Value> &arrays) {
+  while (auto s = buffer.getDefiningOp<SliceOp>()) {
+    if (arrays.count(buffer))
+      break;
+    buffer = s.getBuffer();
+  }
+  return buffer;
+}
+
 std::string shiftClaim(Operation *op) {
   return "the shift amount is less than " + std::to_string(shiftWidth(op));
 }
@@ -1700,7 +1712,7 @@ public:
     Value src = castSource(view);
     if (!src)
       return {};
-    Value bytes = rootBuffer(src);
+    Value bytes = rootBuf(src);
     if (cur_)
       if (auto a = cur_->alias.find(bytes); a != cur_->alias.end())
         bytes = a->second.first;
@@ -1789,7 +1801,8 @@ public:
     };
     if (!bytesType(actual.getType()))
       return {};
-    Value root = rootBuffer(actual);
+    actual = same(actual);
+    Value root = rootBuf(actual);
     if (root.getDefiningOp<ViewOp>() || faceKey(root))
       return {};
     Value off = bv(0);
@@ -1806,6 +1819,26 @@ public:
     return {root, off};
   }
 
+  // rootBuffer, through an `if` both of whose branches yield the same
+  // buffer, such as a record's slice field when the `if` set another field
+  // (ScalarizeRecords yields every field).
+  Value rootBuf(Value b) {
+    for (;;) {
+      b = rootBuffer(b);
+      auto it = sameAs_.find(b);
+      if (it == sameAs_.end())
+        return b;
+      b = it->second;
+    }
+  }
+  llvm::DenseMap<Value, Value> sameAs_;
+  // The buffer an `if` result stands for, or the value itself.
+  Value same(Value v) {
+    for (auto it = sameAs_.find(v); it != sameAs_.end(); it = sameAs_.find(v))
+      v = it->second;
+    return v;
+  }
+
   // The root whose array holds a buffer's elements: rootBuffer, or the
   // face a cast view reads.
   Value rootOf(Value buffer) {
@@ -1814,7 +1847,7 @@ public:
         return key;
     if (Value key = walkFaced_.lookup(buffer))
       return key;
-    Value r = rootBuffer(buffer);
+    Value r = rootBuf(buffer);
     if (Value key = faceKey(r))
       return key;
     return r;
@@ -4479,9 +4512,13 @@ public:
       return true;
     }
     if (auto ld = mlir::dyn_cast<LoadOp>(op)) {
-      Value root = rootOf(ld.getBuffer());
+      // A slice with an array of its own, a callee's `result` (#1287), is
+      // indexed from its own start.
+      bool own = ld.getBuffer().getDefiningOp<SliceOp>() &&
+                 anchoredBuffer(ld.getBuffer(), arrays) == ld.getBuffer();
+      Value root = own ? ld.getBuffer() : rootOf(ld.getBuffer());
       Value arr = arrays.lookup(root);
-      Value at = elementIndex(ld.getBuffer(), in[1], views);
+      Value at = own ? in[1] : elementIndex(ld.getBuffer(), in[1], views);
       Type sort = sortOf(ld.getType());
       if (!arr || !at || !sort) return false;
       // An element of a buffer of slices is a slice: its contents and its
@@ -4561,8 +4598,7 @@ public:
         if (!off)
           return false;
         if (cur_)
-          if (auto a = cur_->alias.find(rootBuffer(src));
-              a != cur_->alias.end())
+          if (auto a = cur_->alias.find(rootBuf(src)); a != cur_->alias.end())
             off = bvBin("add", a->second.second, off);
         if (!arrays.count(key))
           arrays[key] =
@@ -4699,7 +4735,10 @@ public:
     if (auto sl = mlir::dyn_cast<SliceOp>(op)) {
       Value lo = in[1], hi = in[2];
       if (!lo || !hi) return false;
-      Value base = elementIndex(sl.getBuffer(), lo, views);
+      Value base = sl.getBuffer().getDefiningOp<SliceOp>() &&
+                           arrays.lookup(sl.getBuffer())
+                       ? lo
+                       : elementIndex(sl.getBuffer(), lo, views);
       if (!base) return false;
       views[sl.getResult()] = base;
       lengths[sl.getResult()] = bvBin("sub", hi, lo);
@@ -4851,6 +4890,28 @@ public:
     for (unsigned i = 0; i < ifOp.getNumResults(); ++i) {
       Value r = ifOp.getResult(i);
       if (mlir::isa<ArrayType, SliceType>(r.getType())) {
+        // Both branches yield the same bytes: the result is those bytes,
+        // with the faces they have (ADR 0130). Other buffers keep their
+        // own root, which proofs that pass through such `if`s rely on.
+        auto sl = mlir::dyn_cast<SliceType>(r.getType());
+        auto byte =
+            sl ? mlir::dyn_cast<IntType>(sl.getElementType()) : IntType();
+        if (byte && byte.getStorageWidth() == 8 &&
+            !ifOp.getElseRegion().empty()) {
+          Value ty = ifOp.thenYield().getOperand(i);
+          Value ey = ifOp.elseYield().getOperand(i);
+          if (ty == rootBuffer(ty) && ey == rootBuffer(ey) &&
+              rootBuf(ty) == rootBuf(ey) && !chosen_.contains(rootBuf(ty))) {
+            Value root = rootBuf(ty);
+            sameAs_[r] = root;
+            if (Value len = lengths_.lookup(root))
+              lengths_[r] = len;
+            if (Value lens = innerLengths_.lookup(root))
+              innerLengths_[r] = lens;
+            env_[r] = bv(0); // a placeholder: buffers are not terms
+            continue;
+          }
+        }
         // Either branch's buffer: its own root, whose elements are those of
         // the branch taken. A write through it would not reach the buffer
         // it views, so writes are refused (`chosen_`).
@@ -5736,6 +5797,7 @@ public:
   // The array a callee sees for a buffer argument: the root's own array, or
   // for a slice a fresh array of its elements.
   Value calleeArray(Value actual) {
+    actual = same(actual);
     Value root = rootOf(actual);
     Value arr = arrays_.lookup(root);
     if (!arr || actual == root) return arr;
@@ -6899,6 +6961,7 @@ public:
         if (actual == rootOf(actual) ||
             (!d.views.lookup(actual) && !views_.lookup(actual)))
           return {arr, len};
+    actual = same(actual);
     Value root = rootOf(actual);
     Value arr = d.arrays.lookup(root);
     Value len = d.lengths.lookup(actual);
@@ -6996,6 +7059,7 @@ public:
     Demand w;
     for (Value a : call.getOperands()) {
       if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+        a = same(a);
         Value root = rootOf(a);
         Value arr = arrays_.lookup(root), len = lengths_.lookup(a);
         if (!arr || !len)
