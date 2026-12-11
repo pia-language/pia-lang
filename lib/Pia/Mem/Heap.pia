@@ -114,6 +114,10 @@ interface Heaps = sig
     requires ready m && b.owner = owner m
     ensures ready m && owner m = old (owner m) && blocks m = old (blocks m) && closing m = old (closing m)
     ensures Pia.Mem.Blocks.Blocks.live (blocks m) b.i
+  (** No block of the heap is live: every tier's slab is vacant and no block over 128 MiB is mapped. A heap shared through a `Pia.Mem.Shared` cell is handed back only when this holds, so no lease of it is left. *)
+  let vacant : (t : type) -> (r : region) -> (m : borrowed typed t r) -> bool
+    requires ready m
+    ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
   (** A lease of n elements of t, or OutOfMemory with no block live that was not. *)
   let take : (t : type) -> (r : region) -> (m : inout mutable typed t r) -> (n : usize) -> result (Pia.Mem.Pool.lease t r) Pia.Mem.Alloc.oom
     requires ready m
@@ -499,8 +503,8 @@ let tier_bytes (m : int{0..281474976710656}) (n : int{0..2097152}) : usize
    the memory and the six arrays of books are unmapped. Otherwise a lease
    still views it, the program's bug, and the pages go back to the system
    but stay mapped, so the lease's slice is still memory. *)
-let end_tier (r : region) (p : moved mutable Pia.Mem.Slab.slab u8 r) (vacant : bool) : unit
-  requires vacant ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
+let end_tier (r : region) (p : moved mutable Pia.Mem.Slab.slab u8 r) (unlent : bool) : unit
+  requires unlent ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
   costs calls <= 21
   costs iterations <= 0
 = match p with
@@ -508,9 +512,9 @@ let end_tier (r : region) (p : moved mutable Pia.Mem.Slab.slab u8 r) (vacant : b
     let m : mutable [u8] = mem in
     (* One munmap for the whole tier, which is one range of the heap's
        mapping (#1072). *)
-    if vacant && len m <= 281474976710656 && n <= 2097152 then
+    if unlent && len m <= 281474976710656 && n <= 2097152 then
       (let _ = munmap_tier m (tier_bytes (len m) n) in ())
-    else if vacant then
+    else if unlent then
       (let w : mutable [u8] = cast bits in
        let c : mutable [u8] = cls in
        let o : mutable [u8] = cast pos in
@@ -644,6 +648,16 @@ let spec owner (t : type) (r : region) (m : typed t r) : int = m.bytes.id
    `owner m` that exists was taken from m and not given back, since only
    allocators make leases, leases are linear, heaps are linear and no
    other allocator has a heap's owner. tests/lean/Tokens.lean models it. *)
+(* Vacant when each tier is and no big block is mapped: held is false
+   everywhere, and agree says the heap's blocks are what held says. *)
+let vacant (t : type) (r : region) (m : borrowed typed t r) : bool
+  requires ready m
+  ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
+  with ready, agree
+= m.bytes.big = 0
+  && Pia.Mem.Slab.vacant m.bytes.s0 && Pia.Mem.Slab.vacant m.bytes.s1
+  && Pia.Mem.Slab.vacant m.bytes.s2 && Pia.Mem.Slab.vacant m.bytes.s3
+
 let hold (t : type) (r : region) (m : inout mutable typed t r) (b : borrowed Pia.Mem.Pool.lease t r) : unit
   requires ready m && b.owner = owner m
   ensures ready m && owner m = old (owner m) && blocks m = old (blocks m) && closing m = old (closing m)
