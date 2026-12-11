@@ -24,6 +24,12 @@
 //                                  unproved (piac --allow-unproved)
 //   pia-cert advisories [--advisories=<dir>]
 //                                  list the advisories this check applies
+//   pia-cert keygen [--name=<name>] <secret-key> <public-key>
+//                                  make a composite ML-DSA-65 + Ed25519
+//                                  key pair (ADR 0111, section 10) and
+//                                  write its two files; the secret one is
+//                                  readable by its owner only, and neither
+//                                  file may exist already
 //   pia-cert facts <file>...       list the facts a `piac -g` build wrote
 //                                  into the files' debug info (ADR 0098),
 //                                  kept and dropped, each at its source
@@ -34,16 +40,20 @@
 // or an object or advisory that cannot be read.
 
 #include <algorithm>
+#include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
 #include "cert/Facts.h"
+#include "sign/Sign.h"
 
 namespace {
 
@@ -58,8 +68,53 @@ int usage() {
                "                      [--require-proved-facts] "
                "[--require-proved] <object>...\n"
                "       pia-cert advisories [--advisories=<dir>]\n"
-               "       pia-cert facts <file>...\n";
+               "       pia-cert facts <file>...\n"
+               "       pia-cert keygen [--name=<name>] <secret-key> "
+               "<public-key>\n";
   return 2;
+}
+
+// Writes `text` to a new file `path` with permission bits `mode`; false if
+// the file exists or cannot be written, so a key is never overwritten.
+bool writeNew(const std::string &path, const std::string &text, int mode) {
+  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, mode);
+  if (fd < 0)
+    return false;
+  bool ok =
+      write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+  return close(fd) == 0 && ok;
+}
+
+int keygen(int argc, char **argv) {
+  std::string name;
+  std::vector<std::string> paths;
+  for (int i = 2; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg.rfind("--name=", 0) == 0)
+      name = arg.substr(7);
+    else if (arg.rfind("--", 0) == 0)
+      return usage();
+    else
+      paths.push_back(arg);
+  }
+  if (paths.size() != 2 || name.find('\n') != std::string::npos)
+    return usage();
+  std::optional<pia::sign::SecretKey> key = pia::sign::SecretKey::generate();
+  if (!key) {
+    std::cerr << "pia-cert: no system random source\n";
+    return 2;
+  }
+  if (!writeNew(paths[0], key->write(), 0600)) {
+    std::cerr << "pia-cert: cannot create " << paths[0] << "\n";
+    return 2;
+  }
+  if (!writeNew(paths[1], pia::sign::writePublicKey(key->publicKey(), name),
+                0644)) {
+    std::cerr << "pia-cert: cannot create " << paths[1] << "\n";
+    return 2;
+  }
+  std::cout << "key " << key->publicKey().id() << "\n";
+  return 0;
 }
 
 void dump(const Certificate &c) {
@@ -165,6 +220,8 @@ int main(int argc, char **argv) {
   if (argc < 2)
     return usage();
   std::string command = argv[1];
+  if (command == "keygen")
+    return keygen(argc, argv);
   if (command != "dump" && command != "check" && command != "advisories" &&
       command != "facts")
     return usage();

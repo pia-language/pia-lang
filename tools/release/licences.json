@@ -1,5 +1,5 @@
 {
-  "about": "The licence of every external repository the released binaries (pia, piac, pia-lsp) are built from, as `bazel cquery --notool_deps` sees them in the release configuration, and of everything the build or the demos fetch (ADR 0080, section 1). tools/release/licence_audit.py fails on a repository missing from `linked`, and on any GPL licence not listed in `exceptions`. A repository that only a select branch the build never takes names, such as LLVM libc's full-build `linux_uapi`, is not built from and is not listed.",
+  "about": "The licence of every external repository the released binaries (pia, piac, pia-lsp) are built from, as `bazel cquery --notool_deps` sees them in the release configuration, and of everything the build or the demos fetch (ADR 0080, section 1). tools/release/licence_audit.py fails on a repository missing from `linked`, and on any GPL licence not listed in `exceptions`. A repository that only a select branch the build never takes names, such as LLVM libc's full-build `linux_uapi`, is not built from and is not listed. `vendored` lists third-party code kept in this repository and linked into the binaries; the GPL check covers it too.",
   "linked": {
     "apple_support": "Apache-2.0",
     "bazel_lib": "Apache-2.0",
@@ -36,5 +36,9 @@
     "karpathy/tinyllamas stories260K, stories15M, tok512": "MIT",
     "llama2.c tokenizer.bin (stories15M's vocabulary)": "Llama 2 Community License"
   },
-  "exceptions": {}
+  "exceptions": {},
+  "vendored": {
+    "third_party/hacl (HACL* Ed25519, SHA-2)": "Apache-2.0 OR MIT",
+    "third_party/mldsa_native (mldsa-native ML-DSA-65)": "Apache-2.0 OR ISC OR MIT"
+  }
 }
