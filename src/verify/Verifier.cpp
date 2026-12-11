@@ -317,7 +317,8 @@ Value rootBuffer(Value buffer) {
 // callee's returned slice has at a call (#1287).
 Value anchoredBuffer(Value buffer, const llvm::DenseMap<Value, Value> &arrays) {
   while (auto s = buffer.getDefiningOp<SliceOp>()) {
-    if (arrays.count(buffer)) break;
+    if (arrays.count(buffer))
+      break;
     buffer = s.getBuffer();
   }
   return buffer;
@@ -4050,8 +4051,9 @@ public:
       Value arr = arrays.lookup(root);
       // A slice with an array of its own, a callee's `result` (#1287), is
       // indexed from its own start.
-      Value at = root == ld.getBuffer() ? in[1]
-                                        : elementIndex(ld.getBuffer(), in[1], views);
+      Value at = root == ld.getBuffer()
+                     ? in[1]
+                     : elementIndex(ld.getBuffer(), in[1], views);
       Type sort = sortOf(ld.getType());
       if (!arr || !at || !sort) return false;
       // An element of a buffer of slices is a slice: its contents and its
@@ -6637,7 +6639,8 @@ public:
     if (!result) {
       // A call or an op the verifier does not model: any value of its type.
       ++unknowns_;
-      if (quantifierDepth_ > 0) ++boundUnknowns_;
+      if (quantifierDepth_ > 0)
+        ++boundUnknowns_;
       auto h = havoc(v.getType());
       if (!h) return Value();
       result = *h;
