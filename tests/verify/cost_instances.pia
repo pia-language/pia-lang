@@ -32,5 +32,5 @@ let use (a : u32) : bool = twice a 3
 // CHECK: cost_instances.pia:24:3: proved: the cost on calls is within its bound [generic]
 // CHECK: cost_instances.pia:25:3: proved: the cost on iterations is within its bound [generic]
 // CHECK: cost_instances.pia:23:1: proved: 'twice<u32>' is an instance of the generic proof of 'twice' [generic]
-// CHECK-NOT: failed
+// CHECK: 7 proved, 0 failed, 0 skipped
 *)
