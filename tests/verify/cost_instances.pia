@@ -28,9 +28,22 @@ let twice (t : type where Weighed t) (a : t) (x : t) : bool
 
 let use (a : u32) : bool = twice a 3
 
+(* At a record with a buffer, whose calls the verifier rewrites over the
+   record's fields, the instance is the generic proof's too: the rewrite
+   keeps the marks that say which calls read a callee's bound. *)
+let pair = type { lo : u32; mem : [u8] }
+let spec weight (a : pair) : usize = len a.mem
+let same (a : pair) (b : pair) : bool
+  costs calls <= weight b
+  costs iterations <= weight b
+= a.lo = b.lo
+
+let use_pair (a : pair) (b : pair) : bool = twice a b
+
 (*
 // CHECK: cost_instances.pia:24:3: proved: the cost on calls is within its bound [generic]
 // CHECK: cost_instances.pia:25:3: proved: the cost on iterations is within its bound [generic]
 // CHECK: cost_instances.pia:23:1: proved: 'twice<u32>' is an instance of the generic proof of 'twice' [generic]
-// CHECK: 7 proved, 0 failed, 0 skipped
+// CHECK: cost_instances.pia:23:1: proved: 'twice<pair>' is an instance of the generic proof of 'twice' [generic]
+// CHECK: 12 proved, 0 failed, 0 skipped
 *)
