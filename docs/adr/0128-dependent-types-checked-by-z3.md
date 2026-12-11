@@ -2,7 +2,7 @@
 
 Date: 2026-12-11
 
-Status: Proposed (2026-12-11). Dean answered its four questions on decision cards on 2026-12-10 (below). Planned for a later release, not 0.2.0. The design was reviewed as a visual document first: [Pia dependent types](https://claude.ai/artifact/Xdivq1ChSqLyqvj9M9hsFU).
+Status: Accepted (2026-12-11, Dean), with his answers to its four questions on decision cards on 2026-12-10 (below). Scheduled for a later release, in the [Pia in Pia](../roadmap.md#pia-in-pia) milestone (Dean, 2026-12-11); tracked by #1251. The design was reviewed as a visual document first: [Pia dependent types](https://claude.ai/artifact/Xdivq1ChSqLyqvj9M9hsFU).
 
 ## Context
 
@@ -126,7 +126,7 @@ A type index carries a fact every holder of a value must keep: a length, a shape
 
 ### Implementation order
 
-Each step is its own PR, with its tests in `tests/verify`, the skills and the public docs (`tour.md`, `features.md`), in a later release.
+Each step is its own PR, with its tests in `tests/verify`, the skills and the public docs (`tour.md`, `features.md`), in a later release, with the Pia in Pia milestone.
 
 1. **Rung A:** `cost of f`; requirement costs as uninterpreted spec functions in generic proofs; `total` and its lemmas in `Pia.Math.Cost`; HashMap, SparseHash, NodeHash and NodeSparse bounds on it; `weight` removed from the concepts with migration rule `drop-weight`.
 2. **Rung B:** run-time indices behind a borrow or a pointer; index equations as goals; static and erased indices; `spec` indices; `split` in `Pia.Core`; `Pia.Linalg` and `Pia.Tensor` shapes from run-time values.
@@ -138,7 +138,7 @@ Not planned: propositions as types and universe levels (section 6).
 ## Checklist ([README](README.md))
 
 - **Strongest guarantee by default.** Every index equation is proved, never assumed, and a type never promises a length the machine cannot hold. Nothing is relaxed.
-- **No version numbers in plans.** Every step is for a later release.
+- **No version numbers in plans.** Every step is for a later release, in the Pia in Pia milestone.
 - **Deferred steps.** Rung A is deferred. Until it lands, `weight` bounds all three requirements with one number per type, which is looser than per-requirement costs but nothing weaker than its name: it is a proved bound. Dean decided this deferral on a card (2026-12-10). Rungs B to D add what does not exist, and nothing ships weaker without them.
 - **No workarounds in public APIs.** Rung A removes one (`weight` stands in for a function's own cost); its removal is the first step.
 - **Benchmarks.** None promised.

@@ -99,6 +99,8 @@ Pia's front end is written in Pia, works over [Pia IR](adr/0079-pia-module-forma
 
 The demo is the Pia front end compiling the standard library and every earlier demo, with output that matches the C++ compiler's. It also brings Pia bindings for MLIR and LLVM. The C++ compiler stays as the bootstrap for some time after. [ADR 0085](adr/0085-release-1-0-gates.md) gives the definition of done. It is not part of the 1.0 bar.
 
+Dependent types come in this milestone too ([ADR 0128](adr/0128-dependent-types-checked-by-z3.md)): costs that ride on function arrows, types indexed by run-time values such as shapes and lengths, dependent record fields and indexed variants, with type equality proved by Z3.
+
 ## 1.0: competitive with and complementary to C, C++ and Rust
 
 1.0 is the first release that makes Pia a language you can choose instead of C, C++ or Rust for a part of a system, and use beside them for the rest, from any language that can call a C ABI. It comes when all of this holds, whichever milestones are done by then ([ADR 0118](adr/0118-versioning-and-a-roadmap-without-version-numbers.md), section 5):
