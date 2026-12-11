@@ -1,0 +1,28 @@
+(* A record's spec fields are erased with it, so they hold no storage a
+   call could write: a record of ghost tags, `{ spec tg : [u16] }`, is not
+   a buffer, even where `[u16]` is a type that something borrows (#1238).
+   So a call may write a node that borrows a `[u16]` and the tags beside
+   it in one record. A record that keeps the same `[u16]` in code holds a
+   buffer, and the same call through one is still an error.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let tags = type { spec tg : [u16] }
+let kept = let (r : region) => type { tg : borrowed(r) mutable [u16] }
+let node = let (r : region) => type { ks : borrowed(r) mutable [u16]; n : u32 }
+let pools = let (r : region) => type { lf : node r; tk : tags }
+let loose = let (r : region) => type { lf : node r; tk : kept r }
+
+let release (r : region) (lf : inout mutable node r) (tk : inout mutable tags) : unit = ()
+let release_kept (r : region) (lf : inout mutable node r) (tk : inout mutable kept r) : unit = ()
+
+(* Ghost tags beside a node: apart. *)
+let ghost (r : region) (p : inout mutable pools r) : unit = release p.lf p.tk
+
+(* Wrong: tags kept in code may share the node's storage. *)
+let shared (r : region) (p : inout mutable loose r) : unit = release_kept p.lf p.tk
+
+(*
+// CHECK-NOT: spec_fields_hold_no_buffer.pia:20:
+// CHECK: spec_fields_hold_no_buffer.pia:23:{{[0-9]+}}: error: the arguments for 'lf' and 'tk' of 'release_kept' may share storage
+*)
