@@ -545,6 +545,37 @@ class Gen {
   std::string typeName(Type t) { return sema::typeName(t); }
   // The functions whose instance buffers are added (ensureStaticParams).
   std::set<std::string> staticParamsAdded_;
+  // Where each function's added static invariants are written, as
+  // "file:first:last" lines, for an instance of a generic from a module
+  // other than the static's: the verifier leaves their calls out when it
+  // matches the instance to its generic's proof (staticSpans).
+  std::map<std::string, std::vector<std::string>> staticSpans_;
+
+  // The lines `p` spans in its file, as "file:first:last".
+  std::string spanOf(const Node &p) {
+    uint32_t lo = UINT32_MAX, hi = 0;
+    std::string file;
+    syntax::preorder(p, [&](const Node &n) {
+      auto l = mlir::dyn_cast<mlir::FileLineColLoc>(loc(n));
+      if (!l)
+        return true;
+      if (file.empty())
+        file = l.getFilename().str();
+      if (l.getFilename() == file) {
+        lo = std::min(lo, l.getLine());
+        hi = std::max(hi, l.getLine());
+      }
+      return true;
+    });
+    if (file.empty())
+      return "";
+    std::string out = file;
+    out.append(":")
+        .append(std::to_string(lo))
+        .append(":")
+        .append(std::to_string(hi));
+    return out;
+  }
 
   // Spec-only state in code (ADR 0041): a value whose type is spec-only
   // (`int`, `real` or a theory's sort), or a record holding one. The
@@ -1955,6 +1986,14 @@ class Gen {
         if (!f || !f->invariant)
           continue;
         syntax::NodePtr p = instanceInvariant(*f, key);
+        // In an instance of another module's generic, the invariant is the
+        // static's module's to keep: only its functions write the static,
+        // and each requires and ensures it, so the instance keeps it by
+        // calling them, and its generic's proof still covers the rest.
+        if (!sig.typeArgs.empty() && !f->module.empty() &&
+            !fromModule(orig).empty() && fromModule(orig) != f->module)
+          if (std::string span = spanOf(*p); !span.empty())
+            staticSpans_[sig.name].push_back(std::move(span));
         syntax::NodePtr r = syntax::makeNode(NodeKind::Requires, p->loc);
         r->add(syntax::clone(*p));
         contracts.kids.insert(contracts.kids.begin(), std::move(r));
@@ -2130,6 +2169,13 @@ class Gen {
           if (t)
             args.push_back(b_.getStringAttr(sema::typeName(t)));
         fn->setAttr("pia.type_args", b_.getArrayAttr(args));
+        if (auto spans = staticSpans_.find(sig.name);
+            spans != staticSpans_.end()) {
+          llvm::SmallVector<mlir::Attribute> lines;
+          for (const std::string &span : spans->second)
+            lines.push_back(b_.getStringAttr(span));
+          fn->setAttr("pia.static_spans", b_.getArrayAttr(lines));
+        }
       }
     }
     // A specialisation of a higher-order function proved once is an
@@ -10712,6 +10758,20 @@ class Gen {
           rejected.push_back(label + " takes " +
                              plural(vps.size(), "argument"));
           continue;
+        }
+        // `empty<u32, u64>` beside `empty<u32>`: a candidate with fewer
+        // type parameters than the call gives is another overload's, not
+        // an error.
+        if (targs) {
+          size_t positional = 0;
+          for (size_t i = 1; i < targs->kids.size(); ++i)
+            positional += targs->kids[i]->kind != NodeKind::NamedArg;
+          if (positional > cand->typeParams.size()) {
+            rejected.push_back(
+                label + " takes " +
+                plural(cand->typeParams.size(), "type argument"));
+            continue;
+          }
         }
         if (!bindTypeArgs(*cand, targs, bound, &named)) return std::nullopt;
         bool clash = false;
