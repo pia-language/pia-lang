@@ -1,0 +1,59 @@
+(* A goal the Presburger stage proves after a linear check in Z3 records
+   that check's cost with its cache entry, and a run that finds the entry,
+   in a cache this file or another one filled, counts the cost again, as
+   the proof bench's one-thread and cached runs must agree (#1189).
+// RUN: rm -rf "$TEST_TMPDIR/cache"
+// RUN: piac --verify --solver-cost %s | FileCheck %s
+// RUN: piac --verify --solver-cost --proof-cache="$TEST_TMPDIR/cache" %s | FileCheck %s
+// RUN: piac --verify --solver-cost --proof-cache="$TEST_TMPDIR/cache" %s | FileCheck %s
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" --verify-stats %s 2>&1 >/dev/null | FileCheck %s --check-prefix=WARM
+*)
+let meta Eq (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+  let lemma reflexive (a : t) ensures same a a
+  let lemma symmetric (a : t) (b : t) requires same a b ensures same b a
+  let lemma transitive (a : t) (b : t) (c : t)
+    requires same a b && same b c
+    ensures same a c
+end
+
+let meta Ord (t : type) : concept = sig
+  include Eq t
+  let less : (a : t) -> (b : t) -> bool
+    ensures result ==> less b a = false
+  let lemma irreflexive (a : t) ensures less a a = false
+  let lemma less_transitive (a : t) (b : t) (c : t)
+    requires less a b && less b c
+    ensures less a c
+  let lemma incomparable_transitive (a : t) (b : t) (c : t)
+    requires less a b = false && less b a = false && less b c = false && less c b = false
+    ensures less a c = false && less c a = false
+  let lemma distinct (a : t) (b : t) requires less a b ensures same a b = false
+end
+
+
+let spec lex_from (t : type where Ord t) (xs : [t]) (ys : [t]) (i : usize) : bool
+  requires i <= len xs && i <= len ys
+  decreases len xs - i
+= if i = len xs then i < len ys
+  else if i = len ys then false
+  else if less xs.[i] ys.[i] then true
+  else if less ys.[i] xs.[i] then false
+  else lex_from xs ys (i + 1)
+
+let lex_compare (t : type where Ord t) (xs : [t]) (ys : [t]) : bool
+  ensures result = lex_from xs ys 0
+= let n : usize = if len xs < len ys then len xs else len ys in
+  let i : mutable usize = 0 in
+  while i < n && less xs.[i] ys.[i] = false && less ys.[i] xs.[i] = false
+    invariant i <= n
+    invariant lex_from xs ys 0 = lex_from xs ys i
+    decreases n - i
+  do i <- i + 1 done;
+  if i < n then less xs.[i] ys.[i] else len xs < len ys
+
+(*
+// CHECK-DAG: proof_cache_linear_cost.pia:[[@LINE-6]]:5: proved: the loop invariant holds after each iteration [generic] (cost {{[1-9][0-9]*}})
+// CHECK-DAG: proof_cache_linear_cost.pia:[[@LINE-12]]:3: proved: the postcondition holds [generic] (cost {{[1-9][0-9]*}})
+// WARM: verify-stats: {{.*}} solved=0 cached=29 {{.*}} cost=0 {{.*}} cached_cost={{[1-9][0-9]*}}
+*)
