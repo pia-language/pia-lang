@@ -1,0 +1,69 @@
+(* Runs containers made with `empty` on their element types' default heaps
+   (ADR 0120, section 7): a flat hash map of u32 keys and u64 values, grown
+   from nothing by 40 inserts, so its table is rebuilt into new leases of
+   the shared heaps and the old ones given back, then read and erased
+   from, and a flat hash set made the same way. Each frees what it took.
+   It exits 0 when every result is right, and otherwise with the number of
+   the first wrong one. *)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Math.Cost.Scan
+import Pia.Mem.HashMap.HashMaps
+
+(* 1 when the key was added. *)
+let added_one (m : inout mutable Pia.Mem.HashMap.flat_hash_map u32 u64 (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u8) program) (k : u32) (v : u64) : int{0..1}
+  requires Pia.Mem.HashMap.valid m
+  ensures Pia.Mem.HashMap.valid m
+= match Pia.Mem.HashMap.insert m k v with
+  | Ok (_, added) -> if added then 1 else 0
+  | Err _ -> 0
+
+let maps (z : u32) : i32 =
+  match Pia.Mem.HashMap.empty<u32, u64> with
+  | Err _ -> 1
+  | Ok fresh ->
+    let m : mutable = fresh in
+    let added : mutable u32 = 0 in
+    for i in 0 .. 40
+      invariant Pia.Mem.HashMap.valid m && added <= i
+    do (let k : u32 = i * 7 in added <- added + added_one m k (k + 1))
+    done;
+    let code =
+      if added <> 40 then 2
+      else if Pia.Mem.HashMap.size m <> 40 then 3
+      else if Pia.Mem.HashMap.contains m 22 then 4
+      else
+        (match Pia.Mem.HashMap.get m 70 with
+         | None -> 5
+         | Some v ->
+           if v <> 71 then 6
+           else if Pia.Mem.HashMap.erase m 21 = false then 7
+           else if Pia.Mem.HashMap.contains m 21 then 8
+           else 0) in
+    Pia.Mem.HashMap.free m;
+    code
+
+let sets (z : u32) : i32 =
+  match Pia.Mem.HashMap.empty<u32> with
+  | Err _ -> 20
+  | Ok fresh ->
+    let s : mutable = fresh in
+    let code =
+      match Pia.Mem.HashMap.insert s 5 with
+      | Err _ -> 21
+      | Ok _ -> if Pia.Mem.HashMap.contains s 5 then 0 else 22 in
+    Pia.Mem.HashMap.free s;
+    code
+
+let main () : i32 =
+  let a = maps 0 in
+  if a <> 0 then a else sets 0
