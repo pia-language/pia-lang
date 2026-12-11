@@ -486,6 +486,15 @@ class Eraser {
     for (const NodePtr &k : n.kids) mentionsOf(*k, out);
   }
 
+  // Whether `name` is a region here: a region parameter in `scope`, or
+  // `program`, the region of module state, which outlives every other
+  // (ADR 0120, section 3).
+  static bool inScope(const std::string &name,
+                      const std::vector<std::string> &scope) {
+    return name == "program" ||
+           std::find(scope.begin(), scope.end(), name) != scope.end();
+  }
+
   // Removes the region arguments of type applications in `n`, and of
   // constraints such as `Allocator a t r`.
   void strip(Node &n, const std::vector<std::string> &scope) {
@@ -497,7 +506,7 @@ class Eraser {
           if (!s->second.region[i]) continue;
           const Node &a = *n.kids[i + 1];
           if ((a.kind != NodeKind::Name && a.kind != NodeKind::TypeName) ||
-              std::find(scope.begin(), scope.end(), a.text) == scope.end())
+              !inScope(a.text, scope))
             diags_.error(a.loc, "'" + n.kids[0]->text + "' takes a region "
                                 "here, and this is not one: name a region "
                                 "parameter, as in '(r : region)'");
@@ -512,8 +521,7 @@ class Eraser {
           for (size_t i = shape.region.size(); i-- > 0;) {
             if (!shape.region[i]) continue;
             const Node &a = *n.kids[i + 1];
-            if (a.kind != NodeKind::TypeName ||
-                std::find(scope.begin(), scope.end(), a.text) == scope.end())
+            if (a.kind != NodeKind::TypeName || !inScope(a.text, scope))
               diags_.error(a.loc,
                            "'" + n.kids[0]->text + "' takes a region here, "
                            "and this is not one: name a region parameter, "

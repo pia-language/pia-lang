@@ -1,0 +1,21 @@
+(* A module whose static of a generic type, `box.n t`, goes with `box` in
+   its interface (ADR 0120, section 2): importers instantiate `tick` and
+   thread the instances it reaches, and every object that uses one names
+   one weak global, so `count8` here and `tick<u8>` in an importer share
+   it. *)
+module Demo.Tally : Tallies
+
+interface Tallies = sig
+  let box = let (t : type) => type { v : t }
+  let tick : (t : type) -> (x : t) -> u32
+  let count8 : (x : u8) -> u32
+end
+
+let box = let (t : type) => type { v : t }
+
+let box.n (t : type) : mutable u32 invariant box.n t <= 100 = 0
+
+let tick (t : type) (x : t) : u32 =
+  (if box.n t < 100 then box.n t <- box.n t + 1 else ()); box.n t
+
+let count8 (x : u8) : u32 = box.n u8

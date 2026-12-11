@@ -1,0 +1,19 @@
+(* A static of a generic type across modules (ADR 0120, section 2): the
+   interface carries `box.n` beside `box`, an importer proves its
+   instances of `tick`, and its own code may not name another module's
+   state.
+// RUN: piac --emit=interface -o %t %S/Inputs/tally_statics.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Demo.Tally.Tallies.piai
+// RUN: piac --verify --iface-path=%t %S/Inputs/tally_run.pia | FileCheck --check-prefix=USE %s
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Demo.Tally.Tallies
+
+let main () : i32 = if Demo.Tally.box.n u8 = 0 then 0 else 1
+
+(*
+// PIAI: let box.n (t : type) : mutable u32 invariant box.n t <= 100
+// PIAI-NEXT: = 0
+// USE: 0 failed, 0 skipped
+// CHECK: statics_across.pia:12:24: error: 'Demo.Tally.box.n' is state of the module Demo.Tally, which only its own functions read or write (ADR 0120)
+*)
