@@ -1313,6 +1313,31 @@ public:
   Value cmp(mlir::smt::BVCmpPredicate p, Value a, Value c) {
     return create<mlir::smt::BVCmpOp>(boolType(), p, a, c);
   }
+  // `a < b + 1` inside a quantifier, as `b` is not the largest value and
+  // `a < b or a = b`, or null when `c` is not `b + 1`. The two say the same
+  // thing, but Z3's bit-vector solver cannot cheaply tell that a skolem
+  // below `b + 1` and not below `b` is `b`: its bits are equal only through
+  // the carry chain, so the equality never reaches the congruence closure,
+  // and a fact stated at `b` (`x.[b] = y.[b + 1]`) is not found to be the
+  // one the skolem needs. Extending a range fact by its last point,
+  // `forall (u in lo .. e + 1)` from `forall (u in lo .. e)` and the fact at
+  // `e`, ran out of 60 s on one quantifier instance (#1239); with the
+  // equality offered as a case it takes milliseconds.
+  Value belowSuccessor(Value a, Value c) {
+    auto add = c.getDefiningOp<mlir::smt::BVAddOp>();
+    if (!add) return Value();
+    Value base;
+    for (auto [x, k] : {std::pair{add.getLhs(), add.getRhs()},
+                        std::pair{add.getRhs(), add.getLhs()}}) {
+      auto one = k.getDefiningOp<mlir::smt::BVConstantOp>();
+      if (one && one.getValue().getValue().isOne()) base = x;
+    }
+    if (!base) return Value();
+    Value top = bv(APInt::getSignedMaxValue(width_));
+    return andOf(notOf(eq(base, top)),
+                 orOf(cmp(mlir::smt::BVCmpPredicate::slt, a, base),
+                      eq(a, base)));
+  }
   Value andOf(Value a, Value c) {
     return create<mlir::smt::AndOp>(boolType(), mlir::ValueRange{a, c});
   }
@@ -3853,9 +3878,15 @@ public:
       switch (c.getPredicate()) {
         case CmpPredicate::eq: r = eq(in[0], in[1]); break;
         case CmpPredicate::ne: r = notOf(eq(in[0], in[1])); break;
-        case CmpPredicate::lt: r = cmp(P::slt, in[0], in[1]); break;
+        case CmpPredicate::lt:
+          r = insideQuantifier(op) ? belowSuccessor(in[0], in[1]) : Value();
+          if (!r) r = cmp(P::slt, in[0], in[1]);
+          break;
         case CmpPredicate::le: r = cmp(P::sle, in[0], in[1]); break;
-        case CmpPredicate::gt: r = cmp(P::sgt, in[0], in[1]); break;
+        case CmpPredicate::gt:
+          r = insideQuantifier(op) ? belowSuccessor(in[1], in[0]) : Value();
+          if (!r) r = cmp(P::sgt, in[0], in[1]);
+          break;
         case CmpPredicate::ge: r = cmp(P::sge, in[0], in[1]); break;
       }
       out.push_back(r);
