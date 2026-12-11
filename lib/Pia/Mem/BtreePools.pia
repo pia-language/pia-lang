@@ -1661,6 +1661,16 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok _ -> iroom p >= iroom (old p) - 1 | Err _ -> true)
     ensures lroom p = lroom (old p)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** alloc_inner's general case, which may open a segment: it threads the allocators, so alloc_inner calls it only when pick's segment is not present with room. *)
+  let alloc_slow : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result u32 Pia.Mem.Alloc.oom
+    requires ok p km vm um zm bm
+    ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+    ensures (match result with | Ok n -> n < 536870912 && p.nd.ilive.v.[n] && (forall (e in 0 .. len p.nd.ilive.v). old (p.nd.ilive.v.[e]) ==> e <> n) && (forall (e in 0 .. len p.nd.ilive.v). e = n || p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e])) | Err _ -> forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
+    ensures nkept (old p.nd) p.nd && lsame (old p.lf) p.lf
+    ensures iroom (old p) >= 1 ==> (match result with | Ok _ -> iroom p = iroom (old p) - 1 | Err _ -> false)
+    ensures (match result with | Ok _ -> iroom p >= iroom (old p) - 1 | Err _ -> true)
+    ensures lroom p = lroom (old p)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** The room of pools that are ok is 2^29 at most: 64 for each of 2^23 segments. *)
   let lemma room_le : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> unit
     requires ok p km vm um zm bm
@@ -1719,6 +1729,14 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
   (** Frees live inner node n; when its segment has no live node left, every inner store gives that segment back (ok_gone_inner). *)
   let release_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (n : u32) -> unit
+    requires ok p km vm um zm bm && n < 536870912 && p.nd.ilive.v.[n]
+    ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+    ensures p.nd.ilive.v.[n] = false && (forall (e in 0 .. len p.nd.ilive.v). e = n || p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
+    ensures ndata (old p.nd) p.nd && lsame (old p.lf) p.lf
+    ensures reserved_inner p (n / 64) = false
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** release_inner's general case, which may give a segment back: it threads the allocators, so release_inner calls it only when n is its segment's last live node. *)
+  let release_slow : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (n : u32) -> unit
     requires ok p km vm um zm bm && n < 536870912 && p.nd.ilive.v.[n]
     ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
     ensures p.nd.ilive.v.[n] = false && (forall (e in 0 .. len p.nd.ilive.v). e = n || p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
@@ -5115,17 +5133,38 @@ let alloc_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k
   ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
 = ok_open p km vm um zm bm;
   cnt_low p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
+  let j0 = pick p.nd.segn p.nd.held p.nd.low in
+  if j0 < p.nd.held && p.nd.segn.slot.[j0] <> 0 then (
+    let res : result u32 Pia.Mem.Alloc.oom =
+      match prep_fast p.nd p.tk p.tu p.tz p.tb km um zm bm j0 with
+      | Err e -> Err e
+      | Ok j -> (
+        taken_open (old p.nd.segn.slot) (old p.nd.held) p.nd.segn.slot j;
+        let n = mark_inner p.nd p.tk p.tu p.tz p.tb km um zm bm j in
+        rooms_take (old p.nd.segn.slot) p.nd.segn.slot (old p.nd.held) p.nd.held j;
+        Ok n) in
+    ok_close p km vm um zm bm;
+    nkept_mk (old p.nd) p.nd;
+    lsame_mk (old p.lf) p.lf;
+    res)
+  else alloc_slow p km vm um zm bm
+
+(* alloc_inner's general case, which may open a segment: it threads the allocators, so alloc_inner calls it only when pick's segment is not present with room. *)
+let alloc_slow (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result u32 Pia.Mem.Alloc.oom
+  requires ok p km vm um zm bm
+  ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+  ensures (match result with
+           | Ok n -> n < 536870912 && p.nd.ilive.v.[n] && (forall (e in 0 .. len p.nd.ilive.v). old (p.nd.ilive.v.[e]) ==> e <> n) && (forall (e in 0 .. len p.nd.ilive.v). e = n || p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
+           | Err _ -> forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
+  ensures nkept (old p.nd) p.nd && lsame (old p.lf) p.lf
+  ensures iroom (old p) >= 1 ==> (match result with | Ok _ -> iroom p = iroom (old p) - 1 | Err _ -> false)
+  ensures (match result with | Ok _ -> iroom p >= iroom (old p) - 1 | Err _ -> true)
+  ensures lroom p = lroom (old p)
+  ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+= ok_open p km vm um zm bm;
+  cnt_low p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
   let res : result u32 Pia.Mem.Alloc.oom =
-    let j0 = pick p.nd.segn p.nd.held p.nd.low in
-    let pr : result usize Pia.Mem.Alloc.oom =
-      if j0 < p.nd.held && p.nd.segn.slot.[j0] <> 0 then (
-        moves_here (blocks km) p.tk.tg 4 6;
-        moves_here (blocks um) p.tu.tg 2 3;
-        moves_here (blocks zm) p.tz.tg 3 5;
-        moves_here (blocks bm) p.tb.tg 4 6;
-        prep_fast p.nd p.tk p.tu p.tz p.tb km um zm bm j0)
-      else prep_inner p.nd p.tk p.tu p.tz p.tb km um zm bm in
-    match pr with
+    match prep_inner p.nd p.tk p.tu p.tz p.tb km um zm bm with
     | Err e -> Err e
     | Ok j -> (
       taken_open (old p.nd.segn.slot) (old p.nd.held) p.nd.segn.slot j;
@@ -5321,22 +5360,36 @@ let release_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka
   ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
 = ok_open p km vm um zm bm;
   cnt_live p.nd.segn p.nd.held p.nd.low p.nd.ilive.v n;
-  (if p.nd.segn.slot.[n / 64] = 1 then (
-    release_inner_in p.nd p.tk p.tu p.tz p.tb km um zm bm n;
-    Pia.Mem.Rows.owned_ready p.nd.seps km;
-    Pia.Mem.Rows.owned_ready p.nd.kids um;
-    Pia.Mem.Cells.owned_ready p.nd.deg zm;
-    Pia.Mem.Cells.owned_ready p.nd.ilive bm;
-    keep_r p.lf.keys (old km) km (old p.tk.tg) p.tk.tg 1 4 6;
-    keep_c p.lf.llo (old km) km (old p.tk.tg) p.tk.tg 2 4 6;
-    keep_c p.lf.lhi (old km) km (old p.tk.tg) p.tk.tg 3 4 6;
-    keep_c p.lf.lpar (old um) um (old p.tu.tg) p.tu.tg 1 2 3;
-    keep_c p.lf.cnt (old zm) zm (old p.tz.tg) p.tz.tg 1 3 5;
-    keep_l p.lf.segn (old zm) zm (old p.tz.tg) p.tz.tg 2 3 5;
-    keep_c p.lf.llop (old bm) bm (old p.tb.tg) p.tb.tg 1 4 6;
-    keep_c p.lf.lhop (old bm) bm (old p.tb.tg) p.tb.tg 2 4 6;
-    keep_c p.lf.llive (old bm) bm (old p.tb.tg) p.tb.tg 3 4 6)
-  else release_fast p.nd p.tk p.tu p.tz p.tb km um zm bm n);
+  if p.nd.segn.slot.[n / 64] = 1 then release_slow p km vm um zm bm n
+  else (
+    release_fast p.nd p.tk p.tu p.tz p.tb km um zm bm n;
+    ndata_mk (old p.nd) p.nd;
+    lsame_mk (old p.lf) p.lf;
+    ok_close p km vm um zm bm)
+
+(* release_inner's general case, which may give a segment back: it threads the allocators, so release_inner calls it only when n is its segment's last live node. *)
+let release_slow (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (n : u32) : unit
+  requires ok p km vm um zm bm && n < 536870912 && p.nd.ilive.v.[n]
+  ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+  ensures p.nd.ilive.v.[n] = false && (forall (e in 0 .. len p.nd.ilive.v). e = n || p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
+  ensures ndata (old p.nd) p.nd && lsame (old p.lf) p.lf
+  ensures reserved_inner p (n / 64) = false
+  ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+= ok_open p km vm um zm bm;
+  release_inner_in p.nd p.tk p.tu p.tz p.tb km um zm bm n;
+  Pia.Mem.Rows.owned_ready p.nd.seps km;
+  Pia.Mem.Rows.owned_ready p.nd.kids um;
+  Pia.Mem.Cells.owned_ready p.nd.deg zm;
+  Pia.Mem.Cells.owned_ready p.nd.ilive bm;
+  keep_r p.lf.keys (old km) km (old p.tk.tg) p.tk.tg 1 4 6;
+  keep_c p.lf.llo (old km) km (old p.tk.tg) p.tk.tg 2 4 6;
+  keep_c p.lf.lhi (old km) km (old p.tk.tg) p.tk.tg 3 4 6;
+  keep_c p.lf.lpar (old um) um (old p.tu.tg) p.tu.tg 1 2 3;
+  keep_c p.lf.cnt (old zm) zm (old p.tz.tg) p.tz.tg 1 3 5;
+  keep_l p.lf.segn (old zm) zm (old p.tz.tg) p.tz.tg 2 3 5;
+  keep_c p.lf.llop (old bm) bm (old p.tb.tg) p.tb.tg 1 4 6;
+  keep_c p.lf.lhop (old bm) bm (old p.tb.tg) p.tb.tg 2 4 6;
+  keep_c p.lf.llive (old bm) bm (old p.tb.tg) p.tb.tg 3 4 6;
   ndata_mk (old p.nd) p.nd;
   lsame_mk (old p.lf) p.lf;
   ok_close p km vm um zm bm
