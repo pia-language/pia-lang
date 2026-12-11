@@ -94,5 +94,5 @@ let use_halves (a : u32) : u32 = halves a
 // CHECK-DAG: cost_interfaces.pia:21:5: failed: the cost on iterations is within its bound
 // CHECK-DAG: cost_interfaces.pia:50:5: failed: the cost on calls is within its bound
 // CHECK-DAG: cost_interfaces.pia:78:5: proved: the cost on calls is within its bound
-// CHECK: 40 proved, 2 failed, 0 skipped
+// CHECK: 36 proved, 2 failed, 0 skipped
 *)

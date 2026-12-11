@@ -22,5 +22,5 @@ let half (x : u16) : u16
 (*
 // CHECK-DAG: overload_conformance.pia:10:5: proved: the postcondition holds
 // CHECK-DAG: overload_conformance.pia:12:5: failed: the postcondition holds
-// CHECK: 7 proved, 1 failed, 0 skipped
+// CHECK: 6 proved, 1 failed, 0 skipped
 *)

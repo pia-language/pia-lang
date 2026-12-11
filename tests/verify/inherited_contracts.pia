@@ -63,11 +63,10 @@ let wrong (x : u8) : u8 = x
 // CHECK: inherited_contracts.pia:46:3: proved: the postcondition holds [presburger]
 // CHECK: inherited_contracts.pia:19:5: failed: the postcondition holds
 // CHECK-NEXT: counterexample: x = {{-?[0-9]+}}
-// CHECK: inherited_contracts.pia:12:5: proved: the interface 'Counter' gives the precondition of 'count_to' [presburger]
-// CHECK: inherited_contracts.pia:11:3: proved: the precondition of 'count_to' holds [presburger]
-// CHECK: inherited_contracts.pia:13:5: proved: the postcondition holds [presburger]
-// CHECK: inherited_contracts.pia:15:5: proved: the postcondition holds [presburger]
+// Only `next`, which states its own contract, is then proved to meet the
+// interface's; an inherited contract is the interface's and has nothing to
+// meet (#1293).
+// CHECK-NOT: the interface 'Counter' gives the precondition of 'count_to'
 // CHECK: inherited_contracts.pia:17:5: proved: the postcondition holds [presburger]
-// CHECK: inherited_contracts.pia:19:5: proved: the postcondition holds [presburger]
-// CHECK: 16 proved, 1 failed, 0 skipped
+// CHECK: 11 proved, 1 failed, 0 skipped
 *)
