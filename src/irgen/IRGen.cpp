@@ -17853,11 +17853,10 @@ class Gen {
       // view of the same bytes, or any loan when the write went through a
       // cast (#1277). A plain loan beside a plain loan keeps what it knew,
       // as two slices from one allocator do.
-      forgetBorrowers(loc(at), x, elem, self, b.get(),
-                      llvm::none_of(self, [](Value v) {
-                        return castSource(v) != Value();
-                      }),
-                      by);
+      forgetBorrowers(
+          loc(at), x, elem, self, b.get(),
+          llvm::none_of(self, [](Value v) { return castSource(v) != Value(); }),
+          by);
     }
     return true;
   }

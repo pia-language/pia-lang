@@ -1614,7 +1614,8 @@ public:
     refreshChildren(root, Value());
     // A write that does not say where it fell leaves a byte buffer's faces,
     // or a face's bytes, unknown (ADR 0130); stores and calls say where.
-    if (!preciseWrite_) forgetFacesOf(root);
+    if (!preciseWrite_)
+      forgetFacesOf(root);
   }
   bool preciseWrite_ = false;
 
@@ -1649,20 +1650,21 @@ public:
   // the views as their root: `faceKey` is a placeholder value that only
   // keys `arrays_`, never an operand.
   struct Face {
-    Value bytes;    // the byte buffer, a root
-    unsigned size;  // the element's bytes: 1, 2, 4 or 8
+    Value bytes;   // the byte buffer, a root
+    unsigned size; // the element's bytes: 1, 2, 4 or 8
   };
   mlir::Block faceKeys_;
   std::map<std::pair<const void *, const void *>, Value> faceKeyOf_;
   llvm::DenseMap<Value, Face> faces_;
   llvm::DenseMap<Value, llvm::SmallVector<Value, 2>> facesOfBytes_;
-  llvm::DenseMap<Value, Value> align_;  // a byte buffer's address mod 8
+  llvm::DenseMap<Value, Value> align_; // a byte buffer's address mod 8
 
   // The slice a `cast` view was made from: genCast marks the view
   // `pia.within` and builds its address from the slice's.
   static Value castSource(Value v) {
     auto view = v.getDefiningOp<ViewOp>();
-    if (!view || !view->hasAttr("pia.within")) return {};
+    if (!view || !view->hasAttr("pia.within"))
+      return {};
     auto from = view.getAddress().getDefiningOp<FromIndexOp>();
     auto at = from ? from.getInput().getDefiningOp<AddressOp>() : AddressOp();
     return at ? at.getSlice() : Value();
@@ -1674,41 +1676,51 @@ public:
   // buffer of its own, which writes on either side forget.
   Value faceKey(Value view) {
     auto v = view.getDefiningOp<ViewOp>();
-    if (!v || v->hasAttr("pia.fill") || holdsSlices(v.getType())) return {};
+    if (!v || v->hasAttr("pia.fill") || holdsSlices(v.getType()))
+      return {};
     Value src = castSource(view);
-    if (!src) return {};
+    if (!src)
+      return {};
     Value bytes = rootBuffer(src);
-    if (bytes.getDefiningOp<ViewOp>()) return {};
+    if (bytes.getDefiningOp<ViewOp>())
+      return {};
     // Integers are wide bit-vectors in the solver, so sizes come from the
     // Pia types: bytes are 8-bit integers.
     auto bytesOf = [](Type t) -> unsigned {
-      if (auto i = mlir::dyn_cast<IntType>(t)) return i.getStorageWidth() / 8;
-      if (auto f = mlir::dyn_cast<mlir::FloatType>(t)) return f.getWidth() / 8;
+      if (auto i = mlir::dyn_cast<IntType>(t))
+        return i.getStorageWidth() / 8;
+      if (auto f = mlir::dyn_cast<mlir::FloatType>(t))
+        return f.getWidth() / 8;
       return 0;
     };
     Type from;
-    if (auto s = mlir::dyn_cast<SliceType>(bytes.getType())) from = s.getElementType();
-    else if (auto a = mlir::dyn_cast<ArrayType>(bytes.getType())) from = a.getElementType();
-    if (!from || !mlir::isa<IntType>(from) || bytesOf(from) != 1) return {};
+    if (auto s = mlir::dyn_cast<SliceType>(bytes.getType()))
+      from = s.getElementType();
+    else if (auto a = mlir::dyn_cast<ArrayType>(bytes.getType()))
+      from = a.getElementType();
+    if (!from || !mlir::isa<IntType>(from) || bytesOf(from) != 1)
+      return {};
     Type elem = mlir::cast<SliceType>(v.getType()).getElementType();
     unsigned size = bytesOf(elem);
     if (elem == from || (size != 1 && size != 2 && size != 4 && size != 8))
       return {};
-    auto k = std::make_pair(bytes.getAsOpaquePointer(), elem.getAsOpaquePointer());
+    auto k =
+        std::make_pair(bytes.getAsOpaquePointer(), elem.getAsOpaquePointer());
     auto it = faceKeyOf_.find(k);
-    if (it != faceKeyOf_.end()) return it->second;
+    if (it != faceKeyOf_.end())
+      return it->second;
     OpBuilder ob(ctx_);
     ob.setInsertionPointToEnd(&faceKeys_);
 #if LLVM_VERSION_MAJOR >= 21
-    Value key = mlir::UnrealizedConversionCastOp::create(
-                    ob, view.getLoc(), mlir::TypeRange{v.getType()},
-                    mlir::ValueRange{})
-                    .getResult(0);
+    Value key =
+        mlir::UnrealizedConversionCastOp::create(
+            ob, view.getLoc(), mlir::TypeRange{v.getType()}, mlir::ValueRange{})
+            .getResult(0);
 #else
-    Value key = ob.create<mlir::UnrealizedConversionCastOp>(
-                      view.getLoc(), mlir::TypeRange{v.getType()},
-                      mlir::ValueRange{})
-                    .getResult(0);
+    Value key =
+        ob.create<mlir::UnrealizedConversionCastOp>(
+              view.getLoc(), mlir::TypeRange{v.getType()}, mlir::ValueRange{})
+            .getResult(0);
 #endif
     faceKeyOf_[k] = key;
     faces_[key] = {bytes, size};
@@ -1720,7 +1732,8 @@ public:
   // face a cast view reads.
   Value rootOf(Value buffer) {
     Value r = rootBuffer(buffer);
-    if (Value key = faceKey(r)) return key;
+    if (Value key = faceKey(r))
+      return key;
     return r;
   }
 
@@ -1736,20 +1749,23 @@ public:
   // a whole number of elements apart and never overlap in part.
   Value alignOf(Value bytes) {
     Value &a = align_[bytes];
-    if (!a) a = declare(bvType(), "", false);
+    if (!a)
+      a = declare(bvType(), "", false);
     return a;
   }
 
   // `at`, rounded down to an element of a face of `size`-byte elements.
   Value faceElementAt(Value bytes, unsigned size, Value at) {
-    if (size == 1) return at;
+    if (size == 1)
+      return at;
     Value mis = bvBin("and", bvBin("add", alignOf(bytes), at), bv(size - 1));
     return bvBin("sub", at, mis);
   }
 
   void forgetCell(Value root, Value at) {
     Value arr = arrays_.lookup(root);
-    if (!arr) return;
+    if (!arr)
+      return;
     auto t = mlir::cast<mlir::smt::ArrayType>(arr.getType());
     arrays_[root] = create<mlir::smt::ArrayStoreOp>(
         t, arr, at, declare(t.getRangeType(), "", false));
@@ -1763,7 +1779,8 @@ public:
       for (unsigned j = 0; j < size; ++j)
         forgetCell(bytes, bvBin("add", at, bv(j)));
     for (Value key : facesOfBytes_.lookup(bytes)) {
-      if (key == written || !arrays_.count(key)) continue;
+      if (key == written || !arrays_.count(key))
+        continue;
       unsigned k = faces_[key].size;
       Value first = faceElementAt(bytes, k, at);
       for (unsigned j = 0; j * k < size || j == 0; ++j)
@@ -1777,7 +1794,8 @@ public:
     if (written != bytes && arrays_.count(bytes))
       arrays_[bytes] = writtenThrough(arrays_[bytes], lo, n);
     for (Value key : facesOfBytes_.lookup(bytes)) {
-      if (key == written || !arrays_.count(key)) continue;
+      if (key == written || !arrays_.count(key))
+        continue;
       unsigned k = faces_[key].size;
       arrays_[key] = writtenThrough(arrays_[key], bvBin("sub", lo, bv(k - 1)),
                                     bvBin("add", n, bv(k - 1)));
@@ -1787,10 +1805,12 @@ public:
   // `root` changed in a way that does not say where: a byte buffer's faces,
   // or a face's bytes and sibling faces, are unknown.
   void forgetFacesOf(Value root) {
-    if (forgettingFaces_) return;
+    if (forgettingFaces_)
+      return;
     forgettingFaces_ = true;
     Value bytes = root;
-    if (auto it = faces_.find(root); it != faces_.end()) bytes = it->second.bytes;
+    if (auto it = faces_.find(root); it != faces_.end())
+      bytes = it->second.bytes;
     if (bytes != root && arrays_.count(bytes))
       arrays_[bytes] = declare(arrays_[bytes].getType(), "", false);
     for (Value key : facesOfBytes_.lookup(bytes))
@@ -1871,8 +1891,8 @@ public:
       tests.assign(callee.getNumArguments(), false);
       if (!callee.isExternal())
         callee.walk([&](MovedOp m) {
-          if (auto a = mlir::dyn_cast<mlir::BlockArgument>(
-                  rootOf(m.getBuffer()));
+          if (auto a =
+                  mlir::dyn_cast<mlir::BlockArgument>(rootOf(m.getBuffer()));
               a && a.getOwner() == &callee.getBody().front())
             tests[a.getArgNumber()] = true;
         });
@@ -2654,7 +2674,8 @@ public:
         preciseWrite_ = faced;
         setArray(root, stored);
         preciseWrite_ = false;
-        if (faced) forgetOverlap(bytes, root, at, size);
+        if (faced)
+          forgetOverlap(bytes, root, at, size);
       }
       return true;
     }
@@ -3069,7 +3090,8 @@ public:
   Value elementIndex(Value buffer, Value i, llvm::DenseMap<Value, Value> &views) {
     if (!i) return Value();
     bool faced = faceKey(buffer) != Value();
-    if (!faced && !buffer.getDefiningOp<SliceOp>()) return i;
+    if (!faced && !buffer.getDefiningOp<SliceOp>())
+      return i;
     Value off = views.lookup(buffer);
     if (!off) off = views_.lookup(buffer);
     if (!off) return Value();
@@ -3183,11 +3205,12 @@ public:
     Type elem = mlir::cast<mlir::smt::ArrayType>(root.getType()).getRangeType();
     assertTerm(forallIndex([&](Value i) {
       Value inside = andOf(cmp(P::sge, i, bv(0)), cmp(P::slt, i, len));
-      Value same = eq(create<mlir::smt::ArraySelectOp>(elem, v, i),
-                      create<mlir::smt::ArraySelectOp>(
-                          elem, root,
-                          bvBin("add", off,
-                                stride == 1 ? i : bvBin("mul", i, bv(stride)))));
+      Value same =
+          eq(create<mlir::smt::ArraySelectOp>(elem, v, i),
+             create<mlir::smt::ArraySelectOp>(
+                 elem, root,
+                 bvBin("add", off,
+                       stride == 1 ? i : bvBin("mul", i, bv(stride)))));
       return implies(inside, same);
     }));
     viewArrays_.push_back({block, root, off, len, v, viewCall_, spec, stride});
@@ -4054,7 +4077,8 @@ public:
           continue;
         }
         // A view of a buffer has no contents of its own to hold.
-        if (rootOf(operand) != operand) return false;
+        if (rootOf(operand) != operand)
+          return false;
         Value arr = arrays.lookup(operand), len = lengths.lookup(operand);
         if (!arr || !len) return false;
         args.push_back(arr);
@@ -4312,19 +4336,21 @@ public:
         const Face &f = faces_[key];
         Value src = castSource(v.getResult());
         Value off = elementIndex(src, bv(0), views);
-        if (!off) return false;
-        if (!arrays.count(key)) arrays[key] = declare(sort, "", false);
+        if (!off)
+          return false;
+        if (!arrays.count(key))
+          arrays[key] = declare(sort, "", false);
         views[v.getResult()] = off;
         Value got = declare(bvType(), "", false);
         assertTerm(orOf(eq(got, in[1]), eq(got, bv(0))));
         lengths[v.getResult()] = got;
         if (f.size > 1)
-          assertTerm(implies(
-              notOf(eq(got, bv(0))),
-              eq(bvBin("and", bvBin("add", alignOf(f.bytes), off),
-                       bv(f.size - 1)),
-                 bv(0))));
-        out.push_back(bv(0));  // a placeholder: buffers are not terms
+          assertTerm(
+              implies(notOf(eq(got, bv(0))),
+                      eq(bvBin("and", bvBin("add", alignOf(f.bytes), off),
+                               bv(f.size - 1)),
+                         bv(0))));
+        out.push_back(bv(0)); // a placeholder: buffers are not terms
         return true;
       }
       arrays[v.getResult()] = declare(sort, "", false);
@@ -4766,7 +4792,8 @@ public:
         out.insert(rootOf(cp.getDst()));
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
         for (unsigned i = 0; i < call.getNumOperands(); ++i)
-          if (callWrites(call, i)) out.insert(rootOf(call.getOperand(i)));
+          if (callWrites(call, i))
+            out.insert(rootOf(call.getOperand(i)));
       // A collective in a loop of a spread's body lets the other
       // iterations' writes in (ADR 0086), so the loop changes the buffer.
       if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
@@ -4776,9 +4803,11 @@ public:
     // A write to bytes or through a face writes the others too (ADR 0130).
     for (Value b : llvm::SmallVector<Value>(out.begin(), out.end())) {
       Value bytes = b;
-      if (auto f = faces_.find(b); f != faces_.end()) bytes = f->second.bytes;
+      if (auto f = faces_.find(b); f != faces_.end())
+        bytes = f->second.bytes;
       out.insert(bytes);
-      for (Value key : facesOfBytes_.lookup(bytes)) out.insert(key);
+      for (Value key : facesOfBytes_.lookup(bytes))
+        out.insert(key);
     }
     llvm::SmallVector<Value> tracked;
     for (Value b : out)
@@ -5739,13 +5768,15 @@ public:
         if (auto f = faces_.find(root); f != faces_.end()) {
           bytes = f->second.bytes;
           unsigned k = f->second.size;
-          if (k > 1) len = bvBin("mul", len, bv(k));
+          if (k > 1)
+            len = bvBin("mul", len, bv(k));
         }
         bool faced = bytes != root || facesOfBytes_.count(root);
         preciseWrite_ = faced;
         setArray(root, writtenThrough(arrays_[root], off, len));
         preciseWrite_ = false;
-        if (faced) forgetOverlapRange(bytes, root, off, len);
+        if (faced)
+          forgetOverlapRange(bytes, root, off, len);
         if (innerLengths_.count(root))
           innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
       } else {
