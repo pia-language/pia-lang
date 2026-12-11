@@ -477,6 +477,15 @@ interface BtreePoolStore = sig
     requires s.slot.[j] = nl v (j * 64) 64
     requires low <= H && (forall (i in 0 .. low). s.slot.[i] = 64)
     ensures counted s H low v
+  (** The census after segment j, with no live node, is counted 65: reserved. *)
+  let lemma cnt_rsv : (r : region) -> (s0 : Pia.Mem.Pool.lease usize r) -> (H0 : usize) -> (low0 : usize) -> (v0 : [bool]) -> (s : Pia.Mem.Pool.lease usize r) -> (H : usize) -> (low : usize) -> (v : [bool]) -> (j : usize) -> unit
+    requires counted s0 H0 low0 v0 && len v = 536870912
+    requires H0 <= H && H <= H0 + 1 && H <= 8388608 && H <= len s.slot && j < H && (H = H0 + 1 ==> j = H0)
+    requires forall (e in 0 .. len v). e / 64 = j || v.[e] = v0.[e]
+    requires forall (i in 0 .. H). i = j || s.slot.[i] = s0.slot.[i]
+    requires s.slot.[j] = 65 && nl v (j * 64) 64 = 0
+    requires low <= H && (forall (i in 0 .. low). s.slot.[i] = 64)
+    ensures counted s H low v
   (** Segment j's nodes are not live after its flags were all cleared. *)
   let lemma seg_none : (v : [bool]) -> (j : usize) -> unit
     requires len v = 536870912 && j < 8388608
@@ -514,6 +523,11 @@ interface BtreePoolStore = sig
     ensures low <= result && result <= H
     ensures forall (i in 0 .. result). s.slot.[i] = 64
     ensures result < H ==> s.slot.[result] <> 64
+  (** The lowest hole from low, a segment counted none, or H when there is none. *)
+  let hole : (r : region) -> (s : borrowed Pia.Mem.Pool.lease usize r) -> (H : usize) -> (low : usize) -> usize
+    requires low <= H && H <= len s.slot
+    ensures low <= result && result <= H
+    ensures result < H ==> s.slot.[result] = 0
   (** The first node of present segment j that is not live, when its count c is below 64. *)
   let first_dead : (r : region) -> (live : borrowed Pia.Mem.Cells.cells bool r) -> (j : usize) -> (c : usize) -> usize
     requires Pia.Mem.Cells.coupled live && Pia.Mem.Cells.present live j && j < 8388608 && c < 64 && c = nl live.v (j * 64) 64
@@ -1161,6 +1175,27 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok j -> taken (old lf.segn.slot) (old lf.held) lf.segn.slot j | Err _ -> true)
     ensures old (rooms lf.segn.slot lf.held) >= 1 ==> (match result with | Ok j -> j < old lf.held && old (lf.segn.slot.[j]) <> 0 | Err _ -> false)
     ensures (match result with | Ok j -> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> true)
+  (** Reserves a segment of the leaf pool: makes the lowest hole from low, or else the next segment, present in every leaf store with no live node, counted 65, so that 64 allocations to come need no allocator. On OutOfMemory the pool is as it was but for its census's room. *)
+  let rsv_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (tk : inout mutable tags) -> (tv : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result unit Pia.Mem.Alloc.oom
+    requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf 8388608
+    ensures books_leaf lf tk tv tu tz tb km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+    ensures moves (old (blocks km)) (blocks km) (old tk.tg) tk.tg 1 3
+    ensures moves (old (blocks vm)) (blocks vm) (old tv.tg) tv.tg 1 1
+    ensures moves (old (blocks um)) (blocks um) (old tu.tg) tu.tg 1 1
+    ensures moves (old (blocks zm)) (blocks zm) (old tz.tg) tz.tg 1 2
+    ensures moves (old (blocks bm)) (blocks bm) (old tb.tg) tb.tg 1 3
+    ensures lf.low = old lf.low && old lf.held <= lf.held
+    ensures forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])
+    ensures forall (e in 0 .. len lf.vals.v). old (lf.llive.v.[e / 8]) ==> lf.vals.v.[e] = old (lf.vals.v.[e])
+    ensures forall (e in 0 .. len lf.cnt.v). old (lf.llive.v.[e]) ==> lf.cnt.v.[e] = old (lf.cnt.v.[e])
+    ensures forall (e in 0 .. len lf.lpar.v). old (lf.llive.v.[e]) ==> lf.lpar.v.[e] = old (lf.lpar.v.[e])
+    ensures forall (e in 0 .. len lf.keys.v). old (lf.llive.v.[e / 8]) ==> lf.keys.v.[e] = old (lf.keys.v.[e])
+    ensures forall (e in 0 .. len lf.llo.v). old (lf.llive.v.[e]) ==> lf.llo.v.[e] = old (lf.llo.v.[e])
+    ensures forall (e in 0 .. len lf.lhi.v). old (lf.llive.v.[e]) ==> lf.lhi.v.[e] = old (lf.lhi.v.[e])
+    ensures forall (e in 0 .. len lf.llop.v). old (lf.llive.v.[e]) ==> lf.llop.v.[e] = old (lf.llop.v.[e])
+    ensures forall (e in 0 .. len lf.lhop.v). old (lf.llive.v.[e]) ==> lf.lhop.v.[e] = old (lf.lhop.v.[e])
+    ensures cens_leaf lf 8388608
+    ensures (match result with | Ok () -> rooms lf.segn.slot lf.held >= old (rooms lf.segn.slot lf.held) + 64 | Err _ -> true)
   (** Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
   let mark_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (spec tk : tags) -> (spec tv : tags) -> (spec tu : tags) -> (spec tz : tags) -> (spec tb : tags) -> (km : borrowed ka) -> (vm : borrowed va) -> (um : borrowed ua) -> (zm : borrowed za) -> (bm : borrowed ba) -> (j : usize) -> u32
     requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
@@ -1228,6 +1263,27 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok j -> taken (old nd.segn.slot) (old nd.held) nd.segn.slot j | Err _ -> true)
     ensures old (rooms nd.segn.slot nd.held) >= 1 ==> (match result with | Ok j -> j < old nd.held && old (nd.segn.slot.[j]) <> 0 | Err _ -> false)
     ensures (match result with | Ok j -> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j | Err _ -> true)
+  (** Reserves a segment of the inner pool: makes the lowest hole from low, or else the next segment, present in every inner store with no live node, counted 65, so that 64 allocations to come need no allocator. On OutOfMemory the pool is as it was but for its census's room. *)
+  let rsv_inner : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (nd : inout mutable inners k r) -> (tk : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result unit Pia.Mem.Alloc.oom
+    requires books_inner nd tk tu tz tb km um zm bm && cens_inner nd 8388608
+    ensures books_inner nd tk tu tz tb km um zm bm && owner km = old (owner km) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+    ensures moves (old (blocks km)) (blocks km) (old tk.tg) tk.tg 4 6
+    ensures moves (old (blocks um)) (blocks um) (old tu.tg) tu.tg 2 3
+    ensures moves (old (blocks zm)) (blocks zm) (old tz.tg) tz.tg 3 5
+    ensures moves (old (blocks bm)) (blocks bm) (old tb.tg) tb.tg 4 6
+    ensures nd.low = old nd.low && old nd.held <= nd.held
+    ensures forall (e in 0 .. len nd.ilive.v). nd.ilive.v.[e] = old (nd.ilive.v.[e])
+    ensures forall (e in 0 .. len nd.kids.v). old (nd.ilive.v.[e / 8]) ==> nd.kids.v.[e] = old (nd.kids.v.[e])
+    ensures forall (e in 0 .. len nd.ipar.v). old (nd.ilive.v.[e]) ==> nd.ipar.v.[e] = old (nd.ipar.v.[e])
+    ensures forall (e in 0 .. len nd.deg.v). old (nd.ilive.v.[e]) ==> nd.deg.v.[e] = old (nd.deg.v.[e])
+    ensures forall (e in 0 .. len nd.ht.v). old (nd.ilive.v.[e]) ==> nd.ht.v.[e] = old (nd.ht.v.[e])
+    ensures forall (e in 0 .. len nd.seps.v). old (nd.ilive.v.[e / 8]) ==> nd.seps.v.[e] = old (nd.seps.v.[e])
+    ensures forall (e in 0 .. len nd.ilo.v). old (nd.ilive.v.[e]) ==> nd.ilo.v.[e] = old (nd.ilo.v.[e])
+    ensures forall (e in 0 .. len nd.ihi.v). old (nd.ilive.v.[e]) ==> nd.ihi.v.[e] = old (nd.ihi.v.[e])
+    ensures forall (e in 0 .. len nd.ilop.v). old (nd.ilive.v.[e]) ==> nd.ilop.v.[e] = old (nd.ilop.v.[e])
+    ensures forall (e in 0 .. len nd.ihop.v). old (nd.ilive.v.[e]) ==> nd.ihop.v.[e] = old (nd.ihop.v.[e])
+    ensures cens_inner nd 8388608
+    ensures (match result with | Ok () -> rooms nd.segn.slot nd.held >= old (rooms nd.segn.slot nd.held) + 64 | Err _ -> true)
   (** Marks the first free node of segment j live and counts it: the second half of alloc_inner. *)
   let mark_inner : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (nd : inout mutable inners k r) -> (spec tk : tags) -> (spec tu : tags) -> (spec tz : tags) -> (spec tb : tags) -> (km : borrowed ka) -> (um : borrowed ua) -> (zm : borrowed za) -> (bm : borrowed ba) -> (j : usize) -> u32
     requires books_inner nd tk tu tz tb km um zm bm && cens_inner nd j && j < nd.held && nd.low <= j && nd.segn.slot.[j] < 64 && (forall (i in 0 .. j). nd.segn.slot.[i] = 64) && Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j
@@ -1473,6 +1529,22 @@ interface BtreePoolStore = sig
     ensures nkept (old p.nd) p.nd && lsame (old p.lf) p.lf
     ensures iroom (old p) >= 1 ==> (match result with | Ok _ -> iroom p = iroom (old p) - 1 | Err _ -> false)
     ensures (match result with | Ok _ -> iroom p >= iroom (old p) - 1 | Err _ -> true)
+    ensures lroom p = lroom (old p)
+  (** Reserves a leaf segment: lroom grows by 64 at least, and no live node or its data changes. *)
+  let reserve_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result unit Pia.Mem.Alloc.oom
+    requires ok p km vm um zm bm
+    ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+    ensures forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = old (p.lf.llive.v.[e])
+    ensures lkept (old p.lf) p.lf && nsame (old p.nd) p.nd
+    ensures (match result with | Ok () -> lroom p >= lroom (old p) + 64 | Err _ -> true)
+    ensures iroom p = iroom (old p)
+  (** Reserves an inner segment: iroom grows by 64 at least, and no live node or its data changes. *)
+  let reserve_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result unit Pia.Mem.Alloc.oom
+    requires ok p km vm um zm bm
+    ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+    ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e])
+    ensures nkept (old p.nd) p.nd && lsame (old p.lf) p.lf
+    ensures (match result with | Ok () -> iroom p >= iroom (old p) + 64 | Err _ -> true)
     ensures lroom p = lroom (old p)
   (** Frees live inner node n; when its segment has no live node left, every inner store gives that segment back (ok_gone_inner). *)
   let release_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (n : u32) -> unit
@@ -2634,6 +2706,22 @@ let lemma cnt_upd (r : region) (s0 : Pia.Mem.Pool.lease usize r) (H0 : usize) (l
   live_upd v0 v H0 H j;
   cnt_mk s H low v
 
+(* The census after segment j, with no live node, is counted 65: reserved. *)
+let lemma cnt_rsv (r : region) (s0 : Pia.Mem.Pool.lease usize r) (H0 : usize) (low0 : usize) (v0 : [bool]) (s : Pia.Mem.Pool.lease usize r) (H : usize) (low : usize) (v : [bool]) (j : usize) : unit
+  requires counted s0 H0 low0 v0 && len v = 536870912
+  requires H0 <= H && H <= H0 + 1 && H <= 8388608 && H <= len s.slot && j < H && (H = H0 + 1 ==> j = H0)
+  requires forall (e in 0 .. len v). e / 64 = j || v.[e] = v0.[e]
+  requires forall (i in 0 .. H). i = j || s.slot.[i] = s0.slot.[i]
+  requires s.slot.[j] = 65 && nl v (j * 64) 64 = 0
+  requires low <= H && (forall (i in 0 .. low). s.slot.[i] = 64)
+  ensures counted s H low v
+= cnt_get s0 H0 low0 v0;
+  segok_frame s v0 v H j;
+  segok_rsv v j;
+  counts_upd s0 s v0 v H0 H j;
+  live_upd v0 v H0 H j;
+  cnt_mk s H low v
+
 (* Segment j's nodes are not live after its flags were all cleared. *)
 let lemma seg_none (v : [bool]) (j : usize) : unit
   requires len v = 536870912 && j < 8388608
@@ -2695,6 +2783,18 @@ let pick (r : region) (s : borrowed Pia.Mem.Pool.lease usize r) (H : usize) (low
   while i < H && s.slot.[i] = 64
     invariant low <= i && i <= H
     invariant forall (q in 0 .. i). s.slot.[q] = 64
+    decreases H - i
+  do i <- i + 1 done;
+  i
+
+(* The lowest hole from low, a segment counted none, or H when there is none. *)
+let hole (r : region) (s : borrowed Pia.Mem.Pool.lease usize r) (H : usize) (low : usize) : usize
+  requires low <= H && H <= len s.slot
+  ensures low <= result && result <= H
+  ensures result < H ==> s.slot.[result] = 0
+= let i : mutable usize = low in
+  while i < H && s.slot.[i] <> 0
+    invariant low <= i && i <= H
     decreases H - i
   do i <- i + 1 done;
   i
@@ -3895,6 +3995,65 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
         taken_mk (old lf.segn.slot) (old lf.held) lf.segn.slot j;
         Ok j)))
 
+(* Reserves a segment of the leaf pool: makes the lowest hole from low, or else the next segment, present in every leaf store with no live node, counted 65, so that 64 allocations to come need no allocator. On OutOfMemory the pool is as it was but for its census's room. *)
+let rsv_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (lf : inout mutable leaves k v r) (tk : inout mutable tags) (tv : inout mutable tags) (tu : inout mutable tags) (tz : inout mutable tags) (tb : inout mutable tags) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result unit Pia.Mem.Alloc.oom
+  requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf 8388608
+  ensures books_leaf lf tk tv tu tz tb km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+  ensures moves (old (blocks km)) (blocks km) (old tk.tg) tk.tg 1 3
+  ensures moves (old (blocks vm)) (blocks vm) (old tv.tg) tv.tg 1 1
+  ensures moves (old (blocks um)) (blocks um) (old tu.tg) tu.tg 1 1
+  ensures moves (old (blocks zm)) (blocks zm) (old tz.tg) tz.tg 1 2
+  ensures moves (old (blocks bm)) (blocks bm) (old tb.tg) tb.tg 1 3
+  ensures lf.low = old lf.low && old lf.held <= lf.held
+  ensures forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])
+  ensures forall (e in 0 .. len lf.vals.v). old (lf.llive.v.[e / 8]) ==> lf.vals.v.[e] = old (lf.vals.v.[e])
+  ensures forall (e in 0 .. len lf.cnt.v). old (lf.llive.v.[e]) ==> lf.cnt.v.[e] = old (lf.cnt.v.[e])
+  ensures forall (e in 0 .. len lf.lpar.v). old (lf.llive.v.[e]) ==> lf.lpar.v.[e] = old (lf.lpar.v.[e])
+  ensures forall (e in 0 .. len lf.keys.v). old (lf.llive.v.[e / 8]) ==> lf.keys.v.[e] = old (lf.keys.v.[e])
+  ensures forall (e in 0 .. len lf.llo.v). old (lf.llive.v.[e]) ==> lf.llo.v.[e] = old (lf.llo.v.[e])
+  ensures forall (e in 0 .. len lf.lhi.v). old (lf.llive.v.[e]) ==> lf.lhi.v.[e] = old (lf.lhi.v.[e])
+  ensures forall (e in 0 .. len lf.llop.v). old (lf.llive.v.[e]) ==> lf.llop.v.[e] = old (lf.llop.v.[e])
+  ensures forall (e in 0 .. len lf.lhop.v). old (lf.llive.v.[e]) ==> lf.lhop.v.[e] = old (lf.lhop.v.[e])
+  ensures cens_leaf lf 8388608
+  ensures (match result with | Ok () -> rooms lf.segn.slot lf.held >= old (rooms lf.segn.slot lf.held) + 64 | Err _ -> true)
+=   moves_here (blocks km) tk.tg 1 3;
+  moves_here (blocks vm) tv.tg 1 1;
+  moves_here (blocks um) tu.tg 1 1;
+  moves_here (blocks zm) tz.tg 1 2;
+  moves_here (blocks bm) tb.tg 1 3;
+  cnt_low lf.segn lf.held lf.low lf.llive.v;
+  let h0 = lf.held in
+  let j = hole lf.segn lf.held lf.low in
+  lfol_at lf 8388608 j;
+  if j = lf.held && j >= 8388608 then Err Pia.Mem.Alloc.OutOfMemory else (
+  (if j < lf.held then cnt_at lf.segn lf.held lf.low lf.llive.v j else cnt_above lf.segn lf.held lf.low lf.llive.v j);
+  match grow_L_C lf.segn lf.cnt zm tz 2 1 1 2 j (old (blocks zm)) (old tz.tg) with
+  | Err e ->
+    (cnt_ext (old lf.segn) lf.segn lf.held lf.low lf.llive.v;
+     lfol_set (old lf) 8388608 lf 8388608 j;
+     Err e)
+  | Ok () ->
+    set_l lf.segn j 0;
+    (if j = lf.held then lf.held <- j + 1 else ());
+    seg_zero lf.llive.v j;
+    match fill_leaf lf tk tv tu tz tb km vm um zm bm j (old (blocks km)) (old tk.tg) (old (blocks vm)) (old tv.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg) with
+    | Err e -> (
+      clear_leaf lf tk tv tu tz tb km vm um zm bm j (old (blocks km)) (old tk.tg) (old (blocks vm)) (old tv.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg);
+      nl_same (old lf.llive.v) lf.llive.v (j * 64) 64;
+      cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
+      lfol_set (old lf) 8388608 lf 8388608 j;
+      Err e)
+    | Ok () -> (
+      wipe lf.llive bm tb.tg 3 j;
+      nl_same (old lf.llive.v) lf.llive.v (j * 64) 64;
+      set_l lf.segn j 65;
+      cnt_rsv (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
+      lfol_set (old lf) 8388608 lf 8388608 j;
+      (if j < h0 then rooms_pt (old lf.segn.slot) lf.segn.slot lf.held j
+       else (rooms_same (old lf.segn.slot) lf.segn.slot j; rooms_step lf.segn.slot j));
+      Ok ()))
+
+
 (* Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
 let mark_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (lf : inout mutable leaves k v r) (spec tk : tags) (spec tv : tags) (spec tu : tags) (spec tz : tags) (spec tb : tags) (km : borrowed ka) (vm : borrowed va) (um : borrowed ua) (zm : borrowed za) (bm : borrowed ba) (j : usize) : u32
   requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
@@ -4062,6 +4221,64 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
         assert (nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0) && (j < old nd.held ==> old (nd.segn.slot.[j]) <> 64 && old (nd.segn.slot.[j]) <= 65));
         taken_mk (old nd.segn.slot) (old nd.held) nd.segn.slot j;
         Ok j)))
+
+(* Reserves a segment of the inner pool: makes the lowest hole from low, or else the next segment, present in every inner store with no live node, counted 65, so that 64 allocations to come need no allocator. On OutOfMemory the pool is as it was but for its census's room. *)
+let rsv_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (nd : inout mutable inners k r) (tk : inout mutable tags) (tu : inout mutable tags) (tz : inout mutable tags) (tb : inout mutable tags) (km : inout mutable ka) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result unit Pia.Mem.Alloc.oom
+  requires books_inner nd tk tu tz tb km um zm bm && cens_inner nd 8388608
+  ensures books_inner nd tk tu tz tb km um zm bm && owner km = old (owner km) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+  ensures moves (old (blocks km)) (blocks km) (old tk.tg) tk.tg 4 6
+  ensures moves (old (blocks um)) (blocks um) (old tu.tg) tu.tg 2 3
+  ensures moves (old (blocks zm)) (blocks zm) (old tz.tg) tz.tg 3 5
+  ensures moves (old (blocks bm)) (blocks bm) (old tb.tg) tb.tg 4 6
+  ensures nd.low = old nd.low && old nd.held <= nd.held
+  ensures forall (e in 0 .. len nd.ilive.v). nd.ilive.v.[e] = old (nd.ilive.v.[e])
+  ensures forall (e in 0 .. len nd.kids.v). old (nd.ilive.v.[e / 8]) ==> nd.kids.v.[e] = old (nd.kids.v.[e])
+  ensures forall (e in 0 .. len nd.ipar.v). old (nd.ilive.v.[e]) ==> nd.ipar.v.[e] = old (nd.ipar.v.[e])
+  ensures forall (e in 0 .. len nd.deg.v). old (nd.ilive.v.[e]) ==> nd.deg.v.[e] = old (nd.deg.v.[e])
+  ensures forall (e in 0 .. len nd.ht.v). old (nd.ilive.v.[e]) ==> nd.ht.v.[e] = old (nd.ht.v.[e])
+  ensures forall (e in 0 .. len nd.seps.v). old (nd.ilive.v.[e / 8]) ==> nd.seps.v.[e] = old (nd.seps.v.[e])
+  ensures forall (e in 0 .. len nd.ilo.v). old (nd.ilive.v.[e]) ==> nd.ilo.v.[e] = old (nd.ilo.v.[e])
+  ensures forall (e in 0 .. len nd.ihi.v). old (nd.ilive.v.[e]) ==> nd.ihi.v.[e] = old (nd.ihi.v.[e])
+  ensures forall (e in 0 .. len nd.ilop.v). old (nd.ilive.v.[e]) ==> nd.ilop.v.[e] = old (nd.ilop.v.[e])
+  ensures forall (e in 0 .. len nd.ihop.v). old (nd.ilive.v.[e]) ==> nd.ihop.v.[e] = old (nd.ihop.v.[e])
+  ensures cens_inner nd 8388608
+  ensures (match result with | Ok () -> rooms nd.segn.slot nd.held >= old (rooms nd.segn.slot nd.held) + 64 | Err _ -> true)
+=   moves_here (blocks km) tk.tg 4 6;
+  moves_here (blocks um) tu.tg 2 3;
+  moves_here (blocks zm) tz.tg 3 5;
+  moves_here (blocks bm) tb.tg 4 6;
+  cnt_low nd.segn nd.held nd.low nd.ilive.v;
+  let h0 = nd.held in
+  let j = hole nd.segn nd.held nd.low in
+  nfol_at nd 8388608 j;
+  if j = nd.held && j >= 8388608 then Err Pia.Mem.Alloc.OutOfMemory else (
+  (if j < nd.held then cnt_at nd.segn nd.held nd.low nd.ilive.v j else cnt_above nd.segn nd.held nd.low nd.ilive.v j);
+  match grow_L_CC nd.segn nd.deg nd.ht zm tz 5 3 4 3 5 j (old (blocks zm)) (old tz.tg) with
+  | Err e ->
+    (cnt_ext (old nd.segn) nd.segn nd.held nd.low nd.ilive.v;
+     nfol_set (old nd) 8388608 nd 8388608 j;
+     Err e)
+  | Ok () ->
+    set_l nd.segn j 0;
+    (if j = nd.held then nd.held <- j + 1 else ());
+    seg_zero nd.ilive.v j;
+    match fill_inner nd tk tu tz tb km um zm bm j (old (blocks km)) (old tk.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg) with
+    | Err e -> (
+      clear_inner nd tk tu tz tb km um zm bm j (old (blocks km)) (old tk.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg);
+      nl_same (old nd.ilive.v) nd.ilive.v (j * 64) 64;
+      cnt_upd (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
+      nfol_set (old nd) 8388608 nd 8388608 j;
+      Err e)
+    | Ok () -> (
+      wipe nd.ilive bm tb.tg 6 j;
+      nl_same (old nd.ilive.v) nd.ilive.v (j * 64) 64;
+      set_l nd.segn j 65;
+      cnt_rsv (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
+      nfol_set (old nd) 8388608 nd 8388608 j;
+      (if j < h0 then rooms_pt (old nd.segn.slot) nd.segn.slot nd.held j
+       else (rooms_same (old nd.segn.slot) nd.segn.slot j; rooms_step nd.segn.slot j));
+      Ok ()))
+
 
 (* Marks the first free node of segment j live and counts it: the second half of alloc_inner. *)
 let mark_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (nd : inout mutable inners k r) (spec tk : tags) (spec tu : tags) (spec tz : tags) (spec tb : tags) (km : borrowed ka) (um : borrowed ua) (zm : borrowed za) (bm : borrowed ba) (j : usize) : u32
@@ -4533,6 +4750,65 @@ let alloc_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k
       let n = mark_inner p.nd p.tk p.tu p.tz p.tb km um zm bm j in
       rooms_take (old p.nd.segn.slot) p.nd.segn.slot (old p.nd.held) p.nd.held j;
       Ok n) in
+  Pia.Mem.Rows.owned_ready p.nd.seps km;
+  Pia.Mem.Rows.owned_ready p.nd.kids um;
+  Pia.Mem.Cells.owned_ready p.nd.deg zm;
+  Pia.Mem.Cells.owned_ready p.nd.ilive bm;
+  keep_r p.lf.keys (old km) km (old p.tk.tg) p.tk.tg 1 4 6;
+  keep_c p.lf.llo (old km) km (old p.tk.tg) p.tk.tg 2 4 6;
+  keep_c p.lf.lhi (old km) km (old p.tk.tg) p.tk.tg 3 4 6;
+  keep_c p.lf.lpar (old um) um (old p.tu.tg) p.tu.tg 1 2 3;
+  keep_c p.lf.cnt (old zm) zm (old p.tz.tg) p.tz.tg 1 3 5;
+  keep_l p.lf.segn (old zm) zm (old p.tz.tg) p.tz.tg 2 3 5;
+  keep_c p.lf.llop (old bm) bm (old p.tb.tg) p.tb.tg 1 4 6;
+  keep_c p.lf.lhop (old bm) bm (old p.tb.tg) p.tb.tg 2 4 6;
+  keep_c p.lf.llive (old bm) bm (old p.tb.tg) p.tb.tg 3 4 6;
+  ok_close p km vm um zm bm;
+  nkept_mk (old p.nd) p.nd;
+  lsame_mk (old p.lf) p.lf;
+  res
+
+(* Reserves a leaf segment: lroom grows by 64 at least, and no live node or its data changes. *)
+let reserve_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result unit Pia.Mem.Alloc.oom
+  requires ok p km vm um zm bm
+  ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+  ensures forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = old (p.lf.llive.v.[e])
+  ensures lkept (old p.lf) p.lf && nsame (old p.nd) p.nd
+  ensures (match result with | Ok () -> lroom p >= lroom (old p) + 64 | Err _ -> true)
+  ensures iroom p = iroom (old p)
+= ok_open p km vm um zm bm;
+  let res = rsv_leaf p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm in
+  Pia.Mem.Rows.owned_ready p.lf.keys km;
+  Pia.Mem.Rows.owned_ready p.lf.vals vm;
+  Pia.Mem.Cells.owned_ready p.lf.lpar um;
+  Pia.Mem.Cells.owned_ready p.lf.cnt zm;
+  Pia.Mem.Cells.owned_ready p.lf.llive bm;
+  keep_r p.nd.seps (old km) km (old p.tk.tg) p.tk.tg 4 1 3;
+  keep_c p.nd.ilo (old km) km (old p.tk.tg) p.tk.tg 5 1 3;
+  keep_c p.nd.ihi (old km) km (old p.tk.tg) p.tk.tg 6 1 3;
+  keep_r p.nd.kids (old um) um (old p.tu.tg) p.tu.tg 2 1 1;
+  keep_c p.nd.ipar (old um) um (old p.tu.tg) p.tu.tg 3 1 1;
+  keep_c p.nd.deg (old zm) zm (old p.tz.tg) p.tz.tg 3 1 2;
+  keep_c p.nd.ht (old zm) zm (old p.tz.tg) p.tz.tg 4 1 2;
+  keep_l p.nd.segn (old zm) zm (old p.tz.tg) p.tz.tg 5 1 2;
+  keep_c p.nd.ilop (old bm) bm (old p.tb.tg) p.tb.tg 4 1 3;
+  keep_c p.nd.ihop (old bm) bm (old p.tb.tg) p.tb.tg 5 1 3;
+  keep_c p.nd.ilive (old bm) bm (old p.tb.tg) p.tb.tg 6 1 3;
+  ok_close p km vm um zm bm;
+  lkept_mk (old p.lf) p.lf;
+  nsame_mk (old p.nd) p.nd;
+  res
+
+(* Reserves an inner segment: iroom grows by 64 at least, and no live node or its data changes. *)
+let reserve_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result unit Pia.Mem.Alloc.oom
+  requires ok p km vm um zm bm
+  ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
+  ensures forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e])
+  ensures nkept (old p.nd) p.nd && lsame (old p.lf) p.lf
+  ensures (match result with | Ok () -> iroom p >= iroom (old p) + 64 | Err _ -> true)
+  ensures lroom p = lroom (old p)
+= ok_open p km vm um zm bm;
+  let res = rsv_inner p.nd p.tk p.tu p.tz p.tb km um zm bm in
   Pia.Mem.Rows.owned_ready p.nd.seps km;
   Pia.Mem.Rows.owned_ready p.nd.kids um;
   Pia.Mem.Cells.owned_ready p.nd.deg zm;
