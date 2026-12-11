@@ -1,0 +1,139 @@
+(* Pia.Mem.BtreeNodeSet (#1075), the keys-only ordered set, from its
+   interface alone, at u32 keys over the default heap's typed allocators:
+   its make, with_capacity and from_keys are proved here at this instance
+   (they make the zero views, then call the generic make_on), and a set
+   holds what was inserted and loses what was erased.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OptRows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Btree.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeSplit.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeRebalance.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInner.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeErase.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeWalk.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodes.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodePair.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRebalance.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInner.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeErase.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeWalk.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeMap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Never.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeSet.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeRebalance.Rebalances
+import Pia.Mem.BtreeInner.Inners
+import Pia.Mem.BtreeErase.Erases
+import Pia.Mem.BtreeWalk.Walks
+import Pia.Mem.BtreeRange.Ranges
+import Pia.Mem.BtreeNodes.BtreeNodeKernels
+import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
+import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
+import Pia.Mem.BtreeNodeRebalance.BtreeNodeRebalances
+import Pia.Mem.BtreeNodeInner.BtreeNodeInners
+import Pia.Mem.BtreeNodeErase.BtreeNodeErases
+import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
+import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
+import Pia.Mem.BtreeNodeMap.BtreeNodeMaps
+import Pia.Mem.Never.Nevers
+import Pia.Mem.BtreeNodeSet.BtreeNodeSets
+
+(* insert a; insert b; erase a: the set holds b and not a. *)
+let life (r : region) (km : moved Pia.Mem.Heap.typed u32 r) (um : moved Pia.Mem.Heap.typed u32 r) (zm : moved Pia.Mem.Heap.typed usize r) (bm : moved Pia.Mem.Heap.typed bool r) : bool
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready zm && Pia.Mem.Heap.ready bm
+= let a : u32 = 10 in
+  let b : u32 = 20 in
+  assert (Pia.Mem.Map.equiv b a = false);
+  match Pia.Mem.BtreeNodeSet.make<k = u32> km um zm bm with
+  | Err _ -> false
+  | Ok s0 -> (
+    let s : mutable Pia.Mem.BtreeNodeSet.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) r = s0 in
+    let ok = (match Pia.Mem.BtreeNodeSet.insert s a with
+              | Err _ -> false
+              | Ok _ -> (
+                match Pia.Mem.BtreeNodeSet.insert s b with
+                | Err _ -> false
+                | Ok _ -> (
+                  let had = Pia.Mem.BtreeNodeSet.erase s a in
+                  assert had;
+                  assert (Pia.Mem.BtreeNodeSet.contains s b && Pia.Mem.BtreeNodeSet.contains s a = false);
+                  true))) in
+    Pia.Mem.BtreeNodeSet.free s;
+    ok)
+
+(* with_capacity 2, then two inserts that cannot fail. *)
+let roomy (r : region) (km : moved Pia.Mem.Heap.typed u32 r) (um : moved Pia.Mem.Heap.typed u32 r) (zm : moved Pia.Mem.Heap.typed usize r) (bm : moved Pia.Mem.Heap.typed bool r) : bool
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready zm && Pia.Mem.Heap.ready bm
+= let a : u32 = 10 in
+  let b : u32 = 20 in
+  match Pia.Mem.BtreeNodeSet.with_capacity<k = u32> km um zm bm 2 with
+  | Err _ -> false
+  | Ok s0 -> (
+    let s : mutable Pia.Mem.BtreeNodeSet.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) r = s0 in
+    (match Pia.Mem.BtreeNodeSet.insert s a with
+     | Ok _ -> ()
+     | Err _ -> assert false);
+    (match Pia.Mem.BtreeNodeSet.insert s b with
+     | Ok _ -> ()
+     | Err _ -> assert false);
+    Pia.Mem.BtreeNodeSet.free s;
+    true)
+
+(* from_keys holds every key it was given; extend makes the union. *)
+let keys (r : region) (xs : [u32]) (km : moved Pia.Mem.Heap.typed u32 r) (um : moved Pia.Mem.Heap.typed u32 r) (zm : moved Pia.Mem.Heap.typed usize r) (bm : moved Pia.Mem.Heap.typed bool r) (src : borrowed Pia.Mem.BtreeNodeSet.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) r) : bool
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready zm && Pia.Mem.Heap.ready bm
+  requires Pia.Mem.BtreeNodeSet.valid src && len xs >= 1
+= match Pia.Mem.BtreeNodeSet.from_keys<k = u32> km um zm bm xs with
+  | Err _ -> false
+  | Ok s0 -> (
+    let s : mutable Pia.Mem.BtreeNodeSet.btree_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) r = s0 in
+    assert (Pia.Mem.BtreeNodeSet.holds s xs.[0]);
+    let ok = (match Pia.Mem.BtreeNodeSet.extend s src with
+              | Ok () -> (assert (Pia.Mem.BtreeNodeSet.holds s xs.[0]); true)
+              | Err _ -> false) in
+    Pia.Mem.BtreeNodeSet.free s;
+    ok)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)

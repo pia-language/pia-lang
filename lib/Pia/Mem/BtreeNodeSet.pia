@@ -68,6 +68,9 @@ interface BtreeNodeSets = sig
     ensures (match result with
              | Ok s -> valid s && Pia.Mem.BtreeNodeMap.has_vals s.m = false && s.m.len = 0 && (forall (z : k). holds s z = false)
              | Err _ -> true)
+  (** Ends the set's allocators. *)
+  let close_set_allocators : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (a : moved ka) -> (u : moved ua) -> (z : moved za) -> (c : moved ba) -> unit
+    requires ready a && ready u && ready z && ready c
   (** Gives every segment of the set back to its allocators, and ends them. *)
   let free : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (s : moved btree_set k ka ua za ba r) -> unit
     requires valid s
@@ -367,6 +370,10 @@ let make (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia
 = let spec zk : [k; 4294967296] = zeros in
   let spec zc : [k; 536870912] = zeros in
   make_on<k = k> km um zm bm zk zc
+
+(* Ends the set's allocators. *)
+let close_set_allocators (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (a : moved ka) (u : moved ua) (z : moved za) (c : moved ba) : unit
+= close a; close u; close z; close c
 
 (* Gives every segment of the set back to its allocators, and ends them. *)
 let free (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (s : moved btree_set k ka ua za ba r) : unit

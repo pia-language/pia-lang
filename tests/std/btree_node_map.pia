@@ -1,7 +1,9 @@
 (* Pia.Mem.BtreeNodeMap (#1075): the ordered map on the segmented node
    pools of Pia.Mem.BtreePools, staged beside Pia.Mem.BtreeMap until the
    map switches to it. Proved once for every key and value type and every
-   allocator, but make, which fills stores of the key and value types.
+   allocator, but make, with_capacity and from_entries, which only make the
+   zero views of the key and value types and call their generic forms
+   (make_with, with_capacity_on, from_entries_on).
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_node_map.goals
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
