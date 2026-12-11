@@ -885,6 +885,25 @@ interface BtreeNodeMaps = sig
     requires valid_core a && valid_core b && covered a b lo hi c has && cursor a c
     requires c < 4294967296 ==> less a.p.lf.keys.v.[c] hi = false
     ensures forall (z : k). holds a z && less z lo = false && less z hi ==> holds b z = has
+  (** Keys equivalent to one from lo up to hi are from lo up to hi too. *)
+  let lemma in_eqv : (k : type where Pia.Core.Order.Ord k) -> (x : k) -> (lo : k) -> (hi : k) -> unit
+    requires less x lo = false && less x hi
+    ensures forall (z : k). Pia.Mem.Map.equiv x z ==> less z lo = false && less z hi
+  (** Every key m holds, not below c's key and below the next key w's, is equivalent to c's: a step from c to w passes c's key alone. *)
+  let lemma between : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (c : usize) -> (w : usize) -> unit
+    requires valid_core m && cursor m c && c < 4294967296 && cursor m w
+    requires forall (t in 0 .. 4294967296). cursor m t && t < 4294967296 && less m.p.lf.keys.v.[c] m.p.lf.keys.v.[t] ==> w < 4294967296 && less m.p.lf.keys.v.[t] m.p.lf.keys.v.[w] = false
+    ensures forall (z : k). holds m z && less z m.p.lf.keys.v.[c] = false && (w < 4294967296 ==> less z m.p.lf.keys.v.[w]) ==> Pia.Mem.Map.equiv z m.p.lf.keys.v.[c]
+  (** No key m holds from lo on comes before c, a walk's start at the least such key. *)
+  let lemma none_before : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (lo : k) -> (c : usize) -> unit
+    requires valid_core m && c <= 4294967296
+    requires forall (t in 0 .. 4294967296). cursor m t && t < 4294967296 && less m.p.lf.keys.v.[t] lo = false ==> c < 4294967296 && less m.p.lf.keys.v.[t] m.p.lf.keys.v.[c] = false
+    ensures forall (z : k). holds m z && less z lo = false ==> c < 4294967296 && less z m.p.lf.keys.v.[c] = false
+  (** d holds x with y, the value m gives x's key at slot c: then d gives every key equivalent to x every value m gives it. *)
+  let lemma carried : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (d : btree_map k v ka va ua za ba r) -> (c : usize) -> (x : k) -> (y : v) -> unit
+    requires valid_core m && valid_core d && cursor m c && c < 4294967296 && x = m.p.lf.keys.v.[c]
+    requires holds_value m x y && holds_value d x y
+    ensures forall (z : k) (w : v). Pia.Mem.Map.equiv x z && holds_value m z w ==> holds_value d z w
   (** A walk step that spends one of the room keeps the rest, four to an insert. Plain numbers, so the walk's counting facts stay out of it. *)
   let lemma step_room : (aw : usize) -> (ac : usize) -> (h : int) -> unit
     requires 1 <= ac && aw <= ac - 1 && 4 * int ac <= h + 4
@@ -895,6 +914,9 @@ interface BtreeNodeMaps = sig
     ensures valid_core m && valid_core d
     ensures forall (z : k). holds m z = (holds (old m) z && (less z lo || less z hi = false))
     ensures forall (z : k). holds d z = (holds (old d) z || (holds (old m) z && less z lo = false && less z hi))
+    ensures forall (z : k) (w : v). holds m z ==> holds_value m z w = holds_value (old m) z w
+    ensures forall (z : k) (w : v). holds (old m) z && less z lo = false && less z hi && holds_value (old m) z w ==> holds_value d z w
+    ensures forall (z : k) (w : v). (holds (old m) z && less z lo = false && less z hi) = false ==> holds_value d z w = holds_value (old d) z w
     ensures has_vals m = old (has_vals m)
     ensures has_vals d = old (has_vals d)
   (** `splice m.[lo .. hi] d ?`: moves m's entries from lo up to hi into d, first making room in d for them. When there is no room to be had, it gives Err and neither map's keys have changed. *)
@@ -905,6 +927,11 @@ interface BtreeNodeMaps = sig
              | Ok -> (forall (z : k). holds m z = (holds (old m) z && (less z lo || less z hi = false)))
                        && (forall (z : k). holds d z = (holds (old d) z || (holds (old m) z && less z lo = false && less z hi)))
              | Err _ -> (forall (z : k). holds m z = holds (old m) z) && (forall (z : k). holds d z = holds (old d) z))
+    ensures forall (z : k) (w : v). holds m z ==> holds_value m z w = holds_value (old m) z w
+    ensures (match result with
+             | Ok -> (forall (z : k) (w : v). holds (old m) z && less z lo = false && less z hi && holds_value (old m) z w ==> holds_value d z w)
+                       && (forall (z : k) (w : v). (holds (old m) z && less z lo = false && less z hi) = false ==> holds_value d z w = holds_value (old d) z w)
+             | Err _ -> forall (z : k) (w : v). holds_value d z w = holds_value (old d) z w)
     ensures has_vals m = old (has_vals m)
     ensures has_vals d = old (has_vals d)
 end
@@ -2063,6 +2090,29 @@ let lemma covered_all (k : type where Pia.Core.Order.Ord k) (v : type) (ka : typ
   has_slot a.p.lf.keys.v a.p.lf.cnt.v a.p.lf.llive.v;
   assert (forall (z : k). holds a z && less z lo = false && less z hi ==> holds b z = has)
 
+(* Keys equivalent to one from lo up to hi are from lo up to hi too. *)
+let lemma in_eqv (k : type where Pia.Core.Order.Ord k) (x : k) (lo : k) (hi : k) : unit
+= ()
+
+(* Every key m holds, not below c's key and below the next key w's, is equivalent to c's: a step from c to w passes c's key alone. *)
+let lemma between (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (c : usize) (w : usize) : unit
+= holds_has m;
+  assert (forall (t in 0 .. 4294967296). m.p.lf.llive.v.[t / 8] && t % 8 < m.p.lf.cnt.v.[t / 8] ==> cursor m t);
+  has_slot m.p.lf.keys.v m.p.lf.cnt.v m.p.lf.llive.v
+
+(* No key m holds from lo on comes before c, a walk's start at the least such key. *)
+let lemma none_before (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (lo : k) (c : usize) : unit
+= holds_has m;
+  assert (forall (t in 0 .. 4294967296). m.p.lf.llive.v.[t / 8] && t % 8 < m.p.lf.cnt.v.[t / 8] ==> cursor m t);
+  has_slot m.p.lf.keys.v m.p.lf.cnt.v m.p.lf.llive.v
+
+(* d holds x with y, the value m gives x's key at slot c: then d gives every key equivalent to x every value m gives it. *)
+let lemma carried (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (d : btree_map k v ka va ua za ba r) (c : usize) (x : k) (y : v) : unit
+= valid_open m;
+  valid_open d;
+  Pia.Mem.BtreeWalk.uniq_all m.p.lf.keys.v m.p.lf.cnt.v m.p.lf.lpar.v m.p.lf.llo.v m.p.lf.llop.v m.p.lf.lhi.v m.p.lf.lhop.v m.p.lf.llive.v c;
+  with holds_value in with Pia.Mem.BtreeInsert.maps in assert (forall (z : k) (w : v). Pia.Mem.Map.equiv x z && holds_value m z w ==> holds_value d z w)
+
 (* A walk step that spends one of the room keeps the rest, four to an insert. Plain numbers, so the walk's counting facts stay out of it. *)
 let lemma step_room (aw : usize) (ac : usize) (h : int) : unit
 = ()
@@ -2074,6 +2124,7 @@ let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
   let c0 = start m lo hi in
   spare_less d (inside m lo hi) (ahead m hi c0);
   covered_none m d lo hi c0 true;
+  none_before m lo c0;
   let c : mutable usize = c0 in
   while c < 4294967296 && less (key_of m c) hi
     invariant valid_core m && valid_core d && cursor m c && (c < 4294967296 ==> less m.p.lf.keys.v.[c] lo = false)
@@ -2081,6 +2132,8 @@ let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
     invariant spare d (ahead m hi c) && covered m d lo hi c true
     invariant forall (z : k). holds (old d) z ==> holds d z
     invariant forall (z : k). holds d z ==> holds (old d) z || (holds m z && less z lo = false && less z hi)
+    invariant forall (z : k) (w : v). holds m z && less z lo = false && less z hi && (c < 4294967296 ==> less z m.p.lf.keys.v.[c]) && holds_value m z w ==> holds_value d z w
+    invariant forall (z : k) (w : v). (holds m z && less z lo = false && less z hi) = false ==> holds_value d z w = holds_value (old d) z w
     decreases left m c
   do
     let it = item m c in
@@ -2095,6 +2148,9 @@ let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
     match assign d x y with
     | Ok _ -> (
         holds_same d;
+        carried m d c x y;
+        in_eqv x lo hi;
+        between m c w;
         assert (4 * int (ahead m hi c) <= headroom d + 4);
         step_room (ahead m hi w) (ahead m hi c) (headroom d);
         covered_step m d lo hi c w true;
@@ -2103,6 +2159,7 @@ let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
   done;
   covered_all m d lo hi c true;
   holds_same d;
+  assert (forall (z : k). less z hi && (c < 4294967296 ==> less m.p.lf.keys.v.[c] hi = false) ==> (c < 4294967296 ==> less z m.p.lf.keys.v.[c]));
   let e0 = start d lo hi in
   covered_none d m lo hi e0 false;
   let e : mutable usize = e0 in
@@ -2112,6 +2169,9 @@ let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
     invariant covered d m lo hi e false
     invariant forall (z : k). holds m z ==> holds (old m) z
     invariant forall (z : k). holds (old m) z && (less z lo || less z hi = false) ==> holds m z
+    invariant forall (z : k) (w : v). holds m z ==> holds_value m z w = holds_value (old m) z w
+    invariant forall (z : k) (w : v). holds (old m) z && less z lo = false && less z hi && holds_value (old m) z w ==> holds_value d z w
+    invariant forall (z : k) (w : v). (holds (old m) z && less z lo = false && less z hi) = false ==> holds_value d z w = holds_value (old d) z w
     decreases left d e
   do
     let x = key_of d e in

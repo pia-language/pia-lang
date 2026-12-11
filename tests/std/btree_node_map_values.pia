@@ -2,7 +2,7 @@
    the segmented node pools, from its interface alone: writing one key
    leaves every other key's value alone, so after `insert a 1; insert b 2`
    a lookup of a still finds 1, and erasing b or assigning to b does not
-   touch it either.
+   touch it either; splice carries values into the map it moves keys to.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
@@ -163,6 +163,33 @@ let firsts (r : region) (xs : [Pia.Mem.Map.entry u32 u8]) (km : moved Pia.Mem.He
               | None -> (assert false; false)) in
     Pia.Mem.BtreeNodeMap.free m;
     ok)
+
+(* splice m.[5 .. 15] d carries a's value into d: get d a = Some 1; a
+   key m keeps keeps its value, and d's keys outside the range keep theirs. *)
+let spliced (r : region) (m : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (d : inout mutable Pia.Mem.BtreeNodeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeNodeMap.valid m && Pia.Mem.BtreeNodeMap.valid d
+  requires Pia.Mem.BtreeNodeMap.holds m 10 && Pia.Mem.BtreeNodeMap.holds_value m 10 1 && Pia.Mem.BtreeNodeMap.holds m 30 && Pia.Mem.BtreeNodeMap.holds_value m 30 3 && Pia.Mem.BtreeNodeMap.holds d 40 && Pia.Mem.BtreeNodeMap.holds_value d 40 4
+  ensures Pia.Mem.BtreeNodeMap.valid m && Pia.Mem.BtreeNodeMap.valid d
+= let a : u32 = 10 in
+  let b : u32 = 30 in
+  let c : u32 = 40 in
+  let lo : u32 = 5 in
+  let hi : u32 = 15 in
+  match Pia.Mem.BtreeNodeMap.splice m lo hi d with
+  | Err _ -> false
+  | Ok () -> (
+    assert (less c hi = false);
+    assert (Pia.Mem.BtreeNodeMap.holds_value d c 4);
+    let ga = (match Pia.Mem.BtreeNodeMap.get d a with
+              | Some y -> (assert (y = 1); true)
+              | None -> (assert false; false)) in
+    let gb = (match Pia.Mem.BtreeNodeMap.get m b with
+              | Some y -> (assert (y = 3); true)
+              | None -> (assert false; false)) in
+    let gc = (match Pia.Mem.BtreeNodeMap.get d c with
+              | Some y -> (assert (y = 4); true)
+              | None -> (assert false; false)) in
+    ga && gb && gc)
 
 (* Every goal is proved.
 // CHECK-NOT: failed
