@@ -67,7 +67,7 @@ import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
 
 interface BtreeMaps = sig
   (** The map: its five allocators, taken once when it is made, its pools, the root rt (a leaf when lfy) when some, and how many entries it holds. *)
-  let btree_map = let (k : type) (v : type) (ka : type) (va : type) (ua : type) (za : type) (ba : type) (r : region) => type { kalloc : ka; valloc : va; ualloc : ua; zalloc : za; balloc : ba; p : Pia.Mem.BtreePools.pools k v r; rt : usize; lfy : bool; some : bool; len : usize }
+  let btree_map = let (k : type) (v : type) (ka : type) (va : type) (ua : type) (za : type) (ba : type) (r : region) => type { p : Pia.Mem.BtreePools.pools k v r; kalloc : ka; valloc : va; ualloc : ua; zalloc : za; balloc : ba; rt : usize; lfy : bool; some : bool; len : usize }
   (** The invariant of the map's keys: its pools are ok under its allocators, and they hold the tree at rt when some, or no live node at all. A keys-only set has this much. *)
   let spec valid_core : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> bool
   (** The map keeps its values: its pools have value rows. *)
@@ -1238,7 +1238,7 @@ interface BtreeMaps = sig
 end
 
 (* The map: its five allocators, taken once when it is made, its pools, the root rt (a leaf when lfy) when some, and how many entries it holds. *)
-let btree_map = let (k : type) (v : type) (ka : type) (va : type) (ua : type) (za : type) (ba : type) (r : region) => type { kalloc : ka; valloc : va; ualloc : ua; zalloc : za; balloc : ba; p : Pia.Mem.BtreePools.pools k v r; rt : usize; lfy : bool; some : bool; len : usize }
+let btree_map = let (k : type) (v : type) (ka : type) (va : type) (ua : type) (za : type) (ba : type) (r : region) => type { p : Pia.Mem.BtreePools.pools k v r; kalloc : ka; valloc : va; ualloc : ua; zalloc : za; balloc : ba; rt : usize; lfy : bool; some : bool; len : usize }
 
 (* The invariant of the map's keys: its pools are ok under its allocators, and they hold the tree at rt when some, or no live node at all. A keys-only set has this much. *)
 let spec valid_core (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : bool @opaque
@@ -1303,7 +1303,7 @@ let close_map_allocators (k : type where Pia.Core.Order.Ord k) (v : type) (r : r
 let free (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : moved btree_map k v ka va ua za ba r) : unit
   with valid_core
 = match m with
-  | { kalloc = a0; valloc = b0; ualloc = u0; zalloc = z0; balloc = c0; p = p; rt = rt; lfy = lfy; some = some; len = n } ->
+  | { p = p; kalloc = a0; valloc = b0; ualloc = u0; zalloc = z0; balloc = c0; rt = rt; lfy = lfy; some = some; len = n } ->
     let a : mutable ka = a0 in
     let b : mutable va = b0 in
     let u : mutable ua = u0 in
@@ -1316,7 +1316,7 @@ let free (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : typ
 let reclaim (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : moved btree_map k v ka va ua za ba r) : borrowed(r) (ka, va, ua, za, ba)
   with valid_core
 = match m with
-  | { kalloc = a0; valloc = b0; ualloc = u0; zalloc = z0; balloc = c0; p = p; rt = rt; lfy = lfy; some = some; len = n } ->
+  | { p = p; kalloc = a0; valloc = b0; ualloc = u0; zalloc = z0; balloc = c0; rt = rt; lfy = lfy; some = some; len = n } ->
     let a : mutable ka = a0 in
     let b : mutable va = b0 in
     let u : mutable ua = u0 in
@@ -1335,7 +1335,7 @@ let make_with (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka 
   match Pia.Mem.BtreePools.make_on<k, v> a b u z c hv zk zc zv with
   | Err e -> (close_map_allocators<k, v> a b u z c; Err e)
   | Ok p ->
-    let m : btree_map k v ka va ua za ba r = { kalloc = a; valloc = b; ualloc = u; zalloc = z; balloc = c; p = p; rt = 0; lfy = true; some = false; len = 0 } in
+    let m : btree_map k v ka va ua za ba r = { p = p; kalloc = a; valloc = b; ualloc = u; zalloc = z; balloc = c; rt = 0; lfy = true; some = false; len = 0 } in
     Pia.Mem.BtreeNodes.ok_shaped m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
     none_live m;
     valid_by m;
