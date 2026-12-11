@@ -1,6 +1,7 @@
 (* Pia.Mem.BtreeNodeErase (#1075): Pia.Mem.BtreeErase's erase over the
-   segmented node pools of Pia.Mem.BtreePools, top-down, proved once for
-   every key and value type and every allocator. Merges and the root's
+   segmented node pools of Pia.Mem.BtreePools, proved once for every key
+   and value type and every allocator. It goes down as a lookup does and
+   fixes a leaf only when the erase leaves it under half full. Merges and the root's
    collapse give the emptied nodes back to their pools.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_node_erase.goals
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
@@ -33,7 +34,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 1165 proved, 0 failed, 0 skipped
+// CHECK: 1154 proved, 0 failed, 0 skipped
 *)
 
 (* The erase keeps the pools' invariant and the tree at rt, which a
