@@ -6639,7 +6639,7 @@ public:
     if (!result) {
       // A call or an op the verifier does not model: any value of its type.
       ++unknowns_;
-      if (quantifierDepth_ > 0)
+      if (readsBound(op))
         ++boundUnknowns_;
       auto h = havoc(v.getType());
       if (!h) return Value();
@@ -6647,6 +6647,38 @@ public:
     }
     d.memo[v] = result;
     return result;
+  }
+
+  // Whether op's value may differ with a quantifier's bound variable: it
+  // reads one, through the ops of the quantifier's body.
+  static bool readsBound(Operation *op) {
+    llvm::SmallVector<Operation *> work{op};
+    llvm::SmallPtrSet<Operation *, 16> seen;
+    while (!work.empty()) {
+      Operation *o = work.pop_back_val();
+      if (!seen.insert(o).second)
+        continue;
+      for (Value v : o->getOperands()) {
+        if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+          Operation *owner = arg.getOwner()->getParentOp();
+          if (mlir::isa_and_nonnull<contract::ForallOp, contract::ExistsOp>(
+                  owner))
+            return true;
+          continue;
+        }
+        if (Operation *d = v.getDefiningOp())
+          if (d->getParentOfType<contract::ForallOp>() ||
+              d->getParentOfType<contract::ExistsOp>())
+            work.push_back(d);
+      }
+      // A value an op's own regions compute may read the bound variable
+      // too.
+      o->walk([&](Operation *inner) {
+        if (inner != o)
+          work.push_back(inner);
+      });
+    }
+    return false;
   }
 
   // `forall (x in lo..hi). p` and `exists`, as SMT quantifiers over the
@@ -7048,9 +7080,10 @@ public:
   // facts for the enclosing quantifier's definitions, never hypotheses.
   llvm::DenseSet<Value> nestedDefs_;
   unsigned unknowns_ = 0;  // values demand() could not encode
-  // Of those, the ones under a quantifier: one fresh value stands for a
-  // term that may differ at each bound value, so a fact holding one is
-  // not assumed (#1287).
+  // Of those, the ones computed inside a quantifier's body: one fresh
+  // value stands for a term that may differ at each bound value, so a
+  // fact holding one is not assumed (#1287). One computed outside the
+  // quantifier is the same at every bound value, and stays.
   unsigned boundUnknowns_ = 0;
   bool done_ = false;
   // Theories (ADR 0036): the theory functions the query applies, the
