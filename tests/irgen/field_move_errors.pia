@@ -1,0 +1,73 @@
+(* A field read as a value, where the field is @linear or has a drop,
+   moves it out of its record, as using a local as a value moves the
+   local (#1225). A second use of the field, or a use of the record
+   whole, after that is refused, so the field is not dropped twice. A
+   field read, or a borrowed argument, only borrows it, and assigning
+   the field fills it again.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let res = type { fd : i32 }
+let closed (fd : i32) : unit ensures true = extern "closed_c"
+let drop (h : moved res) : unit = closed h.fd
+let peek (h : res) : i32 = h.fd
+let pair = type { b : res; n : u64 }
+let lpair = type { b : res; n : u64 } @linear
+
+(* Fine: reading through `x.b` and passing it borrowed only borrow it. *)
+let borrows (x : moved pair) : i32
+= let k = peek x.b + x.b.fd in
+  drop x.b;
+  k
+
+(* Fine: assigning the field fills it again. *)
+let refill (x : moved pair) (r : moved res) : unit
+= let w : mutable = x in
+  drop w.b;
+  w.b <- r;
+  drop w.b
+
+(* Fine: moved on each branch once. *)
+let branches (x : moved pair) (c : bool) : unit
+= if c then drop x.b else drop x.b
+
+(* Fine: an inout record's field may be taken if it is put back. *)
+let swap (x : inout mutable pair) (r : moved res) : unit
+= drop x.b;
+  x.b <- r
+
+(* CHECK: field_move_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: 'x.b' was moved out by its use as a value at [[@LINE+3]]:11, so it can no longer be used here
+*)
+let twice (x : moved pair) : unit
+= let y = x.b in
+  drop y;
+  drop x.b
+
+(* CHECK: field_move_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'x.b' was moved out by its use as a value at [[@LINE+3]]:11, so it can no longer be used here
+*)
+let matched (x : moved lpair) : res
+= let y = x.b in
+  match x with | { b; n } -> (drop b; y)
+
+(* CHECK: field_move_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'x.b' was moved out by its use as a value at [[@LINE+3]]:8, so 'x' can no longer be used whole; its other parts can still be read
+*)
+let whole (x : moved pair) : pair
+= drop x.b;
+  x
+
+(* CHECK: field_move_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'x.b' is moved out by its use as a value, but 'x' is borrowed by this function, which leaves the field in both; borrow 'x.b', or take 'x' as 'moved'
+*)
+let copied (x : pair) : unit
+= drop x.b
+
+(* CHECK: field_move_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'x.b' is taken out of 'x', which is 'inout', so 'x' must be assigned whole before every exit
+*)
+let kept (x : inout pair) : unit
+= drop x.b
+
+(* CHECK: field_move_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'x.b' is moved inside a loop, so the next iteration would use it after the move; bind it inside the loop, or move it after the loop
+*)
+let looped (x : moved pair) (k : u32) : unit
+= for i in 0 .. k do
+    drop x.b
+  done
