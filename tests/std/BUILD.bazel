@@ -1591,6 +1591,28 @@ sh_test(
 )
 
 pia_binary(
+    name = "default_heap_run",
+    src = "Inputs/default_heap_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+sh_test(
+    name = "default_heap_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :default_heap_run)"],
+    data = [":default_heap_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
     name = "shared_run",
     src = "Inputs/shared_run.pia",
     target_compatible_with = PIA_TARGETS,

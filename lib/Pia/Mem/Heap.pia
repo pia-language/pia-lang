@@ -35,8 +35,10 @@
    negative number, counted by `minted`; pools and slabs own
    non-negative ones), and only this module, Slab and SparseHash make
    leases. So a lease of a heap's owner that exists is a live block of
-   that heap, and `typed`'s `hold` says so: the one `assume` here, which
-   is why this file is `@trusted`. *)
+   that heap, and `typed`'s `hold` says so: the one fact assumed here,
+   which is why this file is `@trusted`. `give_default` assumes it too,
+   for the default heaps (ADR 0120, section 7), whose permits make each
+   type's once; tests/lean/Tokens.lean models both. *)
 @trusted
 
 module Pia.Mem.Heap : Heaps
@@ -96,7 +98,22 @@ interface Heaps = sig
       on its own when it is taken and unmapped when it is given back,
       up to 64 live at once. *)
   let make : (r : region) -> (s : borrowed inout mutable Pia.Sys.Pages.space r) -> (n0 : int{1..2097152}) -> (n1 : int{1..2097152}) -> (n2 : int{1..2097152}) -> (n3 : int{1..1048576}) -> result (heap r) Pia.Mem.Alloc.oom
-    ensures (match result with | Ok h -> ok h && h.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+    ensures (match result with | Ok h -> ok h && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> true)
+  (** The owner of every default heap, below every owner `make` mints. *)
+  let spec home : int
+  (** The right to make one default heap, which each type's static starts with. *)
+  let permit = type { k : u8 } @linear @sealed
+  (** A default heap, or the permit to make it. *)
+  let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r
+  (** A default heap of owner home, for a permit; the permit back when the pages could not be mapped. *)
+  let start : (p : moved permit) -> result (heap program) permit
+    ensures (match result with | Ok h -> ok h && h.id = home && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> true)
+  (** A lease of n elements of t from t's default heap, which its first take makes (ADR 0120, section 7). *)
+  let take_default : (t : type) -> (n : usize) -> result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok b -> b.owner = home && len b.slot = n | Err _ -> true)
+  (** A lease of t's default heap back to it. *)
+  let give_default : (t : type) -> (b : moved Pia.Mem.Pool.lease t program) -> unit
+    requires b.owner = home
   (** k elements of e bytes each are a whole number of elements, for every size e. *)
   let lemma whole : (k : int{0..1099511627776}) -> (e : int{1..65536}) -> unit
     ensures (k * e) % e = 0
@@ -759,7 +776,14 @@ let make (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (n0 : i
 = let k = minted in
   if k = 18446744073709551615 then Err Pia.Mem.Alloc.OutOfMemory else (
   minted <- k + 1;
-  let id : int = 0 - 1 - int k in
+  build s (0 - 1 - int k) n0 n1 n2 n3)
+
+(* A heap of owner id. Only make, with a minted owner, and the default
+   heaps, with theirs, call it, so no two heaps share an owner. *)
+let build (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (id : int) (n0 : int{1..2097152}) (n1 : int{1..2097152}) (n2 : int{1..2097152}) (n3 : int{1..1048576}) : result (heap r) Pia.Mem.Alloc.oom
+  requires id < 0 && id >= 0 - 36893488147419103232
+  ensures (match result with | Ok h -> ok h && h.id = id && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> true)
+= (
   let b0 = slab_bytes (pages (n0 * 64 * 8)) n0 in
   let b1 = slab_bytes (pages (n1 * 64 * 512)) n1 in
   let b2 = slab_bytes (pages (n2 * 64 * 32768)) n2 in
@@ -934,6 +958,69 @@ let close (t : type) (r : region) (m : moved typed t r) : unit
 = match m with
   | { bytes } -> close bytes
 
+(* The default heaps (ADR 0120, sections 4 and 7): one per element type,
+   for containers made without naming an allocator. Each maps nothing
+   until its first take makes it, and every one has the owner `home`,
+   below every owner `make` mints (-1 down to 1 - 2^64). Two types'
+   default heaps share it, yet their leases never meet: a lease of t comes
+   only from a heap of t, and is given back only to one. *)
+let spec home : int = 0 - 36893488147419103232
+
+(* The right to make one default heap: each type's static starts with
+   one. Sealed, so only this module makes one, and linear, so it is used
+   once: no two default heaps of one type exist. *)
+let permit = type { k : u8 } @linear @sealed
+
+(* A default heap, or the permit to make it. *)
+let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r
+
+let typed.default (t : type) : mutable made t program
+  invariant (match typed.default t with | Made m -> ready m && owner m = home | Unmade p -> true)
+= Unmade { k = 0 }
+
+(* A default heap of owner home, for a permit; the permit back when the
+   pages could not be mapped. *)
+let start (p : moved permit) : result (heap program) permit
+  ensures (match result with | Ok h -> ok h && h.id = home && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> true)
+= let sp : mutable Pia.Sys.Pages.space program = { maps = 0 } in
+  match build sp home 4096 1024 256 16 with
+  | Ok h -> (match p with | { k } -> Ok h)
+  | Err _ -> Err p
+
+(* A lease of n elements of t from t's default heap, made on first use. *)
+let take_default (t : type) (n : usize) : result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+= let d = typed.default t in
+  match d with
+  | Made m ->
+    let h : mutable = m in
+    let got = take h n in
+    typed.default t <- Made h;
+    got
+  | Unmade p ->
+    (match start p with
+     | Err q -> (typed.default t <- Unmade q; Err Pia.Mem.Alloc.OutOfMemory)
+     | Ok x ->
+       let h : mutable typed t program = of_heap x in
+       let got = take h n in
+       typed.default t <- Made h;
+       got)
+
+(* A lease back to t's default heap. A lease of owner `home` was taken
+   from that heap, so the heap exists and the block is live: the same
+   fact `hold` trusts, for the heap the static holds. *)
+let give_default (t : type) (b : moved Pia.Mem.Pool.lease t program) : unit
+= let d = typed.default t in
+  match d with
+  | Made m ->
+    let h : mutable = m in
+    hold h b;
+    give h b;
+    typed.default t <- Made h
+  | Unmade p ->
+    (assume false;
+     typed.default t <- Unmade p;
+     match b with | { slot; _ } -> ())
+
 (* The instances this module proves: a generic is proved at each instance
    its body's casts are made for (ADR 0043). *)
 let checks (r : region) (m : inout mutable typed u64 r) : result usize Pia.Mem.Alloc.oom
@@ -945,3 +1032,12 @@ let checks (r : region) (m : inout mutable typed u64 r) : result usize Pia.Mem.A
   let e = len d.slot in
   give_leases m d;
   Ok (k + e)
+
+(* A default heap's instance, proved here as checks proves the typed
+   heap's. *)
+let checks_default (k : usize) : result usize Pia.Mem.Alloc.oom
+= let got : result (Pia.Mem.Pool.lease u64 program) Pia.Mem.Alloc.oom = take_default 4 in
+  let b = got? in
+  let n = len b.slot in
+  give_default b;
+  Ok n

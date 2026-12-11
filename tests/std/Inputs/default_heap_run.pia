@@ -1,0 +1,60 @@
+(* Runs the default heaps of Pia.Mem.Heap (ADR 0120, section 7), linked by
+   pia_binary: leases of u64 and of u8 from each type's default heap, made
+   by its first take, written, read back and given back, then taken again
+   from the heaps the first takes made. 0 when every step holds, otherwise
+   the number of the step that did not. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps as H
+
+(* Writes a to every element and counts what it wrote. *)
+let fill (xs : inout mutable [u64]) (a : int{0..1000}) : u64
+  requires len xs <= 4096
+  ensures len xs = old (len xs) && result = len xs * a
+= let sum : mutable u64 = 0 in
+  for i in 0..len xs
+    invariant len xs = old (len xs) && sum = i * a
+  do (xs.[i] <- a; sum <- sum + a) done;
+  sum
+
+(* n u64s from u64's default heap, filled and given back: 0, or the
+   failed step. *)
+let words (n : int{1..4096}) : int{0..2} =
+  let got : result (Pia.Mem.Pool.lease u64 program) Pia.Mem.Alloc.oom = H.take_default n in
+  match got with
+  | Err _ -> 1
+  | Ok l ->
+    let c : mutable = l in
+    let s = fill c.slot 7 in
+    let last = c.slot.[n - 1] in
+    H.give_default c;
+    if s = 7 * n && last = 7 then 0 else 2
+
+(* One byte from u8's own default heap, written and read back. *)
+let byte (v : u8) : int{0..2} =
+  let got : result (Pia.Mem.Pool.lease u8 program) Pia.Mem.Alloc.oom = H.take_default 1 in
+  match got with
+  | Err _ -> 1
+  | Ok l ->
+    let c : mutable = l in
+    let seen = put c.slot v in
+    H.give_default c;
+    if seen = v then 0 else 2
+
+(* Writes v to the first byte and reads it. *)
+let put (xs : inout mutable [u8]) (v : u8) : u8
+  requires len xs = 1
+  ensures len xs = old (len xs)
+= xs.[0] <- v;
+  xs.[0]
+
+let main () : i32 =
+  if words 8 <> 0 then 1
+  else if byte 3 <> 0 then 2
+  else if words 4096 <> 0 then 3
+  else if byte 200 <> 0 then 4
+  else if words 1 <> 0 then 5
+  else 0

@@ -955,9 +955,48 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     return item.flags.find("spec") == std::string::npos &&
            item.flags.find("lemma") == std::string::npos;
   };
+  // Another module's statics are reached only through that module's
+  // generic bodies, which this one instantiates: a function that cannot
+  // reach one of those, through the functions it names, needs no wrapper,
+  // and a wrapper would cost every caller a call.
+  bool ownFamilies = false;
+  std::set<std::string> owners;
+  for (const auto &[name, f] : out.families) {
+    if (f.module.empty())
+      ownFamilies = true;
+    else
+      owners.insert(f.module);
+  }
+  std::set<std::string> reaching;
+  for (const NodePtr &k : program.kids)
+    if (k->kind == NodeKind::LetItem && owners.count(importedFrom(*k)))
+      reaching.insert(k->text);
+  std::function<bool(const Node &)> mentions = [&](const Node &n) {
+    if (n.kind == NodeKind::Quote || n.kind == NodeKind::Interface)
+      return false;
+    if (n.kind == NodeKind::Name && n.flags.empty() && reaching.count(n.text))
+      return true;
+    for (const NodePtr &k : n.kids)
+      if (mentions(*k))
+        return true;
+    return false;
+  };
+  for (bool grew = !reaching.empty(); grew;) {
+    grew = false;
+    for (const NodePtr &k : program.kids)
+      if (k->kind == NodeKind::LetItem && !reaching.count(k->text) &&
+          mentions(*k)) {
+        reaching.insert(k->text);
+        grew = true;
+      }
+  }
+  auto reaches = [&](const std::string &name) {
+    return ownFamilies || reaching.count(name) > 0;
+  };
   for (auto &[name, item] : before)
     if (out.use.uses.count(name) ||
-        (!out.families.empty() && !isGenericItem(*item) && entered(*item)) ||
+        (!out.families.empty() && !isGenericItem(*item) && entered(*item) &&
+         reaches(name)) ||
         (name == "main" && launch))
       renamed[name] = kStatefulPrefix + name;
   if (renamed.empty() && !exportInit)
