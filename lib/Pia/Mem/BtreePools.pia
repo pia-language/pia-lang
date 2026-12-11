@@ -50,6 +50,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
 import Pia.Mem.Cells.CellStore
 
 interface BtreePoolStore = sig
@@ -554,7 +555,7 @@ interface BtreePoolStore = sig
     ensures len s.slot >= old (len s.slot) && (forall (i in 0 .. old (len s.slot)). s.slot.[i] = old (s.slot.[i]))
     ensures (match result with | Ok () -> len s.slot > old (len s.slot) | Err _ -> true)
   (** The leaf pool: each leaf's eight keys and values as a row, its count, parent and bounds, which bounds are open, and whether it is live; and the census, a live count per segment (segn), how many segments it counts (held), and a segment below which all are full (low). *)
-  let leaves = let (k : type) (v : type) (r : region) => type { keys : Pia.Mem.Rows.rows k r; vals : Pia.Mem.Rows.rows v r; cnt : Pia.Mem.Cells.cells usize r; lpar : Pia.Mem.Cells.cells u32 r; llo : Pia.Mem.Cells.cells k r; lhi : Pia.Mem.Cells.cells k r; llop : Pia.Mem.Cells.cells bool r; lhop : Pia.Mem.Cells.cells bool r; llive : Pia.Mem.Cells.cells bool r; segn : Pia.Mem.Pool.lease usize r; held : usize; low : usize } @linear
+  let leaves = let (k : type) (v : type) (r : region) => type { keys : Pia.Mem.Rows.rows k r; vals : Pia.Mem.OptRows.orows v r; cnt : Pia.Mem.Cells.cells usize r; lpar : Pia.Mem.Cells.cells u32 r; llo : Pia.Mem.Cells.cells k r; lhi : Pia.Mem.Cells.cells k r; llop : Pia.Mem.Cells.cells bool r; lhop : Pia.Mem.Cells.cells bool r; llive : Pia.Mem.Cells.cells bool r; segn : Pia.Mem.Pool.lease usize r; held : usize; low : usize } @linear
   (** The inner pool: each internal node's separators and children as rows, its degree, height, parent and bounds, which bounds are open, and whether it is live; and its census, as the leaf pool's. *)
   let inners = let (k : type) (r : region) => type { seps : Pia.Mem.Rows.rows k r; kids : Pia.Mem.Rows.rows u32 r; deg : Pia.Mem.Cells.cells usize r; ht : Pia.Mem.Cells.cells usize r; ipar : Pia.Mem.Cells.cells u32 r; ilo : Pia.Mem.Cells.cells k r; ihi : Pia.Mem.Cells.cells k r; ilop : Pia.Mem.Cells.cells bool r; ihop : Pia.Mem.Cells.cells bool r; ilive : Pia.Mem.Cells.cells bool r; segn : Pia.Mem.Pool.lease usize r; held : usize; low : usize } @linear
   (** Every leaf store coupled, owned by its allocator and tagged in its allocator's tags, the segment counts a live lease, and every tag other than 0 a live block. *)
@@ -809,6 +810,84 @@ interface BtreePoolStore = sig
     ensures len g.slot >= old (len g.slot) && (forall (i in 0 .. old (len g.slot)). g.slot.[i] = old (g.slot.[i]))
     ensures (match result with | Ok () -> j < len g.slot | Err _ -> true)
     ensures j < old (len g.slot) ==> (match result with | Ok () -> true | Err _ -> false)
+  (** 0 *)
+  let spec orok : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o : Pia.Mem.OptRows.orows t r) -> (m : a) -> (tg : [u16]) -> bool
+  (** 0 *)
+  let spec ofollows : (t : type) -> (r : region) -> (o : Pia.Mem.OptRows.orows t r) -> (H : usize) -> (s : Pia.Mem.Pool.lease usize r) -> (x : usize) -> bool
+  (** 0 *)
+  let lemma orok_ready : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o : Pia.Mem.OptRows.orows t r) -> (m : a) -> (tg : [u16]) -> unit
+    requires orok o m tg
+    ensures ready m
+  (** 0 *)
+  let lemma orok_kept : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o0 : Pia.Mem.OptRows.orows t r) -> (o : Pia.Mem.OptRows.orows t r) -> (m : a) -> (tg : [u16]) -> unit
+    requires orok o0 m tg && Pia.Mem.OptRows.coupled o && Pia.Mem.OptRows.same_books o0 o
+    ensures orok o m tg
+  (** 0 *)
+  let lemma orok_tags : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o : Pia.Mem.OptRows.orows t r) -> (m : a) -> (tg0 : [u16]) -> (tg : [u16]) -> unit
+    requires orok o m tg0 && len tg = len tg0 && (forall (c : u32). tg.[c] = tg0.[c])
+    ensures orok o m tg
+  (** 0 *)
+  let lemma ofol_at : (t : type) -> (r : region) -> (o : Pia.Mem.OptRows.orows t r) -> (H : usize) -> (s : Pia.Mem.Pool.lease usize r) -> (x : usize) -> (j : usize) -> unit
+    requires ofollows o H s x
+    ensures Pia.Mem.OptRows.some o ==> H <= Pia.Mem.OptRows.held o && Pia.Mem.OptRows.held o <= Pia.Mem.OptRows.dl o && H <= len s.slot
+    ensures Pia.Mem.OptRows.some o ==> (j < Pia.Mem.OptRows.held o && j <> x ==> (Pia.Mem.OptRows.sl o j <> 0) = (j < H && s.slot.[j] <> 0))
+  (** 0 *)
+  let lemma ofol_set : (t : type) -> (r : region) -> (o0 : Pia.Mem.OptRows.orows t r) -> (H0 : usize) -> (s0 : Pia.Mem.Pool.lease usize r) -> (x0 : usize) -> (o : Pia.Mem.OptRows.orows t r) -> (H : usize) -> (s : Pia.Mem.Pool.lease usize r) -> (x : usize) -> (j : usize) -> unit
+    requires ofollows o0 H0 s0 x0 && Pia.Mem.OptRows.some o0 = Pia.Mem.OptRows.some o && (x0 = x || x0 = j || Pia.Mem.OptRows.held o0 <= x0)
+    requires Pia.Mem.OptRows.some o ==> H <= Pia.Mem.OptRows.held o && Pia.Mem.OptRows.held o <= Pia.Mem.OptRows.dl o && H <= len s.slot && H0 <= H && Pia.Mem.OptRows.held o0 <= Pia.Mem.OptRows.held o
+    requires Pia.Mem.OptRows.some o ==> (forall (i in 0 .. Pia.Mem.OptRows.held o). i = j || i = x || (Pia.Mem.OptRows.sl o i <> 0) = (i < Pia.Mem.OptRows.held o0 && Pia.Mem.OptRows.sl o0 i <> 0))
+    requires forall (i in 0 .. H). i = j || i = x || (s.slot.[i] <> 0) = (i < H0 && s0.slot.[i] <> 0)
+    requires Pia.Mem.OptRows.some o ==> (j < Pia.Mem.OptRows.held o && j <> x ==> (Pia.Mem.OptRows.sl o j <> 0) = (j < H && s.slot.[j] <> 0))
+    ensures ofollows o H s x
+  (** 0 *)
+  let fill_V : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o : inout mutable Pia.Mem.OptRows.orows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
+    requires orok o m bk.tg && zeroed (blocks m) bk.tg && (Pia.Mem.OptRows.some o ==> j <= Pia.Mem.OptRows.held o)
+    requires moves h0 (blocks m) t0 bk.tg 1 1
+    ensures orok o m bk.tg && zeroed (blocks m) bk.tg && owner m = old (owner m)
+    ensures moves h0 (blocks m) t0 bk.tg 1 1
+    ensures Pia.Mem.OptRows.some o = old (Pia.Mem.OptRows.some o)
+    ensures Pia.Mem.OptRows.some o ==> old (Pia.Mem.OptRows.held o) <= Pia.Mem.OptRows.held o && Pia.Mem.OptRows.held o <= old (Pia.Mem.OptRows.held o) + 1 && (j < old (Pia.Mem.OptRows.held o) ==> Pia.Mem.OptRows.held o = old (Pia.Mem.OptRows.held o))
+    ensures Pia.Mem.OptRows.some o ==> (forall (h in 0 .. Pia.Mem.OptRows.held o). h = j || (if h < old (Pia.Mem.OptRows.held o) then Pia.Mem.OptRows.sl o h = old (Pia.Mem.OptRows.sl o h) else Pia.Mem.OptRows.sl o h = 0))
+    ensures forall (e in 0 .. len o.v). e / 512 = j || o.v.[e] = old (o.v.[e])
+    ensures (match result with | Ok () -> Pia.Mem.OptRows.present o j | Err _ -> (Pia.Mem.OptRows.some o ==> Pia.Mem.OptRows.present o j = false) && (forall (e in 0 .. len o.v). o.v.[e] = old (o.v.[e])))
+  (** 0 *)
+  let clear_V : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o : inout mutable Pia.Mem.OptRows.orows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
+    requires orok o m bk.tg && zeroed (blocks m) bk.tg
+    requires moves h0 (blocks m) t0 bk.tg 1 1
+    ensures orok o m bk.tg && zeroed (blocks m) bk.tg && owner m = old (owner m)
+    ensures moves h0 (blocks m) t0 bk.tg 1 1
+    ensures Pia.Mem.OptRows.some o = old (Pia.Mem.OptRows.some o)
+    ensures Pia.Mem.OptRows.held o = old (Pia.Mem.OptRows.held o) && Pia.Mem.OptRows.dl o = old (Pia.Mem.OptRows.dl o) && (Pia.Mem.OptRows.some o ==> Pia.Mem.OptRows.present o j = false)
+    ensures forall (h in 0 .. Pia.Mem.OptRows.dl o). h = j || Pia.Mem.OptRows.sl o h = old (Pia.Mem.OptRows.sl o h)
+    ensures forall (e in 0 .. len o.v). o.v.[e] = old (o.v.[e])
+  (** 0 *)
+  let spec ovfresh : (v : type) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (r : region) -> (o : Pia.Mem.OptRows.orows v r) -> (m : va) -> (h0 : Pia.Mem.Blocks.Blocks.heap) -> bool
+  (** 0 *)
+  let spec odir : (v : type) -> (r : region) -> (o : Pia.Mem.OptRows.orows v r) -> u32
+  (** 0 *)
+  let spec otag : (v : type) -> (r : region) -> (o : Pia.Mem.OptRows.orows v r) -> u16
+  (** 0 *)
+  let lemma tag_ov : (v : type) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (r : region) -> (o : Pia.Mem.OptRows.orows v r) -> (m : va) -> (tg : [u16]) -> unit
+    requires ready m && Pia.Mem.OptRows.coupled o
+    requires (match o.g with | Some g -> g.held = 0 && g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i | None -> true)
+    requires len tg = 4294967296 && tg.[odir o] = otag o
+    requires forall (c : u32). tg.[c] = 0 || (Pia.Mem.OptRows.some o && c = odir o)
+    ensures orok o m tg && zeroed (blocks m) tg
+  (** 0 *)
+  let lemma ofol_new : (t : type) -> (r : region) -> (o : Pia.Mem.OptRows.orows t r) -> (s : Pia.Mem.Pool.lease usize r) -> (x : usize) -> unit
+    requires Pia.Mem.OptRows.held o = 0
+    ensures ofollows o 0 s x
+  (** 0 *)
+  let rb_o : (v : type) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (r : region) -> (o : moved Pia.Mem.OptRows.orows v r) -> (m : inout mutable va) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> unit
+    requires ovfresh o m h0 && ready m
+    ensures ready m && owner m = old (owner m)
+    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live h0 c
+  (** 0 *)
+  let fr_o : (v : type) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (r : region) -> (o : moved Pia.Mem.OptRows.orows v r) -> (m : inout mutable va) -> (spec tg : [u16]) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
+    requires orok o m tg && moves h0 (blocks m) t0 tg 1 0
+    ensures ready m && owner m = old (owner m)
+    ensures moves h0 (blocks m) t0 tg 1 1
+    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c ==> Pia.Mem.Blocks.Blocks.live (old (blocks m)) c
   (** Gives segment j of every leaf store back where it is present. *)
   let clear_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (tk : inout mutable tags) -> (tv : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (j : usize) -> (spec hk0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tk0 : [u16]) -> (spec hv0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tv0 : [u16]) -> (spec hu0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tu0 : [u16]) -> (spec hz0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tz0 : [u16]) -> (spec hb0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tb0 : [u16]) -> unit
     requires books_leaf lf tk tv tu tz tb km vm um zm bm
@@ -826,8 +905,8 @@ interface BtreePoolStore = sig
     ensures moves hb0 (blocks bm) tb0 tb.tg 1 3
     ensures lf.segn.i = old lf.segn.i && lf.segn.owner = old lf.segn.owner && len lf.segn.slot = old (len lf.segn.slot) && lf.held = old lf.held && lf.low = old lf.low
     ensures forall (i in 0 .. len lf.segn.slot). lf.segn.slot.[i] = old (lf.segn.slot.[i])
-    ensures lf.vals.held = old lf.vals.held && len lf.vals.dir.slot = old (len lf.vals.dir.slot) && Pia.Mem.Rows.present lf.vals j = false
-    ensures forall (h in 0 .. len lf.vals.dir.slot). h = j || len lf.vals.dir.slot.[h].slot = old (len lf.vals.dir.slot.[h].slot)
+    ensures Pia.Mem.OptRows.some lf.vals = old (Pia.Mem.OptRows.some lf.vals) && Pia.Mem.OptRows.held lf.vals = old (Pia.Mem.OptRows.held lf.vals) && Pia.Mem.OptRows.dl lf.vals = old (Pia.Mem.OptRows.dl lf.vals) && (Pia.Mem.OptRows.some lf.vals ==> Pia.Mem.OptRows.present lf.vals j = false)
+    ensures forall (h in 0 .. Pia.Mem.OptRows.dl lf.vals). h = j || Pia.Mem.OptRows.sl lf.vals h = old (Pia.Mem.OptRows.sl lf.vals h)
     ensures forall (e in 0 .. len lf.vals.v). lf.vals.v.[e] = old (lf.vals.v.[e])
     ensures lf.cnt.held = old lf.cnt.held && len lf.cnt.dir.slot = old (len lf.cnt.dir.slot) && Pia.Mem.Cells.present lf.cnt j = false
     ensures forall (h in 0 .. len lf.cnt.dir.slot). h = j || len lf.cnt.dir.slot.[h].slot = old (len lf.cnt.dir.slot.[h].slot)
@@ -861,7 +940,7 @@ interface BtreePoolStore = sig
     requires moves hu0 (blocks um) tu0 tu.tg 1 1
     requires moves hz0 (blocks zm) tz0 tz.tg 1 2
     requires moves hb0 (blocks bm) tb0 tb.tg 1 3
-    requires j <= lf.vals.held && j <= lf.cnt.held && j <= lf.lpar.held && j <= lf.keys.held && j <= lf.llo.held && j <= lf.lhi.held && j <= lf.llop.held && j <= lf.lhop.held && j <= lf.llive.held
+    requires (Pia.Mem.OptRows.some lf.vals ==> j <= Pia.Mem.OptRows.held lf.vals) && j <= lf.cnt.held && j <= lf.lpar.held && j <= lf.keys.held && j <= lf.llo.held && j <= lf.lhi.held && j <= lf.llop.held && j <= lf.lhop.held && j <= lf.llive.held
     ensures books_leaf lf tk tv tu tz tb km vm um zm bm
     ensures owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
     ensures moves hk0 (blocks km) tk0 tk.tg 1 3
@@ -871,8 +950,8 @@ interface BtreePoolStore = sig
     ensures moves hb0 (blocks bm) tb0 tb.tg 1 3
     ensures lf.segn.i = old lf.segn.i && lf.segn.owner = old lf.segn.owner && len lf.segn.slot = old (len lf.segn.slot) && lf.held = old lf.held && lf.low = old lf.low
     ensures forall (i in 0 .. len lf.segn.slot). lf.segn.slot.[i] = old (lf.segn.slot.[i])
-    ensures old lf.vals.held <= lf.vals.held && lf.vals.held <= old lf.vals.held + 1 && (j < old lf.vals.held ==> lf.vals.held = old lf.vals.held)
-    ensures forall (h in 0 .. lf.vals.held). h = j || (if h < old lf.vals.held then len lf.vals.dir.slot.[h].slot = old (len lf.vals.dir.slot.[h].slot) else len lf.vals.dir.slot.[h].slot = 0)
+    ensures Pia.Mem.OptRows.some lf.vals = old (Pia.Mem.OptRows.some lf.vals) && (Pia.Mem.OptRows.some lf.vals ==> old (Pia.Mem.OptRows.held lf.vals) <= Pia.Mem.OptRows.held lf.vals && Pia.Mem.OptRows.held lf.vals <= old (Pia.Mem.OptRows.held lf.vals) + 1 && (j < old (Pia.Mem.OptRows.held lf.vals) ==> Pia.Mem.OptRows.held lf.vals = old (Pia.Mem.OptRows.held lf.vals)))
+    ensures Pia.Mem.OptRows.some lf.vals ==> (forall (h in 0 .. Pia.Mem.OptRows.held lf.vals). h = j || (if h < old (Pia.Mem.OptRows.held lf.vals) then Pia.Mem.OptRows.sl lf.vals h = old (Pia.Mem.OptRows.sl lf.vals h) else Pia.Mem.OptRows.sl lf.vals h = 0))
     ensures forall (e in 0 .. len lf.vals.v). e / 512 = j || lf.vals.v.[e] = old (lf.vals.v.[e])
     ensures old lf.cnt.held <= lf.cnt.held && lf.cnt.held <= old lf.cnt.held + 1 && (j < old lf.cnt.held ==> lf.cnt.held = old lf.cnt.held)
     ensures forall (h in 0 .. lf.cnt.held). h = j || (if h < old lf.cnt.held then len lf.cnt.dir.slot.[h].slot = old (len lf.cnt.dir.slot.[h].slot) else len lf.cnt.dir.slot.[h].slot = 0)
@@ -898,7 +977,7 @@ interface BtreePoolStore = sig
     ensures old lf.llive.held <= lf.llive.held && lf.llive.held <= old lf.llive.held + 1 && (j < old lf.llive.held ==> lf.llive.held = old lf.llive.held)
     ensures forall (h in 0 .. lf.llive.held). h = j || (if h < old lf.llive.held then len lf.llive.dir.slot.[h].slot = old (len lf.llive.dir.slot.[h].slot) else len lf.llive.dir.slot.[h].slot = 0)
     ensures forall (e in 0 .. len lf.llive.v). e / 64 = j || lf.llive.v.[e] = old (lf.llive.v.[e])
-    ensures (match result with | Ok () -> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> (forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])))
+    ensures (match result with | Ok () -> Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> (forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])))
   (** Gives segment j of every inner store back where it is present. *)
   let clear_inner : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (nd : inout mutable inners k r) -> (tk : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (j : usize) -> (spec hk0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tk0 : [u16]) -> (spec hu0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tu0 : [u16]) -> (spec hz0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tz0 : [u16]) -> (spec hb0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tb0 : [u16]) -> unit
     requires books_inner nd tk tu tz tb km um zm bm
@@ -1123,16 +1202,16 @@ interface BtreePoolStore = sig
   (** What lfol says of every leaf store at segment j. *)
   let lemma lfol_at : (k : type) -> (v : type) -> (r : region) -> (p : leaves k v r) -> (x : usize) -> (j : usize) -> unit
     requires lfol p x
-    ensures p.held <= len p.segn.slot && p.held <= p.vals.held && p.vals.held <= len p.vals.dir.slot && p.held <= p.cnt.held && p.cnt.held <= len p.cnt.dir.slot && p.held <= p.lpar.held && p.lpar.held <= len p.lpar.dir.slot && p.held <= p.keys.held && p.keys.held <= len p.keys.dir.slot && p.held <= p.llo.held && p.llo.held <= len p.llo.dir.slot && p.held <= p.lhi.held && p.lhi.held <= len p.lhi.dir.slot && p.held <= p.llop.held && p.llop.held <= len p.llop.dir.slot && p.held <= p.lhop.held && p.lhop.held <= len p.lhop.dir.slot && p.held <= p.llive.held && p.llive.held <= len p.llive.dir.slot
-    ensures (j < p.vals.held && j <> x ==> (len p.vals.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.cnt.held && j <> x ==> (len p.cnt.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lpar.held && j <> x ==> (len p.lpar.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.keys.held && j <> x ==> (len p.keys.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llo.held && j <> x ==> (len p.llo.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhi.held && j <> x ==> (len p.lhi.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llop.held && j <> x ==> (len p.llop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhop.held && j <> x ==> (len p.lhop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llive.held && j <> x ==> (len p.llive.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0))
-    ensures j < p.held && p.segn.slot.[j] <> 0 && j <> x ==> Pia.Mem.Rows.present p.vals j && Pia.Mem.Cells.present p.cnt j && Pia.Mem.Cells.present p.lpar j && Pia.Mem.Rows.present p.keys j && Pia.Mem.Cells.present p.llo j && Pia.Mem.Cells.present p.lhi j && Pia.Mem.Cells.present p.llop j && Pia.Mem.Cells.present p.lhop j && Pia.Mem.Cells.present p.llive j
+    ensures p.held <= len p.segn.slot && (Pia.Mem.OptRows.some p.vals ==> p.held <= Pia.Mem.OptRows.held p.vals && Pia.Mem.OptRows.held p.vals <= Pia.Mem.OptRows.dl p.vals) && p.held <= p.cnt.held && p.cnt.held <= len p.cnt.dir.slot && p.held <= p.lpar.held && p.lpar.held <= len p.lpar.dir.slot && p.held <= p.keys.held && p.keys.held <= len p.keys.dir.slot && p.held <= p.llo.held && p.llo.held <= len p.llo.dir.slot && p.held <= p.lhi.held && p.lhi.held <= len p.lhi.dir.slot && p.held <= p.llop.held && p.llop.held <= len p.llop.dir.slot && p.held <= p.lhop.held && p.lhop.held <= len p.lhop.dir.slot && p.held <= p.llive.held && p.llive.held <= len p.llive.dir.slot
+    ensures (Pia.Mem.OptRows.some p.vals ==> (j < Pia.Mem.OptRows.held p.vals && j <> x ==> (Pia.Mem.OptRows.sl p.vals j <> 0) = (j < p.held && p.segn.slot.[j] <> 0))) && (j < p.cnt.held && j <> x ==> (len p.cnt.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lpar.held && j <> x ==> (len p.lpar.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.keys.held && j <> x ==> (len p.keys.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llo.held && j <> x ==> (len p.llo.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhi.held && j <> x ==> (len p.lhi.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llop.held && j <> x ==> (len p.llop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhop.held && j <> x ==> (len p.lhop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llive.held && j <> x ==> (len p.llive.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0))
+    ensures j < p.held && p.segn.slot.[j] <> 0 && j <> x ==> Pia.Mem.OptRows.present p.vals j && Pia.Mem.Cells.present p.cnt j && Pia.Mem.Cells.present p.lpar j && Pia.Mem.Rows.present p.keys j && Pia.Mem.Cells.present p.llo j && Pia.Mem.Cells.present p.lhi j && Pia.Mem.Cells.present p.llop j && Pia.Mem.Cells.present p.lhop j && Pia.Mem.Cells.present p.llive j
   (** lfol, after directory entries and counts change only at j, at most one more segment held and counted, and the exception x0 moved to x or mended at j: fol_set for every leaf store. *)
   let lemma lfol_set : (k : type) -> (v : type) -> (r : region) -> (p0 : leaves k v r) -> (x0 : usize) -> (p : leaves k v r) -> (x : usize) -> (j : usize) -> unit
-    requires lfol p0 x0 && (x0 = x || x0 = j || (p0.vals.held <= x0 && p0.cnt.held <= x0 && p0.lpar.held <= x0 && p0.keys.held <= x0 && p0.llo.held <= x0 && p0.lhi.held <= x0 && p0.llop.held <= x0 && p0.lhop.held <= x0 && p0.llive.held <= x0))
-    requires p.held <= len p.segn.slot && p0.held <= p.held && p.held <= p.vals.held && p.vals.held <= len p.vals.dir.slot && p0.vals.held <= p.vals.held && p.held <= p.cnt.held && p.cnt.held <= len p.cnt.dir.slot && p0.cnt.held <= p.cnt.held && p.held <= p.lpar.held && p.lpar.held <= len p.lpar.dir.slot && p0.lpar.held <= p.lpar.held && p.held <= p.keys.held && p.keys.held <= len p.keys.dir.slot && p0.keys.held <= p.keys.held && p.held <= p.llo.held && p.llo.held <= len p.llo.dir.slot && p0.llo.held <= p.llo.held && p.held <= p.lhi.held && p.lhi.held <= len p.lhi.dir.slot && p0.lhi.held <= p.lhi.held && p.held <= p.llop.held && p.llop.held <= len p.llop.dir.slot && p0.llop.held <= p.llop.held && p.held <= p.lhop.held && p.lhop.held <= len p.lhop.dir.slot && p0.lhop.held <= p.lhop.held && p.held <= p.llive.held && p.llive.held <= len p.llive.dir.slot && p0.llive.held <= p.llive.held
+    requires lfol p0 x0 && (x0 = x || x0 = j || (Pia.Mem.OptRows.held p0.vals <= x0 && p0.cnt.held <= x0 && p0.lpar.held <= x0 && p0.keys.held <= x0 && p0.llo.held <= x0 && p0.lhi.held <= x0 && p0.llop.held <= x0 && p0.lhop.held <= x0 && p0.llive.held <= x0))
+    requires p.held <= len p.segn.slot && p0.held <= p.held && Pia.Mem.OptRows.some p0.vals = Pia.Mem.OptRows.some p.vals && (Pia.Mem.OptRows.some p.vals ==> p.held <= Pia.Mem.OptRows.held p.vals && Pia.Mem.OptRows.held p.vals <= Pia.Mem.OptRows.dl p.vals && Pia.Mem.OptRows.held p0.vals <= Pia.Mem.OptRows.held p.vals) && p.held <= p.cnt.held && p.cnt.held <= len p.cnt.dir.slot && p0.cnt.held <= p.cnt.held && p.held <= p.lpar.held && p.lpar.held <= len p.lpar.dir.slot && p0.lpar.held <= p.lpar.held && p.held <= p.keys.held && p.keys.held <= len p.keys.dir.slot && p0.keys.held <= p.keys.held && p.held <= p.llo.held && p.llo.held <= len p.llo.dir.slot && p0.llo.held <= p.llo.held && p.held <= p.lhi.held && p.lhi.held <= len p.lhi.dir.slot && p0.lhi.held <= p.lhi.held && p.held <= p.llop.held && p.llop.held <= len p.llop.dir.slot && p0.llop.held <= p.llop.held && p.held <= p.lhop.held && p.lhop.held <= len p.lhop.dir.slot && p0.lhop.held <= p.lhop.held && p.held <= p.llive.held && p.llive.held <= len p.llive.dir.slot && p0.llive.held <= p.llive.held
     requires forall (i in 0 .. p.held). i = j || i = x || (p.segn.slot.[i] <> 0) = (i < p0.held && p0.segn.slot.[i] <> 0)
-    requires (forall (i in 0 .. p.vals.held). i = j || i = x || (len p.vals.dir.slot.[i].slot <> 0) = (i < p0.vals.held && len p0.vals.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.cnt.held). i = j || i = x || (len p.cnt.dir.slot.[i].slot <> 0) = (i < p0.cnt.held && len p0.cnt.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lpar.held). i = j || i = x || (len p.lpar.dir.slot.[i].slot <> 0) = (i < p0.lpar.held && len p0.lpar.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.keys.held). i = j || i = x || (len p.keys.dir.slot.[i].slot <> 0) = (i < p0.keys.held && len p0.keys.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llo.held). i = j || i = x || (len p.llo.dir.slot.[i].slot <> 0) = (i < p0.llo.held && len p0.llo.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lhi.held). i = j || i = x || (len p.lhi.dir.slot.[i].slot <> 0) = (i < p0.lhi.held && len p0.lhi.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llop.held). i = j || i = x || (len p.llop.dir.slot.[i].slot <> 0) = (i < p0.llop.held && len p0.llop.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lhop.held). i = j || i = x || (len p.lhop.dir.slot.[i].slot <> 0) = (i < p0.lhop.held && len p0.lhop.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llive.held). i = j || i = x || (len p.llive.dir.slot.[i].slot <> 0) = (i < p0.llive.held && len p0.llive.dir.slot.[i].slot <> 0))
-    requires (j < p.vals.held && j <> x ==> (len p.vals.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.cnt.held && j <> x ==> (len p.cnt.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lpar.held && j <> x ==> (len p.lpar.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.keys.held && j <> x ==> (len p.keys.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llo.held && j <> x ==> (len p.llo.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhi.held && j <> x ==> (len p.lhi.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llop.held && j <> x ==> (len p.llop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhop.held && j <> x ==> (len p.lhop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llive.held && j <> x ==> (len p.llive.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0))
+    requires (Pia.Mem.OptRows.some p.vals ==> (forall (i in 0 .. Pia.Mem.OptRows.held p.vals). i = j || i = x || (Pia.Mem.OptRows.sl p.vals i <> 0) = (i < Pia.Mem.OptRows.held p0.vals && Pia.Mem.OptRows.sl p0.vals i <> 0))) && (forall (i in 0 .. p.cnt.held). i = j || i = x || (len p.cnt.dir.slot.[i].slot <> 0) = (i < p0.cnt.held && len p0.cnt.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lpar.held). i = j || i = x || (len p.lpar.dir.slot.[i].slot <> 0) = (i < p0.lpar.held && len p0.lpar.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.keys.held). i = j || i = x || (len p.keys.dir.slot.[i].slot <> 0) = (i < p0.keys.held && len p0.keys.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llo.held). i = j || i = x || (len p.llo.dir.slot.[i].slot <> 0) = (i < p0.llo.held && len p0.llo.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lhi.held). i = j || i = x || (len p.lhi.dir.slot.[i].slot <> 0) = (i < p0.lhi.held && len p0.lhi.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llop.held). i = j || i = x || (len p.llop.dir.slot.[i].slot <> 0) = (i < p0.llop.held && len p0.llop.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lhop.held). i = j || i = x || (len p.lhop.dir.slot.[i].slot <> 0) = (i < p0.lhop.held && len p0.lhop.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llive.held). i = j || i = x || (len p.llive.dir.slot.[i].slot <> 0) = (i < p0.llive.held && len p0.llive.dir.slot.[i].slot <> 0))
+    requires (Pia.Mem.OptRows.some p.vals ==> (j < Pia.Mem.OptRows.held p.vals && j <> x ==> (Pia.Mem.OptRows.sl p.vals j <> 0) = (j < p.held && p.segn.slot.[j] <> 0))) && (j < p.cnt.held && j <> x ==> (len p.cnt.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lpar.held && j <> x ==> (len p.lpar.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.keys.held && j <> x ==> (len p.keys.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llo.held && j <> x ==> (len p.llo.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhi.held && j <> x ==> (len p.lhi.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llop.held && j <> x ==> (len p.llop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhop.held && j <> x ==> (len p.lhop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llive.held && j <> x ==> (len p.llive.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0))
     ensures lfol p x
   (** Every inner store follows the census but at segment x. *)
   let spec nfol : (k : type) -> (r : region) -> (p : inners k r) -> (x : usize) -> bool
@@ -1178,7 +1257,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok j -> (forall (i in 0 .. old lf.held). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i])) | Err _ -> true)
     ensures (match result with | Ok j -> taken (old lf.segn.slot) (old lf.held) lf.segn.slot j | Err _ -> true)
     ensures old (rooms lf.segn.slot lf.held) >= 1 ==> (match result with | Ok j -> j < old lf.held && old (lf.segn.slot.[j]) <> 0 | Err _ -> false)
-    ensures (match result with | Ok j -> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> true)
+    ensures (match result with | Ok j -> Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> true)
   (** Reserves a segment of the leaf pool: makes the lowest hole from low, or else the next segment, present in every leaf store with no live node, counted 65, so that 64 allocations to come need no allocator. On OutOfMemory the pool is as it was but for its census's room. *)
   let rsv_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (tk : inout mutable tags) -> (tv : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result unit Pia.Mem.Alloc.oom
     requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf 8388608
@@ -1202,13 +1281,13 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> rooms lf.segn.slot lf.held >= old (rooms lf.segn.slot lf.held) + 64 | Err _ -> true)
   (** Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
   let mark_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (spec tk : tags) -> (spec tv : tags) -> (spec tu : tags) -> (spec tz : tags) -> (spec tb : tags) -> (km : borrowed ka) -> (vm : borrowed va) -> (um : borrowed ua) -> (zm : borrowed za) -> (bm : borrowed ba) -> (j : usize) -> u32
-    requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
+    requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
     ensures books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf 8388608
     ensures result < 536870912 && result / 64 = j
     ensures len lf.segn.slot = old (len lf.segn.slot) && lf.held = old lf.held && lf.segn.slot.[j] = old (lf.segn.slot.[j]) + 1 && (forall (i in 0 .. len lf.segn.slot). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i]))
     ensures lf.llive.v.[result] && (forall (e in 0 .. len lf.llive.v). old (lf.llive.v.[e]) ==> e <> result)
     ensures forall (e in 0 .. len lf.llive.v). e = result || lf.llive.v.[e] = old (lf.llive.v.[e])
-    ensures lf.held = old lf.held && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
+    ensures lf.held = old lf.held && Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
     ensures forall (e in 0 .. len lf.vals.v). lf.vals.v.[e] = old (lf.vals.v.[e])
     ensures forall (e in 0 .. len lf.cnt.v). lf.cnt.v.[e] = old (lf.cnt.v.[e])
     ensures forall (e in 0 .. len lf.lpar.v). lf.lpar.v.[e] = old (lf.lpar.v.[e])
@@ -1520,11 +1599,11 @@ interface BtreePoolStore = sig
   (** Every leaf store holds live leaf node n's segment. *)
   let lemma ok_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (n : usize) -> unit
     requires ok p km vm um zm bm && n < 536870912 && p.lf.llive.v.[n]
-    ensures Pia.Mem.Rows.coupled p.lf.vals && Pia.Mem.Rows.present p.lf.vals (n / 64) && Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.present p.lf.cnt (n / 64) && Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Cells.present p.lf.lpar (n / 64) && Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Rows.present p.lf.keys (n / 64) && Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.present p.lf.llo (n / 64) && Pia.Mem.Cells.coupled p.lf.lhi && Pia.Mem.Cells.present p.lf.lhi (n / 64) && Pia.Mem.Cells.coupled p.lf.llop && Pia.Mem.Cells.present p.lf.llop (n / 64) && Pia.Mem.Cells.coupled p.lf.lhop && Pia.Mem.Cells.present p.lf.lhop (n / 64) && Pia.Mem.Cells.coupled p.lf.llive && Pia.Mem.Cells.present p.lf.llive (n / 64)
+    ensures Pia.Mem.OptRows.coupled p.lf.vals && Pia.Mem.OptRows.present p.lf.vals (n / 64) && Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.present p.lf.cnt (n / 64) && Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Cells.present p.lf.lpar (n / 64) && Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Rows.present p.lf.keys (n / 64) && Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.present p.lf.llo (n / 64) && Pia.Mem.Cells.coupled p.lf.lhi && Pia.Mem.Cells.present p.lf.lhi (n / 64) && Pia.Mem.Cells.coupled p.lf.llop && Pia.Mem.Cells.present p.lf.llop (n / 64) && Pia.Mem.Cells.coupled p.lf.lhop && Pia.Mem.Cells.present p.lf.lhop (n / 64) && Pia.Mem.Cells.coupled p.lf.llive && Pia.Mem.Cells.present p.lf.llive (n / 64)
   (** A leaf segment with no live node is present in no leaf store: its memory went back. *)
   let lemma ok_gone_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (j : usize) -> unit
     requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.lf.llive.v.[j * 64 + o] = false) && reserved_leaf p j = false
-    ensures Pia.Mem.Rows.present p.lf.vals j = false && Pia.Mem.Cells.present p.lf.cnt j = false && Pia.Mem.Cells.present p.lf.lpar j = false && Pia.Mem.Rows.present p.lf.keys j = false && Pia.Mem.Cells.present p.lf.llo j = false && Pia.Mem.Cells.present p.lf.lhi j = false && Pia.Mem.Cells.present p.lf.llop j = false && Pia.Mem.Cells.present p.lf.lhop j = false && Pia.Mem.Cells.present p.lf.llive j = false
+    ensures (Pia.Mem.OptRows.some p.lf.vals ==> Pia.Mem.OptRows.present p.lf.vals j = false) && Pia.Mem.Cells.present p.lf.cnt j = false && Pia.Mem.Cells.present p.lf.lpar j = false && Pia.Mem.Rows.present p.lf.keys j = false && Pia.Mem.Cells.present p.lf.llo j = false && Pia.Mem.Cells.present p.lf.lhi j = false && Pia.Mem.Cells.present p.lf.llop j = false && Pia.Mem.Cells.present p.lf.lhop j = false && Pia.Mem.Cells.present p.lf.llive j = false
   (** Takes a free inner node: the lowest free node of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
   let alloc_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result u32 Pia.Mem.Alloc.oom
     requires ok p km vm um zm bm
@@ -1611,7 +1690,7 @@ interface BtreePoolStore = sig
   let spec kept_leaf : (k : type) -> (v : type) -> (r : region) -> (x0 : leaves k v r) -> (x : leaves k v r) -> bool @opaque
   (** kept_leaf, from what it says. *)
   let lemma kept_leaf_mk : (k : type) -> (v : type) -> (r : region) -> (x0 : leaves k v r) -> (x : leaves k v r) -> unit
-    requires Pia.Mem.Rows.coupled x.vals && Pia.Mem.Rows.same_books x0.vals x.vals
+    requires Pia.Mem.OptRows.coupled x.vals && Pia.Mem.OptRows.same_books x0.vals x.vals
     requires Pia.Mem.Cells.coupled x.cnt && Pia.Mem.Cells.same_books x0.cnt x.cnt
     requires Pia.Mem.Cells.coupled x.lpar && Pia.Mem.Cells.same_books x0.lpar x.lpar
     requires Pia.Mem.Rows.coupled x.keys && Pia.Mem.Rows.same_books x0.keys x.keys
@@ -1681,7 +1760,7 @@ interface BtreePoolStore = sig
   (** Every store of pools that are ok is coupled, so a kernel may read and write any of them. *)
   let lemma ok_coupled : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> unit
     requires ok p km vm um zm bm
-    ensures Pia.Mem.Rows.coupled p.lf.vals && Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.coupled p.lf.lhi && Pia.Mem.Cells.coupled p.lf.llop && Pia.Mem.Cells.coupled p.lf.lhop && Pia.Mem.Cells.coupled p.lf.llive && Pia.Mem.Rows.coupled p.nd.kids && Pia.Mem.Cells.coupled p.nd.ipar && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.coupled p.nd.ht && Pia.Mem.Rows.coupled p.nd.seps && Pia.Mem.Cells.coupled p.nd.ilo && Pia.Mem.Cells.coupled p.nd.ihi && Pia.Mem.Cells.coupled p.nd.ilop && Pia.Mem.Cells.coupled p.nd.ihop && Pia.Mem.Cells.coupled p.nd.ilive
+    ensures Pia.Mem.OptRows.coupled p.lf.vals && Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.coupled p.lf.lhi && Pia.Mem.Cells.coupled p.lf.llop && Pia.Mem.Cells.coupled p.lf.lhop && Pia.Mem.Cells.coupled p.lf.llive && Pia.Mem.Rows.coupled p.nd.kids && Pia.Mem.Cells.coupled p.nd.ipar && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.coupled p.nd.ht && Pia.Mem.Rows.coupled p.nd.seps && Pia.Mem.Cells.coupled p.nd.ilo && Pia.Mem.Cells.coupled p.nd.ihi && Pia.Mem.Cells.coupled p.nd.ilop && Pia.Mem.Cells.coupled p.nd.ihop && Pia.Mem.Cells.coupled p.nd.ilive
   (** A directory with no segment held is tagged once its own block is. *)
   let lemma tag_fresh : (t : type) -> (r : region) -> (d : Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (tg : [u16]) -> (T : u8) -> unit
     requires len tg = 4294967296 && tg.[d.i] = T
@@ -1911,22 +1990,22 @@ interface BtreePoolStore = sig
     requires kfresh a o h0 h1 && kfresh b o h1 h
     ensures a.rs.dir.i <> a.lo.dir.i && a.rs.dir.i <> a.hi.dir.i && a.rs.dir.i <> b.rs.dir.i && a.rs.dir.i <> b.lo.dir.i && a.rs.dir.i <> b.hi.dir.i && a.lo.dir.i <> a.hi.dir.i && a.lo.dir.i <> b.rs.dir.i && a.lo.dir.i <> b.lo.dir.i && a.lo.dir.i <> b.hi.dir.i && a.hi.dir.i <> b.rs.dir.i && a.hi.dir.i <> b.lo.dir.i && a.hi.dir.i <> b.hi.dir.i && b.rs.dir.i <> b.lo.dir.i && b.rs.dir.i <> b.hi.dir.i && b.lo.dir.i <> b.hi.dir.i
   (** make's work but for the stores made at each instance: makes the stores of fixed element types, tags every directory and makes the books and census. Generic in every type, so proved once; on OutOfMemory every block, the given stores' too, goes back. *)
-  let build : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (a : moved kset k r) -> (b : moved kset k r) -> (vals : moved Pia.Mem.Rows.rows v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec hk0 : Pia.Mem.Blocks.Blocks.heap) -> (spec hk1 : Pia.Mem.Blocks.Blocks.heap) -> (spec hv0 : Pia.Mem.Blocks.Blocks.heap) -> result (pools k v r) Pia.Mem.Alloc.oom
+  let build : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (a : moved kset k r) -> (b : moved kset k r) -> (vals : moved Pia.Mem.OptRows.orows v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec hk0 : Pia.Mem.Blocks.Blocks.heap) -> (spec hk1 : Pia.Mem.Blocks.Blocks.heap) -> (spec hv0 : Pia.Mem.Blocks.Blocks.heap) -> (spec hv : bool) -> result (pools k v r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready um && ready zm && ready bm
     requires kfresh a (owner km) hk0 hk1 && kfresh b (owner km) hk1 (blocks km)
-    requires Pia.Mem.Rows.coupled vals && vals.held = 0 && vals.dir.owner = owner vm && Pia.Mem.Blocks.Blocks.live hv0 vals.dir.i = false && blocks vm = Pia.Mem.Blocks.Blocks.take hv0 vals.dir.i
+    requires ovfresh vals vm hv0 && Pia.Mem.OptRows.some vals = hv
     ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
-    ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 | Err _ -> true)
+    ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 && Pia.Mem.OptRows.some p.lf.vals = hv | Err _ -> true)
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live hk0 c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live hv0 c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks zm) c = Pia.Mem.Blocks.Blocks.live (old (blocks zm)) c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks bm) c = Pia.Mem.Blocks.Blocks.live (old (blocks bm)) c))
   (** Makes empty pools over the map's allocators; on OutOfMemory every block taken is given back. *)
-  let make : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result (pools k v r) Pia.Mem.Alloc.oom
+  let make : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (hv : bool) -> result (pools k v r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready um && ready zm && ready bm
     ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
-    ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 | Err _ -> true)
+    ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 && Pia.Mem.OptRows.some p.lf.vals = hv | Err _ -> true)
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live (old (blocks km)) c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live (old (blocks vm)) c))
     ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
@@ -2920,17 +2999,85 @@ let l_grow (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (
 (* ---- The pools. ---- *)
 
 (* The leaf pool: each leaf's eight keys and values as a row, its count, parent and bounds, which bounds are open, and whether it is live; and the census, a live count per segment (segn), how many segments it counts (held), and a segment below which all are full (low). *)
-let leaves = let (k : type) (v : type) (r : region) => type { keys : Pia.Mem.Rows.rows k r; vals : Pia.Mem.Rows.rows v r; cnt : Pia.Mem.Cells.cells usize r; lpar : Pia.Mem.Cells.cells u32 r; llo : Pia.Mem.Cells.cells k r; lhi : Pia.Mem.Cells.cells k r; llop : Pia.Mem.Cells.cells bool r; lhop : Pia.Mem.Cells.cells bool r; llive : Pia.Mem.Cells.cells bool r; segn : Pia.Mem.Pool.lease usize r; held : usize; low : usize } @linear
+let leaves = let (k : type) (v : type) (r : region) => type { keys : Pia.Mem.Rows.rows k r; vals : Pia.Mem.OptRows.orows v r; cnt : Pia.Mem.Cells.cells usize r; lpar : Pia.Mem.Cells.cells u32 r; llo : Pia.Mem.Cells.cells k r; lhi : Pia.Mem.Cells.cells k r; llop : Pia.Mem.Cells.cells bool r; lhop : Pia.Mem.Cells.cells bool r; llive : Pia.Mem.Cells.cells bool r; segn : Pia.Mem.Pool.lease usize r; held : usize; low : usize } @linear
 
 (* The inner pool: each internal node's separators and children as rows, its degree, height, parent and bounds, which bounds are open, and whether it is live; and its census, as the leaf pool's. *)
 let inners = let (k : type) (r : region) => type { seps : Pia.Mem.Rows.rows k r; kids : Pia.Mem.Rows.rows u32 r; deg : Pia.Mem.Cells.cells usize r; ht : Pia.Mem.Cells.cells usize r; ipar : Pia.Mem.Cells.cells u32 r; ilo : Pia.Mem.Cells.cells k r; ihi : Pia.Mem.Cells.cells k r; ilop : Pia.Mem.Cells.cells bool r; ihop : Pia.Mem.Cells.cells bool r; ilive : Pia.Mem.Cells.cells bool r; segn : Pia.Mem.Pool.lease usize r; held : usize; low : usize } @linear
+
+(* The value rows' books under m and the tags, tagged 1, when they are there; with none, m is ready. Coupled either way. *)
+let spec orok (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (o : Pia.Mem.OptRows.orows t r) (m : a) (tg : [u16]) : bool =
+  Pia.Mem.OptRows.coupled o && (match o.g with | Some g -> rok g m tg 1 | None -> ready m)
+
+(* The value rows follow the census but at x, when they are there. *)
+let spec ofollows (t : type) (r : region) (o : Pia.Mem.OptRows.orows t r) (H : usize) (s : Pia.Mem.Pool.lease usize r) (x : usize) : bool =
+  match o.g with | Some g -> follows g.dir g.held H s x | None -> true
+
+(* What ofollows says at segment j. *)
+let lemma ofol_at (t : type) (r : region) (o : Pia.Mem.OptRows.orows t r) (H : usize) (s : Pia.Mem.Pool.lease usize r) (x : usize) (j : usize) : unit
+  requires ofollows o H s x
+  ensures Pia.Mem.OptRows.some o ==> H <= Pia.Mem.OptRows.held o && Pia.Mem.OptRows.held o <= Pia.Mem.OptRows.dl o && H <= len s.slot
+  ensures Pia.Mem.OptRows.some o ==> (j < Pia.Mem.OptRows.held o && j <> x ==> (Pia.Mem.OptRows.sl o j <> 0) = (j < H && s.slot.[j] <> 0))
+= match o.g with
+  | Some g -> fol_at g.dir g.held H s x j
+  | None -> ()
+
+(* ofollows, after directory entries and counts change only at j: fol_set when the rows are there. *)
+let lemma ofol_set (t : type) (r : region) (o0 : Pia.Mem.OptRows.orows t r) (H0 : usize) (s0 : Pia.Mem.Pool.lease usize r) (x0 : usize) (o : Pia.Mem.OptRows.orows t r) (H : usize) (s : Pia.Mem.Pool.lease usize r) (x : usize) (j : usize) : unit
+  requires ofollows o0 H0 s0 x0 && Pia.Mem.OptRows.some o0 = Pia.Mem.OptRows.some o && (x0 = x || x0 = j || Pia.Mem.OptRows.held o0 <= x0)
+  requires Pia.Mem.OptRows.some o ==> H <= Pia.Mem.OptRows.held o && Pia.Mem.OptRows.held o <= Pia.Mem.OptRows.dl o && H <= len s.slot && H0 <= H && Pia.Mem.OptRows.held o0 <= Pia.Mem.OptRows.held o
+  requires Pia.Mem.OptRows.some o ==> (forall (i in 0 .. Pia.Mem.OptRows.held o). i = j || i = x || (Pia.Mem.OptRows.sl o i <> 0) = (i < Pia.Mem.OptRows.held o0 && Pia.Mem.OptRows.sl o0 i <> 0))
+  requires forall (i in 0 .. H). i = j || i = x || (s.slot.[i] <> 0) = (i < H0 && s0.slot.[i] <> 0)
+  requires Pia.Mem.OptRows.some o ==> (j < Pia.Mem.OptRows.held o && j <> x ==> (Pia.Mem.OptRows.sl o j <> 0) = (j < H && s.slot.[j] <> 0))
+  ensures ofollows o H s x
+= match o0.g with
+  | Some g0 -> (match o.g with
+    | Some g -> (
+      fol_at g0.dir g0.held H0 s0 x0 0;
+      assert (Pia.Mem.OptRows.held o = g.held);
+      assert (Pia.Mem.OptRows.held o0 = g0.held);
+      assert (forall (i in 0 .. g.held). Pia.Mem.OptRows.sl o i = len g.dir.slot.[i].slot);
+      assert (forall (i in 0 .. g0.held). Pia.Mem.OptRows.sl o0 i = len g0.dir.slot.[i].slot);
+      assert (forall (i in 0 .. g.held). i = j || i = x || (len g.dir.slot.[i].slot <> 0) = (i < g0.held && len g0.dir.slot.[i].slot <> 0));
+      fol_set g0.dir g0.held H0 s0 x0 g.dir g.held H s x j)
+    | None -> ())
+  | None -> ()
+
+(* What orok says of the allocator. *)
+let lemma orok_ready (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (o : Pia.Mem.OptRows.orows t r) (m : a) (tg : [u16]) : unit
+  requires orok o m tg
+  ensures ready m
+= match o.g with
+  | Some g -> Pia.Mem.Rows.owned_ready g m
+  | None -> ()
+
+(* orok survives tags equal element by element. *)
+let lemma orok_tags (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (o : Pia.Mem.OptRows.orows t r) (m : a) (tg0 : [u16]) (tg : [u16]) : unit
+  requires orok o m tg0 && len tg = len tg0 && (forall (c : u32). tg.[c] = tg0.[c])
+  ensures orok o m tg
+= match o.g with
+  | Some g -> tag_keep g.dir g.held tg0 tg 1
+  | None -> ()
+
+(* Rows o fresh from h0: none and m's blocks untouched, or rows of nothing whose directory m took from h0. *)
+let spec ovfresh (v : type) (va : type where Pia.Mem.Pool.Freeing va v r) (r : region) (o : Pia.Mem.OptRows.orows v r) (m : va) (h0 : Pia.Mem.Blocks.Blocks.heap) : bool =
+  Pia.Mem.OptRows.coupled o && (match o.g with
+  | Some g -> g.held = 0 && g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live h0 g.dir.i = false && blocks m = Pia.Mem.Blocks.Blocks.take h0 g.dir.i
+  | None -> blocks m = h0)
+
+(* The value rows' directory block, 0 with none. *)
+let spec odir (v : type) (r : region) (o : Pia.Mem.OptRows.orows v r) : u32 =
+  match o.g with | Some g -> g.dir.i | None -> 0
+
+(* The value rows' tag: 1, or 0 with none. *)
+let spec otag (v : type) (r : region) (o : Pia.Mem.OptRows.orows v r) : u16 =
+  match o.g with | Some g -> 1 | None -> 0
 
 (* Every leaf store coupled, owned by its allocator and tagged in its allocator's tags, the segment counts a live lease, and every tag other than 0 a live block. *)
 let spec books_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (lf : leaves k v r) (tk : tags) (tv : tags) (tu : tags) (tz : tags) (tb : tags) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) : bool =
   rok lf.keys km tk.tg 1
   && cok lf.llo km tk.tg 2
   && cok lf.lhi km tk.tg 3
-  && rok lf.vals vm tv.tg 1
+  && orok lf.vals vm tv.tg
   && cok lf.lpar um tu.tg 1
   && cok lf.cnt zm tz.tg 1
   && lok lf.segn zm tz.tg 2
@@ -3343,6 +3490,44 @@ let grow_L_CC (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   moves_trans h0 (old (blocks m)) (blocks m) t0 (old bk.tg) bk.tg lo hi;
   res
 
+(* fill_R_x on the value rows, tagged 1, when they are there. *)
+let fill_V (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (o : inout mutable Pia.Mem.OptRows.orows t r) (m : inout mutable a) (bk : inout mutable tags) (j : usize) (spec h0 : Pia.Mem.Blocks.Blocks.heap) (spec t0 : [u16]) : result unit Pia.Mem.Alloc.oom
+  requires orok o m bk.tg && zeroed (blocks m) bk.tg && (Pia.Mem.OptRows.some o ==> j <= Pia.Mem.OptRows.held o)
+  requires moves h0 (blocks m) t0 bk.tg 1 1
+  ensures orok o m bk.tg && zeroed (blocks m) bk.tg && owner m = old (owner m)
+  ensures moves h0 (blocks m) t0 bk.tg 1 1
+  ensures Pia.Mem.OptRows.some o = old (Pia.Mem.OptRows.some o)
+  ensures Pia.Mem.OptRows.some o ==> old (Pia.Mem.OptRows.held o) <= Pia.Mem.OptRows.held o && Pia.Mem.OptRows.held o <= old (Pia.Mem.OptRows.held o) + 1 && (j < old (Pia.Mem.OptRows.held o) ==> Pia.Mem.OptRows.held o = old (Pia.Mem.OptRows.held o))
+  ensures Pia.Mem.OptRows.some o ==> (forall (h in 0 .. Pia.Mem.OptRows.held o). h = j || (if h < old (Pia.Mem.OptRows.held o) then Pia.Mem.OptRows.sl o h = old (Pia.Mem.OptRows.sl o h) else Pia.Mem.OptRows.sl o h = 0))
+  ensures forall (e in 0 .. len o.v). e / 512 = j || o.v.[e] = old (o.v.[e])
+  ensures (match result with | Ok () -> Pia.Mem.OptRows.present o j | Err _ -> (Pia.Mem.OptRows.some o ==> Pia.Mem.OptRows.present o j = false) && (forall (e in 0 .. len o.v). o.v.[e] = old (o.v.[e])))
+= let { g = w; _ } = o in
+  match w with
+  | Some g ->
+    let gm : mutable Pia.Mem.Rows.rows t r = g in
+    let res : result unit Pia.Mem.Alloc.oom = fill_R_x gm m bk 1 1 1 j h0 t0 in
+    o <- { v = gm.v; g = Some gm };
+    res
+  | None -> (o <- { g = None; v = o.v }; Ok ())
+
+(* clear_R_x on the value rows, tagged 1, when they are there. *)
+let clear_V (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (o : inout mutable Pia.Mem.OptRows.orows t r) (m : inout mutable a) (bk : inout mutable tags) (j : usize) (spec h0 : Pia.Mem.Blocks.Blocks.heap) (spec t0 : [u16]) : unit
+  requires orok o m bk.tg && zeroed (blocks m) bk.tg
+  requires moves h0 (blocks m) t0 bk.tg 1 1
+  ensures orok o m bk.tg && zeroed (blocks m) bk.tg && owner m = old (owner m)
+  ensures moves h0 (blocks m) t0 bk.tg 1 1
+  ensures Pia.Mem.OptRows.some o = old (Pia.Mem.OptRows.some o)
+  ensures Pia.Mem.OptRows.held o = old (Pia.Mem.OptRows.held o) && Pia.Mem.OptRows.dl o = old (Pia.Mem.OptRows.dl o) && (Pia.Mem.OptRows.some o ==> Pia.Mem.OptRows.present o j = false)
+  ensures forall (h in 0 .. Pia.Mem.OptRows.dl o). h = j || Pia.Mem.OptRows.sl o h = old (Pia.Mem.OptRows.sl o h)
+  ensures forall (e in 0 .. len o.v). o.v.[e] = old (o.v.[e])
+= let { g = w; _ } = o in
+  match w with
+  | Some g ->
+    let gm : mutable Pia.Mem.Rows.rows t r = g in
+    clear_R_x gm m bk 1 1 1 j h0 t0;
+    o <- { v = gm.v; g = Some gm }
+  | None -> o <- { g = None; v = o.v }
+
 (* Gives segment j of every leaf store back where it is present. *)
 let clear_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (lf : inout mutable leaves k v r) (tk : inout mutable tags) (tv : inout mutable tags) (tu : inout mutable tags) (tz : inout mutable tags) (tb : inout mutable tags) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (j : usize) (spec hk0 : Pia.Mem.Blocks.Blocks.heap) (spec tk0 : [u16]) (spec hv0 : Pia.Mem.Blocks.Blocks.heap) (spec tv0 : [u16]) (spec hu0 : Pia.Mem.Blocks.Blocks.heap) (spec tu0 : [u16]) (spec hz0 : Pia.Mem.Blocks.Blocks.heap) (spec tz0 : [u16]) (spec hb0 : Pia.Mem.Blocks.Blocks.heap) (spec tb0 : [u16]) : unit
   requires books_leaf lf tk tv tu tz tb km vm um zm bm
@@ -3360,8 +3545,8 @@ let clear_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
   ensures moves hb0 (blocks bm) tb0 tb.tg 1 3
   ensures lf.segn.i = old lf.segn.i && lf.segn.owner = old lf.segn.owner && len lf.segn.slot = old (len lf.segn.slot) && lf.held = old lf.held && lf.low = old lf.low
   ensures forall (i in 0 .. len lf.segn.slot). lf.segn.slot.[i] = old (lf.segn.slot.[i])
-  ensures lf.vals.held = old lf.vals.held && len lf.vals.dir.slot = old (len lf.vals.dir.slot) && Pia.Mem.Rows.present lf.vals j = false
-  ensures forall (h in 0 .. len lf.vals.dir.slot). h = j || len lf.vals.dir.slot.[h].slot = old (len lf.vals.dir.slot.[h].slot)
+  ensures Pia.Mem.OptRows.some lf.vals = old (Pia.Mem.OptRows.some lf.vals) && Pia.Mem.OptRows.held lf.vals = old (Pia.Mem.OptRows.held lf.vals) && Pia.Mem.OptRows.dl lf.vals = old (Pia.Mem.OptRows.dl lf.vals) && (Pia.Mem.OptRows.some lf.vals ==> Pia.Mem.OptRows.present lf.vals j = false)
+  ensures forall (h in 0 .. Pia.Mem.OptRows.dl lf.vals). h = j || Pia.Mem.OptRows.sl lf.vals h = old (Pia.Mem.OptRows.sl lf.vals h)
   ensures forall (e in 0 .. len lf.vals.v). lf.vals.v.[e] = old (lf.vals.v.[e])
   ensures lf.cnt.held = old lf.cnt.held && len lf.cnt.dir.slot = old (len lf.cnt.dir.slot) && Pia.Mem.Cells.present lf.cnt j = false
   ensures forall (h in 0 .. len lf.cnt.dir.slot). h = j || len lf.cnt.dir.slot.[h].slot = old (len lf.cnt.dir.slot.[h].slot)
@@ -3387,7 +3572,7 @@ let clear_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
   ensures lf.llive.held = old lf.llive.held && len lf.llive.dir.slot = old (len lf.llive.dir.slot) && Pia.Mem.Cells.present lf.llive j = false
   ensures forall (h in 0 .. len lf.llive.dir.slot). h = j || len lf.llive.dir.slot.[h].slot = old (len lf.llive.dir.slot.[h].slot)
   ensures forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])
-= clear_R_x lf.vals vm tv 1 1 1 j hv0 tv0;
+= clear_V lf.vals vm tv j hv0 tv0;
   clear_C_L lf.cnt lf.segn zm tz 1 2 1 2 j hz0 tz0;
   clear_C_x lf.lpar um tu 1 1 1 j hu0 tu0;
   clear_R_CC lf.keys lf.llo lf.lhi km tk 1 2 3 1 3 j hk0 tk0;
@@ -3405,7 +3590,7 @@ let fill_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   requires moves hu0 (blocks um) tu0 tu.tg 1 1
   requires moves hz0 (blocks zm) tz0 tz.tg 1 2
   requires moves hb0 (blocks bm) tb0 tb.tg 1 3
-  requires j <= lf.vals.held && j <= lf.cnt.held && j <= lf.lpar.held && j <= lf.keys.held && j <= lf.llo.held && j <= lf.lhi.held && j <= lf.llop.held && j <= lf.lhop.held && j <= lf.llive.held
+  requires (Pia.Mem.OptRows.some lf.vals ==> j <= Pia.Mem.OptRows.held lf.vals) && j <= lf.cnt.held && j <= lf.lpar.held && j <= lf.keys.held && j <= lf.llo.held && j <= lf.lhi.held && j <= lf.llop.held && j <= lf.lhop.held && j <= lf.llive.held
   ensures books_leaf lf tk tv tu tz tb km vm um zm bm
   ensures owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
   ensures moves hk0 (blocks km) tk0 tk.tg 1 3
@@ -3415,8 +3600,8 @@ let fill_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   ensures moves hb0 (blocks bm) tb0 tb.tg 1 3
   ensures lf.segn.i = old lf.segn.i && lf.segn.owner = old lf.segn.owner && len lf.segn.slot = old (len lf.segn.slot) && lf.held = old lf.held && lf.low = old lf.low
   ensures forall (i in 0 .. len lf.segn.slot). lf.segn.slot.[i] = old (lf.segn.slot.[i])
-  ensures old lf.vals.held <= lf.vals.held && lf.vals.held <= old lf.vals.held + 1 && (j < old lf.vals.held ==> lf.vals.held = old lf.vals.held)
-  ensures forall (h in 0 .. lf.vals.held). h = j || (if h < old lf.vals.held then len lf.vals.dir.slot.[h].slot = old (len lf.vals.dir.slot.[h].slot) else len lf.vals.dir.slot.[h].slot = 0)
+  ensures Pia.Mem.OptRows.some lf.vals = old (Pia.Mem.OptRows.some lf.vals) && (Pia.Mem.OptRows.some lf.vals ==> old (Pia.Mem.OptRows.held lf.vals) <= Pia.Mem.OptRows.held lf.vals && Pia.Mem.OptRows.held lf.vals <= old (Pia.Mem.OptRows.held lf.vals) + 1 && (j < old (Pia.Mem.OptRows.held lf.vals) ==> Pia.Mem.OptRows.held lf.vals = old (Pia.Mem.OptRows.held lf.vals)))
+  ensures Pia.Mem.OptRows.some lf.vals ==> (forall (h in 0 .. Pia.Mem.OptRows.held lf.vals). h = j || (if h < old (Pia.Mem.OptRows.held lf.vals) then Pia.Mem.OptRows.sl lf.vals h = old (Pia.Mem.OptRows.sl lf.vals h) else Pia.Mem.OptRows.sl lf.vals h = 0))
   ensures forall (e in 0 .. len lf.vals.v). e / 512 = j || lf.vals.v.[e] = old (lf.vals.v.[e])
   ensures old lf.cnt.held <= lf.cnt.held && lf.cnt.held <= old lf.cnt.held + 1 && (j < old lf.cnt.held ==> lf.cnt.held = old lf.cnt.held)
   ensures forall (h in 0 .. lf.cnt.held). h = j || (if h < old lf.cnt.held then len lf.cnt.dir.slot.[h].slot = old (len lf.cnt.dir.slot.[h].slot) else len lf.cnt.dir.slot.[h].slot = 0)
@@ -3442,8 +3627,8 @@ let fill_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   ensures old lf.llive.held <= lf.llive.held && lf.llive.held <= old lf.llive.held + 1 && (j < old lf.llive.held ==> lf.llive.held = old lf.llive.held)
   ensures forall (h in 0 .. lf.llive.held). h = j || (if h < old lf.llive.held then len lf.llive.dir.slot.[h].slot = old (len lf.llive.dir.slot.[h].slot) else len lf.llive.dir.slot.[h].slot = 0)
   ensures forall (e in 0 .. len lf.llive.v). e / 64 = j || lf.llive.v.[e] = old (lf.llive.v.[e])
-  ensures (match result with | Ok () -> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> (forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])))
-= match fill_R_x lf.vals vm tv 1 1 1 j hv0 tv0 with
+  ensures (match result with | Ok () -> Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> (forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])))
+= match fill_V lf.vals vm tv j hv0 tv0 with
   | Err e -> Err e
   | Ok () ->
     match fill_C_L lf.cnt lf.segn zm tz 1 2 1 2 j hz0 tz0 with
@@ -3861,7 +4046,7 @@ let lemma cnt_above (r : region) (s : Pia.Mem.Pool.lease usize r) (H : usize) (l
 
 (* Every leaf store follows the census but at segment x. *)
 let spec lfol (k : type) (v : type) (r : region) (p : leaves k v r) (x : usize) : bool =
-  follows p.vals.dir p.vals.held p.held p.segn x
+  ofollows p.vals p.held p.segn x
   && follows p.cnt.dir p.cnt.held p.held p.segn x
   && follows p.lpar.dir p.lpar.held p.held p.segn x
   && follows p.keys.dir p.keys.held p.held p.segn x
@@ -3874,10 +4059,10 @@ let spec lfol (k : type) (v : type) (r : region) (p : leaves k v r) (x : usize) 
 (* What lfol says of every leaf store at segment j. *)
 let lemma lfol_at (k : type) (v : type) (r : region) (p : leaves k v r) (x : usize) (j : usize) : unit
   requires lfol p x
-  ensures p.held <= len p.segn.slot && p.held <= p.vals.held && p.vals.held <= len p.vals.dir.slot && p.held <= p.cnt.held && p.cnt.held <= len p.cnt.dir.slot && p.held <= p.lpar.held && p.lpar.held <= len p.lpar.dir.slot && p.held <= p.keys.held && p.keys.held <= len p.keys.dir.slot && p.held <= p.llo.held && p.llo.held <= len p.llo.dir.slot && p.held <= p.lhi.held && p.lhi.held <= len p.lhi.dir.slot && p.held <= p.llop.held && p.llop.held <= len p.llop.dir.slot && p.held <= p.lhop.held && p.lhop.held <= len p.lhop.dir.slot && p.held <= p.llive.held && p.llive.held <= len p.llive.dir.slot
-  ensures (j < p.vals.held && j <> x ==> (len p.vals.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.cnt.held && j <> x ==> (len p.cnt.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lpar.held && j <> x ==> (len p.lpar.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.keys.held && j <> x ==> (len p.keys.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llo.held && j <> x ==> (len p.llo.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhi.held && j <> x ==> (len p.lhi.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llop.held && j <> x ==> (len p.llop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhop.held && j <> x ==> (len p.lhop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llive.held && j <> x ==> (len p.llive.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0))
-  ensures j < p.held && p.segn.slot.[j] <> 0 && j <> x ==> Pia.Mem.Rows.present p.vals j && Pia.Mem.Cells.present p.cnt j && Pia.Mem.Cells.present p.lpar j && Pia.Mem.Rows.present p.keys j && Pia.Mem.Cells.present p.llo j && Pia.Mem.Cells.present p.lhi j && Pia.Mem.Cells.present p.llop j && Pia.Mem.Cells.present p.lhop j && Pia.Mem.Cells.present p.llive j
-= fol_at p.vals.dir p.vals.held p.held p.segn x j;
+  ensures p.held <= len p.segn.slot && (Pia.Mem.OptRows.some p.vals ==> p.held <= Pia.Mem.OptRows.held p.vals && Pia.Mem.OptRows.held p.vals <= Pia.Mem.OptRows.dl p.vals) && p.held <= p.cnt.held && p.cnt.held <= len p.cnt.dir.slot && p.held <= p.lpar.held && p.lpar.held <= len p.lpar.dir.slot && p.held <= p.keys.held && p.keys.held <= len p.keys.dir.slot && p.held <= p.llo.held && p.llo.held <= len p.llo.dir.slot && p.held <= p.lhi.held && p.lhi.held <= len p.lhi.dir.slot && p.held <= p.llop.held && p.llop.held <= len p.llop.dir.slot && p.held <= p.lhop.held && p.lhop.held <= len p.lhop.dir.slot && p.held <= p.llive.held && p.llive.held <= len p.llive.dir.slot
+  ensures (Pia.Mem.OptRows.some p.vals ==> (j < Pia.Mem.OptRows.held p.vals && j <> x ==> (Pia.Mem.OptRows.sl p.vals j <> 0) = (j < p.held && p.segn.slot.[j] <> 0))) && (j < p.cnt.held && j <> x ==> (len p.cnt.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lpar.held && j <> x ==> (len p.lpar.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.keys.held && j <> x ==> (len p.keys.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llo.held && j <> x ==> (len p.llo.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhi.held && j <> x ==> (len p.lhi.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llop.held && j <> x ==> (len p.llop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhop.held && j <> x ==> (len p.lhop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llive.held && j <> x ==> (len p.llive.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0))
+  ensures j < p.held && p.segn.slot.[j] <> 0 && j <> x ==> Pia.Mem.OptRows.present p.vals j && Pia.Mem.Cells.present p.cnt j && Pia.Mem.Cells.present p.lpar j && Pia.Mem.Rows.present p.keys j && Pia.Mem.Cells.present p.llo j && Pia.Mem.Cells.present p.lhi j && Pia.Mem.Cells.present p.llop j && Pia.Mem.Cells.present p.lhop j && Pia.Mem.Cells.present p.llive j
+= ofol_at p.vals p.held p.segn x j;
   fol_at p.cnt.dir p.cnt.held p.held p.segn x j;
   fol_at p.lpar.dir p.lpar.held p.held p.segn x j;
   fol_at p.keys.dir p.keys.held p.held p.segn x j;
@@ -3889,13 +4074,13 @@ let lemma lfol_at (k : type) (v : type) (r : region) (p : leaves k v r) (x : usi
 
 (* lfol, after directory entries and counts change only at j, at most one more segment held and counted, and the exception x0 moved to x or mended at j: fol_set for every leaf store. *)
 let lemma lfol_set (k : type) (v : type) (r : region) (p0 : leaves k v r) (x0 : usize) (p : leaves k v r) (x : usize) (j : usize) : unit
-  requires lfol p0 x0 && (x0 = x || x0 = j || (p0.vals.held <= x0 && p0.cnt.held <= x0 && p0.lpar.held <= x0 && p0.keys.held <= x0 && p0.llo.held <= x0 && p0.lhi.held <= x0 && p0.llop.held <= x0 && p0.lhop.held <= x0 && p0.llive.held <= x0))
-  requires p.held <= len p.segn.slot && p0.held <= p.held && p.held <= p.vals.held && p.vals.held <= len p.vals.dir.slot && p0.vals.held <= p.vals.held && p.held <= p.cnt.held && p.cnt.held <= len p.cnt.dir.slot && p0.cnt.held <= p.cnt.held && p.held <= p.lpar.held && p.lpar.held <= len p.lpar.dir.slot && p0.lpar.held <= p.lpar.held && p.held <= p.keys.held && p.keys.held <= len p.keys.dir.slot && p0.keys.held <= p.keys.held && p.held <= p.llo.held && p.llo.held <= len p.llo.dir.slot && p0.llo.held <= p.llo.held && p.held <= p.lhi.held && p.lhi.held <= len p.lhi.dir.slot && p0.lhi.held <= p.lhi.held && p.held <= p.llop.held && p.llop.held <= len p.llop.dir.slot && p0.llop.held <= p.llop.held && p.held <= p.lhop.held && p.lhop.held <= len p.lhop.dir.slot && p0.lhop.held <= p.lhop.held && p.held <= p.llive.held && p.llive.held <= len p.llive.dir.slot && p0.llive.held <= p.llive.held
+  requires lfol p0 x0 && (x0 = x || x0 = j || (Pia.Mem.OptRows.held p0.vals <= x0 && p0.cnt.held <= x0 && p0.lpar.held <= x0 && p0.keys.held <= x0 && p0.llo.held <= x0 && p0.lhi.held <= x0 && p0.llop.held <= x0 && p0.lhop.held <= x0 && p0.llive.held <= x0))
+  requires p.held <= len p.segn.slot && p0.held <= p.held && Pia.Mem.OptRows.some p0.vals = Pia.Mem.OptRows.some p.vals && (Pia.Mem.OptRows.some p.vals ==> p.held <= Pia.Mem.OptRows.held p.vals && Pia.Mem.OptRows.held p.vals <= Pia.Mem.OptRows.dl p.vals && Pia.Mem.OptRows.held p0.vals <= Pia.Mem.OptRows.held p.vals) && p.held <= p.cnt.held && p.cnt.held <= len p.cnt.dir.slot && p0.cnt.held <= p.cnt.held && p.held <= p.lpar.held && p.lpar.held <= len p.lpar.dir.slot && p0.lpar.held <= p.lpar.held && p.held <= p.keys.held && p.keys.held <= len p.keys.dir.slot && p0.keys.held <= p.keys.held && p.held <= p.llo.held && p.llo.held <= len p.llo.dir.slot && p0.llo.held <= p.llo.held && p.held <= p.lhi.held && p.lhi.held <= len p.lhi.dir.slot && p0.lhi.held <= p.lhi.held && p.held <= p.llop.held && p.llop.held <= len p.llop.dir.slot && p0.llop.held <= p.llop.held && p.held <= p.lhop.held && p.lhop.held <= len p.lhop.dir.slot && p0.lhop.held <= p.lhop.held && p.held <= p.llive.held && p.llive.held <= len p.llive.dir.slot && p0.llive.held <= p.llive.held
   requires forall (i in 0 .. p.held). i = j || i = x || (p.segn.slot.[i] <> 0) = (i < p0.held && p0.segn.slot.[i] <> 0)
-  requires (forall (i in 0 .. p.vals.held). i = j || i = x || (len p.vals.dir.slot.[i].slot <> 0) = (i < p0.vals.held && len p0.vals.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.cnt.held). i = j || i = x || (len p.cnt.dir.slot.[i].slot <> 0) = (i < p0.cnt.held && len p0.cnt.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lpar.held). i = j || i = x || (len p.lpar.dir.slot.[i].slot <> 0) = (i < p0.lpar.held && len p0.lpar.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.keys.held). i = j || i = x || (len p.keys.dir.slot.[i].slot <> 0) = (i < p0.keys.held && len p0.keys.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llo.held). i = j || i = x || (len p.llo.dir.slot.[i].slot <> 0) = (i < p0.llo.held && len p0.llo.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lhi.held). i = j || i = x || (len p.lhi.dir.slot.[i].slot <> 0) = (i < p0.lhi.held && len p0.lhi.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llop.held). i = j || i = x || (len p.llop.dir.slot.[i].slot <> 0) = (i < p0.llop.held && len p0.llop.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lhop.held). i = j || i = x || (len p.lhop.dir.slot.[i].slot <> 0) = (i < p0.lhop.held && len p0.lhop.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llive.held). i = j || i = x || (len p.llive.dir.slot.[i].slot <> 0) = (i < p0.llive.held && len p0.llive.dir.slot.[i].slot <> 0))
-  requires (j < p.vals.held && j <> x ==> (len p.vals.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.cnt.held && j <> x ==> (len p.cnt.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lpar.held && j <> x ==> (len p.lpar.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.keys.held && j <> x ==> (len p.keys.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llo.held && j <> x ==> (len p.llo.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhi.held && j <> x ==> (len p.lhi.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llop.held && j <> x ==> (len p.llop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhop.held && j <> x ==> (len p.lhop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llive.held && j <> x ==> (len p.llive.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0))
+  requires (Pia.Mem.OptRows.some p.vals ==> (forall (i in 0 .. Pia.Mem.OptRows.held p.vals). i = j || i = x || (Pia.Mem.OptRows.sl p.vals i <> 0) = (i < Pia.Mem.OptRows.held p0.vals && Pia.Mem.OptRows.sl p0.vals i <> 0))) && (forall (i in 0 .. p.cnt.held). i = j || i = x || (len p.cnt.dir.slot.[i].slot <> 0) = (i < p0.cnt.held && len p0.cnt.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lpar.held). i = j || i = x || (len p.lpar.dir.slot.[i].slot <> 0) = (i < p0.lpar.held && len p0.lpar.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.keys.held). i = j || i = x || (len p.keys.dir.slot.[i].slot <> 0) = (i < p0.keys.held && len p0.keys.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llo.held). i = j || i = x || (len p.llo.dir.slot.[i].slot <> 0) = (i < p0.llo.held && len p0.llo.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lhi.held). i = j || i = x || (len p.lhi.dir.slot.[i].slot <> 0) = (i < p0.lhi.held && len p0.lhi.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llop.held). i = j || i = x || (len p.llop.dir.slot.[i].slot <> 0) = (i < p0.llop.held && len p0.llop.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.lhop.held). i = j || i = x || (len p.lhop.dir.slot.[i].slot <> 0) = (i < p0.lhop.held && len p0.lhop.dir.slot.[i].slot <> 0)) && (forall (i in 0 .. p.llive.held). i = j || i = x || (len p.llive.dir.slot.[i].slot <> 0) = (i < p0.llive.held && len p0.llive.dir.slot.[i].slot <> 0))
+  requires (Pia.Mem.OptRows.some p.vals ==> (j < Pia.Mem.OptRows.held p.vals && j <> x ==> (Pia.Mem.OptRows.sl p.vals j <> 0) = (j < p.held && p.segn.slot.[j] <> 0))) && (j < p.cnt.held && j <> x ==> (len p.cnt.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lpar.held && j <> x ==> (len p.lpar.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.keys.held && j <> x ==> (len p.keys.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llo.held && j <> x ==> (len p.llo.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhi.held && j <> x ==> (len p.lhi.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llop.held && j <> x ==> (len p.llop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.lhop.held && j <> x ==> (len p.lhop.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0)) && (j < p.llive.held && j <> x ==> (len p.llive.dir.slot.[j].slot <> 0) = (j < p.held && p.segn.slot.[j] <> 0))
   ensures lfol p x
-= fol_set p0.vals.dir p0.vals.held p0.held p0.segn x0 p.vals.dir p.vals.held p.held p.segn x j;
+= ofol_set p0.vals p0.held p0.segn x0 p.vals p.held p.segn x j;
   fol_set p0.cnt.dir p0.cnt.held p0.held p0.segn x0 p.cnt.dir p.cnt.held p.held p.segn x j;
   fol_set p0.lpar.dir p0.lpar.held p0.held p0.segn x0 p.lpar.dir p.lpar.held p.held p.segn x j;
   fol_set p0.keys.dir p0.keys.held p0.held p0.segn x0 p.keys.dir p.keys.held p.held p.segn x j;
@@ -3958,7 +4143,7 @@ let lemma nfol_set (k : type) (r : region) (p0 : inners k r) (x0 : usize) (p : i
 (* The leaf census: segment counts match the live flags, and every leaf store follows them but at segment x. *)
 let spec cens_leaf (k : type) (v : type) (r : region) (lf : leaves k v r) (x : usize) : bool =
   counted lf.segn lf.held lf.low lf.llive.v
-  && follows lf.vals.dir lf.vals.held lf.held lf.segn x
+  && ofollows lf.vals lf.held lf.segn x
   && follows lf.cnt.dir lf.cnt.held lf.held lf.segn x
   && follows lf.lpar.dir lf.lpar.held lf.held lf.segn x
   && follows lf.keys.dir lf.keys.held lf.held lf.segn x
@@ -3994,7 +4179,7 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   ensures (match result with | Ok j -> (forall (i in 0 .. old lf.held). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i])) | Err _ -> true)
   ensures (match result with | Ok j -> taken (old lf.segn.slot) (old lf.held) lf.segn.slot j | Err _ -> true)
   ensures old (rooms lf.segn.slot lf.held) >= 1 ==> (match result with | Ok j -> j < old lf.held && old (lf.segn.slot.[j]) <> 0 | Err _ -> false)
-  ensures (match result with | Ok j -> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> true)
+  ensures (match result with | Ok j -> Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> true)
 =   moves_here (blocks km) tk.tg 1 3;
   moves_here (blocks vm) tv.tg 1 1;
   moves_here (blocks um) tu.tg 1 1;
@@ -4006,7 +4191,7 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   (if j = lf.held then rooms_full lf.segn.slot lf.held else (if lf.segn.slot.[j] = 0 then rooms_hole lf.segn.slot lf.held j else ()));
   lfol_at lf 8388608 j;
   assert (forall (i in 0 .. j). lf.segn.slot.[i] = 64);
-  assert (j < lf.held && lf.segn.slot.[j] <> 0 ==> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
+  assert (j < lf.held && lf.segn.slot.[j] <> 0 ==> Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
   if j = lf.held && j >= 8388608 then Err Pia.Mem.Alloc.OutOfMemory else (
   (if j < lf.held then cnt_at lf.segn lf.held lf.low lf.llive.v j else cnt_above lf.segn lf.held lf.low lf.llive.v j);
   match grow_L_C lf.segn lf.cnt zm tz 2 1 1 2 j (old (blocks zm)) (old tz.tg) with
@@ -4025,7 +4210,7 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
       nl_same (old lf.llive.v) lf.llive.v (j * 64) 64;
       cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
   lfol_set (old lf) 8388608 lf j j;
-      assert (Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
+      assert (Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
       assert (lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0) && (j < old lf.held ==> old (lf.segn.slot.[j]) <> 64 && old (lf.segn.slot.[j]) <= 65));
       taken_mk (old lf.segn.slot) (old lf.held) lf.segn.slot j;
       Ok j)
@@ -4044,7 +4229,7 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
         nl_same (old lf.llive.v) lf.llive.v (j * 64) 64;
         cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
   lfol_set (old lf) 8388608 lf j j;
-        assert (Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
+        assert (Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
         assert (lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0) && (j < old lf.held ==> old (lf.segn.slot.[j]) <> 64 && old (lf.segn.slot.[j]) <= 65));
         taken_mk (old lf.segn.slot) (old lf.held) lf.segn.slot j;
         Ok j)))
@@ -4110,13 +4295,13 @@ let rsv_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r)
 
 (* Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
 let mark_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (lf : inout mutable leaves k v r) (spec tk : tags) (spec tv : tags) (spec tu : tags) (spec tz : tags) (spec tb : tags) (km : borrowed ka) (vm : borrowed va) (um : borrowed ua) (zm : borrowed za) (bm : borrowed ba) (j : usize) : u32
-  requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
+  requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
   ensures books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf 8388608
   ensures result < 536870912 && result / 64 = j
   ensures len lf.segn.slot = old (len lf.segn.slot) && lf.held = old lf.held && lf.segn.slot.[j] = old (lf.segn.slot.[j]) + 1 && (forall (i in 0 .. len lf.segn.slot). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i]))
   ensures lf.llive.v.[result] && (forall (e in 0 .. len lf.llive.v). old (lf.llive.v.[e]) ==> e <> result)
   ensures forall (e in 0 .. len lf.llive.v). e = result || lf.llive.v.[e] = old (lf.llive.v.[e])
-  ensures lf.held = old lf.held && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
+  ensures lf.held = old lf.held && Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
   ensures forall (e in 0 .. len lf.vals.v). lf.vals.v.[e] = old (lf.vals.v.[e])
   ensures forall (e in 0 .. len lf.cnt.v). lf.cnt.v.[e] = old (lf.cnt.v.[e])
   ensures forall (e in 0 .. len lf.lpar.v). lf.lpar.v.[e] = old (lf.lpar.v.[e])
@@ -4716,7 +4901,7 @@ let alloc_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
       rooms_take (old p.lf.segn.slot) p.lf.segn.slot (old p.lf.held) p.lf.held j;
       Ok n) in
   Pia.Mem.Rows.owned_ready p.lf.keys km;
-  Pia.Mem.Rows.owned_ready p.lf.vals vm;
+  orok_ready p.lf.vals vm p.tv.tg;
   Pia.Mem.Cells.owned_ready p.lf.lpar um;
   Pia.Mem.Cells.owned_ready p.lf.cnt zm;
   Pia.Mem.Cells.owned_ready p.lf.llive bm;
@@ -4746,7 +4931,7 @@ let release_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka 
 = ok_open p km vm um zm bm;
   release_leaf_in p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm n;
   Pia.Mem.Rows.owned_ready p.lf.keys km;
-  Pia.Mem.Rows.owned_ready p.lf.vals vm;
+  orok_ready p.lf.vals vm p.tv.tg;
   Pia.Mem.Cells.owned_ready p.lf.lpar um;
   Pia.Mem.Cells.owned_ready p.lf.cnt zm;
   Pia.Mem.Cells.owned_ready p.lf.llive bm;
@@ -4768,7 +4953,7 @@ let release_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka 
 (* Every leaf store holds live leaf node n's segment. *)
 let lemma ok_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) (n : usize) : unit
   requires ok p km vm um zm bm && n < 536870912 && p.lf.llive.v.[n]
-  ensures Pia.Mem.Rows.coupled p.lf.vals && Pia.Mem.Rows.present p.lf.vals (n / 64) && Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.present p.lf.cnt (n / 64) && Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Cells.present p.lf.lpar (n / 64) && Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Rows.present p.lf.keys (n / 64) && Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.present p.lf.llo (n / 64) && Pia.Mem.Cells.coupled p.lf.lhi && Pia.Mem.Cells.present p.lf.lhi (n / 64) && Pia.Mem.Cells.coupled p.lf.llop && Pia.Mem.Cells.present p.lf.llop (n / 64) && Pia.Mem.Cells.coupled p.lf.lhop && Pia.Mem.Cells.present p.lf.lhop (n / 64) && Pia.Mem.Cells.coupled p.lf.llive && Pia.Mem.Cells.present p.lf.llive (n / 64)
+  ensures Pia.Mem.OptRows.coupled p.lf.vals && Pia.Mem.OptRows.present p.lf.vals (n / 64) && Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.present p.lf.cnt (n / 64) && Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Cells.present p.lf.lpar (n / 64) && Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Rows.present p.lf.keys (n / 64) && Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.present p.lf.llo (n / 64) && Pia.Mem.Cells.coupled p.lf.lhi && Pia.Mem.Cells.present p.lf.lhi (n / 64) && Pia.Mem.Cells.coupled p.lf.llop && Pia.Mem.Cells.present p.lf.llop (n / 64) && Pia.Mem.Cells.coupled p.lf.lhop && Pia.Mem.Cells.present p.lf.lhop (n / 64) && Pia.Mem.Cells.coupled p.lf.llive && Pia.Mem.Cells.present p.lf.llive (n / 64)
 = ok_open p km vm um zm bm;
   cnt_live p.lf.segn p.lf.held p.lf.low p.lf.llive.v n;
   lfol_at p.lf 8388608 (n / 64)
@@ -4776,7 +4961,7 @@ let lemma ok_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka
 (* A leaf segment with no live node is present in no leaf store: its memory went back. *)
 let lemma ok_gone_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) (j : usize) : unit
   requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.lf.llive.v.[j * 64 + o] = false) && reserved_leaf p j = false
-  ensures Pia.Mem.Rows.present p.lf.vals j = false && Pia.Mem.Cells.present p.lf.cnt j = false && Pia.Mem.Cells.present p.lf.lpar j = false && Pia.Mem.Rows.present p.lf.keys j = false && Pia.Mem.Cells.present p.lf.llo j = false && Pia.Mem.Cells.present p.lf.lhi j = false && Pia.Mem.Cells.present p.lf.llop j = false && Pia.Mem.Cells.present p.lf.lhop j = false && Pia.Mem.Cells.present p.lf.llive j = false
+  ensures (Pia.Mem.OptRows.some p.lf.vals ==> Pia.Mem.OptRows.present p.lf.vals j = false) && Pia.Mem.Cells.present p.lf.cnt j = false && Pia.Mem.Cells.present p.lf.lpar j = false && Pia.Mem.Rows.present p.lf.keys j = false && Pia.Mem.Cells.present p.lf.llo j = false && Pia.Mem.Cells.present p.lf.lhi j = false && Pia.Mem.Cells.present p.lf.llop j = false && Pia.Mem.Cells.present p.lf.lhop j = false && Pia.Mem.Cells.present p.lf.llive j = false
 = ok_open p km vm um zm bm;
   cnt_get p.lf.segn p.lf.held p.lf.low p.lf.llive.v;
   seg_none p.lf.llive.v j;
@@ -4933,7 +5118,7 @@ let reserve_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka 
 = ok_open p km vm um zm bm;
   let res = rsv_leaf p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm in
   Pia.Mem.Rows.owned_ready p.lf.keys km;
-  Pia.Mem.Rows.owned_ready p.lf.vals vm;
+  orok_ready p.lf.vals vm p.tv.tg;
   Pia.Mem.Cells.owned_ready p.lf.lpar um;
   Pia.Mem.Cells.owned_ready p.lf.cnt zm;
   Pia.Mem.Cells.owned_ready p.lf.llive bm;
@@ -5031,14 +5216,14 @@ let lemma ok_ready (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing k
   ensures ready km && ready vm && ready um && ready zm && ready bm
 = ok_open p km vm um zm bm;
   Pia.Mem.Rows.owned_ready p.lf.keys km;
-  Pia.Mem.Rows.owned_ready p.lf.vals vm;
+  orok_ready p.lf.vals vm p.tv.tg;
   Pia.Mem.Cells.owned_ready p.lf.lpar um;
   Pia.Mem.Cells.owned_ready p.lf.cnt zm;
   Pia.Mem.Cells.owned_ready p.lf.llive bm
 
 (* x keeps x0's leaf books: each store coupled with the same directory books, the same census lease, counts and live flags. What a kernel's puts keep. *)
 let spec kept_leaf (k : type) (v : type) (r : region) (x0 : leaves k v r) (x : leaves k v r) : bool @opaque =
-  Pia.Mem.Rows.coupled x.vals && Pia.Mem.Rows.same_books x0.vals x.vals
+  Pia.Mem.OptRows.coupled x.vals && Pia.Mem.OptRows.same_books x0.vals x.vals
   && Pia.Mem.Cells.coupled x.cnt && Pia.Mem.Cells.same_books x0.cnt x.cnt
   && Pia.Mem.Cells.coupled x.lpar && Pia.Mem.Cells.same_books x0.lpar x.lpar
   && Pia.Mem.Rows.coupled x.keys && Pia.Mem.Rows.same_books x0.keys x.keys
@@ -5052,7 +5237,7 @@ let spec kept_leaf (k : type) (v : type) (r : region) (x0 : leaves k v r) (x : l
 
 (* kept_leaf, from what it says. *)
 let lemma kept_leaf_mk (k : type) (v : type) (r : region) (x0 : leaves k v r) (x : leaves k v r) : unit
-  requires Pia.Mem.Rows.coupled x.vals && Pia.Mem.Rows.same_books x0.vals x.vals
+  requires Pia.Mem.OptRows.coupled x.vals && Pia.Mem.OptRows.same_books x0.vals x.vals
   requires Pia.Mem.Cells.coupled x.cnt && Pia.Mem.Cells.same_books x0.cnt x.cnt
   requires Pia.Mem.Cells.coupled x.lpar && Pia.Mem.Cells.same_books x0.lpar x.lpar
   requires Pia.Mem.Rows.coupled x.keys && Pia.Mem.Rows.same_books x0.keys x.keys
@@ -5072,7 +5257,7 @@ let lemma books_leaf_kept (k : type) (v : type) (ka : type where Pia.Mem.Pool.Fr
   requires books_leaf x0 tk tv tu tz tb km vm um zm bm && kept_leaf x0 x
   ensures books_leaf x tk tv tu tz tb km vm um zm bm
   with kept_leaf
-= rok_kept x0.vals x.vals vm tv.tg 1;
+= orok_kept x0.vals x.vals vm tv.tg;
   cok_kept x0.cnt x.cnt zm tz.tg 1;
   cok_kept x0.lpar x.lpar um tu.tg 1;
   rok_kept x0.keys x.keys km tk.tg 1;
@@ -5162,7 +5347,7 @@ let lemma tags_leaf_kept (k : type) (v : type) (ka : type where Pia.Mem.Pool.Fre
   requires len tz.tg = len tz0.tg && (forall (c : u32). tz.tg.[c] = tz0.tg.[c])
   requires len tb.tg = len tb0.tg && (forall (c : u32). tb.tg.[c] = tb0.tg.[c])
   ensures books_leaf x tk tv tu tz tb km vm um zm bm
-= tag_keep x.vals.dir x.vals.held tv0.tg tv.tg 1;
+= orok_tags x.vals vm tv0.tg tv.tg;
   tag_keep x.cnt.dir x.cnt.held tz0.tg tz.tg 1;
   tag_keep x.lpar.dir x.lpar.held tu0.tg tu.tg 1;
   tag_keep x.keys.dir x.keys.held tk0.tg tk.tg 1;
@@ -5217,7 +5402,7 @@ let lemma ok_kept (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka
 (* Every store of pools that are ok is coupled, so a kernel may read and write any of them. *)
 let lemma ok_coupled (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) : unit
   requires ok p km vm um zm bm
-  ensures Pia.Mem.Rows.coupled p.lf.vals && Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.coupled p.lf.lhi && Pia.Mem.Cells.coupled p.lf.llop && Pia.Mem.Cells.coupled p.lf.lhop && Pia.Mem.Cells.coupled p.lf.llive && Pia.Mem.Rows.coupled p.nd.kids && Pia.Mem.Cells.coupled p.nd.ipar && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.coupled p.nd.ht && Pia.Mem.Rows.coupled p.nd.seps && Pia.Mem.Cells.coupled p.nd.ilo && Pia.Mem.Cells.coupled p.nd.ihi && Pia.Mem.Cells.coupled p.nd.ilop && Pia.Mem.Cells.coupled p.nd.ihop && Pia.Mem.Cells.coupled p.nd.ilive
+  ensures Pia.Mem.OptRows.coupled p.lf.vals && Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.coupled p.lf.lhi && Pia.Mem.Cells.coupled p.lf.llop && Pia.Mem.Cells.coupled p.lf.lhop && Pia.Mem.Cells.coupled p.lf.llive && Pia.Mem.Rows.coupled p.nd.kids && Pia.Mem.Cells.coupled p.nd.ipar && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.coupled p.nd.ht && Pia.Mem.Rows.coupled p.nd.seps && Pia.Mem.Cells.coupled p.nd.ilo && Pia.Mem.Cells.coupled p.nd.ihi && Pia.Mem.Cells.coupled p.nd.ilop && Pia.Mem.Cells.coupled p.nd.ihop && Pia.Mem.Cells.coupled p.nd.ilive
 = ok_open p km vm um zm bm
 
 (* ---- Making and freeing the pools. ---- *)
@@ -5667,23 +5852,72 @@ let lemma kfresh_apart (k : type) (r : region) (a : kset k r) (b : kset k r) (o 
 = kfresh_open a o h0 h1;
   kfresh_open b o h1 h
 
+(* orok survives a change that keeps the books. *)
+let lemma orok_kept (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (o0 : Pia.Mem.OptRows.orows t r) (o : Pia.Mem.OptRows.orows t r) (m : a) (tg : [u16]) : unit
+  requires orok o0 m tg && Pia.Mem.OptRows.coupled o && Pia.Mem.OptRows.same_books o0 o
+  ensures orok o m tg
+= match o0.g with
+  | Some g0 -> (match o.g with | Some g -> rok_kept g0 g m tg 1 | None -> ())
+  | None -> (match o.g with | Some g -> () | None -> ())
+
+(* tag_v, when the value rows are there. *)
+let lemma tag_ov (v : type) (va : type where Pia.Mem.Pool.Freeing va v r) (r : region) (o : Pia.Mem.OptRows.orows v r) (m : va) (tg : [u16]) : unit
+  requires ready m && Pia.Mem.OptRows.coupled o
+  requires (match o.g with | Some g -> g.held = 0 && g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i | None -> true)
+  requires len tg = 4294967296 && tg.[odir o] = otag o
+  requires forall (c : u32). tg.[c] = 0 || (Pia.Mem.OptRows.some o && c = odir o)
+  ensures orok o m tg && zeroed (blocks m) tg
+= match o.g with
+  | Some g -> tag_v g m tg
+  | None -> zeroed_mk (blocks m) tg
+
+(* No value rows follow a census of nothing. *)
+let lemma ofol_new (t : type) (r : region) (o : Pia.Mem.OptRows.orows t r) (s : Pia.Mem.Pool.lease usize r) (x : usize) : unit
+  requires Pia.Mem.OptRows.held o = 0
+  ensures ofollows o 0 s x
+= match o.g with
+  | Some g -> fol_new g.dir g.held s x
+  | None -> ()
+
+(* Gives fresh value rows back, when there are any. *)
+let rb_o (v : type) (va : type where Pia.Mem.Pool.Freeing va v r) (r : region) (o : moved Pia.Mem.OptRows.orows v r) (m : inout mutable va) (spec h0 : Pia.Mem.Blocks.Blocks.heap) : unit
+  requires ovfresh o m h0 && ready m
+  ensures ready m && owner m = old (owner m)
+  ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live h0 c
+= let { g = w; _ } = o in
+  match w with
+  | Some g -> rb_r g m
+  | None -> ()
+
+(* Frees the value rows, tagged 1, when there are any, as fr_r. *)
+let fr_o (v : type) (va : type where Pia.Mem.Pool.Freeing va v r) (r : region) (o : moved Pia.Mem.OptRows.orows v r) (m : inout mutable va) (spec tg : [u16]) (spec h0 : Pia.Mem.Blocks.Blocks.heap) (spec t0 : [u16]) : unit
+  requires orok o m tg && moves h0 (blocks m) t0 tg 1 0
+  ensures ready m && owner m = old (owner m)
+  ensures moves h0 (blocks m) t0 tg 1 1
+  ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c ==> Pia.Mem.Blocks.Blocks.live (old (blocks m)) c
+= orok_ready o m tg;
+  let { g = w; _ } = o in
+  match w with
+  | Some g -> fr_r g m tg 1 1 h0 t0
+  | None -> moves_wide h0 (blocks m) t0 tg 1 0 1 1
+
 (* make's work but for the stores made at each instance: makes the stores of fixed element types, tags every directory and makes the books and census. Generic in every type, so proved once; on OutOfMemory every block, the given stores' too, goes back. *)
-let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : moved kset k r) (b : moved kset k r) (vals : moved Pia.Mem.Rows.rows v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec hk0 : Pia.Mem.Blocks.Blocks.heap) (spec hk1 : Pia.Mem.Blocks.Blocks.heap) (spec hv0 : Pia.Mem.Blocks.Blocks.heap) : result (pools k v r) Pia.Mem.Alloc.oom
+let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : moved kset k r) (b : moved kset k r) (vals : moved Pia.Mem.OptRows.orows v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec hk0 : Pia.Mem.Blocks.Blocks.heap) (spec hk1 : Pia.Mem.Blocks.Blocks.heap) (spec hv0 : Pia.Mem.Blocks.Blocks.heap) (spec hv : bool) : result (pools k v r) Pia.Mem.Alloc.oom
   requires ready km && ready vm && ready um && ready zm && ready bm
   requires kfresh a (owner km) hk0 hk1 && kfresh b (owner km) hk1 (blocks km)
-  requires Pia.Mem.Rows.coupled vals && vals.held = 0 && vals.dir.owner = owner vm && Pia.Mem.Blocks.Blocks.live hv0 vals.dir.i = false && blocks vm = Pia.Mem.Blocks.Blocks.take hv0 vals.dir.i
+  requires ovfresh vals vm hv0 && Pia.Mem.OptRows.some vals = hv
   ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
-  ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 | Err _ -> true)
+  ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 && Pia.Mem.OptRows.some p.lf.vals = hv | Err _ -> true)
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live hk0 c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live hv0 c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks zm) c = Pia.Mem.Blocks.Blocks.live (old (blocks zm)) c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks bm) c = Pia.Mem.Blocks.Blocks.live (old (blocks bm)) c))
 = match make_lc um zm bm with
-  | Err e -> (drop_ks b km hk1 (blocks km); drop_ks a km hk0 hk1; rb_r vals vm; Err e)
+  | Err e -> (drop_ks b km hk1 (blocks km); drop_ks a km hk0 hk1; rb_o vals vm hv0; Err e)
   | Ok lc ->
     match make_nc um zm bm with
-    | Err e -> (unmake_lc lc um zm bm; drop_ks b km hk1 (blocks km); drop_ks a km hk0 hk1; rb_r vals vm; Err e)
+    | Err e -> (unmake_lc lc um zm bm; drop_ks b km hk1 (blocks km); drop_ks a km hk0 hk1; rb_o vals vm hv0; Err e)
     | Ok nc ->
       kfresh_held a (owner km) hk0 hk1;
       kfresh_held b (owner km) hk1 (blocks km);
@@ -5704,7 +5938,7 @@ let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (v
       tk.tg.[b.rs.dir.i] <- 4;
       tk.tg.[b.lo.dir.i] <- 5;
       tk.tg.[b.hi.dir.i] <- 6;
-      tv.tg.[vals.dir.i] <- 1;
+      tv.tg.[odir vals] <- otag vals;
       tu.tg.[lc.lpar.dir.i] <- 1;
       tu.tg.[nc.kids.dir.i] <- 2;
       tu.tg.[nc.ipar.dir.i] <- 3;
@@ -5720,7 +5954,7 @@ let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (v
       tb.tg.[nc.ihop.dir.i] <- 5;
       tb.tg.[nc.ilive.dir.i] <- 6;
       tag_k a b km hk0 hk1 tk.tg;
-      tag_v vals vm tv.tg;
+      tag_ov vals vm tv.tg;
       tag_u lc.lpar nc.kids nc.ipar um tu.tg;
       tag_z lc.cnt lc.segn nc.deg nc.ht nc.segn zm tz.tg;
       tag_b lc.llop lc.lhop lc.llive nc.ilop nc.ihop nc.ilive bm tb.tg;
@@ -5735,7 +5969,7 @@ let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (v
               let lf : leaves k v r = { keys = keys; vals = vals; cnt = cnt; lpar = lpar; llo = llo; lhi = lhi; llop = llop; lhop = lhop; llive = llive; segn = lsegn; held = 0; low = 0 } in
               let nd : inners k r = { seps = seps; kids = kids; deg = deg; ht = ht; ipar = ipar; ilo = ilo; ihi = ihi; ilop = ilop; ihop = ihop; ilive = ilive; segn = isegn; held = 0; low = 0 } in
               cnt_new lf.segn lf.llive.v;
-              fol_new lf.vals.dir lf.vals.held lf.segn 8388608;
+              ofol_new lf.vals lf.segn 8388608;
               fol_new lf.cnt.dir lf.cnt.held lf.segn 8388608;
               fol_new lf.lpar.dir lf.lpar.held lf.segn 8388608;
               fol_new lf.keys.dir lf.keys.held lf.segn 8388608;
@@ -5764,10 +5998,10 @@ let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (v
               rooms_zero p.nd.segn.slot;
               Ok p)
 (* Makes empty pools over the map's allocators; on OutOfMemory every block taken is given back. *)
-let make (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result (pools k v r) Pia.Mem.Alloc.oom
+let make (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (hv : bool) : result (pools k v r) Pia.Mem.Alloc.oom
   requires ready km && ready vm && ready um && ready zm && ready bm
   ensures ready km && owner km = old (owner km) && ready vm && owner vm = old (owner vm) && ready um && owner um = old (owner um) && ready zm && owner zm = old (owner zm) && ready bm && owner bm = old (owner bm)
-  ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 | Err _ -> true)
+  ensures (match result with | Ok p -> ok p km vm um zm bm && (forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = false) && (forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = false) && lroom p = 0 && iroom p = 0 && Pia.Mem.OptRows.some p.lf.vals = hv | Err _ -> true)
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks km) c = Pia.Mem.Blocks.Blocks.live (old (blocks km)) c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks vm) c = Pia.Mem.Blocks.Blocks.live (old (blocks vm)) c))
   ensures (match result with | Ok x -> true | Err _ -> (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks um) c = Pia.Mem.Blocks.Blocks.live (old (blocks um)) c))
@@ -5781,11 +6015,13 @@ let make (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va
     | Err e -> (drop_ks a km (old (blocks km)) hk1; Err e)
     | Ok b ->
       let spec hk2 : Pia.Mem.Blocks.Blocks.heap = blocks km in
-      match Pia.Mem.Rows.make<t = v> vm with
-      | Err e -> (drop_ks b km hk1 hk2; drop_ks a km (old (blocks km)) hk1; Err e)
-      | Ok vals ->
-        Pia.Mem.Rows.owned_ready vals vm;
-        build a b vals km vm um zm bm (old (blocks km)) hk1 (old (blocks vm))
+      if hv then (
+        match Pia.Mem.Rows.make<t = v> vm with
+        | Err e -> (drop_ks b km hk1 hk2; drop_ks a km (old (blocks km)) hk1; Err e)
+        | Ok g ->
+          Pia.Mem.Rows.owned_ready g vm;
+          build a b (Pia.Mem.OptRows.of_rows g) km vm um zm bm (old (blocks km)) hk1 (old (blocks vm)) true)
+      else build a b Pia.Mem.OptRows.none<t = v> km vm um zm bm (old (blocks km)) hk1 (old (blocks vm)) false
 
 (* Gives every block of the pools back to its allocator. *)
 let free (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : moved pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : unit
@@ -5817,7 +6053,7 @@ let free (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va
         keep_c nd_ihi (old km) km tk.tg tk.tg 6 1 5;
         fr_c nd_ihi km tk.tg 6 1 (old (blocks km)) tk.tg;
         moves_here (blocks vm) tv.tg 1 0;
-        fr_r lf_vals vm tv.tg 1 1 (old (blocks vm)) tv.tg;
+        fr_o lf_vals vm tv.tg (old (blocks vm)) tv.tg;
         moves_here (blocks um) tu.tg 1 0;
         fr_c lf_lpar um tu.tg 1 1 (old (blocks um)) tu.tg;
         keep_r nd_kids (old um) um tu.tg tu.tg 2 1 1;
