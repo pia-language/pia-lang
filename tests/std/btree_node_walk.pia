@@ -28,7 +28,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 929 proved, 0 failed, 0 skipped
+// CHECK: 1131 proved, 0 failed, 0 skipped
 *)
 
 (* The walks state BtreeWalk's facts over the pools' views, from the

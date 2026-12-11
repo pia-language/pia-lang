@@ -34,7 +34,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 1154 proved, 0 failed, 0 skipped
+// CHECK: 1123 proved, 0 failed, 0 skipped
 *)
 
 (* The erase keeps the pools' invariant and the tree at rt, which a

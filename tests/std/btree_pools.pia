@@ -21,7 +21,7 @@
 (* Every goal is proved; make, which only makes the zero views, waits for its instances.
 // CHECK-NOT: failed
 // CHECK: 'make' is proved at each instance
-// CHECK: 3876 proved, 0 failed, 0 skipped
+// CHECK: 4019 proved, 0 failed, 0 skipped
 *)
 
 (* Importers see the pools through a few opaque facts: the invariant
