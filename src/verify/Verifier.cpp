@@ -10159,6 +10159,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
             unchecked.insert(g.getValue().str());
           it->second = false;
         }
+    // The proofs this module's interfaces export, which importers take as
+    // proved without seeing whether they held (#1338).
+    std::set<std::string> exported;
+    for (size_t k = 0; k < firstPass; ++k)
+      if (auto g =
+              fnOrder[k]->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+        if (fnOrder[k]->hasAttr("pia.exported_proof"))
+          exported.insert(g.getValue().str());
     // A specialisation at a proof's stand-ins of a function proved once,
     // `pia.proved_by`, is not proved again: the proof holds only if that
     // one does, to a fixpoint along the chain of calls.
@@ -10180,10 +10188,29 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         llvm::StringRef name = g.getValue(), on = by.getValue();
         name.consume_back("#proof");
         on.consume_back("#proof");
-        st.notParametric.push_back(
-            {formatLoc(fnOrder[k].getLoc()), name.str(),
-             "its proof relies on the one of '" + on.str() +
-                 "', which did not hold"});
+        std::string why = "its proof relies on the one of '" + on.str() +
+                          "', which did not hold";
+        if (!exported.count(g.getValue().str())) {
+          st.notParametric.push_back(
+              {formatLoc(fnOrder[k].getLoc()), name.str(), why});
+          continue;
+        }
+        // An exported generic is not proved at importers' instances: its
+        // proof failing is a failure here (#1338).
+        Outcome out;
+        out.kind = contract::ObligationKind::ensures;
+        out.where = formatLoc(fnOrder[k].getLoc());
+        out.function = fnOrder[k].getSymName().str();
+        out.claim = "the exported '" + name.str() +
+                    "' is proved for every "
+                    "argument: " +
+                    why;
+        out.generic = true;
+        out.status = Status::Failed;
+        out.method = "generic";
+        ++st.goals;
+        opOf.push_back(fnOrder[k].getOperation());
+        outcomes.push_back(std::move(out));
       }
     }
     for (auto &[g, ok] : held)
@@ -10203,8 +10230,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       bool drop = false;
       if (auto f = module.lookupSymbol<mlir::func::FuncOp>(outcomes[i].function))
         if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+          // An exported proof's goals stay, failures and all: importers
+          // take it as proved and do not prove their instances (#1338).
           drop = g.getValue().ends_with("#proof") &&
-                 !provedOnce.count(g.getValue().str());
+                 !provedOnce.count(g.getValue().str()) &&
+                 !exported.count(g.getValue().str());
       llvm::StringRef name = outcomes[i].function;
       name.consume_front("definition of ");
       name.consume_back("#proof");
@@ -10219,6 +10249,19 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       }
       if (drop)
         continue;
+      if (outcomes[i].status != Status::Proved && outcomes[i].hint.empty() &&
+          !name.contains('['))
+        if (auto f =
+                module.lookupSymbol<mlir::func::FuncOp>(outcomes[i].function))
+          if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+            if (g.getValue().ends_with("#proof") &&
+                exported.count(g.getValue().str()))
+              outcomes[i].hint =
+                  "'" + name.str() +
+                  "' is exported, so its contract must hold "
+                  "for any function argument: importers do not prove their "
+                  "instances; strengthen the parameter's contract, or keep "
+                  "the function out of the interface";
       movedTo[i] = keptOutcomes.size();
       keptOutcomes.push_back(std::move(outcomes[i]));
       keptOps.push_back(opOf[i]);

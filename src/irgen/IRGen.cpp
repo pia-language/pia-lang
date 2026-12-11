@@ -466,6 +466,15 @@ class Gen {
     checkAxioms();
     checkModels();
     if (diags_.hasErrors()) return nullptr;
+    // An exported generic's proof is trusted by every importer, which
+    // instantiates the definition without proving it again (ADR 0039), so
+    // the verifier must fail it here rather than fall back to the
+    // instances this module happens to make (#1338).
+    for (auto f : module_.getOps<mlir::func::FuncOp>())
+      if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+        if (exportedGenerics_.count(g.getValue().str()) &&
+            !f->hasAttr("pia.generic_imported"))
+          f->setAttr("pia.exported_proof", b_.getUnitAttr());
     // The generics proved only at their instances, for the report.
     if (!notParametric_.empty()) {
       llvm::SmallVector<mlir::Attribute> notes;
@@ -12807,12 +12816,16 @@ class Gen {
           if (!found && sigs_.at(symbol).isGeneric() &&
               sameSignature(r, *sigs_.at(symbol).item)) {
             found = true;
+            exportedGenerics_.insert(symbol);
             if (!r.kids[2]->kids.empty())
               genericInterfaceChecks_.emplace_back(&r, key, symbol);
           }
         if (auto h = hofs_.find(r.text); h != hofs_.end())
           for (const sema::FuncSig &f : h->second)
-            found = found || (f.isGeneric() && sameSignature(r, *f.item));
+            if (f.isGeneric() && sameSignature(r, *f.item)) {
+              found = true;
+              exportedGenerics_.insert(f.name + "#proof");
+            }
         if (!found)
           diags_.error(r.loc, unmet + "no generic function '" + r.text +
                                   "' with exactly this signature; a generic "
@@ -22805,6 +22818,9 @@ class Gen {
   // against their definitions once the generics are (#725).
   std::vector<std::tuple<const Node *, std::string, std::string>>
       genericInterfaceChecks_;
+  // The generics, and higher-order functions' proofs (`f#proof`), that
+  // this module's interfaces export: their proofs must hold here (#1338).
+  std::set<std::string> exportedGenerics_;
   bool usesArenas_ = false;  // the program has a `with_arena`
   std::vector<std::map<std::string, BindingPtr>> scopes_;
   bool contract_ = false;
