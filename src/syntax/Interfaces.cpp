@@ -2250,9 +2250,9 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
 void inheritInterfaceContracts(Node &program, Diagnostics &diags) {
   for (InheritedContract &h : inheritedContracts(program, diags)) {
     Node &contracts = *program.kids[h.item]->kids[2];
-    // Marked, so that IRGen need not prove that the interface's contract
-    // implies itself where a lemma over the definition cannot be formed,
-    // as for a collective's (ADR 0086).
+    // Marked, so that IRGen does not prove that the interface's contract
+    // implies itself (#1293), nor try to where no lemma over the
+    // definition can be formed, as for a collective's (ADR 0086).
     contracts.flags = "inherited";
     // Before any `with`, where the clauses would be written: a spec
     // function's are written so in its interface artifact (#591).

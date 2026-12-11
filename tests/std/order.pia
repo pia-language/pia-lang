@@ -17,7 +17,7 @@
 // CHECK-DAG: proved: 'lex_compare<i64>' is an instance of the generic proof of 'lex_compare' [generic]
 // CHECK-DAG: proved: the measure of 'lex_from<t>' decreases [generic]
 // CHECK-NOT: not proved generically
-// CHECK: 576 proved, 0 failed, 0 skipped
+// CHECK: 555 proved, 0 failed, 0 skipped
 *)
 
 (*

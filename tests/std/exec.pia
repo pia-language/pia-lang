@@ -8,5 +8,5 @@
 (*
 // CHECK-NOT: failed
 // CHECK-NOT: not proved generically
-// CHECK: 200 proved, 0 failed, 0 skipped
+// CHECK: 192 proved, 0 failed, 0 skipped
 *)
