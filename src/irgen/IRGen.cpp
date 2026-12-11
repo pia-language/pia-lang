@@ -1726,8 +1726,9 @@ class Gen {
   // The scalars of the constant `e` at type `t`, in the order
   // ScalarizeRecords gives its leaves, which a static's global starts with
   // (#1254): an integer or bool literal, a record literal of constants, a
-  // constructor without a payload (its tag, and zero for every payload's
-  // leaves), and `[]` for a slice, which starts empty.
+  // constructor of a constant or of none (its tag, its payload's leaves,
+  // and zero for every other payload's), and `[]` for a slice, which
+  // starts empty.
   bool constantLeaves(const Node &e, Type t,
                       llvm::SmallVectorImpl<int64_t> &out) {
     auto zeros = [&](Type u) {
@@ -1736,30 +1737,37 @@ class Gen {
       out.append(leaves.size(), 0);
     };
     auto notConstant = [&]() {
-      fail(e, "a static's initial value is a constant of its type " +
-                  typeName(t) +
-                  ": an integer or bool literal, a record of constants, a "
-                  "constructor without a payload, or '[]' for a slice; a "
-                  "value computed at run time goes in the module's @init");
+      fail(e,
+           "a static's initial value is a constant of its type " + typeName(t) +
+               ": an integer or bool literal, a record of constants, a "
+               "constructor of a constant or of none, or '[]' for a slice; a "
+               "value computed at run time goes in the module's @init");
       return false;
     };
     if (auto rt = mlir::dyn_cast<RecordType>(t); rt && types_.isVariant(t)) {
-      if (e.kind != NodeKind::Name)
+      // `C`, or `C v` with v a constant of C's payload.
+      bool applied = e.kind == NodeKind::Apply && e.kids.size() == 2 &&
+                     e.kids[0]->kind == NodeKind::Name;
+      if (e.kind != NodeKind::Name && !applied)
         return notConstant();
-      std::string name = e.text;
+      std::string name = applied ? e.kids[0]->text : e.text;
       name = name.substr(
           name.rfind('.') == std::string::npos ? 0 : name.rfind('.') + 1);
       const sema::Ctor *ctor = nullptr;
       for (const sema::Ctor *c : types_.ctorsOf(t))
         if (c->name == name)
           ctor = c;
-      if (!ctor || ctor->payload)
+      if (!ctor || bool(ctor->payload) != applied)
         return notConstant();
       for (auto [fname, ft] :
            llvm::zip(rt.getFieldNames(), rt.getFieldTypes())) {
-        if (mlir::cast<mlir::StringAttr>(fname).getValue() == "tag")
+        llvm::StringRef field = mlir::cast<mlir::StringAttr>(fname).getValue();
+        if (field == "tag")
           out.push_back(ctor->tag);
-        else
+        else if (applied && field == ctor->name) {
+          if (!constantLeaves(*e.kids[1], ft, out))
+            return false;
+        } else
           zeros(ft);
       }
       return true;
@@ -2790,11 +2798,16 @@ class Gen {
           if (!l->frame || l == b)
             continue;
           if (state) {
-            fail(bodyNode, "'" + name + "' stores in the state '" + b->name +
-                               "' a value borrowed from '" + l->name +
-                               "', which ends with '" + name +
-                               "'; a state holds only loans from 'program', "
-                               "which outlives every call (ADR 0120)");
+            std::string m = "'" + name;
+            m.append("' stores in the state '")
+                .append(b->name)
+                .append("' a value borrowed from '")
+                .append(l->name)
+                .append("', which ends with '")
+                .append(name)
+                .append("'; a state holds only loans from 'program', which "
+                        "outlives every call (ADR 0120)");
+            fail(bodyNode, m);
             return;
           }
           fail(bodyNode, "'" + name + "' stores in '" + b->name +
@@ -8422,7 +8435,9 @@ class Gen {
       }
       if (specArg)
         contract_ = true;
-      R a = early && (*early)[i] ? (*early)[i]
+      // A static's buffer, after the written arguments, was not made
+      // early: `early` has one entry per written argument.
+      R a = early && i < early->size() && (*early)[i] ? (*early)[i]
             : types_.borrowedArrow(sig.params[i].type)
                 ? genBorrowedArgument(*args[i], sig, i)
                 : genExpr(*args[i], sig.params[i].type);

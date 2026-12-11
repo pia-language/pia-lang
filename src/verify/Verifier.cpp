@@ -4212,6 +4212,11 @@ public:
         return false;
       arrays[st.getResult()] = declare(sort, "", false);
       lengths[st.getResult()] = bv(1);
+      // A state that holds slices, such as a record of them, holds what
+      // lengths the last call left too (#1254).
+      if (holdsSlices(st.getType()))
+        innerLengths_[st.getResult()] = declare(
+            mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), "", false);
       out.push_back(bv(0)); // a placeholder: buffers are not terms
       return true;
     }

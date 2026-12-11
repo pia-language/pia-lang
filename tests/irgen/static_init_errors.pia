@@ -13,5 +13,5 @@ let peek (t : type) (x : t) : u32 = box.bad t
 let main () : i32 = if peek 1u8 = 3 then 0 else 1
 
 (*
-// CHECK: static_init_errors.pia:9:42: error: the initial value of the static 'box.bad' is a constant of its type, laid out at each instance: an integer or bool literal, a record of constants, a constructor without a payload, or '[]' for a slice; a value computed at run time goes in the module's @init
+// CHECK: static_init_errors.pia:9:42: error: the initial value of the static 'box.bad' is a constant of its type, laid out at each instance: an integer or bool literal, a record of constants, a constructor of a constant or of none, or '[]' for a slice; a value computed at run time goes in the module's @init
 *)

@@ -570,7 +570,7 @@ namespace {
 
 // Whether `n` is written as a constant a static's instance can start as
 // (ADR 0120, section 4): a literal, a record of constants, a name (a
-// constructor without a payload, which IRGen checks) or `[]`.
+// constructor of a constant or of none, which IRGen checks) or `[]`.
 bool constantInit(const Node &n) {
   switch (n.kind) {
   case NodeKind::IntLit:
@@ -587,6 +587,10 @@ bool constantInit(const Node &n) {
           !constantInit(*k->kids[0]))
         return false;
     return true;
+  case NodeKind::Apply:
+    // A constructor of a constant payload, `Unmade { k = 0 }`.
+    return n.kids.size() == 2 && n.kids[0]->kind == NodeKind::Name &&
+           constantInit(*n.kids[1]);
   default:
     return false;
   }
@@ -813,7 +817,7 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
             "the initial value of the static '" + k.text +
                 "' is a constant of its type, laid out at each instance: an "
                 "integer or bool literal, a record of constants, a "
-                "constructor without a payload, or '[]' for a slice; a "
+                "constructor of a constant or of none, or '[]' for a slice; a "
                 "value computed at run time goes in the module's @init");
     }
     if (!ok) {
@@ -824,6 +828,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     // function over the family's parameters, proved once, whose result is
     // the value and whose postcondition is the invariant.
     NodePtr init = makeNode(NodeKind::LetItem, k.loc, kInitPrefix + f.name);
+    // An imported static's value is its module's code, checked as that
+    // module's, as its sealed types allow.
+    if (!f.module.empty())
+      init->flags = k.flags;
     init->add(syntax::clone(*k.kids[0]));
     NodePtr result = makeNode(NodeKind::RetAnnot, k.loc);
     NodePtr annot = makeNode(NodeKind::Annot, k.loc);
@@ -942,14 +950,23 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   // With statics of generic types, any entered function may reach one
   // through a call, which only IRGen can tell, so each gets a wrapper.
   std::map<std::string, std::string> renamed;
+  // A spec function or lemma is never entered at run time, so it needs none.
+  auto entered = [](const Node &item) {
+    return item.flags.find("spec") == std::string::npos &&
+           item.flags.find("lemma") == std::string::npos;
+  };
   for (auto &[name, item] : before)
     if (out.use.uses.count(name) ||
-        (!out.families.empty() && !isGenericItem(*item)) ||
+        (!out.families.empty() && !isGenericItem(*item) && entered(*item)) ||
         (name == "main" && launch))
       renamed[name] = kStatefulPrefix + name;
   if (renamed.empty() && !exportInit)
     return out;
   for (NodePtr &k : program.kids) {
+    // Another module's generic body calls its own module's functions,
+    // whatever this module names its own.
+    if (k->flags.find("from:") != std::string::npos)
+      continue;
     if (k->kind == NodeKind::LetItem && renamed.count(k->text))
       k->text = renamed[k->text];
     renameCalls(*k, renamed);

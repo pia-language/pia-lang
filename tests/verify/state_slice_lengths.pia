@@ -1,0 +1,18 @@
+(* A state that holds a slice keeps its invariant about the slice's length
+   between calls: the entry wrapper assumes it of whatever the last call
+   left, lengths included, and main's call needs it (#1254).
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let tally = type { hits : u32; seen : [u8] }
+
+let t0 : mutable tally invariant len t0.seen <= 5 = { hits = 0; seen = [] }
+
+let peek (x : u8) : u32 = t0.hits
+
+let main () : i32 = if peek 1 = 0 then 0 else 1
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
