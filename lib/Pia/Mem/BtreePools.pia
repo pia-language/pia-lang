@@ -1413,7 +1413,7 @@ interface BtreePoolStore = sig
     ensures forall (e in 0 .. len nd.ilop.v). nd.ilop.v.[e] = old (nd.ilop.v.[e])
     ensures forall (e in 0 .. len nd.ihop.v). nd.ihop.v.[e] = old (nd.ihop.v.[e])
   (** Both pools, and the ghost tags that say which store each block of each allocator is part of. *)
-  let pools = let (k : type) (v : type) (r : region) => type { lf : leaves k v r; nd : inners k r; tk : tags; tv : tags; tu : tags; tz : tags; tb : tags } @linear
+  let pools = let (k : type) (v : type) (r : region) => type { nd : inners k r; lf : leaves k v r; tk : tags; tv : tags; tu : tags; tz : tags; tb : tags } @linear
   (** The pools' invariant: every store's books kept under its allocator, and each pool's census. *)
   let spec ok : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> bool @opaque
   (** What ok says. *)
@@ -4621,7 +4621,7 @@ let release_inner_in (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (u
 (* ---- The pools. ---- *)
 
 (* Both pools, and the ghost tags that say which store each block of each allocator is part of. *)
-let pools = let (k : type) (v : type) (r : region) => type { lf : leaves k v r; nd : inners k r; tk : tags; tv : tags; tu : tags; tz : tags; tb : tags } @linear
+let pools = let (k : type) (v : type) (r : region) => type { nd : inners k r; lf : leaves k v r; tk : tags; tv : tags; tu : tags; tz : tags; tb : tags } @linear
 
 (* The pools' invariant: every store's books kept under its allocator, and each pool's census. *)
 let spec ok (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) : bool @opaque =
@@ -6023,7 +6023,7 @@ let build (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (v
               assert (books_leaf lf tk tv tu tz tb km vm um zm bm);
               assert (books_inner nd tk tu tz tb km um zm bm);
               assert (cens_leaf lf 8388608 && cens_inner nd 8388608);
-              let p : pools k v r = { lf = lf; nd = nd; tk = tk; tv = tv; tu = tu; tz = tz; tb = tb } in
+              let p : pools k v r = { nd = nd; lf = lf; tk = tk; tv = tv; tu = tu; tz = tz; tb = tb } in
               ok_close p km vm um zm bm;
               rooms_zero p.lf.segn.slot;
               rooms_zero p.nd.segn.slot;
@@ -6086,7 +6086,7 @@ let free (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va
 = ok_open p km vm um zm bm;
   ok_ready p km vm um zm bm;
   match p with
-  | { lf = lf; nd = nd; tk = tk; tv = tv; tu = tu; tz = tz; tb = tb } ->
+  | { nd = nd; lf = lf; tk = tk; tv = tv; tu = tu; tz = tz; tb = tb } ->
     match lf with
     | { keys = lf_keys; vals = lf_vals; cnt = lf_cnt; lpar = lf_lpar; llo = lf_llo; lhi = lf_lhi; llop = lf_llop; lhop = lf_lhop; llive = lf_llive; segn = lf_segn; _ } ->
       match nd with
