@@ -839,7 +839,7 @@ let four (b : block u8 4) : usize
 
 ### Concepts
 
-A concept says what a type must provide. It is a metaprogram that returns a signature: each requirement is a function a type must have, a law is a lemma every type must prove, and `include` brings in another concept. A constraint on a type parameter, `(t : type where Ord t)`, names one:
+A concept says what a type must provide. It is a metaprogram that returns a signature: each requirement is a function a type must have, a law is a lemma every type must prove, and `include` brings in another concept; to include several, put each in parentheses, `include (Same t)`, so its arguments end there (`tests/verify/concept_includes.pia`). A constraint on a type parameter, `(t : type where Ord t)`, names one:
 
 ```ocaml
 let meta Same (t : type) : concept = sig

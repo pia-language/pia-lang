@@ -29,6 +29,7 @@ exports_files([
     "BtreeWalk.pia",
     "HashMap.pia",
     "Heap.pia",
+    "Keyed.pia",
     "Map.pia",
     "NodeHash.pia",
     "NodeSparse.pia",
@@ -137,6 +138,24 @@ pia_library(
         ":alloc",
         ":blocks",
         ":pool",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Keyed k b and Make a k b r (ADR 0114, section 3): searching a map by a
+# borrowed form of its keys, and making a key from one only on a miss.
+# tests/std/keyed.pia uses both at Pia.Text.string.
+pia_library(
+    name = "keyed",
+    src = "Keyed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
+        ":release",
+        "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
     ],

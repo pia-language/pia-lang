@@ -10,8 +10,9 @@ package(default_visibility = ["//visibility:public"])
 exports_files(["String.pia"])
 
 # Pia.Text.string, 32 bytes, inline up to 30 or a lease on a buffer, with
-# Release, Eq and Hash: tests/std/text_string.pia checks its goals and
-# uses it through generic code; tests/std/text_string_edges.pia runs it.
+# Release, Eq, Hash, and Keyed and Make by a borrowed [u8]:
+# tests/std/text_string.pia checks its goals and uses it through generic
+# code, and tests/std/keyed.pia searches and makes keys by a slice.
 pia_library(
     name = "string",
     src = "String.pia",

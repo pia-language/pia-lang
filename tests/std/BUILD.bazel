@@ -109,6 +109,7 @@ filegroup(
         "//lib/Pia/Text/Json:spec",
         "//lib/Pia/Text/Json:write",
         "//lib/Pia/Text:string",
+        "//lib/Pia/Mem:keyed",
         "//lib/Pia:exec",
         "//lib/Pia:fn",
         "//lib/Pia:linalg",
@@ -255,6 +256,7 @@ lit_tests(
         "//lib/Pia/Text/Json:Spec.pia",
         "//lib/Pia/Text/Json:Write.pia",
         "//lib/Pia/Text:String.pia",
+        "//lib/Pia/Mem:Keyed.pia",
     ],
     # These prove alone in 60-190 s on the iMac, so under a full parallel
     # `bazel test //tests/...` (and on the slower Linux CI runner) they went
