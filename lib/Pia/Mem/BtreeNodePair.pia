@@ -1,0 +1,1332 @@
+(* Pia.Mem.BtreeNodePair: value frames for the B+ tree kernels over the
+   segmented node pools (#1230). A kernel that moves keys says which
+   key-value pairs it kept, so a map can say that writing one key leaves
+   every other key's value alone.
+
+   - `pairs_all a b`: every live slot of leaf store a has its key and
+     value at a live slot of b. `pairs_but a b x`: the same, but for the
+     slots whose key is equivalent to x. Both are opaque, so a kernel's
+     context holds one atom per frame, not a quantifier over 2^32 slots.
+   - A kernel proves its frame from the facts it already has with one
+     lemma (`all_kept`, `all_split`, `but_put`, `but_set`), callers chain
+     frames with `all_trans`/`but_trans`, and the map turns them into
+     Pia.Mem.BtreeInsert's `maps` facts with `all_maps`/`but_maps`. *)
+module Pia.Mem.BtreeNodePair : BtreeNodePairs
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeNodes.BtreeNodeKernels
+
+interface BtreeNodePairs = sig
+  (** Every live slot of a has its key and value at a live slot of b. Opaque. *)
+  let spec pairs_all : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> bool
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb
+  (** pairs_all, but for the slots whose key is equivalent to x. Opaque. *)
+  let spec pairs_but : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (x : k) -> bool
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb
+  (** All the pairs are all but x's. *)
+  let lemma all_but : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (x : k) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb
+    requires pairs_all ka va ca la kb vb cb lb
+    ensures pairs_but ka va ca la kb vb cb lb x
+  (** Every key-value pair a has, b has. *)
+  let lemma all_maps : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb
+    requires pairs_all ka va ca la kb vb cb lb
+    ensures forall (z : k) (w : v). Pia.Mem.BtreeInsert.maps ka va ca la z w ==> Pia.Mem.BtreeInsert.maps kb vb cb lb z w
+  (** Every key-value pair a has, but x's, b has. *)
+  let lemma but_maps : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (x : k) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb
+    requires pairs_but ka va ca la kb vb cb lb x
+    ensures forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false && Pia.Mem.BtreeInsert.maps ka va ca la z w ==> Pia.Mem.BtreeInsert.maps kb vb cb lb z w
+  (** pairs_all is transitive. *)
+  let lemma all_trans : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (kc : [k]) -> (vc : [v]) -> (cc : [usize]) -> (lc : [bool]) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb && len vc = len kc && len kc = 8 * len cc && len lc = len cc
+    requires pairs_all ka va ca la kb vb cb lb && pairs_all kb vb cb lb kc vc cc lc
+    ensures pairs_all ka va ca la kc vc cc lc
+  (** pairs_but is transitive. *)
+  let lemma but_trans : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (kc : [k]) -> (vc : [v]) -> (cc : [usize]) -> (lc : [bool]) -> (x : k) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb && len vc = len kc && len kc = 8 * len cc && len lc = len cc
+    requires pairs_but ka va ca la kb vb cb lb x && pairs_but kb vb cb lb kc vc cc lc x
+    ensures pairs_but ka va ca la kc vc cc lc x
+  (** Equivalent keys leave out the same pairs. *)
+  let lemma but_swap : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (x : k) -> (y : k) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb
+    requires pairs_but ka va ca la kb vb cb lb x && Pia.Mem.Map.equiv x y
+    ensures pairs_but ka va ca la kb vb cb lb y
+  (** Leaves live in a stay live in b with the same count, keys and values: every pair stays. *)
+  let lemma all_kept : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca && len lb = len ca
+    requires forall (e in 0 .. len la). la.[e] ==> lb.[e] && cb.[e] = ca.[e]
+    requires forall (s in 0 .. len ka). la.[s / 8] ==> kb.[s] = ka.[s] && vb.[s] = va.[s]
+    ensures pairs_all ka va ca la kb vb cb lb
+  (** Only the value at s0, a slot of x's key, changed: every other pair stays, both ways. *)
+  let lemma but_set : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (vb : [v]) -> (s0 : usize) -> (x : k) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len ka && s0 < len ka && Pia.Mem.Map.equiv ka.[s0] x
+    requires forall (e in 0 .. len ka). e = s0 || vb.[e] = va.[e]
+    ensures pairs_but ka va ca la ka vb ca la x && pairs_but ka vb ca la ka va ca la x
+  (** Leaf l, full, gave its last four pairs to m, dead before: every pair stays, both ways. *)
+  let lemma all_split : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (l : usize) -> (m : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca && len lb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] = false && lb.[m] && ca.[l] = 8 && cb.[l] = 4 && cb.[m] = 4
+    requires forall (n in 0 .. 536870912). n = m || lb.[n] = la.[n]
+    requires forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n]
+    requires forall (e in 0 .. 4294967296). (m * 8 <= e && e < m * 8 + 8) || kb.[e] = ka.[e]
+    requires forall (e in 0 .. 4294967296). (m * 8 <= e && e < m * 8 + 8) || vb.[e] = va.[e]
+    requires forall (e in m * 8 .. m * 8 + 4). kb.[e] = ka.[e - m * 8 + l * 8 + 4] && vb.[e] = va.[e - m * 8 + l * 8 + 4]
+    ensures pairs_all ka va ca la kb vb cb lb && pairs_all kb vb cb lb ka va ca la
+  (** x, with its value, went into leaf l at q, the keys from q up moving up one: every other pair stays, both ways. *)
+  let lemma but_put : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (q : usize) -> (x : k) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && ca.[l] < 8 && cb.[l] = ca.[l] + 1 && q <= ca.[l] && kb.[l * 8 + q] = x
+    requires forall (n in 0 .. 536870912). n = l || cb.[n] = ca.[n]
+    requires forall (e in 0 .. 4294967296). e / 8 = l || (kb.[e] = ka.[e] && vb.[e] = va.[e])
+    requires forall (i in 0 .. q). kb.[l * 8 + i] = ka.[l * 8 + i] && vb.[l * 8 + i] = va.[l * 8 + i]
+    requires forall (j in 0 .. ca.[l]). j < q || (kb.[l * 8 + j + 1] = ka.[l * 8 + j] && vb.[l * 8 + j + 1] = va.[l * 8 + j])
+    ensures pairs_but ka va ca la kb vb cb la x && pairs_but kb vb cb la ka va ca la x
+  (** Four elements of a row copied from offset 4 of another, by index. *)
+  let lemma half_idx : (t : type) -> (a : [t]) -> (b : [t]) -> (l : usize) -> (m : usize) -> unit
+    requires l < 536870912 && m < 536870912 && len a = 4294967296 && len b = 4294967296
+    requires forall (h in 0 .. 4). b.[m * 8 + h] = a.[l * 8 + 4 + h]
+    ensures forall (e in m * 8 .. m * 8 + 4). b.[e] = a.[e - m * 8 + l * 8 + 4]
+  (** The same pairs over live flags equal to lb's. *)
+  let lemma but_relive : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (lc : [bool]) -> (x : k) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb && len lc = len lb
+    requires pairs_but ka va ca la kb vb cb lb x && pairs_but kb vb cb lb ka va ca la x
+    requires forall (n in 0 .. len lb). lc.[n] = lb.[n]
+    ensures pairs_but ka va ca la kb vb cb lc x && pairs_but kb vb cb lc ka va ca la x
+  (** p0's leaves and p's hold the same key-value pairs, both ways. Opaque. *)
+  let spec kv : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> bool
+  (** p0's leaves and p's hold the same key-value pairs, but for x's, both ways. Opaque. *)
+  let spec kv_but : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> bool
+  (** kv, from what it says. *)
+  let lemma kv_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && pairs_all p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v && pairs_all p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v
+    ensures kv p0 p
+  (** What kv says. *)
+  let lemma kv_open : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires kv p0 p
+    ensures Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && pairs_all p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v && pairs_all p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v
+  (** kv_but, from what it says. *)
+  let lemma kvb_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && pairs_but p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x && pairs_but p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v x
+    ensures kv_but p0 p x
+  (** What kv_but says. *)
+  let lemma kvb_open : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> unit
+    requires kv_but p0 p x
+    ensures Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && pairs_but p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x && pairs_but p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v x
+  (** Leaf views equal: the same pairs. *)
+  let lemma kv_eq : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p
+    requires forall (e in 0 .. 4294967296). p.lf.keys.v.[e] = p0.lf.keys.v.[e] && p.lf.vals.v.[e] = p0.lf.vals.v.[e]
+    requires forall (n in 0 .. 536870912). p.lf.cnt.v.[n] = p0.lf.cnt.v.[n] && p.lf.llive.v.[n] = p0.lf.llive.v.[n]
+    ensures kv p0 p
+  (** A pool is kv with itself. *)
+  let lemma kv_refl : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p
+    ensures kv p p
+  (** lsame leaves: the same pairs. *)
+  let lemma kv_lsame : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreePools.lsame p0.lf p.lf
+    ensures kv p0 p
+  (** ldata leaves with the same live flags: the same pairs. *)
+  let lemma kv_ldata : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreePools.ldata p0.lf p.lf
+    requires forall (n in 0 .. 536870912). p.lf.llive.v.[n] = p0.lf.llive.v.[n]
+    ensures kv p0 p
+  (** Live leaves kept, the same leaves live: the same pairs. *)
+  let lemma kv_lkept : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreePools.lkept p0.lf p.lf
+    requires forall (n in 0 .. 536870912). p.lf.llive.v.[n] = p0.lf.llive.v.[n]
+    ensures kv p0 p
+  (** After a leaf was taken from the pool: p0's pairs are p's stores over p0's live flags ll0, both ways. *)
+  let lemma kv_alloc : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (ll0 : [bool]) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreePools.lkept p0.lf p.lf
+    requires len ll0 = 536870912 && (forall (n in 0 .. 536870912). ll0.[n] = p0.lf.llive.v.[n])
+    ensures pairs_all p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v ll0 && pairs_all p.lf.keys.v p.lf.vals.v p.lf.cnt.v ll0 p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v
+  (** Chains p0 to (ka, va, ca, la) to p, both ways. *)
+  let lemma kv_close : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && len ka = 4294967296 && len va = 4294967296 && len ca = 536870912 && len la = 536870912
+    requires pairs_all p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v ka va ca la && pairs_all ka va ca la p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v
+    requires pairs_all ka va ca la p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v && pairs_all p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v ka va ca la
+    ensures kv p0 p
+  (** kv is transitive. *)
+  let lemma kv_trans : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p1 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires kv p0 p1 && kv p1 p
+    ensures kv p0 p
+  (** kv is kv_but for any x. *)
+  let lemma kvb_of : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> unit
+    requires kv p0 p
+    ensures kv_but p0 p x
+  (** kv_but is transitive. *)
+  let lemma kvb_trans : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p1 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> unit
+    requires kv_but p0 p1 x && kv_but p1 p x
+    ensures kv_but p0 p x
+  (** Equivalent keys: the same kv_but. *)
+  let lemma kvb_swap : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> (y : k) -> unit
+    requires kv_but p0 p x && Pia.Mem.Map.equiv x y
+    ensures kv_but p0 p y
+  (** kv: every key maps to the same values. *)
+  let lemma kv_maps : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires kv p0 p
+    ensures forall (z : k) (w : v). Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v z w = Pia.Mem.BtreeInsert.maps p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v z w
+  (** kv_but: every key but x maps to the same values. *)
+  let lemma kvb_maps : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> unit
+    requires kv_but p0 p x
+    ensures forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v z w = Pia.Mem.BtreeInsert.maps p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v z w
+  (** One slot of all_borrow_r, a to b. *)
+  let lemma all_borrow_r_a : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (s : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] && ca.[l] = cl && ca.[m] = cm && cl < 8 && 2 <= cm && cm <= 8 && cb.[l] = cl + 1 && cb.[m] = cm - 1 && kb.[l * 8 + cl] = ka.[m * 8] && vb.[l * 8 + cl] = va.[m * 8]
+    requires cf2 ca cb l m && fr2 ka va kb vb l m && pre ka va kb vb l cl && dn ka va kb vb m cm
+    requires s < 4294967296
+    ensures la.[s / 8] && s % 8 < ca.[s / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s])
+  (** One slot of all_borrow_r, b to a. *)
+  let lemma all_borrow_r_b : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (s : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] && ca.[l] = cl && ca.[m] = cm && cl < 8 && 2 <= cm && cm <= 8 && cb.[l] = cl + 1 && cb.[m] = cm - 1 && kb.[l * 8 + cl] = ka.[m * 8] && vb.[l * 8 + cl] = va.[m * 8]
+    requires cf2 ca cb l m && fr2 ka va kb vb l m && pre ka va kb vb l cl && dn ka va kb vb m cm
+    requires s < 4294967296
+    ensures la.[s / 8] && s % 8 < cb.[s / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s])
+  (** Leaf l took leaf m's first pair at its end, and m's others moved down one: every pair stays, both ways. *)
+  let lemma all_borrow_r : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] && ca.[l] = cl && ca.[m] = cm && cl < 8 && 2 <= cm && cm <= 8 && cb.[l] = cl + 1 && cb.[m] = cm - 1 && kb.[l * 8 + cl] = ka.[m * 8] && vb.[l * 8 + cl] = va.[m * 8]
+    requires forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n]
+    requires forall (u in 0 .. 4294967296). u / 8 = l || u / 8 = m || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+    requires forall (j in 0 .. cl). kb.[l * 8 + j] = ka.[l * 8 + j] && vb.[l * 8 + j] = va.[l * 8 + j]
+    requires forall (j in 0 .. cm). j + 1 >= cm || (kb.[m * 8 + j] = ka.[m * 8 + j + 1] && vb.[m * 8 + j] = va.[m * 8 + j + 1])
+    ensures pairs_all ka va ca la kb vb cb la && pairs_all kb vb cb la ka va ca la
+  (** One slot of all_borrow_l, a to b. *)
+  let lemma all_borrow_l_a : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (s : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] && ca.[l] = cl && ca.[m] = cm && 2 <= cl && cl <= 8 && cm < 8 && cb.[l] = cl - 1 && cb.[m] = cm + 1 && kb.[m * 8] = ka.[l * 8 + cl - 1] && vb.[m * 8] = va.[l * 8 + cl - 1]
+    requires cf2 ca cb l m && fr2 ka va kb vb l m && pre ka va kb vb l 8 && up ka va kb vb m cm
+    requires s < 4294967296
+    ensures la.[s / 8] && s % 8 < ca.[s / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s])
+  (** One slot of all_borrow_l, b to a. *)
+  let lemma all_borrow_l_b : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (s : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] && ca.[l] = cl && ca.[m] = cm && 2 <= cl && cl <= 8 && cm < 8 && cb.[l] = cl - 1 && cb.[m] = cm + 1 && kb.[m * 8] = ka.[l * 8 + cl - 1] && vb.[m * 8] = va.[l * 8 + cl - 1]
+    requires cf2 ca cb l m && fr2 ka va kb vb l m && pre ka va kb vb l 8 && up ka va kb vb m cm
+    requires s < 4294967296
+    ensures la.[s / 8] && s % 8 < cb.[s / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s])
+  (** Leaf m took leaf l's last pair at its front, and its own moved up one: every pair stays, both ways. *)
+  let lemma all_borrow_l : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] && ca.[l] = cl && ca.[m] = cm && 2 <= cl && cl <= 8 && cm < 8 && cb.[l] = cl - 1 && cb.[m] = cm + 1 && kb.[m * 8] = ka.[l * 8 + cl - 1] && vb.[m * 8] = va.[l * 8 + cl - 1]
+    requires forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n]
+    requires forall (u in 0 .. 4294967296). u / 8 = l || u / 8 = m || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+    requires forall (j in 0 .. 8). kb.[l * 8 + j] = ka.[l * 8 + j] && vb.[l * 8 + j] = va.[l * 8 + j]
+    requires forall (j in 0 .. cm). kb.[m * 8 + j + 1] = ka.[m * 8 + j] && vb.[m * 8 + j + 1] = va.[m * 8 + j]
+    ensures pairs_all ka va ca la kb vb cb la && pairs_all kb vb cb la ka va ca la
+  (** One slot of all_merge, a to b. *)
+  let lemma all_merge_a : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (s : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca && len lb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] && lb.[m] = false && ca.[l] = cl && ca.[m] = cm && cl + cm <= 8 && cb.[l] = cl + cm
+    requires lv1 la lb m && cf1 ca cb l && frr ka va kb vb l && pre ka va kb vb l cl && mv ka va kb vb l m cl cm
+    requires s < 4294967296
+    ensures la.[s / 8] && s % 8 < ca.[s / 8] ==> (exists (t in 0 .. 4294967296). lb.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s])
+  (** One slot of all_merge, b to a. *)
+  let lemma all_merge_b : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (s : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca && len lb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] && lb.[m] = false && ca.[l] = cl && ca.[m] = cm && cl + cm <= 8 && cb.[l] = cl + cm
+    requires lv1 la lb m && cf1 ca cb l && frr ka va kb vb l && pre ka va kb vb l cl && mv ka va kb vb l m cl cm
+    requires s < 4294967296
+    ensures lb.[s / 8] && s % 8 < cb.[s / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s])
+  (** Leaf l took leaf m's pairs after its own, and m died: every pair stays, both ways. *)
+  let lemma all_merge : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca && len lb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && la.[m] && lb.[m] = false && ca.[l] = cl && ca.[m] = cm && cl + cm <= 8 && cb.[l] = cl + cm
+    requires forall (n in 0 .. 536870912). n = m || lb.[n] = la.[n]
+    requires forall (n in 0 .. 536870912). n = l || cb.[n] = ca.[n]
+    requires forall (u in 0 .. 4294967296). (l * 8 <= u && u < l * 8 + 8) || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+    requires forall (q in 0 .. cl). kb.[l * 8 + q] = ka.[l * 8 + q] && vb.[l * 8 + q] = va.[l * 8 + q]
+    requires forall (h in 0 .. cm). kb.[l * 8 + cl + h] = ka.[m * 8 + h] && vb.[l * 8 + cl + h] = va.[m * 8 + h]
+    ensures pairs_all ka va ca la kb vb cb lb && pairs_all kb vb cb lb ka va ca la
+  (** One slot of but_del, a to b. *)
+  let lemma but_del_a : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (q : usize) -> (x : k) -> (s : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && q < ca.[l] && ca.[l] <= 8 && cb.[l] = ca.[l] - 1 && Pia.Mem.Map.equiv ka.[l * 8 + q] x
+    requires cf1 ca cb l && fr1 ka va kb vb l && pre ka va kb vb l q && dq ka va kb vb l ca.[l] q
+    requires s < 4294967296
+    ensures la.[s / 8] && s % 8 < ca.[s / 8] && Pia.Mem.Map.equiv ka.[s] x = false ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s])
+  (** One slot of but_del, b to a. *)
+  let lemma but_del_b : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (q : usize) -> (x : k) -> (s : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && q < ca.[l] && ca.[l] <= 8 && cb.[l] = ca.[l] - 1 && Pia.Mem.Map.equiv ka.[l * 8 + q] x
+    requires cf1 ca cb l && fr1 ka va kb vb l && pre ka va kb vb l q && dq ka va kb vb l ca.[l] q
+    requires s < 4294967296
+    ensures la.[s / 8] && s % 8 < cb.[s / 8] && Pia.Mem.Map.equiv kb.[s] x = false ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s])
+  (** x's pair left leaf l at q, l's pairs from q + 1 moving down one: every other pair stays, both ways. *)
+  let lemma but_del : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (q : usize) -> (x : k) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && q < ca.[l] && ca.[l] <= 8 && cb.[l] = ca.[l] - 1 && Pia.Mem.Map.equiv ka.[l * 8 + q] x
+    requires forall (n in 0 .. 536870912). n = l || cb.[n] = ca.[n]
+    requires forall (u in 0 .. 4294967296). u / 8 = l || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+    requires forall (i in 0 .. q). kb.[l * 8 + i] = ka.[l * 8 + i] && vb.[l * 8 + i] = va.[l * 8 + i]
+    requires forall (j in 0 .. ca.[l]). j < q || j + 1 >= ca.[l] || (kb.[l * 8 + j] = ka.[l * 8 + j + 1] && vb.[l * 8 + j] = va.[l * 8 + j + 1])
+    ensures pairs_but ka va ca la kb vb cb la x && pairs_but kb vb cb la ka va ca la x
+  (** The frame outside leaves l and m. Opaque. *)
+  let spec fr2 : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> (m : usize) -> bool
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912 && m < 536870912
+  (** fr2, from what it says. *)
+  let lemma fr2_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> (m : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912 && m < 536870912
+    requires forall (u in 0 .. 4294967296). u / 8 = l || u / 8 = m || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+    ensures fr2 ka va kb vb l m
+  (** One instance of fr2. *)
+  let lemma fr2_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> (m : usize) -> (u : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912 && m < 536870912
+    requires fr2 ka va kb vb l m && u < 4294967296 && u / 8 <> l && u / 8 <> m
+    ensures kb.[u] = ka.[u] && vb.[u] = va.[u]
+  (** The frame outside leaf l. Opaque. *)
+  let spec fr1 : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> bool
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912
+  (** fr1, from what it says. *)
+  let lemma fr1_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912
+    requires forall (u in 0 .. 4294967296). u / 8 = l || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+    ensures fr1 ka va kb vb l
+  (** One instance of fr1. *)
+  let lemma fr1_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> (u : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912
+    requires fr1 ka va kb vb l && u < 4294967296 && u / 8 <> l
+    ensures kb.[u] = ka.[u] && vb.[u] = va.[u]
+  (** The frame outside leaf l's row. Opaque. *)
+  let spec frr : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> bool
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912
+  (** frr, from what it says. *)
+  let lemma frr_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912
+    requires forall (u in 0 .. 4294967296). (l * 8 <= u && u < l * 8 + 8) || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+    ensures frr ka va kb vb l
+  (** One instance of frr. *)
+  let lemma frr_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> (u : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912
+    requires frr ka va kb vb l && u < 4294967296 && (u < l * 8 || l * 8 + 8 <= u)
+    ensures kb.[u] = ka.[u] && vb.[u] = va.[u]
+  (** Row n's first c pairs the same. Opaque. *)
+  let spec pre : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> bool
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c <= 8
+  (** pre, from what it says. *)
+  let lemma pre_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c <= 8
+    requires forall (i in 0 .. c). kb.[n * 8 + i] = ka.[n * 8 + i] && vb.[n * 8 + i] = va.[n * 8 + i]
+    ensures pre ka va kb vb n c
+  (** One instance of pre. *)
+  let lemma pre_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> (w : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c <= 8
+    requires pre ka va kb vb n c && w < c
+    ensures kb.[n * 8 + w] = ka.[n * 8 + w] && vb.[n * 8 + w] = va.[n * 8 + w]
+  (** Row n's c pairs shifted down one. Opaque. *)
+  let spec dn : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> bool
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c <= 8
+  (** dn, from what it says. *)
+  let lemma dn_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c <= 8
+    requires forall (j in 0 .. c). j + 1 >= c || (kb.[n * 8 + j] = ka.[n * 8 + j + 1] && vb.[n * 8 + j] = va.[n * 8 + j + 1])
+    ensures dn ka va kb vb n c
+  (** One instance of dn. *)
+  let lemma dn_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> (w : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c <= 8
+    requires dn ka va kb vb n c && w + 1 < c
+    ensures kb.[n * 8 + w] = ka.[n * 8 + w + 1] && vb.[n * 8 + w] = va.[n * 8 + w + 1]
+  (** Row n's pairs from q shifted down one. Opaque. *)
+  let spec dq : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> (q : usize) -> bool
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c <= 8
+  (** dq, from what it says. *)
+  let lemma dq_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> (q : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c <= 8
+    requires forall (j in 0 .. c). j < q || j + 1 >= c || (kb.[n * 8 + j] = ka.[n * 8 + j + 1] && vb.[n * 8 + j] = va.[n * 8 + j + 1])
+    ensures dq ka va kb vb n c q
+  (** One instance of dq. *)
+  let lemma dq_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> (q : usize) -> (w : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c <= 8
+    requires dq ka va kb vb n c q && q <= w && w + 1 < c
+    ensures kb.[n * 8 + w] = ka.[n * 8 + w + 1] && vb.[n * 8 + w] = va.[n * 8 + w + 1]
+  (** Row n's c pairs shifted up one. Opaque. *)
+  let spec up : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> bool
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c < 8
+  (** up, from what it says. *)
+  let lemma up_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c < 8
+    requires forall (j in 0 .. c). kb.[n * 8 + j + 1] = ka.[n * 8 + j] && vb.[n * 8 + j + 1] = va.[n * 8 + j]
+    ensures up ka va kb vb n c
+  (** One instance of up. *)
+  let lemma up_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (n : usize) -> (c : usize) -> (w : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && n < 536870912 && c < 8
+    requires up ka va kb vb n c && w < c
+    ensures kb.[n * 8 + w + 1] = ka.[n * 8 + w] && vb.[n * 8 + w + 1] = va.[n * 8 + w]
+  (** Row m's cm pairs after row l's first cl. Opaque. *)
+  let spec mv : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> bool
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912 && m < 536870912 && cl + cm <= 8
+  (** mv, from what it says. *)
+  let lemma mv_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912 && m < 536870912 && cl + cm <= 8
+    requires forall (h in 0 .. cm). kb.[l * 8 + cl + h] = ka.[m * 8 + h] && vb.[l * 8 + cl + h] = va.[m * 8 + h]
+    ensures mv ka va kb vb l m cl cm
+  (** One instance of mv. *)
+  let lemma mv_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (kb : [k]) -> (vb : [v]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (w : usize) -> unit
+    requires len ka = 4294967296 && len va = len ka && len kb = len ka && len vb = len ka && l < 536870912 && m < 536870912 && cl + cm <= 8
+    requires mv ka va kb vb l m cl cm && w < cm
+    ensures kb.[l * 8 + cl + w] = ka.[m * 8 + w] && vb.[l * 8 + cl + w] = va.[m * 8 + w]
+  (** Counts the same outside l and m. Opaque. *)
+  let spec cf2 : (ca : [usize]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> bool
+    requires len ca = 536870912 && len cb = len ca
+  (** cf2, from what it says. *)
+  let lemma cf2_mk : (ca : [usize]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> unit
+    requires len ca = 536870912 && len cb = len ca
+    requires forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n]
+    ensures cf2 ca cb l m
+  (** One instance of cf2. *)
+  let lemma cf2_at : (ca : [usize]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (e : usize) -> unit
+    requires len ca = 536870912 && len cb = len ca
+    requires cf2 ca cb l m && e < 536870912 && e <> l && e <> m
+    ensures cb.[e] = ca.[e]
+  (** Counts the same outside l. Opaque. *)
+  let spec cf1 : (ca : [usize]) -> (cb : [usize]) -> (l : usize) -> bool
+    requires len ca = 536870912 && len cb = len ca
+  (** cf1, from what it says. *)
+  let lemma cf1_mk : (ca : [usize]) -> (cb : [usize]) -> (l : usize) -> unit
+    requires len ca = 536870912 && len cb = len ca
+    requires forall (n in 0 .. 536870912). n = l || cb.[n] = ca.[n]
+    ensures cf1 ca cb l
+  (** One instance of cf1. *)
+  let lemma cf1_at : (ca : [usize]) -> (cb : [usize]) -> (l : usize) -> (e : usize) -> unit
+    requires len ca = 536870912 && len cb = len ca
+    requires cf1 ca cb l && e < 536870912 && e <> l
+    ensures cb.[e] = ca.[e]
+  (** Live flags the same outside m. Opaque. *)
+  let spec lv1 : (la : [bool]) -> (lb : [bool]) -> (m : usize) -> bool
+    requires len la = 536870912 && len lb = len la
+  (** lv1, from what it says. *)
+  let lemma lv1_mk : (la : [bool]) -> (lb : [bool]) -> (m : usize) -> unit
+    requires len la = 536870912 && len lb = len la
+    requires forall (n in 0 .. 536870912). n = m || lb.[n] = la.[n]
+    ensures lv1 la lb m
+  (** One instance of lv1. *)
+  let lemma lv1_at : (la : [bool]) -> (lb : [bool]) -> (m : usize) -> (e : usize) -> unit
+    requires len la = 536870912 && len lb = len la
+    requires lv1 la lb m && e < 536870912 && e <> m
+    ensures lb.[e] = la.[e]
+  (** pairs_all into live flags equal to lb's. *)
+  let lemma all_relive_to : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (lc : [bool]) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb && len lc = len lb
+    requires pairs_all ka va ca la kb vb cb lb
+    requires forall (n in 0 .. len lb). lc.[n] = lb.[n]
+    ensures pairs_all ka va ca la kb vb cb lc
+  (** pairs_all from live flags equal to lb's. *)
+  let lemma all_relive_from : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (lc : [bool]) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb && len lc = len lb
+    requires pairs_all kb vb cb lb ka va ca la
+    requires forall (n in 0 .. len lb). lc.[n] = lb.[n]
+    ensures pairs_all kb vb cb lc ka va ca la
+  (** pairs_all over live flags equal to lb's, both ways. *)
+  let lemma all_relive : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (lb : [bool]) -> (lc : [bool]) -> unit
+    requires len va = len ka && len ka = 8 * len ca && len la = len ca && len vb = len kb && len kb = 8 * len cb && len lb = len cb && len lc = len lb
+    requires pairs_all ka va ca la kb vb cb lb && pairs_all kb vb cb lb ka va ca la
+    requires forall (n in 0 .. len lb). lc.[n] = lb.[n]
+    ensures pairs_all ka va ca la kb vb cb lc && pairs_all kb vb cb lc ka va ca la
+  (** What lb_rows_r did to the rows: leaf l took leaf m's first pair at its end, and m's others moved down one. Opaque. *)
+  let spec brr : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> bool
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len vb = len ka && len kb = len ka && len cb = len ca
+  (** brr, from what it says. *)
+  let lemma brr_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && ca.[l] = cl && ca.[m] = cm && cl < 8 && 2 <= cm && cm <= 8 && cb.[l] = cl + 1 && cb.[m] = cm - 1 && kb.[l * 8 + cl] = ka.[m * 8] && vb.[l * 8 + cl] = va.[m * 8]
+    requires forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n]
+    requires forall (s in 0 .. len kb). s / 8 = l || s / 8 = m || kb.[s] = ka.[s]
+    requires forall (s in 0 .. len vb). s / 8 = l || s / 8 = m || vb.[s] = va.[s]
+    requires forall (j in 0 .. cl). kb.[l * 8 + j] = ka.[l * 8 + j]
+    requires forall (j in 0 .. cl). vb.[l * 8 + j] = va.[l * 8 + j]
+    requires forall (j in 0 .. cm). j + 1 >= cm || kb.[m * 8 + j] = ka.[m * 8 + j + 1]
+    requires forall (j in 0 .. cm). j + 1 >= cm || vb.[m * 8 + j] = va.[m * 8 + j + 1]
+    ensures brr ka va ca kb vb cb l m cl cm
+  (** What lb_rows_l did to the rows: leaf m took leaf l's last pair at its front, and its own moved up one. Opaque. *)
+  let spec brl : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> bool
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len vb = len ka && len kb = len ka && len cb = len ca
+  (** brl, from what it says. *)
+  let lemma brl_mk : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && ca.[l] = cl && ca.[m] = cm && 2 <= cl && cl <= 8 && cm < 8 && cb.[l] = cl - 1 && cb.[m] = cm + 1 && kb.[m * 8] = ka.[l * 8 + cl - 1] && vb.[m * 8] = va.[l * 8 + cl - 1]
+    requires forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n]
+    requires forall (s in 0 .. len kb). s / 8 = l || s / 8 = m || kb.[s] = ka.[s]
+    requires forall (s in 0 .. len vb). s / 8 = l || s / 8 = m || vb.[s] = va.[s]
+    requires forall (j in 0 .. 8). kb.[l * 8 + j] = ka.[l * 8 + j]
+    requires forall (j in 0 .. 8). vb.[l * 8 + j] = va.[l * 8 + j]
+    requires forall (j in 0 .. cm). kb.[m * 8 + j + 1] = ka.[m * 8 + j]
+    requires forall (j in 0 .. cm). vb.[m * 8 + j + 1] = va.[m * 8 + j]
+    ensures brl ka va ca kb vb cb l m cl cm
+  (** A right borrow between live leaves keeps every pair: kv. *)
+  let lemma kv_brr : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && p0.lf.llive.v.[l] && p0.lf.llive.v.[m] && (forall (n in 0 .. 536870912). p.lf.llive.v.[n] = p0.lf.llive.v.[n])
+    requires brr p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v l m cl cm
+    ensures kv p0 p
+  (** A left borrow between live leaves keeps every pair: kv. *)
+  let lemma kv_brl : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && p0.lf.llive.v.[l] && p0.lf.llive.v.[m] && (forall (n in 0 .. 536870912). p.lf.llive.v.[n] = p0.lf.llive.v.[n])
+    requires brl p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v l m cl cm
+    ensures kv p0 p
+  (** What cf2 says. *)
+  let lemma cf2_open : (ca : [usize]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> unit
+    requires len ca = 536870912 && len cb = len ca
+    requires cf2 ca cb l m
+    ensures forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n]
+  (** Row l took row m's first element at cl, and m's others moved down one; every other row stays. Opaque. *)
+  let spec rowr : (t : type) -> (a : [t]) -> (b : [t]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> bool
+    requires len a = 4294967296 && len b = len a && l < 536870912 && m < 536870912 && cl < 8 && cm <= 8
+  (** rowr, from what it says. *)
+  let lemma rowr_mk : (t : type) -> (a : [t]) -> (b : [t]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len a = 4294967296 && len b = len a && l < 536870912 && m < 536870912 && cl < 8 && cm <= 8
+    requires forall (s in 0 .. len b). s / 8 = l || s / 8 = m || b.[s] = a.[s]
+    requires forall (j in 0 .. cl). b.[l * 8 + j] = a.[l * 8 + j]
+    requires b.[l * 8 + cl] = a.[m * 8]
+    requires forall (j in 0 .. cm). j + 1 >= cm || b.[m * 8 + j] = a.[m * 8 + j + 1]
+    ensures rowr a b l m cl cm
+  (** What rowr says. *)
+  let lemma rowr_open : (t : type) -> (a : [t]) -> (b : [t]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len a = 4294967296 && len b = len a && l < 536870912 && m < 536870912 && cl < 8 && cm <= 8
+    requires rowr a b l m cl cm
+    ensures forall (s in 0 .. len b). s / 8 = l || s / 8 = m || b.[s] = a.[s]
+    ensures forall (j in 0 .. cl). b.[l * 8 + j] = a.[l * 8 + j]
+    ensures b.[l * 8 + cl] = a.[m * 8]
+    ensures forall (j in 0 .. cm). j + 1 >= cm || b.[m * 8 + j] = a.[m * 8 + j + 1]
+  (** Row m took row l's element cl - 1 at its front, and its own moved up one; every other row stays. Opaque. *)
+  let spec rowl : (t : type) -> (a : [t]) -> (b : [t]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> bool
+    requires len a = 4294967296 && len b = len a && l < 536870912 && m < 536870912 && 1 <= cl && cl <= 8 && cm < 8
+  (** rowl, from what it says. *)
+  let lemma rowl_mk : (t : type) -> (a : [t]) -> (b : [t]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len a = 4294967296 && len b = len a && l < 536870912 && m < 536870912 && 1 <= cl && cl <= 8 && cm < 8
+    requires forall (s in 0 .. len b). s / 8 = l || s / 8 = m || b.[s] = a.[s]
+    requires forall (j in 0 .. 8). b.[l * 8 + j] = a.[l * 8 + j]
+    requires b.[m * 8] = a.[l * 8 + cl - 1]
+    requires forall (j in 0 .. cm). b.[m * 8 + j + 1] = a.[m * 8 + j]
+    ensures rowl a b l m cl cm
+  (** What rowl says. *)
+  let lemma rowl_open : (t : type) -> (a : [t]) -> (b : [t]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len a = 4294967296 && len b = len a && l < 536870912 && m < 536870912 && 1 <= cl && cl <= 8 && cm < 8
+    requires rowl a b l m cl cm
+    ensures forall (s in 0 .. len b). s / 8 = l || s / 8 = m || b.[s] = a.[s]
+    ensures forall (j in 0 .. 8). b.[l * 8 + j] = a.[l * 8 + j]
+    ensures b.[m * 8] = a.[l * 8 + cl - 1]
+    ensures forall (j in 0 .. cm). b.[m * 8 + j + 1] = a.[m * 8 + j]
+  (** brr, from the keys' and values' rowr and the counts' cf2. *)
+  let lemma brr_of : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && ca.[l] = cl && ca.[m] = cm && cl < 8 && 2 <= cm && cm <= 8 && cb.[l] = cl + 1 && cb.[m] = cm - 1
+    requires rowr ka kb l m cl cm && rowr va vb l m cl cm && cf2 ca cb l m
+    ensures brr ka va ca kb vb cb l m cl cm
+  (** brl, from the keys' and values' rowl and the counts' cf2. *)
+  let lemma brl_of : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && m < 536870912 && l <> m && ca.[l] = cl && ca.[m] = cm && 2 <= cl && cl <= 8 && cm < 8 && cb.[l] = cl - 1 && cb.[m] = cm + 1
+    requires rowl ka kb l m cl cm && rowl va vb l m cl cm && cf2 ca cb l m
+    ensures brl ka va ca kb vb cb l m cl cm
+  (** but_del, from the keys' and values' row facts as Rows.erase_row and Rows.shift_down_row give them. *)
+  let lemma but_del_kv : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (q : usize) -> (x : k) -> unit
+    requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
+    requires l < 536870912 && q < ca.[l] && ca.[l] <= 8 && cb.[l] = ca.[l] - 1 && Pia.Mem.Map.equiv ka.[l * 8 + q] x
+    requires forall (n in 0 .. len cb). n = l || cb.[n] = ca.[n]
+    requires forall (e in 0 .. len kb). e / 8 = l || kb.[e] = ka.[e]
+    requires forall (e in 0 .. len vb). e / 8 = l || vb.[e] = va.[e]
+    requires forall (i in 0 .. q). kb.[l * 8 + i] = ka.[l * 8 + i]
+    requires forall (i in 0 .. q). vb.[l * 8 + i] = va.[l * 8 + i]
+    requires forall (j in 0 .. ca.[l]). j < q || j + 1 >= ca.[l] || kb.[l * 8 + j] = ka.[l * 8 + j + 1]
+    requires forall (j in 0 .. ca.[l]). j < q || j + 1 >= ca.[l] || vb.[l * 8 + j] = va.[l * 8 + j + 1]
+    ensures pairs_but ka va ca la kb vb cb la x && pairs_but kb vb cb la ka va ca la x
+end
+
+(* Every live slot of a has its key and value at a live slot of b. Opaque. *)
+let spec pairs_all (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) : bool @opaque
+= forall (s in 0 .. len ka). la.[s / 8] && s % 8 < ca.[s / 8] ==> (exists (t in 0 .. len kb). lb.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s])
+
+(* pairs_all, but for the slots whose key is equivalent to x. Opaque. *)
+let spec pairs_but (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (x : k) : bool @opaque
+= forall (s in 0 .. len ka). la.[s / 8] && s % 8 < ca.[s / 8] && Pia.Mem.Map.equiv ka.[s] x = false ==> (exists (t in 0 .. len kb). lb.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s])
+
+(* All the pairs are all but x's. *)
+let lemma all_but (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (x : k) : unit
+  with pairs_all, pairs_but
+= ()
+
+(* Every key-value pair a has, b has. *)
+let lemma all_maps (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) : unit
+  with pairs_all, Pia.Mem.BtreeInsert.maps
+= ()
+
+(* Every key-value pair a has, but x's, b has. *)
+let lemma but_maps (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (x : k) : unit
+  with pairs_but, Pia.Mem.BtreeInsert.maps
+= ()
+
+(* pairs_all is transitive. *)
+let lemma all_trans (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (kc : [k]) (vc : [v]) (cc : [usize]) (lc : [bool]) : unit
+  with pairs_all
+= ()
+
+(* pairs_but is transitive. *)
+let lemma but_trans (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (kc : [k]) (vc : [v]) (cc : [usize]) (lc : [bool]) (x : k) : unit
+  with pairs_but
+= ()
+
+(* Equivalent keys leave out the same pairs. *)
+let lemma but_swap (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (x : k) (y : k) : unit
+  with pairs_but
+= ()
+
+(* Leaves live in a stay live in b with the same count, keys and values: every pair stays. *)
+let lemma all_kept (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) : unit
+  with pairs_all
+= ()
+
+(* Only the value at s0, a slot of x's key, changed: every other pair stays, both ways. *)
+let lemma but_set (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (vb : [v]) (s0 : usize) (x : k) : unit
+  with pairs_but
+= ()
+
+(* Leaf l, full, gave its last four pairs to m, dead before: every pair stays, both ways. *)
+let lemma all_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (l : usize) (m : usize) : unit
+  with pairs_all
+= for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < ca.[e / 8] ==> (exists (t in 0 .. 4294967296). lb.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[e] && vb.[t] = va.[e])
+  do
+    let q = s / 8 in
+    let i = s % 8 in
+    assert (q * 8 + i = s && q < 536870912 && i < 8);
+    if la.[q] && i < ca.[q] then (
+      assert (q <> m);
+      if q = l && 4 <= i then (
+        let t = m * 8 + (i - 4) in
+        assert (t / 8 = m && t % 8 = i - 4 && t - m * 8 + l * 8 + 4 = s);
+        assert (lb.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s]))
+      else (
+        assert (s < m * 8 || s >= m * 8 + 8);
+        assert (lb.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s])))
+    else ()
+  done;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). lb.[e / 8] && e % 8 < cb.[e / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[e] && va.[t] = vb.[e])
+  do
+    let q = s / 8 in
+    let i = s % 8 in
+    assert (q * 8 + i = s && q < 536870912 && i < 8);
+    if lb.[q] && i < cb.[q] then (
+      if q = m then (
+        let t = l * 8 + 4 + i in
+        assert (i < 4 && t / 8 = l && t % 8 = 4 + i && s - m * 8 + l * 8 + 4 = t && m * 8 <= s && s < m * 8 + 4);
+        assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s]))
+      else (
+        assert (s < m * 8 || s >= m * 8 + 8);
+        assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s])))
+    else ()
+  done
+
+(* x, with its value, went into leaf l at q, the keys from q up moving up one: every other pair stays, both ways. *)
+let lemma but_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (q : usize) (x : k) : unit
+  with pairs_but
+= for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < ca.[e / 8] && Pia.Mem.Map.equiv ka.[e] x = false ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[e] && vb.[t] = va.[e])
+  do
+    let n = s / 8 in
+    let i = s % 8 in
+    assert (n * 8 + i = s && n < 536870912 && i < 8);
+    if la.[n] && i < ca.[n] then (
+      if n = l && q <= i then (
+        let t = s + 1 in
+        assert (t / 8 = l && t % 8 = i + 1 && l * 8 + i + 1 = t);
+        assert (la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s]))
+      else (
+        assert (n = l ==> l * 8 + i = s);
+        assert (la.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s])))
+    else ()
+  done;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < cb.[e / 8] && Pia.Mem.Map.equiv kb.[e] x = false ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[e] && va.[t] = vb.[e])
+  do
+    let n = s / 8 in
+    let i = s % 8 in
+    assert (n * 8 + i = s && n < 536870912 && i < 8);
+    if la.[n] && i < cb.[n] && Pia.Mem.Map.equiv kb.[s] x = false then (
+      if n = l && q < i then (
+        let t = s - 1 in
+        assert (t / 8 = l && t % 8 = i - 1 && l * 8 + (i - 1) + 1 = s && l * 8 + (i - 1) = t);
+        let j = i - 1 in
+        assert (j < ca.[l] && q <= j);
+        assert (kb.[l * 8 + j + 1] = ka.[l * 8 + j] && vb.[l * 8 + j + 1] = va.[l * 8 + j]);
+        assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s]))
+      else (
+        assert (n = l ==> (i <> q && l * 8 + i = s));
+        assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s])))
+    else ()
+  done
+
+(* Four elements of a row copied from offset 4 of another, by index. *)
+let lemma half_idx (t : type) (a : [t]) (b : [t]) (l : usize) (m : usize) : unit
+= for e in m * 8 .. m * 8 + 4
+    invariant forall (f in m * 8 .. e). b.[f] = a.[f - m * 8 + l * 8 + 4]
+  do
+    let h = e - m * 8 in
+    assert (h < 4 && m * 8 + h = e && l * 8 + 4 + h = e - m * 8 + l * 8 + 4);
+    assert (b.[m * 8 + h] = a.[l * 8 + 4 + h])
+  done
+
+(* The same pairs over live flags equal to lb's. *)
+let lemma but_relive (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (lc : [bool]) (x : k) : unit
+  with pairs_but
+= ()
+
+(* p0's leaves and p's hold the same key-value pairs, both ways. Opaque. *)
+let spec kv (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : bool @opaque
+= Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && pairs_all p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v && pairs_all p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v
+
+(* p0's leaves and p's hold the same key-value pairs, but for x's, both ways. Opaque. *)
+let spec kv_but (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (x : k) : bool @opaque
+= Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && pairs_but p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x && pairs_but p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v x
+
+(* kv, from what it says. *)
+let lemma kv_mk (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+  with kv
+= ()
+
+(* What kv says. *)
+let lemma kv_open (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+  with kv
+= ()
+
+(* kv_but, from what it says. *)
+let lemma kvb_mk (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (x : k) : unit
+  with kv_but
+= ()
+
+(* What kv_but says. *)
+let lemma kvb_open (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (x : k) : unit
+  with kv_but
+= ()
+
+(* Leaf views equal: the same pairs. *)
+let lemma kv_eq (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= all_kept p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v;
+  all_kept p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v;
+  kv_mk p0 p
+
+(* A pool is kv with itself. *)
+let lemma kv_refl (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= kv_eq p p
+
+(* lsame leaves: the same pairs. *)
+let lemma kv_lsame (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= Pia.Mem.BtreePools.lsame_open p0.lf p.lf;
+  kv_eq p0 p
+
+(* ldata leaves with the same live flags: the same pairs. *)
+let lemma kv_ldata (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= Pia.Mem.BtreePools.ldata_open p0.lf p.lf;
+  kv_eq p0 p
+
+(* Live leaves kept, the same leaves live: the same pairs. *)
+let lemma kv_lkept (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= Pia.Mem.BtreePools.lkept_open p0.lf p.lf;
+  all_kept p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v;
+  all_kept p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v;
+  kv_mk p0 p
+
+(* After a leaf was taken from the pool: p0's pairs are p's stores over p0's live flags ll0, both ways. *)
+let lemma kv_alloc (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (ll0 : [bool]) : unit
+= Pia.Mem.BtreePools.lkept_open p0.lf p.lf;
+  all_kept p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v ll0;
+  all_kept p.lf.keys.v p.lf.vals.v p.lf.cnt.v ll0 p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v
+
+(* Chains p0 to (ka, va, ca, la) to p, both ways. *)
+let lemma kv_close (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= all_trans p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v ka va ca la p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v;
+  all_trans p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v ka va ca la p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v;
+  kv_mk p0 p
+
+(* kv is transitive. *)
+let lemma kv_trans (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p1 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= kv_open p0 p1;
+  kv_open p1 p;
+  all_trans p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p1.lf.keys.v p1.lf.vals.v p1.lf.cnt.v p1.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v;
+  all_trans p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p1.lf.keys.v p1.lf.vals.v p1.lf.cnt.v p1.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v;
+  kv_mk p0 p
+
+(* kv is kv_but for any x. *)
+let lemma kvb_of (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (x : k) : unit
+= kv_open p0 p;
+  all_but p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x;
+  all_but p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v x;
+  kvb_mk p0 p x
+
+(* kv_but is transitive. *)
+let lemma kvb_trans (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p1 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (x : k) : unit
+= kvb_open p0 p1 x;
+  kvb_open p1 p x;
+  but_trans p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p1.lf.keys.v p1.lf.vals.v p1.lf.cnt.v p1.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x;
+  but_trans p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p1.lf.keys.v p1.lf.vals.v p1.lf.cnt.v p1.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v x;
+  kvb_mk p0 p x
+
+(* Equivalent keys: the same kv_but. *)
+let lemma kvb_swap (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (x : k) (y : k) : unit
+= kvb_open p0 p x;
+  but_swap p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x y;
+  but_swap p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v x y;
+  kvb_mk p0 p y
+
+(* kv: every key maps to the same values. *)
+let lemma kv_maps (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= kv_open p0 p;
+  all_maps p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v;
+  all_maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v
+
+(* kv_but: every key but x maps to the same values. *)
+let lemma kvb_maps (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (x : k) : unit
+= kvb_open p0 p x;
+  but_maps p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x;
+  but_maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v x
+
+(* One slot of all_borrow_r, a to b. *)
+let lemma all_borrow_r_a (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) (s : usize) : unit
+= let n = s / 8 in
+  let i = s % 8 in
+  assert (n * 8 + i = s && n < 536870912 && i < 8);
+  if la.[n] && i < ca.[n] then (
+    if n = l then (
+      assert (i < cl && l * 8 + i = s);
+      pre_at ka va kb vb l cl i;
+      assert (la.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s]))
+    else if n = m then (
+      if i = 0 then (
+        let t = l * 8 + cl in
+        assert (t / 8 = l && t % 8 = cl && m * 8 = s);
+        assert (la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s]))
+      else (
+        let t = s - 1 in
+        let j = i - 1 in
+        assert (t / 8 = m && t % 8 = j && m * 8 + j = t && m * 8 + j + 1 = s && j + 1 < cm);
+        dn_at ka va kb vb m cm j;
+        assert (la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s])))
+    else (
+      cf2_at ca cb l m n;
+      fr2_at ka va kb vb l m s;
+      assert (la.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s])))
+  else ()
+
+(* One slot of all_borrow_r, b to a. *)
+let lemma all_borrow_r_b (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) (s : usize) : unit
+= let n = s / 8 in
+  let i = s % 8 in
+  assert (n * 8 + i = s && n < 536870912 && i < 8);
+  if la.[n] && i < cb.[n] then (
+    if n = l then (
+      if i < cl then (
+        assert (l * 8 + i = s);
+        pre_at ka va kb vb l cl i;
+        assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s]))
+      else (
+        let t = m * 8 in
+        assert (i = cl && l * 8 + cl = s && t / 8 = m && t % 8 = 0);
+        assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s])))
+    else if n = m then (
+      let t = s + 1 in
+      assert (t / 8 = m && t % 8 = i + 1 && m * 8 + i = s && m * 8 + i + 1 = t && i + 1 < cm);
+      dn_at ka va kb vb m cm i;
+      assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s]))
+    else (
+      cf2_at ca cb l m n;
+      fr2_at ka va kb vb l m s;
+      assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s])))
+  else ()
+
+(* Leaf l took leaf m's first pair at its end, and m's others moved down one: every pair stays, both ways. *)
+let lemma all_borrow_r (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with pairs_all
+= cf2_mk ca cb l m;
+  fr2_mk ka va kb vb l m;
+  pre_mk ka va kb vb l cl;
+  dn_mk ka va kb vb m cm;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < ca.[e / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[e] && vb.[t] = va.[e])
+  do all_borrow_r_a ka va ca la kb vb cb l m cl cm s done;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < cb.[e / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[e] && va.[t] = vb.[e])
+  do all_borrow_r_b ka va ca la kb vb cb l m cl cm s done
+
+(* One slot of all_borrow_l, a to b. *)
+let lemma all_borrow_l_a (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) (s : usize) : unit
+= let n = s / 8 in
+  let i = s % 8 in
+  assert (n * 8 + i = s && n < 536870912 && i < 8);
+  if la.[n] && i < ca.[n] then (
+    if n = l then (
+      if i + 1 < cl then (
+        assert (l * 8 + i = s);
+        pre_at ka va kb vb l 8 i;
+        assert (la.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s]))
+      else (
+        let t = m * 8 in
+        assert (i = cl - 1 && l * 8 + cl - 1 = s && t / 8 = m && t % 8 = 0);
+        assert (la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s])))
+    else if n = m then (
+      let t = s + 1 in
+      assert (t / 8 = m && t % 8 = i + 1 && m * 8 + i = s && m * 8 + i + 1 = t && i < cm);
+      up_at ka va kb vb m cm i;
+      assert (la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s]))
+    else (
+      cf2_at ca cb l m n;
+      fr2_at ka va kb vb l m s;
+      assert (la.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s])))
+  else ()
+
+(* One slot of all_borrow_l, b to a. *)
+let lemma all_borrow_l_b (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) (s : usize) : unit
+= let n = s / 8 in
+  let i = s % 8 in
+  assert (n * 8 + i = s && n < 536870912 && i < 8);
+  if la.[n] && i < cb.[n] then (
+    if n = l then (
+      assert (l * 8 + i = s && i < cl);
+      pre_at ka va kb vb l 8 i;
+      assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s]))
+    else if n = m then (
+      if i = 0 then (
+        let t = l * 8 + cl - 1 in
+        assert (t / 8 = l && t % 8 = cl - 1 && m * 8 = s);
+        assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s]))
+      else (
+        let t = s - 1 in
+        let j = i - 1 in
+        assert (t / 8 = m && t % 8 = j && m * 8 + j = t && m * 8 + j + 1 = s && j < cm);
+        up_at ka va kb vb m cm j;
+        assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s])))
+    else (
+      cf2_at ca cb l m n;
+      fr2_at ka va kb vb l m s;
+      assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s])))
+  else ()
+
+(* Leaf m took leaf l's last pair at its front, and its own moved up one: every pair stays, both ways. *)
+let lemma all_borrow_l (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with pairs_all
+= cf2_mk ca cb l m;
+  fr2_mk ka va kb vb l m;
+  pre_mk ka va kb vb l 8;
+  up_mk ka va kb vb m cm;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < ca.[e / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[e] && vb.[t] = va.[e])
+  do all_borrow_l_a ka va ca la kb vb cb l m cl cm s done;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < cb.[e / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[e] && va.[t] = vb.[e])
+  do all_borrow_l_b ka va ca la kb vb cb l m cl cm s done
+
+(* One slot of all_merge, a to b. *)
+let lemma all_merge_a (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (l : usize) (m : usize) (cl : usize) (cm : usize) (s : usize) : unit
+= let n = s / 8 in
+  let i = s % 8 in
+  assert (n * 8 + i = s && n < 536870912 && i < 8);
+  if la.[n] && i < ca.[n] then (
+    if n = l then (
+      assert (i < cl && l * 8 + i = s);
+      lv1_at la lb m l;
+      pre_at ka va kb vb l cl i;
+      assert (lb.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s]))
+    else if n = m then (
+      let t = l * 8 + cl + i in
+      assert (i < cm && t / 8 = l && t % 8 = cl + i && m * 8 + i = s);
+      lv1_at la lb m l;
+      mv_at ka va kb vb l m cl cm i;
+      assert (lb.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s]))
+    else (
+      assert (s < l * 8 || l * 8 + 8 <= s);
+      lv1_at la lb m n;
+      cf1_at ca cb l n;
+      frr_at ka va kb vb l s;
+      assert (lb.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s])))
+  else ()
+
+(* One slot of all_merge, b to a. *)
+let lemma all_merge_b (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (l : usize) (m : usize) (cl : usize) (cm : usize) (s : usize) : unit
+= let n = s / 8 in
+  let i = s % 8 in
+  assert (n * 8 + i = s && n < 536870912 && i < 8);
+  if lb.[n] && i < cb.[n] then (
+    if n = l then (
+      lv1_at la lb m l;
+      if i < cl then (
+        assert (l * 8 + i = s);
+        pre_at ka va kb vb l cl i;
+        assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s]))
+      else (
+        let h = i - cl in
+        let t = m * 8 + h in
+        assert (h < cm && l * 8 + cl + h = s && t / 8 = m && t % 8 = h);
+        mv_at ka va kb vb l m cl cm h;
+        assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s])))
+    else (
+      assert (n <> m && (s < l * 8 || l * 8 + 8 <= s));
+      lv1_at la lb m n;
+      cf1_at ca cb l n;
+      frr_at ka va kb vb l s;
+      assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s])))
+  else ()
+
+(* Leaf l took leaf m's pairs after its own, and m died: every pair stays, both ways. *)
+let lemma all_merge (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with pairs_all
+= lv1_mk la lb m;
+  cf1_mk ca cb l;
+  frr_mk ka va kb vb l;
+  pre_mk ka va kb vb l cl;
+  mv_mk ka va kb vb l m cl cm;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < ca.[e / 8] ==> (exists (t in 0 .. 4294967296). lb.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[e] && vb.[t] = va.[e])
+  do all_merge_a ka va ca la kb vb cb lb l m cl cm s done;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). lb.[e / 8] && e % 8 < cb.[e / 8] ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[e] && va.[t] = vb.[e])
+  do all_merge_b ka va ca la kb vb cb lb l m cl cm s done
+
+(* One slot of but_del, a to b. *)
+let lemma but_del_a (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (q : usize) (x : k) (s : usize) : unit
+= let n = s / 8 in
+  let i = s % 8 in
+  assert (n * 8 + i = s && n < 536870912 && i < 8);
+  if la.[n] && i < ca.[n] && Pia.Mem.Map.equiv ka.[s] x = false then (
+    if n = l then (
+      if i < q then (
+        assert (l * 8 + i = s);
+        pre_at ka va kb vb l q i;
+        assert (la.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s]))
+      else (
+        assert (i <> q && l * 8 + i = s);
+        let j = i - 1 in
+        let t = s - 1 in
+        assert (q <= j && j + 1 < ca.[l] && t / 8 = l && t % 8 = j && l * 8 + j = t && l * 8 + j + 1 = s);
+        dq_at ka va kb vb l ca.[l] q j;
+        assert (kb.[t] = kb.[l * 8 + j] && vb.[t] = vb.[l * 8 + j] && ka.[s] = ka.[l * 8 + j + 1] && va.[s] = va.[l * 8 + j + 1]);
+        assert (la.[l] && cb.[t / 8] = ca.[l] - 1 && t % 8 < cb.[t / 8]);
+        assert (la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[s] && vb.[t] = va.[s])))
+    else (
+      cf1_at ca cb l n;
+      fr1_at ka va kb vb l s;
+      assert (la.[s / 8] && s % 8 < cb.[s / 8] && kb.[s] = ka.[s] && vb.[s] = va.[s])))
+  else ()
+
+(* One slot of but_del, b to a. *)
+let lemma but_del_b (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (q : usize) (x : k) (s : usize) : unit
+= let n = s / 8 in
+  let i = s % 8 in
+  assert (n * 8 + i = s && n < 536870912 && i < 8);
+  if la.[n] && i < cb.[n] && Pia.Mem.Map.equiv kb.[s] x = false then (
+    if n = l then (
+      if i < q then (
+        assert (l * 8 + i = s);
+        pre_at ka va kb vb l q i;
+        assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s]))
+      else (
+        let t = s + 1 in
+        assert (i + 1 < ca.[l] && t / 8 = l && t % 8 = i + 1 && l * 8 + i = s && l * 8 + i + 1 = t);
+        dq_at ka va kb vb l ca.[l] q i;
+        assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s])))
+    else (
+      cf1_at ca cb l n;
+      fr1_at ka va kb vb l s;
+      assert (la.[s / 8] && s % 8 < ca.[s / 8] && ka.[s] = kb.[s] && va.[s] = vb.[s])))
+  else ()
+
+(* x's pair left leaf l at q, l's pairs from q + 1 moving down one: every other pair stays, both ways. *)
+let lemma but_del (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (q : usize) (x : k) : unit
+  with pairs_but
+= cf1_mk ca cb l;
+  fr1_mk ka va kb vb l;
+  pre_mk ka va kb vb l q;
+  dq_mk ka va kb vb l ca.[l] q;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < ca.[e / 8] && Pia.Mem.Map.equiv ka.[e] x = false ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[e] && vb.[t] = va.[e])
+  do but_del_a ka va ca la kb vb cb l q x s done;
+  for s in 0 .. 4294967296
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < cb.[e / 8] && Pia.Mem.Map.equiv kb.[e] x = false ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[e] && va.[t] = vb.[e])
+  do but_del_b ka va ca la kb vb cb l q x s done
+
+(* The frame outside leaves l and m. Opaque. *)
+let spec fr2 (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) (m : usize) : bool @opaque
+= forall (u in 0 .. 4294967296). u / 8 = l || u / 8 = m || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+
+(* fr2, from what it says. *)
+let lemma fr2_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) (m : usize) : unit
+  with fr2
+= ()
+
+(* One instance of fr2. *)
+let lemma fr2_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) (m : usize) (u : usize) : unit
+  with fr2
+= ()
+
+(* The frame outside leaf l. Opaque. *)
+let spec fr1 (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) : bool @opaque
+= forall (u in 0 .. 4294967296). u / 8 = l || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+
+(* fr1, from what it says. *)
+let lemma fr1_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) : unit
+  with fr1
+= ()
+
+(* One instance of fr1. *)
+let lemma fr1_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) (u : usize) : unit
+  with fr1
+= ()
+
+(* The frame outside leaf l's row. Opaque. *)
+let spec frr (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) : bool @opaque
+= forall (u in 0 .. 4294967296). (l * 8 <= u && u < l * 8 + 8) || (kb.[u] = ka.[u] && vb.[u] = va.[u])
+
+(* frr, from what it says. *)
+let lemma frr_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) : unit
+  with frr
+= ()
+
+(* One instance of frr. *)
+let lemma frr_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) (u : usize) : unit
+  with frr
+= ()
+
+(* Row n's first c pairs the same. Opaque. *)
+let spec pre (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) : bool @opaque
+= forall (i in 0 .. c). kb.[n * 8 + i] = ka.[n * 8 + i] && vb.[n * 8 + i] = va.[n * 8 + i]
+
+(* pre, from what it says. *)
+let lemma pre_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) : unit
+  with pre
+= ()
+
+(* One instance of pre. *)
+let lemma pre_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) (w : usize) : unit
+  with pre
+= ()
+
+(* Row n's c pairs shifted down one. Opaque. *)
+let spec dn (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) : bool @opaque
+= forall (j in 0 .. c). j + 1 >= c || (kb.[n * 8 + j] = ka.[n * 8 + j + 1] && vb.[n * 8 + j] = va.[n * 8 + j + 1])
+
+(* dn, from what it says. *)
+let lemma dn_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) : unit
+  with dn
+= ()
+
+(* One instance of dn. *)
+let lemma dn_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) (w : usize) : unit
+  with dn
+= ()
+
+(* Row n's pairs from q shifted down one. Opaque. *)
+let spec dq (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) (q : usize) : bool @opaque
+= forall (j in 0 .. c). j < q || j + 1 >= c || (kb.[n * 8 + j] = ka.[n * 8 + j + 1] && vb.[n * 8 + j] = va.[n * 8 + j + 1])
+
+(* dq, from what it says. *)
+let lemma dq_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) (q : usize) : unit
+  with dq
+= ()
+
+(* One instance of dq. *)
+let lemma dq_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) (q : usize) (w : usize) : unit
+  with dq
+= ()
+
+(* Row n's c pairs shifted up one. Opaque. *)
+let spec up (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) : bool @opaque
+= forall (j in 0 .. c). kb.[n * 8 + j + 1] = ka.[n * 8 + j] && vb.[n * 8 + j + 1] = va.[n * 8 + j]
+
+(* up, from what it says. *)
+let lemma up_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) : unit
+  with up
+= ()
+
+(* One instance of up. *)
+let lemma up_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (n : usize) (c : usize) (w : usize) : unit
+  with up
+= ()
+
+(* Row m's cm pairs after row l's first cl. Opaque. *)
+let spec mv (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) (m : usize) (cl : usize) (cm : usize) : bool @opaque
+= forall (h in 0 .. cm). kb.[l * 8 + cl + h] = ka.[m * 8 + h] && vb.[l * 8 + cl + h] = va.[m * 8 + h]
+
+(* mv, from what it says. *)
+let lemma mv_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with mv
+= ()
+
+(* One instance of mv. *)
+let lemma mv_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (kb : [k]) (vb : [v]) (l : usize) (m : usize) (cl : usize) (cm : usize) (w : usize) : unit
+  with mv
+= ()
+
+(* Counts the same outside l and m. Opaque. *)
+let spec cf2 (ca : [usize]) (cb : [usize]) (l : usize) (m : usize) : bool @opaque
+= forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n]
+
+(* cf2, from what it says. *)
+let lemma cf2_mk (ca : [usize]) (cb : [usize]) (l : usize) (m : usize) : unit
+  with cf2
+= ()
+
+(* One instance of cf2. *)
+let lemma cf2_at (ca : [usize]) (cb : [usize]) (l : usize) (m : usize) (e : usize) : unit
+  with cf2
+= ()
+
+(* Counts the same outside l. Opaque. *)
+let spec cf1 (ca : [usize]) (cb : [usize]) (l : usize) : bool @opaque
+= forall (n in 0 .. 536870912). n = l || cb.[n] = ca.[n]
+
+(* cf1, from what it says. *)
+let lemma cf1_mk (ca : [usize]) (cb : [usize]) (l : usize) : unit
+  with cf1
+= ()
+
+(* One instance of cf1. *)
+let lemma cf1_at (ca : [usize]) (cb : [usize]) (l : usize) (e : usize) : unit
+  with cf1
+= ()
+
+(* Live flags the same outside m. Opaque. *)
+let spec lv1 (la : [bool]) (lb : [bool]) (m : usize) : bool @opaque
+= forall (n in 0 .. 536870912). n = m || lb.[n] = la.[n]
+
+(* lv1, from what it says. *)
+let lemma lv1_mk (la : [bool]) (lb : [bool]) (m : usize) : unit
+  with lv1
+= ()
+
+(* One instance of lv1. *)
+let lemma lv1_at (la : [bool]) (lb : [bool]) (m : usize) (e : usize) : unit
+  with lv1
+= ()
+
+(* pairs_all into live flags equal to lb's. *)
+let lemma all_relive_to (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (lc : [bool]) : unit
+  with pairs_all
+= for s in 0 .. len ka
+    invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < ca.[e / 8] ==> (exists (t in 0 .. len kb). lc.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[e] && vb.[t] = va.[e])
+  do ()
+  done
+
+(* pairs_all from live flags equal to lb's. *)
+let lemma all_relive_from (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (lc : [bool]) : unit
+  with pairs_all
+= for s in 0 .. len kb
+    invariant forall (e in 0 .. s). lc.[e / 8] && e % 8 < cb.[e / 8] ==> (exists (t in 0 .. len ka). la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[e] && va.[t] = vb.[e])
+  do assert (lc.[s / 8] = lb.[s / 8])
+  done
+
+(* pairs_all over live flags equal to lb's, both ways. *)
+let lemma all_relive (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (lb : [bool]) (lc : [bool]) : unit
+= all_relive_to ka va ca la kb vb cb lb lc;
+  all_relive_from ka va ca la kb vb cb lb lc
+
+(* What lb_rows_r did to the rows: leaf l took leaf m's first pair at its end, and m's others moved down one. Opaque. *)
+let spec brr (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) : bool @opaque
+= l < 536870912 && m < 536870912 && l <> m && ca.[l] = cl && ca.[m] = cm && cl < 8 && 2 <= cm && cm <= 8 && cb.[l] = cl + 1 && cb.[m] = cm - 1 && kb.[l * 8 + cl] = ka.[m * 8] && vb.[l * 8 + cl] = va.[m * 8]
+  && (forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n])
+  && (forall (u in 0 .. 4294967296). u / 8 = l || u / 8 = m || (kb.[u] = ka.[u] && vb.[u] = va.[u]))
+  && (forall (j in 0 .. cl). kb.[l * 8 + j] = ka.[l * 8 + j] && vb.[l * 8 + j] = va.[l * 8 + j])
+  && (forall (j in 0 .. cm). j + 1 >= cm || (kb.[m * 8 + j] = ka.[m * 8 + j + 1] && vb.[m * 8 + j] = va.[m * 8 + j + 1]))
+
+(* brr, from what it says. *)
+let lemma brr_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with brr
+= ()
+
+(* What lb_rows_l did to the rows: leaf m took leaf l's last pair at its front, and its own moved up one. Opaque. *)
+let spec brl (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) : bool @opaque
+= l < 536870912 && m < 536870912 && l <> m && ca.[l] = cl && ca.[m] = cm && 2 <= cl && cl <= 8 && cm < 8 && cb.[l] = cl - 1 && cb.[m] = cm + 1 && kb.[m * 8] = ka.[l * 8 + cl - 1] && vb.[m * 8] = va.[l * 8 + cl - 1]
+  && (forall (n in 0 .. 536870912). n = l || n = m || cb.[n] = ca.[n])
+  && (forall (u in 0 .. 4294967296). u / 8 = l || u / 8 = m || (kb.[u] = ka.[u] && vb.[u] = va.[u]))
+  && (forall (j in 0 .. 8). kb.[l * 8 + j] = ka.[l * 8 + j] && vb.[l * 8 + j] = va.[l * 8 + j])
+  && (forall (j in 0 .. cm). kb.[m * 8 + j + 1] = ka.[m * 8 + j] && vb.[m * 8 + j + 1] = va.[m * 8 + j])
+
+(* brl, from what it says. *)
+let lemma brl_mk (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with brl
+= ()
+
+(* A right borrow between live leaves keeps every pair: kv. *)
+let lemma kv_brr (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with brr
+= all_borrow_r p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v l m cl cm;
+  all_relive p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p0.lf.llive.v p.lf.llive.v;
+  kv_mk p0 p
+
+(* A left borrow between live leaves keeps every pair: kv. *)
+let lemma kv_brl (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with brl
+= all_borrow_l p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v l m cl cm;
+  all_relive p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p0.lf.llive.v p.lf.llive.v;
+  kv_mk p0 p
+
+(* What cf2 says. *)
+let lemma cf2_open (ca : [usize]) (cb : [usize]) (l : usize) (m : usize) : unit
+  with cf2
+= ()
+
+(* Row l took row m's first element at cl, and m's others moved down one; every other row stays. Opaque. *)
+let spec rowr (t : type) (a : [t]) (b : [t]) (l : usize) (m : usize) (cl : usize) (cm : usize) : bool @opaque
+= (forall (s in 0 .. len b). s / 8 = l || s / 8 = m || b.[s] = a.[s])
+  && (forall (j in 0 .. cl). b.[l * 8 + j] = a.[l * 8 + j])
+  && b.[l * 8 + cl] = a.[m * 8]
+  && (forall (j in 0 .. cm). j + 1 >= cm || b.[m * 8 + j] = a.[m * 8 + j + 1])
+
+(* rowr, from what it says. *)
+let lemma rowr_mk (t : type) (a : [t]) (b : [t]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with rowr
+= ()
+
+(* What rowr says. *)
+let lemma rowr_open (t : type) (a : [t]) (b : [t]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with rowr
+= ()
+
+(* Row m took row l's element cl - 1 at its front, and its own moved up one; every other row stays. Opaque. *)
+let spec rowl (t : type) (a : [t]) (b : [t]) (l : usize) (m : usize) (cl : usize) (cm : usize) : bool @opaque
+= (forall (s in 0 .. len b). s / 8 = l || s / 8 = m || b.[s] = a.[s])
+  && (forall (j in 0 .. 8). b.[l * 8 + j] = a.[l * 8 + j])
+  && b.[m * 8] = a.[l * 8 + cl - 1]
+  && (forall (j in 0 .. cm). b.[m * 8 + j + 1] = a.[m * 8 + j])
+
+(* rowl, from what it says. *)
+let lemma rowl_mk (t : type) (a : [t]) (b : [t]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with rowl
+= ()
+
+(* What rowl says. *)
+let lemma rowl_open (t : type) (a : [t]) (b : [t]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+  with rowl
+= ()
+
+(* brr, from the keys' and values' rowr and the counts' cf2. *)
+let lemma brr_of (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+= rowr_open ka kb l m cl cm;
+  rowr_open va vb l m cl cm;
+  cf2_open ca cb l m;
+  brr_mk ka va ca kb vb cb l m cl cm
+
+(* brl, from the keys' and values' rowl and the counts' cf2. *)
+let lemma brl_of (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (m : usize) (cl : usize) (cm : usize) : unit
+= rowl_open ka kb l m cl cm;
+  rowl_open va vb l m cl cm;
+  cf2_open ca cb l m;
+  brl_mk ka va ca kb vb cb l m cl cm
+
+(* but_del, from the keys' and values' row facts as Rows.erase_row and Rows.shift_down_row give them. *)
+let lemma but_del_kv (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (q : usize) (x : k) : unit
+= but_del ka va ca la kb vb cb l q x

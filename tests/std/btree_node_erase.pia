@@ -22,6 +22,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeErase.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodes.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodePair.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInsert.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRebalance.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInner.pia
@@ -31,7 +32,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 919 proved, 0 failed, 0 skipped
+// CHECK: 966 proved, 0 failed, 0 skipped
 *)
 
 (* The erase keeps the pools' invariant and the tree at rt, which a

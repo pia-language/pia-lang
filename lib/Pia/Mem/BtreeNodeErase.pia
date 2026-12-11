@@ -37,6 +37,7 @@ import Pia.Mem.BtreeErase.Erases
 import Pia.Mem.BtreeNodes.BtreeNodeKernels
 import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
 import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
 import Pia.Mem.BtreeNodeRebalance.BtreeNodeRebalances
 import Pia.Mem.BtreeNodeInner.BtreeNodeInners
 
@@ -64,6 +65,7 @@ interface BtreeNodeErases = sig
     ensures result = old (Pia.Mem.BtreeNodes.holds p x)
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z)
     ensures forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) && Pia.Mem.Map.equiv x z = false ==> Pia.Mem.BtreeNodes.holds p z
+    ensures Pia.Mem.BtreeNodePair.kv_but (old p) p x
   (** Child i of live internal node n: a live leaf when n is one high, else a live internal node one lower. *)
   let lemma kid_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (n : usize) -> (i : usize) -> unit
     requires Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p
@@ -78,6 +80,7 @@ interface BtreeNodeErases = sig
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodeInsert.tree p rt false
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
     ensures forall (e in 0 .. 536870912). p.nd.ht.v.[e] = old (p.nd.ht.v.[e]) && p.nd.ilo.v.[e] = old (p.nd.ilo.v.[e]) && p.nd.ilop.v.[e] = old (p.nd.ilop.v.[e]) && p.nd.ihi.v.[e] = old (p.nd.ihi.v.[e]) && p.nd.ihop.v.[e] = old (p.nd.ihop.v.[e]) && p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e])
+    ensures Pia.Mem.BtreeNodePair.kv (old p) p
   (** Root c stays the tallest when the heights stay and node q dies. *)
   let lemma tall_dead : (hta : [usize]) -> (ila : [bool]) -> (htb : [usize]) -> (ilb : [bool]) -> (q : usize) -> (c : usize) -> unit
     requires len ila = len hta && len htb = len hta && len ilb = len hta && c < len hta && ila.[c] && q < len hta
@@ -94,13 +97,16 @@ interface BtreeNodeErases = sig
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
     ensures forall (e in 0 .. 536870912). p.nd.ht.v.[e] = old (p.nd.ht.v.[e])
     ensures p.nd.ilive.v.[at] && p.nd.ilo.v.[at] = old (p.nd.ilo.v.[at]) && p.nd.ilop.v.[at] = old (p.nd.ilop.v.[at]) && p.nd.ihi.v.[at] = old (p.nd.ihi.v.[at]) && p.nd.ihop.v.[at] = old (p.nd.ihop.v.[at])
+    ensures Pia.Mem.BtreeNodePair.kv (old p) p
   (** From live internal node at, whose range holds x, down to the leaf whose range holds x, fixing on the way each child under half full; the result is that leaf. *)
-  let descend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rt : usize) -> (at : usize) -> (x : k) -> usize
+  let descend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (at : usize) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt false
     requires at < 536870912 && p.nd.ilive.v.[at] && Pia.Mem.BtreeNodes.inner_in p at x
+    requires Pia.Mem.BtreeNodePair.kv p00 p
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodeInsert.tree p rt false
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
     ensures result < 536870912 && p.lf.llive.v.[result] && Pia.Mem.BtreeNodes.leaf_in p result x
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
   (** With no live internal node, the internal nodes route. *)
   let lemma none_live : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> unit
     requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
@@ -129,6 +135,7 @@ interface BtreeNodeErases = sig
     requires c < 536870912 && p.lf.llive.v.[c] && p.lf.llop.v.[c] && p.lf.lhop.v.[c]
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodeInsert.tree p c true
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures Pia.Mem.BtreeNodePair.kv (old p) p
   (** Root r, the tallest node, gives way to its one child, internal node c, open at both ends and one lower, and goes back to its pool: the tree is under c. *)
   let drop_inner_root : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rn : usize) -> (c : usize) -> unit
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
@@ -136,20 +143,25 @@ interface BtreeNodeErases = sig
     requires c < 536870912 && p.nd.ilive.v.[c] && p.nd.ilop.v.[c] && p.nd.ihop.v.[c] && p.nd.ht.v.[c] + 1 = p.nd.ht.v.[rn] && 1 <= p.nd.ht.v.[c]
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodeInsert.tree p c false
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures Pia.Mem.BtreeNodePair.kv (old p) p
   (** A root left with one child gives way to it and goes back to its pool (`release_inner`): the tree is then that leaf, or that internal node, alone at its height. *)
-  let collapse : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rt : inout mutable usize) -> (lfy : inout mutable bool) -> unit
+  let collapse : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec x : k) -> (rt : inout mutable usize) -> (lfy : inout mutable bool) -> unit
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lfy
+    requires Pia.Mem.BtreeNodePair.kv_but p00 p x
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodeInsert.tree p rt lfy
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures Pia.Mem.BtreeNodePair.kv_but p00 p x
   (** Takes x out of leaf l, whose range holds x, in the tree at rt; true when it had x. The tree stays a tree. *)
-  let tree_del : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (rt : usize) -> (lf : bool) -> (l : usize) -> (x : k) -> bool
+  let tree_del : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (lf : bool) -> (l : usize) -> (x : k) -> bool
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
     requires l < 536870912 && p.lf.llive.v.[l] && Pia.Mem.BtreeNodes.leaf_in p l x
+    requires Pia.Mem.BtreeNodePair.kv p00 p
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
     ensures Pia.Mem.BtreeNodes.holds p x = false
     ensures result = old (Pia.Mem.BtreeNodes.holds p x)
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z)
     ensures forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) && Pia.Mem.Map.equiv x z = false ==> Pia.Mem.BtreeNodes.holds p z
+    ensures Pia.Mem.BtreeNodePair.kv_but p00 p x
   (** Takes x out of the tree at rt, if it has it; true when it had x. On the way down from the root each child under half full first borrows from a sibling or merges with it, so the leaf x leaves needs nothing after; a root left with one child then gives way to it. Merges and the collapse give the emptied leaves and internal nodes back to their pools. *)
   let pool_erase : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rt : inout mutable usize) -> (lfy : inout mutable bool) -> (x : k) -> bool
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lfy
@@ -158,6 +170,7 @@ interface BtreeNodeErases = sig
     ensures result = old (Pia.Mem.BtreeNodes.holds p x)
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z)
     ensures forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) && Pia.Mem.Map.equiv x z = false ==> Pia.Mem.BtreeNodes.holds p z
+    ensures Pia.Mem.BtreeNodePair.kv_but (old p) p x
 end
 
 (* Every live leaf but l keeps its keys and count, and l is fine: the leaves are fine. *)
@@ -216,12 +229,19 @@ let leaf_del (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
     Pia.Mem.BtreeNodes.ok_rekept (old p) p km vm um zm bm;
     Pia.Mem.BtreeNodes.lmeta_mk (old p.lf) p.lf;
     Pia.Mem.BtreePools.nsame_mk (old p.nd) p.nd;
+    Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+    assert (p.lf.llive.v = old (p.lf.llive.v));
+    assert (Pia.Mem.Map.equiv a x);
+    Pia.Mem.BtreeNodePair.but_del_kv (old (p.lf.keys.v)) (old (p.lf.vals.v)) (old (p.lf.cnt.v)) p.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v l q x;
+    Pia.Mem.BtreeNodePair.kvb_mk (old p) p x;
     true)
   else (
     (if q < c then Pia.Mem.Map.beyond p.lf.keys.v.[l * 8 .. l * 8 + 8] c q x else ());
     Pia.Mem.Btree.alone p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l x;
     Pia.Mem.BtreeNodes.lmeta_mk (old p.lf) p.lf;
     Pia.Mem.BtreePools.nsame_mk (old p.nd) p.nd;
+    Pia.Mem.BtreeNodePair.kv_refl p;
+    Pia.Mem.BtreeNodePair.kvb_of p p x;
     false)
 
 (* Child i of live internal node n: a live leaf when n is one high, else a live internal node one lower. *)
@@ -258,8 +278,8 @@ let fix_leaf (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
       else (
         Pia.Mem.BtreeNodeRebalance.route_merge p km vm um zm bm at (j - 1);
         Pia.Mem.BtreeNodeInsert.tall_eq (old (p.nd.ht.v)) (old (p.nd.ilive.v)) p.nd.ht.v p.nd.ilive.v rt))
-    else ())
-  else ()
+    else Pia.Mem.BtreeNodePair.kv_refl p)
+  else Pia.Mem.BtreeNodePair.kv_refl p
 
 (* Root c stays the tallest when the heights stay and node q dies. *)
 let lemma tall_dead (hta : [usize]) (ila : [bool]) (htb : [usize]) (ilb : [bool]) (q : usize) (c : usize) : unit
@@ -301,11 +321,11 @@ let fix_inner (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
         assert (p.nd.ilive.v.[at] && p.nd.ihi.v.[at] = old (p.nd.ihi.v.[at]) && p.nd.ihop.v.[at] = old (p.nd.ihop.v.[at]));
         Pia.Mem.BtreeNodeInsert.tall_eq (old (p.nd.ht.v)) (old (p.nd.ilive.v)) p.nd.ht.v (old (p.nd.ilive.v)) rt;
         Pia.Mem.BtreeErase.tall_kill p.nd.ht.v (old (p.nd.ilive.v)) p.nd.ilive.v m rt))
-    else ())
-  else ()
+    else Pia.Mem.BtreeNodePair.kv_refl p)
+  else Pia.Mem.BtreeNodePair.kv_refl p
 
 (* From live internal node at, whose range holds x, down to the leaf whose range holds x, fixing on the way each child under half full; the result is that leaf. *)
-let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rt : usize) (at : usize) (x : k) : usize
+let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : usize) (at : usize) (x : k) : usize
   decreases p.nd.ht.v.[at]
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
@@ -315,6 +335,7 @@ let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
   let h = Pia.Mem.BtreeNodes.ck p.nd.ht at in
   if h = 1 then (
     fix_leaf p km vm um zm bm rt at j;
+    Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
     Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
     Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
     let i = Pia.Mem.BtreeNodeInsert.pick p km vm um zm bm at x in
@@ -322,11 +343,12 @@ let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
     l)
   else (
     fix_inner p km vm um zm bm rt at j;
+    Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
     Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
     Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
     let i = Pia.Mem.BtreeNodeInsert.pick p km vm um zm bm at x in
     let c : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at i in
-    descend p km vm um zm bm rt c x)
+    descend p km vm um zm bm p00 rt c x)
 
 (* With no live internal node, the internal nodes route. *)
 let lemma none_live (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) : unit
@@ -361,7 +383,8 @@ let drop_leaf_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type w
   Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
   Pia.Mem.BtreeNodeInsert.leaves_kept (old (p.lf.keys.v)) (old (p.lf.cnt.v)) (old (p.lf.lpar.v)) (old (p.lf.llo.v)) (old (p.lf.llop.v)) (old (p.lf.lhi.v)) (old (p.lf.lhop.v)) (old (p.lf.llive.v)) p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
   Pia.Mem.BtreeNodeInsert.has_kept (old (p.lf.keys.v)) (old (p.lf.cnt.v)) (old (p.lf.llive.v)) p.lf.keys.v p.lf.cnt.v p.lf.llive.v;
-  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreeNodePair.kv_lsame (old p) p
 
 (* Root r, the tallest node, gives way to its one child, internal node c, open at both ends and one lower, and goes back to its pool: the tree is under c. *)
 let drop_inner_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rn : usize) (c : usize) : unit
@@ -382,10 +405,11 @@ let drop_inner_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type 
   assert (Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p);
   assert (p.nd.ilop.v.[c] && p.nd.ihop.v.[c] && 1 <= p.nd.ht.v.[c]);
   assert (Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c);
-  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreeNodePair.kv_lsame (old p) p
 
 (* A root left with one child gives way to it and goes back to its pool (`release_inner`): the tree is then that leaf, or that internal node, alone at its height. *)
-let collapse (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rt : inout mutable usize) (lfy : inout mutable bool) : unit
+let collapse (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec x : k) (rt : inout mutable usize) (lfy : inout mutable bool) : unit
 = if lfy then () else (
     Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
     let r = rt in
@@ -400,27 +424,34 @@ let collapse (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
       if h = 1 then (
         Pia.Mem.BtreeErase.lone p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v r;
         drop_leaf_root p km vm um zm bm r c;
+        Pia.Mem.BtreeNodePair.kvb_of (old p) p x;
+        Pia.Mem.BtreeNodePair.kvb_trans p00 (old p) p x;
         rt <- c;
         lfy <- true)
       else (
         drop_inner_root p km vm um zm bm r c;
+        Pia.Mem.BtreeNodePair.kvb_of (old p) p x;
+        Pia.Mem.BtreeNodePair.kvb_trans p00 (old p) p x;
         rt <- c))
     else ())
 
 (* Takes x out of leaf l, whose range holds x, in the tree at rt; true when it had x. The tree stays a tree. *)
-let tree_del (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (rt : usize) (lf : bool) (l : usize) (x : k) : bool
+let tree_del (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : usize) (lf : bool) (l : usize) (x : k) : bool
 = let h = leaf_del p km vm um zm bm l x in
   Pia.Mem.BtreeNodeInsert.tree_kept (old p) p rt lf;
+  Pia.Mem.BtreeNodePair.kvb_of p00 (old p) x;
+  Pia.Mem.BtreeNodePair.kvb_trans p00 (old p) p x;
   h
 
 (* Takes x out of the tree at rt, if it has it; true when it had x. On the way down from the root each child under half full first borrows from a sibling or merges with it, so the leaf x leaves needs nothing after; a root left with one child then gives way to it. Merges and the collapse give the emptied leaves and internal nodes back to their pools. *)
 let pool_erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rt : inout mutable usize) (lfy : inout mutable bool) (x : k) : bool
-= let l = if lfy then (
+= Pia.Mem.BtreeNodePair.kv_refl p;
+  let l = if lfy then (
       assert (Pia.Mem.BtreeNodes.leaf_in p rt x);
       rt)
     else (
       assert (Pia.Mem.BtreeNodes.inner_in p rt x);
-      descend p km vm um zm bm rt rt x) in
-  let h = tree_del p km vm um zm bm rt lfy l x in
-  collapse p km vm um zm bm rt lfy;
+      descend p km vm um zm bm (old p) rt rt x) in
+  let h = tree_del p km vm um zm bm (old p) rt lfy l x in
+  collapse p km vm um zm bm (old p) x rt lfy;
   h

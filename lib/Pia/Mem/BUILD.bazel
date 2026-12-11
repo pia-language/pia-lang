@@ -28,6 +28,7 @@ exports_files([
     "BtreeNodes.pia",
     "BtreeNodeGrow.pia",
     "BtreeNodeInsert.pia",
+    "BtreeNodePair.pia",
     "BtreeNodeRebalance.pia",
     "BtreeNodeInner.pia",
     "BtreeNodeErase.pia",
@@ -296,6 +297,32 @@ pia_library(
     ],
 )
 
+# Value frames for the kernels on the segmented pools (#1230): which
+# key-value pairs a kernel kept, so writing one key leaves the others'
+# values alone. tests/std/btree_node_pair.pia checks its goals.
+pia_library(
+    name = "btree_node_pair",
+    src = "BtreeNodePair.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_insert",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
 # Pia.Mem.BtreeInsert's top-down insert on the segmented pools: a split
 # takes its new node from the pool, and running out of memory part way
 # down leaves a valid tree. tests/std/btree_node_insert.pia checks its
@@ -311,6 +338,7 @@ pia_library(
         ":btree_grow",
         ":btree_insert",
         ":btree_node_grow",
+        ":btree_node_pair",
         ":btree_nodes",
         ":btree_pools",
         ":btree_split",
@@ -339,6 +367,7 @@ pia_library(
         ":btree_insert",
         ":btree_node_grow",
         ":btree_node_insert",
+        ":btree_node_pair",
         ":btree_nodes",
         ":btree_pools",
         ":btree_rebalance",
@@ -369,6 +398,7 @@ pia_library(
         ":btree_insert",
         ":btree_node_grow",
         ":btree_node_insert",
+        ":btree_node_pair",
         ":btree_node_rebalance",
         ":btree_nodes",
         ":btree_pools",
@@ -403,6 +433,7 @@ pia_library(
         ":btree_node_grow",
         ":btree_node_inner",
         ":btree_node_insert",
+        ":btree_node_pair",
         ":btree_node_rebalance",
         ":btree_nodes",
         ":btree_pools",
@@ -433,6 +464,7 @@ pia_library(
         ":btree_insert",
         ":btree_node_grow",
         ":btree_node_insert",
+        ":btree_node_pair",
         ":btree_nodes",
         ":btree_pools",
         ":btree_split",
@@ -461,6 +493,7 @@ pia_library(
         ":btree_insert",
         ":btree_node_grow",
         ":btree_node_insert",
+        ":btree_node_pair",
         ":btree_node_walk",
         ":btree_nodes",
         ":btree_pools",

@@ -20,13 +20,14 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodes.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodePair.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInsert.pia
 // RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.BtreeNodeInsert.BtreeNodeInserts.piai
 *)
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 1614 proved, 0 failed, 0 skipped
+// CHECK: 1730 proved, 0 failed, 0 skipped
 *)
 
 (* The insert keeps the pools' invariant and the tree's whatever happens,
@@ -37,4 +38,8 @@
 // IFACE-SAME: ensures Pia.Mem.BtreePools.ok p km vm um zm bm
 // IFACE-SAME: Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
 // IFACE-SAME: Err _ -> forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+*)
+
+(* Value frames (#1230): the insert changes no pair but x's, and on Err none.
+// IFACE-SAME: ensures (match result with | Ok _ -> Pia.Mem.BtreeNodePair.kv_but (old p) p x | Err _ -> Pia.Mem.BtreeNodePair.kv (old p) p)
 *)
