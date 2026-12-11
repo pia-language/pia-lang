@@ -1033,7 +1033,7 @@ let spec min3 (a : int) (b : int) (c : int) : int
 = if a <= b && a <= c then a else (if b <= c then b else c)
 
 (* Four times how many inserts m has room for with no allocation, the least of: the free leaves past the one an empty map takes for its root, what the inner pool may spend (Pia.Mem.BtreeNodeInsert.phi, of which an insert spends four at most), and the heights left; each times four but phi. *)
-let spec headroom (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : int
+let spec headroom (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : int @opaque
 = min3 (4 * (Pia.Mem.BtreePools.lroom m.p - (if m.some then 0 else 1))) (Pia.Mem.BtreeNodeInsert.phi m.p) (4 * (4294967293 - (if m.some then Pia.Mem.BtreeNodeInsert.hgt m.p m.rt m.lfy else 0)))
 
 (* Room in m for n more inserts with no allocation. *)
@@ -1046,18 +1046,22 @@ let lemma spare_less (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type
 
 (* Room for one insert into a map with its root, in the kernels' terms. *)
 let lemma spare_one (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : unit
+  with headroom
 = ()
 
 (* Room for one insert into an empty map: a leaf for its root and one more. *)
 let lemma spare_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : unit
+  with headroom
 = ()
 
 (* An insert into a map with its root spends one of the headroom at most. *)
 let lemma head_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : btree_map k v ka va ua za ba r) (b : btree_map k v ka va ua za ba r) : unit
+  with headroom
 = ()
 
 (* An empty map taking its root leaf spends none of the headroom. *)
 let lemma head_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (a : btree_map k v ka va ua za ba r) (b : btree_map k v ka va ua za ba r) : unit
+  with headroom
 = ()
 
 (* An empty map takes its root leaf from the pools; on Err it is still empty. Either way it holds nothing. *)
@@ -1917,6 +1921,7 @@ let rec more_inners (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type 
 
 (* Room for n inserts, from the numbers reserve makes sure of. *)
 let lemma spare_by (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (n : usize) (q : usize) (ti : usize) : unit
+  with headroom
 = ()
 
 (* Makes room in m for n more inserts, reserving segments of its pools, so that n inserts after it cannot fail: `reserve d n ?` before `m.[lo .. hi] ~> d`. Its entries stay. *)

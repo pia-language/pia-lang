@@ -37,7 +37,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 1167 proved, 0 failed, 0 skipped
+// CHECK: 1524 proved, 0 failed, 0 skipped
 *)
 
 (* The map's writers keep its invariant and say what they do to its keys.
@@ -46,4 +46,13 @@
 // IFACE: ensures valid m
 // IFACE: let erase :
 // IFACE: ensures valid m && holds m x = false
+*)
+
+(* reserve makes the next n inserts infallible: it reserves segments of
+   the pools, and move then cannot fail.
+// IFACE: let reserve :
+// IFACE: ensures (match result with | Ok -> spare m n | Err _ -> true)
+// IFACE: let move :
+// IFACE: requires valid m && valid d && spare d (inside m lo hi)
+// IFACE: let splice :
 *)

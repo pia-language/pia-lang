@@ -23,7 +23,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 540 proved, 0 failed, 0 skipped
+// CHECK: 593 proved, 0 failed, 0 skipped
 *)
 
 (* A split takes the tree's flags from before the new node was allocated,
