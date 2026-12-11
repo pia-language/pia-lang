@@ -93,7 +93,7 @@ let reuse (p : borrowed inout mutable pool) : result unit oom
 // CHECK: pool.pia:49:21: proved: the value fits in u16 [presburger]
 // CHECK: pool.pia:49:8: proved: the index is within bounds [presburger]
 // CHECK: pool.pia:50:19: proved: '+' does not overflow usize [presburger]
-// CHECK: pool.pia:40:3: proved: the postcondition holds [smt]
+// CHECK: pool.pia:40:3: proved: the postcondition holds [presburger]
 // CHECK: pool.pia:41:3: proved: the postcondition holds [presburger]
 // CHECK: pool.pia:42:3: proved: the postcondition holds [smt]
 // CHECK: pool.pia:43:3: proved: the postcondition holds [smt]

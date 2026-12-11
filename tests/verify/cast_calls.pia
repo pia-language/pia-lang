@@ -96,6 +96,36 @@ let zeros (b : [u8]) : u64
 = let v : [u64] = cast b.[0 .. 16] in
   if len v = 2 then v.[0] + v.[1] else 0
 
+(* Books carved from one base in a record (#1161): a spec function returns
+   a record of casts, and the faces stay the base's when an `if` sets
+   another field of the record holding it. *)
+let book = let (r : region) => type { a : borrowed(r) mutable [u64]; used : usize }
+let tier = let (r : region) => type { base : borrowed(r) mutable [u8]; used : usize }
+
+let spec carve (r : region) (t : tier r) : book r
+  requires len t.base = 16
+= { a = cast t.base.[0 .. 16]; used = t.used }
+
+let spec fine (r : region) (b : book r) : bool = len b.a = 2 && b.a.[0] <= 100 && b.used <= 100
+
+let step (r : region) (b : inout mutable book r) : unit
+  requires fine b && b.used < 100 && b.a.[0] < 100
+  ensures fine b && b.used = old b.used + 1 && b.a.[0] = old (b.a.[0]) + 1
+= b.a.[0] <- b.a.[0] + 1;
+  b.used <- b.used + 1
+
+let tstep (r : region) (t : inout mutable tier r) : unit
+  requires len t.base = 16 && fine (carve t) && t.used < 50 && (carve t).a.[0] < 50
+  ensures len t.base = 16 && fine (carve t) && t.used = old t.used + 1
+  ensures (carve t).a.[0] = old ((carve t).a.[0]) + 1
+= let m : mutable [u8] = t.base.[0 .. 16] in
+  let v : mutable [u64] = cast m in
+  if len v = 2 then
+    (let b : mutable book r = { a = v; used = t.used } in
+     step b;
+     t.used <- b.used)
+  else ()
+
 (* CHECK-NOT: cast_calls.pia:{{[0-9]+}}:{{[0-9]+}}: failed
    CHECK: 4 failed
 *)
