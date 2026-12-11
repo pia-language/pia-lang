@@ -1,0 +1,34 @@
+(* A generic store into a buffer slot is proved once, over a stand-in
+   that may be copied. At a @linear instance the slot's state matters: a
+   store must go where an element was moved out, or a live one is lost
+   (#1333). Such an instance is proved on its own, so `put<tok>` fails
+   where `keep` hands it a live slot, and `refill<tok>` proves, its own
+   precondition saying the slot is empty.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let tok = type { n : u8 } @linear
+
+let put (t : type) (xs : inout mutable [t]) (x : moved t) : unit
+  requires len xs > 0
+= xs.[0] <- x
+
+let refill (t : type) (xs : inout mutable [t]) (x : moved t) : unit
+  requires len xs > 0 && moved xs.[0]
+  ensures moved xs.[0] = false
+= xs.[0] <- x
+
+let keep (xs : inout mutable [tok]) (x : moved tok) : unit
+  requires len xs > 0 && moved xs.[0] = false
+= put xs x
+
+let fill (xs : inout mutable [tok]) (x : moved tok) : unit
+  requires len xs > 0 && moved xs.[0]
+  ensures moved xs.[0] = false
+= refill xs x
+
+(*
+// CHECK: generic_linear_slots.pia:14:3: failed: the slot it fills was moved out of
+// CHECK-NOT: failed
+// CHECK: 1 failed
+*)

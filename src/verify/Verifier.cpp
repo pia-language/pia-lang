@@ -9659,6 +9659,20 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
                                 const std::set<std::string> &provedOnce) {
   auto proof = module.lookupSymbol<mlir::func::FuncOp>("definition of " + generic);
   if (!proof) return false;
+  // A store that moves a linear element into or out of its slot has a
+  // goal on the slot's state at the instance that the proof, over a stand-
+  // in that may be copied, never had (#1333): the instance is proved.
+  auto slotMoves = [](mlir::func::FuncOp f) {
+    unsigned n = 0;
+    f.walk([&](StoreOp s) {
+      if (!mlir::isa<SliceType>(s.getValue().getType()) &&
+          (s->hasAttr("pia.moved_out") || s->hasAttr("pia.fills")))
+        ++n;
+    });
+    return n;
+  };
+  if (slotMoves(inst) > slotMoves(proof))
+    return false;
   llvm::SmallVector<mlir::func::CallOp> mine, theirs;
   // A callee's cost bound is read through calls of its contract, which
   // may differ at the instance (a concrete requirement with a constant
