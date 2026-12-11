@@ -285,5 +285,5 @@ pia-cert keygen --name=builder-2026-12 builder.secret builder.pub
 
 It prints `key ` and the new key's id, 64 hex digits.
 
-Both files name the key id, and reading either one checks that the id matches the key. The CI checks run RFC 8032's Ed25519 vectors and NIST's ACVP ML-DSA-65 key generation and signature verification cases against the vendored code (`//src/sign:sign_test`).
+Both files name the key id, and reading either one checks that the id matches the key. The CI checks run RFC 8032's Ed25519 vectors and NIST's ACVP ML-DSA-65 key generation and signature verification cases against the libraries as built, which `MODULE.bazel` fetches at pinned commits (`//src/sign:sign_test`).
 
