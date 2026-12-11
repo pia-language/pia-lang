@@ -6888,13 +6888,17 @@ public:
         len = lengths_.lookup(inner);
       return {arr, len};
     }
+    (void)demand(actual, d); // a view records its offset and length
     // A view the callee returns, seen from its caller: `result` is the
     // call's own array, not the view of the callee's argument the body
-    // made it from, whose offset the caller never learns (#1290).
+    // made it from, whose offset the caller never learns (#1290). A view
+    // whose offset is known, such as a field of a static instance's
+    // element, is read through its root below, as before.
     if (Value arr = d.arrays.lookup(actual))
       if (Value len = d.lengths.lookup(actual))
-        return {arr, len};
-    (void)demand(actual, d); // a view records its offset and length
+        if (actual == rootOf(actual) ||
+            (!d.views.lookup(actual) && !views_.lookup(actual)))
+          return {arr, len};
     Value root = rootOf(actual);
     Value arr = d.arrays.lookup(root);
     Value len = d.lengths.lookup(actual);
