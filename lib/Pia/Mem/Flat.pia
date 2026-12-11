@@ -1,0 +1,41 @@
+(* Pia.Mem.Flat: the flat map and set made on their types' default heaps
+   (ADR 0120, step 10).
+
+   `empty<k, v>` is an empty `Pia.Mem.Map.flat_map` over handles to the
+   default heaps of `k` and `v` (`Pia.Mem.Heap.global`), and `empty<k>`
+   an empty `flat_set` over one of `k`'s. They live here rather than in
+   Pia.Mem.Map, so that Map and the many modules that import it (the
+   red-black and B+ trees among them) need not import the heap. A map
+   made here is used and freed with Map's functions, as one made with
+   `with_capacity` is. *)
+module Pia.Mem.Flat : Flats
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Map.Maps
+
+interface Flats = sig
+  (** An empty map over the default heaps of k and v, which it keeps until `Pia.Mem.Map.free`. *)
+  let empty : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k program) -> (v : type where Pia.Mem.Release.Release v program) -> result (Pia.Mem.Map.flat_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok m -> Pia.Mem.Map.valid m && m.len = 0 | Err _ -> true)
+  (** An empty set over the default heap of k, which it keeps until `Pia.Mem.Map.free`. *)
+  let empty : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k program) -> result (Pia.Mem.Map.flat_set k (Pia.Mem.Heap.global k) program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok s -> Pia.Mem.Map.valid s && s.len = 0 | Err _ -> true)
+end
+
+let empty (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k program) (v : type where Pia.Mem.Release.Release v program) : result (Pia.Mem.Map.flat_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) program) Pia.Mem.Alloc.oom
+= let km = Pia.Mem.Heap.share<k>? in
+  match Pia.Mem.Heap.share<v> with
+  | Err e -> (Pia.Mem.Heap.close km; Err e)
+  | Ok vm -> Pia.Mem.Map.with_capacity<k, v> km vm 0
+
+let empty (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k program) : result (Pia.Mem.Map.flat_set k (Pia.Mem.Heap.global k) program) Pia.Mem.Alloc.oom
+= let km = Pia.Mem.Heap.share<k>? in
+  Pia.Mem.Map.with_capacity<k> km 0
