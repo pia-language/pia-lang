@@ -747,8 +747,7 @@ void printStats(const pia::verify::Stats &st) {
   std::cerr << "verify-stats: goals=" << st.goals
             << " unselected=" << st.unselected << " intervals=" << st.intervals
             << " skipped=" << st.skipped << " solved=" << st.solved
-            << " cached=" << st.cached << " signed=" << st.signedVerdicts
-            << " sliced=" << st.sliced << " unsliced=" << st.unsliced
+            << " cached=" << st.cached << " sliced=" << st.sliced << " unsliced=" << st.unsliced
             << " opaque=" << st.opaque << " threads=" << st.threads
             << " cost=" << st.cost
             << " encode_ms=" << static_cast<long long>(st.encodeMs)
@@ -760,7 +759,8 @@ void printStats(const pia::verify::Stats &st) {
             << " generic=" << st.genericGoals << " instances=" << st.instances
             << " intblast=" << st.intBlasted << " presburger=" << st.presburger
             << " clauses=" << st.clauses << " cached_cost=" << st.cachedCost
-            << " cached_clauses=" << st.cachedClauses << "\n";
+            << " cached_clauses=" << st.cachedClauses
+            << " signed=" << st.signedVerdicts << "\n";
   // Theories (ADR 0036): each axiom's triggers. Their own prefix keeps the
   // line above the only `verify-stats:` line.
   // --check-vacuity's extra queries, on a line of their own.
