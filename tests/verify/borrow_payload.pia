@@ -1,0 +1,44 @@
+(* A `borrowed` binder on a variant's payload (ADR 0112, section 2) refers
+   to the payload in place: a loan of the matched value, so a @linear
+   payload can be read through a record the function only borrows, and
+   the value is whole again after the match.
+// RUN: piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let maybe = let (t : type) => type | Nothing | Just of t
+
+let tok = type { n : u32; spec w : [u32] } @linear
+
+let holder = type { b : maybe tok; a : u32 } @linear
+
+let spec has (o : maybe tok) : bool = match o with | Just t -> true | Nothing -> false
+let spec num (o : maybe tok) : u32 = match o with | Just t -> t.n | Nothing -> 0
+let spec width (o : maybe tok) : usize = match o with | Just t -> len t.w | Nothing -> 0
+
+let read (t : borrowed tok) : u32
+  ensures result = t.n
+= t.n
+
+(* Reads the payload of a field of a borrowed record. *)
+let peek (h : borrowed holder) : u32
+  ensures result = num h.b
+= match h.b with
+  | Just (borrowed t) -> read t
+  | Nothing -> 0
+
+(* The payload's spec fields are the matched value's. *)
+let wide (h : borrowed holder) : usize
+  ensures result = (if has h.b then 1 else 0)
+= match h.b with
+  | Just (borrowed t) -> (assert (len t.w = width h.b); 1)
+  | Nothing -> 0
+
+(* A record taken inout is whole after the match, and can be written. *)
+let bump (h : inout mutable holder) : unit
+  requires num h.b < 100
+  ensures h.a = num h.b + 1 && num h.b = old (num h.b) && has h.b = old (has h.b)
+= let x = (match h.b with | Just (borrowed t) -> t.n | Nothing -> 0) in
+  h.a <- x + 1
+
+(* CHECK: 5 proved, 0 failed
+*)
