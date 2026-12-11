@@ -1,0 +1,97 @@
+(* A callee's cost bound at a call (ADR 0062, step 4).
+
+   It is read over the state the call began in: `g` proved its bound
+   over the buffer it was given, so a caller is charged `h xs` before `g`
+   writes `xs`, with `old` or without it (#1236). A bound that names an
+   `inout` scalar's final value, as `bump`'s does, is read after the call,
+   and each `old` in it before. A record parameter named only inside
+   `old`, as `rb`'s is, is read before the call too, and compiles inside
+   an `if`, as in `maybe`.
+
+   A count saturates at 2^64 - 1, and the verifier reads the saturating
+   adds as code computes them, so the largest bound holds after a call
+   bounded by the largest `usize`, as does a saturating sum (#1235).
+// RUN: piac --verify %s | FileCheck %s
+// RUN: piac --emit=obj -o %t.o %s
+*)
+
+let spec h (xs : [u8]) : usize
+  requires 0 < len xs
+= if xs.[0] = 0 then 5 else 0
+
+let g (xs : borrowed inout mutable [u8]) : unit
+  requires 0 < len xs && xs.[0] = 0
+  ensures len xs = old (len xs)
+  costs calls <= h (old xs)
+= xs.[0] <- 1
+
+let f (xs : borrowed inout mutable [u8]) : unit
+  requires 0 < len xs && xs.[0] = 0
+  costs calls <= 6
+= g xs;
+  assert (spent calls = 6)
+
+let g2 (xs : borrowed inout mutable [u8]) : unit
+  requires 0 < len xs && xs.[0] = 0
+  ensures len xs = old (len xs)
+  costs calls <= h xs
+= xs.[0] <- 1
+
+let f2 (xs : borrowed inout mutable [u8]) : unit
+  requires 0 < len xs && xs.[0] = 0
+  costs calls <= 6
+= g2 xs;
+  assert (spent calls = 6)
+
+let bump (n : inout mutable usize) (xs : borrowed inout mutable [u8]) : unit
+  requires n < 10 && 0 < len xs
+  ensures n = old n + 1 && len xs = old (len xs)
+  costs calls <= n + old (len xs)
+= n <- n + 1;
+  xs.[0] <- 1
+
+let p (xs : borrowed inout mutable [u8]) : unit
+  requires len xs = 4
+  costs calls <= 8
+= let n : mutable = 2 in
+  bump n xs;
+  assert (spent calls = 8)
+
+let keyed = type { keys : [u8]; n : usize }
+
+let rb (t : inout mutable keyed) : unit
+  requires 0 < len t.keys && t.keys.[0] = 0
+  ensures len t.keys = old (len t.keys)
+  costs calls <= h (old t.keys)
+= t.keys.[0] <- 1
+
+let room (t : inout mutable keyed) : unit
+  requires 0 < len t.keys && t.keys.[0] = 0
+  costs calls <= 6
+= rb t;
+  assert (spent calls = 6)
+
+let maybe (t : inout mutable keyed) (c : bool) : unit
+  requires 0 < len t.keys && t.keys.[0] = 0
+  costs calls <= 6
+= if c then () else rb t
+
+let spec sadd (a : usize) (b : usize) : usize
+= if a <= 18446744073709551615 - b then a + b else 18446744073709551615
+
+let most (n : usize) : unit
+  costs calls <= n
+= ()
+
+let summed (n : usize) : unit
+  costs calls <= sadd 1 n
+= most n
+
+let largest (n : usize) : unit
+  costs calls <= 18446744073709551615
+= most n;
+  assert (spent calls <= 18446744073709551615)
+
+(*
+// CHECK: 42 proved, 0 failed, 0 skipped
+*)
