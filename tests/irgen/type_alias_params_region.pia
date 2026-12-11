@@ -1,0 +1,13 @@
+(* A type alias's region parameter (#1265) takes a region, named at the
+   use as a generic type's is.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let table = let (t : type) (r : region) => type { vals : borrowed(r) mutable [t]; n : usize }
+let bytes (r : region) = table u8 r
+
+let kind (r : region) (x : bytes u8) : u8 = 0
+
+(*
+// CHECK: type_alias_params_region.pia:9:34: error: 'bytes' takes a region here, and this is not one
+*)

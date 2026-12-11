@@ -1,0 +1,19 @@
+(* A local's storage stored in a field of an element of an inout buffer
+   would outlive the frame, as it would stored in an inout record's field
+   (#960, #1270). Module state is such a buffer, so a state may not keep
+   it either.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let cell = type { n : u32; m : [u8] }
+
+let into (c : inout mutable [cell]) (k : u8) : unit
+  requires len c = 1
+= let local : mutable [u8; 4] = [1; 2; 3; k] in
+  c.[0].m <- local
+
+let main () : i32 = 0
+
+(*
+// CHECK: element_field_escape_errors.pia:12:3: error: 'into' stores in 'c' a value borrowed from 'local', which ends with 'into'; 'c' outlives it
+*)

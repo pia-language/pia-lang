@@ -1,0 +1,11 @@
+(* tick<u8> and tick<u16>, instantiated here, and count8, compiled with
+   Demo.Tally, share each instance's one global: the exit status is 0
+   when count8 sees the two ticks at u8 and none at u16. *)
+import Demo.Tally.Tallies
+
+let main () : i32 =
+  let a = Demo.Tally.tick 1u8 in
+  let b = Demo.Tally.tick 2u8 in
+  let c = Demo.Tally.tick 3u16 in
+  let d = Demo.Tally.count8 0 in
+  if a = 1 && b = 2 && c = 1 && d = 2 then 0 else 1

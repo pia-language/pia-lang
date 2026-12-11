@@ -66,6 +66,8 @@ struct Options {
     };
     std::map<std::string, std::map<std::string, Instance>> direct;
     std::map<std::string, std::set<std::string>> calls;
+    // The instances each function assigns, itself and through its calls.
+    std::map<std::string, std::set<std::string>> directWrites, writes;
     std::map<std::string, std::map<std::string, Instance>> footprint;
     void close();
   };

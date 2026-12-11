@@ -3,8 +3,11 @@
    `settle`'s `while` loop lost track of where the record's fields were,
    so each call in it copied the whole record to a block in the frame
    and back; and `scan`, which hands the record to a `borrowed` accessor,
-   counted as a wrapper and took it by value. by_reference_while_test.c
-   runs `run` against the same program in C.
+   counted as a wrapper and took it by value. `churn`'s nested loops and
+   branches read the record from its block where each iteration starts
+   and where the loops end, instead of carrying every field from one
+   iteration to the next (#1153). by_reference_while_test.c runs `run`
+   against the same program in C.
 // RUN: piac -O2 --emit=llvm --no-lint %s 2>/dev/null | FileCheck %s
 // CHECK-LABEL: define internal {{.*}} @settle(
 // CHECK-SAME: ptr noalias
@@ -12,6 +15,11 @@
 // CHECK: ret
 // CHECK-LABEL: define internal {{.*}} @scan(
 // CHECK-SAME: ptr noalias
+// CHECK-LABEL: define internal {{.*}} @churn(
+// CHECK-SAME: ptr noalias
+// CHECK-NOT: alloca
+// CHECK-NOT: phi i64 [ %{{[0-9]+}}, %.preheader
+// CHECK-LABEL: define i64 @"__pia$ByReferenceWhile$run"(
 *)
 module ByReferenceWhile : Api
 
@@ -57,11 +65,24 @@ let scan (k : inout mutable book) (m : u8) (d : u8) : u64
   done;
   if d = 0 then t else (let r = scan k m (d - 1) in r +| t +| k.n)
 
+(* Nested loops whose arms call different functions. *)
+let churn (k : inout mutable book) (m : u8) (d : u8) : u64
+  decreases d
+= for p in 0 .. m do
+    for j in 0 .. m do
+      if k.n > 2 then (pop k (m % 2); pop k (m % 3))
+      else if k.top % 2 = 0 then push k (k.top +| 5) (m % 2)
+      else push k (k.sum +| 3) (m % 3)
+    done
+  done;
+  if d = 0 then k.a +| k.top else (let r = churn k m (d - 1) in r +| k.sum)
+
 let run (x : u64) (n : u8) : u64
 = let k : mutable book = { n = 0; top = 0; sum = 0; a = 1; b = 2; c = 3; d = 4; e = 5; f = 6; g = 7; h = 8; i = 9 } in
   let acc : mutable u64 = 0 in
   for j in 0 .. n do
     acc <- acc +| settle k (x +| j) 2;
-    acc <- acc +| scan k 3 n
+    acc <- acc +| scan k 3 n;
+    acc <- acc +| churn k (n % 5) (n % 3)
   done;
   acc +| k.n +| k.top +| k.sum +| k.a +| k.b +| k.i

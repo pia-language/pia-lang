@@ -112,6 +112,9 @@ std::string counterexampleText(const Goal &g) {
       s += ", ";
     s += name + " = " + value;
   }
+  if (g.folded)
+    s += (s.empty() ? "" : ", and ") + std::to_string(g.folded) +
+         (g.folded == 1 ? " field" : " fields") + " only opaque functions read";
   return s;
 }
 
@@ -433,7 +436,7 @@ private:
     case Goal::Status::Failed:
       d.severity = Severity::Error;
       d.message = "not proved: " + g.claim;
-      if (!g.counterexample.empty())
+      if (!g.counterexample.empty() || g.folded)
         d.message += "\ncounterexample: " + counterexampleText(g);
       // A goal refuted by a model says so through its counterexample, so the
       // method tag would only repeat it.
@@ -525,7 +528,7 @@ private:
         break;
       case Goal::Status::Failed:
         goals += "- ✗ **not proved**: " + g.claim;
-        if (!g.counterexample.empty())
+        if (!g.counterexample.empty() || g.folded)
           goals += "  \n  counterexample: `" + counterexampleText(g) + "`";
         goals += "\n";
         break;

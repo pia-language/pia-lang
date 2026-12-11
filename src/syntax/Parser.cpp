@@ -1092,6 +1092,31 @@ class Parser {
           // `let byte = u8`: another name for a type (ADR 0064).
           t->add(aliasValue(type()));
         n.add(std::move(t));
+      } else if (!meta && !spec && !lemma && at(K::LParen)) {
+        // `let log_map (r : region) = btree u16 u8 r`: a type alias or
+        // generic type written as a function is (#1265), shown as the
+        // lambda it stands for, `let log_map = let (r : region) => ...`.
+        auto t = makeNode(N::SigType, start, name);
+        if (rec)
+          t->flags = "rec";
+        auto fn = makeNode(N::Lambda, start);
+        while (at(K::LParen)) {
+          auto p = makeNode(N::LParam, loc());
+          take();
+          Bracket b(*this);
+          if (!at(K::Ident))
+            fail("expected a parameter's name");
+          p->add(makeNode(N::PVar, loc(), std::string(take().text)));
+          expect(K::Colon,
+                 "':' and the parameter's kind, as in '(r : region)'");
+          p->add(annot());
+          expect(K::RParen, "')' after the parameter");
+          fn->add(std::move(p));
+        }
+        expect(K::Eq, "'=' and the type it names");
+        fn->add(at(K::Type) ? typeValue() : seq());
+        t->add(std::move(fn));
+        n.add(std::move(t));
       } else {
         fail("expected ':' or '=' after the name");
       }
@@ -1983,10 +2008,11 @@ class Parser {
         expect(K::In, "'in'");
         {
           // Nothing in a loop's header is a match arm, so `|` is the
-          // operator there, as in `for x in a | b` (ADR 0105, section 4).
+          // operator there, as in `for x in a | b` (ADR 0105, section 4),
+          // and a pipeline `v |> filter p` (level 17) is walked whole.
           bool bitOr = bitOr_;
           bitOr_ = true;
-          n->add(binary(20));
+          n->add(binary(17));
           bitOr_ = bitOr;
         }
         // A `for` takes its attributes after its step, such as the

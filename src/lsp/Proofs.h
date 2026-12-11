@@ -24,6 +24,8 @@ struct Goal {
   std::string claim;   // "'+' does not overflow u8"
   std::string method;  // "intervals", "smt", ... or why it failed/skipped
   std::vector<std::pair<std::string, std::string>> counterexample;
+  // Fields the counterexample counts but does not list (#1264).
+  size_t folded = 0;
 };
 
 struct CompileError {

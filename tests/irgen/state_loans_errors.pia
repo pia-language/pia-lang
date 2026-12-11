@@ -1,0 +1,20 @@
+(* What a state may hold (ADR 0120, sections 1 and 3): only loans from
+   `program`, which outlives every call, so a local's storage stored in a
+   static's instance is an error, as it is in any state.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let hold = let (r : region) => type { m : borrowed(r) mutable [u8]; n : u32 }
+let box = let (t : type) => type { v : t }
+
+let box.held (t : type) : mutable hold program = { m = []; n = 0 }
+
+let stash (t : type) (x : t) : unit =
+  let local : mutable [u8; 4] = [1; 2; 3; 4] in
+  (box.held t).m <- local
+
+let main () : i32 = (stash 1u8; 0)
+
+(*
+// CHECK: state_loans_errors.pia:13:3: error: 'definition of stash' stores in the state 'box.held<t>' a value borrowed from 'local', which ends with 'definition of stash'; a state holds only loans from 'program', which outlives every call (ADR 0120)
+*)

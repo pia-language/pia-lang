@@ -1,0 +1,30 @@
+(* A failed `forall` names its witness (#1264): the counterexample shows
+   the bound variable's value that breaks the claim, and each call in the
+   body on it with its value there, before the parameters. In a query with
+   more than 16 fields, a field that no assertion relates to anything but
+   through an opaque function, such as a container's allocator fields, is
+   counted instead of listed.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let bag = type { lo : u16; hi : u16; owner : u32; id : u32; top : u32; spare : u32 }
+
+let spec holds (s : bag) (z : u16) : bool @opaque = s.lo <= z && z < s.hi
+
+(* `a || b` where `a && b` was meant: a key in a and not in b breaks it. *)
+let both (s : bag) (a : bag) (b : bag) : unit
+  requires forall (z : u16). holds s z = (holds a z || holds b z)
+  ensures forall (z : u16). holds s z = (holds a z && holds b z)
+= ()
+(* CHECK: quantifier_witness.pia:[[@LINE-2]]:3: failed: the postcondition holds
+   CHECK-NEXT: counterexample: z = {{[0-9]+}}, holds s z = true, holds a z = {{true|false}}, holds b z = {{true|false}}, and 18 fields only opaque functions read
+*)
+
+(* A nested `forall` names both of its variables, a parameter that is not
+   a field is still shown, and with few fields every one is listed. *)
+let ordered (s : bag) (n : u16) : unit
+  ensures forall (i : u16) (j : u16). i < n && j < n ==> holds s i = holds s j
+= ()
+(* CHECK: quantifier_witness.pia:[[@LINE-2]]:3: failed: the postcondition holds
+   CHECK-NEXT: counterexample: i = {{[0-9]+}}, j = {{[0-9]+}}, holds s i = {{true|false}}, holds s j = {{true|false}}, s.lo = {{[0-9]+}}, s.hi = {{[0-9]+}}, s.owner = {{[0-9]+}}, s.id = {{[0-9]+}}, s.top = {{[0-9]+}}, s.spare = {{[0-9]+}}, n = {{[0-9]+}}
+*)
