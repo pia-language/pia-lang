@@ -7475,6 +7475,24 @@ public:
     return create<mlir::smt::ApplyFuncOp>(sort, f, mlir::ValueRange(args));
   }
 
+  // Binds a quantifier's variables to its body's arguments. A fixed array
+  // (a bound array, or an array field of a bound record once its leaves are
+  // split) is an SMT array: indexing finds it among the arrays, with its
+  // length fixed by its type (#1336).
+  void bindQuantified(Demand &d, mlir::Block &body, mlir::ValueRange vars,
+                      Value &range) {
+    for (auto [arg, var] : llvm::zip(body.getArguments(), vars)) {
+      d.values[arg] = var;
+      if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
+        range = andOf(range, inRange(var, it));
+      auto at = mlir::dyn_cast<ArrayType>(arg.getType());
+      if (at && mlir::isa<mlir::smt::ArrayType>(var.getType())) {
+        d.arrays[arg] = var;
+        d.lengths[arg] = bv(static_cast<int64_t>(at.getLength()));
+      }
+    }
+  }
+
   // `forall (x in lo..hi). p` and `exists`, as SMT quantifiers over the
   // bound variable's type.
   Value quantifier(Operation *op, Demand &outer) {
@@ -7498,11 +7516,7 @@ public:
       Demand d = outer;
       d.memo.clear();
       Value range = boolConst(true);
-      for (auto [arg, var] : llvm::zip(body.getArguments(), vars)) {
-        d.values[arg] = var;
-        if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
-          range = andOf(range, inRange(var, it));
-      }
+      bindQuantified(d, body, vars, range);
       BoundScope scope(boundVars_, vars);
       auto yield = mlir::cast<contract::YieldOp>(body.getTerminator());
       size_t mark = pendingDefs_.size();
@@ -7596,11 +7610,7 @@ public:
         Demand d = outer;
         d.memo.clear();
         Value range = boolConst(true);
-        for (auto [arg, var] : llvm::zip(body.getArguments(), vars)) {
-          d.values[arg] = var;
-          if (auto it = mlir::dyn_cast<IntType>(arg.getType()))
-            range = andOf(range, inRange(var, it));
-        }
+        bindQuantified(d, body, vars, range);
         BoundScope scope(boundVars_, vars);
         auto yield = mlir::cast<contract::YieldOp>(body.getTerminator());
         size_t mark = pendingDefs_.size();

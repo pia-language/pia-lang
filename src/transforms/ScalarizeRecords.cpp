@@ -339,6 +339,29 @@ struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
 };
 
 // `old p` on a record is `old` of each field.
+// Whether every bound variable of a quantifier is of a legal type.
+bool boundLegal(mlir::Region &body, const mlir::TypeConverter &types) {
+  return llvm::all_of(body.front().getArgumentTypes(),
+                      [&](Type t) { return types.isLegal(t); });
+}
+
+// A quantifier over a record binds each of its leaves instead (#1336), as
+// a record parameter becomes one per field.
+template <typename Q> struct QuantifierLowering : mlir::OpConversionPattern<Q> {
+  using mlir::OpConversionPattern<Q>::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(Q op, typename Q::Adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    const mlir::TypeConverter &types = *this->getTypeConverter();
+    if (boundLegal(op.getBody(), types))
+      return mlir::failure();
+    if (mlir::failed(rw.convertRegionTypes(&op.getBody(), types)))
+      return mlir::failure();
+    rw.modifyOpInPlace(op, [] {});
+    return mlir::success();
+  }
+};
+
 struct OldLowering : mlir::OpConversionPattern<contract::OldOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult matchAndRewrite(
@@ -1053,6 +1076,11 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
       [&](mlir::Operation *op) { return otherPass(op) || types.isLegal(op); });
   target.markUnknownOpDynamicallyLegal(
       [&](mlir::Operation *op) { return otherPass(op) || types.isLegal(op); });
+  target.addDynamicallyLegalOp<contract::ForallOp, contract::ExistsOp>(
+      [&](mlir::Operation *op) {
+        return otherPass(op) ||
+               (types.isLegal(op) && boundLegal(op->getRegion(0), types));
+      });
   target.addDynamicallyLegalOp<mlir::func::FuncOp>([&](mlir::func::FuncOp f) {
     if (otherPass(f))
       return true;
@@ -1070,8 +1098,9 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
       FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
       FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
       FlattenLowering<BoxGiveOp>, FlattenLowering<ClosureEnvOp>,
-      FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>>(types,
-                                                                         ctx);
+      FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
+      QuantifierLowering<contract::ForallOp>,
+      QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   // A call keeps its attributes, as a box op does: MLIR's own call
