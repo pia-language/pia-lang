@@ -307,7 +307,7 @@ let seek_below (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
     let c = child_below p km vm um zm bm at x in
     at <- c;
     Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
-    h <- Pia.Mem.BtreeNodes.ck p.nd.ht at
+    h <- h - 1
   done;
   Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
   Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
@@ -442,7 +442,7 @@ let leftmost (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
       Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at 0;
       at <- Pia.Mem.BtreeNodes.rk p.nd.kids at 0;
       Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
-      h <- Pia.Mem.BtreeNodes.ck p.nd.ht at
+      h <- h - 1
     done;
     Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
     Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
@@ -469,7 +469,7 @@ let rightmost (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
       Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at (d - 1);
       at <- Pia.Mem.BtreeNodes.rk p.nd.kids at (d - 1);
       Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
-      h <- Pia.Mem.BtreeNodes.ck p.nd.ht at
+      h <- h - 1
     done;
     Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
     Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;

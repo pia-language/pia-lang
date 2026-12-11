@@ -306,7 +306,7 @@ let seek (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
     at <- c;
     Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
     Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
-    h <- ck p.nd.ht at
+    h <- h - 1
   done;
   Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
   child<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm at x
