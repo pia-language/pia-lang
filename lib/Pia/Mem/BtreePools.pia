@@ -15,8 +15,9 @@
      allocator, every block tagged by its store, every tag a live block,
      the counts the live flags' (`counted`), and every store's segment
      present exactly where its pool's count is not 0 (`follows`).
-   - `alloc_leaf` and `alloc_inner` take the lowest free node of the
-     lowest segment with one (`pick`), opening the next segment in every
+   - `alloc_leaf` and `alloc_inner` take a free node of the lowest
+     segment with one (`pick`; the node its count names when that is
+     free, else the first, `first_dead`), opening the next segment in every
      store of the pool when all are full; on OutOfMemory nothing changes
      but the allocators. `release_leaf` and `release_inner` free a node,
      and when its segment's count reaches 0 give that segment of every
@@ -531,7 +532,7 @@ interface BtreePoolStore = sig
     requires low <= H && H <= len s.slot
     ensures low <= result && result <= H
     ensures result < H ==> s.slot.[result] = 0
-  (** The first node of present segment j that is not live, when its count c is below 64. *)
+  (** A node of present segment j that is not live, when its count c is below 64: node c when it is free, as it is while the segment's nodes have only been taken in order, else the first free one. *)
   let first_dead : (r : region) -> (live : borrowed Pia.Mem.Cells.cells bool r) -> (j : usize) -> (c : usize) -> usize
     requires Pia.Mem.Cells.coupled live && Pia.Mem.Cells.present live j && j < 8388608 && c < 64 && c = nl live.v (j * 64) 64
     ensures result < 64 && live.v.[j * 64 + result] = false
@@ -1283,7 +1284,7 @@ interface BtreePoolStore = sig
     ensures cens_leaf lf 8388608
     ensures (match result with | Ok () -> rooms lf.segn.slot lf.held >= old (rooms lf.segn.slot lf.held) + 64 | Err _ -> true)
     ensures Pia.Mem.OptRows.some lf.vals = old (Pia.Mem.OptRows.some lf.vals)
-  (** Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
+  (** Marks a free node of segment j (first_dead's) live and counts it: the second half of alloc_leaf. *)
   let mark_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (spec tk : tags) -> (spec tv : tags) -> (spec tu : tags) -> (spec tz : tags) -> (spec tb : tags) -> (km : borrowed ka) -> (vm : borrowed va) -> (um : borrowed ua) -> (zm : borrowed za) -> (bm : borrowed ba) -> (j : usize) -> u32
     requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
     ensures books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf 8388608
@@ -1396,7 +1397,7 @@ interface BtreePoolStore = sig
     ensures forall (e in 0 .. len nd.ihop.v). old (nd.ilive.v.[e]) ==> nd.ihop.v.[e] = old (nd.ihop.v.[e])
     ensures cens_inner nd 8388608
     ensures (match result with | Ok () -> rooms nd.segn.slot nd.held >= old (rooms nd.segn.slot nd.held) + 64 | Err _ -> true)
-  (** Marks the first free node of segment j live and counts it: the second half of alloc_inner. *)
+  (** Marks a free node of segment j (first_dead's) live and counts it: the second half of alloc_inner. *)
   let mark_inner : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (nd : inout mutable inners k r) -> (spec tk : tags) -> (spec tu : tags) -> (spec tz : tags) -> (spec tb : tags) -> (km : borrowed ka) -> (um : borrowed ua) -> (zm : borrowed za) -> (bm : borrowed ba) -> (j : usize) -> u32
     requires books_inner nd tk tu tz tb km um zm bm && cens_inner nd j && j < nd.held && nd.low <= j && nd.segn.slot.[j] < 64 && (forall (i in 0 .. j). nd.segn.slot.[i] = 64) && Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j
     ensures books_inner nd tk tu tz tb km um zm bm && cens_inner nd 8388608
@@ -1625,7 +1626,7 @@ interface BtreePoolStore = sig
   let spec lroom : (k : type) -> (v : type) -> (r : region) -> (p : pools k v r) -> int
   (** The room of the inner pool, as lroom. *)
   let spec iroom : (k : type) -> (v : type) -> (r : region) -> (p : pools k v r) -> int
-  (** Takes a free leaf node: the lowest free node of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
+  (** Takes a free leaf node: a free node (first_dead's) of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
   let alloc_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result u32 Pia.Mem.Alloc.oom
     requires ok p km vm um zm bm
     ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
@@ -1651,7 +1652,7 @@ interface BtreePoolStore = sig
   let lemma ok_gone_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (j : usize) -> unit
     requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.lf.llive.v.[j * 64 + o] = false) && reserved_leaf p j = false
     ensures (Pia.Mem.OptRows.some p.lf.vals ==> Pia.Mem.OptRows.present p.lf.vals j = false) && Pia.Mem.Cells.present p.lf.cnt j = false && Pia.Mem.Cells.present p.lf.lpar j = false && Pia.Mem.Rows.present p.lf.keys j = false && Pia.Mem.Cells.present p.lf.llo j = false && Pia.Mem.Cells.present p.lf.lhi j = false && Pia.Mem.Cells.present p.lf.llop j = false && Pia.Mem.Cells.present p.lf.lhop j = false && Pia.Mem.Cells.present p.lf.llive j = false
-  (** Takes a free inner node: the lowest free node of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
+  (** Takes a free inner node: a free node (first_dead's) of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
   let alloc_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result u32 Pia.Mem.Alloc.oom
     requires ok p km vm um zm bm
     ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
@@ -2999,11 +3000,12 @@ let hole (r : region) (s : borrowed Pia.Mem.Pool.lease usize r) (H : usize) (low
   do i <- i + 1 done;
   i
 
-(* The first node of present segment j that is not live, when its count c is below 64. *)
+(* A node of present segment j that is not live, when its count c is below 64: node c when it is free, as it is while the segment's nodes have only been taken in order, else the first free one. *)
 let first_dead (r : region) (live : borrowed Pia.Mem.Cells.cells bool r) (j : usize) (c : usize) : usize
   requires Pia.Mem.Cells.coupled live && Pia.Mem.Cells.present live j && j < 8388608 && c < 64 && c = nl live.v (j * 64) 64
   ensures result < 64 && live.v.[j * 64 + result] = false
-= let f : mutable usize = 64 in
+= if Pia.Mem.Cells.get live (j * 64 + c) = false then c else (
+  let f : mutable usize = 64 in
   allset_mk live.v (j * 64) 0;
   for o in 0 .. 64
     invariant (f = 64 && allset live.v (j * 64) o) || (f < 64 && live.v.[j * 64 + f] = false)
@@ -3013,7 +3015,7 @@ let first_dead (r : region) (live : borrowed Pia.Mem.Cells.cells bool r) (j : us
     else ()
   done;
   (if f = 64 then nl_all live.v (j * 64) 64 else ());
-  f
+  f)
 
 (* ---- A census lease, grown under its tag. ---- *)
 
@@ -4401,7 +4403,7 @@ let rsv_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r)
       Ok ()))
 
 
-(* Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
+(* Marks a free node of segment j (first_dead's) live and counts it: the second half of alloc_leaf. *)
 let mark_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (lf : inout mutable leaves k v r) (spec tk : tags) (spec tv : tags) (spec tu : tags) (spec tz : tags) (spec tb : tags) (km : borrowed ka) (vm : borrowed va) (um : borrowed ua) (zm : borrowed za) (bm : borrowed ba) (j : usize) : u32
   requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
   ensures books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf 8388608
@@ -4668,7 +4670,7 @@ let rsv_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : typ
       Ok ()))
 
 
-(* Marks the first free node of segment j live and counts it: the second half of alloc_inner. *)
+(* Marks a free node of segment j (first_dead's) live and counts it: the second half of alloc_inner. *)
 let mark_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (nd : inout mutable inners k r) (spec tk : tags) (spec tu : tags) (spec tz : tags) (spec tb : tags) (km : borrowed ka) (um : borrowed ua) (zm : borrowed za) (bm : borrowed ba) (j : usize) : u32
   requires books_inner nd tk tu tz tb km um zm bm && cens_inner nd j && j < nd.held && nd.low <= j && nd.segn.slot.[j] < 64 && (forall (i in 0 .. j). nd.segn.slot.[i] = 64) && Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j
   ensures books_inner nd tk tu tz tb km um zm bm && cens_inner nd 8388608
@@ -5028,7 +5030,7 @@ let spec lroom (k : type) (v : type) (r : region) (p : pools k v r) : int = room
 (* The room of the inner pool, as lroom. *)
 let spec iroom (k : type) (v : type) (r : region) (p : pools k v r) : int = rooms p.nd.segn.slot p.nd.held
 
-(* Takes a free leaf node: the lowest free node of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
+(* Takes a free leaf node: a free node (first_dead's) of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
 let alloc_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result u32 Pia.Mem.Alloc.oom
   requires ok p km vm um zm bm
   ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
@@ -5119,7 +5121,7 @@ let lemma ok_gone_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freei
   gone_at p.lf.segn p.lf.held p.lf.low p.lf.llive.v j;
   lfol_at p.lf 8388608 j
 
-(* Takes a free inner node: the lowest free node of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
+(* Takes a free inner node: a free node (first_dead's) of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
 let alloc_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result u32 Pia.Mem.Alloc.oom
   requires ok p km vm um zm bm
   ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
