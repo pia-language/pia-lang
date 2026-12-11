@@ -2671,7 +2671,22 @@ class Gen {
                        "'" + p.name + "' is borrowed by this function, so it "
                        "cannot be consumed here; take it as 'moved'");
           owned = false;
-        }
+        } else if (!sema::hasModifier(p.modifiers, "inout"))
+          for (auto it = parts_.lower_bound({b.get(), ""});
+               it != parts_.end() && it->first.first == b.get(); ++it)
+            if (auto m = moved_.find(it->second); m != moved_.end()) {
+              // The caller still owns the field, so a move out of it
+              // would leave it in both (#1225).
+              diags_.error(m->second.at,
+                           "'" + it->second->name + "' is " + m->second.what +
+                               ", but '" + p.name +
+                               "' is borrowed by this function, which "
+                               "leaves the field in both; borrow '" +
+                               it->second->name + "', or take '" + p.name +
+                               "' as 'moved'");
+              owned = false;
+              break;
+            }
         if (sema::hasModifier(p.modifiers, "inout"))
           for (auto it = parts_.lower_bound({b.get(), ""});
                it != parts_.end() && it->first.first == b.get(); ++it)
@@ -14752,6 +14767,9 @@ class Gen {
     if (rt.isSpecField(*i))
       specFieldSeen_ = true;
     Value v = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+    // The outer read of a chain, `x.b` in `x.b.c`, borrows this one.
+    if (!inFieldChain_)
+      consumeField(n, ft);
     return stored(n, TV{v, ft});
   }
 
@@ -14897,6 +14915,16 @@ class Gen {
         contract_ = false;
       if (!c)
         return std::nullopt;
+      // The field holds a value again, as a moved local does once it is
+      // assigned (#1225).
+      std::string key = place.text;
+      for (auto it = parts_.lower_bound({b.get(), key});
+           it != parts_.end() && it->first.first == b.get() &&
+           llvm::StringRef(it->first.second).starts_with(key);
+           ++it)
+        if (it->first.second.size() == key.size() ||
+            it->first.second[key.size()] == '.')
+          moved_.erase(it->second);
       Location l = loc(n);
       llvm::SmallVector<Value> fields;
       for (auto [j, name] : llvm::enumerate(rt.getFieldNames()))
@@ -17538,11 +17566,42 @@ class Gen {
         n.loc, "consumed by its use as a value", false, &n, false, loopDepth_};
   }
 
+  // A field of a local read as a value, `x.b`, where the field is @linear
+  // or has a drop: it moves the field out of `x`, as a use of a local as
+  // a value moves the local, so a second use of `x.b`, or of `x` whole,
+  // is refused (#1225). `unconsume` takes the move back when the read
+  // turns out to be a borrow.
+  void consumeField(const Node &n, Type ft) {
+    if (contract_ || ghost_ || specPlace_ || writingBack_)
+      return;
+    if (!(isLinear(ft) || hasDrop(ft)) || isRefType(ft))
+      return;
+    std::vector<std::string> path;
+    BindingPtr b = placeOf(n, path);
+    if (!b || path.empty() || !b->refMode.empty())
+      return;
+    moved_[part(b, path)] = Move{
+        n.loc, "moved out by its use as a value", false, &n, false, loopDepth_};
+  }
+
   // `n` was only borrowed: a field read, `len`, or an argument of a
   // borrowed parameter.
   void unconsume(const Node &n) {
     if (n.kind == NodeKind::Index)
       keepElement(n);
+    if (n.kind == NodeKind::Field && !parts_.empty()) {
+      std::vector<std::string> path;
+      BindingPtr b = placeOf(n, path);
+      if (!b || path.empty())
+        return;
+      auto it = parts_.find({b.get(), llvm::join(path, ".")});
+      if (it == parts_.end())
+        return;
+      auto m = moved_.find(it->second);
+      if (m != moved_.end() && m->second.node == &n)
+        moved_.erase(m);
+      return;
+    }
     if (n.kind != NodeKind::Name || !n.flags.empty()) return;
     BindingPtr b = lookup(n.text);
     if (!b) return;
