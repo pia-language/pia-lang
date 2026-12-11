@@ -309,6 +309,13 @@ interface BtreeNodeRebalances = sig
     requires p.lf.llive.v.[m] = false && (forall (n in 0 .. 536870912). n = m || p.lf.llive.v.[n] = p0.lf.llive.v.[n])
     requires p0.lf.llive.v.[l] && p0.lf.llive.v.[m] && l <> m && p0.lf.lhop.v.[l] = false && p0.lf.llop.v.[m] = false && p0.lf.lhi.v.[l] = p0.lf.llo.v.[m]
     ensures Pia.Mem.BtreeNodes.routed p
+  (** After a merge (mrl, mrv), with m dead and every other leaf as live as before: the same key-value pairs. Its own goal, so the pairs' quantifiers stay out of route_merge's. *)
+  let lemma kv_merged : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (pn : usize) -> (j : usize) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (d : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && pn < 536870912 && l < 536870912 && m < 536870912 && j + 1 < d && d <= 8 && cl + cm <= 8
+    requires mrl p0 p pn j l m cl cm d && mrv p0 p l m cl cm
+    requires l <> m && p0.lf.llive.v.[l] && p0.lf.llive.v.[m] && p.lf.llive.v.[m] = false && p0.lf.cnt.v.[l] = cl && p0.lf.cnt.v.[m] = cm
+    requires forall (n in 0 .. 536870912). n = m || p.lf.llive.v.[n] = p0.lf.llive.v.[n]
+    ensures Pia.Mem.BtreeNodePair.kv p0 p
   (** The tree after a merge: p is p0 with leaf m's keys after leaf l's, l's upper bound m's, m dead, and pn's slot j + 1 gone; every other node is p0's. p's tree routes and is in order, and holds p0's keys. *)
   let lemma merged : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (pn : usize) -> (j : usize) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (d : usize) -> unit
     requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p0 && Pia.Mem.BtreeNodes.leaves_fine p0
@@ -611,6 +618,13 @@ let lemma merged_nd (k : type where Pia.Core.Order.Ord k) (v : type) (r : region
   Pia.Mem.BtreeNodeInsert.inner_nkept p.nd.seps.v p.nd.kids.v p.nd.deg.v p0.nd.ht.v p0.nd.ipar.v p0.nd.ilo.v p0.nd.ilop.v p0.nd.ihi.v p0.nd.ihop.v p0.nd.ilive.v p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
   Pia.Mem.BtreeNodeInsert.inner_lkept p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v
 
+(* After a merge, the same key-value pairs. *)
+let lemma kv_merged (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (pn : usize) (j : usize) (l : usize) (m : usize) (cl : usize) (cm : usize) (d : usize) : unit
+= mrl_open p0 p pn j l m cl cm d;
+  mrv_open p0 p l m cl cm;
+  Pia.Mem.BtreeNodePair.all_merge p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v l m cl cm;
+  Pia.Mem.BtreeNodePair.kv_mk p0 p
+
 (* The tree after a merge: p is p0 with leaf m's keys after leaf l's, l's upper bound m's, m dead, and pn's slot j + 1 gone; every other node is p0's. p's tree routes and is in order, and holds p0's keys. *)
 let lemma merged (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (pn : usize) (j : usize) (l : usize) (m : usize) (cl : usize) (cm : usize) (d : usize) : unit
 = Pia.Mem.BtreeRebalance.pair_at p0.nd.seps.v p0.nd.kids.v p0.nd.deg.v p0.nd.ht.v p0.nd.ipar.v p0.nd.ilo.v p0.nd.ilop.v p0.nd.ihi.v p0.nd.ihop.v p0.nd.ilive.v p0.lf.keys.v p0.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v pn j;
@@ -634,7 +648,5 @@ let route_merge (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
   merged (old p) p pn j l m cl cm d;
   mrl_open (old p) p pn j l m cl cm d;
   mrn_open (old p) p pn j l m cl cm d;
-  mrv_open (old p) p l m cl cm;
   Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
-  Pia.Mem.BtreeNodePair.all_merge (old p.lf.keys.v) (old p.lf.vals.v) (old p.lf.cnt.v) (old p.lf.llive.v) p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v l m cl cm;
-  Pia.Mem.BtreeNodePair.kv_mk (old p) p
+  kv_merged (old p) p pn j l m cl cm d

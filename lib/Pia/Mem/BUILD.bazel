@@ -526,6 +526,45 @@ pia_library(
     ],
 )
 
+# The ordered map on the segmented pools (#1075), staged beside btree_map
+# until the map switches to it. tests/std/btree_node_map.pia checks its
+# goals and tests/std/btree_node_map_values.pia its value frames (#1230).
+pia_library(
+    name = "btree_node_map",
+    src = "BtreeNodeMap.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_erase",
+        ":btree_grow",
+        ":btree_inner",
+        ":btree_insert",
+        ":btree_node_erase",
+        ":btree_node_grow",
+        ":btree_node_inner",
+        ":btree_node_insert",
+        ":btree_node_pair",
+        ":btree_node_range",
+        ":btree_node_rebalance",
+        ":btree_node_walk",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_range",
+        ":btree_rebalance",
+        ":btree_split",
+        ":btree_walk",
+        ":cells",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
 # A growable array over equal segments that never move (ADR 0116), the
 # storage under the red-black tree map: tests/std/segments.pia checks its
 # goals, tests/std/segments_edges.pia imports it, and

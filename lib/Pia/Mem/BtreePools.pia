@@ -406,11 +406,15 @@ interface BtreePoolStore = sig
   (** What segok says. *)
   let lemma segok_is : (x : usize) -> (v : [bool]) -> (j : usize) -> unit
     requires segok x v j
-    ensures len v = 536870912 && j < 8388608 && x = nl v (j * 64) 64 && x <= 64
+    ensures len v = 536870912 && j < 8388608 && x <= 65 && (x = 65 || (x = nl v (j * 64) 64 && x <= 64)) && (x = 65 ==> nl v (j * 64) 64 = 0)
   (** segok, from what it says. *)
   let lemma segok_mk : (x : usize) -> (v : [bool]) -> (j : usize) -> unit
     requires len v = 536870912 && j < 8388608 && x = nl v (j * 64) 64
     ensures segok x v j
+  (** A segment with no live node may be counted 65: reserved. *)
+  let lemma segok_rsv : (v : [bool]) -> (j : usize) -> unit
+    requires len v = 536870912 && j < 8388608 && nl v (j * 64) 64 = 0
+    ensures segok 65 v j
   (** The counts of every segment but j stand when only segment j's flags change. *)
   let lemma segok_frame : (r : region) -> (s : Pia.Mem.Pool.lease usize r) -> (v0 : [bool]) -> (v : [bool]) -> (H : usize) -> (j : usize) -> unit
     requires len v0 = 536870912 && len v = len v0 && H <= 8388608 && H <= len s.slot
@@ -427,7 +431,7 @@ interface BtreePoolStore = sig
   let lemma cnt_at : (r : region) -> (s : Pia.Mem.Pool.lease usize r) -> (H : usize) -> (low : usize) -> (v : [bool]) -> (j : usize) -> unit
     requires counted s H low v && j < H
     ensures len v = 536870912 && H <= 8388608 && H <= len s.slot
-    ensures s.slot.[j] = nl v (j * 64) 64 && s.slot.[j] <= 64
+    ensures s.slot.[j] <= 65 && (s.slot.[j] = 65 || (s.slot.[j] = nl v (j * 64) 64 && s.slot.[j] <= 64)) && (s.slot.[j] = 65 ==> nl v (j * 64) 64 = 0)
   (** A live flag is in a counted segment, which counts it. *)
   let lemma cnt_live : (r : region) -> (s : Pia.Mem.Pool.lease usize r) -> (H : usize) -> (low : usize) -> (v : [bool]) -> (e : usize) -> unit
     requires counted s H low v && e < len v && v.[e]
@@ -777,6 +781,7 @@ interface BtreePoolStore = sig
     ensures moves h0 (blocks m) t0 bk.tg lo hi
     ensures len g.slot >= old (len g.slot) && (forall (i in 0 .. old (len g.slot)). g.slot.[i] = old (g.slot.[i]))
     ensures (match result with | Ok () -> j < len g.slot | Err _ -> true)
+    ensures j < old (len g.slot) ==> (match result with | Ok () -> true | Err _ -> false)
   (** Makes census lease g longer than j, moving it to one twice as long when it is not, keeping its elements and the books of the allocator's other stores. *)
   let grow_L_CC : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Pool.lease t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (spec o2 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
     requires lok g m bk.tg T && zeroed (blocks m) bk.tg && 0 < lo && lo <= T && T <= hi && j <= len g.slot
@@ -789,6 +794,7 @@ interface BtreePoolStore = sig
     ensures moves h0 (blocks m) t0 bk.tg lo hi
     ensures len g.slot >= old (len g.slot) && (forall (i in 0 .. old (len g.slot)). g.slot.[i] = old (g.slot.[i]))
     ensures (match result with | Ok () -> j < len g.slot | Err _ -> true)
+    ensures j < old (len g.slot) ==> (match result with | Ok () -> true | Err _ -> false)
   (** Gives segment j of every leaf store back where it is present. *)
   let clear_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (tk : inout mutable tags) -> (tv : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (j : usize) -> (spec hk0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tk0 : [u16]) -> (spec hv0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tv0 : [u16]) -> (spec hu0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tu0 : [u16]) -> (spec hz0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tz0 : [u16]) -> (spec hb0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tb0 : [u16]) -> unit
     requires books_leaf lf tk tv tu tz tb km vm um zm bm
@@ -1014,7 +1020,54 @@ interface BtreePoolStore = sig
   (** A segment whose flags count nothing has a count of 0, if counted. *)
   let lemma gone_at : (r : region) -> (s : Pia.Mem.Pool.lease usize r) -> (H : usize) -> (low : usize) -> (v : [bool]) -> (j : usize) -> unit
     requires counted s H low v && j < 8388608 && len v = 536870912 && nl v (j * 64) 64 = 0
-    ensures j < H ==> s.slot.[j] = 0
+    ensures j < H ==> s.slot.[j] = 0 || s.slot.[j] = 65
+  (** Every count of a census is 65 at most. *)
+  let lemma cnt_le : (r : region) -> (s : Pia.Mem.Pool.lease usize r) -> (H : usize) -> (low : usize) -> (v : [bool]) -> unit
+    requires counted s H low v
+    ensures forall (i in 0 .. H). s.slot.[i] <= 65
+  (** The room a segment's count x leaves: 64 less the count, 64 when reserved (65), and for a hole (0) so much less than none that a pool with a hole has no room, since the allocator fills its lowest hole first. *)
+  let spec rmv : (x : usize) -> int
+  (** The room the first H counts of s leave: how many nodes a pool can take before it calls its allocators. *)
+  let spec rooms : (s : [usize]) -> (H : usize) -> int @opaque
+  (** One more count. *)
+  let lemma rooms_step : (s : [usize]) -> (H : usize) -> unit
+    requires H < len s
+    ensures rooms s (H + 1) = rooms s H + rmv s.[H]
+  (** The same first H counts leave the same room. *)
+  let lemma rooms_same : (s0 : [usize]) -> (s : [usize]) -> (H : usize) -> unit
+    requires H <= len s0 && H <= len s && (forall (i in 0 .. H). s.[i] = s0.[i])
+    ensures rooms s H = rooms s0 H
+  (** Counts that differ only at j differ in room only by j's. *)
+  let lemma rooms_pt : (s0 : [usize]) -> (s : [usize]) -> (H : usize) -> (j : usize) -> unit
+    requires H <= len s0 && H <= len s && j < H && (forall (i in 0 .. H). i = j || s.[i] = s0.[i])
+    ensures rooms s H + rmv s0.[j] = rooms s0 H + rmv s.[j]
+  (** Full segments leave no room. *)
+  let lemma rooms_full : (s : [usize]) -> (H : usize) -> unit
+    requires H <= len s && (forall (i in 0 .. H). s.[i] = 64)
+    ensures rooms s H = 0
+  (** The last of H counts. *)
+  let lemma rooms_back : (s : [usize]) -> (H : usize) -> unit
+    requires 0 < H && H <= len s
+    ensures rooms s H = rooms s (H - 1) + rmv s.[H - 1]
+  (** 64 per segment, one at a time. *)
+  let lemma times64 : (H : usize) -> unit
+    requires 0 < H
+    ensures 64 * int (H - 1) + 64 = 64 * int H
+  (** No counts, no room. *)
+  let lemma rooms_zero : (s : [usize]) -> unit
+    ensures rooms s 0 = 0
+  (** A hole among the first H leaves less than none. *)
+  let lemma rooms_hole : (s : [usize]) -> (H : usize) -> (j : usize) -> unit
+    requires H <= len s && j < len s && s.[j] = 0 && (forall (i in 0 .. H). s.[i] <= 65)
+    ensures rooms s H <= 64 * int H && (j < H ==> rooms s H + 1099511627776 <= 64 * int H)
+  (** An allocation's census: count j taken up by one (from a reservation, a hole or a new segment H0, to one), every other the same; the room falls by one at most, and by exactly one when j was neither a hole nor new. *)
+  let lemma rooms_take : (s0 : [usize]) -> (s : [usize]) -> (H0 : usize) -> (H : usize) -> (j : usize) -> unit
+    requires H0 <= len s0 && H <= len s && ((j < H0 && H = H0) || (j = H0 && H = H0 + 1))
+    requires forall (i in 0 .. H0). i = j || s.[i] = s0.[i]
+    requires j < H0 ==> s0.[j] <= 65 && s0.[j] <> 64 && s.[j] = (if s0.[j] = 65 then 0 else s0.[j]) + 1
+    requires j = H0 ==> s.[j] = 1
+    ensures rooms s H >= rooms s0 H0 - 1
+    ensures j < H0 && s0.[j] <> 0 ==> rooms s H = rooms s0 H0 - 1
   (** Rows g0's books kept by g, coupled, keep its books. *)
   let lemma rok_kept : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g0 : Pia.Mem.Rows.rows t r) -> (g : Pia.Mem.Rows.rows t r) -> (m : a) -> (tg : [u16]) -> (T : u8) -> unit
     requires rok g0 m tg T && Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books g0 g
@@ -1091,12 +1144,17 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok j -> cens_leaf lf j | Err _ -> cens_leaf lf 8388608)
     ensures (match result with | Ok j -> j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 | Err _ -> true)
     ensures (match result with | Ok j -> (forall (i in 0 .. j). lf.segn.slot.[i] = 64) | Err _ -> true)
+    ensures (match result with | Ok j -> j <= old lf.held && lf.held = (if j = old lf.held then j + 1 else old lf.held) && j < len lf.segn.slot && old lf.held <= len lf.segn.slot | Err _ -> true)
+    ensures (match result with | Ok j -> (forall (i in 0 .. old lf.held). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i])) | Err _ -> true)
+    ensures (match result with | Ok j -> lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0) && (j < old lf.held ==> old (lf.segn.slot.[j]) <> 64 && old (lf.segn.slot.[j]) <= 65) | Err _ -> true)
+    ensures old (rooms lf.segn.slot lf.held) >= 1 ==> (match result with | Ok j -> j < old lf.held && old (lf.segn.slot.[j]) <> 0 | Err _ -> false)
     ensures (match result with | Ok j -> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> true)
   (** Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
   let mark_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (spec tk : tags) -> (spec tv : tags) -> (spec tu : tags) -> (spec tz : tags) -> (spec tb : tags) -> (km : borrowed ka) -> (vm : borrowed va) -> (um : borrowed ua) -> (zm : borrowed za) -> (bm : borrowed ba) -> (j : usize) -> u32
     requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
     ensures books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf 8388608
     ensures result < 536870912 && result / 64 = j
+    ensures len lf.segn.slot = old (len lf.segn.slot) && lf.held = old lf.held && lf.segn.slot.[j] = old (lf.segn.slot.[j]) + 1 && (forall (i in 0 .. len lf.segn.slot). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i]))
     ensures lf.llive.v.[result] && (forall (e in 0 .. len lf.llive.v). old (lf.llive.v.[e]) ==> e <> result)
     ensures forall (e in 0 .. len lf.llive.v). e = result || lf.llive.v.[e] = old (lf.llive.v.[e])
     ensures lf.held = old lf.held && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
@@ -1120,6 +1178,7 @@ interface BtreePoolStore = sig
     ensures moves (old (blocks bm)) (blocks bm) (old tb.tg) tb.tg 1 3
     ensures cens_leaf lf 8388608
     ensures lf.llive.v.[n] = false && (forall (e in 0 .. len lf.llive.v). e = n || lf.llive.v.[e] = old (lf.llive.v.[e]))
+    ensures n / 64 < len lf.segn.slot && lf.segn.slot.[n / 64] <> 65
     ensures forall (e in 0 .. len lf.vals.v). lf.vals.v.[e] = old (lf.vals.v.[e])
     ensures forall (e in 0 .. len lf.cnt.v). lf.cnt.v.[e] = old (lf.cnt.v.[e])
     ensures forall (e in 0 .. len lf.lpar.v). lf.lpar.v.[e] = old (lf.lpar.v.[e])
@@ -1152,12 +1211,17 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok j -> cens_inner nd j | Err _ -> cens_inner nd 8388608)
     ensures (match result with | Ok j -> j < nd.held && nd.low <= j && nd.segn.slot.[j] < 64 | Err _ -> true)
     ensures (match result with | Ok j -> (forall (i in 0 .. j). nd.segn.slot.[i] = 64) | Err _ -> true)
+    ensures (match result with | Ok j -> j <= old nd.held && nd.held = (if j = old nd.held then j + 1 else old nd.held) && j < len nd.segn.slot && old nd.held <= len nd.segn.slot | Err _ -> true)
+    ensures (match result with | Ok j -> (forall (i in 0 .. old nd.held). i = j || nd.segn.slot.[i] = old (nd.segn.slot.[i])) | Err _ -> true)
+    ensures (match result with | Ok j -> nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0) && (j < old nd.held ==> old (nd.segn.slot.[j]) <> 64 && old (nd.segn.slot.[j]) <= 65) | Err _ -> true)
+    ensures old (rooms nd.segn.slot nd.held) >= 1 ==> (match result with | Ok j -> j < old nd.held && old (nd.segn.slot.[j]) <> 0 | Err _ -> false)
     ensures (match result with | Ok j -> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j | Err _ -> true)
   (** Marks the first free node of segment j live and counts it: the second half of alloc_inner. *)
   let mark_inner : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (nd : inout mutable inners k r) -> (spec tk : tags) -> (spec tu : tags) -> (spec tz : tags) -> (spec tb : tags) -> (km : borrowed ka) -> (um : borrowed ua) -> (zm : borrowed za) -> (bm : borrowed ba) -> (j : usize) -> u32
     requires books_inner nd tk tu tz tb km um zm bm && cens_inner nd j && j < nd.held && nd.low <= j && nd.segn.slot.[j] < 64 && (forall (i in 0 .. j). nd.segn.slot.[i] = 64) && Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j
     ensures books_inner nd tk tu tz tb km um zm bm && cens_inner nd 8388608
     ensures result < 536870912 && result / 64 = j
+    ensures len nd.segn.slot = old (len nd.segn.slot) && nd.held = old nd.held && nd.segn.slot.[j] = old (nd.segn.slot.[j]) + 1 && (forall (i in 0 .. len nd.segn.slot). i = j || nd.segn.slot.[i] = old (nd.segn.slot.[i]))
     ensures nd.ilive.v.[result] && (forall (e in 0 .. len nd.ilive.v). old (nd.ilive.v.[e]) ==> e <> result)
     ensures forall (e in 0 .. len nd.ilive.v). e = result || nd.ilive.v.[e] = old (nd.ilive.v.[e])
     ensures nd.held = old nd.held && Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j
@@ -1181,6 +1245,7 @@ interface BtreePoolStore = sig
     ensures moves (old (blocks bm)) (blocks bm) (old tb.tg) tb.tg 4 6
     ensures cens_inner nd 8388608
     ensures nd.ilive.v.[n] = false && (forall (e in 0 .. len nd.ilive.v). e = n || nd.ilive.v.[e] = old (nd.ilive.v.[e]))
+    ensures n / 64 < len nd.segn.slot && nd.segn.slot.[n / 64] <> 65
     ensures forall (e in 0 .. len nd.kids.v). nd.kids.v.[e] = old (nd.kids.v.[e])
     ensures forall (e in 0 .. len nd.ipar.v). nd.ipar.v.[e] = old (nd.ipar.v.[e])
     ensures forall (e in 0 .. len nd.deg.v). nd.deg.v.[e] = old (nd.deg.v.[e])
@@ -1356,25 +1421,37 @@ interface BtreePoolStore = sig
     ensures forall (e in 0 .. len y.ihi.v). y.ihi.v.[e] = (y0.ihi.v.[e])
     ensures forall (e in 0 .. len y.ilop.v). y.ilop.v.[e] = (y0.ilop.v.[e])
     ensures forall (e in 0 .. len y.ihop.v). y.ihop.v.[e] = (y0.ihop.v.[e])
+  (** Segment j of the leaf pool is reserved: present in every leaf store with no live node, counted 65, kept for inserts to come. *)
+  let spec reserved_leaf : (k : type) -> (v : type) -> (r : region) -> (p : pools k v r) -> (j : usize) -> bool
+  (** Segment j of the inner pool is reserved, as reserved_leaf. *)
+  let spec reserved_inner : (k : type) -> (v : type) -> (r : region) -> (p : pools k v r) -> (j : usize) -> bool
+  (** The room of the leaf pool: how many leaves it can take before it calls its allocators (rooms). *)
+  let spec lroom : (k : type) -> (v : type) -> (r : region) -> (p : pools k v r) -> int
+  (** The room of the inner pool, as lroom. *)
+  let spec iroom : (k : type) -> (v : type) -> (r : region) -> (p : pools k v r) -> int
   (** Takes a free leaf node: the lowest free node of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
   let alloc_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result u32 Pia.Mem.Alloc.oom
     requires ok p km vm um zm bm
     ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
     ensures (match result with | Ok n -> n < 536870912 && p.lf.llive.v.[n] && (forall (e in 0 .. len p.lf.llive.v). old (p.lf.llive.v.[e]) ==> e <> n) && (forall (e in 0 .. len p.lf.llive.v). e = n || p.lf.llive.v.[e] = old (p.lf.llive.v.[e])) | Err _ -> forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = old (p.lf.llive.v.[e]))
     ensures lkept (old p.lf) p.lf && nsame (old p.nd) p.nd
+    ensures lroom (old p) >= 1 ==> (match result with | Ok _ -> lroom p = lroom (old p) - 1 | Err _ -> false)
+    ensures (match result with | Ok _ -> lroom p >= lroom (old p) - 1 | Err _ -> true)
+    ensures iroom p = iroom (old p)
   (** Frees live leaf node n; when its segment has no live node left, every leaf store gives that segment back (ok_gone_leaf). *)
   let release_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (n : u32) -> unit
     requires ok p km vm um zm bm && n < 536870912 && p.lf.llive.v.[n]
     ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
     ensures p.lf.llive.v.[n] = false && (forall (e in 0 .. len p.lf.llive.v). e = n || p.lf.llive.v.[e] = old (p.lf.llive.v.[e]))
     ensures ldata (old p.lf) p.lf && nsame (old p.nd) p.nd
+    ensures reserved_leaf p (n / 64) = false
   (** Every leaf store holds live leaf node n's segment. *)
   let lemma ok_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (n : usize) -> unit
     requires ok p km vm um zm bm && n < 536870912 && p.lf.llive.v.[n]
     ensures Pia.Mem.Rows.coupled p.lf.vals && Pia.Mem.Rows.present p.lf.vals (n / 64) && Pia.Mem.Cells.coupled p.lf.cnt && Pia.Mem.Cells.present p.lf.cnt (n / 64) && Pia.Mem.Cells.coupled p.lf.lpar && Pia.Mem.Cells.present p.lf.lpar (n / 64) && Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Rows.present p.lf.keys (n / 64) && Pia.Mem.Cells.coupled p.lf.llo && Pia.Mem.Cells.present p.lf.llo (n / 64) && Pia.Mem.Cells.coupled p.lf.lhi && Pia.Mem.Cells.present p.lf.lhi (n / 64) && Pia.Mem.Cells.coupled p.lf.llop && Pia.Mem.Cells.present p.lf.llop (n / 64) && Pia.Mem.Cells.coupled p.lf.lhop && Pia.Mem.Cells.present p.lf.lhop (n / 64) && Pia.Mem.Cells.coupled p.lf.llive && Pia.Mem.Cells.present p.lf.llive (n / 64)
   (** A leaf segment with no live node is present in no leaf store: its memory went back. *)
   let lemma ok_gone_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (j : usize) -> unit
-    requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.lf.llive.v.[j * 64 + o] = false)
+    requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.lf.llive.v.[j * 64 + o] = false) && reserved_leaf p j = false
     ensures Pia.Mem.Rows.present p.lf.vals j = false && Pia.Mem.Cells.present p.lf.cnt j = false && Pia.Mem.Cells.present p.lf.lpar j = false && Pia.Mem.Rows.present p.lf.keys j = false && Pia.Mem.Cells.present p.lf.llo j = false && Pia.Mem.Cells.present p.lf.lhi j = false && Pia.Mem.Cells.present p.lf.llop j = false && Pia.Mem.Cells.present p.lf.lhop j = false && Pia.Mem.Cells.present p.lf.llive j = false
   (** Takes a free inner node: the lowest free node of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
   let alloc_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result u32 Pia.Mem.Alloc.oom
@@ -1382,19 +1459,23 @@ interface BtreePoolStore = sig
     ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
     ensures (match result with | Ok n -> n < 536870912 && p.nd.ilive.v.[n] && (forall (e in 0 .. len p.nd.ilive.v). old (p.nd.ilive.v.[e]) ==> e <> n) && (forall (e in 0 .. len p.nd.ilive.v). e = n || p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e])) | Err _ -> forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
     ensures nkept (old p.nd) p.nd && lsame (old p.lf) p.lf
+    ensures iroom (old p) >= 1 ==> (match result with | Ok _ -> iroom p = iroom (old p) - 1 | Err _ -> false)
+    ensures (match result with | Ok _ -> iroom p >= iroom (old p) - 1 | Err _ -> true)
+    ensures lroom p = lroom (old p)
   (** Frees live inner node n; when its segment has no live node left, every inner store gives that segment back (ok_gone_inner). *)
   let release_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (n : u32) -> unit
     requires ok p km vm um zm bm && n < 536870912 && p.nd.ilive.v.[n]
     ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
     ensures p.nd.ilive.v.[n] = false && (forall (e in 0 .. len p.nd.ilive.v). e = n || p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
     ensures ndata (old p.nd) p.nd && lsame (old p.lf) p.lf
+    ensures reserved_inner p (n / 64) = false
   (** Every inner store holds live inner node n's segment. *)
   let lemma ok_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (n : usize) -> unit
     requires ok p km vm um zm bm && n < 536870912 && p.nd.ilive.v.[n]
     ensures Pia.Mem.Rows.coupled p.nd.kids && Pia.Mem.Rows.present p.nd.kids (n / 64) && Pia.Mem.Cells.coupled p.nd.ipar && Pia.Mem.Cells.present p.nd.ipar (n / 64) && Pia.Mem.Cells.coupled p.nd.deg && Pia.Mem.Cells.present p.nd.deg (n / 64) && Pia.Mem.Cells.coupled p.nd.ht && Pia.Mem.Cells.present p.nd.ht (n / 64) && Pia.Mem.Rows.coupled p.nd.seps && Pia.Mem.Rows.present p.nd.seps (n / 64) && Pia.Mem.Cells.coupled p.nd.ilo && Pia.Mem.Cells.present p.nd.ilo (n / 64) && Pia.Mem.Cells.coupled p.nd.ihi && Pia.Mem.Cells.present p.nd.ihi (n / 64) && Pia.Mem.Cells.coupled p.nd.ilop && Pia.Mem.Cells.present p.nd.ilop (n / 64) && Pia.Mem.Cells.coupled p.nd.ihop && Pia.Mem.Cells.present p.nd.ihop (n / 64) && Pia.Mem.Cells.coupled p.nd.ilive && Pia.Mem.Cells.present p.nd.ilive (n / 64)
   (** A inner segment with no live node is present in no inner store: its memory went back. *)
   let lemma ok_gone_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (j : usize) -> unit
-    requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.nd.ilive.v.[j * 64 + o] = false)
+    requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.nd.ilive.v.[j * 64 + o] = false) && reserved_inner p j = false
     ensures Pia.Mem.Rows.present p.nd.kids j = false && Pia.Mem.Cells.present p.nd.ipar j = false && Pia.Mem.Cells.present p.nd.deg j = false && Pia.Mem.Cells.present p.nd.ht j = false && Pia.Mem.Rows.present p.nd.seps j = false && Pia.Mem.Cells.present p.nd.ilo j = false && Pia.Mem.Cells.present p.nd.ihi j = false && Pia.Mem.Cells.present p.nd.ilop j = false && Pia.Mem.Cells.present p.nd.ihop j = false && Pia.Mem.Cells.present p.nd.ilive j = false
   (** The allocators of pools that are ok are ready. *)
   let lemma ok_ready : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> unit
@@ -2416,12 +2497,12 @@ let lemma allset_up (v : [bool]) (b : usize) (o : usize) : unit
 (* x counts segment j's set flags. Opaque, so that the counts compare
    inside quantifiers as one predicate. *)
 let spec segok (x : usize) (v : [bool]) (j : usize) : bool @opaque =
-  len v = 536870912 && j < 8388608 && x = nl v (j * 64) 64
+  len v = 536870912 && j < 8388608 && (x = nl v (j * 64) 64 || (x = 65 && nl v (j * 64) 64 = 0))
 
 (* What segok says. *)
 let lemma segok_is (x : usize) (v : [bool]) (j : usize) : unit
   requires segok x v j
-  ensures len v = 536870912 && j < 8388608 && x = nl v (j * 64) 64 && x <= 64
+  ensures len v = 536870912 && j < 8388608 && x <= 65 && (x = 65 || (x = nl v (j * 64) 64 && x <= 64)) && (x = 65 ==> nl v (j * 64) 64 = 0)
   with segok
 = nl_bound v (j * 64) 64
 
@@ -2429,6 +2510,13 @@ let lemma segok_is (x : usize) (v : [bool]) (j : usize) : unit
 let lemma segok_mk (x : usize) (v : [bool]) (j : usize) : unit
   requires len v = 536870912 && j < 8388608 && x = nl v (j * 64) 64
   ensures segok x v j
+  with segok
+= ()
+
+(* A segment with no live node may be counted 65: reserved. *)
+let lemma segok_rsv (v : [bool]) (j : usize) : unit
+  requires len v = 536870912 && j < 8388608 && nl v (j * 64) 64 = 0
+  ensures segok 65 v j
   with segok
 = ()
 
@@ -2460,7 +2548,7 @@ let lemma cnt_low (r : region) (s : Pia.Mem.Pool.lease usize r) (H : usize) (low
 let lemma cnt_at (r : region) (s : Pia.Mem.Pool.lease usize r) (H : usize) (low : usize) (v : [bool]) (j : usize) : unit
   requires counted s H low v && j < H
   ensures len v = 536870912 && H <= 8388608 && H <= len s.slot
-  ensures s.slot.[j] = nl v (j * 64) 64 && s.slot.[j] <= 64
+  ensures s.slot.[j] <= 65 && (s.slot.[j] = 65 || (s.slot.[j] = nl v (j * 64) 64 && s.slot.[j] <= 64)) && (s.slot.[j] = 65 ==> nl v (j * 64) 64 = 0)
   with counted
 = segok_is s.slot.[j] v j
 
@@ -3074,6 +3162,7 @@ let grow_L_C (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region)
   ensures moves h0 (blocks m) t0 bk.tg lo hi
   ensures len g.slot >= old (len g.slot) && (forall (i in 0 .. old (len g.slot)). g.slot.[i] = old (g.slot.[i]))
   ensures (match result with | Ok () -> j < len g.slot | Err _ -> true)
+  ensures j < old (len g.slot) ==> (match result with | Ok () -> true | Err _ -> false)
 = let res : result unit Pia.Mem.Alloc.oom = if j < len g.slot then (moves_none (blocks m) (blocks m) bk.tg bk.tg T T; Ok ()) else l_grow g m bk T in
   keep_c o1 (old m) m (old bk.tg) bk.tg U1 T T;
   moves_wide (old (blocks m)) (blocks m) (old bk.tg) bk.tg T T lo hi;
@@ -3092,6 +3181,7 @@ let grow_L_CC (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures moves h0 (blocks m) t0 bk.tg lo hi
   ensures len g.slot >= old (len g.slot) && (forall (i in 0 .. old (len g.slot)). g.slot.[i] = old (g.slot.[i]))
   ensures (match result with | Ok () -> j < len g.slot | Err _ -> true)
+  ensures j < old (len g.slot) ==> (match result with | Ok () -> true | Err _ -> false)
 = let res : result unit Pia.Mem.Alloc.oom = if j < len g.slot then (moves_none (blocks m) (blocks m) bk.tg bk.tg T T; Ok ()) else l_grow g m bk T in
   keep_c o1 (old m) m (old bk.tg) bk.tg U1 T T;
   keep_c o2 (old m) m (old bk.tg) bk.tg U2 T T;
@@ -3444,8 +3534,108 @@ let tick (a : type where Pia.Mem.Pool.Freeing a bool r) (r : region) (live : ino
 (* A segment whose flags count nothing has a count of 0, if counted. *)
 let lemma gone_at (r : region) (s : Pia.Mem.Pool.lease usize r) (H : usize) (low : usize) (v : [bool]) (j : usize) : unit
   requires counted s H low v && j < 8388608 && len v = 536870912 && nl v (j * 64) 64 = 0
-  ensures j < H ==> s.slot.[j] = 0
+  ensures j < H ==> s.slot.[j] = 0 || s.slot.[j] = 65
 = if j < H then cnt_at s H low v j else ()
+
+(* Every count of a census is 65 at most. *)
+let lemma cnt_le (r : region) (s : Pia.Mem.Pool.lease usize r) (H : usize) (low : usize) (v : [bool]) : unit
+  requires counted s H low v
+  ensures forall (i in 0 .. H). s.slot.[i] <= 65
+= cnt_get s H low v;
+  for i in 0 .. H
+    invariant forall (q in 0 .. i). s.slot.[q] <= 65
+  do segok_is s.slot.[i] v i
+  done
+
+(* The room a segment's count x leaves: a hole counts as 2^40 less than
+   none, so that a pool with a hole has no room. *)
+let spec rmv (x : usize) : int = if x = 0 then 0 - 1099511627776 else (if x = 65 then 64 else 64 - int x)
+
+(* The room the first H counts of s leave. *)
+let rec spec rooms (s : [usize]) (H : usize) : int @opaque
+  decreases H
+= if H = 0 || len s < H then 0 else rooms s (H - 1) + rmv s.[H - 1]
+
+(* One more count. *)
+let lemma rooms_step (s : [usize]) (H : usize) : unit
+  requires H < len s
+  ensures rooms s (H + 1) = rooms s H + rmv s.[H]
+  with rooms
+= ()
+
+(* The same first H counts leave the same room. *)
+let lemma rooms_same (s0 : [usize]) (s : [usize]) (H : usize) : unit
+  requires H <= len s0 && H <= len s && (forall (i in 0 .. H). s.[i] = s0.[i])
+  ensures rooms s H = rooms s0 H
+  decreases H
+  with rooms
+= if H = 0 then () else rooms_same s0 s (H - 1)
+
+(* Counts that differ only at j differ in room only by j's. *)
+let lemma rooms_pt (s0 : [usize]) (s : [usize]) (H : usize) (j : usize) : unit
+  requires H <= len s0 && H <= len s && j < H && (forall (i in 0 .. H). i = j || s.[i] = s0.[i])
+  ensures rooms s H + rmv s0.[j] = rooms s0 H + rmv s.[j]
+  decreases H
+  with rooms
+= assert (rooms s H = rooms s (H - 1) + rmv s.[H - 1]);
+  assert (rooms s0 H = rooms s0 (H - 1) + rmv s0.[H - 1]);
+  if H = j + 1 then rooms_same s0 s j
+  else (
+    rooms_pt s0 s (H - 1) j;
+    assert (s.[H - 1] = s0.[H - 1]))
+
+(* Full segments leave no room. *)
+let lemma rooms_full (s : [usize]) (H : usize) : unit
+  requires H <= len s && (forall (i in 0 .. H). s.[i] = 64)
+  ensures rooms s H = 0
+  decreases H
+  with rooms
+= if H = 0 then () else rooms_full s (H - 1)
+
+(* The last of H counts. *)
+let lemma rooms_back (s : [usize]) (H : usize) : unit
+  requires 0 < H && H <= len s
+  ensures rooms s H = rooms s (H - 1) + rmv s.[H - 1]
+  with rooms
+= ()
+
+(* 64 per segment, one at a time: its own goal, since in an induction's
+   context this step alone times out (seg/repros/int_step_in_rec_lemma). *)
+let lemma times64 (H : usize) : unit
+  requires 0 < H
+  ensures 64 * int (H - 1) + 64 = 64 * int H
+= ()
+
+(* No counts, no room. *)
+let lemma rooms_zero (s : [usize]) : unit
+  ensures rooms s 0 = 0
+  with rooms
+= ()
+
+(* A hole among the first H leaves less than none. *)
+let lemma rooms_hole (s : [usize]) (H : usize) (j : usize) : unit
+  requires H <= len s && j < len s && s.[j] = 0 && (forall (i in 0 .. H). s.[i] <= 65)
+  ensures rooms s H <= 64 * int H && (j < H ==> rooms s H + 1099511627776 <= 64 * int H)
+  decreases H
+= if H = 0 then rooms_zero s
+  else (
+    rooms_hole s (H - 1) j;
+    rooms_back s H;
+    times64 H;
+    assert (rmv s.[H - 1] <= 64);
+    assert (j = H - 1 ==> rmv s.[H - 1] = 0 - 1099511627776))
+
+(* An allocation's census: the room falls by one at most, and by exactly
+   one when j was neither a hole nor new. *)
+let lemma rooms_take (s0 : [usize]) (s : [usize]) (H0 : usize) (H : usize) (j : usize) : unit
+  requires H0 <= len s0 && H <= len s && ((j < H0 && H = H0) || (j = H0 && H = H0 + 1))
+  requires forall (i in 0 .. H0). i = j || s.[i] = s0.[i]
+  requires j < H0 ==> s0.[j] <= 65 && s0.[j] <> 64 && s.[j] = (if s0.[j] = 65 then 0 else s0.[j]) + 1
+  requires j = H0 ==> s.[j] = 1
+  ensures rooms s H >= rooms s0 H0 - 1
+  ensures j < H0 && s0.[j] <> 0 ==> rooms s H = rooms s0 H0 - 1
+= if j < H0 then rooms_pt s0 s H0 j
+  else (rooms_same s0 s H0; rooms_step s H0)
 
 (* Rows g0's books kept by g, coupled, keep its books. *)
 let lemma rok_kept (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g0 : Pia.Mem.Rows.rows t r) (g : Pia.Mem.Rows.rows t r) (m : a) (tg : [u16]) (T : u8) : unit
@@ -3613,6 +3803,10 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   ensures (match result with | Ok j -> cens_leaf lf j | Err _ -> cens_leaf lf 8388608)
   ensures (match result with | Ok j -> j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 | Err _ -> true)
   ensures (match result with | Ok j -> (forall (i in 0 .. j). lf.segn.slot.[i] = 64) | Err _ -> true)
+  ensures (match result with | Ok j -> j <= old lf.held && lf.held = (if j = old lf.held then j + 1 else old lf.held) && j < len lf.segn.slot && old lf.held <= len lf.segn.slot | Err _ -> true)
+  ensures (match result with | Ok j -> (forall (i in 0 .. old lf.held). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i])) | Err _ -> true)
+  ensures (match result with | Ok j -> lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0) && (j < old lf.held ==> old (lf.segn.slot.[j]) <> 64 && old (lf.segn.slot.[j]) <= 65) | Err _ -> true)
+  ensures old (rooms lf.segn.slot lf.held) >= 1 ==> (match result with | Ok j -> j < old lf.held && old (lf.segn.slot.[j]) <> 0 | Err _ -> false)
   ensures (match result with | Ok j -> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> true)
 =   moves_here (blocks km) tk.tg 1 3;
   moves_here (blocks vm) tv.tg 1 1;
@@ -3621,6 +3815,8 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   moves_here (blocks bm) tb.tg 1 3;
   cnt_low lf.segn lf.held lf.low lf.llive.v;
   let j = pick lf.segn lf.held lf.low in
+  cnt_le lf.segn lf.held lf.low lf.llive.v;
+  (if j = lf.held then rooms_full lf.segn.slot lf.held else (if lf.segn.slot.[j] = 0 then rooms_hole lf.segn.slot lf.held j else ()));
   lfol_at lf 8388608 j;
   assert (forall (i in 0 .. j). lf.segn.slot.[i] = 64);
   assert (j < lf.held && lf.segn.slot.[j] <> 0 ==> Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
@@ -3634,7 +3830,8 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   | Ok () ->
     assert (forall (i in 0 .. j). lf.segn.slot.[i] = 64);
     let c : usize = if j = lf.held then 0 else lf.segn.slot.[j] in
-    set_l lf.segn j c;
+    set_l lf.segn j (if c = 65 then 0 else c);
+    assert (lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0) && (j < old lf.held ==> old (lf.segn.slot.[j]) <> 64 && old (lf.segn.slot.[j]) <= 65));
     assert (forall (i in 0 .. j). lf.segn.slot.[i] = 64);
     (if j = lf.held then lf.held <- j + 1 else ());
     if c <> 0 then (
@@ -3642,6 +3839,7 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
       cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
   lfol_set (old lf) 8388608 lf j j;
       assert (Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
+      assert (lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0));
       Ok j)
     else (
       seg_zero lf.llive.v j;
@@ -3659,6 +3857,7 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
         cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
   lfol_set (old lf) 8388608 lf j j;
         assert (Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
+        assert (lf.segn.slot.[j] = (if j < old lf.held && old (lf.segn.slot.[j]) <> 65 then old (lf.segn.slot.[j]) else 0));
         Ok j)))
 
 (* Marks the first free node of segment j live and counts it: the second half of alloc_leaf. *)
@@ -3666,6 +3865,7 @@ let mark_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   requires books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf j && j < lf.held && lf.low <= j && lf.segn.slot.[j] < 64 && (forall (i in 0 .. j). lf.segn.slot.[i] = 64) && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
   ensures books_leaf lf tk tv tu tz tb km vm um zm bm && cens_leaf lf 8388608
   ensures result < 536870912 && result / 64 = j
+  ensures len lf.segn.slot = old (len lf.segn.slot) && lf.held = old lf.held && lf.segn.slot.[j] = old (lf.segn.slot.[j]) + 1 && (forall (i in 0 .. len lf.segn.slot). i = j || lf.segn.slot.[i] = old (lf.segn.slot.[i]))
   ensures lf.llive.v.[result] && (forall (e in 0 .. len lf.llive.v). old (lf.llive.v.[e]) ==> e <> result)
   ensures forall (e in 0 .. len lf.llive.v). e = result || lf.llive.v.[e] = old (lf.llive.v.[e])
   ensures lf.held = old lf.held && Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j
@@ -3703,6 +3903,7 @@ let release_leaf_in (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing 
   ensures moves (old (blocks bm)) (blocks bm) (old tb.tg) tb.tg 1 3
   ensures cens_leaf lf 8388608
   ensures lf.llive.v.[n] = false && (forall (e in 0 .. len lf.llive.v). e = n || lf.llive.v.[e] = old (lf.llive.v.[e]))
+  ensures n / 64 < len lf.segn.slot && lf.segn.slot.[n / 64] <> 65
   ensures forall (e in 0 .. len lf.vals.v). lf.vals.v.[e] = old (lf.vals.v.[e])
   ensures forall (e in 0 .. len lf.cnt.v). lf.cnt.v.[e] = old (lf.cnt.v.[e])
   ensures forall (e in 0 .. len lf.lpar.v). lf.lpar.v.[e] = old (lf.lpar.v.[e])
@@ -3769,6 +3970,10 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
   ensures (match result with | Ok j -> cens_inner nd j | Err _ -> cens_inner nd 8388608)
   ensures (match result with | Ok j -> j < nd.held && nd.low <= j && nd.segn.slot.[j] < 64 | Err _ -> true)
   ensures (match result with | Ok j -> (forall (i in 0 .. j). nd.segn.slot.[i] = 64) | Err _ -> true)
+  ensures (match result with | Ok j -> j <= old nd.held && nd.held = (if j = old nd.held then j + 1 else old nd.held) && j < len nd.segn.slot && old nd.held <= len nd.segn.slot | Err _ -> true)
+  ensures (match result with | Ok j -> (forall (i in 0 .. old nd.held). i = j || nd.segn.slot.[i] = old (nd.segn.slot.[i])) | Err _ -> true)
+  ensures (match result with | Ok j -> nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0) && (j < old nd.held ==> old (nd.segn.slot.[j]) <> 64 && old (nd.segn.slot.[j]) <= 65) | Err _ -> true)
+  ensures old (rooms nd.segn.slot nd.held) >= 1 ==> (match result with | Ok j -> j < old nd.held && old (nd.segn.slot.[j]) <> 0 | Err _ -> false)
   ensures (match result with | Ok j -> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j | Err _ -> true)
 =   moves_here (blocks km) tk.tg 4 6;
   moves_here (blocks um) tu.tg 2 3;
@@ -3776,6 +3981,8 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
   moves_here (blocks bm) tb.tg 4 6;
   cnt_low nd.segn nd.held nd.low nd.ilive.v;
   let j = pick nd.segn nd.held nd.low in
+  cnt_le nd.segn nd.held nd.low nd.ilive.v;
+  (if j = nd.held then rooms_full nd.segn.slot nd.held else (if nd.segn.slot.[j] = 0 then rooms_hole nd.segn.slot nd.held j else ()));
   nfol_at nd 8388608 j;
   assert (forall (i in 0 .. j). nd.segn.slot.[i] = 64);
   assert (j < nd.held && nd.segn.slot.[j] <> 0 ==> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j);
@@ -3789,7 +3996,8 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
   | Ok () ->
     assert (forall (i in 0 .. j). nd.segn.slot.[i] = 64);
     let c : usize = if j = nd.held then 0 else nd.segn.slot.[j] in
-    set_l nd.segn j c;
+    set_l nd.segn j (if c = 65 then 0 else c);
+    assert (nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0) && (j < old nd.held ==> old (nd.segn.slot.[j]) <> 64 && old (nd.segn.slot.[j]) <= 65));
     assert (forall (i in 0 .. j). nd.segn.slot.[i] = 64);
     (if j = nd.held then nd.held <- j + 1 else ());
     if c <> 0 then (
@@ -3797,6 +4005,7 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
       cnt_upd (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
   nfol_set (old nd) 8388608 nd j j;
       assert (Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j);
+      assert (nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0));
       Ok j)
     else (
       seg_zero nd.ilive.v j;
@@ -3814,6 +4023,7 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
         cnt_upd (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
   nfol_set (old nd) 8388608 nd j j;
         assert (Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j);
+        assert (nd.segn.slot.[j] = (if j < old nd.held && old (nd.segn.slot.[j]) <> 65 then old (nd.segn.slot.[j]) else 0));
         Ok j)))
 
 (* Marks the first free node of segment j live and counts it: the second half of alloc_inner. *)
@@ -3821,6 +4031,7 @@ let mark_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
   requires books_inner nd tk tu tz tb km um zm bm && cens_inner nd j && j < nd.held && nd.low <= j && nd.segn.slot.[j] < 64 && (forall (i in 0 .. j). nd.segn.slot.[i] = 64) && Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j
   ensures books_inner nd tk tu tz tb km um zm bm && cens_inner nd 8388608
   ensures result < 536870912 && result / 64 = j
+  ensures len nd.segn.slot = old (len nd.segn.slot) && nd.held = old nd.held && nd.segn.slot.[j] = old (nd.segn.slot.[j]) + 1 && (forall (i in 0 .. len nd.segn.slot). i = j || nd.segn.slot.[i] = old (nd.segn.slot.[i]))
   ensures nd.ilive.v.[result] && (forall (e in 0 .. len nd.ilive.v). old (nd.ilive.v.[e]) ==> e <> result)
   ensures forall (e in 0 .. len nd.ilive.v). e = result || nd.ilive.v.[e] = old (nd.ilive.v.[e])
   ensures nd.held = old nd.held && Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j
@@ -3858,6 +4069,7 @@ let release_inner_in (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (u
   ensures moves (old (blocks bm)) (blocks bm) (old tb.tg) tb.tg 4 6
   ensures cens_inner nd 8388608
   ensures nd.ilive.v.[n] = false && (forall (e in 0 .. len nd.ilive.v). e = n || nd.ilive.v.[e] = old (nd.ilive.v.[e]))
+  ensures n / 64 < len nd.segn.slot && nd.segn.slot.[n / 64] <> 65
   ensures forall (e in 0 .. len nd.kids.v). nd.kids.v.[e] = old (nd.kids.v.[e])
   ensures forall (e in 0 .. len nd.ipar.v). nd.ipar.v.[e] = old (nd.ipar.v.[e])
   ensures forall (e in 0 .. len nd.deg.v). nd.deg.v.[e] = old (nd.deg.v.[e])
@@ -4159,6 +4371,21 @@ let lemma ndata_open (k : type) (r : region) (y0 : inners k r) (y : inners k r) 
   with ndata
 = ()
 
+(* Segment j of the leaf pool is reserved: present in every leaf store with
+   no live node, counted 65, kept for inserts to come. *)
+let spec reserved_leaf (k : type) (v : type) (r : region) (p : pools k v r) (j : usize) : bool =
+  j < p.lf.held && j < len p.lf.segn.slot && p.lf.segn.slot.[j] = 65
+
+(* Segment j of the inner pool is reserved, as reserved_leaf. *)
+let spec reserved_inner (k : type) (v : type) (r : region) (p : pools k v r) (j : usize) : bool =
+  j < p.nd.held && j < len p.nd.segn.slot && p.nd.segn.slot.[j] = 65
+
+(* The room of the leaf pool: how many leaves it can take before it calls its allocators. *)
+let spec lroom (k : type) (v : type) (r : region) (p : pools k v r) : int = rooms p.lf.segn.slot p.lf.held
+
+(* The room of the inner pool, as lroom. *)
+let spec iroom (k : type) (v : type) (r : region) (p : pools k v r) : int = rooms p.nd.segn.slot p.nd.held
+
 (* Takes a free leaf node: the lowest free node of the lowest segment with one, opening and making present a new segment when every segment is full. On OutOfMemory nothing changes but the allocators' free space. *)
 let alloc_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) : result u32 Pia.Mem.Alloc.oom
   requires ok p km vm um zm bm
@@ -4167,11 +4394,18 @@ let alloc_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
            | Ok n -> n < 536870912 && p.lf.llive.v.[n] && (forall (e in 0 .. len p.lf.llive.v). old (p.lf.llive.v.[e]) ==> e <> n) && (forall (e in 0 .. len p.lf.llive.v). e = n || p.lf.llive.v.[e] = old (p.lf.llive.v.[e]))
            | Err _ -> forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = old (p.lf.llive.v.[e]))
   ensures lkept (old p.lf) p.lf && nsame (old p.nd) p.nd
+  ensures lroom (old p) >= 1 ==> (match result with | Ok _ -> lroom p = lroom (old p) - 1 | Err _ -> false)
+  ensures (match result with | Ok _ -> lroom p >= lroom (old p) - 1 | Err _ -> true)
+  ensures iroom p = iroom (old p)
 = ok_open p km vm um zm bm;
+  cnt_low p.lf.segn p.lf.held p.lf.low p.lf.llive.v;
   let res : result u32 Pia.Mem.Alloc.oom =
     match prep_leaf p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm with
     | Err e -> Err e
-    | Ok j -> Ok (mark_leaf p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm j) in
+    | Ok j -> (
+      let n = mark_leaf p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm j in
+      rooms_take (old p.lf.segn.slot) p.lf.segn.slot (old p.lf.held) p.lf.held j;
+      Ok n) in
   Pia.Mem.Rows.owned_ready p.lf.keys km;
   Pia.Mem.Rows.owned_ready p.lf.vals vm;
   Pia.Mem.Cells.owned_ready p.lf.lpar um;
@@ -4199,6 +4433,7 @@ let release_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka 
   ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
   ensures p.lf.llive.v.[n] = false && (forall (e in 0 .. len p.lf.llive.v). e = n || p.lf.llive.v.[e] = old (p.lf.llive.v.[e]))
   ensures ldata (old p.lf) p.lf && nsame (old p.nd) p.nd
+  ensures reserved_leaf p (n / 64) = false
 = ok_open p km vm um zm bm;
   release_leaf_in p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm n;
   Pia.Mem.Rows.owned_ready p.lf.keys km;
@@ -4231,7 +4466,7 @@ let lemma ok_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka
 
 (* A leaf segment with no live node is present in no leaf store: its memory went back. *)
 let lemma ok_gone_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) (j : usize) : unit
-  requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.lf.llive.v.[j * 64 + o] = false)
+  requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.lf.llive.v.[j * 64 + o] = false) && reserved_leaf p j = false
   ensures Pia.Mem.Rows.present p.lf.vals j = false && Pia.Mem.Cells.present p.lf.cnt j = false && Pia.Mem.Cells.present p.lf.lpar j = false && Pia.Mem.Rows.present p.lf.keys j = false && Pia.Mem.Cells.present p.lf.llo j = false && Pia.Mem.Cells.present p.lf.lhi j = false && Pia.Mem.Cells.present p.lf.llop j = false && Pia.Mem.Cells.present p.lf.lhop j = false && Pia.Mem.Cells.present p.lf.llive j = false
 = ok_open p km vm um zm bm;
   cnt_get p.lf.segn p.lf.held p.lf.low p.lf.llive.v;
@@ -4247,11 +4482,18 @@ let alloc_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k
            | Ok n -> n < 536870912 && p.nd.ilive.v.[n] && (forall (e in 0 .. len p.nd.ilive.v). old (p.nd.ilive.v.[e]) ==> e <> n) && (forall (e in 0 .. len p.nd.ilive.v). e = n || p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
            | Err _ -> forall (e in 0 .. len p.nd.ilive.v). p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
   ensures nkept (old p.nd) p.nd && lsame (old p.lf) p.lf
+  ensures iroom (old p) >= 1 ==> (match result with | Ok _ -> iroom p = iroom (old p) - 1 | Err _ -> false)
+  ensures (match result with | Ok _ -> iroom p >= iroom (old p) - 1 | Err _ -> true)
+  ensures lroom p = lroom (old p)
 = ok_open p km vm um zm bm;
+  cnt_low p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
   let res : result u32 Pia.Mem.Alloc.oom =
     match prep_inner p.nd p.tk p.tu p.tz p.tb km um zm bm with
     | Err e -> Err e
-    | Ok j -> Ok (mark_inner p.nd p.tk p.tu p.tz p.tb km um zm bm j) in
+    | Ok j -> (
+      let n = mark_inner p.nd p.tk p.tu p.tz p.tb km um zm bm j in
+      rooms_take (old p.nd.segn.slot) p.nd.segn.slot (old p.nd.held) p.nd.held j;
+      Ok n) in
   Pia.Mem.Rows.owned_ready p.nd.seps km;
   Pia.Mem.Rows.owned_ready p.nd.kids um;
   Pia.Mem.Cells.owned_ready p.nd.deg zm;
@@ -4276,6 +4518,7 @@ let release_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka
   ensures ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm)
   ensures p.nd.ilive.v.[n] = false && (forall (e in 0 .. len p.nd.ilive.v). e = n || p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]))
   ensures ndata (old p.nd) p.nd && lsame (old p.lf) p.lf
+  ensures reserved_inner p (n / 64) = false
 = ok_open p km vm um zm bm;
   release_inner_in p.nd p.tk p.tu p.tz p.tb km um zm bm n;
   Pia.Mem.Rows.owned_ready p.nd.seps km;
@@ -4305,7 +4548,7 @@ let lemma ok_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing k
 
 (* A inner segment with no live node is present in no inner store: its memory went back. *)
 let lemma ok_gone_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) (j : usize) : unit
-  requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.nd.ilive.v.[j * 64 + o] = false)
+  requires ok p km vm um zm bm && j < 8388608 && (forall (o in 0 .. 64). p.nd.ilive.v.[j * 64 + o] = false) && reserved_inner p j = false
   ensures Pia.Mem.Rows.present p.nd.kids j = false && Pia.Mem.Cells.present p.nd.ipar j = false && Pia.Mem.Cells.present p.nd.deg j = false && Pia.Mem.Cells.present p.nd.ht j = false && Pia.Mem.Rows.present p.nd.seps j = false && Pia.Mem.Cells.present p.nd.ilo j = false && Pia.Mem.Cells.present p.nd.ihi j = false && Pia.Mem.Cells.present p.nd.ilop j = false && Pia.Mem.Cells.present p.nd.ihop j = false && Pia.Mem.Cells.present p.nd.ilive j = false
 = ok_open p km vm um zm bm;
   cnt_get p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
