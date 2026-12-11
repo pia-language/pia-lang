@@ -516,43 +516,6 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
 };
 
 // Copying an array of records copies each field's buffer.
-// A call with its source text (`pia.text`, a call in a quantifier's body)
-// as the stock conversion makes it, keeping the text for the
-// counterexample that names the call's value (#1264); the stock pattern
-// drops an op's attributes.
-struct TextedCallLowering : mlir::OpConversionPattern<mlir::func::CallOp> {
-  using OpConversionPattern::OpConversionPattern;
-  mlir::LogicalResult
-  matchAndRewrite(mlir::func::CallOp op, OneToNOpAdaptor adaptor,
-                  mlir::ConversionPatternRewriter &rw) const override {
-    auto text = op->getAttrOfType<mlir::StringAttr>("pia.text");
-    if (!text)
-      return mlir::failure();
-    llvm::SmallVector<size_t> counts;
-    llvm::SmallVector<Type, 1> results;
-    for (Type t : op.getResultTypes()) {
-      size_t before = results.size();
-      if (mlir::failed(typeConverter->convertTypes(t, results)))
-        return mlir::failure();
-      counts.push_back(results.size() - before);
-    }
-    llvm::SmallVector<Value> operands;
-    for (mlir::ValueRange r : adaptor.getOperands())
-      llvm::append_range(operands, r);
-    auto call = make<mlir::func::CallOp>(rw, op.getLoc(), op.getCallee(),
-                                         results, operands);
-    call->setAttr("pia.text", text);
-    llvm::SmallVector<mlir::ValueRange> replacements;
-    size_t offset = 0;
-    for (size_t n : counts) {
-      replacements.push_back(call->getResults().slice(offset, n));
-      offset += n;
-    }
-    rw.replaceOpWithMultiple(op, replacements);
-    return mlir::success();
-  }
-};
-
 struct CopyLowering : mlir::OpConversionPattern<CopyOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
@@ -1081,8 +1044,10 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
                                                                          ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
-  mlir::populateCallOpTypeConversionPattern(patterns, types);
-  patterns.add<TextedCallLowering>(types, ctx, /*benefit=*/2);
+  // A call keeps its attributes, as a box op does: MLIR's own call
+  // conversion drops them, and the verifier reads them, such as
+  // `pia.unsafe` and `pia.cost_bound` (#1246).
+  patterns.add<FlattenLowering<mlir::func::CallOp>>(types, ctx);
   mlir::populateReturnOpTypeConversionPattern(patterns, types);
   mlir::scf::populateSCFStructuralTypeConversionsAndLegality(types, patterns,
                                                              target);
