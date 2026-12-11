@@ -747,9 +747,9 @@ void printStats(const pia::verify::Stats &st) {
   std::cerr << "verify-stats: goals=" << st.goals
             << " unselected=" << st.unselected << " intervals=" << st.intervals
             << " skipped=" << st.skipped << " solved=" << st.solved
-            << " cached=" << st.cached << " sliced=" << st.sliced << " unsliced=" << st.unsliced
-            << " opaque=" << st.opaque << " threads=" << st.threads
-            << " cost=" << st.cost
+            << " cached=" << st.cached << " sliced=" << st.sliced
+            << " unsliced=" << st.unsliced << " opaque=" << st.opaque
+            << " threads=" << st.threads << " cost=" << st.cost
             << " encode_ms=" << static_cast<long long>(st.encodeMs)
             << " solve_ms=" << static_cast<long long>(st.solveMs)
             << " type=" << st.typeGoals << " type_smt=" << st.typeSmt
