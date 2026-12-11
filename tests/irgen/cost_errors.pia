@@ -3,7 +3,7 @@
    or a concept's requirement, two bounds on one counter, `old` of a buffer's element in a bound,
    a bound on a spec function, `spent` outside an invariant, an assert or
    a lemma call, `spent` without a clause, recursion without a measure,
-   and a spread.
+   a spread, and `h (old xs)` in a bound read after a call (#1236).
 // RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
 *)
 
@@ -40,6 +40,21 @@ let par (xs : borrowed inout mutable [u32]) : unit
   costs iterations <= len xs
 = spread i in 0 .. len xs do xs.[i] <- 0 done
 
+let spec head (xs : [u8]) : usize
+  requires 0 < len xs
+= if xs.[0] = 0 then 5 else 0
+
+let bumped (n : inout mutable usize) (xs : borrowed inout mutable [u8]) : unit
+  requires 0 < len xs
+  costs calls <= n + head (old xs)
+= n <- n + 1
+
+let bumps (xs : borrowed inout mutable [u8]) : unit
+  requires 0 < len xs
+  costs calls <= 100
+= let n : mutable = 0 in
+  bumped n xs
+
 (* Expected errors, in order.
 // CHECK: cost_errors.pia:11:3: error: 'less' is not a counter: a cost clause counts 'iterations', 'calls', or the calls of a function of this module, a function parameter or a concept's requirement (ADR 0062)
 // CHECK: cost_errors.pia:16:3: error: a second cost clause on iterations; a function has one bound per counter
@@ -49,4 +64,5 @@ let par (xs : borrowed inout mutable [u32]) : unit
 // CHECK: cost_errors.pia:33:27: error: 'spent iterations' needs a cost clause on iterations, as in 'costs iterations <= ...'
 // CHECK: cost_errors.pia:37:24: error: 'down' calls itself and has a cost clause, so it needs a 'decreases' measure (ADR 0062)
 // CHECK: cost_errors.pia:41:3: error: a spread in a function with a cost clause is not supported yet (ADR 0062)
+// CHECK: cost_errors.pia:49:28: error: this cost bound names a parameter's final value, so a caller reads it after the call, when a buffer holds its new elements; read what the bound needs of the buffer inside 'old', as in 'old (len xs)'
 *)

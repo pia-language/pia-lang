@@ -94,7 +94,7 @@ let pow2 (m : int{0..20}) : f64
   from_bits (e << 52)
 
 (* `finite` compiles too: it tests the exponent bits.
-// CHECK: float_reals.pia:[[@LINE+3]]:{{[0-9]+}}: proved: the postcondition holds [smt]
+// CHECK: float_reals.pia:[[@LINE+3]]:{{[0-9]+}}: proved: the postcondition holds [presburger]
 *)
 let usable (x : f64) : bool
   ensures result = finite x

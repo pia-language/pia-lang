@@ -2997,6 +2997,16 @@ public:
     assertTerm(implies(notOf(eq(c, zero)), facts));
   }
 
+  // Whether `t` holds every value of its bits: [0, 2^k - 1] or
+  // [-2^(k-1), 2^(k-1) - 1].
+  static bool wholeWidth(IntType t) {
+    APInt lo = bound(t.getLo(), 192), hi = bound(t.getHi(), 192);
+    APInt size = hi - lo + 1;
+    if (!size.isPowerOf2())
+      return false;
+    return lo.isZero() || lo == -(size.ashr(1));
+  }
+
   // `x` reduced into `t` by the overflow mode.
   Value applyMode(Value x, IntType t, OverflowMode mode) {
     using P = mlir::smt::BVCmpPredicate;
@@ -4072,16 +4082,26 @@ public:
     if (auto m = arithMode(op)) {
       Value exact = exactArith(op, in[0], in[1]);
       divisionLemma(op, in[0], in[1], exact);
-      // Specification arithmetic is exact whatever the function's overflow
-      // mode: in an @overflow(wrap) function, `ensures result = a * b`
-      // means the mathematical product, so a wrapped result fails it.
-      if (isSpecOp(op) || insideQuantifier(op)) {
+      // Each op is read in its own mode. IRGen gives a contract's
+      // arithmetic `proof`, which is exact, so `ensures result = a * b` in
+      // an @overflow(wrap) function means the mathematical product. Code
+      // whose value only reaches a contract, such as a cost counter's
+      // saturating add, still computes in its mode (#1235). A bitwise
+      // and, or or xor of two values of a whole-width type, such as `u32`,
+      // is one of that type, so its mode changes nothing, and reducing it
+      // only slows the query (float_reals' bit tests took minutes).
+      auto rt = mlir::cast<IntType>(op->getResult(0).getType());
+      // An op IRGen marks `pia.exact` cannot wrap, by the facts or goals
+      // it is made with, so where only contracts read it, it is read
+      // exactly, as they read it; code keeps the reduction, which the
+      // solver searches faster beside the code it guards (Par.pia's
+      // collectives took 1.6 times the cost read exactly everywhere).
+      if ((mlir::isa<BAndOp, BOrOp, BXorOp>(op) && wholeWidth(rt)) ||
+          (op->hasAttr("pia.exact") && isSpecOp(op))) {
         out.push_back(exact);
         return true;
       }
-      out.push_back(applyMode(exact,
-                              mlir::cast<IntType>(op->getResult(0).getType()),
-                              *m));
+      out.push_back(applyMode(exact, rt, *m));
       return true;
     }
     if (Value r = bitSemantics(op, in)) {
@@ -7070,9 +7090,7 @@ public:
   llvm::DenseMap<Operation *, llvm::DenseSet<Operation *>> calleeSpec_;
 
   // Whether `op` only feeds a contract, in this function or in the callee
-  // whose contract a call encodes. A callee's `ensures a * b <= 255` means
-  // the mathematical product at its callers too, whatever the callee's own
-  // overflow mode.
+  // whose contract a call encodes.
   bool isSpecOp(Operation *op) {
     auto f = op->getParentOfType<mlir::func::FuncOp>();
     if (!f || f == fn_) return spec_.contains(op);
