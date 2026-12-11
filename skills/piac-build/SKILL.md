@@ -116,6 +116,8 @@ piac --emit=goals -o goals/ f.pia          # write each SMT goal as goals/<sha25
 piac --solve --show goals/<sha256>.goal    # print a goal file's text
 PIA_BUILDER_KEY=$(cat b.secret) pia-solve --signer=<key id> -o verdicts/ goals/   # signed verdicts
 piac --verify --proofs=verdicts/ f.pia     # take builder-signed proofs instead of solving (same proof flags as --emit=goals)
+PIA_BUILDER_KEY=$(cat b.secret) piac --emit=goals --signer=<key id> -o goals/ f.pia   # also a signed manifest
+piac --verify --goals=goals/ --proofs=verdicts/ f.pia   # goals with signed proofs are not even encoded
 pia-solve -o verdicts/ goals/              # decide them (or piac --solve); a .verdict per goal, none on a wall-clock timeout
 pia-cert dump f.o                          # print the certificate
 pia-cert facts f.o                         # the facts a -g build wrote, kept and dropped

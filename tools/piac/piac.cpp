@@ -57,6 +57,8 @@
 //                                   hash of each query
 //   piac --proofs=DIR ...           take each goal a builder-signed
 //                                   verdict in DIR proves (ADR 0115)
+//   piac --goals=DIR --proofs=DIR   and, by the module's signed manifest
+//                                   in DIR, do not even encode those goals
 //   piac --slice ...                first try each goal with only the
 //                                   assumptions it shares symbols with
 //                                   (by default, only in a function with
@@ -108,7 +110,9 @@
 //                                   with this piac (ADR 0115)
 //   piac --emit=goals -o DIR f.pia  --verify, but write each SMT goal to
 //                                   DIR as a goal file named by its SHA-256
-//                                   instead of solving it (ADR 0115)
+//                                   instead of solving it (ADR 0115), and
+//                                   the module's manifest, sealed with
+//                                   --signer=ID's key from PIA_BUILDER_KEY
 //   piac --solve -o DIR GOALS...    decide goal files as pia-solve does,
 //                                   writing a .verdict for each to DIR
 //   piac --solve --show GOALS...    print each goal file's text, unpacked
@@ -221,7 +225,7 @@ int usage() {
          "[--jobs=<n>]\n"
          "             "
          "[--verify-only=<function>|<file.pia>|<file:line[:col]>]...\n"
-         "             [--proof-cache=<dir>] [--proofs=<dir>] "
+         "             [--proof-cache=<dir>] [--proofs=<dir> [--goals=<dir>]] "
          "[--slice | --no-slice] "
          "[--no-int-blast] [--no-presburger] [--presburger-check] "
          "[--verify-stats] [--stats=<file>] [--trust-report [--why]] "
@@ -238,8 +242,8 @@ int usage() {
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
-         "       piac --emit=goals -o <dir> <file.pia>, with --verify's "
-         "options\n"
+         "       piac --emit=goals [--signer=<key id>] -o <dir> <file.pia>, "
+         "with --verify's options\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
          "<file.goal | dir>...\n"
@@ -1565,6 +1569,18 @@ int printVersion(int argc, char **argv) {
 // written, and a rewrite that would apply fails the run; suggestions do
 // not, since only a person can tell whether one applies. Other `--` flags,
 // such as --iface-path, are passed to the proof.
+// The SHA-256 of this piac's own bytes, which a manifest records (ADR
+// 0115, decision 8), or empty if it cannot be read.
+std::string selfHash(const char *argv0) {
+  static int marker;
+  std::string self = llvm::sys::fs::getMainExecutable(argv0, &marker);
+  auto buf = llvm::MemoryBuffer::getFile(self, /*IsText=*/false,
+                                         /*RequiresNullTerminator=*/false);
+  if (!buf)
+    return "";
+  return pia::verify::solve::sha256((*buf)->getBuffer());
+}
+
 int migrateMain(int argc, char **argv) {
   std::string from;
   bool check = false;
@@ -1838,6 +1854,12 @@ int main(int argc, char **argv) {
   std::vector<std::string> leanReceipts;
   std::string proofCache;
   std::string proofsDir;
+  // `--goals=<dir>`: the manifests `--emit=goals` wrote (ADR 0115).
+  std::string manifestsDir;
+  // `--emit=goals --signer=<key id>`: the builder key that seals the
+  // manifest, read from the environment (solve::builderKey).
+  std::string signer;
+  std::optional<pia::sign::SecretKey> manifestKey;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -1958,6 +1980,8 @@ int main(int argc, char **argv) {
       {"--advisories=", [](llvm::StringRef v) { return !v.empty(); }},
       {"--proof-cache=", text(proofCache)},
       {"--proofs=", text(proofsDir)},
+      {"--goals=", text(manifestsDir)},
+      {"--signer=", text(signer)},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -2079,6 +2103,9 @@ int main(int argc, char **argv) {
       return usage();
     goalsDir = output;
     output.clear();
+    if (!signer.empty() &&
+        !(manifestKey = pia::verify::solve::builderKey("piac", signer)))
+      return 2;
     mode = "--verify";
     verify = true;
   }
@@ -2530,7 +2557,13 @@ int main(int argc, char **argv) {
         }
         options.goalsDir = goalsDir;
         options.cacheDir.clear();
+        options.manifestKey = manifestKey ? &*manifestKey : nullptr;
       }
+      options.manifestsDir = manifestsDir;
+      // A manifest names the piac that wrote it, and is read only by that
+      // piac (ADR 0115, decision 8, C1).
+      if (!goalsDir.empty() || !manifestsDir.empty())
+        options.compilerHash = selfHash(argv[0]);
       options.intBlast = intBlast;
       options.presburger = presburger;
       options.presburgerCheck = presburgerCheck;

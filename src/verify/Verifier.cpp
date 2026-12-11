@@ -9856,10 +9856,110 @@ static void markRecursiveGroups(mlir::ModuleOp module) {
   }
 }
 
+// The SHA-256 of the module as the verifier is given it, locations
+// included: a manifest's name (ADR 0115, decision 8, C1). It covers the
+// source and every interface and constant the front end read, as far as
+// they reach the goals.
+std::string moduleHash(mlir::ModuleOp module) {
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  module->print(os, mlir::OpPrintingFlags()
+                        .enableDebugInfo(/*enable=*/true, /*prettyForm=*/false)
+                        .printGenericOpForm());
+  return solve::sha256(text);
+}
+
+// Everything besides the module that decides which goals are listed and
+// what each goal file holds, so that a manifest is read only by a run that
+// lists the same goals as the run that wrote it.
+std::string manifestOptions(const Options &options,
+                            const solve::Options &solving) {
+  return solve::optionsText(solving) + "probe-arms " +
+         std::to_string(options.probeArms) + "\nnarrow-trust " +
+         std::to_string(options.narrowTrust) + "\npresburger " +
+         std::to_string(options.presburger) + "\n";
+}
+
+// A goal's key in its module's manifest. Its function, index and width
+// name it; its kind, place and claim make a mismatch impossible to miss.
+std::string manifestKey(mlir::func::FuncOp fn, size_t goal, unsigned width,
+                        const Outcome &out) {
+  return fn.getSymName().str() + "\t" + std::to_string(goal) + "\t" +
+         std::to_string(width) + "\t" +
+         contract::stringifyObligationKind(out.kind).str() + "\t" + out.where +
+         "\t" + out.claim;
+}
+
+// Writes `text` to `path` through a unique file renamed into place.
+bool writeAtomically(const std::string &path, llvm::StringRef text) {
+  llvm::SmallString<256> tmp;
+  int fd;
+  if (llvm::sys::fs::createUniqueFile(path + ".%%%%%%%%.tmp", fd, tmp))
+    return false;
+  {
+    llvm::raw_fd_ostream os(fd, /*shouldClose=*/true);
+    os << text;
+  }
+  if (!llvm::sys::fs::rename(tmp, path))
+    return true;
+  llvm::sys::fs::remove(tmp);
+  return false;
+}
+
+// The module's manifest in `options.manifestsDir`, if it may be trusted:
+// sealed by a builder key piac trusts, written by this piac for this
+// solver with these options (ADR 0115, decision 8).
+std::optional<solve::Manifest> trustedManifest(const std::string &name,
+                                               const Options &options,
+                                               const solve::Options &solving) {
+  if (options.manifestsDir.empty() || options.proofsDir.empty() ||
+      options.trustedKeys.empty() || options.compilerHash.empty() ||
+      options.checkVacuity || options.narrowTrust)
+    return std::nullopt;
+  llvm::SmallString<256> path(options.manifestsDir);
+  llvm::sys::path::append(path, name + ".manifest");
+  auto buf = llvm::MemoryBuffer::getFile(path, /*IsText=*/false,
+                                         /*RequiresNullTerminator=*/false);
+  if (!buf)
+    return std::nullopt;
+  llvm::StringRef bytes = (*buf)->getBuffer();
+  std::optional<std::string_view> text = sign::unseal(
+      solve::kManifestKind, std::string_view(bytes.data(), bytes.size()),
+      options.trustedKeys);
+  if (!text)
+    return std::nullopt;
+  std::optional<solve::Manifest> m =
+      solve::readManifest(llvm::StringRef(text->data(), text->size()));
+  if (!m || m->compiler != options.compilerHash ||
+      m->solver != solving.signature ||
+      m->options != manifestOptions(options, solving))
+    return std::nullopt;
+  return m;
+}
+
 std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                                   const Options &options, Stats *stats) {
   auto start = std::chrono::steady_clock::now();
   Stats st;
+  // ADR 0115, decision 8: the manifest this run writes or reads, named by
+  // the module it lists.
+  const solve::Options solvingOptions = solveOptions(options);
+  bool writeManifest =
+      !options.goalsDir.empty() && !options.compilerHash.empty();
+  std::string manifestName;
+  if (writeManifest || !options.manifestsDir.empty())
+    manifestName = moduleHash(module);
+  std::optional<solve::Manifest> given =
+      trustedManifest(manifestName, options, solvingOptions);
+  solve::Manifest written;
+  // The goals written to the manifest, by their outcomes, whose goal files
+  // are named once they are written (writeGoalFile).
+  std::vector<std::pair<size_t, std::string>> manifestGoals;
+  if (writeManifest) {
+    written.compiler = options.compilerHash;
+    written.solver = solvingOptions.signature;
+    written.options = manifestOptions(options, solvingOptions);
+  }
   module.getContext()->loadDialect<mlir::smt::SMTDialect>();
   // The encoding has no records: each record value becomes its fields.
   (void)transforms::scalarizeRecords(module);
@@ -9914,6 +10014,26 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   // they were listed, does what the encoding used to do inline: the
   // outcomes' axioms and premises, --dump-smt and the vacuity list. So
   // the output is the same whatever the number of threads.
+  // The proof of a goal that the trusted manifest names and a trusted
+  // verdict proves, if there is one. A goal the manifest does not list,
+  // or lists with a fallback query but no fallback axioms, is encoded.
+  auto signedProof = [&](mlir::func::FuncOp fn, size_t goal, unsigned width,
+                         const Outcome &out) -> std::optional<solve::Verdict> {
+    if (!given)
+      return std::nullopt;
+    auto e = given->goals.find(manifestKey(fn, goal, width, out));
+    if (e == given->goals.end())
+      return std::nullopt;
+    std::optional<solve::Verdict> v =
+        solve::trustedVerdict(options.proofsDir, e->second.goal,
+                              solvingOptions.signature, options.trustedKeys);
+    if (!v || !v->proved || (v->fallback && !e->second.fallbackAxioms))
+      return std::nullopt;
+    return v;
+  };
+  // What the manifest records of each encoded goal: what the report reads
+  // from its queries. Its goal file is named once it is written.
+  std::map<size_t, solve::Manifest::Entry> manifestEntries;
   auto encodePending = [&]() {
     if (pending.empty())
       return;
@@ -9931,6 +10051,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       out.premises = job.query.assumes;
       for (const std::string &c : job.query.contracts)
         out.premises.push_back("contract " + c);
+      if (writeManifest) {
+        solve::Manifest::Entry &e = manifestEntries[job.outcome];
+        e.axioms = out.axioms;
+        e.premises = out.premises;
+        if (job.fallback)
+          e.fallbackAxioms = job.fallback->axioms;
+      }
       if (options.dumpSmt && job.witness)
         llvm::errs() << "; " << out.where << ": " << out.claim
                      << " (in the model '" << job.witnessModel << "')\n"
@@ -10394,6 +10521,26 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         ++st.intervals;
         out.status = Status::Proved;
         out.method = "intervals";
+      } else if (std::optional<solve::Verdict> v =
+                     signedProof(fn, i, width, out)) {
+        // Proved by a builder-signed verdict for the goal file the signed
+        // manifest names: neither encoded nor solved (ADR 0115).
+        ++st.signedVerdicts;
+        out.status = Status::Proved;
+        out.method = v->method;
+        out.cost = v->cost;
+        out.clauses = v->clauses;
+        out.axiomsUsed = std::move(v->axiomsUsed);
+        const solve::Manifest::Entry &e =
+            given->goals.at(manifestKey(fn, i, width, out));
+        out.axioms = e.axioms;
+        out.premises = e.premises;
+        if (v->fallback) {
+          out.fallback = true;
+          out.axioms = *e.fallbackAxioms;
+        }
+        if (fn->hasAttr(PiaDialect::getSpecAttrName()))
+          specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
       } else {
         // The goal's queries are encoded later, with the other goals',
         // on --jobs threads (encodePending). Only what needs this walk's
@@ -10423,6 +10570,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         job.strategy = strategyOf(fn);
         jobs.push_back(std::move(job));
         pending.push_back(p);
+        if (writeManifest)
+          manifestGoals.push_back(
+              {outcomes.size(), manifestKey(fn, i, width, out)});
         if (fn->hasAttr(PiaDialect::getSpecAttrName()))
           specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
       }
@@ -10444,6 +10594,26 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   encodePending();
   st.threads = std::max(threads, solveAll(jobs, outcomes, options, st));
   askGuarded();
+  if (writeManifest) {
+    for (auto &[o, key] : manifestGoals) {
+      auto e = manifestEntries.find(o);
+      if (e == manifestEntries.end() || outcomes[o].goalFile.empty())
+        continue;
+      e->second.goal = outcomes[o].goalFile;
+      written.goals.emplace(key, std::move(e->second));
+    }
+    std::string text = solve::writeManifest(written);
+    if (options.manifestKey) {
+      std::optional<std::string> sealed =
+          sign::seal(solve::kManifestKind, text, *options.manifestKey);
+      text = sealed ? std::move(*sealed) : std::string();
+    }
+    llvm::SmallString<256> path(options.goalsDir);
+    llvm::sys::path::append(path, manifestName + ".manifest");
+    if (text.empty() || !writeAtomically(std::string(path), text))
+      llvm::errs() << "piac: the manifest " << path
+                   << " could not be written\n";
+  }
   // Batches are solved as goals are encoded, so encoding is the time
   // spent outside solveAll, which counts its own (#1198).
   st.encodeMs = std::max(0.0, msSince(start) - st.solveMs);

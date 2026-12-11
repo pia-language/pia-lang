@@ -22,9 +22,16 @@ stat() { # the value of verify-stats key $2 in file $1
 id=$(sed -n 's/^id //p' "$(dirname "$secret")/test-builder.pub")
 # --verify-stats tracks axioms, which is part of the goal, so the goals are
 # emitted with the flags the --proofs runs below use.
-"$piac" --emit=goals --verify-stats -o "$work/goals" "$file" >/dev/null 2>&1 ||
+# --emit=goals --signer also seals the module's manifest with the key; told
+# to sign without it, piac fails.
+if "$piac" --emit=goals --signer="$id" -o "$work/nokey" "$file" >/dev/null 2>&1; then
+  fail "piac --emit=goals --signer ran without the key"
+fi
+PIA_BUILDER_KEY=$(cat "$secret") "$piac" --emit=goals --signer="$id" \
+  --verify-stats -o "$work/goals" "$file" >/dev/null 2>&1 ||
   fail "piac --emit=goals failed"
-goals=$(ls "$work/goals" | grep -c '\.goal$')
+ls "$work/goals" | grep -q '\.manifest$' || fail "no manifest"
+goals=$(ls "$work/goals" | grep -c '\.goal$' || true)
 [ "$goals" -gt 0 ] || fail "no goal files"
 # What piac reports solving every goal itself: --proofs must not change it.
 "$piac" --verify --verify-stats "$file" 2>/dev/null | grep -v '^verify-stats' |
@@ -65,6 +72,34 @@ if [ $# -ge 2 ]; then
   run moved "$piac" "$work/moved"
   [ "$(stat "$work/moved.out" signed)" = 0 ] || fail "took moved verdicts"
 fi
+
+# With the signed manifest, a goal with a signed proof is not even encoded:
+# --dump-smt prints only the queries of the goals piac encoded.
+encoded() { # encoded <name> <piac> <goals dir>
+  "$2" --verify --verify-stats --dump-smt --goals="$3" --proofs="$work/signed" \
+    "$file" >"$work/$1.dump" 2>&1 || true
+  grep -c "^; $file" "$work/$1.dump" || true
+}
+all=$(encoded none "$piac" "$work/empty")
+[ "$all" -gt "$proved" ] || fail "$all goals encoded without a manifest"
+[ "$(encoded manifest "$piac" "$work/goals")" = $((all - proved)) ] ||
+  fail "$(encoded manifest "$piac" "$work/goals") of $all goals encoded with the signed manifest, not $((all - proved))"
+[ "$(grep -v '^verify-stats' "$work/manifest.dump" | grep -v '^;' | grep -v '^(' | tail -1)" = "$(cat "$work/expected")" ] ||
+  fail "piac --goals reports $(tail -1 "$work/manifest.dump")"
+# A manifest unsigned, signed by another key, or changed after it was
+# signed is not read.
+"$piac" --emit=goals --verify-stats -o "$work/unsigned-goals" "$file" >/dev/null 2>&1 || true
+PIA_BUILDER_KEY=$(cat "$work/other.secret") "$piac" --emit=goals \
+  --signer="$other" --verify-stats -o "$work/other-goals" "$file" >/dev/null 2>&1 || true
+mkdir -p "$work/changed-goals"
+for m in "$work"/goals/*.manifest; do
+  sed 's/^goal \(.\)/goal 0\1/' "$m" >"$work/changed-goals/$(basename "$m")"
+done
+for dir in unsigned-goals other-goals changed-goals; do
+  [ "$(encoded "$dir" "$piac" "$work/$dir")" = "$all" ] || fail "read the $dir manifest"
+done
+[ "$(encoded plain-goals "$plain_piac" "$work/goals")" = "$all" ] ||
+  fail "piac read a manifest sealed by the test key"
 
 # piac trusts only the builders' keys, so it ignores the test key's seals.
 run plain "$plain_piac" "$work/signed"
