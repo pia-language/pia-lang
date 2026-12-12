@@ -23,7 +23,7 @@
    and a write keeps the directory's books, which `owned_kept` turns into
    `owned`.
 // IFACE: let spec linked : (t : type) -> (r : region) -> (g : rows t r) -> bool @opaque
-// IFACE: let put : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (e : usize) -> (x : t) -> unit
+// IFACE: let put : (t : type) -> (r : region) -> (@keeps g : inout mutable rows t r) -> (e : usize) -> (x : t) -> unit
 // IFACE-SAME: ensures coupled g && same_books (old g) g
 // IFACE: let lemma owned_kept : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> (m : a) -> unit
 // IFACE-SAME: requires owned g0 m && same_books g0 g

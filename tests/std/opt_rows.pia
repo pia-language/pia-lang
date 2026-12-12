@@ -24,6 +24,6 @@
    there.
 // IFACE: let get : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (e : usize) -> t
 // IFACE-SAME: requires coupled o && some o && present o (e / 512)
-// IFACE: let put : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (e : usize) -> (x : t) -> unit
+// IFACE: let put : (t : type) -> (r : region) -> (@keeps o : inout mutable orows t r) -> (e : usize) -> (x : t) -> unit
 // IFACE-SAME: ensures coupled o && same_books (old o) o
 *)
