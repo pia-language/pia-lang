@@ -1,0 +1,57 @@
+(* Pia.Mem.HashKeyed (ADR 0114, section 3): a dense hash map searched and
+   inserted into by a borrowed form of its keys. insert_by makes a key
+   from w only on a miss, so inserting the same w twice adds it once.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Keyed.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashKeyed.pia
+// RUN: FileCheck --check-prefix=LIB %s < %S/../../lib/Pia/Mem/hash_keyed.goals
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+
+(* The module's own goals.
+// LIB-NOT: failed
+// LIB: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+
+(* CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Hash.Hash
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
+import Pia.Mem.HashMap.HashMaps
+import Pia.Mem.Keyed.Keys
+import Pia.Mem.HashKeyed.ByKey
+
+(* The same word twice: the first insert may add it, the second finds it,
+   adds nothing and makes no key. *)
+let twice (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (b : type where Pia.Mem.Keyed.Keyed k b) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r && Pia.Mem.Keyed.Make ga k b r) (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) (w : b) (y : v) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.HashMap.valid m && holding y = false
+  ensures Pia.Mem.HashMap.valid m
+  ensures (match result with | Ok again -> again = false | Err _ -> true)
+= let first = Pia.Mem.HashKeyed.insert_by m w y? in
+  let second = Pia.Mem.HashKeyed.insert_by m w y? in
+  match second with
+  | (_, again) -> Ok again
