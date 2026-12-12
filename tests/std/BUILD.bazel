@@ -293,7 +293,11 @@ lit_tests(
     # callee, which halved them (21 s and 17 s alone). gif_lzw.pia,
     # inflate.pia, json_write.pia, safetensors.pia and tokenizer.pia left
     # when they began reading their modules' goal reports (#507).
+    # btree_map_edges.pia proves every BtreeMap instance through the
+    # segmented node stores since #1217: 3,510 goals, 384 s at --jobs=3 on
+    # Linux (195 s before), past 300 s on the macOS runner (#1386).
     sizes = {
+        "btree_map_edges.pia": "large",
         "json_derive_array.pia": "large",
         "json_derive_variant.pia": "large",
         "json_shape_derive.pia": "large",
