@@ -16,8 +16,31 @@
    the view is lent from the container, which cannot be written while the
    view is used. Each adaptor holds the view it adapts and its function,
    a lambda's closure, whose type is the lambda's own (ADR 0044), so the
-   expanded loop calls it with no indirect call. *)
-module Pia.Range : Views
+   expanded loop calls it with no indirect call; `take n` and `drop n`
+   hold their count, and `enumerate` nothing. Their state while walking,
+   a count or whether to go on, lives in the loop, not the view.
+
+   The `View v e` concept (interface `Laws`) gives a view a meaning of its
+   own, apart from the loop it expands into (ADR 0105, section 5, step 3:
+   the View concept and laws). A view is its own cursor: `more`, `item`
+   and `step`, which walks a mutable copy, and a measure `left`. Its model
+   is `rest`, the entries it has left to give, written as `rest_len x`
+   and `rest_at x i`, and each adaptor record meets View over any inner
+   View with its law proved here once:
+
+     filter p v       rest = keep p (rest v)         kept, pick
+     map g v          rest = each g (rest v)         each
+     take n v         rest = prefix n (rest v)       prefix_len
+     drop n v         rest = suffix n (rest v)       suffix_len, suffix_at
+     take_while p v   the longest prefix p keeps     lead
+
+   `range_view c k` meets View over any container that meets `Walk`, the
+   walk protocol over a key range with the range's model. The consumers
+   `count_view`, `every_view` and `any_view` are proved once over View:
+   `count_view x = rest_len x`. They are what a box of a View will call;
+   a pipeline written in place is still the inlined loop. `enumerate_view`
+   holds no index, so it is not a View yet. *)
+module Pia.Range : Views, Laws
 
 interface Views = sig
   (** A closed key range of a container, `m.[lo .. hi]`, held by loan. *)
@@ -26,8 +49,550 @@ interface Views = sig
   let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
   (** `v |> map func`: `func` of each entry of `inner`. *)
   let map_view = let (v : type) (g : type) => type { inner : v; func : g }
+  (** `v |> take n`: the first `n` entries of `inner`. *)
+  let take_view = let (v : type) => type { inner : v; n : usize }
+  (** `v |> drop n`: the entries of `inner` after its first `n`. *)
+  let drop_view = let (v : type) => type { inner : v; n : usize }
+  (** `v |> take_while pred`: the entries of `inner` before the first that
+      `pred` rejects. *)
+  let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+  (** `v |> enumerate`: each entry of `inner` with its position, `(i, e)`. *)
+  let enumerate_view = let (v : type) => type { inner : v }
+end
+
+interface Laws = sig
+  (** The records of interface Views, which the instances below take. *)
+  let range_view = let (c : type) (k : type) => type { src : borrowed c; lo : k; hi : k }
+  let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
+  let map_view = let (v : type) (g : type) => type { inner : v; func : g }
+  let take_view = let (v : type) => type { inner : v; n : usize }
+  let drop_view = let (v : type) => type { inner : v; n : usize }
+  let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+  (** `View v e`: a view of entries e that is its own cursor, with its model `rest`. *)
+  let meta View : concept
+  (** `Walk c k u e`: c walked over a key range by the walk protocol, with the range's model. *)
+  let meta Walk : concept
+  (** b is a after d steps: its rest is a's without the first d entries. *)
+  let spec shifted : (v : type) -> (e : type where View v e) -> (a : v) -> (b : v) -> (d : usize) -> bool
+  (** prefix n (rest x), suffix n (rest x) and each g (rest x), as lengths and entries. *)
+  let spec prefix_len : (v : type) -> (e : type where View v e) -> (n : usize) -> (x : v) -> usize
+  let spec suffix_len : (v : type) -> (e : type where View v e) -> (n : usize) -> (x : v) -> usize
+  let spec suffix_at : (v : type) -> (e : type where View v e) -> (n : usize) -> (x : v) -> (i : usize) -> e
+  let spec each : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (func : g) -> (x : v) -> (i : usize) -> r
+  (** keep p (rest x) from entry i on: how many entries p keeps (`kept`), and how far past i its entry j is (`pick`); opaque, unfolded by `kept_at` and `pick_at`. *)
+  let spec kept : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (x : v) -> (i : usize) -> usize
+  let lemma kept_at : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (x : v) -> (i : usize) -> unit
+  let spec pick : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (x : v) -> (j : usize) -> (i : usize) -> usize
+  let lemma pick_at : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (x : v) -> (j : usize) -> (i : usize) -> unit
+  (** The longest prefix of rest x from entry i on whose entries p keeps: its length; opaque, unfolded by `lead_at`. *)
+  let spec lead : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (x : v) -> (i : usize) -> usize
+  let lemma lead_at : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (x : v) -> (i : usize) -> unit
+  (** A shift leaves lead, kept and pick as they were; entries p rejects add nothing to kept; pick's entries are rest's. *)
+  let lemma lead_shift : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (a : v) -> (b : v) -> (d : usize) -> (i : usize) -> unit
+  let lemma kept_shift : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (a : v) -> (b : v) -> (d : usize) -> (i : usize) -> unit
+  let lemma pick_shift : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (a : v) -> (b : v) -> (d : usize) -> (j : usize) -> (i : usize) -> unit
+  let lemma kept_skip : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (x : v) -> (i : usize) -> (k : usize) -> unit
+  let lemma pick_skip : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (x : v) -> (j : usize) -> (i : usize) -> (k : usize) -> unit
+  let lemma pick_within : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (x : v) -> (j : usize) -> (i : usize) -> unit
+  (** map g v: rest = each g (rest v). *)
+  let spec rest_len : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> usize
+  let spec rest_at : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> (i : usize) -> r
+  let spec left : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> usize
+  let more : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> bool
+  let item : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> r
+  let step : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : inout mutable map_view v g) -> unit
+  (** take n v: rest = prefix n (rest v); n counts down. *)
+  let spec rest_len : (v : type) -> (e : type where View v e) -> (x : take_view v) -> usize
+  let spec rest_at : (v : type) -> (e : type where View v e) -> (x : take_view v) -> (i : usize) -> e
+  let spec left : (v : type) -> (e : type where View v e) -> (x : take_view v) -> usize
+  let more : (v : type) -> (e : type where View v e) -> (x : take_view v) -> bool
+  let item : (v : type) -> (e : type where View v e) -> (x : take_view v) -> e
+  let step : (v : type) -> (e : type where View v e) -> (x : inout mutable take_view v) -> unit
+  (** drop n v: rest = suffix n (rest v). *)
+  let spec rest_len : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> usize
+  let spec rest_at : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> (i : usize) -> e
+  let spec left : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> usize
+  (** The drop's inner view past its first n entries. *)
+  let skipped : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> v
+  let more : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> bool
+  let item : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> e
+  let step : (v : type) -> (e : type where View v e) -> (x : inout mutable drop_view v) -> unit
+  (** take_while p v: rest = the longest prefix of rest v whose entries p keeps. *)
+  let spec rest_len : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> usize
+  let spec rest_at : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> (i : usize) -> e
+  let spec left : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> usize
+  let more : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> bool
+  let item : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> e
+  let step : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : inout mutable take_while_view v f) -> unit
+  (** filter p v: rest = keep p (rest v). *)
+  let spec rest_len : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> usize
+  let spec rest_at : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> (j : usize) -> e
+  let spec left : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> usize
+  (** The filter's inner view past the entries p rejects. *)
+  let seek : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> v
+  let more : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> bool
+  let item : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> e
+  (** A filter's step: keep's entry j is the one that was j + 1. *)
+  let spec moved_on : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (a : v) -> (y : v) -> (j : usize) -> bool
+  let lemma moved_on_at : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (a : v) -> (y : v) -> (k : usize) -> (j : usize) -> unit
+  let lemma picked : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (a : v) -> (y : v) -> (k : usize) -> (n : usize) -> unit
+  let lemma stepped : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (a : v) -> (y0 : v) -> (y1 : v) -> unit
+  let step : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : inout mutable filter_view v f) -> unit
+  (** Consumers proved once over any View: `count_view x = rest_len x`, `every_view q x` and `any_view q x` over rest x. *)
+  let count_view : (v : type) -> (e : type where View v e) -> (x : v) -> usize
+  let every_view : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (q : f) -> (x : v) -> bool
+  let any_view : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (q : f) -> (x : v) -> bool
+  (** m.[lo .. hi] over a Walk: rest = the range's entries; a step moves lo on with `after`. *)
+  let spec rest_len : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> usize
+  let spec rest_at : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> (i : usize) -> e
+  let spec left : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> usize
+  let more : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> bool
+  let item : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> e
+  let step : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : inout mutable range_view c k) -> unit
 end
 
 let range_view = let (c : type) (k : type) => type { src : borrowed c; lo : k; hi : k }
 let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
 let map_view = let (v : type) (g : type) => type { inner : v; func : g }
+let take_view = let (v : type) => type { inner : v; n : usize }
+let drop_view = let (v : type) => type { inner : v; n : usize }
+let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+let enumerate_view = let (v : type) => type { inner : v }
+
+(* A view is its own cursor. Its model is what it has left to give,
+   `rest`, a finite sequence written as its length and its entries:
+   `rest_len x` is `len (rest x)` and `rest_at x i` is `(rest x).[i]`.
+   Pia has no sequence type; a spec function returning a slice is not
+   one either, since each call of a requirement that returns a slice is
+   a fresh one, so two calls of `rest x` need not agree. *)
+let meta View (v : type) (e : type) : concept = sig
+  let more : (x : v) -> bool
+  let item : (x : v) -> e
+    requires more x
+  let step : (x : inout mutable v) -> unit
+    requires more x
+    ensures rest_len x = old (rest_len x) - 1
+    ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+  let left : (x : v) -> usize
+  let rest_len : (x : v) -> usize
+  let rest_at : (x : v) -> (i : usize) -> e
+  let lemma more_rest (x : v) ensures more x = (rest_len x > 0)
+  let lemma item_head (x : v) requires more x ensures item x = rest_at x 0
+  let lemma left_rest (x : v) ensures left x = rest_len x
+end
+
+(* --- The model's helpers. --- *)
+
+(* b is a after d steps: its rest is a's without the first d entries. *)
+let spec shifted (v : type) (e : type where View v e) (a : v) (b : v) (d : usize) : bool =
+  d <= rest_len a && rest_len b = rest_len a - d &&
+  (forall (i in 0 .. rest_len b). rest_at b i = rest_at a (i + d))
+
+(* prefix n s: the first n entries, or all of them. *)
+let spec prefix_len (v : type) (e : type where View v e) (n : usize) (x : v) : usize =
+  if n < rest_len x then n else rest_len x
+
+(* suffix n s: the entries after the first n. *)
+let spec suffix_len (v : type) (e : type where View v e) (n : usize) (x : v) : usize =
+  rest_len x - prefix_len n x
+
+let spec suffix_at (v : type) (e : type where View v e) (n : usize) (x : v) (i : usize) : e =
+  if i < suffix_len n x then rest_at x (n + i) else rest_at x i
+
+(* each g s: g of each entry. *)
+let spec each (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (func : g) (x : v) (i : usize) : r =
+  func (rest_at x i)
+
+(* keep p s, counted from entry i on: how many entries p keeps. Opaque, so
+   a goal unfolds it one entry at a time, through kept_at. *)
+let spec kept (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (x : v) (i : usize) : usize @opaque
+  requires i <= rest_len x
+  ensures result <= rest_len x - i
+  decreases rest_len x - i
+= if i >= rest_len x then 0 else (if p (rest_at x i) then 1 else 0) + kept p x (i + 1)
+
+let lemma kept_at (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (x : v) (i : usize) : unit
+  requires i <= rest_len x
+  ensures kept p x i = (if i >= rest_len x then 0 else (if p (rest_at x i) then 1 else 0) + kept p x (i + 1))
+  with kept
+= ()
+
+(* keep p s's entry j, counted from entry i on: how far past i it is. *)
+let spec pick (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (x : v) (j : usize) (i : usize) : usize @opaque
+  requires i <= rest_len x
+  ensures result <= rest_len x - i
+  decreases rest_len x - i
+= if i >= rest_len x then 0
+  else if p (rest_at x i) then (if j = 0 then 0 else 1 + pick p x (j - 1) (i + 1))
+  else 1 + pick p x j (i + 1)
+
+let lemma pick_at (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (x : v) (j : usize) (i : usize) : unit
+  requires i <= rest_len x
+  ensures pick p x j i = (if i >= rest_len x then 0
+                          else if p (rest_at x i) then (if j = 0 then 0 else 1 + pick p x (j - 1) (i + 1))
+                          else 1 + pick p x j (i + 1))
+  with pick
+= ()
+
+(* The longest prefix of s whose entries p keeps, from entry i on: how
+   long it is. *)
+let spec lead (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (x : v) (i : usize) : usize @opaque
+  requires i <= rest_len x
+  ensures result <= rest_len x - i
+  decreases rest_len x - i
+= if i >= rest_len x then 0 else if p (rest_at x i) then 1 + lead p x (i + 1) else 0
+
+let lemma lead_at (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (x : v) (i : usize) : unit
+  requires i <= rest_len x
+  ensures lead p x i = (if i >= rest_len x then 0 else if p (rest_at x i) then 1 + lead p x (i + 1) else 0)
+  with lead
+= ()
+
+(* A shift by d leaves lead, kept and pick from each entry as they were. *)
+let lemma lead_shift (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (a : v) (b : v) (d : usize) (i : usize) : unit
+  requires shifted a b d && i <= rest_len b
+  ensures lead p b i = lead p a (i + d)
+  decreases rest_len b - i
+= lead_at p b i;
+  lead_at p a (i + d);
+  if i >= rest_len b then () else lead_shift p a b d (i + 1)
+
+let lemma kept_shift (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (a : v) (b : v) (d : usize) (i : usize) : unit
+  requires shifted a b d && i <= rest_len b
+  ensures kept p b i = kept p a (i + d)
+  decreases rest_len b - i
+= kept_at p b i;
+  kept_at p a (i + d);
+  if i >= rest_len b then () else kept_shift p a b d (i + 1)
+
+let lemma pick_shift (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (a : v) (b : v) (d : usize) (j : usize) (i : usize) : unit
+  requires shifted a b d && i <= rest_len b
+  ensures pick p b j i = pick p a j (i + d)
+  decreases rest_len b - i
+= pick_at p b j i;
+  pick_at p a j (i + d);
+  if i >= rest_len b then ()
+  else if p (rest_at b i) then (if j = 0 then () else pick_shift p a b d (j - 1) (i + 1))
+  else pick_shift p a b d j (i + 1)
+
+(* Entries p rejects, from i up to k, add nothing to kept and only their
+   number to pick. *)
+let lemma kept_skip (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (x : v) (i : usize) (k : usize) : unit
+  requires i <= k && k <= rest_len x
+  requires forall (m in i .. k). p (rest_at x m) = false
+  ensures kept p x i = kept p x k
+  decreases k - i
+= kept_at p x i;
+  if i = k then () else kept_skip p x (i + 1) k
+
+let lemma pick_skip (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (x : v) (j : usize) (i : usize) (k : usize) : unit
+  requires i <= k && k <= rest_len x
+  requires forall (m in i .. k). p (rest_at x m) = false
+  ensures i + pick p x j i = k + pick p x j k
+  decreases k - i
+= pick_at p x j i;
+  if i = k then () else pick_skip p x j (i + 1) k
+
+(* keep p s's entry j is one of s's while j is below how many p keeps. *)
+let lemma pick_within (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (x : v) (j : usize) (i : usize) : unit
+  requires i <= rest_len x && j < kept p x i
+  ensures i + pick p x j i < rest_len x
+  decreases rest_len x - i
+= pick_at p x j i;
+  kept_at p x i;
+  if i >= rest_len x then ()
+  else if p (rest_at x i) then (if j = 0 then () else pick_within p x (j - 1) (i + 1))
+  else pick_within p x j (i + 1)
+(* map g v: rest = each g (rest v). *)
+let spec rest_len (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) : usize = rest_len x.inner
+let spec rest_at (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) (i : usize) : r = each x.func x.inner i
+let spec left (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) : usize = rest_len x.inner
+let more (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) : bool
+  ensures result = (rest_len x > 0)
+= more x.inner
+let item (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) : r
+  requires more x
+  ensures result = rest_at x 0
+= x.func (item x.inner)
+let step (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : inout mutable map_view v g) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= step x.inner
+
+(* take n v: rest = prefix n (rest v). n counts down as it walks. *)
+let spec rest_len (v : type) (e : type where View v e) (x : take_view v) : usize = prefix_len x.n x.inner
+let spec rest_at (v : type) (e : type where View v e) (x : take_view v) (i : usize) : e = rest_at x.inner i
+let spec left (v : type) (e : type where View v e) (x : take_view v) : usize = prefix_len x.n x.inner
+let more (v : type) (e : type where View v e) (x : take_view v) : bool
+  ensures result = (rest_len x > 0)
+= x.n > 0 && more x.inner
+let item (v : type) (e : type where View v e) (x : take_view v) : e
+  requires more x
+  ensures result = rest_at x 0
+= item x.inner
+let step (v : type) (e : type where View v e) (x : inout mutable take_view v) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= step x.inner;
+  x.n <- x.n - 1
+
+(* drop n v: rest = suffix n (rest v). The first walk skips n and sets n
+   to 0. *)
+let spec rest_len (v : type) (e : type where View v e) (x : drop_view v) : usize = suffix_len x.n x.inner
+let spec rest_at (v : type) (e : type where View v e) (x : drop_view v) (i : usize) : e = suffix_at x.n x.inner i
+let spec left (v : type) (e : type where View v e) (x : drop_view v) : usize = suffix_len x.n x.inner
+
+(* inner after skipping min n (rest_len inner) entries. *)
+let skipped (v : type) (e : type where View v e) (x : drop_view v) : v
+  ensures shifted x.inner result (prefix_len x.n x.inner)
+= let y : mutable = x.inner in
+  let k : mutable usize = 0 in
+  while k < x.n && more y
+    invariant k <= x.n && shifted x.inner y k
+    decreases left y
+  do
+    step y;
+    k <- k + 1
+  done;
+  y
+
+let more (v : type) (e : type where View v e) (x : drop_view v) : bool
+  ensures result = (rest_len x > 0)
+= more (skipped x)
+let item (v : type) (e : type where View v e) (x : drop_view v) : e
+  requires more x
+  ensures result = rest_at x 0
+= item (skipped x)
+let step (v : type) (e : type where View v e) (x : inout mutable drop_view v) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= let y : mutable = skipped x in
+  step y;
+  x.inner <- y;
+  x.n <- 0
+
+(* take_while p v: rest = the longest prefix of rest v whose entries p
+   keeps. *)
+let spec rest_len (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) : usize = lead x.pred x.inner 0
+let spec rest_at (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) (i : usize) : e = rest_at x.inner i
+let spec left (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) : usize = lead x.pred x.inner 0
+let more (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) : bool
+  ensures result = (rest_len x > 0)
+= lead_at x.pred x.inner 0;
+  more x.inner && x.pred (item x.inner)
+let item (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) : e
+  requires more x
+  ensures result = rest_at x 0
+= item x.inner
+let step (v : type) (e : type where View v e) (f : type where Function f e bool) (x : inout mutable take_while_view v f) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= let y0 = x.inner in
+  lead_at x.pred y0 0;
+  step x.inner;
+  lead_shift x.pred y0 x.inner 1 0
+
+(* filter p v: rest = keep p (rest v). *)
+let spec rest_len (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) : usize = kept x.pred x.inner 0
+let spec rest_at (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) (j : usize) : e = rest_at x.inner (pick x.pred x.inner j 0)
+let spec left (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) : usize = kept x.pred x.inner 0
+
+(* inner past the entries p rejects, up to the first it keeps or the
+   end. *)
+let seek (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) : v
+  ensures rest_len result <= rest_len x.inner
+  ensures shifted x.inner result (rest_len x.inner - rest_len result)
+  ensures forall (m in 0 .. rest_len x.inner - rest_len result). x.pred (rest_at x.inner m) = false
+  ensures more result ==> x.pred (rest_at result 0)
+= let y : mutable = x.inner in
+  let k : mutable usize = 0 in
+  while more y && x.pred (item y) = false
+    invariant shifted x.inner y k
+    invariant forall (m in 0 .. k). x.pred (rest_at x.inner m) = false
+    decreases left y
+  do
+    step y;
+    k <- k + 1
+  done;
+  y
+
+let more (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) : bool
+  ensures result = (rest_len x > 0)
+= let y = seek x in
+  kept_skip x.pred x.inner 0 (rest_len x.inner - rest_len y);
+  kept_shift x.pred x.inner y (rest_len x.inner - rest_len y) 0;
+  kept_at x.pred y 0;
+  more y
+let item (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) : e
+  requires more x
+  ensures result = rest_at x 0
+= let y = seek x in
+  kept_skip x.pred x.inner 0 (rest_len x.inner - rest_len y);
+  kept_shift x.pred x.inner y (rest_len x.inner - rest_len y) 0;
+  pick_skip x.pred x.inner 0 0 (rest_len x.inner - rest_len y);
+  pick_at x.pred x.inner 0 (rest_len x.inner - rest_len y);
+  item y
+(* After a filter's step, keep's entry j of y is entry j + 1 of a's. *)
+let spec moved_on (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (a : v) (y : v) (j : usize) : bool @opaque =
+  j < rest_len y && j + 1 < rest_len a &&
+  rest_at y (pick p y j 0) = rest_at a (pick p a (j + 1) 0)
+
+(* y is a past the k entries p rejects and the one it keeps. *)
+let lemma moved_on_at (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (a : v) (y : v) (k : usize) (j : usize) : unit
+  requires k < rest_len a && shifted a y (k + 1) && p (rest_at a k)
+  requires forall (m in 0 .. k). p (rest_at a m) = false
+  requires j < kept p y 0
+  ensures moved_on p a y j
+  with moved_on
+= pick_shift p a y (k + 1) j 0;
+  pick_within p y j 0;
+  pick_skip p a (j + 1) 0 k;
+  pick_at p a (j + 1) k;
+  assert (pick p y j 0 = pick p a j (k + 1));
+  assert (pick p a (j + 1) 0 = pick p y j 0 + (k + 1));
+  assert (rest_at y (pick p y j 0) = rest_at a (pick p y j 0 + (k + 1)));
+  assert (rest_at y (pick p y j 0) = rest_at a (pick p a (j + 1) 0))
+
+let lemma picked (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (a : v) (y : v) (k : usize) (n : usize) : unit
+  requires k < rest_len a && shifted a y (k + 1) && p (rest_at a k)
+  requires forall (m in 0 .. k). p (rest_at a m) = false
+  requires n <= kept p y 0
+  ensures forall (j in 0 .. n). moved_on p a y j
+  decreases n
+= if n = 0 then () else (picked p a y k (n - 1); moved_on_at p a y k (n - 1))
+
+(* One step of a filter: y0 is a past the k entries p rejects, at one it
+   keeps, and y1 is y0 one step on. *)
+let lemma stepped (v : type) (e : type where View v e) (f : type where Function f e bool) (p : f) (a : v) (y0 : v) (y1 : v) : unit
+  requires rest_len y0 <= rest_len a && shifted a y0 (rest_len a - rest_len y0)
+  requires forall (m in 0 .. rest_len a - rest_len y0). p (rest_at a m) = false
+  requires rest_len y0 > 0 && p (rest_at y0 0)
+  requires shifted y0 y1 1
+  ensures kept p a 0 > 0 && kept p y1 0 = kept p a 0 - 1
+  ensures forall (j in 0 .. kept p y1 0). rest_at y1 (pick p y1 j 0) = rest_at a (pick p a (j + 1) 0)
+  with moved_on
+= let k = rest_len a - rest_len y0 in
+  kept_skip p a 0 k;
+  kept_shift p a y0 k 0;
+  kept_at p y0 0;
+  assert shifted a y1 (k + 1);
+  kept_shift p a y1 (k + 1) 0;
+  kept_at p a k;
+  picked p a y1 k (kept p y1 0)
+
+let step (v : type) (e : type where View v e) (f : type where Function f e bool) (x : inout mutable filter_view v f) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (j in 0 .. rest_len x). rest_at x j = old (rest_at x (j + 1))
+= let a = x.inner in
+  let p = x.pred in
+  let y0 = seek x in
+  kept_skip p a 0 (rest_len a - rest_len y0);
+  kept_shift p a y0 (rest_len a - rest_len y0) 0;
+  kept_at p y0 0;
+  let y : mutable = y0 in
+  step y;
+  stepped p a y0 y;
+  x.inner <- y
+
+(* --- Consumers, proved once over any View. --- *)
+
+(* count v = len (rest v). *)
+let count_view (v : type) (e : type where View v e) (x : v) : usize
+  ensures result = rest_len x
+= let y : mutable = x in
+  let n : mutable usize = 0 in
+  while more y
+    invariant n + rest_len y = rest_len x
+    decreases left y
+  do
+    step y;
+    n <- n + 1
+  done;
+  n
+
+(* every q v: q holds of each entry of rest v. *)
+let every_view (v : type) (e : type where View v e) (f : type where Function f e bool) (q : f) (x : v) : bool
+  ensures result = (forall (i in 0 .. rest_len x). q (rest_at x i))
+= let y : mutable = x in
+  let ok : mutable = true in
+  let k : mutable usize = 0 in
+  while ok && more y
+    invariant shifted x y k
+    invariant ok = (forall (i in 0 .. k). q (rest_at x i))
+    decreases left y
+  do
+    assert (item y = rest_at x k);
+    ok <- q (item y);
+    step y;
+    k <- k + 1
+  done;
+  ok
+
+(* any q v: q holds of some entry of rest v. *)
+let any_view (v : type) (e : type where View v e) (f : type where Function f e bool) (q : f) (x : v) : bool
+  ensures result = (exists (i in 0 .. rest_len x). q (rest_at x i))
+= let y : mutable = x in
+  let found : mutable = false in
+  let k : mutable usize = 0 in
+  while found = false && more y
+    invariant shifted x y k
+    invariant found = (exists (i in 0 .. k). q (rest_at x i))
+    decreases left y
+  do
+    assert (item y = rest_at x k);
+    found <- q (item y);
+    step y;
+    k <- k + 1
+  done;
+  found
+
+(* --- A key range of a container as a view. --- *)
+
+(* `Walk c k u e`: a container c walked over a key range by the walk
+   protocol (ADR 0105, section 2), `begin m lo hi`, `more m lo hi p` and
+   `item m lo hi p` with cursors of type u, with the range's model: its
+   entries, `span m lo hi` of them, `entry m lo hi i` each, and `after m
+   lo hi`, the low bound past the first, from which a range view walks on.
+   A container's own module meets it, found by its record's module. *)
+let meta Walk (c : type) (k : type) (u : type) (e : type) : concept = sig
+  let cursor : (m : c) -> (lo : k) -> (hi : k) -> (p : u) -> bool
+  let begin : (m : c) -> (lo : k) -> (hi : k) -> u
+    ensures cursor m lo hi result
+  let more : (m : c) -> (lo : k) -> (hi : k) -> (p : u) -> bool
+    requires cursor m lo hi p
+  let item : (m : c) -> (lo : k) -> (hi : k) -> (p : u) -> e
+    requires cursor m lo hi p && more m lo hi p
+  let span : (m : c) -> (lo : k) -> (hi : k) -> usize
+  let entry : (m : c) -> (lo : k) -> (hi : k) -> (i : usize) -> e
+  let after : (m : c) -> (lo : k) -> (hi : k) -> k
+    requires span m lo hi > 0
+    ensures span m result hi = span m lo hi - 1
+    ensures forall (i in 0 .. span m result hi). entry m result hi i = entry m lo hi (i + 1)
+  let lemma begun (m : c) (lo : k) (hi : k)
+    ensures more m lo hi (begin m lo hi) = (span m lo hi > 0)
+  let lemma begun_item (m : c) (lo : k) (hi : k)
+    requires span m lo hi > 0
+    ensures item m lo hi (begin m lo hi) = entry m lo hi 0
+end
+
+(* m.[lo .. hi]: rest = the range's entries. Walking moves lo on. *)
+let spec rest_len (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) : usize = span x.src x.lo x.hi
+let spec rest_at (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) (i : usize) : e = entry x.src x.lo x.hi i
+let spec left (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) : usize = span x.src x.lo x.hi
+let more (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) : bool
+  ensures result = (rest_len x > 0)
+= more x.src x.lo x.hi (begin x.src x.lo x.hi)
+let item (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) : e
+  requires more x
+  ensures result = rest_at x 0
+= item x.src x.lo x.hi (begin x.src x.lo x.hi)
+let step (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : inout mutable range_view c k) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= x.lo <- after x.src x.lo x.hi

@@ -1,7 +1,13 @@
 (* What a view that escapes refuses (ADR 0105, section 5): its container
    is lent to it, so it cannot be assigned or passed `inout` while the
-   view is used later; a filter's function gives a bool; and a pipeline
-   used as a value needs Pia.Range's views (range_view_import_errors.pia).
+   view is used later; a filter's function gives a bool; a result written
+   `: borrowed(m) view` builds a view and says what it is lent from; and a
+   pipeline used as a value needs Pia.Range's views
+   (range_view_import_errors.pia). Of the adaptors that keep state
+   (range_adaptors.pia), take_while's function gives a bool, take's and
+   drop's count is a usize, `extend` takes none of them, and `first`
+   needs Pia.Core.Option. A generic view parameter's stages are
+   in view_generic_errors.pia, exports in view_result_export_errors.pia.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
 // RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 *)
@@ -40,3 +46,37 @@ let inout_lender (b : inout mutable bag) : usize
 let not_bool (b : bag) : usize
 = let v = b.[0 .. 8] |> filter (let (y) : u8 => y + 1) in
   0
+
+(* A result written `: borrowed(m) view` is the view its body builds
+   (view_results.pia), and says what it is lent from.
+// CHECK: range_view_errors.pia:[[@LINE+3]]:3: error: 'not_view' returns a view, but its body gives int{0..8}; a view is a key range 'm.[lo .. hi]', or filter and map stages over one or over a view
+*)
+let not_view (b : bag) : borrowed(b) view
+= b.n
+
+(* CHECK: range_view_errors.pia:[[@LINE+2]]:22: error: a view is lent from its container, so its result says from which parameter, as in ': borrowed(m) view'
+*)
+let unlent (b : bag) : view
+= b.[0 .. 8]
+
+(* CHECK: range_view_errors.pia:[[@LINE+3]]:37: error: a take_while's function gives a bool, not u8
+*)
+let not_bool_while (b : bag) : usize
+= let v = b.[0 .. 8] |> take_while (let (y) : u8 => y + 1) in
+  0
+
+(* CHECK: range_view_errors.pia:[[@LINE+3]]:22: error: expected usize, found bool
+*)
+let not_count (b : bag) : usize
+= b.[0 .. 8] |> take true |> count
+
+(* CHECK: range_view_errors.pia:[[@LINE+3]]:3: error: extending a set or map from a view takes filter stages only, not take
+*)
+let into (b : bag) (s : bag) : unit
+= extend s (b.[0 .. 8] |> take 2)
+
+(* CHECK: range_view_errors.pia:[[@LINE+3]]:20: error: 'first' gives a Pia.Core.Option.option: import Pia.Core.Option.Optional
+*)
+let no_option (b : bag) : u8
+= match b.[0 .. 8] |> first with
+  | _ -> 0

@@ -1,0 +1,147 @@
+(* The adaptors that keep state, `take n`, `drop n`, `take_while p` and
+   `enumerate`, and the consumer `first` (ADR 0105, section 5). In place,
+   each is inlined into the walk's loop with its state in a hidden local
+   the loop carries: take's and drop's counts, which stay at most n;
+   take_while's flag; enumerate's index, which goes up after the cursor
+   moves on and so stays below the walk's measure at its start. take and
+   take_while end the loop early through its condition. A view that
+   escapes holds them as Pia.Range records, `take_view v { inner; n }`
+   and so on, and expands into the same loop. A consumer over one of
+   them is a walk too: `count` counts what reaches its end, and `first`
+   walks `|> take 1` into an option.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Range.Views
+
+(* A container of this file's own with a key range walk, as in
+   range_views.pia. *)
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+
+let spec cursor (b : bag) (lo : usize) (hi : usize) (c : usize) : bool = lo <= c && c <= hi && hi <= b.n
+let begin (b : bag) (lo : usize) (hi : usize) : usize requires lo <= hi && hi <= b.n ensures cursor b lo hi result = lo
+let more (b : bag) (lo : usize) (hi : usize) (c : usize) : bool requires cursor b lo hi c ensures result <==> c < hi = c < hi
+let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8 requires cursor b lo hi c && c < hi ensures result = b.xs.[c] = b.xs.[c]
+let advance (b : bag) (lo : usize) (hi : usize) (c : usize) : usize requires cursor b lo hi c && c < hi ensures cursor b lo hi result && result = c + 1 = c + 1
+let spec left (b : bag) (lo : usize) (hi : usize) (c : usize) : usize requires cursor b lo hi c = hi - c
+
+(* take after a filter: the body sees only kept entries, at most three
+   of them, and the walk stops after the third. *)
+let taken (b : bag) : u32
+  requires b.n = 8
+= let t : mutable u32 = 0 in
+  for x in b.[0 .. 8] |> filter (let (y : u8) => y > 3) |> take 3 invariant t <= 255 * 8 do
+    assert x > 3;
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+(* drop skips the first two; take_while stops at the first entry of 200
+   or more. *)
+let dropped (b : bag) : u32
+  requires b.n = 8
+= let t : mutable u32 = 0 in
+  for x in b.[0 .. 8] |> drop 2 |> take_while (let (y : u8) => y < 200) invariant t <= 255 * 8 do
+    assert x < 200;
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+(* enumerate pairs each entry with its position, a core tuple taken apart
+   by the loop's pattern. After take 5 the position is below 5. *)
+let numbered (b : bag) : usize
+  requires b.n = 8
+= let last : mutable usize = 0 in
+  for (i, x) in b.[0 .. 8] |> take 5 |> enumerate invariant last < 5 do
+    assert i < 5;
+    last <- i
+  done;
+  last
+
+(* A count past a take is at most the take's n. *)
+let counted (b : bag) : int{0..2}
+  requires b.n = 8
+= b.[0 .. 8] |> filter (let (y : u8) => y > 3) |> take 2 |> count
+
+let found (b : bag) : bool
+  requires b.n = 8
+= b.[0 .. 8] |> drop 1 |> any (let (y : u8) => y = 7)
+
+let all_small (b : bag) : bool
+  requires b.n = 8
+= b.[0 .. 8] |> take_while (let (y : u8) => y > 0) |> every (let (y : u8) => y < 250)
+
+(* first is the first entry that passes the stages, or None; a filter
+   or take_while after the last map holds of it. *)
+let firsts (b : bag) : u8
+  requires b.n = 8
+= match b.[0 .. 8] |> filter (let (y : u8) => y > 3) |> first with
+  | Some x -> (assert x > 3; x)
+  | None -> 0
+
+let first_mapped (b : bag) : u32
+  requires b.n = 8
+= match b.[2 .. 6] |> map (let (y : u8) : u32 => 2 * y) |> first with
+  | Some x -> x
+  | None -> 0
+
+(* Views that escape: bound by `let`, walked, counted and taken first;
+   returned by a function. *)
+let held (b : bag) : u32
+  requires b.n = 8
+= let v = b.[0 .. 8] |> filter (let (y) => y > 3) |> take 3 in
+  let t : mutable u32 = 0 in
+  for x in v invariant t <= 255 * 8 do
+    assert x > 3;
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+let held_numbered (b : bag) : usize
+  requires b.n = 8
+= let v = b.[0 .. 8] |> drop 1 |> take_while (let (y) => y < 9) |> enumerate in
+  let s : mutable usize = 0 in
+  for (i, x) in v do
+    assert x < 9;
+    s <- i
+  done;
+  v |> count
+
+let first_pair (b : bag) : u8
+  requires b.n = 8
+= let v = b.[2 .. 6] |> enumerate in
+  match v |> first with
+  | Some p -> p.1
+  | None -> 0
+
+(* A function over a take view, proved once, and called with one made in
+   place. *)
+let sum2 (v : Pia.Range.take_view (Pia.Range.range_view bag usize)) : u32
+  requires v.inner.lo <= v.inner.hi && v.inner.hi <= v.inner.src.n
+= let t : mutable u32 = 0 in
+  for x in v invariant t <= 255 * 8 do
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+let passes (b : bag) : u32
+  requires b.n = 8
+= sum2 (b.[1 .. 4] |> take 2)
+
+let hot (b : bag) : borrowed(b) view
+  requires b.n = 8
+  ensures result.inner.lo = 0 && result.inner.hi = 8 && result.n = 2
+= b.[0 .. 8] |> take 2
+
+let hot_count (b : bag) : usize
+  requires b.n = 8
+= hot b |> count
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
