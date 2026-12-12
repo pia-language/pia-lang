@@ -25,6 +25,7 @@ micro_benchmark(
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:heap",

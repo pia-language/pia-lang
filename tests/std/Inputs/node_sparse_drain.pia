@@ -19,6 +19,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.SparseHash.SparseHashes
+import Pia.Math.Cost.Scan
 import Pia.Mem.Nodes.NodeStore
 import Pia.Mem.NodeSparse.NodeSparses
 
