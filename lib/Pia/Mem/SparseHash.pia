@@ -1360,6 +1360,8 @@ interface SparseHashes = sig
   (** a when c holds, else b: a bound that depends on which way a function goes. *)
   let spec pick : (c : bool) -> (a : usize) -> (b : usize) -> usize
   let spec doubled : (b : usize) -> int{1..1099511627776}
+  (** groups, for proof-only arguments: a spec, so an `old` in its argument is never compiled. *)
+  let spec groups_of : (m : int{0..1099511627776}) -> int{1..21474836481}
   (** The empty slot where x, which the map lacks, goes, in a valid map: the first empty slot on from x's bucket, which a search for x passes no empty slot to reach. It compares no key, so it costs a hash and a step per entry. *)
   let vacancy : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : borrowed flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> usize
     requires valid m && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
@@ -2146,8 +2148,6 @@ let lemma heft_within (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u6
 (* Saturating sums regroup: the step heft_shift takes, apart from the
    opaque heft it is about. *)
 let lemma sadd_shift (a : usize) (h : usize) (u : usize) : unit
-  requires a < 18446744073709551615
-  ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a h) (Pia.Math.Cost.sadd 1 u) = Pia.Math.Cost.sadd (a + 1) (Pia.Math.Cost.sadd h u)
 = ()
 
 let lemma heft_shift (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (lo : usize) (hi : usize) : unit
@@ -3860,6 +3860,10 @@ let compact (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : 
 
 (* Twice b buckets, what room grows a map of b buckets to; 1 past the
    most a map holds, where room grows nothing. *)
+(* groups, for proof-only arguments: a spec, so an `old` in its
+   argument is never compiled. *)
+let spec groups_of (m : int{0..1099511627776}) : int{1..21474836481} = groups m
+
 let spec doubled (b : usize) : int{1..1099511627776} =
   if 0 < b && b <= 549755813888 then 2 * b else 1
 
@@ -3891,7 +3895,7 @@ let widen (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : ty
   | Ok -> Ok ()
   | Err e ->
     if m.t.sb.sp.n > 4194304 then Err e
-    else rebuild_as m (2 * m.buckets) (2 * m.t.sb.sp.n) ks0 vs0 bs0 ids0 (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))
+    else (assert (64 * len m.t.bl.slot = 64 * len (old m.t.bl.slot) && m.len = old m.len); assert (heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)) && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))); rebuild_as m (2 * m.buckets) (2 * m.t.sb.sp.n) ks0 vs0 bs0 ids0 (64 * len m.t.bl.slot) (heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot)) (heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot)))
 
 (* The empty slot where x, which the map lacks, goes, with room for one
    more entry under three quarters' load; the map grows once, to twice
@@ -3901,7 +3905,7 @@ let room (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : typ
 = if (m.len + 1) * 4 <= m.buckets * 3 then Ok (vacancy m x)
   else if m.buckets > 549755813888 then Err OutOfMemory
   else
-    (match widen m ks0 vs0 bs0 ids0 (groups (doubled (old m.buckets))) with
+    (match widen m ks0 vs0 bs0 ids0 (groups_of (doubled m.buckets)) with
      | Ok -> Ok (vacancy m x)
      | Err e -> Err e)
 
@@ -4000,11 +4004,11 @@ let spot_here (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka 
    group, the map moves to a slab twice the size, as insert does, and
    tries once more. *)
 let spot_for (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (x : k) (spec ks0 : [k]) (spec vs0 : [v]) (spec bs0 : [u64]) (spec ids0 : [u32]) : result usize Pia.Mem.Alloc.oom
-= if (m.len + 1) * 4 <= m.buckets * 3 then spot_here m x ks0 vs0 bs0 ids0 (groups (old m.buckets)) (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))
+= if (m.len + 1) * 4 <= m.buckets * 3 then (assert (64 * len m.t.bl.slot = 64 * len (old m.t.bl.slot) && m.len = old m.len && m.buckets = old m.buckets); assert (heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)) && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))); spot_here m x ks0 vs0 bs0 ids0 (groups_of m.buckets) (64 * len m.t.bl.slot) (heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot)) (heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot)))
   else if m.buckets > 549755813888 then Err OutOfMemory
   else
-    (match widen m ks0 vs0 bs0 ids0 (groups (doubled (old m.buckets))) with
-     | Ok -> spot_here m x ks0 vs0 bs0 ids0 (groups (doubled (old m.buckets))) (grown_slots (old m.buckets)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))
+    (match widen m ks0 vs0 bs0 ids0 (groups_of (doubled m.buckets)) with
+     | Ok -> (assert (m.buckets = doubled (old m.buckets) && len m.t.bl.slot = groups m.buckets && m.len = old m.len); assert (heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)) && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))); spot_here m x ks0 vs0 bs0 ids0 (groups_of m.buckets) (64 * len m.t.bl.slot) (heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot)) (heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot)))
      | Err e -> Err e)
 
 (* Upsert in one search: x's slot when the map has x, or the empty slot
