@@ -1,6 +1,7 @@
 (* An interface artifact writes the names its module imported unqualified,
    or through an alias, with their module's path, since its importers do
-   not have that module's imports (#977).
+   not have that module's imports (#977), also right after a quantifier's
+   dot (#1327).
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: piac --emit=interface -o %t %S/Inputs/qualify_box.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/qualify_plain.pia
@@ -10,7 +11,7 @@
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
 import Demo.Qualify.Box.Boxes { box2 }
-import Demo.Qualify.Plain.Plains { get, twice }
+import Demo.Qualify.Plain.Plains { get, twice, all_peek }
 import Demo.Qualify.Alias.Aliases { fetch }
 
 let same (b : box2 u8) : unit
@@ -18,10 +19,13 @@ let same (b : box2 u8) : unit
   ensures fetch b = 1u8 && twice b = (1u8, 1u8)
 = ()
 
+let peeks (bs : [box2 u8]) : bool = all_peek bs
+
 (*
 // PLAIN: let spec get : (k : type) -> (b : Demo.Qualify.Box.box2 k) -> k
 // PLAIN: let spec twice (k : type) (b : Demo.Qualify.Box.box2 k) : (k, k)
 // PLAIN-NEXT: = (Demo.Qualify.Box.peek b, get b)
+// PLAIN: ensures forall (i in 0 .. len bs). Demo.Qualify.Box.peek bs.[i] = Demo.Qualify.Box.peek bs.[i]
 // ALIAS: let spec fetch : (k : type) -> (b : Demo.Qualify.Box.box2 k) -> k
 // ALIAS: = Demo.Qualify.Box.peek b
 // CHECK-NOT: failed

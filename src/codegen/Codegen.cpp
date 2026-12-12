@@ -2219,7 +2219,14 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       // A buffer of slices' addresses and lengths are indices.
       Type et = type.getElementType();
       Value value;
-      if (auto st = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(et)) {
+      auto row = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(et);
+      if (row && fill.getInt() == 0 && !op->hasAttr("pia.fill_fields") &&
+          row.getBody().size() == 1 &&
+          mlir::isa<mlir::LLVM::LLVMArrayType>(row.getBody().front())) {
+        // A buffer of fixed arrays, a field of records cast from bytes
+        // (#1325): each row starts zeroed.
+        value = make<mlir::LLVM::ZeroOp>(rw, loc, row);
+      } else if (auto st = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(et)) {
         // A recursive variant's buffer (ADR 0047): IRGen sized each
         // element for this struct, so a struct of any other size would
         // hand out blocks too small for it.
