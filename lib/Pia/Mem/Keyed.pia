@@ -1,0 +1,64 @@
+(* Pia.Mem.Keyed: looking up and inserting by a borrowed key (ADR 0114,
+   section 3).
+
+   - `Keyed k b` says how a map of keys `k` is searched by a borrowed `b`,
+     as C++'s transparent hashing and Rust's `Borrow` do: `hash_by w`
+     hashes the borrowed form, and `matches x w` says the key x is the
+     one w names. Its laws tie them to the key's own `Hash`: a key that
+     matches w hashes as w does, and the keys matching w are exactly the
+     ones `same` as any one of them. So a map can search by w and say
+     what it found in terms of its keys.
+   - `Make a k b r` makes a key from a borrowed form, in the allocator `a`
+     that the map holds: `make m w ?` gives a key that matches w, and if
+     it holds a block, the block is a fresh one of m. A map calls it only
+     when w is missing, so a key is copied in once, on a miss.
+
+   `Pia.Text.String` meets both, as `Keyed (string r) [u8]` and
+   `Make a (string r) [u8] r` for any freeing allocator of bytes. *)
+module Pia.Mem.Keyed : Keys
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+
+interface Keys = sig
+  (** A key type searched by a borrowed form b: `hash_by w` and `matches x w`, with laws tying them to the key's `Hash`. *)
+  let meta Keyed : concept
+  (** Making a key k that matches a borrowed w, from the allocator a: a held block is a fresh one of a. *)
+  let meta Make : concept
+end
+
+let meta Keyed (k : type) (b : type) : concept = sig
+  include Pia.Core.Hash.Hash k
+  (** What searching by w costs, as `weight` is for a key. *)
+  let reach : (w : b) -> usize
+  let hash_by : (w : b) -> u64
+    costs calls <= reach w
+    costs iterations <= reach w
+  let matches : (x : k) -> (w : b) -> bool
+    costs calls <= reach w
+    costs iterations <= reach w
+  let lemma hashed (x : k) (w : b) requires matches x w ensures hash x = hash_by w
+  let lemma matched (x : k) (z : k) (w : b) requires matches x w ensures same x z = matches z w
+end
+
+let meta Make (a : type) (k : type) (b : type) (r : region) : concept = sig
+  include (Pia.Mem.Pool.Freeing a u8)
+
+  include (Pia.Mem.Release.Release k)
+  include (Keyed k b)
+  let make : (m : inout mutable a) -> (w : b) -> result k Pia.Mem.Alloc.oom
+    requires ready m
+    ensures ready m && owner m = old (owner m)
+    ensures (match result with
+             | Ok x -> matches x w
+                       && (holding x ==> holder x = owner m && Pia.Mem.Blocks.Blocks.live (old (blocks m)) (held_at x) = false
+                                         && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) (held_at x))
+                       && (holding x = false ==> blocks m = old (blocks m))
+             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+    ensures closing m <= old (closing m) + 1
+end

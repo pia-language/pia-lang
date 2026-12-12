@@ -340,9 +340,23 @@ Type RecordType::parse(AsmParser &parser) {
     if (parser.parseRSquare())
       return {};
   }
+  // `lent [0]`: the positions of the fields that hold a loan (ADR 0105).
+  SmallVector<unsigned> lent;
+  if (succeeded(parser.parseOptionalKeyword("lent"))) {
+    if (parser.parseLSquare())
+      return {};
+    do {
+      unsigned i;
+      if (parser.parseInteger(i))
+        return {};
+      lent.push_back(i);
+    } while (succeeded(parser.parseOptionalComma()));
+    if (parser.parseRSquare())
+      return {};
+  }
   if (parser.parseGreater()) return {};
   return parser.getChecked<RecordType>(loc, parser.getContext(), name, names,
-                                       types, spec);
+                                       types, spec, lent);
 }
 
 void RecordType::print(AsmPrinter &printer) const {
@@ -357,19 +371,29 @@ void RecordType::print(AsmPrinter &printer) const {
     llvm::interleaveComma(getSpecFields(), printer);
     printer << "]";
   }
+  if (!getLentFields().empty()) {
+    printer << " lent [";
+    llvm::interleaveComma(getLentFields(), printer);
+    printer << "]";
+  }
   printer << ">";
 }
 
 LogicalResult RecordType::verify(function_ref<InFlightDiagnostic()> emitError,
                                  StringRef name, ArrayRef<StringAttr> names,
-                                 ArrayRef<Type> types,
-                                 ArrayRef<unsigned> spec) {
+                                 ArrayRef<Type> types, ArrayRef<unsigned> spec,
+                                 ArrayRef<unsigned> lent) {
   if (names.size() != types.size())
     return emitError() << "a record needs one type per field";
   for (size_t i = 0; i < spec.size(); ++i)
     if (spec[i] >= names.size() || (i > 0 && spec[i] <= spec[i - 1]))
       return emitError() << "record '" << name
                          << "' lists its spec fields out of order or past "
+                            "its fields";
+  for (size_t i = 0; i < lent.size(); ++i)
+    if (lent[i] >= names.size() || (i > 0 && lent[i] <= lent[i - 1]))
+      return emitError() << "record '" << name
+                         << "' lists its lent fields out of order or past "
                             "its fields";
   for (size_t i = 0; i < names.size(); ++i)
     for (size_t j = 0; j < i; ++j)

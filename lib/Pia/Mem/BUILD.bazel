@@ -37,8 +37,10 @@ exports_files([
     "BtreeNodeRange.pia",
     "Cells.pia",
     "BtreeWalk.pia",
+    "HashKeyed.pia",
     "HashMap.pia",
     "Heap.pia",
+    "Keyed.pia",
     "Map.pia",
     "NodeHash.pia",
     "NodeSparse.pia",
@@ -178,6 +180,24 @@ pia_library(
         ":alloc",
         ":blocks",
         ":pool",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Keyed k b and Make a k b r (ADR 0114, section 3): searching a map by a
+# borrowed form of its keys, and making a key from one only on a miss.
+# tests/std/keyed.pia uses both at Pia.Text.string.
+pia_library(
+    name = "keyed",
+    src = "Keyed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
+        ":release",
+        "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
     ],
@@ -914,6 +934,31 @@ pia_library(
         ":alloc",
         ":blocks",
         ":heap",
+        ":map",
+        ":pool",
+        ":release",
+        ":slab",
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+# Search and insert by a borrowed key (ADR 0114, section 3) over the dense
+# map's interface: insert_by makes a key only on a miss.
+# tests/std/hash_keyed.pia checks its goals and uses it generically.
+pia_library(
+    name = "hash_keyed",
+    src = "HashKeyed.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":hash_map",
+        ":heap",
+        ":keyed",
         ":map",
         ":pool",
         ":release",
