@@ -1,7 +1,10 @@
 (* What a view that escapes refuses (ADR 0105, section 5): its container
    is lent to it, so it cannot be assigned or passed `inout` while the
-   view is used later; a filter's function gives a bool; and a pipeline
-   used as a value needs Pia.Range's views (range_view_import_errors.pia).
+   view is used later; a filter's function gives a bool; a result written
+   `: borrowed(m) view` builds a view and says what it is lent from; and a
+   pipeline used as a value needs Pia.Range's views
+   (range_view_import_errors.pia). A generic view parameter's stages are
+   in view_generic_errors.pia, exports in view_result_export_errors.pia.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
 // RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 *)
@@ -40,3 +43,15 @@ let inout_lender (b : inout mutable bag) : usize
 let not_bool (b : bag) : usize
 = let v = b.[0 .. 8] |> filter (let (y) : u8 => y + 1) in
   0
+
+(* A result written `: borrowed(m) view` is the view its body builds
+   (view_results.pia), and says what it is lent from.
+// CHECK: range_view_errors.pia:[[@LINE+3]]:3: error: 'not_view' returns a view, but its body gives int{0..8}; a view is a key range 'm.[lo .. hi]', or filter and map stages over one or over a view
+*)
+let not_view (b : bag) : borrowed(b) view
+= b.n
+
+(* CHECK: range_view_errors.pia:[[@LINE+2]]:22: error: a view is lent from its container, so its result says from which parameter, as in ': borrowed(m) view'
+*)
+let unlent (b : bag) : view
+= b.[0 .. 8]
