@@ -23,9 +23,12 @@ std::string targetModelFor(std::string_view triple);
 // The integer the model of `Target` for `triple` gives the spec `name`,
 // as 128 for `vector_bits` on arm64-apple-macosx, or nothing when Pia has
 // no model for `triple` or the model gives `name` no integer literal. This
-// is what the metaprogram builtin `target_value` reads (ADR 0087).
-std::optional<int64_t> targetModelValue(std::string_view triple,
-                                        const std::string &name);
+// is what the metaprogram builtin `target_value` reads (ADR 0087). A
+// value in `set` stands in for the model's own, as `piac --heap-bytes`
+// sets `heap_bytes`.
+std::optional<int64_t>
+targetModelValue(std::string_view triple, const std::string &name,
+                 const std::map<std::string, int64_t> &set = {});
 
 // Whether `program` names `Target`, as `Target.x` or a type `Target.t`, or
 // marks an item `@target(m)`, and does not define an item `Target` itself.
@@ -44,11 +47,18 @@ bool usesTargetTheory(const syntax::Node &program);
 // fail to compile for another. Each kept `@target(m)` function goes in
 // `targetOf`, function -> m, so that its proofs see m's values.
 //
-// Returns false, with an error, if Pia has no model for `triple` or an
-// `@target` is wrong.
+// Each entry of `values` replaces the model's literal for that spec, as
+// `piac --heap-bytes` sets `heap_bytes` (#1375). A model so changed is no
+// longer the one tests/verify/target_theory.pia proved, so it is not
+// marked built-in, and this program proves that it meets the axioms.
+//
+// Returns false, with an error, if Pia has no model for `triple`, an
+// `@target` is wrong, or `values` names a spec the model does not give a
+// number.
 bool addTargetTheory(syntax::Node &program, std::string_view triple,
                      syntax::Diagnostics &diags,
-                     std::map<std::string, std::string> *targetOf = nullptr);
+                     std::map<std::string, std::string> *targetOf = nullptr,
+                     const std::map<std::string, int64_t> &values = {});
 
 } // namespace pia::irgen
 

@@ -505,6 +505,29 @@ let both (xs : [view usize]) : usize
 
 An import names a module's functions only with the module's path, unless it lists them, `import Pia.Mem.BtreeMap.BtreeMaps { reserve }`. A call whose first argument is a record of an imported module may leave the path off, as a walk does: `reserve cold n ?`, where `cold` is a `Pia.Mem.BtreeMap.btree_map`, calls `Pia.Mem.BtreeMap.reserve` when no `reserve` in scope takes `cold`. A function of the program's own, or one an import lists, that takes `cold` still wins, and a name the record's module does not export is an error that says so (`tests/verify/container_calls.pia`).
 
+A view also has a meaning of its own, apart from the loop it expands into: `import Pia.Range.Laws` gives the concept `View v e`, a view that is its own cursor, with `more x`, `item x`, `step x` (which moves a mutable copy on) and the measure `left x`, and its model, the entries it has left to give, `rest_len x` and `rest_at x i`. Each adaptor record meets View over any inner View, with its law proved once in `Pia.Range`: a filter's rest is `keep p` of its inner's (`kept`, `pick`), a map's is `each g`, a take's a prefix, a drop's a suffix and a take_while's the longest prefix `p` keeps (`lead`). `range_view c k` meets it over any container whose module meets `Walk`, the walk protocol over a key range with the range's model. The consumers `count_view`, `every_view` and `any_view` are proved once over View, so `count_view` of a filtered range is exactly `Pia.Range.kept p r 0`, by the laws, with no lemma about a loop; the entry types are deduced from each inner view's `item`, so none is written (`tests/std/range_laws.pia`). A pipeline written in place is still the inlined loop. `enumerate_view` holds no index, so it is not a View yet. `View`'s model, `left`, `rest_len` and `rest_at`, is listed as `let spec` requirements: contracts call them, and code never does.
+
+When the view's type is not known where it is used, as for a parameter that takes any view, a slice of views of different types, or a record field, its type is `view e`, a box over `View` at the entries' type `e` ([ADR 0046](adr/0046-box-over-a-type-or-a-concept.md)'s concept box: one cache line, the descriptor's address and then the view's state; a view owns nothing, so a box that holds it inline has no drop and no allocator). `widen v` boxes any view that meets `View t e`, and the box's `rest_len` is the view's:
+
+<!-- untested: needs Pia.Range's interface artifact; tests/std/view_box.pia proves these -->
+```ocaml
+import Pia.Range.Laws
+
+let counted (v : view usize) : usize
+  ensures result = rest_len v
+= v |> count
+
+let both (xs : [view usize]) : usize
+  requires len xs = 2
+  requires rest_len xs.[0] <= 1000 && rest_len xs.[1] <= 1000
+  ensures result = rest_len xs.[0] + rest_len xs.[1]
+= counted xs.[0] + counted xs.[1]
+```
+
+`v |> count` calls `count_view`, proved once over View, and `for x in v` is a `while` that calls `more`, `item` and `step` through the box, so what either proves comes from View's laws, whatever type the box holds. Where the `widen` is in sight, as in `let b = widen u in for x in b do ...`, the verifier proves which type the box holds and every call is to that type's function by name, so the box costs nothing; through a parameter each call is one load and one indirect call. A result written `: borrowed(m) view e` is still the view the body builds, erased into its callers, with `e` checked. A view too large for the line, over 40 bytes, lives in a block from the heap instead, so boxing it can fail: its `widen` returns a result, `widen v?`, whose error is `Pia.Mem.Alloc.oom`. The box then owns the block and gives it back when it is dropped, so in a module that boxes such a view a `view e` is not copied: a function that walks or counts one takes it `moved`, and the walk or count drops it. A view that holds its container by loan, as a key range does, is boxed with the container's buffers held by address, and the box is lent from the view: the container cannot be written while the box is used (`tests/std/view_box.pia`, `tests/std/view_box_spill.pia`, `tests/std/view_box_lent.pia`, `tests/irgen/view_box_errors.pia`).
+
+An import names a module's functions only with the module's path, unless it lists them, `import Pia.Mem.BtreeMap.BtreeMaps { reserve }`. A call whose first argument is a record of an imported module may leave the path off, as a walk does: `reserve cold n ?`, where `cold` is a `Pia.Mem.BtreeMap.btree_map`, calls `Pia.Mem.BtreeMap.reserve` when no `reserve` in scope takes `cold`. A function of the program's own, or one an import lists, that takes `cold` still wins, and a name the record's module does not export is an error that says so (`tests/verify/container_calls.pia`).
+
 ## Records
 
 Types are values in Pia, so a record type is bound with `let` like anything else. Records are values too: they can be built, passed, returned and copied.

@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:common_settings.bzl", "int_flag")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 load("//tools:link.bzl", "TOOL_LINKOPTS")
@@ -56,6 +57,17 @@ cc_binary(
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = PIAC_DEPS + ["//security/builders:test"],
+)
+
+# How much address space each type's default heap reserves, for every
+# module a build proves and compiles (`piac --heap-bytes`, #1375): 0 keeps
+# the target model's `heap_bytes`, 32 GiB on the 64-bit targets. Set it
+# with `bazel build --//tools/piac:heap_bytes=<n>`, from 268435456 (256 MiB)
+# to 549755813888 (512 GiB).
+int_flag(
+    name = "heap_bytes",
+    build_setting_default = 0,
+    visibility = ["//visibility:public"],
 )
 
 # The platforms piac compiles for (tools/piac/targets.bzl, ADR 0049).
