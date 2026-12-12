@@ -16,7 +16,9 @@
    the view is lent from the container, which cannot be written while the
    view is used. Each adaptor holds the view it adapts and its function,
    a lambda's closure, whose type is the lambda's own (ADR 0044), so the
-   expanded loop calls it with no indirect call. *)
+   expanded loop calls it with no indirect call; `take n` and `drop n`
+   hold their count, and `enumerate` nothing. Their state while walking,
+   a count or whether to go on, lives in the loop, not the view. *)
 module Pia.Range : Views
 
 interface Views = sig
@@ -26,8 +28,25 @@ interface Views = sig
   let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
   (** `v |> map func`: `func` of each entry of `inner`. *)
   let map_view = let (v : type) (g : type) => type { inner : v; func : g }
+let take_view = let (v : type) => type { inner : v; n : usize }
+let drop_view = let (v : type) => type { inner : v; n : usize }
+let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+let enumerate_view = let (v : type) => type { inner : v }
+  (** `v |> take n`: the first `n` entries of `inner`. *)
+  let take_view = let (v : type) => type { inner : v; n : usize }
+  (** `v |> drop n`: the entries of `inner` after its first `n`. *)
+  let drop_view = let (v : type) => type { inner : v; n : usize }
+  (** `v |> take_while pred`: the entries of `inner` before the first that
+      `pred` rejects. *)
+  let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+  (** `v |> enumerate`: each entry of `inner` with its position, `(i, e)`. *)
+  let enumerate_view = let (v : type) => type { inner : v }
 end
 
 let range_view = let (c : type) (k : type) => type { src : borrowed c; lo : k; hi : k }
 let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
 let map_view = let (v : type) (g : type) => type { inner : v; func : g }
+let take_view = let (v : type) => type { inner : v; n : usize }
+let drop_view = let (v : type) => type { inner : v; n : usize }
+let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+let enumerate_view = let (v : type) => type { inner : v }

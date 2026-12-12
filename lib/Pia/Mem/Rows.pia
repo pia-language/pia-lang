@@ -93,15 +93,17 @@ interface RowStore = sig
   (** The eight elements of ks from o are sorted up to n. *)
   let spec sorted_at : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (o : usize) -> (n : usize) -> bool
     requires o + 8 <= len ks && n <= 8
-  (** Inserts x among the n sorted elements of the row at offset o of a segment (insert_row's step). *)
-  let ins8 : (k : type where Pia.Core.Order.Ord k) -> (sg : borrowed inout mutable [k]) -> (o : usize) -> (n : usize) -> (x : k) -> usize
-    requires o + 8 <= len sg && n < 8
+  (** Inserts x at q among the n sorted elements of the row at offset o of a segment, q being x's place (insert_row's step). *)
+  let ins8 : (k : type where Pia.Core.Order.Ord k) -> (sg : borrowed inout mutable [k]) -> (o : usize) -> (n : usize) -> (x : k) -> (q : usize) -> unit
+    requires o + 8 <= len sg && n < 8 && q <= n
     requires Pia.Mem.Map.sorted sg.[o .. o + 8] n
     requires forall (i in 0 .. n). Pia.Mem.Map.equiv sg.[o + i] x = false
+    requires forall (i in 0 .. q). less sg.[o + i] x
+    requires forall (i in q .. n). less sg.[o + i] x = false
     ensures len sg = old (len sg)
-    ensures result <= n && sg.[o + result] = x
-    ensures forall (i in 0 .. result). sg.[o + i] = old (sg.[o + i])
-    ensures forall (j in 0 .. n). j < result || sg.[o + j + 1] = old (sg.[o + j])
+    ensures sg.[o + q] = x
+    ensures forall (i in 0 .. q). sg.[o + i] = old (sg.[o + i])
+    ensures forall (j in 0 .. n). j < q || sg.[o + j + 1] = old (sg.[o + j])
     ensures sorted_at sg o (n + 1)
     ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
   (** A row copied element by element is as sorted as the original. *)
@@ -135,16 +137,18 @@ interface RowStore = sig
     requires forall (i in 0 .. 8). g.dir.slot.[l >> 6].slot.[(l & 63) * 8 + i] = g.v.[l * 8 + i]
     ensures coupled g && present g (l / 64)
     ensures forall (j : usize). present g j = present g0 j
-  (** Inserts x into row l's n sorted elements, each apart from x: the row is sorted to n + 1 and no other row changes. *)
-  let insert_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : inout mutable rows k r) -> (l : usize) -> (n : usize) -> (x : k) -> usize
+  (** Inserts x at q into row l's n sorted elements, each apart from x, q being x's place (as lower_row finds it): the row is sorted to n + 1 and no other row changes. *)
+  let insert_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : inout mutable rows k r) -> (l : usize) -> (n : usize) -> (x : k) -> (q : usize) -> unit
     requires coupled g && present g (l / 64)
-    requires n < 8 && Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] n
+    requires n < 8 && q <= n && Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] n
     requires forall (i in 0 .. n). Pia.Mem.Map.equiv g.v.[l * 8 + i] x = false
+    requires forall (i in 0 .. q). less g.v.[l * 8 + i] x
+    requires forall (i in q .. n). less g.v.[l * 8 + i] x = false
     ensures coupled g && same_books (old g) g
     ensures forall (j : usize). present g j = old (present g j)
-    ensures result <= n && g.v.[l * 8 + result] = x
-    ensures forall (i in 0 .. result). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
-    ensures forall (j in 0 .. n). j < result || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j])
+    ensures g.v.[l * 8 + q] = x
+    ensures forall (i in 0 .. q). g.v.[l * 8 + i] = old (g.v.[l * 8 + i])
+    ensures forall (j in 0 .. n). j < q || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j])
     ensures Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] (n + 1)
     ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
   (** Erases element p of the n sorted elements of the row at offset o (erase_row's step). *)
@@ -530,9 +534,9 @@ let lemma row_base (l : usize) : unit
 let spec sorted_at (k : type where Pia.Core.Order.Ord k) (ks : [k]) (o : usize) (n : usize) : bool
 = Pia.Mem.Map.sorted ks.[o .. o + 8] n
 
-(* Inserts x among the n sorted elements of the row at offset o of a segment (insert_row's step). *)
-let ins8 (k : type where Pia.Core.Order.Ord k) (sg : borrowed inout mutable [k]) (o : usize) (n : usize) (x : k) : usize
-= Pia.Mem.Map.insert_at sg.[o .. o + 8] n x
+(* Inserts x at q among the n sorted elements of the row at offset o of a segment, q being x's place (insert_row's step). *)
+let ins8 (k : type where Pia.Core.Order.Ord k) (sg : borrowed inout mutable [k]) (o : usize) (n : usize) (x : k) (q : usize) : unit
+= Pia.Mem.Map.insert_pos sg.[o .. o + 8] n x q
 
 (* A row copied element by element is as sorted as the original. *)
 let lemma copied8 (k : type where Pia.Core.Order.Ord k) (a : [k]) (ao : usize) (b : [k]) (bo : usize) (n : usize) : unit
@@ -578,13 +582,13 @@ let lemma recouple (t : type) (r : region) (g0 : rows t r) (g : rows t r) (l : u
   rebase g.dir.slot.[s].slot g.v b (s * 512);
   assert (forall (o in 0 .. 512). g.dir.slot.[s].slot.[o] = g.v.[s * 512 + o])
 
-(* Inserts x into row l's n sorted elements, each apart from x: the row is sorted to n + 1 and no other row changes. *)
-let insert_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : inout mutable rows k r) (l : usize) (n : usize) (x : k) : usize
+(* Inserts x at q into row l's n sorted elements, each apart from x, q being x's place (as lower_row finds it): the row is sorted to n + 1 and no other row changes. *)
+let insert_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : inout mutable rows k r) (l : usize) (n : usize) (x : k) (q : usize) : unit
 = row_view g l;
   let s = l >> 6 in
   let o = (l & 63) * 8 in
   Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
-  let q = ins8 g.dir.slot.[s].slot o n x in
+  ins8 g.dir.slot.[s].slot o n x q;
   g.v.[l * 8] <- g.dir.slot.[s].slot.[o];
   g.v.[l * 8 + 1] <- g.dir.slot.[s].slot.[o + 1];
   g.v.[l * 8 + 2] <- g.dir.slot.[s].slot.[o + 2];
@@ -594,9 +598,9 @@ let insert_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : inout mut
   g.v.[l * 8 + 6] <- g.dir.slot.[s].slot.[o + 6];
   g.v.[l * 8 + 7] <- g.dir.slot.[s].slot.[o + 7];
   assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
+  assert (forall (i in 0 .. q). g.v.[l * 8 + i] = old (g.v.[l * 8 + i]));
   recouple (old g) g l;
-  copied8 g.dir.slot.[s].slot o g.v (l * 8) (n + 1);
-  q
+  copied8 g.dir.slot.[s].slot o g.v (l * 8) (n + 1)
 
 (* Erases element p of the n sorted elements of the row at offset o (erase_row's step). *)
 let er8 (k : type where Pia.Core.Order.Ord k) (sg : borrowed inout mutable [k]) (o : usize) (n : usize) (p : usize) : unit

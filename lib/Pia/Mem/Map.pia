@@ -103,6 +103,8 @@ interface Maps = sig
   let lemma nb_def : (k : type where Pia.Core.Order.Ord k) -> (b : [k]) -> unit
   (** The order of a run with a key placed at p, pieced together. *)
   let lemma joined : (k : type where Pia.Core.Order.Ord k) -> (b : [k]) -> (n : usize) -> (p : usize) -> unit
+  (** Inserts x at p in ks.[0 .. n], which has room for one more, where p is x's place: every key before p is less than x and none from p on is. For a caller that has found p already. *)
+  let insert_pos : (k : type where Pia.Core.Order.Ord k) -> (ks : borrowed inout mutable [k]) -> (n : usize) -> (x : k) -> (p : usize) -> unit
   (** Inserts x at its place in ks.[0 .. n], which has room for one more. *)
   let insert_at : (k : type where Pia.Core.Order.Ord k) -> (ks : borrowed inout mutable [k]) -> (n : usize) -> (x : k) -> usize
   (** Moves xs.[p + 1 .. n] down one place, over xs.[p]. *)
@@ -393,6 +395,22 @@ let lemma joined (k : type where Pia.Core.Order.Ord k) (b : [k]) (n : usize) (p 
      else ())
   done
 
+(* Inserts x at p in ks.[0 .. n], which has room for one more, where p is x's place: every key before p is less than x and none from p on is. For a caller that has found p already. *)
+let insert_pos (k : type where Pia.Core.Order.Ord k) (ks : borrowed inout mutable [k]) (n : usize) (x : k) (p : usize) : unit
+  requires n < len ks && sorted ks n && p <= n
+  requires forall (i in 0 .. n). equiv ks.[i] x = false
+  requires forall (i in 0 .. p). less ks.[i] x
+  requires forall (i in p .. n). less ks.[i] x = false
+  ensures len ks = old (len ks) && ks.[p] = x
+  ensures forall (i in 0 .. p). ks.[i] = old (ks.[i])
+  ensures forall (j in 0 .. n). j < p || ks.[j + 1] = old (ks.[j])
+  ensures sorted ks (n + 1)
+= nb_def ks;
+  shift_up ks p n;
+  ks.[p] <- x;
+  nb_def ks;
+  joined ks n p
+
 (* Inserts x at its place in ks.[0 .. n], which has room for one more. *)
 let insert_at (k : type where Pia.Core.Order.Ord k) (ks : borrowed inout mutable [k]) (n : usize) (x : k) : usize
   requires n < len ks && sorted ks n
@@ -403,11 +421,7 @@ let insert_at (k : type where Pia.Core.Order.Ord k) (ks : borrowed inout mutable
   ensures forall (j in 0 .. n). j < result || ks.[j + 1] = old (ks.[j])
   ensures sorted ks (n + 1)
 = let p = lower ks n x in
-  nb_def ks;
-  shift_up ks p n;
-  ks.[p] <- x;
-  nb_def ks;
-  joined ks n p;
+  insert_pos ks n x p;
   p
 
 

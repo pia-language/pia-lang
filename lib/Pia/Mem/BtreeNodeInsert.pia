@@ -977,9 +977,13 @@ let leaf_set (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
    has it and over; true when x is new. *)
 let leaf_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (x : k) (y : v) (over : bool) : (bool, usize)
 = Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
-  let i = leaf_find<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x in
+  Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
+  Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
   let c = Pia.Mem.BtreeNodes.ck p.lf.cnt l in
-  if i < c then (
+  let i = Pia.Mem.Rows.lower_row p.lf.keys l c x in
+  let hit = if i < c then less x (Pia.Mem.BtreeNodes.rk p.lf.keys l i) = false else false in
+  if hit then (
     slot8 l i;
     Pia.Mem.Btree.has_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + i) x;
     (if over then (
@@ -994,7 +998,9 @@ let leaf_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
     assert (Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + i) x);
     (false, l * 8 + i))
   else (
-    let q = Pia.Mem.BtreeNodes.leaf_put<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x y in
+    (if i < c then Pia.Mem.Map.beyond p.lf.keys.v.[l * 8 .. l * 8 + 8] c i x else ());
+    Pia.Mem.Btree.alone p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l x;
+    let q = Pia.Mem.BtreeNodes.leaf_put<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x y i in
     slot8 l q;
     Pia.Mem.BtreeNodes.lmeta_open (old p.lf) p.lf;
     Pia.Mem.BtreeNodePair.but_put (old p.lf.keys.v) (old p.lf.vals.v) (old p.lf.cnt.v) (old p.lf.llive.v) p.lf.keys.v p.lf.vals.v p.lf.cnt.v l q x;
