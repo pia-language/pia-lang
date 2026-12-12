@@ -259,4 +259,57 @@ std::optional<PublicKey> readPublicKey(std::string_view text,
   return key;
 }
 
+namespace {
+constexpr std::string_view kSignedBy = "signed-by ";
+constexpr std::string_view kSignatureLine = "signature ";
+} // namespace
+
+std::optional<std::string> seal(std::string_view kind, std::string_view text,
+                                const SecretKey &key) {
+  if (text.empty() || text.back() != '\n')
+    return std::nullopt;
+  std::optional<Signature> sig = key.sign(kind, text);
+  if (!sig)
+    return std::nullopt;
+  std::string out(text);
+  out += kSignedBy;
+  out += key.publicKey().id();
+  out += "\n";
+  out += kSignatureLine;
+  out += toHex(sig->data(), sig->size());
+  out += "\n";
+  return out;
+}
+
+std::optional<std::string_view> unseal(std::string_view kind,
+                                       std::string_view sealed,
+                                       const std::vector<PublicKey> &trusted) {
+  // The two lines after the text, found from the end, so the text itself
+  // may hold anything.
+  if (sealed.size() < 2 || sealed.back() != '\n')
+    return std::nullopt;
+  size_t sigStart = sealed.rfind('\n', sealed.size() - 2);
+  if (sigStart == std::string_view::npos || sigStart == 0)
+    return std::nullopt;
+  size_t byStart = sealed.rfind('\n', sigStart - 1);
+  byStart = byStart == std::string_view::npos ? 0 : byStart + 1;
+  ++sigStart;
+  std::string_view by = sealed.substr(byStart, sigStart - 1 - byStart);
+  std::string_view sigLine =
+      sealed.substr(sigStart, sealed.size() - 1 - sigStart);
+  if (by.substr(0, kSignedBy.size()) != kSignedBy ||
+      sigLine.substr(0, kSignatureLine.size()) != kSignatureLine)
+    return std::nullopt;
+  by.remove_prefix(kSignedBy.size());
+  sigLine.remove_prefix(kSignatureLine.size());
+  Signature sig;
+  if (!fromHex(sigLine, sig.data(), sig.size()))
+    return std::nullopt;
+  std::string_view text = sealed.substr(0, byStart);
+  for (const PublicKey &key : trusted)
+    if (key.id() == by && verify(key, kind, text, sig))
+      return text;
+  return std::nullopt;
+}
+
 } // namespace pia::sign

@@ -84,3 +84,50 @@ sh_test(
         "//tools/piac",
     ],
 )
+
+# Signed verdicts (ADR 0115, decision 8): with --signer and the builder's
+# key, every verdict names its goal and is sealed; without the key, or
+# with another one, pia-solve writes nothing.
+sh_test(
+    name = "signed_verdicts_test",
+    size = "small",
+    srcs = ["signed_verdicts_test.sh"],
+    args = [
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-solve)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //tests/verify:loops.pia)",
+    ],
+    data = [
+        ":pia-solve",
+        "//tests/verify:loops.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+)
+
+# piac --proofs (ADR 0115, decision 8): goals proved by verdicts the
+# trusted test key sealed, and nothing taken from unsigned, wrongly signed
+# or moved verdicts, or by a piac that does not trust the key.
+sh_test(
+    name = "proofs_test",
+    size = "small",
+    srcs = ["proofs_test.sh"],
+    args = [
+        "$(rootpath //tools/piac:piac_test_builders)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-solve)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //security/builders:test/test-builder.secret)",
+        "$(rootpath //tests/verify:loops.pia)",
+    ],
+    data = [
+        ":pia-solve",
+        "//security/builders:test/test-builder.pub",
+        "//security/builders:test/test-builder.secret",
+        "//tests/verify:loops.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+        "//tools/piac:piac_test_builders",
+    ],
+)
