@@ -5928,9 +5928,21 @@ public:
                 (callee && callee->hasAttr(PiaDialect::getSpecAttrName()));
     // A call in a contract is needed only under its guard, so its
     // precondition is a goal, and its postconditions facts, only there.
-    Value guard = spec_.contains(call.getOperation())
-                      ? contractGuard(call.getOperation())
-                      : Value();
+    // That holds for a call IRGen made for a contract even when it is not
+    // specification, such as a call to an ordinary function with a
+    // precondition: `ok m p && more m p` reads `more m p` only where
+    // `ok m p` holds (#1367).
+    bool inContract =
+        spec_.contains(call.getOperation()) || call->hasAttr("pia.in_contract");
+    Value guard = inContract ? contractGuard(call.getOperation()) : Value();
+    // A call that is code rather than specification, such as `n % d` once
+    // it is lowered to a call, has its facts assumed where its
+    // precondition holds rather than under the guard: the callee's
+    // contract says as much, and it keeps the facts as strong as they were
+    // before the guard, where the precondition was assumed everywhere
+    // (#1367). The precondition must be known to stand in for the guard.
+    bool byPre = guard && !spec_.contains(call.getOperation());
+    Value preHolds;
     Demand pre;
     if (hasBody) {
       mlir::Block &entry = callee.getBody().front();
@@ -5955,7 +5967,12 @@ public:
         // A precondition the verifier cannot encode is an unknown bool:
         // the goal fails, and assuming it later assumes nothing.
         Value p = demand(r.getPredicate(), pre);
-        if (!p) p = declare(boolType(), "", false);
+        if (!p) {
+          p = declare(boolType(), "", false);
+          byPre = false;
+        } else if (byPre) {
+          preHolds = preHolds ? andOf(preHolds, p) : p;
+        }
         if (guard) p = implies(guard, p);
         goal(ObligationKind::requires_, call,
              "the precondition of '" + shownCallee(call.getCallee()) +
@@ -5964,6 +5981,9 @@ public:
         if (done_) return false;
       }
     }
+    // Facts hold under the guard, or for a call that is code, where its
+    // precondition does (byPre), which a call without one always does.
+    Value factGuard = !hasBody ? guard : byPre ? preHolds : guard;
     // Without a measure, recursion on a recursive value is structural
     // (ADR 0047, section 3): the call terminates when its first argument
     // of a recursive type is a component of the parameter, of smaller
@@ -6102,7 +6122,7 @@ public:
       llvm::SmallVector<Value> results;
       for (Value r : call.getResults())
         results.push_back(env_.lookup(r));
-      bindPureCall(callee, pre, results, guard);
+      bindPureCall(callee, pre, results, factGuard);
     }
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value actual = call.getOperand(i), root = rootOf(actual);
@@ -6201,7 +6221,7 @@ public:
     bool assumed = false;
     callee.walk([&](contract::EnsuresOp e) {
       if (Value p = demand(e.getPredicate(), post)) {
-        labelPremise(assume(guard ? implies(guard, p) : p),
+        labelPremise(assume(factGuard ? implies(factGuard, p) : p),
                      "contract " + callee.getSymName().str());
         assumed = true;
       }
