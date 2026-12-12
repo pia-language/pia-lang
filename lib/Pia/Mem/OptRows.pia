@@ -58,6 +58,10 @@ interface OptRowStore = sig
   let get : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (e : usize) -> t
     requires coupled o && some o && present o (e / 512)
     ensures result = o.v.[e]
+  (** Reads element i of row l of a present segment, by row (Pia.Mem.Rows.at). *)
+  let at : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (l : usize) -> (i : usize) -> t
+    requires coupled o && some o && present o (l / 64) && l < 536870912 && i < 8
+    ensures result = o.v.[l * 8 + i]
   (** Writes element e, in the rows when they are there. *)
   let put : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (e : usize) -> (x : t) -> unit
     requires coupled o && present o (e / 512) && e < 4294967296
@@ -179,6 +183,12 @@ let get (t : type) (r : region) (o : borrowed orows t r) (e : usize) : t
 = match o.g with
   | Some (borrowed g) -> Pia.Mem.Rows.get g e
   | None -> never o e
+
+(* Reads element i of row l, by row. *)
+let at (t : type) (r : region) (o : borrowed orows t r) (l : usize) (i : usize) : t
+= match o.g with
+  | Some (borrowed g) -> Pia.Mem.Rows.at g l i
+  | None -> never o (l * 8 + i)
 
 (* Writes element e, in the rows when they are there. *)
 let put (t : type) (r : region) (o : inout mutable orows t r) (e : usize) (x : t) : unit

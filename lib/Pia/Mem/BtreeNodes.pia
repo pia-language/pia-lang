@@ -6,8 +6,10 @@
      inout to write, and requires the pools' invariant `ok p km vm um zm
      bm`, the allocators as spec arguments when the kernel neither takes
      nor gives back a node. A node's fields are read through
-     Pia.Mem.Rows.get and Pia.Mem.Cells.get (`rk`, `ck`), which ask for its
-     segment, present for every live node (`ok_leaf`, `ok_inner`).
+     Pia.Mem.Rows.at and Pia.Mem.Cells.get (`rk`, `ck`), which ask for its
+     segment, present for every live node (`ok_leaf`, `ok_inner`). `at`
+     reads by row, so a node's reads share its segment index, n >> 6, and
+     the compiled code reads each directory entry once per node.
    - The tree's invariant and model are Pia.Mem.Btree's specs, unchanged,
      over the pools' flat ghost views (`p.lf.keys.v`, `p.nd.deg.v`, ...),
      whose lengths, 2^32 for the rows and 2^29 for the cells (`shaped`),
@@ -234,7 +236,7 @@ let lemma sorted_to (k : type where Pia.Core.Order.Ord k) (ks : [k]) (a : usize)
 (* Reads element i of node n's row. *)
 let rk (t : type) (r : region) (g : borrowed Pia.Mem.Rows.rows t r) (n : usize) (i : usize) : t
 = row_seg n i;
-  Pia.Mem.Rows.get g (n * 8 + i)
+  Pia.Mem.Rows.at g n i
 
 (* Reads node n's cell. *)
 let ck (t : type) (r : region) (g : borrowed Pia.Mem.Cells.cells t r) (n : usize) : t
@@ -249,7 +251,7 @@ let wk (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (n : us
 (* Reads element i of node n's value row; the rows must be there. *)
 let rv (t : type) (r : region) (g : borrowed Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) : t
 = row_seg n i;
-  Pia.Mem.OptRows.get g (n * 8 + i)
+  Pia.Mem.OptRows.at g n i
 
 (* Writes element i of node n's value row, in the rows when they are
    there; the books and every other element stay. *)

@@ -21,7 +21,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 423 proved, 0 failed, 0 skipped
+// CHECK: 420 proved, 0 failed, 0 skipped
 *)
 
 (* Kernels take the pools whole under their invariant, and say what a
