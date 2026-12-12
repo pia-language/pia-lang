@@ -251,7 +251,12 @@ let grows (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : res
   let zm : Pia.Mem.Heap.typed usize r = Pia.Mem.Heap.of_heap<usize> hz in
   let bm : Pia.Mem.Heap.typed bool r = Pia.Mem.Heap.of_heap<bool> hb in
   let m : mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) = Pia.Mem.BtreeMap.with_capacity<u16, u8> km vm um zm bm 1? in
-  let ok = puts m && keeps m && drops m in
+  (* Each runs on its own, not under an `&&`: a call after one would write
+     through pools the `&&` chose (#1352). *)
+  let p = puts m in
+  let q = keeps m in
+  let d = drops m in
+  let ok = p && q && d in
   Pia.Mem.BtreeMap.free m;
   if ok then Ok () else Err Pia.Mem.Alloc.OutOfMemory
 

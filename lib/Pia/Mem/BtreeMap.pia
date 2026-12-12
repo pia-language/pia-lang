@@ -652,6 +652,25 @@ interface BtreeMaps = sig
     requires valid m
     ensures valid m
     ensures forall (z : k). holds m z = holds (old m) z
+  (** A usize sum that holds, in int: it does not wrap. *)
+  let lemma le_int : (a : usize) -> (b : usize) -> (c : usize) -> (d : usize) -> unit
+    requires a + b <= c + d + 1
+    ensures int a + int b <= int c + int d + 1
+  (** The same for three terms a side. *)
+  let lemma le_int3 : (a : usize) -> (b : usize) -> (c : usize) -> (d : usize) -> (e : usize) -> (f : usize) -> unit
+    requires a + b + c <= d + e + f + 1
+    ensures int a + int b + int c <= int d + int e + int f + 1
+  (** Adds x with value y to a map with room for it, as place does. *)
+  let put_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> (over : bool) -> (bool, usize)
+    requires valid m && Pia.Mem.BtreeInsert.room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.picks m.up.lstk.slot m.st.slot.[4] m.st.slot.[3])
+    ensures valid m
+    ensures holds m x
+    ensures at_key m result.1 x
+    ensures result.0 = (holds (old m) x = false)
+    ensures forall (z : k). holds (old m) z ==> holds m z
+    ensures forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z
+    ensures (result.0 || over) ==> holds_value m x y
+    ensures headroom (old m) <= headroom m + 1
   (** Adds x with value y when the map has no key equivalent to x, and sets x's value to y when over; true when x is new, with x's slot. *)
   let place : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> (over : bool) -> result (bool, usize) Pia.Mem.Alloc.oom
     requires valid m
@@ -850,6 +869,14 @@ interface BtreeMaps = sig
     requires valid m
     ensures valid m
     ensures forall (z : k). holds m z = holds (old m) z
+  (** Adds x with value y to a set with room for it, as place does. *)
+  let put_in : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_set k ka ua za ba r) -> (x : k) -> (y : bool) -> (over : bool) -> bool
+    requires valid m && Pia.Mem.BtreeInsert.room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.picks m.up.lstk.slot m.st.slot.[4] m.st.slot.[3])
+    ensures valid m
+    ensures holds m x && result = (holds (old m) x = false)
+            && (forall (z : k). holds (old m) z ==> holds m z)
+            && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
+            && ((result || over) ==> holds_value m x y)
   (** Adds x with value y when the set has no key equivalent to x, and sets x's value to y when over; true when x is new. *)
   let place : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_set k ka ua za ba r) -> (x : k) -> (y : bool) -> (over : bool) -> result bool Pia.Mem.Alloc.oom
     requires valid m
@@ -3331,25 +3358,34 @@ let widen (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : ty
   resize m ni nl ?;
   Ok true)
 
-(* Adds x with value y when the map has no key equivalent to x, and sets
-   x's value to y when over; true when x is new. *)
-let place (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) (over : bool) : result (bool, usize) Pia.Mem.Alloc.oom
-  requires valid m
+(* The same sums, in int: a usize sum that holds does not wrap. Lemmas
+   of their own, so the conversion is proved away from the pools. *)
+let lemma le_int (a : usize) (b : usize) (c : usize) (d : usize) : unit
+  requires a + b <= c + d + 1
+  ensures int a + int b <= int c + int d + 1
+= ()
+
+(* The same for three terms a side. *)
+let lemma le_int3 (a : usize) (b : usize) (c : usize) (d : usize) (e : usize) (f : usize) : unit
+  requires a + b + c <= d + e + f + 1
+  ensures int a + int b + int c <= int d + int e + int f + 1
+= ()
+
+(* Adds x with value y to a map with room for it, as place does.
+   A call of its own, so that place writes through the pools widen
+   returns, not ones an `if` chose (#1352). *)
+let put_in (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) (over : bool) : (bool, usize)
+  requires valid m && Pia.Mem.BtreeInsert.room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.picks m.up.lstk.slot m.st.slot.[4] m.st.slot.[3])
   ensures valid m
-  ensures (match result with
-           | Ok (b, at) -> holds m x && at_key m at x && b = (holds (old m) x = false)
-                     && (forall (z : k). holds (old m) z ==> holds m z)
-                     && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
-                     && ((b || over) ==> holds_value m x y)
-           | Err _ -> forall (z : k). holds m z = holds (old m) z)
-  ensures spare (old m) 1 ==> (match result with
-           | Ok _ -> headroom (old m) <= headroom m + 1
-           | Err _ -> false)
-  with valid, shaped, holds, holds_value
+  ensures holds m x
+  ensures at_key m result.1 x
+  ensures result.0 = (holds (old m) x = false)
+  ensures forall (z : k). holds (old m) z ==> holds m z
+  ensures forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z
+  ensures (result.0 || over) ==> holds_value m x y
+  ensures headroom (old m) <= headroom m + 1
+  with valid, shaped, holds, holds_value, at_key
 =
-  spare_room m;
-  let w : result bool Pia.Mem.Alloc.oom = if Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) then Ok false else widen m in
-  let grew = w? in
   let seps : mutable = m.kp.seps.slot in
   let kids : mutable = m.up.kids.slot in
   let deg : mutable = m.zp.deg.slot in
@@ -3373,16 +3409,44 @@ let place (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : ty
   let lstk = m.up.lstk.slot in
   let lpos = m.up.lpos.slot in
   Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
-  if Pia.Mem.BtreeInsert.has_room deg ht cnt st.[0] (st.[1] = 1) st.[2] (Pia.Mem.BtreeInsert.pick lstk st.[4] st.[3]) then (
-    assert (len st = 5 && len vals = len keys);
-    assert (Pia.Mem.BtreeInsert.stack_ok llive lstk lpos st.[4] st.[3]);
-    assert (Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st);
-    assert (Pia.Mem.BtreeInsert.room deg ht cnt st.[0] (st.[1] = 1) st.[2] (Pia.Mem.BtreeInsert.picks lstk st.[4] st.[3]));
-    let a = Pia.Mem.BtreeInsert.pool_put seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st lstk lpos x y over in
-    (if a.0 && m.len < 18446744073709551615 then m.len <- m.len + 1 else ());
-    (if grew then () else spare_put (old m) m);
-    Ok a)
-  else Err Pia.Mem.Alloc.OutOfMemory
+  assert (len st = 5 && len vals = len keys);
+  assert (Pia.Mem.BtreeInsert.stack_ok llive lstk lpos st.[4] st.[3]);
+  assert (Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st);
+  assert (Pia.Mem.BtreeInsert.room deg ht cnt st.[0] (st.[1] = 1) st.[2] (Pia.Mem.BtreeInsert.picks lstk st.[4] st.[3]));
+  assert (len m.zp.deg.slot <= 4294967295 && len m.bp.ilive.slot = len m.zp.deg.slot);
+  let s3 = st.[3] in
+  let s4 = st.[4] in
+  let a = Pia.Mem.BtreeInsert.pool_put seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st lstk lpos x y over in
+  assert (Pia.Mem.BtreeInsert.slot_at keys cnt llive a.1 x);
+  assert (st.[3] + s4 <= s3 + st.[4] + 1);
+  (if a.0 && m.len < 18446744073709551615 then m.len <- m.len + 1 else ());
+  le_int m.st.slot.[3] s4 s3 m.st.slot.[4];
+  le_int3 m.st.slot.[2] (if m.st.slot.[1] = 1 then 2 else (if m.st.slot.[0] < len m.zp.ht.slot then m.zp.ht.slot.[m.st.slot.[0]] else 0)) (Pia.Mem.BtreeGrow.pot m.zp.deg.slot m.bp.ilive.slot (len m.zp.deg.slot)) (old m).st.slot.[2] (if (old m).st.slot.[1] = 1 then 2 else (if (old m).st.slot.[0] < len (old m).zp.ht.slot then (old m).zp.ht.slot.[(old m).st.slot.[0]] else 0)) (Pia.Mem.BtreeGrow.pot (old m).zp.deg.slot (old m).bp.ilive.slot (len (old m).zp.deg.slot));
+  spare_put (old m) m;
+  a
+
+(* Adds x with value y when the map has no key equivalent to x, and sets
+   x's value to y when over; true when x is new. *)
+let place (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) (over : bool) : result (bool, usize) Pia.Mem.Alloc.oom
+  requires valid m
+  ensures valid m
+  ensures (match result with
+           | Ok (b, at) -> holds m x && at_key m at x && b = (holds (old m) x = false)
+                     && (forall (z : k). holds (old m) z ==> holds m z)
+                     && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
+                     && ((b || over) ==> holds_value m x y)
+           | Err _ -> forall (z : k). holds m z = holds (old m) z)
+  ensures spare (old m) 1 ==> (match result with
+           | Ok _ -> headroom (old m) <= headroom m + 1
+           | Err _ -> false)
+  with valid, shaped, holds, holds_value
+=
+  spare_room m;
+  if Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) then Ok (put_in m x y over)
+  else (
+    widen m ?;
+    if Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) then Ok (put_in m x y over)
+    else Err Pia.Mem.Alloc.OutOfMemory)
 
 (* Adds x with value y, when the map has no key equivalent to x; x's
    spot, and true when it did not. C++: std::map::insert. *)
@@ -4452,21 +4516,18 @@ let widen (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pi
               m <- { kalloc = a; ualloc = u; zalloc = z; balloc = c; kp = kn; vals = vn; up = un; zp = zn; bp = bn; st = st; len = n };
               Ok true)
 
-(* Adds x with value y when the set has no key equivalent to x, and sets
-   x's value to y when over; true when x is new. *)
-let place (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_set k ka ua za ba r) (x : k) (y : bool) (over : bool) : result bool Pia.Mem.Alloc.oom
-  requires valid m
+(* Adds x with value y to a set with room for it, as place does.
+   A call of its own, so that place writes through the pools widen
+   returns, not ones an `if` chose (#1352). *)
+let put_in (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_set k ka ua za ba r) (x : k) (y : bool) (over : bool) : bool
+  requires valid m && Pia.Mem.BtreeInsert.room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.picks m.up.lstk.slot m.st.slot.[4] m.st.slot.[3])
   ensures valid m
-  ensures (match result with
-           | Ok b -> holds m x && b = (holds (old m) x = false)
-                     && (forall (z : k). holds (old m) z ==> holds m z)
-                     && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
-                     && ((b || over) ==> holds_value m x y)
-           | Err _ -> forall (z : k). holds m z = holds (old m) z)
+  ensures holds m x && result = (holds (old m) x = false)
+          && (forall (z : k). holds (old m) z ==> holds m z)
+          && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
+          && ((result || over) ==> holds_value m x y)
   with valid, shaped, holds, holds_value
 =
-  let w : result bool Pia.Mem.Alloc.oom = if Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) then Ok false else widen m in
-  let grew = w? in
   let seps : mutable = m.kp.seps.slot in
   let kids : mutable = m.up.kids.slot in
   let deg : mutable = m.zp.deg.slot in
@@ -4490,15 +4551,32 @@ let place (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pi
   let lstk = m.up.lstk.slot in
   let lpos = m.up.lpos.slot in
   Pia.Mem.BtreeInsert.pool_ok_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st;
-  if Pia.Mem.BtreeInsert.has_room deg ht cnt st.[0] (st.[1] = 1) st.[2] (Pia.Mem.BtreeInsert.pick lstk st.[4] st.[3]) then (
-    assert (len st = 5 && len vals = len keys);
-    assert (Pia.Mem.BtreeInsert.stack_ok llive lstk lpos st.[4] st.[3]);
-    assert (Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st);
-    assert (Pia.Mem.BtreeInsert.room deg ht cnt st.[0] (st.[1] = 1) st.[2] (Pia.Mem.BtreeInsert.picks lstk st.[4] st.[3]));
-    let a = Pia.Mem.BtreeInsert.pool_put seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st lstk lpos x y over in
-    (if a.0 && m.len < 18446744073709551615 then m.len <- m.len + 1 else ());
-    Ok a.0)
-  else Err Pia.Mem.Alloc.OutOfMemory
+  assert (len st = 5 && len vals = len keys);
+  assert (Pia.Mem.BtreeInsert.stack_ok llive lstk lpos st.[4] st.[3]);
+  assert (Pia.Mem.BtreeInsert.pool_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive st);
+  assert (Pia.Mem.BtreeInsert.room deg ht cnt st.[0] (st.[1] = 1) st.[2] (Pia.Mem.BtreeInsert.picks lstk st.[4] st.[3]));
+  let a = Pia.Mem.BtreeInsert.pool_put seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive vals st lstk lpos x y over in
+  (if a.0 && m.len < 18446744073709551615 then m.len <- m.len + 1 else ());
+  a.0
+
+(* Adds x with value y when the set has no key equivalent to x, and sets
+   x's value to y when over; true when x is new. *)
+let place (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_set k ka ua za ba r) (x : k) (y : bool) (over : bool) : result bool Pia.Mem.Alloc.oom
+  requires valid m
+  ensures valid m
+  ensures (match result with
+           | Ok b -> holds m x && b = (holds (old m) x = false)
+                     && (forall (z : k). holds (old m) z ==> holds m z)
+                     && (forall (z : k). holds m z ==> holds (old m) z || Pia.Mem.Map.equiv x z)
+                     && ((b || over) ==> holds_value m x y)
+           | Err _ -> forall (z : k). holds m z = holds (old m) z)
+  with valid, shaped, holds, holds_value
+=
+  if Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) then Ok (put_in m x y over)
+  else (
+    widen m ?;
+    if Pia.Mem.BtreeInsert.has_room m.zp.deg.slot m.zp.ht.slot m.zp.cnt.slot m.st.slot.[0] (m.st.slot.[1] = 1) m.st.slot.[2] (Pia.Mem.BtreeInsert.pick m.up.lstk.slot m.st.slot.[4] m.st.slot.[3]) then Ok (put_in m x y over)
+    else Err Pia.Mem.Alloc.OutOfMemory)
 
 (* Adds x, when the set has no key equivalent to x; true when it did not.
    C++: std::set::insert. *)
