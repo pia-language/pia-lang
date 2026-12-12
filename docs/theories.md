@@ -741,6 +741,7 @@ let theory Target = sig
   let spec masked_bits : usize  \ the narrowest lane a vector load or store can mask, 0 if none
   let spec l1d_bytes : usize    \ one core's level 1 data cache, on the target's smallest part
   let spec l2_bytes : usize     \ the level 2 cache one core sees, on the target's smallest part
+  let spec heap_bytes : usize   \ the address space one default heap may reserve (piac --heap-bytes)
 
   let spec is_pow2 (n : usize) : bool = popcount n = 1
 
@@ -764,6 +765,16 @@ let theory Target = sig
     l1d_bytes >= 16384 && l1d_bytes <= 1073741824 && l1d_bytes % 16384 = 0
   let axiom l2_pages ensures
     l2_bytes > l1d_bytes && l2_bytes <= 1073741824 && l2_bytes % 65536 = 0
+  (* Each type's default heap (Pia.Mem.Heap.start) reserves this much
+     address space, committed only as it is used, and sizes its four tiers
+     from it: a sixteenth for blocks up to 512 B (at most 1 GiB, all a
+     block number can name), an eighth up to 32 KiB, a quarter up to
+     2 MiB and a half up to 128 MiB. 256 MiB is the least that gives the
+     last tier one span; 512 GiB the most the second tier can number. A
+     build sets it with `piac --heap-bytes=n` (#1375), and the model is
+     then proved to meet this axiom in that build. *)
+  let axiom heap_range ensures
+    heap_bytes >= 268435456 && heap_bytes <= 549755813888
   (* rmw_flags has no axiom: the targets differ, and no proof may depend
      on it. Codegen reads it to lower an atomic add's overflow check
      (ADR 0052, section 2). store_releases and load_acquires differ too:
@@ -778,7 +789,8 @@ end
    no masked loads or stores, and LSE atomics, whose `ldadd` sets no
    flags. The caches are an M1 performance core's: 128 KiB of L1 data,
    and the 12 MiB L2 its cluster shares; later parts have as much or
-   more. *)
+   more. A default heap reserves 32 GiB of the 47-bit user address
+   space, so thousands of types fit. *)
 let model arm64_macos : Target = struct
   let spec ptr_bits : usize = 64
   let spec little_endian : bool = true
@@ -792,12 +804,14 @@ let model arm64_macos : Target = struct
   let spec masked_bits : usize = 0
   let spec l1d_bytes : usize = 131072
   let spec l2_bytes : usize = 12582912
+  let spec heap_bytes : usize = 34359738368
 end
 
 (* x86_64 Linux at x86-64-v3: 4 KiB pages, 64-byte lines, 256-bit AVX2,
    whose `vmaskmov` masks 32- and 64-bit lanes, and a `lock`-prefixed add that sets the overflow and carry flags.
    The caches are the smallest of the x86-64-v3 parts, Haswell's: 32 KiB
-   of L1 data and 256 KiB of L2 per core. *)
+   of L1 data and 256 KiB of L2 per core. A default heap reserves 32 GiB
+   of the 47-bit user address space, so thousands of types fit. *)
 let model x86_64_linux : Target = struct
   let spec ptr_bits : usize = 64
   let spec little_endian : bool = true
@@ -811,6 +825,7 @@ let model x86_64_linux : Target = struct
   let spec masked_bits : usize = 32
   let spec l1d_bytes : usize = 32768
   let spec l2_bytes : usize = 262144
+  let spec heap_bytes : usize = 34359738368
 end
 ```
 

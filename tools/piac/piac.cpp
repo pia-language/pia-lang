@@ -102,6 +102,9 @@
 //   piac --costly-clauses=N ...     likewise for a goal for which Z3 made
 //                                   N clauses or more (ADR 0113); 0 off
 //   piac --target=<triple> --cpu=<name> -O<n>   code generation options
+//   piac --heap-bytes=N ...         address space each default heap
+//                                   reserves, the model's heap_bytes
+//                                   (#1375; 256 MiB to 512 GiB)
 //   piac -g ...                     DWARF debug info: a line for each
 //                                   instruction (#658, docs/codegen.md)
 //   piac --version                  print piac's version, the Pia ABI
@@ -258,9 +261,11 @@ int usage() {
          "[--target=<triple>] [--cpu=<name>] [-O<n>] [-g] [--lower=on|off]\n"
          "             [--optimise-from=proved|trusted] "
          "[--allow-unproved=<function>|<file:line[:col]>]... "
-         "[--report=<file>] [--bitcode=<out.bc>] <file.pia>\n"
+         "[--report=<file>] [--bitcode=<out.bc>] [--heap-bytes=<n>] "
+         "<file.pia>\n"
          "       Every mode but --emit=interface takes "
-         "[--iface-path=<dir>]... [--embed-path=<dir>]... "
+         "[--iface-path=<dir>]... [--iface-dep-path=<dir>]... "
+         "[--embed-path=<dir>]... "
          "[--embed=<logical>=<path>]... [--advisories=<dir>]...\n";
   return 2;
 }
@@ -1827,6 +1832,9 @@ int main(int argc, char **argv) {
   std::string reportPath; // --report: where to write the goal report too
   std::vector<std::string> allowUnproved;
   std::vector<std::string> ifacePaths;
+  // Where the interfaces imported modules import are found, for their
+  // definitions only (#1383): Bazel's transitive interfaces.
+  std::vector<std::string> ifaceDepPaths;
   pia::syntax::EmbedOptions embedOptions;
   bool contracts = false, verify = false, dumpSmt = false;
   bool literate = false, showComments = false;
@@ -1878,6 +1886,10 @@ int main(int argc, char **argv) {
   pia::codegen::Options cg;
   bool namedTarget = false, namedCpu = false;
 #endif
+  // Values the build gives the target's model of `Target` in place of its
+  // own (#1375): `--heap-bytes` sets how much address space each default
+  // heap reserves. The model is then proved against the axioms here.
+  std::map<std::string, int64_t> targetValues;
   // Each flag's effect, on one line, keyed by the flag or, for a flag that
   // takes a value, by its prefix up to '=' (#728). A setter gets the value
   // after '=' and returns false when it is not one the flag takes.
@@ -1930,6 +1942,7 @@ int main(int argc, char **argv) {
       {"--emit=goals", setMode("--emit=goals")},
       {"--lean-receipt=", append(leanReceipts)},
       {"--iface-path=", append(ifacePaths)},
+      {"--iface-dep-path=", append(ifaceDepPaths)},
       {"--report=", text(reportPath)},
 #ifndef PIA_NO_MLIR
       {"--bitcode=", text(cg.bitcode)},
@@ -2022,6 +2035,14 @@ int main(int argc, char **argv) {
       {"--costly-clauses=",
        [&](llvm::StringRef v) {
          return parseNumber(v, 0, LLONG_MAX, costlyClauses);
+       }},
+      {"--heap-bytes=",
+       [&](llvm::StringRef v) {
+         uint64_t n = 0;
+         if (!parseNumber(v, 268435456, 549755813888ULL, n))
+           return false;
+         targetValues["heap_bytes"] = static_cast<int64_t>(n);
+         return true;
        }},
       {"--solver-cost", act([&] { verify = solverCost = true; })},
       {"--goal-times", act([&] { verify = goalTimes = true; })},
@@ -2252,7 +2273,8 @@ int main(int argc, char **argv) {
       pia::syntax::NodePtr copy = pia::syntax::clone(*tree);
       pia::syntax::Diagnostics ignored; // resolving the program reports them
       std::vector<pia::syntax::InterfaceArtifact> copyImports;
-      pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports);
+      pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports,
+                                  ifaceDepPaths);
       if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
       if (!ignored.hasErrors())
@@ -2317,7 +2339,8 @@ int main(int argc, char **argv) {
     }
     if (!diags.hasErrors() && !contracts && mode != "--dump-ast" &&
         mode != "--check" && !emitInterface)
-      pia::syntax::resolveImports(*tree, ifacePaths, diags, &imported);
+      pia::syntax::resolveImports(*tree, ifacePaths, diags, &imported,
+                                  ifaceDepPaths);
 #ifndef PIA_NO_MLIR
     for (const pia::syntax::InterfaceArtifact &a : provided)
       cg.providedWitnesses.push_back(
@@ -2353,8 +2376,8 @@ int main(int argc, char **argv) {
 #ifndef PIA_NO_MLIR
       // A metaprogram may size what it writes by the target, as a tile
       // of `target_value "vector_bits" / 32` lanes (ADR 0087).
-      meta.target = [&cg](const std::string &name) {
-        return pia::irgen::targetModelValue(cg.triple, name);
+      meta.target = [&cg, &targetValues](const std::string &name) {
+        return pia::irgen::targetModelValue(cg.triple, name, targetValues);
       };
 #endif
 #ifndef PIA_NO_MLIR
@@ -2458,6 +2481,7 @@ int main(int argc, char **argv) {
       pia::irgen::Options irgenOptions;
       irgenOptions.source = source;
       irgenOptions.triple = cg.triple;
+      irgenOptions.targetValues = targetValues;
       irgenOptions.embeds = embedOptions;
       irgenOptions.resolvedEmbeds = &cg.embeds;
       irgenOptions.debugNames = cg.debugInfo;
@@ -2642,7 +2666,8 @@ int main(int argc, char **argv) {
         pia::syntax::NodePtr t2 =
             pia::syntax::parseProgram(combined, d2, false);
         if (!d2.hasErrors())
-          pia::syntax::resolveImports(*t2, ifacePaths, d2, nullptr);
+          pia::syntax::resolveImports(*t2, ifacePaths, d2, nullptr,
+                                      ifaceDepPaths);
         if (!d2.hasErrors())
           pia::meta::expand(*t2, d2, meta);
         if (!d2.hasErrors())

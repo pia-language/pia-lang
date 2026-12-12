@@ -1,0 +1,5 @@
+(* Demo.Fold's imports are loaded for its definitions only: this file's
+   own code cannot name Demo.Monoid without importing it (#1383). *)
+import Demo.Fold.Folds
+
+let none (x : u8) : bool = Demo.Monoid.Mon u8

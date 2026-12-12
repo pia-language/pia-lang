@@ -1,6 +1,7 @@
 """Bazel rules for compiling Pia programs with piac."""
 
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load(":targets.bzl", "PIAC_TARGET_FLAGS")
 
 # Solver threads for each piac action. By default piac uses one per core, so
@@ -85,6 +86,16 @@ def _target_args(ctx):
         return ["--target=x86_64-unknown-linux-gnu", "--cpu=x86-64-v3"]
     return ["--target=arm64-apple-macosx14.0.0", "--cpu=apple-m1"]
 
+def _heap_args(ctx):
+    """`--heap-bytes` when the build sets //tools/piac:heap_bytes (#1375):
+    the address space each default heap reserves, in place of the target
+    model's `heap_bytes`. It applies to every module of the build, the
+    library's heap included, so a whole program agrees on it."""
+    n = ctx.attr._heap_bytes[BuildSettingInfo].value
+    if n:
+        return ["--heap-bytes=%d" % n]
+    return []
+
 def _debug_args(ctx):
     """`-g -O0` under `bazel build -c dbg`, as Bazel gives C and C++ (#658):
     the objects carry DWARF for gdb and lldb, and the code is as written, so
@@ -98,10 +109,19 @@ PiaInfo = provider(
     doc = "A Pia module built by pia_library (ADR 0039).",
     fields = {
         "interfaces": "The directory of the module's `.piai` interface artifacts.",
+        "all_interfaces": "A depset of the interface directories of the module and of every module it imports.",
         "objects": "A depset of the object files of the module and of every module it imports.",
         "bitcode": "A depset of the unoptimised LLVM bitcode of the module and of every module it imports, which pia_link optimises as one unit.",
     },
 )
+
+def _dep_interfaces(ctx, imported):
+    """The interface directories of the modules `deps` import in turn,
+    which piac reads only for the definitions the deps export (#1383): the
+    module itself still sees only its deps' interfaces."""
+    direct = {d.path: True for d in imported}
+    every = depset(transitive = [dep[PiaInfo].all_interfaces for dep in ctx.attr.deps])
+    return [d for d in every.to_list() if d.path not in direct]
 
 def _pia_library_impl(ctx):
     src = ctx.file.src
@@ -141,7 +161,9 @@ def _pia_library_impl(ctx):
     )
 
     # Strict dependencies: a module sees the interfaces of the modules it
-    # declares, never those they import in turn, nor any object file.
+    # declares, never those they import in turn, nor any object file. Those
+    # interfaces are read only for the definitions its deps export (#1383).
+    deeper = _dep_interfaces(ctx, imported)
     obj = ctx.actions.declare_file(ctx.label.name + ".o")
     bc = ctx.actions.declare_file(ctx.label.name + ".bc")
 
@@ -151,7 +173,9 @@ def _pia_library_impl(ctx):
     goals = ctx.actions.declare_file(ctx.label.name + ".goals")
     args = ["--emit=obj", "-o", obj.path, "--bitcode=" + bc.path, "--report=" + goals.path] + _target_args(ctx)
     args += _debug_args(ctx)
+    args += _heap_args(ctx)
     args += ["--iface-path=" + d.path for d in imported]
+    args += ["--iface-dep-path=" + d.path for d in deeper]
     args += embed_args
     args += ["--allow-unproved=" + spec for spec in ctx.attr.allow_unproved]
     args += ["--lean-receipt=" + f.path for f in ctx.files.lean_receipts]
@@ -164,7 +188,7 @@ def _pia_library_impl(ctx):
     ctx.actions.run(
         executable = piac,
         arguments = args,
-        inputs = [src] + imported + embed_files + ctx.files.lean_receipts,
+        inputs = [src] + imported + deeper + embed_files + ctx.files.lean_receipts,
         outputs = [obj, bc, goals],
         mnemonic = "PiaCompile",
         resource_set = _piac_resources,
@@ -188,7 +212,12 @@ def _pia_library_impl(ctx):
     )
     return [
         DefaultInfo(files = objects),
-        PiaInfo(interfaces = interfaces, objects = objects, bitcode = bitcode),
+        PiaInfo(
+            interfaces = interfaces,
+            all_interfaces = depset([interfaces], transitive = [dep[PiaInfo].all_interfaces for dep in ctx.attr.deps]),
+            objects = objects,
+            bitcode = bitcode,
+        ),
         OutputGroupInfo(
             interfaces = depset([interfaces]),
             report = depset([goals]),
@@ -220,6 +249,10 @@ Under `bazel build -c dbg` the module is compiled with `-g -O0`, so its
 object and bitcode carry DWARF for gdb and lldb (docs/codegen.md, "Debug
 info").
 
+`bazel build --//tools/piac:heap_bytes=<n>` sets how much address space
+each type's default heap reserves (`piac --heap-bytes`, #1375) for every
+module of the build; 0, the default, keeps the target model's.
+
 `embeds` declares binary files available to `@embed(file = "...")` (ADR 0070).
 `allow_unproved`, `solver_rlimit` and `solver_timeout_ms` are as for
 pia_object. `lean_receipts` are pia_lean_proof targets, whose receipts
@@ -235,6 +268,7 @@ prove the module's lemmas and models given `by lean` (ADR 0061).
         "solver_timeout_ms": attr.int(default = 600000),
         "_linux": attr.label(default = "@platforms//os:linux"),
         "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
+        "_heap_bytes": attr.label(default = "//tools/piac:heap_bytes"),
         "_piac": attr.label(
             default = "//tools/piac",
             executable = True,
@@ -333,11 +367,13 @@ def _pia_test_harness_impl(ctx):
         args.append("--run-proved")
     args += _target_args(ctx)
     args += ["--iface-path=" + d.path for d in imported]
+    deeper = _dep_interfaces(ctx, imported)
+    args += ["--iface-dep-path=" + d.path for d in deeper]
     args += ["--jobs=%d" % PIAC_JOBS, src.path]
     ctx.actions.run(
         executable = ctx.executable._piac,
         arguments = args,
-        inputs = [src] + imported,
+        inputs = [src] + imported + deeper,
         outputs = [harness, obj],
         mnemonic = "PiaTest",
         resource_set = _piac_resources,
