@@ -41,3 +41,10 @@ let computed (p : pair) (x : u8) : unit
 *)
 let stated (p : pair) : unit
 = for e in p |> filter (let (y : u8) : bool ensures result => y > 1) do () done
+
+(* `extend s v` inserts the range's own entries, so a map stage, which
+   would change them, is refused (ADR 0105, section 5).
+   CHECK: walk_errors.pia:[[@LINE+3]]:32: error: extending a set or map from a key range takes filter stages only: it inserts the range's own entries, which a map would change
+*)
+let remapped (p : pair) : unit
+= extend p (p.[1 .. 2] |> map (let (y : u8) => y + 1))
