@@ -1,0 +1,66 @@
+(* An `inout` payload binder is a writable loan of the matched value: it
+   needs a place it can assign, keeps the tag while it is live, and under
+   `@keeps` writes elements only (ADR 0112, section 2; ADR 0103).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let maybe = let (t : type) => type | Nothing | Just of t
+
+let cell = type { n : u32; buf : [u32] }
+
+let holder = type { b : maybe cell; a : u32 }
+
+let outer = type { h : holder; z : u32 }
+
+let make (n : u32) : maybe cell = Just { n = n; buf = [] }
+
+let grow (c : inout mutable cell) (nb : [u32]) : unit = c.buf <- nb
+
+(* CHECK: inout_payload_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'h' is lent to 'c', so it cannot be assigned here; 'c' is used later, at {{[0-9:]+}}, and a borrow lasts until its last use
+*)
+let retag (h : inout mutable holder) : unit =
+  match h.b with
+  | Just (inout c) -> (h.b <- Nothing; c.n <- 1)
+  | Nothing -> ()
+
+(* CHECK: inout_payload_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'c' is '@keeps', so its field 'buf' cannot be replaced: that may move a buffer its caller's loans view; write the buffer's elements instead (ADR 0103)
+*)
+let swap (@keeps h : inout mutable holder) (nb : [u32]) : unit =
+  match h.b with
+  | Just (inout c) -> c.buf <- nb
+  | Nothing -> ()
+
+(* CHECK: inout_payload_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'c' is '@keeps', so it cannot be passed to 'grow', whose 'c' is not '@keeps': that may move a buffer its caller's loans view; write the buffer's elements instead (ADR 0103)
+*)
+let swap_by_call (@keeps h : inout mutable holder) (nb : [u32]) : unit =
+  match h.b with
+  | Just (inout c) -> grow c nb
+  | Nothing -> ()
+
+(* CHECK: inout_payload_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'h' is lent to 'c' as 'inout' until the last use of 'c', where its writes go back into 'h', so it cannot be read here; read 'c' instead, or read 'h' after that
+*)
+let reads (h : inout mutable holder) : unit =
+  match h.b with
+  | Just (inout c) -> (let k = h.a in c.n <- k)
+  | Nothing -> ()
+
+(* CHECK: inout_payload_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'c' is bound 'inout', which writes the payload back into 'h', and 'h' is not mutable; take it 'inout mutable', or declare it 'let h : mutable T = ...'
+*)
+let readonly (h : borrowed holder) : unit =
+  match h.b with
+  | Just (inout c) -> c.n <- 1
+  | Nothing -> ()
+
+(* CHECK: inout_payload_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'c' is bound 'inout', a ref to the matched value's payload in place, but that value is a temporary; bind it with 'let' first, or bind 'c' by value
+*)
+let temp (n : u32) : u32 =
+  match make n with
+  | Just (inout c) -> (c.n <- 1; 0)
+  | Nothing -> 0
+
+(* CHECK: inout_payload_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'c' is bound 'inout', which writes the payload back into the matched value, and only a named value or one field of one can be assigned; bind the record that holds it with 'let { inout ...; _ }' first
+*)
+let deep (o : inout mutable outer) : unit =
+  match o.h.b with
+  | Just (inout c) -> c.n <- 1
+  | Nothing -> ()

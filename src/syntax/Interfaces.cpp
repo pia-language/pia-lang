@@ -1296,6 +1296,30 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       rep += ")";
       embedReplacements[sigAttr->loc.offset] = std::move(rep);
     }
+    // `-> borrowed(m) view` is the view the body builds, whose type names
+    // its stages' closures (ADR 0105, section 5): an importer, which sees
+    // no body, could not form it.
+    bool ownView = std::any_of(
+        program.kids.begin(), program.kids.end(), [](const NodePtr &other) {
+          return other->kind == N::LetItem && other->text == "view";
+        });
+    for (const NodePtr &k : item->kids) {
+      if (ownView || k->kind != N::SigVal || k->kids.empty() ||
+          k->kids[0]->kids.size() < 2)
+        continue;
+      const Node *t = k->kids[0]->kids[1].get();
+      while (t->kind == N::ArrowType)
+        t = t->kids[1].get();
+      while (t->kind == N::Annot && t->kids.size() > 1)
+        t = t->kids[1].get();
+      if (t->kind == N::TypeName && t->text == "view" && t->kids.empty())
+        diags.error(k->loc, "'" + k->text +
+                                "' returns a view, whose type comes from its "
+                                "body, and an importer does not see the "
+                                "body; export a function that walks or "
+                                "consumes the view, or one that returns a "
+                                "Pia.Range.range_view, instead");
+    }
     // An exported function whose contract may rest on a trusted item is
     // marked `@trusted`, after its type, so an importer optimises from its
     // `ensures` only when asked to (ADR 0098, section 5). The mark is part

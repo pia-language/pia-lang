@@ -1,20 +1,21 @@
-(* Pia.Mem.BtreeRebalance: rebalancing the B+ tree's leaves after an
-   erase (ADR 0092, step 2, #661).
+(* Pia.Mem.BtreeRebalance: the theory of rebalancing the B+ tree's leaves
+   after an erase (ADR 0092, step 2, #661).
 
-   - Three leaf kernels move keys between two leaves l and m that are
-     neighbours, l's range ending where m's starts. `leaf_borrow_right`
-     moves m's first key to the end of l, `leaf_borrow_left` moves l's
-     last key to the front of m, and either moves the boundary between
-     them to the key now first in m. `leaf_merge` moves all of m's keys
-     after l's, gives l m's top, and frees m. Each keeps the leaves ok
-     and the tree's keys, and changes only l and m.
-   - Three route kernels do the same to children j and j + 1 of an
-     internal node p of height 1 and fix p: a borrow sets p's separator
-     j + 1 to the new boundary, a merge takes slot j + 1 out of p. Each
-     keeps every internal node routing. Only p's own routing reads its
-     separators, and only p's children are l and m: every leaf names its
-     parent, so other nodes' children are other leaves.
-   - Every spec and kernel is generic in the key type and proved once. *)
+   - Two leaves l and m that are neighbours, l's range ending where m's
+     starts, trade keys: m's first key goes to the end of l, or l's last
+     key to the front of m, and the boundary between them moves to the
+     key now first in m; or a merge moves all of m's keys after l's, gives
+     l m's top, and frees m. Each keeps the leaves ok and the tree's keys,
+     and changes only l and m.
+   - For children j and j + 1 of an internal node p of height 1, p
+     follows: a borrow sets p's separator j + 1 to the new boundary, a
+     merge takes slot j + 1 out of p. Each keeps every internal node
+     routing. Only p's own routing reads its separators, and only p's
+     children are l and m: every leaf names its parent, so other nodes'
+     children are other leaves.
+   - The kernels are Pia.Mem.BtreeNodeRebalance's, over Pia.Mem.BtreePools'
+     stores; every spec and lemma here is generic in the key type and
+     proved once. *)
 
 module Pia.Mem.BtreeRebalance : Rebalances
 
@@ -206,25 +207,6 @@ interface Rebalances = sig
     requires kb.[l * 8 + ca.[l]] = ka.[m * 8]
     requires forall (j in 0 .. ca.[m]). j + 1 >= ca.[m] || kb.[m * 8 + j] = ka.[m * 8 + j + 1]
     ensures forall (z : k). Pia.Mem.Btree.has kb cb llive z = Pia.Mem.Btree.has ka ca llive z
-  (** Leaf l takes the first key of leaf m, its right neighbour (l's range ends where m's starts), with its value; the boundary between them moves up to m's new first key. Only leaves l and m change. *)
-  let leaf_borrow_right : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : [u32]) -> (llo : borrowed inout mutable [k]) -> (llop : [bool]) -> (lhi : borrowed inout mutable [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (vals : borrowed inout mutable [v]) -> (l : usize) -> (m : usize) -> unit
-    requires l < len cnt && m < len cnt && l <> m
-    requires len cnt <= 4294967295 && len keys = 8 * len cnt
-    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-    requires len vals = len keys
-    requires Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    requires llive.[l] && llive.[m] && cnt.[l] < 8 && 2 <= cnt.[m]
-    requires lhop.[l] = false && llop.[m] = false && lhi.[l] = llo.[m]
-    ensures len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len llo = old (len llo) && len lhi = old (len lhi)
-    ensures Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    ensures cnt.[l] = old (cnt.[l]) + 1 && cnt.[m] = old (cnt.[m]) - 1
-    ensures lhi.[l] = keys.[m * 8] && llo.[m] = keys.[m * 8]
-    ensures less (old (llo.[m])) keys.[m * 8] && Pia.Mem.Btree.within llo llop lhi lhop m keys.[m * 8]
-    ensures forall (n in 0 .. len cnt). n = l || n = m || cnt.[n] = old (cnt.[n])
-    ensures forall (n in 0 .. len cnt). n = l || lhi.[n] = old (lhi.[n])
-    ensures forall (n in 0 .. len cnt). n = m || llo.[n] = old (llo.[n])
-    ensures forall (s in 0 .. len keys). s / 8 = l || s / 8 = m || keys.[s] = old (keys.[s])
-    ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) llive z
   (** Two sorted runs, b after a, the last of a below the first of b: their concatenation c is sorted to p + q. *)
   let lemma sorted_cat : (k : type where Pia.Core.Order.Ord k) -> (a : [k]) -> (b : [k]) -> (c : [k]) -> (p : usize) -> (q : usize) -> unit
     requires p + q <= len c && p <= len a && q <= len b
@@ -383,25 +365,6 @@ interface Rebalances = sig
     requires kframe ka ca kb cb l m && lkeep ka kb l (ca.[l] - 1) && mshift ka kb m ca.[m]
     requires kb.[m * 8] = ka.[l * 8 + ca.[l] - 1]
     ensures forall (z : k). Pia.Mem.Btree.has kb cb llive z = Pia.Mem.Btree.has ka ca llive z
-  (** Leaf m takes the last key of leaf l, its left neighbour (l's range ends where m's starts), with its value; the boundary between them moves down to that key. Only leaves l and m change. *)
-  let leaf_borrow_left : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : [u32]) -> (llo : borrowed inout mutable [k]) -> (llop : [bool]) -> (lhi : borrowed inout mutable [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (vals : borrowed inout mutable [v]) -> (l : usize) -> (m : usize) -> unit
-    requires l < len cnt && m < len cnt && l <> m
-    requires len cnt <= 4294967295 && len keys = 8 * len cnt
-    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-    requires len vals = len keys
-    requires Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    requires llive.[l] && llive.[m] && 2 <= cnt.[l] && cnt.[m] < 8
-    requires lhop.[l] = false && llop.[m] = false && lhi.[l] = llo.[m]
-    ensures len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len llo = old (len llo) && len lhi = old (len lhi)
-    ensures Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    ensures cnt.[l] = old (cnt.[l]) - 1 && cnt.[m] = old (cnt.[m]) + 1
-    ensures lhi.[l] = keys.[m * 8] && llo.[m] = keys.[m * 8]
-    ensures less keys.[m * 8] (old (llo.[m])) && Pia.Mem.Btree.within llo llop lhi lhop l keys.[l * 8]
-    ensures forall (n in 0 .. len cnt). n = l || n = m || cnt.[n] = old (cnt.[n])
-    ensures forall (n in 0 .. len cnt). n = l || lhi.[n] = old (lhi.[n])
-    ensures forall (n in 0 .. len cnt). n = m || llo.[n] = old (llo.[n])
-    ensures forall (s in 0 .. len keys). s / 8 = l || s / 8 = m || keys.[s] = old (keys.[s])
-    ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) llive z
   (** Key h of m's run, moved to slot c + h of leaf l. *)
   let lemma moved_key : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (kb : [k]) -> (l : usize) -> (m : usize) -> (c : usize) -> (q : usize) -> (h : usize) -> unit
     requires c + q <= 8 && l * 8 + 8 <= len kb && m * 8 + 8 <= len ka && h < q
@@ -536,24 +499,6 @@ interface Rebalances = sig
     requires forall (h in 0 .. ca.[m]). kb.[l * 8 + ca.[l] + h] = ka.[m * 8 + h]
     requires forall (n in 0 .. len ca). n = m || lb.[n] = la.[n]
     ensures forall (z : k). Pia.Mem.Btree.has kb cb lb z = Pia.Mem.Btree.has ka ca la z
-  (** Leaf l takes every key of leaf m, its right neighbour (l's range ends where m's starts), with their values, after its own; l's range runs on to m's end, and m dies. Only leaves l and m change. *)
-  let leaf_merge : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : borrowed inout mutable [k]) -> (lhop : borrowed inout mutable [bool]) -> (llive : borrowed inout mutable [bool]) -> (vals : borrowed inout mutable [v]) -> (l : usize) -> (m : usize) -> unit
-    requires l < len cnt && m < len cnt && l <> m
-    requires len cnt <= 4294967295 && len keys = 8 * len cnt
-    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-    requires len vals = len keys
-    requires Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    requires llive.[l] && llive.[m] && cnt.[l] + cnt.[m] <= 8
-    requires lhop.[l] = false && llop.[m] = false && lhi.[l] = llo.[m]
-    ensures len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len lhi = old (len lhi) && len lhop = old (len lhop) && len llive = old (len llive)
-    ensures Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    ensures cnt.[l] = old (cnt.[l]) + old (cnt.[m])
-    ensures lhi.[l] = old (lhi.[m]) && lhop.[l] = old (lhop.[m]) && llive.[m] = false
-    ensures forall (n in 0 .. len cnt). n = l || cnt.[n] = old (cnt.[n])
-    ensures forall (n in 0 .. len cnt). n = l || (lhi.[n] = old (lhi.[n]) && lhop.[n] = old (lhop.[n]))
-    ensures forall (n in 0 .. len cnt). n = m || llive.[n] = old (llive.[n])
-    ensures forall (s in 0 .. len keys). s / 8 = l || keys.[s] = old (keys.[s])
-    ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z
   (** A range from a to s and one from s to b, both not empty: the range from a to b is not empty. *)
   let lemma span_join : (k : type where Pia.Core.Order.Ord k) -> (ao : bool) -> (a : k) -> (s : k) -> (bo : bool) -> (b : k) -> unit
     requires Pia.Mem.Btree.span ao a false s && Pia.Mem.Btree.span false s bo b
@@ -865,85 +810,6 @@ interface Rebalances = sig
     requires forall (n in 0 .. len da). n = p || db.[n] = da.[n]
     requires forall (t in 0 .. len sa). t / 8 = p || (sb.[t] = sa.[t] && kidb.[t] = kida.[t])
     ensures Pia.Mem.Btree.inner_ok sb kidb db ht ipar ilo ilop ihi ihop ilive kb cb lpar llo llop hib hopb lvb
-  (** Takes slot j + 1 out of internal node p, which has d children: its separators and children above it move down one place. Only p's slots change. *)
-  let slot_out : (k : type where Pia.Core.Order.Ord k) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (p : usize) -> (j : usize) -> (d : int{0..8}) -> unit
-    requires j + 1 < d && p * 8 + 8 <= len seps && len kids = len seps
-    ensures len seps = old (len seps) && len kids = old (len kids)
-    ensures forall (t in p * 8 .. p * 8 + j + 1). seps.[t] = old (seps.[t]) && kids.[t] = old (kids.[t])
-    ensures forall (t in p * 8 + j + 1 .. p * 8 + d - 1). seps.[t] = old (seps.[t + 1]) && kids.[t] = old (kids.[t + 1])
-    ensures forall (t in 0 .. len seps). t / 8 = p || (seps.[t] = old (seps.[t]) && kids.[t] = old (kids.[t]))
-  (** Leaf l, child j of the height-1 node p, takes the first key of leaf m, child j + 1, and p's separator j + 1 moves up to m's new first key. The tree stays ok and keeps its keys. *)
-  let route_borrow_right : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (seps : borrowed inout mutable [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : [u32]) -> (llo : borrowed inout mutable [k]) -> (llop : [bool]) -> (lhi : borrowed inout mutable [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (vals : borrowed inout mutable [v]) -> (p : usize) -> (j : usize) -> unit
-    requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
-    requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
-    requires len cnt <= 4294967295 && len keys = 8 * len cnt
-    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-    requires len vals = len keys
-    requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    requires p < len deg && ilive.[p] && ht.[p] = 1 && j + 1 < deg.[p] && deg.[p] <= 8
-    requires (let l : usize = kids.[p * 8 + j] in l < len cnt && cnt.[l] < 8)
-    requires (let m : usize = kids.[p * 8 + j + 1] in m < len cnt && 2 <= cnt.[m])
-    ensures len seps = old (len seps) && len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len llo = old (len llo) && len lhi = old (len lhi)
-    ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) llive z
-    ensures forall (t in 0 .. len seps). t = p * 8 + j + 1 || seps.[t] = old (seps.[t])
-    ensures (let l : usize = kids.[p * 8 + j] in
-             let m : usize = kids.[p * 8 + j + 1] in
-             seps.[p * 8 + j + 1] = llo.[m] && lhi.[l] = llo.[m] && cnt.[l] = old (cnt.[l]) + 1 && cnt.[m] = old (cnt.[m]) - 1
-             && (forall (n in 0 .. len cnt). n = l || n = m || cnt.[n] = old (cnt.[n]))
-             && (forall (n in 0 .. len cnt). n = l || lhi.[n] = old (lhi.[n]))
-             && (forall (n in 0 .. len cnt). n = m || llo.[n] = old (llo.[n]))
-             && (forall (s in 0 .. len keys). s / 8 = l || s / 8 = m || keys.[s] = old (keys.[s])))
-  (** Leaf m, child j + 1 of the height-1 node p, takes the last key of leaf l, child j, and p's separator j + 1 moves down to that key. The tree stays ok and keeps its keys. *)
-  let route_borrow_left : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (seps : borrowed inout mutable [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : [u32]) -> (llo : borrowed inout mutable [k]) -> (llop : [bool]) -> (lhi : borrowed inout mutable [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (vals : borrowed inout mutable [v]) -> (p : usize) -> (j : usize) -> unit
-    requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
-    requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
-    requires len cnt <= 4294967295 && len keys = 8 * len cnt
-    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-    requires len vals = len keys
-    requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    requires p < len deg && ilive.[p] && ht.[p] = 1 && j + 1 < deg.[p] && deg.[p] <= 8
-    requires (let l : usize = kids.[p * 8 + j] in l < len cnt && 2 <= cnt.[l])
-    requires (let m : usize = kids.[p * 8 + j + 1] in m < len cnt && cnt.[m] < 8)
-    ensures len seps = old (len seps) && len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len llo = old (len llo) && len lhi = old (len lhi)
-    ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) llive z
-    ensures forall (t in 0 .. len seps). t = p * 8 + j + 1 || seps.[t] = old (seps.[t])
-    ensures (let l : usize = kids.[p * 8 + j] in
-             let m : usize = kids.[p * 8 + j + 1] in
-             seps.[p * 8 + j + 1] = llo.[m] && lhi.[l] = llo.[m] && cnt.[l] = old (cnt.[l]) - 1 && cnt.[m] = old (cnt.[m]) + 1
-             && (forall (n in 0 .. len cnt). n = l || n = m || cnt.[n] = old (cnt.[n]))
-             && (forall (n in 0 .. len cnt). n = l || lhi.[n] = old (lhi.[n]))
-             && (forall (n in 0 .. len cnt). n = m || llo.[n] = old (llo.[n]))
-             && (forall (s in 0 .. len keys). s / 8 = l || s / 8 = m || keys.[s] = old (keys.[s])))
-  (** Leaf m, child j + 1 of the height-1 node p, merges into leaf l, child j, and dies; p's separators and children above j + 1 move down one slot, and p loses one child. The tree stays ok and keeps its keys. *)
-  let route_merge : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (seps : borrowed inout mutable [k]) -> (kids : borrowed inout mutable [u32]) -> (deg : borrowed inout mutable [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (keys : borrowed inout mutable [k]) -> (cnt : borrowed inout mutable [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : borrowed inout mutable [k]) -> (lhop : borrowed inout mutable [bool]) -> (llive : borrowed inout mutable [bool]) -> (vals : borrowed inout mutable [v]) -> (p : usize) -> (j : usize) -> unit
-    requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
-    requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
-    requires len cnt <= 4294967295 && len keys = 8 * len cnt
-    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-    requires len vals = len keys
-    requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    requires p < len deg && ilive.[p] && ht.[p] = 1 && j + 1 < deg.[p] && deg.[p] <= 8
-    requires (let l : usize = kids.[p * 8 + j] in
-              let m : usize = kids.[p * 8 + j + 1] in
-              l < len cnt && m < len cnt && cnt.[l] + cnt.[m] <= 8)
-    ensures len seps = old (len seps) && len kids = old (len kids) && len deg = old (len deg) && len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals)
-    ensures len lhi = old (len lhi) && len lhop = old (len lhop) && len llive = old (len llive)
-    ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-    ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z
-    ensures deg.[p] = old (deg.[p]) - 1
-    ensures forall (n in 0 .. len deg). n = p || deg.[n] = old (deg.[n])
-    ensures forall (t in 0 .. len seps). t / 8 = p || (seps.[t] = old (seps.[t]) && kids.[t] = old (kids.[t]))
-    ensures forall (t in p * 8 .. p * 8 + j + 1). seps.[t] = old (seps.[t]) && kids.[t] = old (kids.[t])
-    ensures forall (t in p * 8 + j + 1 .. p * 8 + deg.[p]). seps.[t] = old (seps.[t + 1]) && kids.[t] = old (kids.[t + 1])
-    ensures (let l : usize = kids.[p * 8 + j] in
-             let m : usize = old (kids.[p * 8 + j + 1]) in
-             llive.[m] = false && cnt.[l] = old (cnt.[l]) + old (cnt.[m]) && lhi.[l] = old (lhi.[m]) && lhop.[l] = old (lhop.[m])
-             && (forall (n in 0 .. len cnt). n = m || llive.[n] = old (llive.[n]))
-             && (forall (n in 0 .. len cnt). n = l || cnt.[n] = old (cnt.[n]))
-             && (forall (n in 0 .. len cnt). n = l || (lhi.[n] = old (lhi.[n]) && lhop.[n] = old (lhop.[n])))
-             && (forall (s in 0 .. len keys). s / 8 = l || keys.[s] = old (keys.[s])))
 end
 
 (* Two runs, b the first n of a with one more key after, greater than
@@ -1346,49 +1212,6 @@ let lemma borrow_model_r (k : type where Pia.Core.Order.Ord k) (ka : [k]) (ca : 
   Pia.Mem.Btree.tsub_by kb cb ka ca llive;
   Pia.Mem.Btree.tsub_all kb cb ka ca llive
 
-(* Leaf l takes the first key of leaf m, its right neighbour (l's range
-   ends where m's starts), with its value; the boundary between them
-   moves up to m's new first key. Only leaves l and m change. *)
-let leaf_borrow_right (k : type where Pia.Core.Order.Ord k) (v : type) (keys : borrowed inout mutable [k]) (cnt : borrowed inout mutable [usize]) (lpar : [u32]) (llo : borrowed inout mutable [k]) (llop : [bool]) (lhi : borrowed inout mutable [k]) (lhop : [bool]) (llive : [bool]) (vals : borrowed inout mutable [v]) (l : usize) (m : usize) : unit
-  requires l < len cnt && m < len cnt && l <> m
-  requires len cnt <= 4294967295 && len keys = 8 * len cnt
-  requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-  requires len vals = len keys
-  requires Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  requires llive.[l] && llive.[m] && cnt.[l] < 8 && 2 <= cnt.[m]
-  requires lhop.[l] = false && llop.[m] = false && lhi.[l] = llo.[m]
-  ensures len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len llo = old (len llo) && len lhi = old (len lhi)
-  ensures Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  ensures cnt.[l] = old (cnt.[l]) + 1 && cnt.[m] = old (cnt.[m]) - 1
-  ensures lhi.[l] = keys.[m * 8] && llo.[m] = keys.[m * 8]
-  ensures less (old (llo.[m])) keys.[m * 8] && Pia.Mem.Btree.within llo llop lhi lhop m keys.[m * 8]
-  ensures forall (n in 0 .. len cnt). n = l || n = m || cnt.[n] = old (cnt.[n])
-  ensures forall (n in 0 .. len cnt). n = l || lhi.[n] = old (lhi.[n])
-  ensures forall (n in 0 .. len cnt). n = m || llo.[n] = old (llo.[n])
-  ensures forall (s in 0 .. len keys). s / 8 = l || s / 8 = m || keys.[s] = old (keys.[s])
-  ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) llive z
-= first_two keys cnt lpar llo llop lhi lhop llive m;
-  let cl = cnt.[l] in
-  let cm = cnt.[m] in
-  let x = keys.[m * 8] in
-  let y = vals.[m * 8] in
-  keys.[l * 8 + cl] <- x;
-  vals.[l * 8 + cl] <- y;
-  Pia.Mem.Map.shift_down keys.[m * 8 .. m * 8 + 8] 0 cm;
-  Pia.Mem.Map.shift_down vals.[m * 8 .. m * 8 + 8] 0 cm;
-  cnt.[l] <- cl + 1;
-  cnt.[m] <- cm - 1;
-  let t = keys.[m * 8] in
-  lhi.[l] <- t;
-  llo.[m] <- t;
-  for j in 0 .. cl
-    invariant forall (i in 0 .. j). keys.[l * 8 + i] = old (keys.[l * 8 + i])
-  do
-    assert ((l * 8 + j) / 8 = l)
-  done;
-  borrow_leaves_r (old keys) (old cnt) keys cnt lpar (old llo) llop (old lhi) lhop llive llo lhi l m;
-  borrow_model_r (old keys) (old cnt) keys cnt llive l m
-
 (* Two sorted runs, b after a, the last of a below the first of b: their
    concatenation c is sorted to p + q. *)
 let lemma sorted_cat (k : type where Pia.Core.Order.Ord k) (a : [k]) (b : [k]) (c : [k]) (p : usize) (q : usize) : unit
@@ -1783,51 +1606,6 @@ let lemma borrow_model_l (k : type where Pia.Core.Order.Ord k) (ka : [k]) (ca : 
   Pia.Mem.Btree.tsub_by kb cb ka ca llive;
   Pia.Mem.Btree.tsub_all kb cb ka ca llive
 
-(* Leaf m takes the last key of leaf l, its left neighbour (l's range ends
-   where m's starts), with its value; the boundary between them moves down
-   to that key. Only leaves l and m change. *)
-let leaf_borrow_left (k : type where Pia.Core.Order.Ord k) (v : type) (keys : borrowed inout mutable [k]) (cnt : borrowed inout mutable [usize]) (lpar : [u32]) (llo : borrowed inout mutable [k]) (llop : [bool]) (lhi : borrowed inout mutable [k]) (lhop : [bool]) (llive : [bool]) (vals : borrowed inout mutable [v]) (l : usize) (m : usize) : unit
-  requires l < len cnt && m < len cnt && l <> m
-  requires len cnt <= 4294967295 && len keys = 8 * len cnt
-  requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-  requires len vals = len keys
-  requires Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  requires llive.[l] && llive.[m] && 2 <= cnt.[l] && cnt.[m] < 8
-  requires lhop.[l] = false && llop.[m] = false && lhi.[l] = llo.[m]
-  ensures len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len llo = old (len llo) && len lhi = old (len lhi)
-  ensures Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  ensures cnt.[l] = old (cnt.[l]) - 1 && cnt.[m] = old (cnt.[m]) + 1
-  ensures lhi.[l] = keys.[m * 8] && llo.[m] = keys.[m * 8]
-  ensures less keys.[m * 8] (old (llo.[m])) && Pia.Mem.Btree.within llo llop lhi lhop l keys.[l * 8]
-  ensures forall (n in 0 .. len cnt). n = l || n = m || cnt.[n] = old (cnt.[n])
-  ensures forall (n in 0 .. len cnt). n = l || lhi.[n] = old (lhi.[n])
-  ensures forall (n in 0 .. len cnt). n = m || llo.[n] = old (llo.[n])
-  ensures forall (s in 0 .. len keys). s / 8 = l || s / 8 = m || keys.[s] = old (keys.[s])
-  ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) llive z
-= last_two keys cnt lpar llo llop lhi lhop llive l;
-  let cl = cnt.[l] in
-  let cm = cnt.[m] in
-  let x = keys.[l * 8 + cl - 1] in
-  let y = vals.[l * 8 + cl - 1] in
-  Pia.Mem.Map.shift_up keys.[m * 8 .. m * 8 + 8] 0 cm;
-  Pia.Mem.Map.shift_up vals.[m * 8 .. m * 8 + 8] 0 cm;
-  keys.[m * 8] <- x;
-  vals.[m * 8] <- y;
-  cnt.[l] <- cl - 1;
-  cnt.[m] <- cm + 1;
-  lhi.[l] <- x;
-  llo.[m] <- x;
-  for j in 0 .. cl - 1
-    invariant forall (i in 0 .. j). keys.[l * 8 + i] = old (keys.[l * 8 + i])
-  do
-    div8 l j
-  done;
-  borrow_leaves_l (old keys) (old cnt) keys cnt lpar (old llo) llop (old lhi) lhop llive llo lhi l m;
-  kframe_by (old keys) (old cnt) keys cnt l m;
-  lkeep_by (old keys) keys l (cl - 1);
-  mshift_by (old keys) keys m cm;
-  borrow_model_l (old keys) (old cnt) keys cnt llive l m
-
 (* Key h of m's run, moved to slot c + h of leaf l. *)
 let lemma moved_key (k : type where Pia.Core.Order.Ord k) (ka : [k]) (kb : [k]) (l : usize) (m : usize) (c : usize) (q : usize) (h : usize) : unit
   requires c + q <= 8 && l * 8 + 8 <= len kb && m * 8 + 8 <= len ka && h < q
@@ -2137,50 +1915,6 @@ let lemma merge_model (k : type where Pia.Core.Order.Ord k) (ka : [k]) (ca : [us
   done;
   msub_by kb cb lb ka ca la;
   msub_all kb cb lb ka ca la
-
-(* Leaf l takes every key of leaf m, its right neighbour (l's range ends
-   where m's starts), with their values, after its own; l's range runs on
-   to m's end, and m dies. Only leaves l and m change. *)
-let leaf_merge (k : type where Pia.Core.Order.Ord k) (v : type) (keys : borrowed inout mutable [k]) (cnt : borrowed inout mutable [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : borrowed inout mutable [k]) (lhop : borrowed inout mutable [bool]) (llive : borrowed inout mutable [bool]) (vals : borrowed inout mutable [v]) (l : usize) (m : usize) : unit
-  requires l < len cnt && m < len cnt && l <> m
-  requires len cnt <= 4294967295 && len keys = 8 * len cnt
-  requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-  requires len vals = len keys
-  requires Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  requires llive.[l] && llive.[m] && cnt.[l] + cnt.[m] <= 8
-  requires lhop.[l] = false && llop.[m] = false && lhi.[l] = llo.[m]
-  ensures len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len lhi = old (len lhi) && len lhop = old (len lhop) && len llive = old (len llive)
-  ensures Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  ensures cnt.[l] = old (cnt.[l]) + old (cnt.[m])
-  ensures lhi.[l] = old (lhi.[m]) && lhop.[l] = old (lhop.[m]) && llive.[m] = false
-  ensures forall (n in 0 .. len cnt). n = l || cnt.[n] = old (cnt.[n])
-  ensures forall (n in 0 .. len cnt). n = l || (lhi.[n] = old (lhi.[n]) && lhop.[n] = old (lhop.[n]))
-  ensures forall (n in 0 .. len cnt). n = m || llive.[n] = old (llive.[n])
-  ensures forall (s in 0 .. len keys). s / 8 = l || keys.[s] = old (keys.[s])
-  ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z
-= let cl = cnt.[l] in
-  let cm = cnt.[m] in
-  for i in 0 .. cm
-    invariant len keys = old (len keys) && len vals = old (len vals)
-    invariant forall (s in 0 .. len keys). (s / 8 = l && cl <= s % 8 && s % 8 < cl + i) || keys.[s] = old (keys.[s])
-    invariant forall (h in 0 .. i). keys.[l * 8 + cl + h] = old (keys.[m * 8 + h])
-  do
-    div8 l (cl + i);
-    div8 m i;
-    keys.[l * 8 + cl + i] <- keys.[m * 8 + i];
-    vals.[l * 8 + cl + i] <- vals.[m * 8 + i]
-  done;
-  for j in 0 .. cl
-    invariant forall (i in 0 .. j). keys.[l * 8 + i] = old (keys.[l * 8 + i])
-  do
-    div8 l j
-  done;
-  cnt.[l] <- cl + cm;
-  lhi.[l] <- lhi.[m];
-  lhop.[l] <- lhop.[m];
-  llive.[m] <- false;
-  merge_leaves (old keys) (old cnt) keys cnt lpar llo llop (old lhi) (old lhop) (old llive) lhi lhop llive l m;
-  merge_model (old keys) (old cnt) (old llive) keys cnt llive l m
 
 (* A range from a to s and one from s to b, both not empty: the range from
    a to b is not empty. *)
@@ -2802,144 +2536,3 @@ let lemma inner_m (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]
         route_q sa kida da sb kidb db ht ipar ilo ilop ihi ihop ilive ka ca kb cb lpar llo llop hia hopa lva llo llop hib hopb lvb p l m n))
     else ()
   done
-
-(* Takes slot j + 1 out of internal node p, which has d children: its
-   separators and children above it move down one place. Only p's slots
-   change. *)
-let slot_out (k : type where Pia.Core.Order.Ord k) (seps : borrowed inout mutable [k]) (kids : borrowed inout mutable [u32]) (p : usize) (j : usize) (d : int{0..8}) : unit
-  requires j + 1 < d && p * 8 + 8 <= len seps && len kids = len seps
-  ensures len seps = old (len seps) && len kids = old (len kids)
-  ensures forall (t in p * 8 .. p * 8 + j + 1). seps.[t] = old (seps.[t]) && kids.[t] = old (kids.[t])
-  ensures forall (t in p * 8 + j + 1 .. p * 8 + d - 1). seps.[t] = old (seps.[t + 1]) && kids.[t] = old (kids.[t + 1])
-  ensures forall (t in 0 .. len seps). t / 8 = p || (seps.[t] = old (seps.[t]) && kids.[t] = old (kids.[t]))
-= let i : mutable usize = p * 8 + j + 1 in
-  while i + 1 < p * 8 + d
-    invariant p * 8 + j + 1 <= i && i < p * 8 + d && len seps = old (len seps) && len kids = old (len kids)
-    invariant forall (h in p * 8 + j + 1 .. i). seps.[h] = old (seps.[h + 1]) && kids.[h] = old (kids.[h + 1])
-    invariant forall (h in 0 .. len seps). (p * 8 + j + 1 <= h && h < i) || (seps.[h] = old (seps.[h]) && kids.[h] = old (kids.[h]))
-    decreases p * 8 + d - i
-  do
-    seps.[i] <- seps.[i + 1];
-    kids.[i] <- kids.[i + 1];
-    i <- i + 1
-  done;
-  for t in 0 .. len seps
-    invariant forall (h in 0 .. t). h / 8 = p || (seps.[h] = old (seps.[h]) && kids.[h] = old (kids.[h]))
-  do
-    if p * 8 + j + 1 <= t && t < i then assert (t / 8 = p) else ()
-  done
-
-(* Leaf l, child j of the height-1 node p, takes the first key of leaf m,
-   child j + 1, and p's separator j + 1 moves up to m's new first key. The
-   tree stays ok and keeps its keys. *)
-let route_borrow_right (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed inout mutable [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : borrowed inout mutable [k]) (cnt : borrowed inout mutable [usize]) (lpar : [u32]) (llo : borrowed inout mutable [k]) (llop : [bool]) (lhi : borrowed inout mutable [k]) (lhop : [bool]) (llive : [bool]) (vals : borrowed inout mutable [v]) (p : usize) (j : usize) : unit
-  requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
-  requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
-  requires len cnt <= 4294967295 && len keys = 8 * len cnt
-  requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-  requires len vals = len keys
-  requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  requires p < len deg && ilive.[p] && ht.[p] = 1 && j + 1 < deg.[p] && deg.[p] <= 8
-  requires (let l : usize = kids.[p * 8 + j] in l < len cnt && cnt.[l] < 8)
-  requires (let m : usize = kids.[p * 8 + j + 1] in m < len cnt && 2 <= cnt.[m])
-  ensures len seps = old (len seps) && len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len llo = old (len llo) && len lhi = old (len lhi)
-  ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) llive z
-  ensures forall (t in 0 .. len seps). t = p * 8 + j + 1 || seps.[t] = old (seps.[t])
-  ensures (let l : usize = kids.[p * 8 + j] in
-           let m : usize = kids.[p * 8 + j + 1] in
-           seps.[p * 8 + j + 1] = llo.[m] && lhi.[l] = llo.[m] && cnt.[l] = old (cnt.[l]) + 1 && cnt.[m] = old (cnt.[m]) - 1
-           && (forall (n in 0 .. len cnt). n = l || n = m || cnt.[n] = old (cnt.[n]))
-           && (forall (n in 0 .. len cnt). n = l || lhi.[n] = old (lhi.[n]))
-           && (forall (n in 0 .. len cnt). n = m || llo.[n] = old (llo.[n]))
-           && (forall (s in 0 .. len keys). s / 8 = l || s / 8 = m || keys.[s] = old (keys.[s])))
-= let l : usize = kids.[p * 8 + j] in
-  let m : usize = kids.[p * 8 + j + 1] in
-  pair_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p j;
-  leaf_borrow_right keys cnt lpar llo llop lhi lhop llive vals l m;
-  seps.[p * 8 + j + 1] <- keys.[m * 8];
-  Pia.Mem.Btree.leaf_of keys cnt lpar llo llop lhi lhop llive l;
-  Pia.Mem.Btree.leaf_parts keys cnt llo llop lhi lhop l;
-  Pia.Mem.Btree.leaf_of keys cnt lpar llo llop lhi lhop llive m;
-  Pia.Mem.Btree.leaf_parts keys cnt llo llop lhi lhop m;
-  inner_b (old seps) seps kids deg ht ipar ilo ilop ihi ihop ilive (old keys) (old cnt) keys cnt lpar (old llo) llop (old lhi) lhop llive llo lhi p j l m
-
-(* Leaf m, child j + 1 of the height-1 node p, takes the last key of leaf
-   l, child j, and p's separator j + 1 moves down to that key. The tree
-   stays ok and keeps its keys. *)
-let route_borrow_left (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed inout mutable [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : borrowed inout mutable [k]) (cnt : borrowed inout mutable [usize]) (lpar : [u32]) (llo : borrowed inout mutable [k]) (llop : [bool]) (lhi : borrowed inout mutable [k]) (lhop : [bool]) (llive : [bool]) (vals : borrowed inout mutable [v]) (p : usize) (j : usize) : unit
-  requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
-  requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
-  requires len cnt <= 4294967295 && len keys = 8 * len cnt
-  requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-  requires len vals = len keys
-  requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  requires p < len deg && ilive.[p] && ht.[p] = 1 && j + 1 < deg.[p] && deg.[p] <= 8
-  requires (let l : usize = kids.[p * 8 + j] in l < len cnt && 2 <= cnt.[l])
-  requires (let m : usize = kids.[p * 8 + j + 1] in m < len cnt && cnt.[m] < 8)
-  ensures len seps = old (len seps) && len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals) && len llo = old (len llo) && len lhi = old (len lhi)
-  ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) llive z
-  ensures forall (t in 0 .. len seps). t = p * 8 + j + 1 || seps.[t] = old (seps.[t])
-  ensures (let l : usize = kids.[p * 8 + j] in
-           let m : usize = kids.[p * 8 + j + 1] in
-           seps.[p * 8 + j + 1] = llo.[m] && lhi.[l] = llo.[m] && cnt.[l] = old (cnt.[l]) - 1 && cnt.[m] = old (cnt.[m]) + 1
-           && (forall (n in 0 .. len cnt). n = l || n = m || cnt.[n] = old (cnt.[n]))
-           && (forall (n in 0 .. len cnt). n = l || lhi.[n] = old (lhi.[n]))
-           && (forall (n in 0 .. len cnt). n = m || llo.[n] = old (llo.[n]))
-           && (forall (s in 0 .. len keys). s / 8 = l || s / 8 = m || keys.[s] = old (keys.[s])))
-= let l : usize = kids.[p * 8 + j] in
-  let m : usize = kids.[p * 8 + j + 1] in
-  pair_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p j;
-  leaf_borrow_left keys cnt lpar llo llop lhi lhop llive vals l m;
-  seps.[p * 8 + j + 1] <- llo.[m];
-  Pia.Mem.Btree.leaf_of keys cnt lpar llo llop lhi lhop llive l;
-  Pia.Mem.Btree.leaf_parts keys cnt llo llop lhi lhop l;
-  Pia.Mem.Btree.leaf_of keys cnt lpar llo llop lhi lhop llive m;
-  Pia.Mem.Btree.leaf_parts keys cnt llo llop lhi lhop m;
-  inner_b (old seps) seps kids deg ht ipar ilo ilop ihi ihop ilive (old keys) (old cnt) keys cnt lpar (old llo) llop (old lhi) lhop llive llo lhi p j l m
-
-(* Leaf m, child j + 1 of the height-1 node p, merges into leaf l, child
-   j, and dies; p's separators and children above j + 1 move down one
-   slot, and p loses one child. The tree stays ok and keeps its keys. *)
-let route_merge (k : type where Pia.Core.Order.Ord k) (v : type) (seps : borrowed inout mutable [k]) (kids : borrowed inout mutable [u32]) (deg : borrowed inout mutable [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (keys : borrowed inout mutable [k]) (cnt : borrowed inout mutable [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : borrowed inout mutable [k]) (lhop : borrowed inout mutable [bool]) (llive : borrowed inout mutable [bool]) (vals : borrowed inout mutable [v]) (p : usize) (j : usize) : unit
-  requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
-  requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
-  requires len cnt <= 4294967295 && len keys = 8 * len cnt
-  requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
-  requires len vals = len keys
-  requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  requires p < len deg && ilive.[p] && ht.[p] = 1 && j + 1 < deg.[p] && deg.[p] <= 8
-  requires (let l : usize = kids.[p * 8 + j] in
-            let m : usize = kids.[p * 8 + j + 1] in
-            l < len cnt && m < len cnt && cnt.[l] + cnt.[m] <= 8)
-  ensures len seps = old (len seps) && len kids = old (len kids) && len deg = old (len deg) && len keys = old (len keys) && len cnt = old (len cnt) && len vals = old (len vals)
-  ensures len lhi = old (len lhi) && len lhop = old (len lhop) && len llive = old (len llive)
-  ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive && Pia.Mem.Btree.leaves_ok keys cnt lpar llo llop lhi lhop llive
-  ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z = Pia.Mem.Btree.has (old keys) (old cnt) (old llive) z
-  ensures deg.[p] = old (deg.[p]) - 1
-  ensures forall (n in 0 .. len deg). n = p || deg.[n] = old (deg.[n])
-  ensures forall (t in 0 .. len seps). t / 8 = p || (seps.[t] = old (seps.[t]) && kids.[t] = old (kids.[t]))
-  ensures forall (t in p * 8 .. p * 8 + j + 1). seps.[t] = old (seps.[t]) && kids.[t] = old (kids.[t])
-  ensures forall (t in p * 8 + j + 1 .. p * 8 + deg.[p]). seps.[t] = old (seps.[t + 1]) && kids.[t] = old (kids.[t + 1])
-  ensures (let l : usize = kids.[p * 8 + j] in
-           let m : usize = old (kids.[p * 8 + j + 1]) in
-           llive.[m] = false && cnt.[l] = old (cnt.[l]) + old (cnt.[m]) && lhi.[l] = old (lhi.[m]) && lhop.[l] = old (lhop.[m])
-           && (forall (n in 0 .. len cnt). n = m || llive.[n] = old (llive.[n]))
-           && (forall (n in 0 .. len cnt). n = l || cnt.[n] = old (cnt.[n]))
-           && (forall (n in 0 .. len cnt). n = l || (lhi.[n] = old (lhi.[n]) && lhop.[n] = old (lhop.[n])))
-           && (forall (s in 0 .. len keys). s / 8 = l || keys.[s] = old (keys.[s])))
-= let l : usize = kids.[p * 8 + j] in
-  let m : usize = kids.[p * 8 + j + 1] in
-  let d = deg.[p] in
-  pair_at seps kids deg ht ipar ilo ilop ihi ihop ilive keys cnt lpar llo llop lhi lhop llive p j;
-  leaf_merge keys cnt lpar llo llop lhi lhop llive vals l m;
-  slot_out seps kids p j d;
-  deg.[p] <- d - 1;
-  assert (deg.[p] = old (deg.[p]) - 1);
-  assert (lhi.[l] = old (lhi.[m]) && lhop.[l] = old (lhop.[m]) && llive.[m] = false);
-  assert (forall (n in 0 .. len cnt). n = l || (lhi.[n] = old (lhi.[n]) && lhop.[n] = old (lhop.[n])));
-  assert (forall (n in 0 .. len cnt). n = m || llive.[n] = old (llive.[n]));
-  assert (forall (n in 0 .. len deg). n = p || deg.[n] = old (deg.[n]));
-  assert (old (kids.[p * 8 + j]) = l && old (kids.[p * 8 + j + 1]) = m);
-  inner_m (old seps) (old kids) (old deg) seps kids deg ht ipar ilo ilop ihi ihop ilive (old keys) (old cnt) keys cnt lpar llo llop (old lhi) (old lhop) (old llive) lhi lhop llive p j l m

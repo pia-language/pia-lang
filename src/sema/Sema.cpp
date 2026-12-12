@@ -2166,8 +2166,25 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     sig.arrowResult = true;
   } else if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
       ret.kids[0]->kind == NodeKind::Annot) {
-    sig.result = types.resolveAnnot(*ret.kids[0]);
-    if (!sig.result) ok = false;
+    // `: borrowed(m) view`: a Pia.Range view whose type, which names its
+    // stages' closures, is the one the body builds, inferred by IRGen as
+    // an arrow result is (ADR 0105, section 5).
+    const Node *inner = ret.kids[0].get();
+    while (inner->kind == NodeKind::Annot && inner->kids.size() > 1 &&
+           inner->kids[1]->kind == NodeKind::Annot)
+      inner = inner->kids[1].get();
+    const Node &written = *inner->kids[1];
+    bool view = written.kind == NodeKind::TypeName && written.text == "view" &&
+                written.kids.empty() && !types.named("view") &&
+                !types.generic("view");
+    if (view) {
+      sig.result = mlir::Type();
+      sig.viewResult = true;
+    } else {
+      sig.result = types.resolveAnnot(*ret.kids[0]);
+    }
+    if (!sig.result && !view)
+      ok = false;
     // A local cell lives in its function's frame, so it cannot outlive the
     // call (ADR 0052).
     if (mlir::isa_and_nonnull<AtomicType>(sig.result)) {
@@ -2182,7 +2199,7 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     sig.lentFromRegion = false;
     if (const Node *l = findLender(*ret.kids[0]); l && l->flags == "region") {
       const Node &lent = *findLentAnnot(*ret.kids[0]);
-      sig.lentType = types.resolveAnnot(lent);
+      sig.lentType = view ? mlir::Type() : types.resolveAnnot(lent);
       sig.lentModifiers = lent.kids[0]->text;
       sig.lentFromRegion = true;
     } else if (const Node *l = findLender(*ret.kids[0])) {
@@ -2201,7 +2218,7 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       } else {
         sig.resultLender = l->text;
         const Node &lent = *findLentAnnot(*ret.kids[0]);
-        sig.lentType = types.resolveAnnot(lent);
+        sig.lentType = view ? mlir::Type() : types.resolveAnnot(lent);
         sig.lentModifiers = lent.kids[0]->text;
       }
     }

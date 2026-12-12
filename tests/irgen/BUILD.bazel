@@ -6,6 +6,7 @@ lit_tests(
     name = "irgen_tests",
     srcs = glob(["*.pia"]),
     data = [
+        "//lib/Pia:Range.pia",
         "//lib/Pia/Sys/Gen:arm64_macos.pia",
         "//lib/Pia/Sys/Gen:x86_64_linux.pia",
     ],
