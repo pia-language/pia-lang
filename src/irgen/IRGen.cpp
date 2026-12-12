@@ -21098,7 +21098,8 @@ class Gen {
       };
       if (stages.empty() && !isExtend && !isFold) {
         c->add(syntax::clone(*q));
-      } else if (isFold && stages.size() == 1 && stages[0].kind == StageKind::Map &&
+      } else if (isFold && stages.size() == 1 &&
+                 stages[0].kind == StageKind::Map &&
                  stages[0].fn->kind == NodeKind::Name) {
         // `|> map g |> fold` folds g itself, so the result's contract
         // names g: `fold_inside m lo hi g`.
