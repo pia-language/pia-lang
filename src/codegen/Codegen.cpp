@@ -2418,8 +2418,8 @@ struct AbortLowering : mlir::OpConversionPattern<AbortOp> {
     for (Type t : op.getResultTypes()) {
       Type c = getTypeConverter()->convertType(t);
       if (auto i = mlir::dyn_cast_or_null<mlir::IntegerType>(c)) {
-        results.push_back(make<mlir::arith::ConstantOp>(
-            rw, loc, i, rw.getIntegerAttr(i, 0)));
+        results.push_back(
+            make<mlir::arith::ConstantOp>(rw, loc, i, rw.getIntegerAttr(i, 0)));
         continue;
       }
       // A record never made: zeros of its layout, before the trap.
