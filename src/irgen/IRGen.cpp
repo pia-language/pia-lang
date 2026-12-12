@@ -955,9 +955,13 @@ class Gen {
         out.push_back(b);
     }
     // What a function with a cost clause has spent changes in any loop and
-    // at any call (ADR 0062).
-    for (const Counter &k : costs_)
-      out.push_back(k.spent);
+    // at any call (ADR 0062). A contract never runs and spends nothing, so
+    // its `if`s leave the counter alone: carried through an `if` inside a
+    // quantifier, the counter would be rebound to a value of that region
+    // and read outside it (#1348).
+    if (!contract_ && !ghost_)
+      for (const Counter &k : costs_)
+        out.push_back(k.spent);
     return out;
   }
 
