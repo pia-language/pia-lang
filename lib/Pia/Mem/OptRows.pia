@@ -13,7 +13,11 @@
      none, `owned` says only that the allocator is ready. `held`, `dl`
      and `sl` read the directory's books, 0 when there is none.
    - A borrowed payload binder (`Some (borrowed g)`) reads the rows in
-     place; writers take the record apart and put it back whole. *)
+     place; writers take the record apart and put it back whole. The
+     `None` arm puts back the option it matched (`None as w0`) rather
+     than a new `None`, whose unused payload would be default values:
+     then both arms store back what was loaded, and LLVM drops the
+     write-back of the payload (#1334). *)
 module Pia.Mem.OptRows : OptRowStore
 
 import Pia.Core.Order.Ops
@@ -214,8 +218,8 @@ let put (t : type) (r : region) (o : inout mutable orows t r) (e : usize) (x : t
     Pia.Mem.Rows.put gm e x;
     o <- { g = Some gm; v = o.v };
     o.v.[e] <- x
-  | None ->
-    o <- { g = None; v = o.v };
+  | None as w0 ->
+    o <- { g = w0; v = o.v };
     o.v.[e] <- x
 
 (* Copies element s to element d, in the rows when they are there and in the view. *)
@@ -228,8 +232,8 @@ let copy (t : type) (r : region) (o : inout mutable orows t r) (d : usize) (s : 
     Pia.Mem.Rows.put gm d x;
     o <- { g = Some gm; v = o.v };
     o.v.[d] <- x
-  | None ->
-    o <- { g = None; v = o.v };
+  | None as w0 ->
+    o <- { g = w0; v = o.v };
     o.v.[d] <- o.v.[s]
 
 (* Writes element i of row l, by row, in the rows when they are there. *)
@@ -241,8 +245,8 @@ let put_at (t : type) (r : region) (o : inout mutable orows t r) (l : usize) (i 
     Pia.Mem.Rows.put_at gm l i x;
     o <- { g = Some gm; v = o.v };
     o.v.[l * 8 + i] <- x
-  | None ->
-    o <- { g = None; v = o.v };
+  | None as w0 ->
+    o <- { g = w0; v = o.v };
     o.v.[l * 8 + i] <- x
 
 (* Copies element j of row m to element i of row l, by row, in the rows when they are there and in the view. *)
@@ -255,8 +259,8 @@ let copy_at (t : type) (r : region) (o : inout mutable orows t r) (l : usize) (i
     Pia.Mem.Rows.put_at gm l i x;
     o <- { g = Some gm; v = o.v };
     o.v.[l * 8 + i] <- x
-  | None ->
-    o <- { g = None; v = o.v };
+  | None as w0 ->
+    o <- { g = w0; v = o.v };
     o.v.[l * 8 + i] <- o.v.[m * 8 + j]
 
 (* A shift up of a row's elements p .. n by one, from index form to offset form. *)
@@ -276,8 +280,8 @@ let shift_up_row (t : type) (r : region) (o : inout mutable orows t r) (l : usiz
     let gm : mutable Pia.Mem.Rows.rows t r = g in
     Pia.Mem.Rows.shift_up_row gm l p n;
     o <- { v = gm.v; g = Some gm }
-  | None ->
-    o <- { g = None; v = o.v };
+  | None as w0 ->
+    o <- { g = w0; v = o.v };
     let e : mutable usize = b + n in
     while e > b + p
       invariant b + p <= e && e <= b + n && len o.v = 4294967296
@@ -299,8 +303,8 @@ let shift_down_row (t : type) (r : region) (o : inout mutable orows t r) (l : us
     let gm : mutable Pia.Mem.Rows.rows t r = g in
     Pia.Mem.Rows.shift_down_row gm l p n;
     o <- { v = gm.v; g = Some gm }
-  | None ->
-    o <- { g = None; v = o.v };
+  | None as w0 ->
+    o <- { g = w0; v = o.v };
     let e : mutable usize = b + p in
     while e + 1 < b + n
       invariant b + p <= e && e + 1 <= b + n && len o.v = 4294967296
