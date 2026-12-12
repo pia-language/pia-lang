@@ -101,6 +101,8 @@ Amended (Dean, 2026-12-11, "I want both"): a view is a run-time value, and how e
 - **One meaning.** Both ways give the same loop and the same contract, from `Pia.Range`'s laws: escaping only delays when the loop is built. A generic function over `View` is proved once against the laws, and each instance expands to the inlined loop.
 - **Count-words is in the release** (Dean, 2026-12-11, on a card): owned strings and the benchmark (#1141) ship with the pipelines, as section 5's first showcase.
 
+Amended (Dean, 2026-12-12, on a card): a view states when it may be walked. `View` and `Walk` each gain a spec requirement `ok`: `more`, `item` and `step` require `ok x` and a step keeps it, and a `Walk` container's `begin`, `more`, `item` and `after` require `ok m`. A range view is `ok` when its container is (a B+ tree map or set when it is `valid`), and an adaptor when its inner view is. A container that is always walkable makes it `true`. A function over `view e` states `requires ok v`. The B+ tree's walks need a valid map, and a precondition on the concept keeps that exact at no run-time cost.
+
 Fork, join, errors inside a pipeline and placement go through senders and receivers ([ADR 0106](0106-senders-and-receivers.md)): a view is a sender that completes in place (Dean, 2026-12-02).
 
 ## Steps

@@ -21,7 +21,9 @@ let step (x : inout mutable wide) : unit
   ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
 = x.at <- x.at + 1
 
-let counted (v : moved view usize) : usize requires ok v = v |> count
+let counted (v : moved view usize) : usize
+  requires ok v
+= v |> count
 
 (* CHECK: view_box_spill_import_errors.pia:[[@LINE+2]]:41: error: a view of wide is too large for a 'view usize' box's line, so boxing it takes a block from the heap and can fail: import Pia.Mem.Alloc, whose 'oom' its 'widen' returns (ADR 0105, views as boxes)
 *)

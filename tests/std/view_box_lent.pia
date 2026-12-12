@@ -69,9 +69,9 @@ let wrong (v : view u8) : usize
 = v |> count
 
 (*
-// CHECK: view_box_lent.pia:47:3: proved: the postcondition holds
-// CHECK: view_box_lent.pia:51:3: proved: the postcondition holds
-// CHECK: view_box_lent.pia:65:3: failed: the postcondition holds
+// CHECK: view_box_lent.pia:49:3: proved: the postcondition holds
+// CHECK: view_box_lent.pia:53:3: proved: the postcondition holds
+// CHECK: view_box_lent.pia:68:3: failed: the postcondition holds
 // CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
 
 // The descriptor of the range view's box, 32 bytes: the shelf's buffer's

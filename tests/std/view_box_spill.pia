@@ -64,10 +64,10 @@ let wrong (v : moved view usize) : usize
 = v |> count
 
 (*
-// CHECK: view_box_spill.pia:43:3: proved: the postcondition holds
-// CHECK: view_box_spill.pia:47:3: proved: the postcondition holds
-// CHECK: view_box_spill.pia:53:3: proved: the measure decreases
-// CHECK: view_box_spill.pia:59:3: failed: the postcondition holds
+// CHECK: view_box_spill.pia:45:3: proved: the postcondition holds
+// CHECK: view_box_spill.pia:49:3: proved: the postcondition holds
+// CHECK: view_box_spill.pia:56:3: proved: the measure decreases
+// CHECK: view_box_spill.pia:63:3: failed: the postcondition holds
 // CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
 
 // The block: taken from the heap's lease by `widen`, laid out in it by
