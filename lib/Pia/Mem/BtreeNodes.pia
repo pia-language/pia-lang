@@ -158,12 +158,13 @@ interface BtreeNodeKernels = sig
     requires Pia.Mem.BtreePools.kept_inner p0.nd p.nd
     requires len p.tk.tg = len p0.tk.tg && (forall (c : u32). p.tk.tg.[c] = p0.tk.tg.[c]) && len p.tv.tg = len p0.tv.tg && (forall (c : u32). p.tv.tg.[c] = p0.tv.tg.[c]) && len p.tu.tg = len p0.tu.tg && (forall (c : u32). p.tu.tg.[c] = p0.tu.tg.[c]) && len p.tz.tg = len p0.tz.tg && (forall (c : u32). p.tz.tg.[c] = p0.tz.tg.[c]) && len p.tb.tg = len p0.tb.tg && (forall (c : u32). p.tb.tg.[c] = p0.tb.tg.[c])
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm
-  (** Adds x, which no live leaf has, with value y, to leaf l, whose range holds x and which has room; only leaf l's keys, values and count change. *)
-  let leaf_put : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (x : k) -> (y : v) -> usize
+  (** Adds x, which no live leaf has, with value y, at q in leaf l, whose range holds x and which has room, q being x's place among l's keys (as lower_row finds it); only leaf l's keys, values and count change. *)
+  let leaf_put : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (x : k) -> (y : v) -> (q : usize) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && shaped p
     requires l < 536870912 && p.lf.llive.v.[l] && leaves_fine p
     requires p.lf.cnt.v.[l] < 8 && leaf_in p l x
     requires holds p x = false
+    requires q <= p.lf.cnt.v.[l] && (forall (i in 0 .. q). less p.lf.keys.v.[l * 8 + i] x) && (forall (i in q .. p.lf.cnt.v.[l]). less p.lf.keys.v.[l * 8 + i] x = false)
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && shaped p
     ensures leaves_fine p
     ensures Pia.Mem.BtreePools.nsame (old p.nd) p.nd && lmeta (old p.lf) p.lf
@@ -172,7 +173,7 @@ interface BtreeNodeKernels = sig
     ensures forall (n in 0 .. len p.lf.cnt.v). n = l || p.lf.cnt.v.[n] = old (p.lf.cnt.v.[n])
     ensures forall (s in 0 .. len p.lf.keys.v). s / 8 = l || p.lf.keys.v.[s] = old (p.lf.keys.v.[s])
     ensures forall (s in 0 .. len p.lf.vals.v). s / 8 = l || p.lf.vals.v.[s] = old (p.lf.vals.v.[s])
-    ensures result <= old (p.lf.cnt.v.[l]) && p.lf.keys.v.[l * 8 + result] = x && p.lf.vals.v.[l * 8 + result] = y
+    ensures result = q && p.lf.keys.v.[l * 8 + result] = x && p.lf.vals.v.[l * 8 + result] = y
     ensures forall (i in 0 .. result). p.lf.keys.v.[l * 8 + i] = old (p.lf.keys.v.[l * 8 + i]) && p.lf.vals.v.[l * 8 + i] = old (p.lf.vals.v.[l * 8 + i])
     ensures forall (j in 0 .. old (p.lf.cnt.v.[l])). j < result || (p.lf.keys.v.[l * 8 + j + 1] = old (p.lf.keys.v.[l * 8 + j]) && p.lf.vals.v.[l * 8 + j + 1] = old (p.lf.vals.v.[l * 8 + j]))
     ensures holds p x
@@ -340,17 +341,18 @@ let lemma ok_rekept (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing 
 = Pia.Mem.BtreePools.kept_leaf_mk p0.lf p.lf;
   Pia.Mem.BtreePools.ok_kept p0 p km vm um zm bm
 
-(* Adds x, which no live leaf has, with value y, to leaf l, whose range
-   holds x and which has room. Only leaf l's keys, values and count
-   change; the result is where x went. *)
-let leaf_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (x : k) (y : v) : usize
+(* Adds x, which no live leaf has, with value y, at q in leaf l, whose
+   range holds x and which has room, q being x's place among l's keys (as
+   lower_row finds it, so no second search). Only leaf l's keys, values
+   and count change; the result is q. *)
+let leaf_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (x : k) (y : v) (q : usize) : usize
 = Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
   Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   let c = ck p.lf.cnt l in
   Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
   Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
   Pia.Mem.Btree.absent_in p.lf.keys.v p.lf.cnt.v p.lf.llive.v l x;
-  let q = Pia.Mem.Rows.insert_row p.lf.keys l c x in
+  Pia.Mem.Rows.insert_row p.lf.keys l c x q;
   Pia.Mem.OptRows.shift_up_row p.lf.vals l q c;
   wv p.lf.vals l q y;
   Pia.Mem.Cells.put p.lf.cnt l (c + 1);

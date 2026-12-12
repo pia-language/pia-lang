@@ -1,7 +1,8 @@
 (* Views of a B+ tree map that escape (ADR 0105, section 5): a key range
    with a filter, bound by `let`, is a Pia.Range view that borrows the
    map, and walking or counting it later is the walk written in place; so
-   is a filtered view a function returns, `: borrowed(m) view`.
+   is a filtered view a function returns, `: borrowed(m) view`. take and
+   enumerate keep their state in the walk's loop (range_adaptors.pia).
    Only this file's goals are proved: the map's instance is proved by
    btree_map_edges.pia.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
@@ -38,6 +39,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeWalk.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRange.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Never.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Exec.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeMap.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
 // RUN: piac --verify --iface-path=%t --verify-only=%s %s | FileCheck %s
@@ -75,6 +77,9 @@ import Pia.Mem.BtreeNodeErase.BtreeNodeErases
 import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
 import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
 import Pia.Mem.Never.Nevers
+(* BtreeMap's fold is re-checked in this file's scope (#1383), so the
+   Monoid's names must be in it. *)
+import Pia.Exec.Fork
 import Pia.Mem.BtreeMap.BtreeMaps
 import Pia.Range.Views
 
@@ -116,6 +121,20 @@ let hot_count (r : region) (m : map16 r) : usize
     n <- (if n < 65536 then n + 1 else n)
   done;
   hot m |> count
+
+(* A count past `take 2` is at most 2, and the walk stops after the
+   second entry; enumerate's index stays below the walk's measure. *)
+let two (r : region) (m : map16 r) : int{0..2}
+  requires Pia.Mem.BtreeMap.valid m
+= m.[10 .. 30] |> take 2 |> count
+
+let numbered (r : region) (m : map16 r) : usize
+  requires Pia.Mem.BtreeMap.valid m
+= let last : mutable usize = 0 in
+  for (i, e) in m.[0 .. 99] |> enumerate do
+    last <- i
+  done;
+  last
 
 (*
 // CHECK-NOT: failed

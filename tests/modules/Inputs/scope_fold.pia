@@ -1,0 +1,15 @@
+(* Generics over Demo.Monoid's concept, whose bodies call its
+   requirements by their bare names, beside a function of this module's
+   own named like one of them. *)
+module Demo.Fold : Folds
+import Demo.Monoid.Monoids
+interface Folds = sig
+  let empty : (n : u8) -> u8
+  let twice : (t : type where Demo.Monoid.Mon t) -> (f : u8 -> t) -> (x : u8) -> t
+  let pair : (t : type where Demo.Monoid.Mon t) -> (a : t) -> (b : t) -> t
+end
+let empty (n : u8) : u8 = n
+let twice (t : type where Demo.Monoid.Mon t) (f : u8 -> t) (x : u8) : t
+= combine empty (f x)
+let pair (t : type where Demo.Monoid.Mon t) (a : t) (b : t) : t
+= combine (combine empty a) b

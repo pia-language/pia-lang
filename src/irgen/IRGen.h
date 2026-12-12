@@ -38,6 +38,9 @@ struct Options {
   // The triple code is generated for, which picks the model of the
   // built-in theory `Target` (ADR 0049); empty for the host's.
   std::string triple;
+  // Values the build gives the target's model in place of its own, as
+  // `piac --heap-bytes` sets `heap_bytes` (#1375).
+  std::map<std::string, int64_t> targetValues;
   // Hermetic lookup options for `@embed(file = ...)` (ADR 0070).
   syntax::EmbedOptions embeds;
   // If non-null, populated with every resolved `@embed` blob in source order
@@ -73,6 +76,20 @@ struct Options {
   };
   StaticFootprints *collect = nullptr;
   const StaticFootprints *footprints = nullptr;
+  // A program with `view e` boxes (ADR 0105, views as boxes) is also run
+  // twice: the first run records each type `widen` boxes as a view, with
+  // its box, `box_view_<e>`, the bytes it takes in a box's line (-1 when
+  // it cannot be held there), and where it is first widened. A view too
+  // large for the line spills to the heap, and its `widen` returns a
+  // result, which only the second run knows.
+  struct ViewWiden {
+    std::string box, type;
+    int64_t bytes = -1;
+    // It holds a container by loan, `src : borrowed c`.
+    bool lent = false;
+    syntax::SourceLoc at;
+  };
+  std::vector<ViewWiden> *viewWidens = nullptr;
 };
 
 mlir::OwningOpRef<mlir::ModuleOp> generate(const syntax::Node &program,

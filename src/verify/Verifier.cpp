@@ -5928,9 +5928,25 @@ public:
                 (callee && callee->hasAttr(PiaDialect::getSpecAttrName()));
     // A call in a contract is needed only under its guard, so its
     // precondition is a goal, and its postconditions facts, only there.
-    Value guard = spec_.contains(call.getOperation())
-                      ? contractGuard(call.getOperation())
-                      : Value();
+    // That holds for a call IRGen made for a contract even when it is not
+    // specification, such as a call to an ordinary function with a
+    // precondition: `ok m p && more m p` reads `more m p` only where
+    // `ok m p` holds (#1367).
+    // A spec function's body has its own guards (specBodyGuard, #973).
+    auto encloser = call->getParentOfType<mlir::func::FuncOp>();
+    bool inSpecBody =
+        encloser && encloser->hasAttr(PiaDialect::getSpecAttrName());
+    bool inContract = spec_.contains(call.getOperation()) ||
+                      (call->hasAttr("pia.in_contract") && !inSpecBody);
+    Value guard = inContract ? contractGuard(call.getOperation()) : Value();
+    // A call that is code rather than specification, such as `n % d` once
+    // it is lowered to a call, has its facts assumed where its
+    // precondition holds rather than under the guard: the callee's
+    // contract says as much, and it keeps the facts as strong as they were
+    // before the guard, where the precondition was assumed everywhere
+    // (#1367). The precondition must be known to stand in for the guard.
+    bool byPre = guard && !spec_.contains(call.getOperation());
+    Value preHolds;
     Demand pre;
     if (hasBody) {
       mlir::Block &entry = callee.getBody().front();
@@ -5955,7 +5971,12 @@ public:
         // A precondition the verifier cannot encode is an unknown bool:
         // the goal fails, and assuming it later assumes nothing.
         Value p = demand(r.getPredicate(), pre);
-        if (!p) p = declare(boolType(), "", false);
+        if (!p) {
+          p = declare(boolType(), "", false);
+          byPre = false;
+        } else if (byPre) {
+          preHolds = preHolds ? andOf(preHolds, p) : p;
+        }
         if (guard) p = implies(guard, p);
         goal(ObligationKind::requires_, call,
              "the precondition of '" + shownCallee(call.getCallee()) +
@@ -5964,6 +5985,9 @@ public:
         if (done_) return false;
       }
     }
+    // Facts hold under the guard, or for a call that is code, where its
+    // precondition does (byPre), which a call without one always does.
+    Value factGuard = !hasBody ? guard : byPre ? preHolds : guard;
     // Without a measure, recursion on a recursive value is structural
     // (ADR 0047, section 3): the call terminates when its first argument
     // of a recursive type is a component of the parameter, of smaller
@@ -6071,6 +6095,15 @@ public:
       Value app = abstractCall(callee, args);
       Value r = env_.lookup(call.getResult(0));
       if (app && r) assume(eq(r, app));
+      // A slice is its fresh contents and length, each the function's.
+      if (Value len = abstractLen(callee, args)) {
+        Value res = call.getResult(0);
+        Value arr = arrays_.lookup(res), held = lengths_.lookup(res);
+        if (app && arr && app.getType() == arr.getType())
+          assume(eq(arr, app));
+        if (held)
+          assume(eq(held, len));
+      }
     }
     // A spec function's result is its definition applied to the arguments,
     // and so is a pure function's, so a call in code and one in a contract
@@ -6102,7 +6135,7 @@ public:
       llvm::SmallVector<Value> results;
       for (Value r : call.getResults())
         results.push_back(env_.lookup(r));
-      bindPureCall(callee, pre, results, guard);
+      bindPureCall(callee, pre, results, factGuard);
     }
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value actual = call.getOperand(i), root = rootOf(actual);
@@ -6201,7 +6234,7 @@ public:
     bool assumed = false;
     callee.walk([&](contract::EnsuresOp e) {
       if (Value p = demand(e.getPredicate(), post)) {
-        labelPremise(assume(guard ? implies(guard, p) : p),
+        labelPremise(assume(factGuard ? implies(factGuard, p) : p),
                      "contract " + callee.getSymName().str());
         assumed = true;
       }
@@ -6614,6 +6647,22 @@ public:
     return app;
   }
 
+  // The length of `f a`'s slice for an abstract `f` with a slice result,
+  // or null for any other: like its contents, a function of the arguments.
+  Value abstractLen(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args) {
+    Value fun = abstractLens_.lookup(callee.getOperation());
+    if (!fun)
+      return Value();
+    for (Value a : args)
+      if (!a)
+        return Value();
+    Value app = args.empty() ? fun
+                             : create<mlir::smt::ApplyFuncOp>(
+                                   bvType(), fun, mlir::ValueRange(args));
+    define(inRange(app, indexRange()));
+    return app;
+  }
+
   // The model of `callee`'s theory that this `@target` function is
   // compiled for, or "" outside one. A model's witness copy of a lemma or
   // spec function (ADR 0036) stands in that model too: the contracts of
@@ -6684,6 +6733,22 @@ public:
         funs.back().getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
       }
       if (ok && !funs.empty()) specFuns_[f.getOperation()] = std::move(funs);
+      // An abstract function's slice result is its contents and its
+      // length, each a function of the arguments, so two calls with the
+      // same arguments return the same slice (#1368).
+      if (ok && isAbstract(f) && f.getNumResults() == 1 &&
+          mlir::isa<SliceType>(f.getFunctionType().getResult(0)) &&
+          !holdsSlices(f.getFunctionType().getResult(0))) {
+        Type ft = domain.empty()
+                      ? bvType()
+                      : mlir::smt::SMTFuncType::get(ctx_, domain, bvType());
+        std::string name =
+            theoryOf(f).empty() ? specSymbol(f, 0) : smtSymbol(f.getSymName());
+        Value lenFun = create<mlir::smt::DeclareFunOp>(
+            ft, b_.getStringAttr(name + "!len"));
+        lenFun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
+        abstractLens_[f.getOperation()] = lenFun;
+      }
     }
   }
 
@@ -7101,6 +7166,114 @@ public:
   }
   llvm::DenseMap<Value, Value> walkFaced_; // walkFacedView's results
 
+  // A call with effects that `demand` meets, such as one in a callee's
+  // precondition at its call site: a fresh value that meets the callee's
+  // postcondition where its precondition holds, as stepping the call in
+  // the caller's own contract gives it. Without it the value was any
+  // value at all, so `requires ok x && more x` could not meet a callee's
+  // `requires ok x && more x` (#1390). Two such calls are not known
+  // equal; only the contract says what each is.
+  Value effectCall(mlir::func::CallOp call, unsigned k, Demand &d) {
+    mlir::func::FuncOp callee = calleeOf(call);
+    if (!callee || callee.isExternal() || callee.getBody().empty() ||
+        call->hasAttr("pia.unsafe") || quantifierDepth_ > 0 ||
+        k >= call.getNumResults() ||
+        llvm::is_contained(ensuresStack_, callee.getOperation()))
+      return Value();
+    mlir::Block &entry = callee.getBody().front();
+    if (entry.getNumArguments() != call.getNumOperands())
+      return Value();
+    unsigned before = unknowns_;
+    Demand post;
+    post.before = d.before;
+    for (unsigned i = 0; i < call.getNumOperands(); ++i) {
+      Value actual = call.getOperand(i);
+      // Only calls that read: one that writes an argument keeps the call
+      // an unknown. A buffer it reads is its contents and length here, as
+      // for a pure call (demandSpecCall); `old` of one is left unknown.
+      Value formal = entry.getArgument(i);
+      if (callWrites(call, i))
+        return Value();
+      if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
+        if (actual.getDefiningOp<contract::OldOp>())
+          return Value();
+        auto [arr, len] = bufferArg(actual, d);
+        if (!arr || !len)
+          return Value();
+        post.arrays[formal] = arr;
+        post.lengths[formal] = len;
+        if (auto at = bytesAt(actual, d.views); at.first)
+          post.alias[formal] = at;
+        if (holdsSlices(actual.getType())) {
+          Value root = rootOf(actual);
+          Value lens = d.inner.lookup(root);
+          if (!lens)
+            lens = innerLengths_.lookup(root);
+          if (!lens)
+            return Value();
+          if (actual != root) {
+            Value off = d.views.lookup(actual);
+            if (!off)
+              off = views_.lookup(actual);
+            lens = viewArray(lens, off, len);
+          }
+          post.inner[formal] = lens;
+        }
+        continue;
+      }
+      Value t = demand(actual, d);
+      if (!t)
+        return Value();
+      post.values[formal] = t;
+    }
+    post.oldArrays = post.arrays;
+    post.oldInner = post.inner;
+    llvm::SmallVector<Value> results;
+    for (Type t : callee.getFunctionType().getResults()) {
+      std::optional<Value> h = havoc(t);
+      if (!h)
+        return Value();
+      results.push_back(*h);
+    }
+    Value facts = boolConst(true);
+    callee.walk([&](mlir::func::ReturnOp ret) {
+      for (unsigned j = 0; j < ret.getNumOperands() && j < results.size();
+           ++j) {
+        auto prev = post.values.find(ret.getOperand(j));
+        if (prev != post.values.end()) {
+          if (prev->second)
+            facts = andOf(facts, eq(results[j], prev->second));
+          continue;
+        }
+        post.values[ret.getOperand(j)] = results[j];
+      }
+    });
+    ensuresStack_.push_back(callee.getOperation());
+    Value pre = boolConst(true);
+    bool ok = true;
+    for (auto r : entry.getOps<contract::RequiresOp>()) {
+      Value p = demand(r.getPredicate(), post);
+      if (!p)
+        ok = false;
+      else
+        pre = andOf(pre, p);
+    }
+    callee.walk([&](contract::EnsuresOp e) {
+      Value p = demand(e.getPredicate(), post);
+      if (!p)
+        ok = false;
+      else
+        facts = andOf(facts, p);
+    });
+    ensuresStack_.pop_back();
+    if (!ok || unknowns_ != before) {
+      unknowns_ = before;
+      return Value();
+    }
+    assume(implies(pre, facts));
+    return results[k];
+  }
+
   Value demandSpecCall(mlir::func::CallOp call, unsigned k, Demand &d) {
     mlir::func::FuncOp callee = calleeOf(call);
     if (!callee || callee.isExternal())
@@ -7354,6 +7527,14 @@ public:
         }
       }
       result = abstractCall(calleeOf(call), args);
+      // A slice result is a buffer: its contents and its length, which
+      // later reads and `len` find, with a placeholder value (#1368).
+      if (Value len = abstractLen(calleeOf(call), args);
+          len && result && mlir::isa<mlir::smt::ArrayType>(result.getType())) {
+        d.arrays[v] = result;
+        d.lengths[v] = len;
+        result = bv(0);
+      }
     } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
                call &&
                (result = inlineFacedView(
@@ -7390,6 +7571,10 @@ public:
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
         if (steppedOldCall(call, v, d))
           result = env_.lookup(v);
+    if (!result)
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+        result = effectCall(call,
+                            mlir::cast<mlir::OpResult>(v).getResultNumber(), d);
     if (!result) {
       // A call or an op the verifier does not model: any value of its type,
       // or, inside a quantifier, of its type at each value of the bound
@@ -7900,6 +8085,8 @@ public:
   // result, the definitions being unfolded, and definitions made inside a
   // quantifier, which it takes as hypotheses.
   llvm::DenseMap<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // The length function of each abstract function with a slice result.
+  llvm::DenseMap<Operation *, Value> abstractLens_;
   // How many of pc_'s guards come from something other than an `if` that
   // yields a value: a statement `if`, a loop or an iteration.
   unsigned statementGuards_ = 0;

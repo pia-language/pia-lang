@@ -1,0 +1,83 @@
+(* A view that holds its container by loan, boxed (ADR 0105, views as
+   boxes). `range_view shelf usize` holds `shelf`, range_laws.pia's
+   slice-backed container, as `src : borrowed shelf`; its box holds the
+   shelf's buffer by address, with its length, and each entry reads the
+   shelf back from them. `widen r` is lent from `r`, and so from the
+   shelf, as a `: borrowed(m)` result is: the shelf cannot be written
+   while the box is used (view_box_errors.pia).
+
+   - `counted` counts any view of u8 through `(v : view u8)`, and
+     `boxed` knows it is the range's span.
+   - `walked` walks one with `for`, through the box.
+   - `wrong` claims one more than the laws give, and fails.
+
+   Inputs/view_box_lent_run.pia runs them, with one too large for the
+   line (`view_box_lent_run_test`), and its IR shows an entry rebuilding
+   the shelf from the address and length in the box.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: not piac --verify --no-lint --solver-timeout=2000 --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=llvm -O0 --no-lint --iface-path=%t %S/Inputs/view_box_lent_run.pia | FileCheck --check-prefix=IR %s
+*)
+import Pia.Range.Laws
+
+let shelf = type { xs : [u8] }
+
+let spec span (s : shelf) (lo : usize) (hi : usize) : usize =
+  if lo <= hi && hi <= len s.xs then hi - lo else 0
+let spec entry (s : shelf) (lo : usize) (hi : usize) (i : usize) : u8 =
+  if i < span s lo hi then s.xs.[lo + i] else 0
+let spec cursor (s : shelf) (lo : usize) (hi : usize) (c : usize) : bool = c = lo
+let begin (s : shelf) (lo : usize) (hi : usize) : usize ensures cursor s lo hi result = lo
+let more (s : shelf) (lo : usize) (hi : usize) (c : usize) : bool
+  ensures cursor s lo hi c ==> result = (span s lo hi > 0)
+= c < hi && hi <= len s.xs && lo <= c
+let item (s : shelf) (lo : usize) (hi : usize) (c : usize) : u8
+  requires cursor s lo hi c && c < hi && hi <= len s.xs
+  ensures result = entry s lo hi 0
+= s.xs.[c]
+let after (s : shelf) (lo : usize) (hi : usize) : usize
+  requires span s lo hi > 0
+  ensures span s result hi = span s lo hi - 1
+  ensures forall (i in 0 .. span s result hi). entry s result hi i = entry s lo hi (i + 1)
+= lo + 1
+
+
+let counted (v : view u8) : usize
+  ensures result = rest_len v
+= v |> count
+
+let boxed (s : shelf) (lo : usize) (hi : usize) : usize
+  ensures result = span s lo hi
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = lo; hi = hi } in
+  counted (widen r)
+
+let walked (s : shelf) : bool
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = 0; hi = len s.xs } in
+  let b : view u8 = widen r in
+  let f : mutable = false in
+  for x in b do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+let wrong (v : view u8) : usize
+  ensures result = rest_len v + 1
+= v |> count
+
+(*
+// CHECK: view_box_lent.pia:47:3: proved: the postcondition holds
+// CHECK: view_box_lent.pia:51:3: proved: the postcondition holds
+// CHECK: view_box_lent.pia:65:3: failed: the postcondition holds
+// CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
+
+// The descriptor of the range view's box, 32 bytes: the shelf's buffer's
+// address and length, then lo and hi. Its entry reads the buffer back.
+// IR: @"pia$t$Pia_Range_range_view_shelf_usize$view_u8" = linkonce_odr constant { i64, i64, ptr, ptr, ptr, ptr } { i64 32, i64 8,
+// IR-LABEL: define internal i1 @"pia$t$Pia_Range_range_view_shelf_usize$view_u8$0"(ptr %0)
+// IR: %[[P:[0-9]+]] = load ptr, ptr %0
+// IR: %[[N:[0-9]+]] = load i64, ptr %{{[0-9]+}}
+// IR: insertvalue { ptr, ptr, i64, [1 x i64], [1 x i64] } undef, ptr %[[P]], 0
+// IR: insertvalue { ptr, ptr, i64, [1 x i64], [1 x i64] } %{{[0-9]+}}, i64 %[[N]], 3, 0
+// IR: call i1 @erased_view_u8_thunk_more_Pia_Range_range_view_shelf_usize(
+*)
