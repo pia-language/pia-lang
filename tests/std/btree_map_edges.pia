@@ -316,6 +316,41 @@ let piped (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.type
   assert evens;
   n <= all_in || true
 
+(* A filtered key range inserted into another set or map, `extend s
+   (m.[lo .. hi] |> filter p) ?`: every key of the range that p accepts
+   goes in, and no key outside it or that p rejects. *)
+let picked (r : region) (s : inout mutable Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (m : borrowed Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid s && Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.holds m 12 && Pia.Mem.BtreeMap.holds s 13 = false && Pia.Mem.BtreeMap.holds s 40 = false
+  ensures Pia.Mem.BtreeMap.valid s
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds s 12 && Pia.Mem.BtreeMap.holds s 13 = false && Pia.Mem.BtreeMap.holds s 40 = false
+           | Err _ -> true)
+= Pia.Mem.BtreeMap.extend_where s m 10 30 (let (y : u16) => y % 2 = 0)?;
+  Ok ()
+
+let picked_entries (r : region) (d : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (m : borrowed Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid d && Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.holds m 20 && Pia.Mem.BtreeMap.holds_value m 20 5 && Pia.Mem.BtreeMap.holds d 40 = false
+  ensures Pia.Mem.BtreeMap.valid d
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds d 20 && Pia.Mem.BtreeMap.holds d 40 = false
+           | Err _ -> true)
+= Pia.Mem.BtreeMap.extend_where d m 10 30 (let (e : Pia.Mem.Map.entry u16 u8) => e.value > 2)?;
+  Ok ()
+
+(* The same through the pipeline: `extend s (m.[lo .. hi] |> filter p) ?`
+   calls extend_where with the filters folded into one predicate. *)
+let piped_extend (r : region) (s : inout mutable Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (m : borrowed Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid s && Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.holds m 12 && Pia.Mem.BtreeMap.holds s 13 = false && Pia.Mem.BtreeMap.holds s 14 = false && Pia.Mem.BtreeMap.holds s 40 = false
+  ensures Pia.Mem.BtreeMap.valid s
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds s 12 && Pia.Mem.BtreeMap.holds s 13 = false && Pia.Mem.BtreeMap.holds s 14 = false && Pia.Mem.BtreeMap.holds s 40 = false
+           | Err _ -> true)
+= extend s (m.[10 .. 30] |> filter (let (y : u16) => y % 2 = 0) |> filter (let (y : u16) => y % 7 <> 0)) ?;
+  Ok ()
+
 (*
 // CHECK-NOT: failed
 // CHECK: proved, 0 failed, 0 skipped

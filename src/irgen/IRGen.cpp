@@ -7676,7 +7676,8 @@ class Gen {
     // written (ADR 0105, section 5, amended 2026-12-11): the stages fold
     // into one predicate on the range's entries, and the call is the
     // container module's `count_where m lo hi p`, `every m lo hi p` or
-    // `any m lo hi p`, each proved once in the library.
+    // `any m lo hi p`, each proved once in the library. `extend s v ?`
+    // over filters calls `extend_where s m lo hi p`.
     if (std::optional<R> r = genRangeConsumer(n, expected))
       return *r;
     // `splice m.[lo .. hi] d ?` and `m.[lo .. hi] ~> d`, which the prelude
@@ -19115,9 +19116,10 @@ class Gen {
     return c;
   }
 
-  // A consumer of a pipeline over a key range: `count v`, `every q v` or
-  // `any q v`, as written or as `v |> count`. Nothing, with no error, when
-  // n is not one, so the call is resolved as any other.
+  // A consumer of a pipeline over a key range: `count v`, `every q v`,
+  // `any q v` or `extend s v`, as written or as `v |> count`. Nothing,
+  // with no error, when n is not one, so the call is resolved as any
+  // other.
   std::optional<R> genRangeConsumer(const Node &n, Type expected) {
     if (n.kind != NodeKind::Apply)
       return std::nullopt;
@@ -19143,7 +19145,9 @@ class Gen {
     bool isCount = what == "count" && !q;
     bool isEvery = what == "every" && q;
     bool isAny = what == "any" && q;
-    if (!isCount && !isEvery && !isAny)
+    // `extend s v` inserts the entries v keeps into s; q is s.
+    bool isExtend = what == "extend" && q;
+    if (!isCount && !isEvery && !isAny && !isExtend)
       return std::nullopt;
     std::vector<Stage> stages;
     for (;;) {
@@ -19165,9 +19169,18 @@ class Gen {
     auto rt = mb ? mlir::dyn_cast<RecordType>(mb->type) : RecordType();
     if (!rt)
       return std::nullopt;
+    // Refused before the callee is looked up: no container takes it.
+    if (isExtend)
+      for (const Stage &st : stages)
+        if (!st.keep)
+          return R(fail(*st.fn, "extending a set or map from a key range "
+                                "takes filter stages only: it inserts the "
+                                "range's own entries, which a map would "
+                                "change"));
     std::string from = moduleOf(rt);
-    std::string fname =
-        isCount ? (stages.empty() ? "count" : "count_where") : what.str();
+    std::string fname = isCount    ? (stages.empty() ? "count" : "count_where")
+                        : isExtend ? "extend_where"
+                                   : what.str();
     std::string callee = from.empty() ? fname : from + "." + fname;
     // count_where, every and any take a function, so they are found
     // among the higher-order functions.
@@ -19187,6 +19200,8 @@ class Gen {
     syntax::SourceLoc at = n.loc;
     syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
     c->add(syntax::makeNode(NodeKind::Name, at, callee));
+    if (isExtend)
+      c->add(syntax::clone(*q));
     c->add(syntax::clone(m));
     c->add(syntax::clone(*range.kids[0]));
     c->add(syntax::clone(*range.kids[1]));
@@ -19199,7 +19214,7 @@ class Gen {
       std::function<syntax::NodePtr(size_t, const std::string &)> through =
           [&](size_t i, const std::string &y) -> syntax::NodePtr {
         if (i == stages.size()) {
-          if (isCount)
+          if (isCount || isExtend)
             return syntax::makeNode(NodeKind::BoolLit, at, "true");
           return applyStage(*q, y, at);
         }
@@ -19222,7 +19237,7 @@ class Gen {
         let->add(through(i + 1, z));
         return let;
       };
-      if (stages.empty()) {
+      if (stages.empty() && !isExtend) {
         c->add(syntax::clone(*q));
       } else {
         syntax::NodePtr lam = syntax::makeNode(NodeKind::Lambda, at);
