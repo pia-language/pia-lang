@@ -3350,6 +3350,22 @@ void eraseContracts(mlir::ModuleOp module) {
       if (isStatement.count(p) || contractOnly.count(p)) return true;
     return false;
   };
+  // A spec parameter's argument is specification too (ADR 0058): the call
+  // drops it, so what computes it never runs, as with `h (old x)` passed
+  // for `spec w`. Left in code, a call of a code function there would keep
+  // the `old` it reads, which code cannot lower.
+  auto specOperand = [&](mlir::OpOperand &use) {
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(use.getOwner());
+    if (!call)
+      return false;
+    auto f = table->lookup<mlir::func::FuncOp>(call.getCallee());
+    unsigned at = use.getOperandNumber();
+    return f && at < f.getNumArguments() &&
+           f.getArgAttr(at, PiaDialect::getSpecStateAttrName());
+  };
+  auto specOnlyUse = [&](mlir::OpOperand &use) {
+    return specOperand(use) || insideOnly(use.getOwner());
+  };
   // Whether erasing `op` could lose an effect: a write, an allocation, or
   // a call that may write, which is one that takes a buffer (an `inout`
   // slice) or is inside a loop or branch being erased with it, unless it
@@ -3402,8 +3418,9 @@ void eraseContracts(mlir::ModuleOp module) {
       if (op->hasTrait<mlir::OpTrait::IsTerminator>()) return;
       if (mlir::isa<mlir::func::FuncOp>(op)) return;
       for (Value r : op->getResults())
-        for (mlir::Operation *user : r.getUsers())
-          if (!insideOnly(user)) return;
+        for (mlir::OpOperand &use : r.getUses())
+          if (!specOnlyUse(use))
+            return;
       if (writes(op)) return;
       contractOnly.insert(op);
       changed = true;
@@ -3417,6 +3434,15 @@ void eraseContracts(mlir::ModuleOp module) {
     return mlir::WalkResult::skip();
   });
   for (mlir::Operation *op : statements) op->erase();
+  // A spec argument whose computation goes stands erased until
+  // eraseSpecState drops it with the callee's spec parameter.
+  for (mlir::Operation *op : feeders)
+    for (Value r : op->getResults())
+      for (mlir::OpOperand &use : llvm::make_early_inc_range(r.getUses()))
+        if (specOperand(use)) {
+          OpBuilder b(use.getOwner());
+          use.set(make<ErasedOp>(b, use.getOwner()->getLoc(), r.getType()));
+        }
   // Users come after definitions, so the last goes first.
   for (mlir::Operation *op : llvm::reverse(feeders))
     if (op->use_empty()) op->erase();
