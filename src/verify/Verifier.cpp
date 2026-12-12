@@ -4833,6 +4833,24 @@ public:
     // A statement `if` guards what its branches do; an `if` that yields a
     // value is an expression, whose calls are terms on every path.
     unsigned statement = ifOp.getNumResults() == 0 ? 1 : 0;
+    // An `if` in a contract whose branches are code, since one calls a
+    // function or compares at a type parameter, is read only under the
+    // guards of the `==>`, `&&` and `||` it is the right operand of, as a
+    // guarded call is (contractGuard). So its branches' goals, such as an
+    // index's bounds, and their facts hold only there (#1346).
+    Value guard = ifOp->hasAttr("pia.in_contract") && !spec_.contains(ifOp)
+                      ? contractGuard(ifOp.getOperation())
+                      : Value();
+    struct PopGuard {
+      std::vector<Value> &pc;
+      bool held;
+      ~PopGuard() {
+        if (held)
+          pc.pop_back();
+      }
+    } popGuard{pc_, bool(guard)};
+    if (guard)
+      pc_.push_back(guard);
     statementGuards_ += statement;
     bool arms = probes_ && isTagTest(ifOp.getCondition());
     pc_.push_back(c);
