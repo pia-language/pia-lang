@@ -1928,7 +1928,8 @@ let erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
   if m.some then (
     let b = Pia.Mem.BtreeNodeErase.pool_erase m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy x in
     Pia.Mem.BtreeNodePair.kvb_maps (old m.p) m.p x;
-    (if b && 0 < m.len then m.len <- m.len - 1 else ());
+    (* A scalar if, not a write under one: drop_root writes after it (#1352). *)
+    m.len <- (if b && 0 < m.len then m.len - 1 else m.len);
     valid_by m;
     drop_root m;
     b)

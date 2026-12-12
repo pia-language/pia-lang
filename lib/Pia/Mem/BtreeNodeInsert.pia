@@ -1177,20 +1177,26 @@ let pool_insert (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
   Pia.Mem.BtreeNodePair.kv_refl p;
-  let go : mutable bool = true in
-  (if lfy then (
+  (* Each way down ends in its own tail: after a root step under an if,
+     the tail would write through pools the if chose (#1352). *)
+  if lfy then (
      Pia.Mem.BtreePools.ok_leaf p km vm um zm bm rt;
      Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v rt;
      Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v rt;
      if Pia.Mem.BtreeNodes.ck p.lf.cnt rt = 8 then (
        match root_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt with
-       | Err e -> go <- false
-       | Ok n -> (rt <- n; lfy <- false))
-     else ())
-   else ());
-  if go = false then Err Pia.Mem.Alloc.OutOfMemory
-  else if lfy then (
-    Ok (tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt true rt x y over))
+       | Err e -> Err Pia.Mem.Alloc.OutOfMemory
+       | Ok n ->
+         (rt <- n;
+          lfy <- false;
+          match top<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt x with
+          | Err e -> Err e
+          | Ok at ->
+            match descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt at x with
+            | Err e -> Err e
+            | Ok l ->
+              Ok (tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt false l x y over)))
+     else Ok (tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt true rt x y over))
   else (
     match top<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt x with
     | Err e -> Err e
