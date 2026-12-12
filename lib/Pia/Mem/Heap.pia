@@ -127,6 +127,7 @@ interface Heaps = sig
     requires ready g
     ensures ready g && owner g = old (owner g)
     ensures (match result with | Ok b -> b.owner = owner g && len b.slot = n | Err _ -> true)
+    ensures (match result with | Ok b -> forall (j in 0 .. len b.slot). moved b.slot.[j] | Err _ -> true)
     ensures (match result with
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks g)) b.i = false && blocks g = Pia.Mem.Blocks.Blocks.take (old (blocks g)) b.i
              | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g) c = Pia.Mem.Blocks.Blocks.live (old (blocks g)) c)
@@ -191,6 +192,7 @@ interface Heaps = sig
     requires ready m
     ensures ready m && owner m = old (owner m)
     ensures (match result with | Ok b -> b.owner = owner m && len b.slot = n | Err _ -> true)
+    ensures (match result with | Ok b -> forall (j in 0 .. len b.slot). moved b.slot.[j] | Err _ -> true)
     ensures (match result with
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
              | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)

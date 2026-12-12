@@ -723,7 +723,7 @@ let put (s : inout mutable [ticket]) (t : moved ticket) : unit
 = s.[0] <- t
 ```
 
-A generic function over `t` that says `moved xs.[i]` is proved once, as if `t` were `@linear`, and that proof serves every instance, as `refill` does in `tests/verify/generic_linear_slots.pia`. A generic that never says `moved` is proved as if its elements were copied, so a `@linear` instance of it is proved on its own, and so is an instance at an element that owns slices, which must also own nothing where it is stored.
+A generic function over `t` that says `moved xs.[i]` is proved once, as if `t` were `@linear`, and that proof serves every instance, as `refill` does in `tests/verify/generic_linear_slots.pia`. A generic that never says `moved` is proved as if its elements were copied, so a `@linear` instance of it is proved on its own, and so is an instance at an element that owns slices, which must also own nothing where it is stored. `moved` may be said at any instance, a copied type's included, where the slot states are ghost state the prover keeps. A `cast` of bytes holds nothing live, so every element of the view comes out moved, and an allocator's `take` promises the same of a fresh lease, `forall (j in 0 .. len b.slot). moved b.slot.[j]` (`Pia.Mem.Pool.Freeing`), so a container can move elements into new slots (`tests/verify/fresh_slots_moved.pia`).
 
 A parameter can be a pattern too, written `(pattern : type)`, and so can a function literal's. Its contracts name the pieces, as if each were a parameter of its own:
 

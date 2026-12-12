@@ -1970,6 +1970,10 @@ public:
       return declare(sort, "", false);
     if (outFresh_.contains(root))
       return emptyLengths();
+    // A cast of bytes holds nothing live: every element comes out moved
+    // out of its slot, as its slices come out empty (#1141).
+    if (root.getDefiningOp<ViewOp>())
+      return emptyLengths();
     if (Value v = heldEntry_.lookup(root))
       return v;
     auto arg = mlir::dyn_cast<mlir::BlockArgument>(root);
@@ -4613,6 +4617,12 @@ public:
                        bv(0)),
                     in[1], bv(0));
         lengths[v.getResult()] = got;
+        // A cast holds nothing live: every element comes out moved out of
+        // its slot (#1141). A face is of integers or floats, which are
+        // copied, so its slot states are ghost state, and a new cast may
+        // start them afresh.
+        if (&arrays == &arrays_)
+          innerLengths_[key] = emptyLengths();
         out.push_back(bv(0)); // a placeholder: buffers are not terms
         return true;
       }
