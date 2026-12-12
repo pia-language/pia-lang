@@ -20911,8 +20911,9 @@ class Gen {
         }
         bind(lo, v->value, v->type, false);
       }
-      for (const auto &[bound, hidden] : {std::pair(range->kids[0].get(), lo),
-                                   std::pair(range->kids[1].get(), hi)}) {
+      for (const auto &[bound, hidden] :
+           {std::pair(range->kids[0].get(), lo),
+            std::pair(range->kids[1].get(), hi)}) {
         if (half)
           break;
         R v = genExpr(*bound, key);
