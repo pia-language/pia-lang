@@ -49,6 +49,7 @@ import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Math.Cost.Scan
 
 interface SparseHashes = sig
   let spec p8 : (x : u8) -> int{0..8}
@@ -136,12 +137,16 @@ interface SparseHashes = sig
     ensures forall (s in 0 .. r). ks.[o2 + s] = old (ks.[o + s]) && vs.[o2 + s] = old (vs.[o + s])
     ensures forall (s in r + 1 .. c + 1). ks.[o2 + s] = old (ks.[o + s - 1]) && vs.[o2 + s] = old (vs.[o + s - 1])
     ensures forall (q in 0 .. len ks). (o2 <= q && q < o2 + c + 1) || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
+    costs iterations <= 64
+    costs calls <= 0
   (** Takes rank r out of a group's c packed entries at o. *)
   let squeeze : (k : type) -> (t : type) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (o : usize) -> (c : int{0..64}) -> (r : usize) -> unit
     requires len vs = len ks && r < c && o + c <= len ks
     ensures len ks = old (len ks) && len vs = old (len vs)
     ensures forall (s in r .. c - 1). ks.[o + s] = old (ks.[o + s + 1]) && vs.[o + s] = old (vs.[o + s + 1])
     ensures forall (q in 0 .. len ks). (o + r <= q && q < o + c - 1) || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
+    costs iterations <= 64
+    costs calls <= 0
   let spec kat : (k : type) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (j : usize) -> k
     requires on (len ks) bs ids j
   let spec vat : (t : type) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (j : usize) -> t
@@ -213,6 +218,8 @@ interface SparseHashes = sig
     ensures bs.[p >> 6] = (old (bs.[p >> 6]) | (1u64 << (p & 63))) && ids.[p >> 6] = nid
     ensures forall (h in 0 .. len bs). h = p >> 6 || (bs.[h] = old (bs.[h]) && ids.[h] = old (ids.[h]))
     ensures forall (q in 0 .. len ks). (Pia.Mem.Slab.base nid <= q && q < Pia.Mem.Slab.base nid + Pia.Mem.Slab.size nid) || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
+    costs calls <= 5
+    costs iterations <= 64
   (** x's bucket among m. *)
   let spec bucket : (h : u64) -> (m : usize) -> usize
     requires m > 0
@@ -250,6 +257,80 @@ interface SparseHashes = sig
     ensures c < filled bs (64 * len bs)
     ensures ahead (64 * len bs) i <> b
     ensures run bs b (ahead (64 * len bs) i) (c + 1)
+  (** What hashing slot j's key costs, one call and the key's weight, with e more, or z for an empty slot (ADR 0062, key weights). *)
+  let spec unit_at : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (j : usize) -> usize
+    requires len bs <= 1099511627776 && len ids = len bs && j < 64 * len bs
+  let lemma unit_full : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (j : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && j < 64 * len bs && on (len ks) bs ids j
+    ensures unit_at ks bs ids z e j = Pia.Math.Cost.sadd e (Pia.Math.Cost.sadd 1 (weight (kat ks bs ids j)))
+  let lemma unit_empty : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (j : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && j < 64 * len bs && on (len ks) bs ids j = false
+    ensures unit_at ks bs ids z e j = z
+  let lemma unit_more : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (j : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && j < 64 * len bs && z < 18446744073709551615 && e < 18446744073709551615
+    ensures unit_at ks bs ids (z + 1) (e + 1) j = Pia.Math.Cost.sadd 1 (unit_at ks bs ids z e j)
+  let lemma unit_least : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (j : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && j < 64 * len bs && z <= e
+    ensures z <= unit_at ks bs ids z e j
+  (** What hashing every stored key of slots lo up to hi costs: unit_at summed, saturating as counters do. *)
+  let spec heft : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (lo : usize) -> (hi : usize) -> usize
+    requires len bs <= 1099511627776 && len ids = len bs && lo <= hi && hi <= 64 * len bs
+  let lemma heft_none : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (lo : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && lo <= 64 * len bs
+    ensures heft ks bs ids z e lo lo = 0
+  let lemma heft_step : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (lo : usize) -> (hi : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && lo <= hi && hi < 64 * len bs
+    ensures heft ks bs ids z e lo (hi + 1) = Pia.Math.Cost.sadd (heft ks bs ids z e lo hi) (unit_at ks bs ids z e hi)
+  let lemma heft_split : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (lo : usize) -> (mid : usize) -> (hi : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && lo <= mid && mid <= hi && hi <= 64 * len bs
+    ensures heft ks bs ids z e lo hi = Pia.Math.Cost.sadd (heft ks bs ids z e lo mid) (heft ks bs ids z e mid hi)
+  let lemma heft_within : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (lo : usize) -> (hi : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && lo <= hi && hi <= 64 * len bs
+    ensures heft ks bs ids z e lo hi <= heft ks bs ids z e 0 (64 * len bs)
+  (** Saturating sums regroup, the step heft_shift takes. *)
+  let lemma sadd_shift : (a : usize) -> (h : usize) -> (u : usize) -> unit
+    requires a < 18446744073709551615
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a h) (Pia.Math.Cost.sadd 1 u) = Pia.Math.Cost.sadd (a + 1) (Pia.Math.Cost.sadd h u)
+  (** One more per slot, and one more per entry: heft grows by the slots it spans. *)
+  let lemma heft_shift : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (lo : usize) -> (hi : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && lo <= hi && hi <= 64 * len bs && z < 18446744073709551615 && e < 18446744073709551615
+    ensures heft ks bs ids (z + 1) (e + 1) lo hi = Pia.Math.Cost.sadd (hi - lo) (heft ks bs ids z e lo hi)
+  (** Tables alike on every slot from lo up to hi have the same heft there. *)
+  let lemma heft_alike : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (bs0 : [u64]) -> (ids0 : [u32]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> (z : usize) -> (e : usize) -> (lo : usize) -> (hi : usize) -> unit
+    requires alike ks0 vs0 bs0 ids0 ks vs bs ids p && len ids = len bs && len ids0 = len bs0 && lo <= hi && hi <= 64 * len bs && (p < lo || hi <= p)
+    ensures heft ks bs ids z e lo hi = heft ks0 bs0 ids0 z e lo hi
+  (** Putting an entry in the empty slot p adds its unit to the heft over stored keys. *)
+  let lemma heft_put : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (bs0 : [u64]) -> (ids0 : [u32]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> (e : usize) -> unit
+    requires alike ks0 vs0 bs0 ids0 ks vs bs ids p && len ids = len bs && len ids0 = len bs0 && p < 64 * len bs
+    requires on (len ks0) bs0 ids0 p = false && on (len ks) bs ids p
+    ensures heft ks bs ids 0 e 0 (64 * len bs) = Pia.Math.Cost.sadd (heft ks0 bs0 ids0 0 e 0 (64 * len bs)) (Pia.Math.Cost.sadd e (Pia.Math.Cost.sadd 1 (weight (kat ks bs ids p))))
+  (** An empty table's stored keys cost nothing. *)
+  let lemma heft_zero : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (e : usize) -> (i : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && i <= 64 * len bs && (forall (h in 0 .. len bs). bs.[h] = 0)
+    ensures heft ks bs ids 0 e 0 i = 0
+  (** heft from slot b up to slot i, round the end. *)
+  let spec arc : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (b : usize) -> (i : usize) -> usize
+    requires len bs <= 1099511627776 && len ids = len bs && b < 64 * len bs && i < 64 * len bs
+  let lemma arc_start : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (b : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && b < 64 * len bs
+    ensures arc ks bs ids z e b b = 0
+  let lemma arc_step : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (b : usize) -> (i : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && b < 64 * len bs && i < 64 * len bs && ahead (64 * len bs) i <> b
+    ensures arc ks bs ids z e b (ahead (64 * len bs) i) = Pia.Math.Cost.sadd (arc ks bs ids z e b i) (unit_at ks bs ids z e i)
+  let lemma arc_within : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (z : usize) -> (e : usize) -> (b : usize) -> (i : usize) -> unit
+    requires len bs <= 1099511627776 && len ids = len bs && b < 64 * len bs && i < 64 * len bs
+    ensures arc ks bs ids z e b i <= heft ks bs ids z e 0 (64 * len bs)
+  (** Every full slot that a backward shift from p has not reached, at i, holds the key it held in ks0. *)
+  let spec untouched : (k : type) -> (ks0 : [k]) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> (i : usize) -> bool
+  let lemma untouched_start : (k : type) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> (i : usize) -> unit
+    ensures untouched ks ks bs ids p i
+  let lemma untouched_at : (k : type) -> (ks0 : [k]) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> (i : usize) -> unit
+    requires untouched ks0 ks bs ids p i && len ks0 = len ks && i < 64 * len bs && on (len ks) bs ids i
+    ensures kat ks bs ids i = kat ks0 bs ids i
+  let lemma untouched_step : (k : type) -> (ks0 : [k]) -> (ks1 : [k]) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (p : usize) -> (i : usize) -> (hole : usize) -> unit
+    requires untouched ks0 ks1 bs ids p i && len ks = len ks1 && len bs <= 1099511627776 && p < 64 * len bs && i < 64 * len bs && ahead (64 * len bs) i <> p && around p i hole
+    requires forall (j in 0 .. 64 * len bs). j = hole || on (len ks) bs ids j = false || kat ks bs ids j = kat ks1 bs ids j
+    ensures untouched ks0 ks bs ids p (ahead (64 * len bs) i)
   (** Slot j is empty, or holds a key with no empty slot on the run from its bucket to it. *)
   let spec seat : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (j : usize) -> bool
     requires 0 < m
@@ -282,10 +363,14 @@ interface SparseHashes = sig
   let full_at : (bs : [u64]) -> (j : usize) -> bool
     requires j < 64 * len bs
     ensures result = bit bs.[j >> 6] (j & 63)
+    costs calls <= 0
+    costs iterations <= 0
   (** The packed place of full slot j. *)
   let place : (bs : [u64]) -> (ids : [u32]) -> (j : usize) -> usize
     requires len bs <= 1099511627776 && len ids = len bs && j < 64 * len bs && Pia.Mem.Slab.base ids.[j >> 6] < 4611686018427387904
     ensures result = pos bs ids j
+    costs calls <= 2
+    costs iterations <= 0
   (** A full slot's group block starts inside the table. *)
   let lemma based : (n : usize) -> (bs : [u64]) -> (ids : [u32]) -> (j : usize) -> unit
     requires laid n bs ids && on n bs ids j
@@ -297,6 +382,24 @@ interface SparseHashes = sig
     ensures on (len ks) bs ids result ==> same (kat ks bs ids result) x
     ensures on (len ks) bs ids result = false ==> forall (j in 0 .. 64 * len bs). on (len ks) bs ids j = false || same (kat ks bs ids j) x = false
     ensures forall (j in 0 .. 64 * len bs). around (bucket (hash x) m) result j ==> on (len ks) bs ids j
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (filled bs (64 * len bs) + 1) (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (filled bs (64 * len bs) + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x))
+  (** The probe's walk from x's bucket b: x's slot, or the first empty slot on from b, round the end. Each step costs a compare, so the walk costs one step of 1 + weight x per entry, and one more for the empty slot that ends it. *)
+  let walk : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (x : k) -> (b : usize) -> usize
+    requires sound ks bs ids m && filled bs (64 * len bs) < 64 * len bs && b = bucket (hash x) m
+    ensures result < 64 * len bs
+    ensures on (len ks) bs ids result ==> same (kat ks bs ids result) x
+    ensures on (len ks) bs ids result = false ==> forall (j in 0 .. 64 * len bs). on (len ks) bs ids j = false || same (kat ks bs ids j) x = false
+    ensures forall (j in 0 .. 64 * len bs). around b result j ==> on (len ks) bs ids j
+    costs iterations <= Pia.Math.Cost.scan (filled bs (64 * len bs) + 1) (weight x)
+    costs calls <= Pia.Math.Cost.scan (filled bs (64 * len bs) + 1) (Pia.Math.Cost.sadd 4 (weight x))
+  (** The first empty slot on from x's bucket, round the end: where a key the table is known to lack goes, found with no compare. h is x's hash, which the caller has. *)
+  let vacant_from : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (x : k) -> (h : u64) -> usize
+    requires sound ks bs ids m && filled bs (64 * len bs) < 64 * len bs && h = hash x
+    ensures result < 64 * len bs && on (len ks) bs ids result = false
+    ensures forall (j in 0 .. 64 * len bs). around (bucket (hash x) m) result j ==> on (len ks) bs ids j
+    costs iterations <= filled bs (64 * len bs)
+    costs calls <= filled bs (64 * len bs) + 3
   (** Slot j stays seated once x goes into the empty slot p that probe found. *)
   let lemma grew_at : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (bs0 : [u64]) -> (ids0 : [u32]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (p : usize) -> (j : usize) -> unit
     requires sound ks0 bs0 ids0 m && alike ks0 vs0 bs0 ids0 ks vs bs ids p
@@ -378,6 +481,9 @@ interface SparseHashes = sig
     ensures bs.[p >> 6] <> 0 && ids.[p >> 6] = nid
     ensures forall (h in 0 .. len bs). h = p >> 6 || (bs.[h] = old (bs.[h]) && ids.[h] = old (ids.[h]))
     ensures forall (q in 0 .. len ks). (Pia.Mem.Slab.base nid <= q && q < Pia.Mem.Slab.base nid + Pia.Mem.Slab.size nid) || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
+    ensures alike (old ks) (old vs) (old bs) (old ids) ks vs bs ids p
+    costs calls <= 7
+    costs iterations <= 64
   (** ks, vs is ks0, vs0 with rank r taken out of the c packed entries at o: what squeeze does. *)
   let spec squeezed : (k : type) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (ks : [k]) -> (vs : [t]) -> (o : usize) -> (c : usize) -> (r : usize) -> bool
   let lemma squeezed_at : (k : type) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (ks : [k]) -> (vs : [t]) -> (o : usize) -> (c : usize) -> (r : usize) -> (s : usize) -> unit
@@ -418,6 +524,8 @@ interface SparseHashes = sig
     ensures alike (old ks) (old vs) (old bs) ids ks vs bs ids p
     ensures bs.[p >> 6] = (old (bs.[p >> 6]) & ~(1u64 << (p & 63))) && p64 bs.[p >> 6] + 1 = p64 (old (bs.[p >> 6]))
     ensures forall (h in 0 .. len bs). h = p >> 6 || bs.[h] = old (bs.[h])
+    costs iterations <= 64
+    costs calls <= 4
   (** Every full slot but h keeps its entry when only place h is written. *)
   let lemma wrote_one : (k : type) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (h : usize) -> (j : usize) -> unit
     requires laid (len ks0) bs ids && len vs0 = len ks0 && len ks = len ks0 && len vs = len ks0
@@ -437,6 +545,8 @@ interface SparseHashes = sig
     ensures len ks = old (len ks) && len vs = old (len vs)
     ensures kat ks bs ids h = kat (old ks) bs ids i && vat vs bs ids h = vat (old vs) bs ids i
     ensures forall (j in 0 .. 64 * len bs). j = h || on (len ks) bs ids j = false || (kat ks bs ids j = kat (old ks) bs ids j && vat vs bs ids j = vat (old vs) bs ids j)
+    costs iterations <= 0
+    costs calls <= 6
   (** kat ks.. j is y with value w, in a full slot j other than hole. *)
   let spec held : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (hole : usize) -> (y : k) -> (w : t) -> bool
     requires len bs <= 1099511627776 && len vs = len ks
@@ -489,6 +599,8 @@ interface SparseHashes = sig
     ensures sep ks bs ids i
     ensures forall (y : k) (w : t). held ks vs bs ids i y w = held (old ks) (old vs) bs ids hole y w
     ensures forall (j in 0 .. 64 * len bs). j = hole || on (len ks) bs ids j = false || kat ks bs ids j = kat (old ks) bs ids j
+    costs iterations <= 0
+    costs calls <= 7
   (** Slot j is seated once the hole is emptied at the end of the shift. *)
   let lemma closed_at : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks0 : [k]) -> (vs0 : [t]) -> (bs0 : [u64]) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (hole : usize) -> (i : usize) -> (j : usize) -> unit
     requires 0 < m && alike ks0 vs0 bs0 ids ks vs bs ids hole && on (len ks) bs ids hole = false
@@ -524,6 +636,8 @@ interface SparseHashes = sig
     ensures tally (old bs) (len bs) = tally bs (len bs) + 1
     ensures forall (h in 0 .. len bs). h = hole >> 6 || bs.[h] = old (bs.[h])
     ensures bs.[hole >> 6] = (old (bs.[hole >> 6]) & ~(1u64 << (hole & 63)))
+    costs iterations <= 64
+    costs calls <= 5
   (** Two full slots hold keys that are not the same. *)
   let lemma distinct_at : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (i : usize) -> (j : usize) -> unit
     requires len bs <= 1099511627776 && distinct ks bs ids
@@ -566,8 +680,10 @@ interface SparseHashes = sig
   let bucket_of : (h : u64) -> (m : usize) -> usize
     requires m > 0
     ensures result = bucket h m && result < m
+    costs calls <= 0
+    costs iterations <= 0
   (** One step of the backward shift: the entry at i, full, moves back to the hole when the hole is on its run from its bucket. Returns the new hole. *)
-  let shift_step : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (hole : usize) -> (i : usize) -> usize
+  let shift_step : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (hole : usize) -> (i : usize) -> (spec ks0 : [k]) -> (spec p : usize) -> usize
     requires laid (len ks) bs ids && len vs = len ks && len bs <= 1099511627776 && 0 < m
     requires hole < 64 * len bs && i < 64 * len bs && hole <> i && on (len ks) bs ids hole && on (len ks) bs ids i
     requires forall (j in 0 .. 64 * len bs). j = hole || seat ks bs ids m j
@@ -579,6 +695,10 @@ interface SparseHashes = sig
     ensures forall (j in 0 .. 64 * len bs). around result (ahead (64 * len bs) i) j && j <> result ==> on (len ks) bs ids j && around (bucket (hash (kat ks bs ids j)) m) j result = false
     ensures sep ks bs ids result
     ensures forall (y : k) (w : t). held ks vs bs ids result y w = held (old ks) (old vs) bs ids hole y w
+    costs iterations <= weight (kat ks bs ids i)
+    costs calls <= Pia.Math.Cost.sadd 13 (weight (kat ks bs ids i))
+    requires untouched ks0 ks bs ids p i && len ks0 = len ks && p < 64 * len bs && ahead (64 * len bs) i <> p && around p i hole
+    ensures untouched ks0 ks bs ids p (ahead (64 * len bs) i)
   (** The backward shift from the full slot p, round the end: every entry after the hole whose run from its bucket passes it moves back, until an empty slot, which it returns; hole ends at the last slot moved from. *)
   let shift_run : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (p : usize) -> (hole : inout mutable usize) -> usize
     requires sound ks bs ids m && distinct ks bs ids && len vs = len ks && filled bs (64 * len bs) < 64 * len bs
@@ -590,6 +710,8 @@ interface SparseHashes = sig
     ensures on (len ks) bs ids result = false
     ensures sep ks bs ids hole
     ensures forall (y : k) (w : t). held ks vs bs ids hole y w = held (old ks) (old vs) bs ids p y w
+    costs iterations <= heft (old ks) bs ids 0 0 0 (64 * len bs)
+    costs calls <= Pia.Math.Cost.sadd (heft (old ks) bs ids 0 14 0 (64 * len bs)) 1
   (** Removes the entry of the full slot p, shifting back the entries after it, round the end, whose runs pass p (backward-shift deletion), so no tombstone is left. Returns the slot finally emptied, whose group alone lost a bit. *)
   let vacate : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : [u32]) -> (m : usize) -> (p : usize) -> (spec x : k) -> usize
     requires sound ks bs ids m && distinct ks bs ids && len vs = len ks && filled bs (64 * len bs) < 64 * len bs
@@ -602,6 +724,8 @@ interface SparseHashes = sig
     ensures result < 64 * len bs
     ensures forall (h in 0 .. len bs). h <> result >> 6 || (bit (old (bs.[h])) (result & 63) && bs.[h] = clr (old (bs.[h])) result)
     ensures forall (h in 0 .. len bs). h = result >> 6 || bs.[h] = old (bs.[h])
+    costs iterations <= Pia.Math.Cost.sadd (heft (old ks) (old bs) ids 0 0 0 (64 * len (old bs))) 64
+    costs calls <= Pia.Math.Cost.sadd 8 (heft (old ks) (old bs) ids 0 14 0 (64 * len (old bs)))
   (** A group that lost one entry tallies one less. *)
   let lemma tally_cut : (bs0 : [u64]) -> (bs : [u64]) -> (p : usize) -> unit
     requires len bs = len bs0 && len bs <= 1099511627776 && p < 64 * len bs && bit bs0.[p >> 6] (p & 63)
@@ -638,6 +762,8 @@ interface SparseHashes = sig
   let blank : (bs : borrowed inout mutable [u64]) -> unit
     ensures len bs = old (len bs)
     ensures forall (g in 0 .. len bs). bs.[g] = 0
+    costs iterations <= len bs
+    costs calls <= 0
   (** No full slot holds a key the same as x: x is not keyed. *)
   let lemma keyed_none : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (x : k) -> unit
     requires len bs <= 1099511627776
@@ -654,6 +780,8 @@ interface SparseHashes = sig
   (** The number of groups for m buckets: room past the last bucket for the keys that probe beyond it. *)
   let groups : (m : int{0..1099511627776}) -> int{1..21474836481}
     ensures m < 64 * result
+    costs calls <= 0
+    costs iterations <= 0
   (** A lease's number and its allocator's, kept while its slice is in use, to give it back. *)
   let tag = type { i : u32; owner : int }
   (** A table's slab, its buffers lent by leases, with the leases' tags: linear, so it holds them alone. *)
@@ -670,6 +798,7 @@ interface SparseHashes = sig
   let lemma spare_map : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : flat_sparse_hash_map k v ka va wa ua ca r) -> unit
     requires valid m
     ensures filled m.t.bl.slot (64 * len m.t.bl.slot) < 64 * len m.t.bl.slot
+    ensures filled m.t.bl.slot (64 * len m.t.bl.slot) = m.len
   (** The map's slab lends every nonempty group's block, and has a slot for each of the map's. *)
   let spec lent : (k : type) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : flat_sparse_hash_map k v ka va wa ua ca r) -> bool
   (** The map's leases are live in its allocators. *)
@@ -731,6 +860,8 @@ interface SparseHashes = sig
     ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks w) x = Pia.Mem.Blocks.Blocks.live (old (blocks w)) x)
     ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks u) x = Pia.Mem.Blocks.Blocks.live (old (blocks u)) x)
     ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks c) x = Pia.Mem.Blocks.Blocks.live (old (blocks c)) x)
+    costs iterations <= Pia.Math.Cost.sadd 7 (groups nb)
+    costs calls <= 445
   (** Gives every lease of table t back to its allocator. *)
   let drop_table : (k : type) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (a : inout mutable ka) -> (b : inout mutable va) -> (w : inout mutable wa) -> (u : inout mutable ua) -> (c : inout mutable ca) -> (t : moved table k v r) -> unit
     requires theld a b w u c t
@@ -792,6 +923,8 @@ interface SparseHashes = sig
     requires Pia.Mem.Slab.ok sp && Pia.Mem.Blocks.Blocks.live sp.heap d
     ensures Pia.Mem.Slab.ok sp && sp.id = old sp.id && sp.n = old sp.n && len sp.mem = old (len sp.mem)
     ensures sp.heap = Pia.Mem.Blocks.Blocks.give (old sp.heap) d
+    costs calls <= 5
+    costs iterations <= 0
   (** Ends the map's allocators, which it took by move. *)
   let close_allocators : (k : type) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (a : moved ka) -> (b : moved va) -> (w : moved wa) -> (u : moved ua) -> (c : moved ca) -> unit
     requires ready a && ready b && ready w && ready u && ready c
@@ -822,12 +955,16 @@ interface SparseHashes = sig
   let contains : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : borrowed flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> bool
     requires valid m
     ensures result = keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 5 (weight x))
   (** The value of x's key, if the map has one the same as x. *)
   let get : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : borrowed flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> Pia.Core.Option.option v
     requires valid m
     ensures (match result with
              | Some y -> keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x && pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y
              | None -> keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 8 (weight x))
   (** Every nonempty group's block, live in p and not nid, is apart from the live block nid. *)
   let lemma apart_all : (r : region) -> (bs : [u64]) -> (ids : [u32]) -> (p : Pia.Mem.Slab.slab u8 r) -> (nid : u32) -> unit
     requires Pia.Mem.Slab.ok p && Pia.Mem.Blocks.Blocks.live p.heap nid && len ids = len bs
@@ -973,6 +1110,7 @@ interface SparseHashes = sig
     ensures forall (q in 0 .. len ks). inblk ids.[p >> 6] q || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
     ensures (match result with
              | Ok -> bs.[p >> 6] <> 0 && tally bs (len bs) = tally (old bs) (len bs) + 1 && pairs ks vs bs ids x y && at_key ks bs ids p x
+                       && alike (old ks) (old vs) (old bs) (old ids) ks vs bs ids p && on (len ks) bs ids p && kat ks bs ids p = x
                        && (forall (z : k). keyed ks bs ids z = (keyed (old ks) (old bs) (old ids) z || same x z))
                        && (forall (z : k) (w : t). pairs ks vs bs ids z w = (pairs (old ks) (old vs) (old bs) (old ids) z w || (same x z && w = y)))
              | Err _ -> sp.heap = old sp.heap && (forall (h in 0 .. len bs). bs.[h] = old (bs.[h]) && ids.[h] = old (ids.[h]))
@@ -981,6 +1119,8 @@ interface SparseHashes = sig
                        && (forall (z : k). keyed ks bs ids z = keyed (old ks) (old bs) (old ids) z)
                        && (forall (z : k) (w : t). pairs ks vs bs ids z w = pairs (old ks) (old vs) (old bs) (old ids) z w))
     ensures (match result with | Ok -> true | Err _ -> roomy (old bs) (old ids) (old sp) (p >> 6) = false)
+    costs calls <= 25
+    costs iterations <= 64
   (** Puts x with value y at p, the empty slot its search ends at, moving p's group to a bigger block from the slab when its block is full. *)
   let land : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (@keeps m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (p : usize) -> (x : k) -> (y : v) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> result unit Pia.Mem.Alloc.oom
     requires owns m
@@ -1001,6 +1141,11 @@ interface SparseHashes = sig
     requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures (match result with | Ok -> put_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0 x y | Err _ -> same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0)
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    ensures (match result with | Ok -> true | Err _ -> m.t.kl.slot = old m.t.kl.slot && m.t.bl.slot = old m.t.bl.slot && m.t.il.slot = old m.t.il.slot)
+    ensures (match result with | Ok -> true | Err _ -> heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))
+    ensures (match result with | Ok -> true | Err _ -> heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))
+    costs iterations <= 64
+    costs calls <= 26
   (** clr clears bit p & 63. *)
   let lemma clr_is : (b : u64) -> (p : usize) -> unit
     ensures clr b p = (b & ~(1u64 << (p & 63)))
@@ -1019,6 +1164,8 @@ interface SparseHashes = sig
     ensures forall (z : k). keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z && same x z = false ==> keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z
     ensures if result then m.len + 1 = old m.len else m.len = old m.len
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 0 0 (64 * len (old m.t.bl.slot))) 64)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 8 (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 14 0 (64 * len (old m.t.bl.slot))))) 7)
   (** The keys of the first i slots. *)
   let spec seen : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (i : usize) -> (z : k) -> bool
     requires len bs <= 1099511627776 && i <= 64 * len bs
@@ -1091,12 +1238,10 @@ interface SparseHashes = sig
     requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks && copied ks vs bs ids oks ovs obs oids (64 * len obs)
     ensures same_pairs ks vs bs ids oks ovs obs oids
   (** lodge, for a refill: puts old slot i's entry at p and keeps copied. *)
-  let lodge_copy : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : borrowed inout mutable [u32]) -> (m : usize) -> (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (p : usize) -> (i : usize) -> (x : k) -> (y : t) -> result unit Pia.Mem.Alloc.oom
+  let lodge_copy : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : borrowed inout mutable [u32]) -> (m : usize) -> (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (i : usize) -> (x : k) -> (y : t) -> (spec cap : usize) -> (spec e1 : usize) -> (spec e2 : usize) -> result unit Pia.Mem.Alloc.oom
     requires sound ks bs ids m && distinct ks bs ids && len vs = len ks
     requires len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap
-    requires p < 64 * len bs && on (len ks) bs ids p = false
-    requires forall (j in 0 .. 64 * len bs). around (bucket (hash x) m) p j ==> on (len ks) bs ids j
-    requires forall (j in 0 .. 64 * len bs). on (len ks) bs ids j = false || same (kat ks bs ids j) x = false
+    requires filled bs (64 * len bs) < cap && filled bs (64 * len bs) < 64 * len bs && keyed ks bs ids x = false
     requires len obs <= 1099511627776 && i < 64 * len obs && len ovs = len oks && len oids = len obs
     requires on (len oks) obs oids i && x = kat oks obs oids i && y = vat ovs obs oids i
     requires copied ks vs bs ids oks ovs obs oids i
@@ -1106,7 +1251,30 @@ interface SparseHashes = sig
     ensures (match result with
              | Ok -> tally bs (len bs) = tally (old bs) (len bs) + 1 && (forall (z : k). keyed ks bs ids z = (keyed (old ks) (old bs) (old ids) z || same x z)) && copied ks vs bs ids oks ovs obs oids (i + 1)
              | Err _ -> true)
+    costs iterations <= Pia.Math.Cost.sadd (cap + 62) (Pia.Math.Cost.sadd 1 (weight x))
+    costs calls <= Pia.Math.Cost.sadd (cap + 30) (Pia.Math.Cost.sadd 1 (weight x))
+    ensures (match result with | Ok -> heft ks bs ids 0 e1 0 (64 * len bs) = Pia.Math.Cost.sadd (heft (old ks) (old bs) (old ids) 0 e1 0 (64 * len bs)) (Pia.Math.Cost.sadd e1 (Pia.Math.Cost.sadd 1 (weight x))) && heft ks bs ids 0 e2 0 (64 * len bs) = Pia.Math.Cost.sadd (heft (old ks) (old bs) (old ids) 0 e2 0 (64 * len bs)) (Pia.Math.Cost.sadd e2 (Pia.Math.Cost.sadd 1 (weight x))) | Err _ -> true)
   (** Fills the empty table ks, vs, nbs, nids of nb buckets, with blocks from the slab sp, with every entry of the old table oks, ovs, obs, oids, in other buffers, which it only reads. Every search ends at an empty slot, since the old table holds at most three quarters of nb, so only the slab can fail. *)
+  (** One slot of refill_into's walk: places slot j of group g of the old table, whose bits are b, unless an earlier slot failed (state 1). *)
+  (** Slot i of refill_into's walk: places the old table's entry there, unless an earlier slot failed (state 1). *)
+  let refill_slot : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (nbs : borrowed inout mutable [u64]) -> (nids : borrowed inout mutable [u32]) -> (nb : usize) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (i : usize) -> (state : inout mutable int{0..1}) -> unit
+    requires len obs <= 1099511627776 && tally obs (len obs) * 4 <= nb * 3
+    requires laid (len oks) obs oids && distinct oks obs oids && len ovs = len oks && len oids = len obs
+    requires len vs = len ks && len ks = len sp.mem && Pia.Mem.Slab.ok sp && i < 64 * len obs
+    requires sound ks nbs nids nb && distinct ks nbs nids && owned nbs nids sp.heap
+    requires state = 0 ==> tally nbs (len nbs) = filled obs i
+    requires state = 0 ==> (forall (z : k). keyed ks nbs nids z = seen oks obs oids i z)
+    requires state = 0 ==> copied ks vs nbs nids oks ovs obs oids i
+    ensures len ks = old (len ks) && len vs = old (len vs) && len nbs = old (len nbs) && len nids = old (len nids)
+    ensures len ks = len sp.mem && Pia.Mem.Slab.ok sp && sp.id = old sp.id && sp.n = old sp.n
+    ensures sound ks nbs nids nb && distinct ks nbs nids && owned nbs nids sp.heap
+    ensures state = 0 ==> tally nbs (len nbs) = filled obs (i + 1)
+    ensures state = 0 ==> (forall (z : k). keyed ks nbs nids z = seen oks obs oids (i + 1) z)
+    ensures state = 0 ==> copied ks vs nbs nids oks ovs obs oids (i + 1)
+    costs iterations <= unit_at oks obs oids 0 (filled obs (64 * len obs) + 62) i
+    costs calls <= unit_at oks obs oids 0 (filled obs (64 * len obs) + 37) i
+    requires state = 0 ==> heft ks nbs nids 0 (filled obs (64 * len obs) + 62) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 62) 0 i && heft ks nbs nids 0 (filled obs (64 * len obs) + 37) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 37) 0 i
+    ensures state = 0 ==> heft ks nbs nids 0 (filled obs (64 * len obs) + 62) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 62) 0 (i + 1) && heft ks nbs nids 0 (filled obs (64 * len obs) + 37) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 37) 0 (i + 1)
   let refill_into : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (nbs : borrowed inout mutable [u64]) -> (nids : borrowed inout mutable [u32]) -> (nb : usize) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> result unit Pia.Mem.Alloc.oom
     requires len obs <= 1099511627776 && tally obs (len obs) * 4 <= nb * 3
     requires laid (len oks) obs oids && distinct oks obs oids && len ovs = len oks && len oids = len obs
@@ -1121,6 +1289,9 @@ interface SparseHashes = sig
                        && (forall (z : k). keyed ks nbs nids z = keyed oks obs oids z)
                        && same_pairs ks vs nbs nids oks ovs obs oids
              | Err _ -> true)
+    costs iterations <= Pia.Math.Cost.sadd (64 * len obs) (heft oks obs oids 0 (filled obs (64 * len obs) + 62) 0 (64 * len obs))
+    costs calls <= Pia.Math.Cost.sadd (64 * len obs) (heft oks obs oids 0 (filled obs (64 * len obs) + 37) 0 (64 * len obs))
+    ensures (match result with | Ok -> heft ks nbs nids 0 (filled obs (64 * len obs) + 62) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 62) 0 (64 * len obs) && heft ks nbs nids 0 (filled obs (64 * len obs) + 37) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 37) 0 (64 * len obs) | Err _ -> true)
   (** Fills the empty table tn of nb buckets with every entry of ot, which it only reads: refill_into over the two tables' leases. *)
   let refill_table : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ot : borrowed table k v r) -> (tn : inout mutable table k v r) -> (nb : usize) -> result unit Pia.Mem.Alloc.oom
     requires len ot.bl.slot <= 1099511627776 && tally ot.bl.slot (len ot.bl.slot) * 4 <= nb * 3
@@ -1136,6 +1307,9 @@ interface SparseHashes = sig
                        && (forall (z : k). keyed tn.kl.slot tn.bl.slot tn.il.slot z = keyed ot.kl.slot ot.bl.slot ot.il.slot z)
                        && same_pairs tn.kl.slot tn.vl.slot tn.bl.slot tn.il.slot ot.kl.slot ot.vl.slot ot.bl.slot ot.il.slot
              | Err _ -> true)
+    costs iterations <= Pia.Math.Cost.sadd (64 * len ot.bl.slot) (heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 62) 0 (64 * len ot.bl.slot))
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (64 * len ot.bl.slot) (heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 37) 0 (64 * len ot.bl.slot)))
+    ensures (match result with | Ok -> heft tn.kl.slot tn.bl.slot tn.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 62) 0 (64 * len tn.bl.slot) = heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 62) 0 (64 * len ot.bl.slot) && heft tn.kl.slot tn.bl.slot tn.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 37) 0 (64 * len tn.bl.slot) = heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 37) 0 (64 * len ot.bl.slot) | Err _ -> true)
   (** Every block live in h0 but x0 stays live in h and is not x: what a map's operation keeps of the blocks its key and value allocators lend to others. *)
   let spec aside : (h0 : Pia.Mem.Blocks.Blocks.heap) -> (h : Pia.Mem.Blocks.Blocks.heap) -> (x0 : u32) -> (x : u32) -> bool
   (** Moves every entry to a fresh table of nb buckets, which holds them at most three quarters full, and a slab of n spans, giving every lease of the old one back; the map as it was when an allocation fails. *)
@@ -1148,6 +1322,28 @@ interface SparseHashes = sig
     requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    ensures (match result with | Ok -> len m.t.bl.slot = groups nb | Err _ -> len m.t.bl.slot = len (old m.t.bl.slot) && m.t.kl.slot = old m.t.kl.slot && m.t.bl.slot = old m.t.bl.slot && m.t.il.slot = old m.t.il.slot)
+    ensures (match result with | Ok -> heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)) | Err _ -> true)
+    ensures (match result with | Ok -> heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)) | Err _ -> true)
+    ensures (match result with | Ok -> true | Err _ -> heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))
+    ensures (match result with | Ok -> true | Err _ -> heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups nb)) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))
+    costs calls <= Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))))
+  (** The buckets compact shrinks a map of l entries and b buckets to: the fewest that hold them under three quarters' load, as with_capacity would make, and never more than b. *)
+  let shrink_to : (l : usize) -> (b : int{1..1099511627776}) -> int{1..1099511627776}
+    ensures result <= b && (l <= 268435200 ==> l * 4 <= result * 3 || result = b)
+    costs calls <= 0
+    costs iterations <= 0
+  (** compact's moves: rebuilds the map into b buckets, trying a smaller slab first and twice the spans when it fills, at most 48 times; the map as it was when no try succeeds. *)
+  let shrink : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (b : int{1..1099511627776}) -> result unit Pia.Mem.Alloc.oom
+    requires owns m
+    ensures owns m
+    requires valid m && lent m && b <= m.buckets && m.len * 4 <= b * 3 && m.len <= 268435200
+    ensures valid m && lent m && m.len = old m.len && m.buckets <= old m.buckets
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)
+    costs iterations <= Pia.Math.Cost.scan 48 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups b)) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))
+    costs calls <= Pia.Math.Cost.scan 48 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))
   (** Shrinks the table to the fewest buckets, and the slab to the fewest spans, that hold the map's entries under three quarters' load, as with_capacity would make for them, and gives the old table back (#1075). An erase keeps its slot for the next insert, as C++'s containers do; compact is the explicit way to give capacity back. A failed allocation leaves the map as it was. *)
   let compact : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> result unit Pia.Mem.Alloc.oom
     requires owns m
@@ -1156,6 +1352,48 @@ interface SparseHashes = sig
     ensures valid m && lent m && m.len = old m.len && m.buckets <= old m.buckets
     ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)
+    costs iterations <= Pia.Math.Cost.scan 48 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (shrink_to (old m.len) (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 48 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))
+  (** Twice b buckets, what room grows a map of b buckets to; 1 past the most a map holds. *)
+  (** The slots of the table room grows a map of b buckets to. *)
+  let spec grown_slots : (b : usize) -> usize
+  (** a when c holds, else b: a bound that depends on which way a function goes. *)
+  let spec pick : (c : bool) -> (a : usize) -> (b : usize) -> usize
+  let spec doubled : (b : usize) -> int{1..1099511627776}
+  (** The empty slot where x, which the map lacks, goes, in a valid map: the first empty slot on from x's bucket, which a search for x passes no empty slot to reach. It compares no key, so it costs a hash and a step per entry. *)
+  let vacancy : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : borrowed flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> usize
+    requires valid m && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
+    ensures result < 64 * len m.t.bl.slot && on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot result = false
+    ensures forall (j in 0 .. 64 * len m.t.bl.slot). around (bucket (hash x) m.buckets) result j ==> on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j
+    ensures forall (j in 0 .. 64 * len m.t.bl.slot). on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j = false || same (kat m.t.kl.slot m.t.bl.slot m.t.il.slot j) x = false
+    costs iterations <= Pia.Math.Cost.sadd (weight x) m.len
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 m.len)
+  (** rebuild, its cost stated over the slots nn and the weights h37 and h62 its caller already knows the table has. *)
+  let rebuild_as : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (nb : int{1..1099511627776}) -> (n : int{1..8388608}) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> (spec nn : usize) -> (spec h37 : usize) -> (spec h62 : usize) -> result unit Pia.Mem.Alloc.oom
+    requires valid m && lent m && owns m && m.len * 4 <= nb * 3
+    requires 64 * len m.t.bl.slot = nn && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot) = h37 && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot) = h62
+    ensures valid m && lent m && owns m && m.len = old m.len
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures (match result with | Ok -> m.buckets = nb && len m.t.bl.slot = groups nb | Err _ -> m.buckets = old m.buckets && len m.t.bl.slot = len (old m.t.bl.slot) && m.t.kl.slot = old m.t.kl.slot && m.t.bl.slot = old m.t.bl.slot && m.t.il.slot = old m.t.il.slot)
+    ensures heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = h37
+    ensures heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = h62
+    requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups nb)) (Pia.Math.Cost.sadd nn h62)
+    costs calls <= Pia.Math.Cost.sadd 558 (Pia.Math.Cost.sadd nn h37)
+  (** Grows the map to twice its buckets, into a slab twice the size when its slab is full; the map as it was when an allocation fails. *)
+  let widen : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> (spec g : usize) -> result unit Pia.Mem.Alloc.oom
+    requires valid m && lent m && owns m && m.buckets <= 549755813888
+    requires groups (2 * m.buckets) = g
+    ensures valid m && lent m && owns m && m.len = old m.len
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    ensures (match result with | Ok -> m.buckets = doubled (old m.buckets) && len m.t.bl.slot = groups m.buckets && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)) && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)) | Err _ -> m.buckets = old m.buckets && m.t.kl.slot = old m.t.kl.slot && m.t.bl.slot = old m.t.bl.slot && m.t.il.slot = old m.t.il.slot)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (g)) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (g)) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 558 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))))))
   (** The empty slot where x, which the map lacks, goes, with room for one more entry under three quarters' load; the map grows once, to twice the buckets, to get it, into a slab twice the size when its slab is full. Searches wrap, so the slot is always there. *)
   let room : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> result usize Pia.Mem.Alloc.oom
     requires valid m && lent m && owns m && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
@@ -1170,6 +1408,25 @@ interface SparseHashes = sig
     requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    ensures (match result with | Ok q -> heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)) && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)) && ((m.buckets = old m.buckets && len m.t.bl.slot = len (old m.t.bl.slot)) || (m.buckets = doubled (old m.buckets) && len m.t.bl.slot = groups m.buckets)) | Err _ -> true)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (weight x) (old m.len))
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 558 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len))))
+    ensures (match result with | Ok q -> 64 * len m.t.bl.slot <= Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (grown_slots (old m.buckets)) && groups m.buckets <= Pia.Math.Cost.sadd (groups (old m.buckets)) (groups (doubled (old m.buckets))) | Err _ -> true)
+  (** After a put that found the slab full: moves the map to a slab twice the size and puts x with value y there, at the slot it gives. *)
+  let relodge : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> (y : v) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> result usize Pia.Mem.Alloc.oom
+    requires owns m
+    ensures owns m
+    requires valid m && lent m && (m.len + 1) * 4 <= m.buckets * 3 && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false && m.t.sb.sp.n <= 4194304
+    ensures valid m && lent m
+    ensures (match result with
+             | Ok q -> m.len = old m.len + 1 && at_key m.t.kl.slot m.t.bl.slot m.t.il.slot q x && pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x y
+                       && (forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z))
+             | Err _ -> m.len = old m.len && (forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z))
+    requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures (match result with | Ok q -> put_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0 x y | Err _ -> same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0)
+    ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (old m.buckets))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (weight x) (old m.len)) 64)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 27)
   (** Adds x with value y, unless the map has a key the same as x, and gives x's slot and whether it added x: `let e, inserted = insert m x y ?` (ADR 0112, section 8). x is at e.at either way, so `e <- y2` overwrites. Every key stays, and a failed allocation leaves the map's keys as they were. *)
   let insert : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
     requires owns m
@@ -1185,6 +1442,8 @@ interface SparseHashes = sig
              | Err _ -> m.len = old m.len && (forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z))
     ensures (match result with | Ok (e, inserted) -> (if inserted then put_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) x y else same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)) | Err _ -> same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot))
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (weight x) (old m.len))) (Pia.Math.Cost.sadd 64 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (groups (old m.buckets)) (groups (doubled (old m.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (grown_slots (old m.buckets))) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (weight x) (old m.len)) 64))))
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 558 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))))) (Pia.Math.Cost.sadd 27 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (grown_slots (old m.buckets))) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 27)))))
   (** The empty slot q is where x, which the map lacks, goes, and a put there cannot fail: q's group has a free slot in its block, or the slab can give it a bigger one. *)
   let spec vacant : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : flat_sparse_hash_map k v ka va wa ua ca r) -> (q : usize) -> (x : k) -> bool
   (** Makes sure a put of x at q, the empty slot room gave, cannot fail: true when q's group has a free slot in its block or the slab can give it a bigger one, making ready a span of that block's class if it must. It takes no block and moves no entry. *)
@@ -1201,6 +1460,55 @@ interface SparseHashes = sig
     requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    ensures m.buckets = old m.buckets && len m.t.bl.slot = len (old m.t.bl.slot)
+    ensures heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))
+    ensures heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))
+    costs iterations <= 0
+    costs calls <= 12
+  (** spot_for's second try, after ready_for found the slab full: moves the map to a slab twice the size and makes x's slot there ready. *)
+  let respot : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> result usize Pia.Mem.Alloc.oom
+    requires owns m
+    ensures owns m
+    requires valid m && lent m && (m.len + 1) * 4 <= m.buckets * 3 && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false && m.t.sb.sp.n <= 4194304
+    ensures valid m && lent m && m.len = old m.len
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures (match result with | Ok q -> vacant m q x | Err _ -> true)
+    requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (old m.buckets))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (weight x) (old m.len))
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 13)
+  (** Makes x's empty slot q, which room gave, ready: ready_for, then respot when the slab is full. *)
+  let ready_spot : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (q : usize) -> (x : k) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> (spec g : usize) -> (spec n : usize) -> (spec h37 : usize) -> (spec h62 : usize) -> result usize Pia.Mem.Alloc.oom
+    requires owns m
+    ensures owns m
+    requires valid m && lent m && (m.len + 1) * 4 <= m.buckets * 3 && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
+    requires groups m.buckets = g && 64 * len m.t.bl.slot = n && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot) = h37 && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot) = h62
+    requires q < 64 * len m.t.bl.slot && on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot q = false
+    requires forall (j in 0 .. 64 * len m.t.bl.slot). around (bucket (hash x) m.buckets) q j ==> on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j
+    requires forall (j in 0 .. 64 * len m.t.bl.slot). on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j = false || same (kat m.t.kl.slot m.t.bl.slot m.t.il.slot j) x = false
+    ensures valid m && lent m && m.len = old m.len
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures (match result with | Ok q2 -> vacant m q2 x | Err _ -> true)
+    requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 g) (Pia.Math.Cost.sadd n h62)) (Pia.Math.Cost.sadd (weight x) (old m.len))
+    costs calls <= Pia.Math.Cost.sadd 13 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd n h37))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 13)))
+  (** spot_for in a map with room for one more entry: x's empty slot, made ready. *)
+  let spot_here : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> (spec g : usize) -> (spec n : usize) -> (spec h37 : usize) -> (spec h62 : usize) -> result usize Pia.Mem.Alloc.oom
+    requires owns m
+    ensures owns m
+    requires valid m && lent m && (m.len + 1) * 4 <= m.buckets * 3 && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
+    requires groups m.buckets = g && 64 * len m.t.bl.slot = n && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot) = h37 && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot) = h62
+    ensures valid m && lent m && m.len = old m.len
+    ensures forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    ensures (match result with | Ok q -> vacant m q x | Err _ -> true)
+    requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
+    ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (weight x) (old m.len)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (g)) (Pia.Math.Cost.sadd (n) (h62))) (Pia.Math.Cost.sadd (weight x) (old m.len)))
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 13 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (n) (h37)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 13)))))
   (** The empty slot where x, which the map lacks, goes, made ready so a put there cannot fail: room, then ready_for, and once more in a slab twice the size when the slab has no bigger block for x's group. *)
   let spot_for : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> result usize Pia.Mem.Alloc.oom
     requires owns m
@@ -1212,6 +1520,8 @@ interface SparseHashes = sig
     requires same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot ks0 vs0 bs0 ids0
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= pick ((old m.len + 1) * 4 <= old m.buckets * 3) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (weight x) (old m.len)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (old m.buckets))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (weight x) (old m.len)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (weight x) (old m.len)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (grown_slots (old m.buckets)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (weight x) (old m.len)))))
+    costs calls <= pick ((old m.len + 1) * 4 <= old m.buckets * 3) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 13 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 13))))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 558 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 13 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (grown_slots (old m.buckets)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 13))))))))
   (** Upsert in one search (ADR 0103): x's slot, found = true, when the map has x; otherwise the empty slot where x goes, made ready so the write `e <- y` cannot fail: the table grows, and x's group's block or the slab makes room, here. Its one failure is OutOfMemory, here. *)
   let entry : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> result Pia.Mem.Map.spot Pia.Mem.Alloc.oom
     requires owns m
@@ -1224,6 +1534,8 @@ interface SparseHashes = sig
              | Err _ -> true)
     ensures same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (pick ((old m.len + 1) * 4 <= old m.buckets * 3) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (weight x) (old m.len)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (old m.buckets))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (weight x) (old m.len)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (weight x) (old m.len)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old m.buckets)))) (Pia.Math.Cost.sadd (grown_slots (old m.buckets)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (weight x) (old m.len))))))
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 3 (pick ((old m.len + 1) * 4 <= old m.buckets * 3) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 13 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 13))))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 558 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 13 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (grown_slots (old m.buckets)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 13))))))))))
   (** Moves the value of x's key out and erases its entry. The key must be there, so a second take of it, with no insert between, is a failed precondition: a compile error (ADR 0103). *)
   let take : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> v
     requires owns m
@@ -1237,6 +1549,8 @@ interface SparseHashes = sig
     ensures m.len + 1 = old m.len
     ensures cut_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) x
     ensures owner m.kalloc = old (owner m.kalloc) && owner m.valloc = old (owner m.valloc) && aside (old (blocks m.kalloc)) (blocks m.kalloc) (old m.t.kl.i) m.t.kl.i && aside (old (blocks m.valloc)) (blocks m.valloc) (old m.t.vl.i) m.t.vl.i
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 0 0 (64 * len (old m.t.bl.slot))) 64))
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 8 (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 14 0 (64 * len (old m.t.bl.slot))))) 7))))
   (** take, for a key not proved present: None, and the map as it was, when it has no key the same as x. *)
   let consume : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> Pia.Core.Option.option v
     requires owns m
@@ -1298,11 +1612,15 @@ interface SparseHashes = sig
     requires valid m && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x
     ensures at_key m.t.kl.slot m.t.bl.slot m.t.il.slot result.at x
     ensures forall (j : usize). at_key m.t.kl.slot m.t.bl.slot m.t.il.slot j x ==> j = result.at
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 8 (weight x))
   (** `m.[x]` read as a value, in one search. *)
   let value : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : borrowed flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> v
     requires valid m && keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x
     ensures pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x result
     ensures forall (j : usize). at_key m.t.kl.slot m.t.bl.slot m.t.il.slot j x ==> result = vat m.t.vl.slot m.t.bl.slot m.t.il.slot j
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 8 (weight x))
   (** A ref read: the value in the slot at, which index found for x. *)
   let read : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (m : borrowed flat_sparse_hash_map k v ka va wa ua ca r) -> (x : k) -> (at : usize) -> v
     requires valid m && at_key m.t.kl.slot m.t.bl.slot m.t.il.slot at x
@@ -1374,6 +1692,8 @@ interface SparseHashes = sig
   let contains : (k : type where Pia.Core.Hash.Hash k) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (s : borrowed flat_sparse_hash_set k ka va wa ua ca r) -> (x : k) -> bool
     requires valid s
     ensures result = holds s x
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (s.map.len + 1) (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 6 (weight x))
   (** Adds x, unless the set has a key the same as x; true when it added one. Every key stays, and a failed allocation leaves the keys as they were. *)
   let insert : (k : type where Pia.Core.Hash.Hash k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : inout mutable flat_sparse_hash_set k ka va wa ua ca r) -> (x : k) -> result bool Pia.Mem.Alloc.oom
     requires owns s
@@ -1386,6 +1706,8 @@ interface SparseHashes = sig
                        && (forall (z : k). holds s z ==> holds (old s) z || same x z)
                        && (if b then s.map.len = old s.map.len + 1 else s.map.len = old s.map.len)
              | Err _ -> s.map.len = old s.map.len && (forall (z : k). holds s z = holds (old s) z))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old s.map.buckets)))) (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 62) 0 (64 * len (old s.map.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (doubled (old s.map.buckets)))) (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 62) 0 (64 * len (old s.map.t.bl.slot)))))) (Pia.Math.Cost.sadd (weight x) (old s.map.len))) (Pia.Math.Cost.sadd 64 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (groups (old s.map.buckets)) (groups (doubled (old s.map.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (grown_slots (old s.map.buckets))) (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 62) 0 (64 * len (old s.map.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (weight x) (old s.map.len)) 64))))
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 37) 0 (64 * len (old s.map.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 558 (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 37) 0 (64 * len (old s.map.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old s.map.len)))))) (Pia.Math.Cost.sadd 27 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (grown_slots (old s.map.buckets))) (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 37) 0 (64 * len (old s.map.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) (Pia.Math.Cost.sadd 4 (old s.map.len)))) 27))))))
   (** Removes x's key; true when the set had one. Every other key stays. *)
   let erase : (k : type where Pia.Core.Hash.Hash k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : inout mutable flat_sparse_hash_set k ka va wa ua ca r) -> (x : k) -> bool
     requires owns s
@@ -1396,6 +1718,8 @@ interface SparseHashes = sig
     ensures forall (z : k). holds s z ==> holds (old s) z
     ensures forall (z : k). holds (old s) z && same x z = false ==> holds s z
     ensures if result then s.map.len + 1 = old s.map.len else s.map.len = old s.map.len
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 0 0 (64 * len (old s.map.t.bl.slot))) 64)
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 8 (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 14 0 (64 * len (old s.map.t.bl.slot))))) 7))
   (** The set's compact: the map's, over its elements (#1075). *)
   let compact : (k : type where Pia.Core.Hash.Hash k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : inout mutable flat_sparse_hash_set k ka va wa ua ca r) -> result unit Pia.Mem.Alloc.oom
     requires owns s
@@ -1403,14 +1727,20 @@ interface SparseHashes = sig
     requires valid s && lent s
     ensures valid s && lent s && s.map.len = old s.map.len
     ensures forall (z : k). holds s z = holds (old s) z
+    costs iterations <= Pia.Math.Cost.scan 48 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups (shrink_to (old s.map.len) (old s.map.buckets)))) (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 62) 0 (64 * len (old s.map.t.bl.slot)))))
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 48 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 37) 0 (64 * len (old s.map.t.bl.slot))))))))
   (** `s.[x]`: the stored element the same as x, read-only, since writing it would move it (ADR 0103). The element must be there. *)
   let index : (k : type where Pia.Core.Hash.Hash k) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (s : borrowed flat_sparse_hash_set k ka va wa ua ca r) -> (x : k) -> k
     requires valid s && holds s x
     ensures same result x
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (s.map.len + 1) (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 8 (weight x))
   (** `s.[x]` read as a value: the same as index, which for a set lends no ref. *)
   let value : (k : type where Pia.Core.Hash.Hash k) -> (ka : type) -> (va : type) -> (wa : type) -> (ua : type) -> (ca : type) -> (r : region) -> (s : borrowed flat_sparse_hash_set k ka va wa ua ca r) -> (x : k) -> k
     requires valid s && holds s x
     ensures same result x
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (s.map.len + 1) (weight x)) (weight x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 9 (weight x))
   (** Exchanges two sets' contents in O(1). *)
   let swap : (k : type where Pia.Core.Hash.Hash k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (a : inout mutable flat_sparse_hash_set k ka va wa ua ca r) -> (b : inout mutable flat_sparse_hash_set k ka va wa ua ca r) -> unit
     requires valid a && valid b && lent a && lent b && owns a && owns b
@@ -1543,6 +1873,7 @@ let gap (k : type) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed i
     invariant len ks = old (len ks) && len vs = old (len vs) && r <= s && s <= c
     invariant forall (u in s + 1 .. c + 1). ks.[o2 + u] = old (ks.[o + u - 1]) && vs.[o2 + u] = old (vs.[o + u - 1])
     invariant forall (q in 0 .. len ks). (o2 + s < q && q < o2 + c + 1) || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
+    invariant spent iterations <= c - s && spent calls = 0
     decreases s
   do
     (ks.[o2 + s] <- ks.[o + s - 1];
@@ -1559,6 +1890,7 @@ let gap (k : type) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed i
       invariant forall (w in r + 1 .. c + 1). ks.[o2 + w] = old (ks.[o + w - 1]) && vs.[o2 + w] = old (vs.[o + w - 1])
       invariant forall (q in 0 .. len ks). (o2 <= q && q < o2 + c + 1) || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
       invariant forall (q in o .. o + c). ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q])
+      invariant spent iterations <= c - r + u && spent calls = 0
     do
       (ks.[o2 + u] <- ks.[o + u];
        vs.[o2 + u] <- vs.[o + u])
@@ -1571,6 +1903,7 @@ let squeeze (k : type) (t : type) (ks : borrowed inout mutable [k]) (vs : borrow
     invariant len ks = old (len ks) && len vs = old (len vs)
     invariant forall (u in r .. s). ks.[o + u] = old (ks.[o + u + 1]) && vs.[o + u] = old (vs.[o + u + 1])
     invariant forall (q in 0 .. len ks). (o + r <= q && q < o + s) || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
+    invariant spent iterations <= s - r && spent calls = 0
   do
     (ks.[o + s] <- ks.[o + s + 1];
      vs.[o + s] <- vs.[o + s + 1])
@@ -1763,6 +2096,154 @@ let lemma run_step (bs : [u64]) (b : usize) (i : usize) (c : usize) : unit
   (if i + 1 <= b then filled_upto bs (i + 1) b else ());
   (if i < b then filled_upto bs i b else filled_upto bs b i)
 
+(* What hashing slot j's key costs: the call, one, and the key's weight,
+   which bounds hash's own work (ADR 0062, key weights), with e more for
+   the work done beside it; z for an empty slot. *)
+let spec unit_at (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (j : usize) : usize @opaque
+= if on (len ks) bs ids j then Pia.Math.Cost.sadd e (Pia.Math.Cost.sadd 1 (weight (kat ks bs ids j))) else z
+
+let lemma unit_full (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (j : usize) : unit
+  with unit_at
+= ()
+
+let lemma unit_empty (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (j : usize) : unit
+  with unit_at
+= ()
+
+let lemma unit_more (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (j : usize) : unit
+  with unit_at
+= ()
+
+let lemma unit_least (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (j : usize) : unit
+  with unit_at
+= ()
+
+(* unit_at summed over slots lo up to hi, saturating as the counters do,
+   so a rebuild, which hashes every key, and a backward shift, which
+   hashes each key it passes, are bounded by it. Opaque: goals move
+   through heft_none, heft_step and heft_split, never its definition. *)
+let spec heft (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (lo : usize) (hi : usize) : usize @opaque
+  decreases hi - lo
+= if lo = hi then 0 else Pia.Math.Cost.sadd (heft ks bs ids z e lo (hi - 1)) (unit_at ks bs ids z e (hi - 1))
+
+let lemma heft_none (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (lo : usize) : unit
+  with heft
+= ()
+
+let lemma heft_step (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (lo : usize) (hi : usize) : unit
+  with heft
+= ()
+
+let lemma heft_split (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (lo : usize) (mid : usize) (hi : usize) : unit
+  decreases hi - mid
+= if hi = mid then heft_none ks bs ids z e mid
+  else (heft_split ks bs ids z e lo mid (hi - 1); heft_step ks bs ids z e lo (hi - 1); heft_step ks bs ids z e mid (hi - 1))
+
+let lemma heft_within (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (lo : usize) (hi : usize) : unit
+= heft_split ks bs ids z e 0 lo (64 * len bs);
+  heft_split ks bs ids z e lo hi (64 * len bs)
+
+(* Saturating sums regroup: the step heft_shift takes, apart from the
+   opaque heft it is about. *)
+let lemma sadd_shift (a : usize) (h : usize) (u : usize) : unit
+  requires a < 18446744073709551615
+  ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a h) (Pia.Math.Cost.sadd 1 u) = Pia.Math.Cost.sadd (a + 1) (Pia.Math.Cost.sadd h u)
+= ()
+
+let lemma heft_shift (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (lo : usize) (hi : usize) : unit
+  decreases hi - lo
+= if lo = hi then (heft_none ks bs ids (z + 1) (e + 1) lo; heft_none ks bs ids z e lo)
+  else
+    (heft_shift ks bs ids z e lo (hi - 1);
+     heft_step ks bs ids (z + 1) (e + 1) lo (hi - 1);
+     heft_step ks bs ids z e lo (hi - 1);
+     unit_more ks bs ids z e (hi - 1);
+     sadd_shift (hi - 1 - lo) (heft ks bs ids z e lo (hi - 1)) (unit_at ks bs ids z e (hi - 1)))
+
+let lemma heft_alike (k : type where Pia.Core.Hash.Hash k) (t : type) (ks0 : [k]) (vs0 : [t]) (bs0 : [u64]) (ids0 : [u32]) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (p : usize) (z : usize) (e : usize) (lo : usize) (hi : usize) : unit
+  decreases hi - lo
+= if lo = hi then (heft_none ks bs ids z e lo; heft_none ks0 bs0 ids0 z e lo)
+  else
+    (heft_alike ks0 vs0 bs0 ids0 ks vs bs ids p z e lo (hi - 1);
+     heft_step ks bs ids z e lo (hi - 1);
+     heft_step ks0 bs0 ids0 z e lo (hi - 1);
+     let j = hi - 1 in
+     assert (on (len ks) bs ids j = on (len ks0) bs0 ids0 j);
+     if on (len ks) bs ids j then
+       (unit_full ks bs ids z e j; unit_full ks0 bs0 ids0 z e j)
+     else
+       (unit_empty ks bs ids z e j; unit_empty ks0 bs0 ids0 z e j))
+
+let lemma heft_put (k : type where Pia.Core.Hash.Hash k) (t : type) (ks0 : [k]) (vs0 : [t]) (bs0 : [u64]) (ids0 : [u32]) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (p : usize) (e : usize) : unit
+= let n = 64 * len bs in
+  heft_alike ks0 vs0 bs0 ids0 ks vs bs ids p 0 e 0 p;
+  heft_alike ks0 vs0 bs0 ids0 ks vs bs ids p 0 e (p + 1) n;
+  heft_split ks bs ids 0 e 0 p n;
+  heft_split ks bs ids 0 e p (p + 1) n;
+  heft_none ks bs ids 0 e p;
+  heft_step ks bs ids 0 e p p;
+  heft_split ks0 bs0 ids0 0 e 0 p n;
+  heft_split ks0 bs0 ids0 0 e p (p + 1) n;
+  heft_none ks0 bs0 ids0 0 e p;
+  heft_step ks0 bs0 ids0 0 e p p;
+  unit_full ks bs ids 0 e p;
+  unit_empty ks0 bs0 ids0 0 e p;
+  let a1 = heft ks0 bs0 ids0 0 e 0 p in
+  let a2 = heft ks0 bs0 ids0 0 e (p + 1) n in
+  let u = unit_at ks bs ids 0 e p in
+  assert (heft ks bs ids 0 e 0 n = Pia.Math.Cost.sadd a1 (Pia.Math.Cost.sadd u a2));
+  assert (heft ks0 bs0 ids0 0 e 0 n = Pia.Math.Cost.sadd a1 a2);
+  assert (Pia.Math.Cost.sadd a1 (Pia.Math.Cost.sadd u a2) = Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a1 a2) u)
+
+let lemma heft_zero (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (e : usize) (i : usize) : unit
+  decreases i
+= if i = 0 then heft_none ks bs ids 0 e 0
+  else
+    (heft_zero ks bs ids e (i - 1);
+     heft_step ks bs ids 0 e 0 (i - 1);
+     assert (bs.[(i - 1) >> 6] = 0);
+     unit_empty ks bs ids 0 e (i - 1))
+
+(* The heft from slot b up to slot i, round the end. Opaque, like run. *)
+let spec arc (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (b : usize) (i : usize) : usize @opaque
+= if b <= i then heft ks bs ids z e b i else Pia.Math.Cost.sadd (heft ks bs ids z e b (64 * len bs)) (heft ks bs ids z e 0 i)
+
+let lemma arc_start (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (b : usize) : unit
+  with arc
+= heft_none ks bs ids z e b
+
+let lemma arc_step (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (b : usize) (i : usize) : unit
+  with arc
+= if i + 1 = 64 * len bs then
+    (heft_step ks bs ids z e b i; heft_none ks bs ids z e 0)
+  else if b <= i then heft_step ks bs ids z e b i
+  else heft_step ks bs ids z e 0 i
+
+let lemma arc_within (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (z : usize) (e : usize) (b : usize) (i : usize) : unit
+  with arc
+= if b <= i then heft_within ks bs ids z e b i
+  else (heft_split ks bs ids z e 0 i b; heft_split ks bs ids z e 0 b (64 * len bs))
+
+(* Every full slot that a backward shift from p has not reached, at i,
+   holds the key it held in ks0: the shift writes only the slots it
+   passed. Opaque, so the shift's loop moves it by one lemma a step. *)
+let spec untouched (k : type) (ks0 : [k]) (ks : [k]) (bs : [u64]) (ids : [u32]) (p : usize) (i : usize) : bool @opaque
+= forall (j in 0 .. 64 * len bs). around p i j || on (len ks) bs ids j = false || kat ks bs ids j = kat ks0 bs ids j
+
+let lemma untouched_start (k : type) (ks : [k]) (bs : [u64]) (ids : [u32]) (p : usize) (i : usize) : unit
+  with untouched
+= ()
+
+let lemma untouched_at (k : type) (ks0 : [k]) (ks : [k]) (bs : [u64]) (ids : [u32]) (p : usize) (i : usize) : unit
+  with untouched
+= assert (around p i i = false)
+
+let lemma untouched_step (k : type) (ks0 : [k]) (ks1 : [k]) (ks : [k]) (bs : [u64]) (ids : [u32]) (p : usize) (i : usize) (hole : usize) : unit
+  with untouched
+= let n = 64 * len bs in
+  assert (forall (j in 0 .. n). around p (ahead n i) j = (around p i j || j = i));
+  assert (around p i i = false)
+
 (* x's bucket among m. Opaque, as Pia.Mem.HashMap's is, so the table's
    goals see bucket_of's `result < m` and not a remainder that Z3
    bit-blasts in every goal over seat or sound (#1077). *)
@@ -1844,8 +2325,14 @@ let lemma based (n : usize) (bs : [u64]) (ids : [u32]) (j : usize) : unit
 (* Where x's key is, or the first empty slot from x's bucket, round the
    end, when the table has no such key. *)
 let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (m : usize) (x : k) : usize
-= let b = bucket_of (hash x) m in
-  let n = 64 * len bs in
+= walk ks bs ids m x (bucket_of (hash x) m)
+
+(* The probe's walk from x's bucket b. s counts the steps, each 1 + weight
+   x at most on iterations and 5 + weight x on calls (full_at, place and
+   its two, and the compare); every step but the last passes a full
+   slot, so s is c, or c + 1 once an empty slot ends the walk. *)
+let walk (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (m : usize) (x : k) (b : usize) : usize
+= let n = 64 * len bs in
   (* The next slot never waits on the key compare: i steps past every
      full slot and hit says whether the last one held x. A step chosen
      by the compare made each probe wait for its key's cache miss before
@@ -1855,8 +2342,11 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [
      c counts the full slots it stepped over, fewer than the table has, so
      it never comes back round to b. *)
   run_start bs b;
+  Pia.Math.Cost.scan_zero (weight x);
+  Pia.Math.Cost.scan_zero (Pia.Math.Cost.sadd 4 (weight x));
   let i : mutable usize = b in
   let c : mutable usize = 0 in
+  let s : mutable usize = 0 in
   let at : mutable usize = b in
   let go : mutable bool = true in
   let hit : mutable bool = false in
@@ -1865,20 +2355,52 @@ let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [
     invariant hit ==> go = false && ahead n at = i && around b i at && on (len ks) bs ids at && same (kat ks bs ids at) x
     invariant forall (j in 0 .. n). around b i j ==> on (len ks) bs ids j && (same (kat ks bs ids j) x = false || (hit && j = at))
     invariant go = false && hit = false ==> on (len ks) bs ids i = false
+    invariant (go ==> s = c) && s <= c + 1 && (hit ==> s = c)
+    invariant spent iterations <= Pia.Math.Cost.scan s (weight x)
+    invariant spent calls <= Pia.Math.Cost.scan s (Pia.Math.Cost.sadd 4 (weight x))
     decreases (if go then n + 1 - c else 0)
   do
-    (if full_at bs i then
-       (laid_elim (len ks) bs ids;
-        inside (len ks) bs ids i;
-        based (len ks) bs ids i;
-        run_step bs b i c;
-        (if same ks.[place bs ids i] x then (hit <- true; go <- false; at <- i) else ());
-        c <- c + 1;
-        i <- if i + 1 = n then 0 else i + 1)
-     else go <- false)
+    (Pia.Math.Cost.scan_step s (weight x);
+     Pia.Math.Cost.scan_step s (Pia.Math.Cost.sadd 4 (weight x));
+     (if full_at bs i then
+        (laid_elim (len ks) bs ids;
+         inside (len ks) bs ids i;
+         based (len ks) bs ids i;
+         run_step bs b i c;
+         (if same ks.[place bs ids i] x then (hit <- true; go <- false; at <- i) else ());
+         c <- c + 1;
+         i <- if i + 1 = n then 0 else i + 1)
+      else go <- false);
+     s <- s + 1)
   done;
+  Pia.Math.Cost.scan_mono s (filled bs n + 1) (weight x);
+  Pia.Math.Cost.scan_mono s (filled bs n + 1) (Pia.Math.Cost.sadd 4 (weight x));
   if hit then at
   else (miss ks bs ids m x i; i)
+
+(* The first empty slot on from x's bucket, round the end. It steps over
+   full slots alone, c of them, fewer than the table has, so it never
+   comes back round to b. A rebuild places keys the new table lacks, so
+   it needs no compare. *)
+let vacant_from (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (m : usize) (x : k) (h : u64) : usize
+= let b = bucket_of h m in
+  let n = 64 * len bs in
+  run_start bs b;
+  let i : mutable usize = b in
+  let c : mutable usize = 0 in
+  while full_at bs i
+    invariant i < n && c <= filled bs n && run bs b i c
+    invariant forall (j in 0 .. n). around b i j ==> on (len ks) bs ids j
+    invariant spent iterations <= c && spent calls <= c + 2
+    decreases n - c
+  do
+    (laid_elim (len ks) bs ids;
+     inside (len ks) bs ids i;
+     run_step bs b i c;
+     c <- c + 1;
+     i <- if i + 1 = n then 0 else i + 1)
+  done;
+  i
 
 (* Slot j stays seated once x goes into the empty slot p that probe found. *)
 let lemma grew_at (k : type where Pia.Core.Hash.Hash k) (t : type) (ks0 : [k]) (vs0 : [t]) (bs0 : [u64]) (ids0 : [u32]) (ks : [k]) (vs : [t]) (bs : [u64]) (ids : [u32]) (m : usize) (p : usize) (j : usize) : unit
@@ -2228,14 +2750,15 @@ let bucket_of (h : u64) (m : usize) : usize
 (* One step of the backward shift: the entry at i, full, moves back to
    the hole when the hole is on its run from its bucket, round the end.
    Returns the new hole. *)
-let shift_step (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : [u64]) (ids : [u32]) (m : usize) (hole : usize) (i : usize) : usize
+let shift_step (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : [u64]) (ids : [u32]) (m : usize) (hole : usize) (i : usize) (spec ks0 : [k]) (spec p : usize) : usize
 = laid_elim (len ks) bs ids;
   based (len ks) bs ids i;
   let q = place bs ids i in
   assert (ks.[q] = kat ks bs ids i);
   let b = bucket_of (hash ks.[q]) m in
-  if (if b <= i then b <= hole && hole < i else b <= hole || hole < i) then (shift_one ks vs bs ids m hole i; i)
-  else hole
+  let h = if (if b <= i then b <= hole && hole < i else b <= hole || hole < i) then (shift_one ks vs bs ids m hole i; i) else hole in
+  untouched_step ks0 (old ks) ks bs ids p i hole;
+  h
 
 (* The backward shift from the full slot p, round the end: every entry
    after the hole whose run from its bucket passes it moves back, until an
@@ -2247,6 +2770,11 @@ let shift_run (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed in
      the table has an empty slot, so the shift ends before it is back. *)
   run_start bs p;
   run_step bs p p 0;
+  arc_start ks bs ids 0 0 p;
+  arc_start ks bs ids 0 14 p;
+  arc_step ks bs ids 0 0 p p;
+  arc_step ks bs ids 0 14 p p;
+  untouched_start ks bs ids p (if p + 1 = n then 0 else p + 1);
   let i : mutable usize = if p + 1 = n then 0 else p + 1 in
   let c : mutable usize = 1 in
   while full_at bs i
@@ -2258,15 +2786,25 @@ let shift_run (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed in
     invariant forall (j in 0 .. n). around hole i j && j <> hole ==> on (len ks) bs ids j && around (bucket (hash (kat ks bs ids j)) m) j hole = false
     invariant sep ks bs ids hole
     invariant forall (y : k) (w : t). held ks vs bs ids hole y w = held (old ks) (old vs) bs ids p y w
+    invariant untouched (old ks) ks bs ids p i
+    invariant spent iterations <= arc (old ks) bs ids 0 0 p i
+    invariant spent calls <= arc (old ks) bs ids 0 14 p i
     decreases n - c
   do
     (laid_elim (len ks) bs ids;
      inside (len ks) bs ids i;
      run_step bs p i c;
-     hole <- shift_step ks vs bs ids m hole i;
+     arc_step (old ks) bs ids 0 0 p i;
+     arc_step (old ks) bs ids 0 14 p i;
+     unit_full (old ks) bs ids 0 0 i;
+     unit_full (old ks) bs ids 0 14 i;
+     untouched_at (old ks) ks bs ids p i;
+     hole <- shift_step ks vs bs ids m hole i (old ks) p;
      c <- c + 1;
      i <- if i + 1 = n then 0 else i + 1)
   done;
+  arc_within (old ks) bs ids 0 0 p i;
+  arc_within (old ks) bs ids 0 14 p i;
   i
 
 (* Removes the entry of the full slot p, shifting back the entries after
@@ -2284,6 +2822,8 @@ let vacate (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout
   ensures result < 64 * len bs
   ensures forall (h in 0 .. len bs). h <> result >> 6 || (bit (old (bs.[h])) (result & 63) && bs.[h] = clr (old (bs.[h])) result)
   ensures forall (h in 0 .. len bs). h = result >> 6 || bs.[h] = old (bs.[h])
+  costs iterations <= Pia.Math.Cost.sadd (heft (old ks) (old bs) ids 0 0 0 (64 * len (old bs))) 64
+  costs calls <= Pia.Math.Cost.sadd 8 (heft (old ks) (old bs) ids 0 14 0 (64 * len (old bs)))
 = let hole : mutable usize = p in
   let i = shift_run ks vs bs ids m p hole in
   let g = hole >> 6 in
@@ -2332,6 +2872,7 @@ let blank (bs : borrowed inout mutable [u64]) : unit
 = for i in 0 .. len bs
     invariant len bs = old (len bs)
     invariant forall (g in 0 .. i). bs.[g] = 0
+    invariant spent iterations <= i && spent calls = 0
   do bs.[i] <- 0
   done
 
@@ -2404,7 +2945,8 @@ let spec valid (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type) (va 
 
 (* A valid map's table has an empty slot, so its searches end. *)
 let lemma spare_map (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type) (va : type) (wa : type) (ua : type) (ca : type) (r : region) (m : flat_sparse_hash_map k v ka va wa ua ca r) : unit
-= spare m.t.bl.slot
+= spare m.t.bl.slot;
+  filled_tally m.t.bl.slot (len m.t.bl.slot)
 
 (* The map's slab lends every nonempty group's block, and has a slot for
    each of the map's. *)
@@ -3001,7 +3543,10 @@ let land (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : typ
   let ids : mutable = m.t.il.slot in
   match lodge ks vs bs ids m.buckets m.t.sb.sp m.t.nl.slot p x y with
   | Ok -> (m.len <- m.len + 1; put_pairs_intro m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) x y; put_before m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) ks0 vs0 bs0 ids0 x y; Ok ())
-  | Err e -> (same_pairs_intro m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot); same_after m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) ks0 vs0 bs0 ids0; Err e)
+  | Err e -> (same_pairs_intro m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot); same_after m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) ks0 vs0 bs0 ids0;
+              heft_alike (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (64 * len m.t.bl.slot) 0 (m.len + 37) 0 (64 * len m.t.bl.slot);
+              heft_alike (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (64 * len m.t.bl.slot) 0 (m.len + 62) 0 (64 * len m.t.bl.slot);
+              Err e)
 
 (* clr clears bit p & 63. *)
 let lemma clr_is (b : u64) (p : usize) : unit
@@ -3123,10 +3668,55 @@ let lemma copied_all (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k])
 = seen_all oks ovs obs oids
 
 (* lodge, keeping what a refill has copied. *)
-let lodge_copy (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (p : usize) (i : usize) (x : k) (y : t) : result unit Pia.Mem.Alloc.oom
-= match lodge ks vs bs ids m sp nil p x y with
-  | Ok -> (copied_put (old ks) (old vs) (old bs) (old ids) ks vs bs ids oks ovs obs oids i x y; Ok ())
+let lodge_copy (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (i : usize) (x : k) (y : t) (spec cap : usize) (spec e1 : usize) (spec e2 : usize) : result unit Pia.Mem.Alloc.oom
+= unkeyed ks bs ids x;
+  let p = vacant_from ks bs ids m x (hash x) in
+  match lodge ks vs bs ids m sp nil p x y with
+  | Ok ->
+    (copied_put (old ks) (old vs) (old bs) (old ids) ks vs bs ids oks ovs obs oids i x y;
+     heft_put (old ks) (old vs) (old bs) (old ids) ks vs bs ids p e1;
+     heft_put (old ks) (old vs) (old bs) (old ids) ks vs bs ids p e2;
+     Ok ())
   | Err e -> Err e
+
+(* Slot i of refill_into's walk over the old table: a full slot's entry
+   is placed in the new table, unless an earlier one failed (state 1).
+   Its own function, so the walk's loop carries its cost as one step of
+   the old table's heft. *)
+let refill_slot (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (nbs : borrowed inout mutable [u64]) (nids : borrowed inout mutable [u32]) (nb : usize) (sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (i : usize) (state : inout mutable int{0..1}) : unit
+= let g = i >> 6 in
+  let w : u64 = i & 63 in
+  seen_step oks ovs obs oids i;
+  filled_step obs i;
+  if state = 0 && ((obs.[g] >> w) & 1) = 1 then
+    (laid_elim (len oks) obs oids;
+     inside (len oks) obs oids i;
+     based (len oks) obs oids i;
+     let x = oks.[place obs oids i] in
+     let y = ovs.[place obs oids i] in
+     fresh_at oks obs oids i;
+     (* The new table holds fewer than the old one's entries, at most
+        three quarters of nb, so it has an empty slot. *)
+     filled_upto obs (i + 1) (64 * len obs);
+     filled_tally obs (len obs);
+     spare nbs;
+     filled_tally nbs (len nbs);
+     assert (filled nbs (64 * len nbs) < filled obs (64 * len obs));
+     assert (x = kat oks obs oids i && on (len oks) obs oids i);
+     unit_full oks obs oids 0 (filled obs (64 * len obs) + 62) i;
+     unit_full oks obs oids 0 (filled obs (64 * len obs) + 37) i;
+     heft_step oks obs oids 0 (filled obs (64 * len obs) + 62) 0 i;
+     heft_step oks obs oids 0 (filled obs (64 * len obs) + 37) 0 i;
+     match lodge_copy oks ovs obs oids ks vs nbs nids nb sp nil i x y (filled obs (64 * len obs)) (filled obs (64 * len obs) + 62) (filled obs (64 * len obs) + 37) with
+     | Ok -> ()
+     | Err _ -> state <- 1)
+  else if state = 0 then
+    (copied_skip ks vs nbs nids oks ovs obs oids i;
+     heft_step oks obs oids 0 (filled obs (64 * len obs) + 62) 0 i;
+     heft_step oks obs oids 0 (filled obs (64 * len obs) + 37) 0 i;
+     unit_empty oks obs oids 0 (filled obs (64 * len obs) + 62) i;
+     unit_empty oks obs oids 0 (filled obs (64 * len obs) + 37) i)
+  else ()
 
 (* Fills the empty table ks, vs, nbs, nids of nb buckets, with blocks from
    the slab sp, with every entry of the old table oks, ovs, obs, oids, in
@@ -3137,60 +3727,35 @@ let refill_into (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (o
 = laid_elim (len oks) obs oids;
   seen_none oks ovs obs oids;
   copied_none ks vs nbs nids oks ovs obs oids;
+  heft_none oks obs oids 1 (filled obs (64 * len obs) + 63) 0;
+  heft_none oks obs oids 1 (filled obs (64 * len obs) + 38) 0;
+  heft_none oks obs oids 0 (filled obs (64 * len obs) + 62) 0;
+  heft_none oks obs oids 0 (filled obs (64 * len obs) + 37) 0;
+  heft_zero ks nbs nids (filled obs (64 * len obs) + 62) (64 * len nbs);
+  heft_zero ks nbs nids (filled obs (64 * len obs) + 37) (64 * len nbs);
   let state : mutable int{0..1} = 0 in
-  for g in 0 .. len obs
+  for i in 0 .. 64 * len obs
     invariant len ks = old (len ks) && len vs = old (len vs) && len nbs = old (len nbs) && len nids = old (len nids)
     invariant len ks = len sp.mem && Pia.Mem.Slab.ok sp && sp.id = old sp.id && sp.n = old sp.n
     invariant sound ks nbs nids nb && distinct ks nbs nids && owned nbs nids sp.heap
-    invariant state = 0 ==> tally nbs (len nbs) = tally obs g
-    invariant state = 0 ==> (forall (z : k). keyed ks nbs nids z = seen oks obs oids (64 * g) z)
-    invariant state = 0 ==> copied ks vs nbs nids oks ovs obs oids (64 * g)
+    invariant state = 0 ==> tally nbs (len nbs) = filled obs i
+    invariant state = 0 ==> (forall (z : k). keyed ks nbs nids z = seen oks obs oids i z)
+    invariant state = 0 ==> copied ks vs nbs nids oks ovs obs oids i
+    invariant spent iterations <= heft oks obs oids 1 (filled obs (64 * len obs) + 63) 0 i
+    invariant spent calls <= heft oks obs oids 1 (filled obs (64 * len obs) + 38) 0 i
+    invariant state = 0 ==> heft ks nbs nids 0 (filled obs (64 * len obs) + 62) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 62) 0 i && heft ks nbs nids 0 (filled obs (64 * len obs) + 37) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 37) 0 i
   do
-    (let b = obs.[g] in
-     rank0 b;
-     for j in 0 .. 64
-       invariant len ks = old (len ks) && len vs = old (len vs) && len nbs = old (len nbs) && len nids = old (len nids)
-       invariant len ks = len sp.mem && Pia.Mem.Slab.ok sp && sp.id = old sp.id && sp.n = old sp.n
-       invariant sound ks nbs nids nb && distinct ks nbs nids && owned nbs nids sp.heap
-       invariant state = 0 ==> tally nbs (len nbs) = tally obs g + rank b j
-       invariant state = 0 ==> (forall (z : k). keyed ks nbs nids z = seen oks obs oids (64 * g + j) z)
-       invariant state = 0 ==> copied ks vs nbs nids oks ovs obs oids (64 * g + j)
-     do
-       (let i : usize = 64 * g + j in
-        let w : u64 = j in
-        rank_next b w;
-        seen_step oks ovs obs oids i;
-        assert (i >> 6 = g && (i & 63) = w);
-        if state = 0 && ((b >> w) & 1) = 1 then
-          (laid_elim (len oks) obs oids;
-           inside (len oks) obs oids i;
-           based (len oks) obs oids i;
-           let x = oks.[place obs oids i] in
-           let y = ovs.[place obs oids i] in
-           fresh_at oks obs oids i;
-           unkeyed ks nbs nids x;
-           (* The new table holds fewer than the old one's entries, at
-              most three quarters of nb, so it has an empty slot. *)
-           rank_lt b w 64;
-           rank_all b;
-           tally_step obs g;
-           tally_upto obs (g + 1) (len obs);
-           spare nbs;
-           let q = probe ks nbs nids nb x in
-           (if full_at nbs q then (laid_elim (len ks) nbs nids; inside (len ks) nbs nids q; assert false) else ());
-           match lodge_copy oks ovs obs oids ks vs nbs nids nb sp nil q i x y with
-           | Ok -> ()
-           | Err _ -> state <- 1)
-        else if state = 0 then copied_skip ks vs nbs nids oks ovs obs oids i
-        else ())
-     done;
-     rank_all b;
-     tally_step obs g;
-     (if state = 0 then assert (forall (z : k). keyed ks nbs nids z = seen oks obs oids (64 * g + 64) z) else ());
-     seen_eq oks obs oids (64 * g + 64) (64 * (g + 1)))
+    (heft_step oks obs oids 1 (filled obs (64 * len obs) + 63) 0 i;
+     heft_step oks obs oids 1 (filled obs (64 * len obs) + 38) 0 i;
+     unit_more oks obs oids 0 (filled obs (64 * len obs) + 62) i;
+     unit_more oks obs oids 0 (filled obs (64 * len obs) + 37) i;
+     refill_slot oks ovs obs oids ks vs nbs nids nb sp nil i state)
   done;
+  heft_shift oks obs oids 0 (filled obs (64 * len obs) + 62) 0 (64 * len obs);
+  heft_shift oks obs oids 0 (filled obs (64 * len obs) + 37) 0 (64 * len obs);
   if state = 0 then
     (seen_all oks ovs obs oids;
+     filled_tally obs (len obs);
      assert (forall (z : k). keyed ks nbs nids z = keyed oks obs oids z);
      copied_all ks vs nbs nids oks ovs obs oids;
      Ok ())
@@ -3218,6 +3783,7 @@ let rebuild (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : 
     let w : mutable wa = w0 in
     let u : mutable ua = u0 in
     let c : mutable ca = c0 in
+    spare_map m;
     match fresh<k, v> a b w u c nb n with
     | Err e -> (m <- { kalloc = a; valloc = b; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln }; Err e)
     | Ok t0 ->
@@ -3234,6 +3800,50 @@ let rebuild (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : 
          m <- { kalloc = a; valloc = b; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln };
          Err OutOfMemory)
 
+(* The buckets compact shrinks a map of l entries and b buckets to. *)
+let shrink_to (l : usize) (b : int{1..1099511627776}) : int{1..1099511627776}
+= if l > 268435200 then b
+  else
+    (let nb : usize = l + l / 3 + 8 in
+     if nb < b then nb else b)
+
+(* compact's moves: rebuilds the map into b buckets, trying a smaller
+   slab first and twice the spans when it fills, at most 48 times. *)
+let shrink (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (b : int{1..1099511627776}) : result unit Pia.Mem.Alloc.oom
+= same_pairs_refl m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot;
+  Pia.Math.Cost.scan_zero (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups b)) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))));
+  Pia.Math.Cost.scan_zero (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))));
+  (let sn : mutable usize = m.len / 32 + 8 in
+  (* Every pass rebuilds, so the map is the same after each arm of the
+     match: a pass that might not rebuild leaves a merged map whose
+     keys the prover cannot follow. *)
+  let fin : mutable bool = b = m.buckets && sn >= m.t.sb.sp.n in
+  let bad : mutable bool = false in
+  let tries : mutable usize = 0 in
+  while fin = false && tries < 48
+    invariant valid m && lent m && owns m && m.len = old m.len && m.buckets <= old m.buckets && 0 < sn && sn <= 8388608 && tries <= 48
+    invariant b <= old m.buckets && m.len * 4 <= b * 3
+    invariant fin = false ==> (len m.t.bl.slot = len (old m.t.bl.slot) && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)) && heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))
+    invariant spent iterations <= Pia.Math.Cost.scan tries (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups b)) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) && spent calls <= Pia.Math.Cost.scan tries (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))
+    invariant forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
+    invariant same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)
+    decreases 48 - tries
+  do
+    (Pia.Math.Cost.scan_step tries (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups b)) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))));
+     Pia.Math.Cost.scan_step tries (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))));
+     (match rebuild m b sn (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
+      | Ok -> fin <- true
+      | Err _ ->
+        if sn >= m.t.sb.sp.n then (bad <- true; fin <- true)
+        else if 2 * sn < m.t.sb.sp.n then sn <- 2 * sn
+        else if b = m.buckets then fin <- true
+        else sn <- m.t.sb.sp.n);
+     tries <- tries + 1)
+  done;
+  Pia.Math.Cost.scan_mono tries 48 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (groups b)) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))));
+  Pia.Math.Cost.scan_mono tries 48 (Pia.Math.Cost.sadd 557 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))));
+  if bad then Err OutOfMemory else Ok ())
+
 (* Shrinks the table to the fewest buckets, and the slab to the fewest
    spans, that hold the map's entries under three quarters' load, as
    with_capacity would make for them, and gives the old table back
@@ -3246,59 +3856,65 @@ let rebuild (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : 
 let compact (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) : result unit Pia.Mem.Alloc.oom
 = same_pairs_refl m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot;
   if m.len > 268435200 then Ok ()
-  else
-    (let nb : usize = m.len + m.len / 3 + 8 in
-     let b : usize = if nb < m.buckets then nb else m.buckets in
-     let sn : mutable usize = m.len / 32 + 8 in
-     (* Every pass rebuilds, so the map is the same after each arm of the
-        match: a pass that might not rebuild leaves a merged map whose
-        keys the prover cannot follow. *)
-     let fin : mutable bool = b = m.buckets && sn >= m.t.sb.sp.n in
-     let bad : mutable bool = false in
-     let tries : mutable usize = 0 in
-     while fin = false && tries < 48
-       invariant valid m && lent m && owns m && m.len = old m.len && m.buckets <= old m.buckets && 0 < sn && sn <= 8388608 && tries <= 48
-       invariant b <= old m.buckets && m.len * 4 <= b * 3
-       invariant forall (z : k). keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
-       invariant same_pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)
-       decreases 48 - tries
-     do
-       ((match rebuild m b sn (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
-         | Ok -> fin <- true
-         | Err _ ->
-           if sn >= m.t.sb.sp.n then (bad <- true; fin <- true)
-           else if 2 * sn < m.t.sb.sp.n then sn <- 2 * sn
-           else if b = m.buckets then fin <- true
-           else sn <- m.t.sb.sp.n);
-        tries <- tries + 1)
-     done;
-     if bad then Err OutOfMemory else Ok ())
+  else shrink m (shrink_to m.len m.buckets)
+
+(* Twice b buckets, what room grows a map of b buckets to; 1 past the
+   most a map holds, where room grows nothing. *)
+let spec doubled (b : usize) : int{1..1099511627776} =
+  if 0 < b && b <= 549755813888 then 2 * b else 1
+
+(* a when c holds, else b: a bound that depends on which way a
+   function goes. *)
+let spec pick (c : bool) (a : usize) (b : usize) : usize = if c then a else b
+
+(* The slots of the table room grows a map of b buckets to. *)
+let spec grown_slots (b : usize) : usize =
+  let g : usize = groups (doubled b) in 64 * g
+
+(* The empty slot where x, which the map lacks, goes: the first empty
+   slot on from x's bucket. It compares no key. *)
+let vacancy (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type) (va : type) (wa : type) (ua : type) (ca : type) (r : region) (m : borrowed flat_sparse_hash_map k v ka va wa ua ca r) (x : k) : usize
+= spare_map m;
+  unkeyed m.t.kl.slot m.t.bl.slot m.t.il.slot x;
+  let h = hash x in
+  vacant_from m.t.kl.slot m.t.bl.slot m.t.il.slot m.buckets x h
+
+(* rebuild, its cost stated over the slots nn and the weights h37 and
+   h62 its caller already knows the table has. *)
+let rebuild_as (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (nb : int{1..1099511627776}) (n : int{1..8388608}) (spec ks0 : [k]) (spec vs0 : [v]) (spec bs0 : [u64]) (spec ids0 : [u32]) (spec nn : usize) (spec h37 : usize) (spec h62 : usize) : result unit Pia.Mem.Alloc.oom
+= rebuild m nb n ks0 vs0 bs0 ids0
+
+(* Grows the map to twice its buckets, into a slab twice the size when
+   its slab is full; the map as it was when an allocation fails. *)
+let widen (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (spec ks0 : [k]) (spec vs0 : [v]) (spec bs0 : [u64]) (spec ids0 : [u32]) (spec g : usize) : result unit Pia.Mem.Alloc.oom
+= match rebuild m (2 * m.buckets) m.t.sb.sp.n ks0 vs0 bs0 ids0 with
+  | Ok -> Ok ()
+  | Err e ->
+    if m.t.sb.sp.n > 4194304 then Err e
+    else rebuild_as m (2 * m.buckets) (2 * m.t.sb.sp.n) ks0 vs0 bs0 ids0 (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))
 
 (* The empty slot where x, which the map lacks, goes, with room for one
    more entry under three quarters' load; the map grows once, to twice
    the buckets, to get it, into a slab twice the size when its slab is
    full. Searches wrap, so the slot is always there. *)
 let room (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (x : k) (spec ks0 : [k]) (spec vs0 : [v]) (spec bs0 : [u64]) (spec ids0 : [u32]) : result usize Pia.Mem.Alloc.oom
-= let widened : result unit Pia.Mem.Alloc.oom =
-    if (m.len + 1) * 4 <= m.buckets * 3 then Ok ()
-    else if m.buckets > 549755813888 then Err OutOfMemory
-    else
-      (match rebuild m (2 * m.buckets) m.t.sb.sp.n ks0 vs0 bs0 ids0 with
-       | Ok -> Ok ()
-       | Err e ->
-         if m.t.sb.sp.n > 4194304 then Err e
-         else rebuild m (2 * m.buckets) (2 * m.t.sb.sp.n) ks0 vs0 bs0 ids0) in
-  match widened with
-  | Err e -> Err e
+= if (m.len + 1) * 4 <= m.buckets * 3 then Ok (vacancy m x)
+  else if m.buckets > 549755813888 then Err OutOfMemory
+  else
+    (match widen m ks0 vs0 bs0 ids0 (groups (doubled (old m.buckets))) with
+     | Ok -> Ok (vacancy m x)
+     | Err e -> Err e)
+
+(* After a put that found the slab full: moves the map to a slab twice
+   the size and puts x with value y there, at the slot it gives. *)
+let relodge (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (x : k) (y : v) (spec ks0 : [k]) (spec vs0 : [v]) (spec bs0 : [u64]) (spec ids0 : [u32]) : result usize Pia.Mem.Alloc.oom
+= match rebuild m m.buckets (2 * m.t.sb.sp.n) ks0 vs0 bs0 ids0 with
   | Ok ->
-    (spare_map m;
-     let q = probe m.t.kl.slot m.t.bl.slot m.t.il.slot m.buckets x in
-     unkeyed m.t.kl.slot m.t.bl.slot m.t.il.slot x;
-     (if full_at m.t.bl.slot q then
-        (laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot; inside (len m.t.kl.slot) m.t.bl.slot m.t.il.slot q; assert false)
-      else ());
-     laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot;
-     Ok q)
+    (let q = vacancy m x in
+     match land m q x y ks0 vs0 bs0 ids0 with
+     | Ok -> Ok q
+     | Err e -> Err e)
+  | Err e -> Err e
 
 (* Adds x with value y, unless the map has a key the same as x, and
    gives x's slot and whether it added x: `let e, inserted = insert m x
@@ -3326,11 +3942,8 @@ let insert (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : t
        (* The slab is full: move to one twice the size, and try again. *)
        if m.t.sb.sp.n > 4194304 then Err e
        else
-         (match rebuild m m.buckets (2 * m.t.sb.sp.n) (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
-          | Ok ->
-            (let q2 = room m x (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)? in
-             land m q2 x y (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)?;
-             Ok ({ at = q2; found = true }, true))
+         (match relodge m x y (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
+          | Ok q2 -> Ok ({ at = q2; found = true }, true)
           | Err e2 -> Err e2))
 
 (* The empty slot q is where x goes, and a put there cannot fail. *)
@@ -3361,19 +3974,38 @@ let ready_for (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka 
   if b <> 0 && c < Pia.Mem.Slab.bsize m.t.il.slot.[g] then true
   else Pia.Mem.Slab.reserve m.t.sb.sp (c + 1)
 
+(* spot_for's second try, after ready_for found the slab full: moves the
+   map to a slab twice the size and makes x's slot there ready. *)
+let respot (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (x : k) (spec ks0 : [k]) (spec vs0 : [v]) (spec bs0 : [u64]) (spec ids0 : [u32]) : result usize Pia.Mem.Alloc.oom
+= match rebuild m m.buckets (2 * m.t.sb.sp.n) ks0 vs0 bs0 ids0 with
+  | Ok ->
+    (let q = vacancy m x in
+     if ready_for m q x ks0 vs0 bs0 ids0 then Ok q else Err OutOfMemory)
+  | Err e -> Err e
+
+(* Makes x's empty slot q, which room gave, ready: ready_for, then
+   respot when the slab is full. *)
+let ready_spot (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (q : usize) (x : k) (spec ks0 : [k]) (spec vs0 : [v]) (spec bs0 : [u64]) (spec ids0 : [u32]) (spec g : usize) (spec n : usize) (spec h37 : usize) (spec h62 : usize) : result usize Pia.Mem.Alloc.oom
+= if ready_for m q x ks0 vs0 bs0 ids0 then Ok q
+  else if m.t.sb.sp.n > 4194304 then Err OutOfMemory
+  else respot m x ks0 vs0 bs0 ids0
+
+(* spot_for in a map with room for one more entry: x's empty slot, made
+   ready. *)
+let spot_here (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (x : k) (spec ks0 : [k]) (spec vs0 : [v]) (spec bs0 : [u64]) (spec ids0 : [u32]) (spec g : usize) (spec n : usize) (spec h37 : usize) (spec h62 : usize) : result usize Pia.Mem.Alloc.oom
+= let q = vacancy m x in
+  ready_spot m q x ks0 vs0 bs0 ids0 g n h37 h62
+
 (* room, then ready_for; when the slab has no bigger block for x's
    group, the map moves to a slab twice the size, as insert does, and
    tries once more. *)
 let spot_for (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) (x : k) (spec ks0 : [k]) (spec vs0 : [v]) (spec bs0 : [u64]) (spec ids0 : [u32]) : result usize Pia.Mem.Alloc.oom
-= let q = room m x ks0 vs0 bs0 ids0? in
-  if ready_for m q x ks0 vs0 bs0 ids0 then Ok q
-  else if m.t.sb.sp.n > 4194304 then Err OutOfMemory
+= if (m.len + 1) * 4 <= m.buckets * 3 then spot_here m x ks0 vs0 bs0 ids0 (groups (old m.buckets)) (64 * len (old m.t.bl.slot)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))
+  else if m.buckets > 549755813888 then Err OutOfMemory
   else
-    (match rebuild m m.buckets (2 * m.t.sb.sp.n) ks0 vs0 bs0 ids0 with
-     | Ok ->
-       (let q2 = room m x ks0 vs0 bs0 ids0? in
-        if ready_for m q2 x ks0 vs0 bs0 ids0 then Ok q2 else Err OutOfMemory)
-     | Err e2 -> Err e2)
+    (match widen m ks0 vs0 bs0 ids0 (groups (doubled (old m.buckets))) with
+     | Ok -> spot_here m x ks0 vs0 bs0 ids0 (groups (doubled (old m.buckets))) (grown_slots (old m.buckets)) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))) (heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))
+     | Err e -> Err e)
 
 (* Upsert in one search: x's slot when the map has x, or the empty slot
    where x goes, made ready first so the write after cannot fail (ADR
