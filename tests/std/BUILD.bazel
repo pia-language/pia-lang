@@ -1500,6 +1500,7 @@ pia_binary(
         "//lib/Pia/Mem:btree_range",
         "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:map",
+        "//lib/Pia:exec",
     ],
 )
 

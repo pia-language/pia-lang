@@ -23,10 +23,11 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeErase.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeWalk.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeRange.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Exec.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeMap.pia
 *)
 
 (*
 // CHECK-NOT: failed
-// CHECK: 4041 proved, 0 failed, 0 skipped
+// CHECK: 4363 proved, 0 failed, 0 skipped
 *)

@@ -4,8 +4,8 @@
    from a capacity of one,
    a key inserted twice, assigned, written through its spot and erased,
    walks over every entry and over key ranges closed and open, a set
-   built from a slice with a repeated key, the set operators, and
-   pipelines of them.
+   built from a slice with a repeated key, the set operators,
+   pipelines of them, and folds of a key range over a monoid.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
@@ -26,6 +26,7 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeErase.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeWalk.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeRange.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Exec.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeMap.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
@@ -49,6 +50,7 @@ import Pia.Mem.BtreeErase.Erases
 import Pia.Mem.BtreeWalk.Walks
 import Pia.Mem.BtreeRange.Ranges
 import Pia.Mem.BtreeMap.BtreeMaps
+import Pia.Exec.Fork
 
 (* Three inserts: every key is there and a missing one is not; false
    when memory ran out. *)
@@ -362,6 +364,37 @@ let doubled (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (P
     e.value <- (if before < 100 then before * 2 else before);
     assert before < 100 ==> e.value = before * 2
   done
+
+
+(* A sum of u32s that saturates at max u32, so combine is total and its
+   laws hold: a monoid to fold a map's values with. *)
+let total = type u32
+
+let combine (a : total) (b : total) : total
+  ensures u32 result = (if u32 a > max u32 - u32 b then max u32 else u32 a + u32 b)
+= total (u32 a +| u32 b)
+
+let empty : total = total 0
+
+let value_of (e : Pia.Mem.Map.entry u16 u8) : total = let y : u32 = e.value in total y
+
+let key_of (x : u16) : total = let y : u32 = x in total y
+
+(* A key range folded in key order, `fold (m.[lo .. hi] |> map f)`: the
+   sum of the values from 10 up to 30 is the spec's, and a range whose
+   end is not above its start folds to nothing, for a map and a set. *)
+let folded (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (s : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : total
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid s
+  ensures result = Pia.Mem.BtreeMap.fold_inside m 10 30 value_of
+= let none = Pia.Mem.BtreeMap.fold m 30 10 value_of in
+  Pia.Mem.BtreeMap.fold_nothing m 30 10 value_of;
+  assert none = empty;
+  let keys = Pia.Mem.BtreeMap.fold s 10 30 key_of in
+  assert keys = Pia.Mem.BtreeMap.fold_inside s 10 30 key_of;
+  let one = Pia.Mem.BtreeMap.fold s 20 20 key_of in
+  Pia.Mem.BtreeMap.fold_nothing s 20 20 key_of;
+  assert one = empty;
+  Pia.Mem.BtreeMap.fold m 10 30 value_of
 
 (*
 // CHECK-NOT: failed

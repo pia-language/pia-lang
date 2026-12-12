@@ -36,6 +36,7 @@ import Pia.Mem.BtreeInner.Inners
 import Pia.Mem.BtreeErase.Erases
 import Pia.Mem.BtreeWalk.Walks
 import Pia.Mem.BtreeRange.Ranges
+import Pia.Exec.Fork
 
 interface BtreeMaps = sig
   (** The bound of a half-open key range: `m.[lo ..]` walks from `from lo`, `m.[.. hi]` up to `until hi`. *)
@@ -1338,6 +1339,46 @@ interface BtreeMaps = sig
   let count_where : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> usize
     requires valid m
     ensures result = inside_where m lo hi p
+  (** f over the entries of the live keys from c's up to hi, in key order, combined from left to right, for at most n of them: what a fold of the keys up to hi from slot c gives. The fuel n stands in for a measure, so the spec needs no lemma to end. *)
+  let spec fold_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : type where Pia.Exec.Monoid t) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (hi : k) -> (f : Pia.Mem.Map.entry k v -> t) -> (c : usize) -> (n : usize) -> t
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt
+    decreases n
+  (** Fuel past the number of live keys above c's changes nothing. *)
+  let lemma fold_fuel : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (t : type where Pia.Exec.Monoid t) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (hi : k) -> (f : Pia.Mem.Map.entry k v -> t) -> (c : usize) -> (n : usize) -> (o : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+    requires c < len keys ==> llive.[c / 8] && c % 8 < cnt.[c / 8] && Pia.Mem.BtreeWalk.count_above keys cnt llive keys.[c] (len keys) < n && Pia.Mem.BtreeWalk.count_above keys cnt llive keys.[c] (len keys) < o
+    ensures fold_in keys vals cnt llive hi f c n = fold_in keys vals cnt llive hi f c o
+    decreases n
+  (** What a fold walk at c, stopping at hi, has still to fold: f over the entries from c's key up to hi, in key order. *)
+  let spec fold_ahead : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_map k v ka va ua za ba r) -> (hi : k) -> (f : Pia.Mem.Map.entry k v -> t) -> (c : usize) -> t
+    requires valid m
+  (** f over m's entries from lo up to hi, in key order, combined from left to right: `fold (m.[lo .. hi] |> map f)`. *)
+  let spec fold_inside : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (f : Pia.Mem.Map.entry k v -> t) -> t
+    requires valid m
+  (** A fold walk from where `start` puts it has every entry from lo up to hi still to fold. *)
+  let lemma fold_start : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (f : Pia.Mem.Map.entry k v -> t) -> (c : usize) -> unit
+    requires valid m && cursor m c && (c < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] lo = false)
+    requires forall (s in 0 .. len m.kp.keys.slot). cursor m s && s < len m.kp.keys.slot && less m.kp.keys.slot.[s] lo = false ==> c < len m.kp.keys.slot && less m.kp.keys.slot.[s] m.kp.keys.slot.[c] = false
+    ensures fold_ahead m hi f c = fold_inside m lo hi f
+  (** A fold walk step from c to the next key w folds c's entry first, then the rest from w. *)
+  let lemma fold_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_map k v ka va ua za ba r) -> (hi : k) -> (f : Pia.Mem.Map.entry k v -> t) -> (c : usize) -> (w : usize) -> unit
+    requires valid m && cursor m c && c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi && cursor m w
+    requires w < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] m.kp.keys.slot.[w]
+    requires forall (s in 0 .. len m.kp.keys.slot). cursor m s && s < len m.kp.keys.slot && less m.kp.keys.slot.[c] m.kp.keys.slot.[s] ==> w < len m.kp.keys.slot && less m.kp.keys.slot.[s] m.kp.keys.slot.[w] = false
+    ensures fold_ahead m hi f c = combine (f { key = m.kp.keys.slot.[c]; value = m.vals.slot.[c] }) (fold_ahead m hi f w)
+  (** A fold walk stopped at the end or at a key not below hi has nothing left to fold. *)
+  let lemma fold_none : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_map k v ka va ua za ba r) -> (hi : k) -> (f : Pia.Mem.Map.entry k v -> t) -> (c : usize) -> unit
+    requires valid m && cursor m c
+    requires c < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] hi = false
+    ensures fold_ahead m hi f c = empty
+  (** Nothing is folded from lo up to hi when hi is not above lo. *)
+  let lemma fold_nothing : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (f : Pia.Mem.Map.entry k v -> t) -> unit
+    requires valid m && less lo hi = false
+    ensures fold_inside m lo hi f = empty
+  (** f over m's entries from lo up to hi, combined in key order from left to right, visiting only those: `fold (m.[lo .. hi] |> map f)`. t's combine need only be associative, not commutative. *)
+  let fold : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : borrowed btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (f : Pia.Mem.Map.entry k v -> t) -> t
+    requires valid m
+    ensures result = fold_inside m lo hi f
   (** What a range walk at c has passed: p gives want for the entry of every key of m from lo up to hi below c's, or of all of them at the end. *)
   let spec passed : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (want : bool) -> (c : usize) -> bool
     requires valid m
@@ -1434,6 +1475,46 @@ interface BtreeMaps = sig
   let count_where : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_set k ka ua za ba r) -> (lo : k) -> (hi : k) -> (p : k -> bool) -> usize
     requires valid m
     ensures result = inside_where m lo hi p
+  (** f over the live keys from c's up to hi, in key order, combined from left to right, for at most n of them: `fold_in` over a set's keys. *)
+  let spec fold_in : (k : type where Pia.Core.Order.Ord k) -> (t : type where Pia.Exec.Monoid t) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (hi : k) -> (f : k -> t) -> (c : usize) -> (n : usize) -> t
+    requires len keys = 8 * len cnt && len llive = len cnt
+    decreases n
+  (** Fuel past the number of live keys above c's changes nothing. *)
+  let lemma fold_fuel : (k : type where Pia.Core.Order.Ord k) -> (t : type where Pia.Exec.Monoid t) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (hi : k) -> (f : k -> t) -> (c : usize) -> (n : usize) -> (o : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+    requires c < len keys ==> llive.[c / 8] && c % 8 < cnt.[c / 8] && Pia.Mem.BtreeWalk.count_above keys cnt llive keys.[c] (len keys) < n && Pia.Mem.BtreeWalk.count_above keys cnt llive keys.[c] (len keys) < o
+    ensures fold_in keys cnt llive hi f c n = fold_in keys cnt llive hi f c o
+    decreases n
+  (** What a fold walk of a set at c, stopping at hi, has still to fold: f over the keys from c's up to hi, in key order. *)
+  let spec fold_ahead : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_set k ka ua za ba r) -> (hi : k) -> (f : k -> t) -> (c : usize) -> t
+    requires valid m
+  (** f over s's keys from lo up to hi, in key order, combined from left to right: `fold (s.[lo .. hi] |> map f)`. *)
+  let spec fold_inside : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_set k ka ua za ba r) -> (lo : k) -> (hi : k) -> (f : k -> t) -> t
+    requires valid m
+  (** A fold walk of a set from where `start` puts it has every key from lo up to hi still to fold. *)
+  let lemma fold_start : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_set k ka ua za ba r) -> (lo : k) -> (hi : k) -> (f : k -> t) -> (c : usize) -> unit
+    requires valid m && cursor m c && (c < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] lo = false)
+    requires forall (s in 0 .. len m.kp.keys.slot). cursor m s && s < len m.kp.keys.slot && less m.kp.keys.slot.[s] lo = false ==> c < len m.kp.keys.slot && less m.kp.keys.slot.[s] m.kp.keys.slot.[c] = false
+    ensures fold_ahead m hi f c = fold_inside m lo hi f
+  (** A fold walk step of a set from c to the next key w folds c's key first, then the rest from w. *)
+  let lemma fold_step : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_set k ka ua za ba r) -> (hi : k) -> (f : k -> t) -> (c : usize) -> (w : usize) -> unit
+    requires valid m && cursor m c && c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi && cursor m w
+    requires w < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] m.kp.keys.slot.[w]
+    requires forall (s in 0 .. len m.kp.keys.slot). cursor m s && s < len m.kp.keys.slot && less m.kp.keys.slot.[c] m.kp.keys.slot.[s] ==> w < len m.kp.keys.slot && less m.kp.keys.slot.[s] m.kp.keys.slot.[w] = false
+    ensures fold_ahead m hi f c = combine (f m.kp.keys.slot.[c]) (fold_ahead m hi f w)
+  (** A fold walk of a set stopped at the end or at a key not below hi has nothing left to fold. *)
+  let lemma fold_none : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_set k ka ua za ba r) -> (hi : k) -> (f : k -> t) -> (c : usize) -> unit
+    requires valid m && cursor m c
+    requires c < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] hi = false
+    ensures fold_ahead m hi f c = empty
+  (** Nothing is folded from lo up to hi when hi is not above lo. *)
+  let lemma fold_nothing : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : btree_set k ka ua za ba r) -> (lo : k) -> (hi : k) -> (f : k -> t) -> unit
+    requires valid m && less lo hi = false
+    ensures fold_inside m lo hi f = empty
+  (** f over s's keys from lo up to hi, combined in key order from left to right, visiting only those: `fold (s.[lo .. hi] |> map f)`. *)
+  let fold : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (t : type where Pia.Exec.Monoid t) -> (m : borrowed btree_set k ka ua za ba r) -> (lo : k) -> (hi : k) -> (f : k -> t) -> t
+    requires valid m
+    ensures result = fold_inside m lo hi f
   (** What a range walk at c has passed: p gives want for the key of every key of m from lo up to hi below c's, or of all of them at the end. *)
   let spec passed : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_set k ka ua za ba r) -> (lo : k) -> (hi : k) -> (p : k -> bool) -> (want : bool) -> (c : usize) -> bool
     requires valid m
@@ -4853,6 +4934,111 @@ let count_where (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
   ahead_where_none m hi p c;
   n
 
+(* f over the entries of the live keys from c's up to hi, in key order,
+   combined from left to right, for at most n of them. The fuel n stands
+   in for a measure, so the spec needs no lemma to end; fold_fuel says
+   enough of it is as good as any more. *)
+let spec fold_in (k : type where Pia.Core.Order.Ord k) (v : type) (t : type where Pia.Exec.Monoid t) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (hi : k) (f : Pia.Mem.Map.entry k v -> t) (c : usize) (n : usize) : t
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt
+  decreases n
+= if n = 0 || c >= len keys then empty
+  else if less keys.[c] hi then combine (f { key = keys.[c]; value = vals.[c] }) (fold_in keys vals cnt llive hi f (Pia.Mem.BtreeWalk.least_in keys cnt llive keys.[c] true (len keys)) (n - 1))
+  else empty
+
+(* Fuel past the number of live keys above c's changes nothing: each
+   step goes to a key above, which has fewer above it. *)
+let lemma fold_fuel (k : type where Pia.Core.Order.Ord k) (v : type) (t : type where Pia.Exec.Monoid t) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (hi : k) (f : Pia.Mem.Map.entry k v -> t) (c : usize) (n : usize) (o : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+  requires c < len keys ==> llive.[c / 8] && c % 8 < cnt.[c / 8] && Pia.Mem.BtreeWalk.count_above keys cnt llive keys.[c] (len keys) < n && Pia.Mem.BtreeWalk.count_above keys cnt llive keys.[c] (len keys) < o
+  ensures fold_in keys vals cnt llive hi f c n = fold_in keys vals cnt llive hi f c o
+  decreases n
+= if c < len keys && less keys.[c] hi then (
+    let w = Pia.Mem.BtreeWalk.least_in keys cnt llive keys.[c] true (len keys) in
+    Pia.Mem.BtreeWalk.least_ok keys cnt llive keys.[c] true (len keys);
+    (if w < len keys then Pia.Mem.BtreeWalk.fewer keys cnt llive keys.[c] w (len keys) else ());
+    fold_fuel keys vals cnt llive hi f w (n - 1) (o - 1))
+  else ()
+
+(* What a fold walk at c, stopping at hi, has still to fold: f over the
+   entries from c's key up to hi, in key order. *)
+let spec fold_ahead (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_map k v ka va ua za ba r) (hi : k) (f : Pia.Mem.Map.entry k v -> t) (c : usize) : t
+  requires valid m
+  with valid, shaped
+= fold_in m.kp.keys.slot m.vals.slot m.zp.cnt.slot m.bp.llive.slot hi f c (len m.kp.keys.slot + 1)
+
+(* f over m's entries from lo up to hi, in key order, combined from left
+   to right: `fold (m.[lo .. hi] |> map f)`. *)
+let spec fold_inside (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_map k v ka va ua za ba r) (lo : k) (hi : k) (f : Pia.Mem.Map.entry k v -> t) : t
+  requires valid m
+  with valid, shaped
+= fold_in m.kp.keys.slot m.vals.slot m.zp.cnt.slot m.bp.llive.slot hi f (Pia.Mem.BtreeWalk.least_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot lo false (len m.kp.keys.slot)) (len m.kp.keys.slot + 1)
+
+(* A fold walk from where `start` puts it has every entry from lo up to
+   hi still to fold: start's slot is the least key not below lo. *)
+let lemma fold_start (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_map k v ka va ua za ba r) (lo : k) (hi : k) (f : Pia.Mem.Map.entry k v -> t) (c : usize) : unit
+  requires valid m && cursor m c && (c < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] lo = false)
+  requires forall (s in 0 .. len m.kp.keys.slot). cursor m s && s < len m.kp.keys.slot && less m.kp.keys.slot.[s] lo = false ==> c < len m.kp.keys.slot && less m.kp.keys.slot.[s] m.kp.keys.slot.[c] = false
+  ensures fold_ahead m hi f c = fold_inside m lo hi f
+  with valid, shaped
+= Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  (if c < len m.kp.keys.slot then Pia.Mem.BtreeWalk.uniq_all m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot c else ());
+  Pia.Mem.BtreeWalk.least_is m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot lo false c
+
+(* A fold walk step from c to the next key w folds c's entry first, then
+   the rest from w: w is the least key above c's, and the fuel one step
+   spends leaves more than the keys above w's. *)
+let lemma fold_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_map k v ka va ua za ba r) (hi : k) (f : Pia.Mem.Map.entry k v -> t) (c : usize) (w : usize) : unit
+  requires valid m && cursor m c && c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi && cursor m w
+  requires w < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] m.kp.keys.slot.[w]
+  requires forall (s in 0 .. len m.kp.keys.slot). cursor m s && s < len m.kp.keys.slot && less m.kp.keys.slot.[c] m.kp.keys.slot.[s] ==> w < len m.kp.keys.slot && less m.kp.keys.slot.[s] m.kp.keys.slot.[w] = false
+  ensures fold_ahead m hi f c = combine (f { key = m.kp.keys.slot.[c]; value = m.vals.slot.[c] }) (fold_ahead m hi f w)
+  with valid, shaped
+= Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  (if w < len m.kp.keys.slot then (Pia.Mem.BtreeWalk.uniq_all m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot w; Pia.Mem.BtreeWalk.fewer m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot m.kp.keys.slot.[c] w (len m.kp.keys.slot)) else ());
+  Pia.Mem.BtreeWalk.least_is m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot m.kp.keys.slot.[c] true w;
+  fold_fuel m.kp.keys.slot m.vals.slot m.zp.cnt.slot m.bp.llive.slot hi f w (len m.kp.keys.slot) (len m.kp.keys.slot + 1)
+
+(* A fold walk stopped at the end or at a key not below hi has nothing
+   left to fold. *)
+let lemma fold_none (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_map k v ka va ua za ba r) (hi : k) (f : Pia.Mem.Map.entry k v -> t) (c : usize) : unit
+  requires valid m && cursor m c
+  requires c < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] hi = false
+  ensures fold_ahead m hi f c = empty
+  with valid, shaped
+= ()
+
+(* Nothing is folded from lo up to hi when hi is not above lo: the
+   least key not below lo is not below hi either. *)
+let lemma fold_nothing (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_map k v ka va ua za ba r) (lo : k) (hi : k) (f : Pia.Mem.Map.entry k v -> t) : unit
+  requires valid m && less lo hi = false
+  ensures fold_inside m lo hi f = empty
+  with valid, shaped
+= Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  Pia.Mem.BtreeWalk.least_ok m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot lo false (len m.kp.keys.slot)
+
+(* f over m's entries from lo up to hi, combined in key order from left
+   to right, visiting only those: `fold (m.[lo .. hi] |> map f)`. t's
+   combine need only be associative, not commutative. *)
+let fold (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : borrowed btree_map k v ka va ua za ba r) (lo : k) (hi : k) (f : Pia.Mem.Map.entry k v -> t) : t
+  requires valid m
+  ensures result = fold_inside m lo hi f
+= pool_of m;
+  let c : mutable usize = start m lo hi in
+  fold_start m lo hi f c;
+  let acc : mutable t = empty in
+  while c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi
+    invariant cursor m c
+    invariant combine acc (fold_ahead m hi f c) = fold_inside m lo hi f
+    decreases left m c
+  do
+    let w = advance m c in
+    fold_step m hi f c w;
+    acc <- combine acc (f { key = m.kp.keys.slot.[c]; value = m.vals.slot.[c] });
+    c <- w
+  done;
+  fold_none m hi f c;
+  acc
+
 (* What a range walk at c has passed: p gives want for the entry of
    every key of m from lo up to hi below c's, or of all of them at the
    end. *)
@@ -5094,6 +5280,105 @@ let count_where (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.P
   done;
   ahead_where_none m hi p c;
   n
+
+(* f over the live keys from c's up to hi, in key order, combined from
+   left to right, for at most n of them: `fold_in` over a set's keys. *)
+let spec fold_in (k : type where Pia.Core.Order.Ord k) (t : type where Pia.Exec.Monoid t) (keys : [k]) (cnt : [usize]) (llive : [bool]) (hi : k) (f : k -> t) (c : usize) (n : usize) : t
+  requires len keys = 8 * len cnt && len llive = len cnt
+  decreases n
+= if n = 0 || c >= len keys then empty
+  else if less keys.[c] hi then combine (f keys.[c]) (fold_in keys cnt llive hi f (Pia.Mem.BtreeWalk.least_in keys cnt llive keys.[c] true (len keys)) (n - 1))
+  else empty
+
+(* Fuel past the number of live keys above c's changes nothing. *)
+let lemma fold_fuel (k : type where Pia.Core.Order.Ord k) (t : type where Pia.Exec.Monoid t) (keys : [k]) (cnt : [usize]) (llive : [bool]) (hi : k) (f : k -> t) (c : usize) (n : usize) (o : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+  requires c < len keys ==> llive.[c / 8] && c % 8 < cnt.[c / 8] && Pia.Mem.BtreeWalk.count_above keys cnt llive keys.[c] (len keys) < n && Pia.Mem.BtreeWalk.count_above keys cnt llive keys.[c] (len keys) < o
+  ensures fold_in keys cnt llive hi f c n = fold_in keys cnt llive hi f c o
+  decreases n
+= if c < len keys && less keys.[c] hi then (
+    let w = Pia.Mem.BtreeWalk.least_in keys cnt llive keys.[c] true (len keys) in
+    Pia.Mem.BtreeWalk.least_ok keys cnt llive keys.[c] true (len keys);
+    (if w < len keys then Pia.Mem.BtreeWalk.fewer keys cnt llive keys.[c] w (len keys) else ());
+    fold_fuel keys cnt llive hi f w (n - 1) (o - 1))
+  else ()
+
+(* What a fold walk of a set at c, stopping at hi, has still to fold: f
+   over the keys from c's up to hi, in key order. *)
+let spec fold_ahead (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_set k ka ua za ba r) (hi : k) (f : k -> t) (c : usize) : t
+  requires valid m
+  with valid, shaped
+= fold_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot hi f c (len m.kp.keys.slot + 1)
+
+(* f over s's keys from lo up to hi, in key order, combined from left to
+   right: `fold (s.[lo .. hi] |> map f)`. *)
+let spec fold_inside (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_set k ka ua za ba r) (lo : k) (hi : k) (f : k -> t) : t
+  requires valid m
+  with valid, shaped
+= fold_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot hi f (Pia.Mem.BtreeWalk.least_in m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot lo false (len m.kp.keys.slot)) (len m.kp.keys.slot + 1)
+
+(* A fold walk of a set from where `start` puts it has every key from lo
+   up to hi still to fold. *)
+let lemma fold_start (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_set k ka ua za ba r) (lo : k) (hi : k) (f : k -> t) (c : usize) : unit
+  requires valid m && cursor m c && (c < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] lo = false)
+  requires forall (s in 0 .. len m.kp.keys.slot). cursor m s && s < len m.kp.keys.slot && less m.kp.keys.slot.[s] lo = false ==> c < len m.kp.keys.slot && less m.kp.keys.slot.[s] m.kp.keys.slot.[c] = false
+  ensures fold_ahead m hi f c = fold_inside m lo hi f
+  with valid, shaped
+= Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  (if c < len m.kp.keys.slot then Pia.Mem.BtreeWalk.uniq_all m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot c else ());
+  Pia.Mem.BtreeWalk.least_is m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot lo false c
+
+(* A fold walk step of a set from c to the next key w folds c's key
+   first, then the rest from w. *)
+let lemma fold_step (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_set k ka ua za ba r) (hi : k) (f : k -> t) (c : usize) (w : usize) : unit
+  requires valid m && cursor m c && c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi && cursor m w
+  requires w < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] m.kp.keys.slot.[w]
+  requires forall (s in 0 .. len m.kp.keys.slot). cursor m s && s < len m.kp.keys.slot && less m.kp.keys.slot.[c] m.kp.keys.slot.[s] ==> w < len m.kp.keys.slot && less m.kp.keys.slot.[s] m.kp.keys.slot.[w] = false
+  ensures fold_ahead m hi f c = combine (f m.kp.keys.slot.[c]) (fold_ahead m hi f w)
+  with valid, shaped
+= Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  (if w < len m.kp.keys.slot then (Pia.Mem.BtreeWalk.uniq_all m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot w; Pia.Mem.BtreeWalk.fewer m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot m.kp.keys.slot.[c] w (len m.kp.keys.slot)) else ());
+  Pia.Mem.BtreeWalk.least_is m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot m.kp.keys.slot.[c] true w;
+  fold_fuel m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot hi f w (len m.kp.keys.slot) (len m.kp.keys.slot + 1)
+
+(* A fold walk of a set stopped at the end or at a key not below hi has
+   nothing left to fold. *)
+let lemma fold_none (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_set k ka ua za ba r) (hi : k) (f : k -> t) (c : usize) : unit
+  requires valid m && cursor m c
+  requires c < len m.kp.keys.slot ==> less m.kp.keys.slot.[c] hi = false
+  ensures fold_ahead m hi f c = empty
+  with valid, shaped
+= ()
+
+(* Nothing is folded from lo up to hi when hi is not above lo: the
+   least key not below lo is not below hi either. *)
+let lemma fold_nothing (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : btree_set k ka ua za ba r) (lo : k) (hi : k) (f : k -> t) : unit
+  requires valid m && less lo hi = false
+  ensures fold_inside m lo hi f = empty
+  with valid, shaped
+= Pia.Mem.BtreeInsert.pool_ok_at m.kp.seps.slot m.up.kids.slot m.zp.deg.slot m.zp.ht.slot m.up.ipar.slot m.kp.ilo.slot m.bp.ilop.slot m.kp.ihi.slot m.bp.ihop.slot m.bp.ilive.slot m.kp.keys.slot m.zp.cnt.slot m.up.lpar.slot m.kp.llo.slot m.bp.llop.slot m.kp.lhi.slot m.bp.lhop.slot m.bp.llive.slot m.st.slot;
+  Pia.Mem.BtreeWalk.least_ok m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot lo false (len m.kp.keys.slot)
+
+(* f over s's keys from lo up to hi, combined in key order from left to
+   right, visiting only those: `fold (s.[lo .. hi] |> map f)`. *)
+let fold (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (t : type where Pia.Exec.Monoid t) (m : borrowed btree_set k ka ua za ba r) (lo : k) (hi : k) (f : k -> t) : t
+  requires valid m
+  ensures result = fold_inside m lo hi f
+= let c : mutable usize = start m lo in
+  fold_start m lo hi f c;
+  let acc : mutable t = empty in
+  while c < len m.kp.keys.slot && less m.kp.keys.slot.[c] hi
+    invariant cursor m c
+    invariant combine acc (fold_ahead m hi f c) = fold_inside m lo hi f
+    decreases left m c
+  do
+    let w = advance m c in
+    fold_step m hi f c w;
+    acc <- combine acc (f m.kp.keys.slot.[c]);
+    c <- w
+  done;
+  fold_none m hi f c;
+  acc
 
 (* What a range walk at c has passed: p gives want for the key of
    every key of m from lo up to hi below c's, or of all of them at the
