@@ -19528,9 +19528,9 @@ class Gen {
       return c;
     }
     bind(cursor, c->value, c->type, true);
-    walking_.push_back({b, src});
+    walking_.emplace_back(b, src);
     if (other)
-      walking_.push_back({lookup(other->text), other});
+      walking_.emplace_back(lookup(other->text), other);
     R w = genExpr(whileNode, Type());
     walking_.pop_back();
     if (other)
