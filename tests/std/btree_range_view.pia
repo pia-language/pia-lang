@@ -82,6 +82,7 @@ import Pia.Mem.Never.Nevers
 import Pia.Exec.Fork
 import Pia.Mem.BtreeMap.BtreeMaps
 import Pia.Range.Views
+import Pia.Range.Laws
 
 let map16 = let (r : region) => Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)
 
@@ -151,6 +152,23 @@ let rest (r : region) (m : map16 r) : u16
   ensures Pia.Mem.BtreeMap.span m result 30 + 1 = Pia.Mem.BtreeMap.inside m 10 30
   ensures Pia.Mem.BtreeMap.entry m result 30 0 = Pia.Mem.BtreeMap.entry m 10 30 1
 = Pia.Mem.BtreeMap.after m 10 30
+
+
+(* So a key range boxes as a `view`: the map is its range view's
+   container, `ok` when the map is valid, and the box counts what the
+   map's model says the range holds. *)
+let reading = Pia.Mem.Map.entry u16 u8
+
+let boxed_count (v : view reading) : usize
+  requires ok v
+  ensures result = rest_len v
+= v |> count
+
+let boxed (r : region) (m : map16 r) : usize
+  requires Pia.Mem.BtreeMap.valid m
+  ensures result = Pia.Mem.BtreeMap.inside m 10 30
+= let w : Pia.Range.range_view (map16 r) u16 = { src = m; lo = 10; hi = 30 } in
+  boxed_count (widen w)
 
 (*
 // CHECK-NOT: failed

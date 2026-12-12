@@ -6817,7 +6817,10 @@ class Gen {
       create<AbortOp>(l, mlir::TypeRange{});
       return unit();
     }
-    if (!mlir::isa<IntType>(expected) && !isBool(expected))
+    // A record, such as a map's entry from a box's stub, is a value of
+    // its type all the same; codegen fills it with zeros before the trap.
+    if (!mlir::isa<IntType>(expected) && !isBool(expected) &&
+        !mlir::isa<RecordType>(expected))
       return fail(n, "'abort' where a " + typeName(expected) +
                          " is expected is not supported yet");
     auto op = create<AbortOp>(l, mlir::TypeRange{expected});
@@ -18813,7 +18816,13 @@ class Gen {
     if (!rt || depth > 8) return false;
     std::string base = rt.getName().split('<').first.str();
     bool any = false;
+    unsigned i = 0;
     for (auto [f, ft] : llvm::zip(rt.getFieldNames(), rt.getFieldTypes())) {
+      // A field that holds a loan, `src : borrowed c`, is the lender's
+      // address, and what holds it is lent from the lender already: what
+      // the lender borrows is the lender's to keep alive (ADR 0105).
+      if (rt.isLentField(i++))
+        continue;
       if (regionInfo_.lentFields.count(base + "." + f.str())) {
         lentTypes_.insert(ft.getAsOpaquePointer());
         any = true;
