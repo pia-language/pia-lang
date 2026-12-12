@@ -1,0 +1,53 @@
+(* Holds a million boxes of a 64-byte record live at once (#1375): a
+   type's default heap used to stop at 2 MiB of blocks up to 512 B, so
+   boxes of 64 bytes ran out at 32,768. The boxes form a chain, each
+   holding the one before it, built and taken apart by loops, so the
+   stack stays flat however many there are. Exits 0 when every box was
+   made and unboxed intact.
+
+   `@trusted` for one fact: a box read back out of a link is one `make`
+   gave, full. The verifier does not carry a box's facts through a
+   recursive variant's payload yet, so the walk back assumes it; mem_run
+   proves its boxes without it. *)
+@trusted
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Box.Boxes as B
+
+let rec chain = type
+  | End
+  | Link of link
+let rec link = type { next : B.box chain; a : u64; b : u64; c : u64; d : u64; e : u64; f : u64 }
+
+let main () : i32 =
+  (* Box the chain so far into the next link, a million times. *)
+  let c : mutable chain = End in
+  let k : mutable u64 = 0 in
+  for i in 0 .. 1000000 do
+    (match B.make c with
+     | Err _ -> c <- End
+     | Ok b -> (c <- Link { next = b; a = k; b = 1; c = 2; d = 3; e = 4; f = 5 }; k <- k +| 1))
+  done;
+  (* Unbox the links front to back, counting those that hold the number
+     they were made with, newest first. *)
+  let good : mutable u64 = 0 in
+  for i in 0 .. 1000000 do
+    (match c with
+     | End -> c <- End
+     | Link l ->
+       (match l with
+        | { next; a; b = _; c = _; d = _; e = _; f } ->
+          assume (B.ok next && B.full next);
+          (if a +| 1 = k && f = 5 then good <- good +| 1);
+          k <- k -| 1;
+          c <- B.unbox next))
+  done;
+  (match c with
+   | End -> ()
+   | Link m -> (match m with | { next = x; a = _; b = _; c = _; d = _; e = _; f = _ } -> (assume (B.ok x && B.full x); B.drop x)));
+  if good = 1000000 then 0 else 1

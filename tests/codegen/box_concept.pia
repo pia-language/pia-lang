@@ -27,6 +27,8 @@ interface Run @abi(c) = sig
   let kind : (xs : borrowed inout mutable [box Shape]) -> (i : usize) -> u8
     requires len xs = 2 && i < 2 && forall (k in 0 .. len xs). full xs.[k]
     ensures forall (k in 0 .. len xs). full xs.[k]
+  let local_pair : (sq : borrowed mutable [square]) -> (rc : borrowed mutable [rect]) -> u32
+    requires len sq = 1 && len rc = 1
 end
 
 let oom = type | OutOfMemory
@@ -146,3 +148,19 @@ let kind (xs : borrowed inout mutable [box Shape]) (i : usize) : u8
   else if is<rect> b then 2
   else if is_full b then 3
   else 0
+
+(* A local array of boxes (#1372): both boxes on the stack, one cache
+   line each, and the sum of their areas through them, 19 again. *)
+let pair_of (sq : borrowed mutable [square]) (rc : borrowed mutable [rect]) : result u32 oom
+  requires len sq = 1 && len rc = 1
+= let ms : mutable bump square = { mem = sq; used = 0 } in
+  let mr : mutable bump rect = { mem = rc; used = 0 } in
+  let a = make ms { side = 3 }? in
+  let b = make mr { w = 2; h = 5 }? in
+  let ys : [box Shape; 2] = [widen a; widen b] in
+  Ok (total ys)
+
+let local_pair (sq : borrowed mutable [square]) (rc : borrowed mutable [rect]) : u32
+= match pair_of sq rc with
+  | Ok v -> v
+  | Err _ -> 0
