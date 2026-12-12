@@ -18575,6 +18575,14 @@ class Gen {
   bool notLent(const BindingPtr &b, const Node &at, const std::string &how) {
     if (contract_ || ghost_ || writingBack_)
       return true;
+    for (const auto &[w, src] : walking_)
+      if (w == b) {
+        fail(at, "'" + b->name + "' is lent to the walk at " + where(*src) +
+                     ", so it cannot be " + how +
+                     " inside it; a walk "
+                     "lends its container until the loop ends");
+        return false;
+      }
     auto [x, use] = borrowerOf(b, at);
     if (!x) return true;
     fail(at, "'" + b->name + "' is lent to '" + x->name + "', so it cannot "
@@ -19507,7 +19515,13 @@ class Gen {
       return c;
     }
     bind(cursor, c->value, c->type, true);
+    walking_.push_back({b, src});
+    if (other)
+      walking_.push_back({lookup(other->text), other});
     R w = genExpr(whileNode, Type());
+    walking_.pop_back();
+    if (other)
+      walking_.pop_back();
     popScope();
     return w;
   }
@@ -22909,6 +22923,10 @@ class Gen {
   // `let r = m.[k]`'s value, which lends the ref itself (ADR 0103).
   const Node *refLet_ = nullptr;
   unsigned walkCount_ = 0;
+  // The containers walks are going over, innermost last, each with the
+  // name that starts its walk: a walk lends its container for the whole
+  // loop, so nothing in the body may write it (ADR 0105, section 2).
+  std::vector<std::pair<BindingPtr, const Node *>> walking_;
   // The `?` each hidden `#tryN` result came from, for `let e = entry m k ?`.
   std::map<std::string, const Node *> tryNodes_;
   // The hidden name of a tuple that `let e, inserted = insert m k v ? in`

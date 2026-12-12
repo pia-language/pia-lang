@@ -1,0 +1,27 @@
+(* A walk lends its container until the loop ends (ADR 0105, section
+   2): the body may not pass it to an inout parameter that may move what
+   it lent, or assign it, as with any other loan (ADR 0103).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let bag = type { xs : [u8; 4]; n : int{0..4} }
+
+let spec cursor (b : bag) (c : usize) : bool = c <= b.n
+let begin (b : bag) : usize ensures cursor b result = 0
+let more (b : bag) (c : usize) : bool requires cursor b c ensures result <==> c < b.n = c < b.n
+let item (b : bag) (c : usize) : u8 requires cursor b c && c < b.n ensures result = b.xs.[c] = b.xs.[c]
+let advance (b : bag) (c : usize) : usize requires cursor b c && c < b.n ensures cursor b result && result = c + 1 = c + 1
+let spec left (b : bag) (c : usize) : usize requires cursor b c = b.n - c
+
+let clear (b : inout mutable bag) : unit = b.n <- 0
+
+(* CHECK: walk_loans.pia:[[@LINE+4]]:23: error: 'w' is lent to the walk at [[@LINE+4]]:12, so it cannot be passed to 'clear', whose 'b' is not '@keeps' and so may move what it lent, inside it; a walk lends its container until the loop ends
+*)
+let cleared (b : bag) : unit
+= let w : mutable bag = b in
+  for x in w do clear w done
+
+(* CHECK: walk_loans.pia:[[@LINE+4]]:17: error: 'w' is lent to the walk at [[@LINE+4]]:12, so it cannot be assigned inside it; a walk lends its container until the loop ends
+*)
+let replaced (b : bag) : unit
+= let w : mutable bag = b in
+  for x in w do w <- b done
