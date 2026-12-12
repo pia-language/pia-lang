@@ -260,6 +260,7 @@ pia_library(
         ":alloc",
         ":blocks",
         ":pool",
+        "//lib/Pia/Math:cost",
     ],
 )
 
