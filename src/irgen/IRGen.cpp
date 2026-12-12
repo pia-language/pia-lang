@@ -19906,13 +19906,19 @@ class Gen {
       if (!applyFor(f, 1)) {
         Type elem = viewElement(in->args[0]);
         std::string name = typeName(f);
-        fail(at, std::string("this view's ") + (kind == 1 ? "filter" : "map") +
-                     " stage has the type '" + name +
-                     "', which is not known to be a function, so the walk "
-                     "cannot call it; constrain it, as in '(" +
-                     name + " : type where Function " + name + " " +
-                     (elem ? typeName(elem) : std::string("t")) +
-                     (kind == 1 ? " bool" : " r") + ")'");
+        std::string msg = "this view's ";
+        msg += kind == 1 ? "filter" : "map";
+        msg += " stage has the type '";
+        msg += name;
+        msg += "', which is not known to be a function, so the walk cannot "
+               "call it; constrain it, as in '(";
+        msg += name;
+        msg += " : type where Function ";
+        msg += name;
+        msg += " ";
+        msg += elem ? typeName(elem) : std::string("t");
+        msg += kind == 1 ? " bool)'" : " r)'";
+        fail(at, msg);
         return false;
       }
       t = in->args[0];
