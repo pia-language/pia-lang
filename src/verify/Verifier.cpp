@@ -7166,6 +7166,84 @@ public:
   }
   llvm::DenseMap<Value, Value> walkFaced_; // walkFacedView's results
 
+  // A call with effects that `demand` meets, such as one in a callee's
+  // precondition at its call site: a fresh value that meets the callee's
+  // postcondition where its precondition holds, as stepping the call in
+  // the caller's own contract gives it. Without it the value was any
+  // value at all, so `requires ok x && more x` could not meet a callee's
+  // `requires ok x && more x` (#1390). Two such calls are not known
+  // equal; only the contract says what each is.
+  Value effectCall(mlir::func::CallOp call, unsigned k, Demand &d) {
+    mlir::func::FuncOp callee = calleeOf(call);
+    if (!callee || callee.isExternal() || callee.getBody().empty() ||
+        call->hasAttr("pia.unsafe") || quantifierDepth_ > 0 ||
+        k >= call.getNumResults() ||
+        llvm::is_contained(ensuresStack_, callee.getOperation()))
+      return Value();
+    mlir::Block &entry = callee.getBody().front();
+    if (entry.getNumArguments() != call.getNumOperands())
+      return Value();
+    unsigned before = unknowns_;
+    Demand post;
+    post.before = d.before;
+    for (unsigned i = 0; i < call.getNumOperands(); ++i) {
+      Value actual = call.getOperand(i);
+      // Only calls that read values: a buffer argument or one the callee
+      // writes keeps the call an unknown.
+      if (callWrites(call, i) ||
+          mlir::isa<ArrayType, SliceType>(actual.getType()))
+        return Value();
+      Value t = demand(actual, d);
+      if (!t)
+        return Value();
+      post.values[entry.getArgument(i)] = t;
+    }
+    llvm::SmallVector<Value> results;
+    for (Type t : callee.getFunctionType().getResults()) {
+      std::optional<Value> h = havoc(t);
+      if (!h)
+        return Value();
+      results.push_back(*h);
+    }
+    Value facts = boolConst(true);
+    callee.walk([&](mlir::func::ReturnOp ret) {
+      for (unsigned j = 0; j < ret.getNumOperands() && j < results.size();
+           ++j) {
+        auto prev = post.values.find(ret.getOperand(j));
+        if (prev != post.values.end()) {
+          if (prev->second)
+            facts = andOf(facts, eq(results[j], prev->second));
+          continue;
+        }
+        post.values[ret.getOperand(j)] = results[j];
+      }
+    });
+    ensuresStack_.push_back(callee.getOperation());
+    Value pre = boolConst(true);
+    bool ok = true;
+    for (auto r : entry.getOps<contract::RequiresOp>()) {
+      Value p = demand(r.getPredicate(), post);
+      if (!p)
+        ok = false;
+      else
+        pre = andOf(pre, p);
+    }
+    callee.walk([&](contract::EnsuresOp e) {
+      Value p = demand(e.getPredicate(), post);
+      if (!p)
+        ok = false;
+      else
+        facts = andOf(facts, p);
+    });
+    ensuresStack_.pop_back();
+    if (!ok || unknowns_ != before) {
+      unknowns_ = before;
+      return Value();
+    }
+    assume(implies(pre, facts));
+    return results[k];
+  }
+
   Value demandSpecCall(mlir::func::CallOp call, unsigned k, Demand &d) {
     mlir::func::FuncOp callee = calleeOf(call);
     if (!callee || callee.isExternal())
@@ -7463,6 +7541,10 @@ public:
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
         if (steppedOldCall(call, v, d))
           result = env_.lookup(v);
+    if (!result)
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+        result = effectCall(call,
+                            mlir::cast<mlir::OpResult>(v).getResultNumber(), d);
     if (!result) {
       // A call or an op the verifier does not model: any value of its type,
       // or, inside a quantifier, of its type at each value of the bound
