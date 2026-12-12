@@ -1,14 +1,21 @@
 (* Pia.Range (ADR 0105, section 5): the records a pipeline becomes when it
-   escapes. The module is types only, so it has nothing to prove, and its
-   interface keeps the range view's loan.
+   escapes, whose interface keeps the range view's loan, and the View
+   concept with its laws: each adaptor's View instance and the consumers
+   are proved once, generically (tests/std/range_laws.pia uses them).
 // RUN: FileCheck %s < %S/../../lib/Pia/range.goals
 // RUN: mkdir -p %t/range && piac --emit=interface -o %t/range %S/../../lib/Pia/Range.pia
 // RUN: FileCheck --check-prefix=IFACE %s < %t/range/Pia.Range.Views.piai
+// RUN: FileCheck --check-prefix=LAWS %s < %t/range/Pia.Range.Laws.piai
 *)
 
-(* CHECK: 0 proved, 0 failed, 0 skipped
+(* CHECK: 351 proved, 0 failed, 0 skipped
 // IFACE: module Pia.Range
 // IFACE: let range_view = let (c : type) (k : type) => type { src : borrowed c; lo : k; hi : k }
 // IFACE: let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
 // IFACE: let map_view = let (v : type) (g : type) => type { inner : v; func : g }
+// LAWS: interface Laws = sig
+// LAWS: let meta View : concept
+// LAWS: let meta Walk : concept
+// LAWS: let spec kept :
+// LAWS: let count_view : (v : type) -> (e : type where View v e) -> (x : v) -> usize
 *)

@@ -1,0 +1,100 @@
+(* The View concept and its laws (ADR 0105, section 5, step 3), proved
+   once in Pia.Range and used here through its interface. `shelf`, a
+   slice-backed container of this file's own, walks a range of its
+   positions by the walk protocol (`begin`, `more`, `item`, with `cursor`)
+   and states the range's model (`span`, `entry`, and `after`, the bound
+   past the first entry), so it meets `Walk`, found by the record's
+   module, and `range_view shelf usize` is a View. A pipeline over it gets
+   exact contracts through the adaptors' laws, with no lemma about a loop:
+   `count_view (filter p r) = kept p r 0`, keep p's length over the range,
+   `count_view (take 2 r) = prefix_len 2 r`, and so on. The element type
+   of each adaptor is found from its inner view's `item` (a constraint's
+   requirement deduces it), so none is written.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Range.Laws
+
+let shelf = type { xs : [u8] }
+
+let spec span (s : shelf) (lo : usize) (hi : usize) : usize =
+  if lo <= hi && hi <= len s.xs then hi - lo else 0
+let spec entry (s : shelf) (lo : usize) (hi : usize) (i : usize) : u8 =
+  if i < span s lo hi then s.xs.[lo + i] else 0
+let spec cursor (s : shelf) (lo : usize) (hi : usize) (c : usize) : bool = c = lo
+let begin (s : shelf) (lo : usize) (hi : usize) : usize ensures cursor s lo hi result = lo
+let more (s : shelf) (lo : usize) (hi : usize) (c : usize) : bool
+  ensures cursor s lo hi c ==> result = (span s lo hi > 0)
+= c < hi && hi <= len s.xs && lo <= c
+let item (s : shelf) (lo : usize) (hi : usize) (c : usize) : u8
+  requires cursor s lo hi c && c < hi && hi <= len s.xs
+  ensures result = entry s lo hi 0
+= s.xs.[c]
+let after (s : shelf) (lo : usize) (hi : usize) : usize
+  requires span s lo hi > 0
+  ensures span s result hi = span s lo hi - 1
+  ensures forall (i in 0 .. span s result hi). entry s result hi i = entry s lo hi (i + 1)
+= lo + 1
+
+(* Entries above a bound, as a function object. *)
+let above = type { at : u8 }
+let apply (g : above) (y : u8) : bool = y > g.at
+
+(* Twice an entry, widened. *)
+let twice = type { by : u16 }
+let apply (g : twice) (y : u8) : u16 ensures result = y * 2 = y * 2
+
+(* count (filter p (Pia.Range.range_view s lo hi)) = len (keep p (rest ...)). *)
+let filtered (s : shelf) (lo : usize) (hi : usize) : usize
+  requires lo <= hi && hi <= len s.xs
+  ensures result <= hi - lo
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = lo; hi = hi } in
+  let g : above = { at = 3 } in
+  let v : Pia.Range.filter_view (Pia.Range.range_view shelf usize) above = { inner = r; pred = g } in
+  let n = count_view v in
+  assert (n = Pia.Range.kept g r 0);
+  n
+
+(* take, drop and map: prefix, suffix and each, exact. *)
+let shaped (s : shelf) (lo : usize) (hi : usize) : usize
+  requires lo + 5 <= hi && hi <= len s.xs
+  ensures result = hi - lo
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = lo; hi = hi } in
+  let t : Pia.Range.take_view (Pia.Range.range_view shelf usize) = { inner = r; n = 2 } in
+  let d : Pia.Range.drop_view (Pia.Range.range_view shelf usize) = { inner = r; n = 2 } in
+  let m : Pia.Range.map_view (Pia.Range.drop_view (Pia.Range.range_view shelf usize)) twice = { inner = d; func = { by = 2 } } in
+  assert (count_view t = 2);
+  count_view t + count_view m
+
+(* A filter over a take_while over a map: three laws, one count. *)
+let layered (s : shelf) (lo : usize) (hi : usize) : usize
+  requires lo <= hi && hi <= len s.xs
+  ensures result <= hi - lo
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = lo; hi = hi } in
+  let w : Pia.Range.take_while_view (Pia.Range.range_view shelf usize) above = { inner = r; pred = { at = 0 } } in
+  let f : Pia.Range.filter_view (Pia.Range.take_while_view (Pia.Range.range_view shelf usize) above) above = { inner = w; pred = { at = 9 } } in
+  count_view f
+
+(* every and any over rest: every entry of a range filtered by p
+   satisfies p. *)
+let all_big (s : shelf) (lo : usize) (hi : usize) : bool
+  requires lo <= hi && hi <= len s.xs
+  ensures result = (forall (i in 0 .. span s lo hi). entry s lo hi i > 3)
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = lo; hi = hi } in
+  let g : above = { at = 3 } in
+  Pia.Range.every_view g r
+
+(*
+// CHECK-NOT: failed
+// CHECK: range_laws.pia:55:3: proved: the assertion holds
+// CHECK: range_laws.pia:50:3: proved: the postcondition holds
+// CHECK: range_laws.pia:66:3: proved: the assertion holds
+// CHECK: range_laws.pia:61:3: proved: the postcondition holds
+// CHECK: range_laws.pia:72:3: proved: the postcondition holds
+// CHECK: range_laws.pia:82:3: proved: the postcondition holds
+// CHECK: proved: the law 'begun' of Pia.Range.Walk<shelf, usize, usize, u8> holds
+// CHECK: proved: 'Pia.Range.step#6<shelf, usize, usize, u8>' is an instance of the generic proof of 'Pia.Range.step#6' [generic]
+// CHECK: proved: the law 'more_rest' of Pia.Range.View<Pia.Range.range_view<shelf, usize>, u8> holds
+// CHECK: proved: the law 'more_rest' of Pia.Range.View<Pia.Range.filter_view<Pia.Range.range_view<shelf, usize>, above>, u8> holds
+// CHECK: 177 proved, 0 failed, 0 skipped
+*)

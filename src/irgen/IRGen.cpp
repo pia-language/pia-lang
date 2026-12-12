@@ -9156,6 +9156,7 @@ class Gen {
     if (const Node *retAnnot = retAnnotOf(generic))
       if (expected && !isUnit(expected))
         types_.unify(*retAnnot, expected, params, bound);
+    deduceFromConstraints(generic, bound);
     for (const std::string &t : params)
       if (!bound.count(t))
         return fail(n, "cannot tell what '" + t + "' is in this call of '" +
@@ -10764,6 +10765,16 @@ class Gen {
     // In a generic body, the requirements its constraints promise.
     if (auto r = promisedFns_.find(name); r != promisedFns_.end())
       for (sema::FuncSig *sig : r->second) out.push_back(sig);
+    // An imported generic's call of a name its module also defines reads
+    // `M.name`, and still means the requirement its constraints promise:
+    // Pia.Range's `rest_len x.inner` over a View v.
+    if (llvm::StringRef(name).starts_with(adlModule_ + ".") &&
+        !adlModule_.empty())
+      if (auto r = promisedFns_.find(name.substr(adlModule_.size() + 1));
+          r != promisedFns_.end())
+        for (sema::FuncSig *sig : r->second)
+          if (!llvm::is_contained(out, sig))
+            out.push_back(sig);
     // In code from another module, that module's functions by their own
     // names (ADR 0039, section 6).
     if (!adlModule_.empty() && name.find('.') == std::string::npos)
@@ -10969,6 +10980,9 @@ class Gen {
       const sema::FuncSig *origin = nullptr;  // the overload itself
       Choice choice;                          // its adapters
       std::string label;
+      // Whether a type argument came from a constraint rather than the
+      // arguments (deduceFromConstraints).
+      bool constrained = false;
     };
     // The signatures of generic instances that are only being considered:
     // an instance is made, and so generated and proved, only if it wins.
@@ -10994,6 +11008,7 @@ class Gen {
                                 std::to_string(cand->item->loc.line);
       sema::FuncSig *sig = cand;
       std::map<std::string, Type> bound;
+      bool constrained = false;
       // The adapters the call names, and those this candidate uses.
       std::map<std::string, std::string> named;
       Choice choice;
@@ -11031,6 +11046,10 @@ class Gen {
         if (const Node *ra = retAnnotOf(*cand))
           if (expected && !isUnit(expected))
             types_.unify(*ra, expected, cand->typeParams, bound);
+        size_t fromArguments = bound.size();
+        if (!clash)
+          deduceFromConstraints(*cand, bound);
+        constrained = bound.size() > fromArguments;
         std::string unknown;
         for (const std::string &t : cand->typeParams)
           if (!bound.count(t)) unknown = t;
@@ -11067,7 +11086,8 @@ class Gen {
                            plural(sig->params.size(), "argument"));
         continue;
       }
-      Candidate c{sig, cand->isGeneric(), bound, {}, cand, choice, label};
+      Candidate c{sig,   cand->isGeneric(), bound, {}, cand, choice,
+                  label, constrained};
       bool fits = true;
       for (size_t i = 0; i < args.size() && fits; ++i) {
         Type want = sig->params[i].type;
@@ -11099,6 +11119,11 @@ class Gen {
       }
       viable.push_back(std::move(c));
     }
+    // A candidate viable only through a type argument a constraint gave
+    // gives way to one the arguments alone make viable, so overloads that
+    // resolved before deduction from constraints still do.
+    if (llvm::any_of(viable, [](const Candidate &c) { return !c.constrained; }))
+      llvm::erase_if(viable, [](const Candidate &c) { return c.constrained; });
     // `--explain-overloads`: every candidate, why each one that was
     // removed was, and which one the call chose (ADR 0035).
     auto explain = [&](const Candidate *chosen, const std::string &outcome) {
@@ -12559,6 +12584,184 @@ class Gen {
     return std::nullopt;
   }
 
+  // Binds the type parameters of `generic` that its value parameters
+  // leave out from its constraints: a requirement of a concept whose
+  // parameter types are known says what its result is, so `View v e` with
+  // `v` bound binds `e` to the result of v's `item`, and `Function g a r`
+  // with `g` bound binds `a` and `r` from g's `apply`. So an adaptor over
+  // a view, `more (x : filter_view v f)`, needs no `e` written: the entry
+  // type is a function of the view's (ADR 0105, section 5). Only a
+  // function that meets the requirement alone binds anything.
+  void deduceFromConstraints(const sema::FuncSig &generic,
+                             std::map<std::string, Type> &bound,
+                             int depth = 0) {
+    if (depth > 8 || !generic.item)
+      return;
+    auto unbound = [&] {
+      return llvm::any_of(generic.typeParams, [&](const std::string &t) {
+        return !bound.count(t);
+      });
+    };
+    for (bool progress = true; progress && unbound();) {
+      progress = false;
+      for (const syntax::NodePtr &p : generic.item->kids[0]->kids) {
+        const Node *pred = wherePredicate(*p);
+        if (!pred)
+          continue;
+        std::vector<const Node *> cs;
+        constraintsOf(*pred, cs);
+        for (const Node *c : cs)
+          progress |= deduceFromConstraint(generic, *c, bound, depth);
+      }
+    }
+  }
+
+  // One constraint `C a1 .. an` of `generic` for deduceFromConstraints:
+  // true when it bound a type parameter.
+  bool deduceFromConstraint(const sema::FuncSig &generic, const Node &c,
+                            std::map<std::string, Type> &bound, int depth) {
+    auto concept_ = concepts_.find(c.kids[0]->text);
+    if (concept_ == concepts_.end())
+      return false;
+    const Node &item = *concept_->second;
+    std::vector<std::string> cparams;
+    for (const syntax::NodePtr &k : item.kids[0]->kids)
+      if (sema::isTypeParam(*k))
+        cparams.push_back(k->text);
+    if (cparams.size() + 1 != c.kids.size())
+      return false;
+    // The concept's parameters: known types, or the generic's unbound
+    // parameters they stand for.
+    std::map<std::string, Type> known;
+    std::map<std::string, std::string> wanted;
+    for (size_t i = 0; i < cparams.size(); ++i) {
+      const Node &a = *c.kids[i + 1];
+      if (llvm::is_contained(generic.typeParams, a.text)) {
+        if (auto b = bound.find(a.text); b != bound.end())
+          known[cparams[i]] = b->second;
+        else
+          wanted[cparams[i]] = a.text;
+      }
+    }
+    if (wanted.empty() || known.empty())
+      return false;
+    bool progress = false;
+    for (const syntax::NodePtr &r : item.kids[3]->kids) {
+      if (r->kind != NodeKind::SigVal)
+        continue;
+      // The requirement's parameter types, which must all be known.
+      const Node *cur = r->kids[0]->kids[1].get();
+      std::vector<Type> ptypes;
+      bool open = false;
+      {
+        std::vector<std::map<std::string, Type>> saved =
+            types_.replaceTypeScopes({known});
+        for (; cur->kind == NodeKind::ArrowType && !open;
+             cur = cur->kids[1].get()) {
+          const Node &d = *cur->kids[0];
+          if (mentionsUnbound(*d.kids[1], cparams, known)) {
+            open = true;
+            break;
+          }
+          Type t = types_.resolve(*d.kids[1]);
+          open = !t;
+          ptypes.push_back(t);
+        }
+        types_.replaceTypeScopes(std::move(saved));
+      }
+      // `Function g a r`: a's type is apply's parameter, from g alone.
+      if (open && r->text == "apply" && !ptypes.empty() &&
+          cur->kind == NodeKind::ArrowType) {
+        const sema::FuncSig *ap = applyFor(ptypes[0], 1);
+        if (!ap)
+          continue;
+        std::map<std::string, Type> more = known;
+        if (!types_.unify(*cur->kids[0]->kids[1], ap->params[1].type, cparams,
+                          more) ||
+            !types_.unify(*cur->kids[1], ap->result, cparams, more))
+          continue;
+        progress |= bindWanted(more, wanted, bound);
+        continue;
+      }
+      if (open || ptypes.empty() || !mentionsUnbound(*cur, cparams, known))
+        continue;
+      Type result = requirementResult(r->text, ptypes, depth);
+      if (!result)
+        continue;
+      std::map<std::string, Type> more = known;
+      if (types_.unify(*cur, result, cparams, more))
+        progress |= bindWanted(more, wanted, bound);
+    }
+    return progress;
+  }
+
+  // Copies to `bound` what `found` says of the concept parameters in
+  // `wanted`; true when it bound something.
+  static bool bindWanted(const std::map<std::string, Type> &found,
+                         const std::map<std::string, std::string> &wanted,
+                         std::map<std::string, Type> &bound) {
+    bool progress = false;
+    for (auto &[cparam, mine] : wanted)
+      if (auto f = found.find(cparam); f != found.end() && f->second)
+        progress |= bound.emplace(mine, f->second).second;
+    return progress;
+  }
+
+  // The result type of the one function `name` that takes exactly
+  // `ptypes`, a generic one at the type arguments they and its
+  // constraints deduce, or null when there is none or more than one.
+  Type requirementResult(const std::string &name,
+                         const std::vector<Type> &ptypes, int depth) {
+    std::vector<std::string> outerModules =
+        std::exchange(argModules_, recordModules(ptypes));
+    Type found;
+    int count = 0;
+    for (sema::FuncSig *cand : overloadSet(name)) {
+      if (!cand->isGeneric()) {
+        if (cand->params.size() != ptypes.size() || !cand->result)
+          continue;
+        bool same = true;
+        for (size_t i = 0; same && i < ptypes.size(); ++i)
+          same = cand->params[i].type == ptypes[i];
+        if (same && found != cand->result) {
+          found = cand->result;
+          ++count;
+        }
+        continue;
+      }
+      std::vector<const Node *> written = valueParamsOf(*cand);
+      if (written.size() != ptypes.size())
+        continue;
+      std::map<std::string, Type> b;
+      bool ok = true;
+      for (size_t i = 0; ok && i < written.size(); ++i)
+        ok = !written[i]->kids.empty() &&
+             written[i]->kids[0]->kind == NodeKind::Annot &&
+             types_.unify(*written[i]->kids[0], ptypes[i], cand->typeParams, b);
+      if (!ok)
+        continue;
+      deduceFromConstraints(*cand, b, depth + 1);
+      if (llvm::any_of(cand->typeParams,
+                       [&](const std::string &t) { return !b.count(t); }))
+        continue;
+      sema::FuncSig trial = *cand;
+      trial.typeArgs = b;
+      trial.result = Type();
+      std::optional<std::string> soft;
+      if (!substitute(trial, soft) || !trial.result)
+        continue;
+      bool same = trial.params.size() == ptypes.size();
+      for (size_t i = 0; same && i < ptypes.size(); ++i)
+        same = trial.params[i].type == ptypes[i];
+      if (same && found != trial.result) {
+        found = trial.result;
+        ++count;
+      }
+    }
+    argModules_ = std::move(outerModules);
+    return count == 1 ? found : Type();
+  }
+
   // The instance of `generic` with exactly the parameter types `ptypes`,
   // modifiers `mods` and result `result`, deduced from them, or null.
   sema::FuncSig *genericMeeting(const sema::FuncSig &generic,
@@ -12578,6 +12781,7 @@ class Gen {
     if (const Node *ret = retAnnotOf(generic))
       if (!types_.unify(*ret, result, generic.typeParams, bound))
         return nullptr;
+    deduceFromConstraints(generic, bound);
     for (const std::string &t : generic.typeParams)
       if (!bound.count(t))
         return nullptr;
