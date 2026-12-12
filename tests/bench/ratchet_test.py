@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """tools/bench/ratchet.py: which baselines move, and when a noisy metric's
-drop waits for a second run to agree (#1098).
+drop waits for a second run to agree (#1098), and a proof corpus file the
+baseline lacks joining it (#1315).
 
     python3 tests/bench/ratchet_test.py
 """
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -80,6 +83,67 @@ class Confirm(unittest.TestCase):
     def test_body_lists_unconfirmed(self):
         row = {"id": RSS, "base": 404320, "now": 100670, "change_pct": -75.1}
         self.assertIn("Unconfirmed (1)", ratchet.pr_body({"unconfirmed": [row]}))
+
+
+class Adopt(unittest.TestCase):
+    """A corpus file the baseline lacks joins it whole (#1315): left out,
+    the gate never fails on it, and proof_bench.py --shard weighs it at a
+    second."""
+
+    def setUp(self):
+        self.row = {"cost": 5000, "clauses": 70, "goals": 9, "solved": 9,
+                    "cached": 0, "wall_ms_n": 199000.0, "encode_ms_n": 114000.0}
+        self.base = {"files": {"lib/Old.pia": {"cost": 10, "goals": 1}}}
+        fd, self.path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w") as f:
+            json.dump({"files": {"lib/Old.pia": {"cost": 10, "goals": 1},
+                                 "lib/New.pia": self.row}}, f)
+
+    def tearDown(self):
+        os.unlink(self.path)
+
+    def test_plan_marks_a_missing_proof_file(self):
+        now = rec.by_id(rec.read("proof", [self.path], GATES))
+        base = rec.by_id(rec.from_proof(self.base, GATES))
+        news = ratchet.plan(now, base, GATES, {})[4]
+        adopted = {rec.split_id(r["id"])[1] for r in news if r.get("adopted")}
+        self.assertEqual(adopted, {"lib/New.pia"})
+
+    def test_adopt_copies_every_number(self):
+        added, _ = ratchet.adopt(self.base, [self.path], {"lib/New.pia"})
+        self.assertEqual(added, ["lib/New.pia"])
+        self.assertEqual(self.base["files"]["lib/New.pia"], self.row)
+        self.assertEqual(self.base["files"]["lib/Old.pia"], {"cost": 10, "goals": 1})
+
+    def test_adopt_keeps_what_the_baseline_has(self):
+        self.assertEqual(ratchet.adopt(self.base, [self.path], {"lib/Old.pia"}), ([], []))
+        self.assertEqual(self.base["files"]["lib/Old.pia"], {"cost": 10, "goals": 1})
+
+    def test_drifted_wall_times_reweigh_the_shards(self):
+        self.base["files"]["lib/Old.pia"]["wall_ms_n"] = 1000.0
+        with open(self.path, "w") as f:
+            json.dump({"files": {"lib/Old.pia": {"cost": 99, "wall_ms_n": 4000.0,
+                                                 "encode_ms_n": 3000.0}}}, f)
+        self.assertEqual(ratchet.adopt(self.base, [self.path], set()), ([], ["lib/Old.pia"]))
+        # The times move; the gated cost does not.
+        self.assertEqual(self.base["files"]["lib/Old.pia"],
+                         {"cost": 10, "goals": 1, "wall_ms_n": 4000.0, "encode_ms_n": 3000.0})
+
+    def test_noisy_wall_times_stay(self):
+        self.base["files"]["lib/Old.pia"]["wall_ms_n"] = 1000.0
+        with open(self.path, "w") as f:
+            json.dump({"files": {"lib/Old.pia": {"cost": 10, "wall_ms_n": 1200.0}}}, f)
+        self.assertEqual(ratchet.adopt(self.base, [self.path], set()), ([], []))
+        self.assertEqual(self.base["files"]["lib/Old.pia"]["wall_ms_n"], 1000.0)
+
+    def test_other_suites_adopt_nothing(self):
+        news = ratchet.plan(records(peak_rss_kib=100), {}, GATES, {})[4]
+        self.assertEqual(news, [])
+
+    def test_body_lists_adopted(self):
+        body = ratchet.pr_body({"adopted": ["lib/New.pia"]})
+        self.assertIn("Adopted (1)", body)
+        self.assertIn("`lib/New.pia`", body)
 
 
 if __name__ == "__main__":
