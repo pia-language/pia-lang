@@ -121,10 +121,15 @@ def interfaces(piac, files):
     """Emits every library module's interface into a scratch directory, so
     a module that imports another, such as Pia.Core.Algo.Search importing
     Pia.Core.Order, verifies as its pia_library rule does. Shallower paths
-    go first; a file with no interface is skipped."""
+    go first; a file with no interface is skipped. A test's own modules in
+    an Inputs directory beside it, such as container_calls.pia's Toy.Stack,
+    go after the library, as the test's RUN lines emit them."""
     out = tempfile.mkdtemp(prefix="proof_bench_iface.")
     libs = [f for f in files if f.startswith("lib/")]
-    for rel in sorted(libs, key=lambda f: (f.count("/"), f)):
+    inputs = sorted({os.path.relpath(i, ROOT)
+                     for d in {os.path.dirname(f) for f in files}
+                     for i in glob.glob(os.path.join(ROOT, d, "Inputs", "*.pia"))})
+    for rel in sorted(libs, key=lambda f: (f.count("/"), f)) + inputs:
         subprocess.run([piac, "--emit=interface", "-o", out,
                         os.path.join(ROOT, rel)], capture_output=True)
     return out
