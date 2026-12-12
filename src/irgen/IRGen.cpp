@@ -884,6 +884,8 @@ class Gen {
     b->isMutable = isMutable;
     b->loopDepth = loopDepth_;
     scopes_.back()[name] = b;
+    if (!probe_.empty() && name == probe_)
+      probed_ = t;
     return b;
   }
 
@@ -2143,6 +2145,12 @@ class Gen {
         !prepareStatics(sig, entryInstances))
       return;
     const Node &item = *sig.item;
+    if (sig.viewResult && sig.resultLender.empty() && !sig.lentFromRegion) {
+      fail(*item.kids[1], "a view is lent from its container, so its result "
+                          "says from which parameter, as in ': borrowed(m) "
+                          "view'");
+      return;
+    }
     // A generic function from another module's interface sees that
     // module's functions, as its own body did there (ADR 0039).
     AdlScope adl(adlModule_, fromModule(item));
@@ -3120,6 +3128,8 @@ class Gen {
     if (!result) {
       result = body->type;
       sig.result = result;
+      if (!settleViewResult(sig, bodyNode))
+        return;
       fn.setType(b_.getFunctionType(argTypes, resultTypes(result)));
     }
     if (isSpec && isUnit(result)) {
@@ -8645,10 +8655,17 @@ class Gen {
                          plural(sig.params.size(), "argument") + ", given " +
                          std::to_string(args.size()) +
                          "; partial application is not supported yet");
-    // `: u8 -> u8`: the closure the body makes, inferred first.
-    if (!sig.result && sig.arrowResult)
-      if (auto it = sigs_.find(sig.name); it != sigs_.end() && &it->second == &sig)
-        inferResult(it->second, *sig.item);
+    // `: u8 -> u8`: the closure the body makes, inferred first; and so
+    // `: borrowed(m) view`, the view the body builds.
+    if (!sig.result && (sig.arrowResult || sig.viewResult))
+      if (auto it = sigs_.find(sig.name);
+          it != sigs_.end() && &it->second == &sig) {
+        if (sig.viewResult && !hasBody(*sig.item))
+          return fail(n, viewResultUnseen(sig.source()));
+        if (inferResult(it->second, *sig.item) &&
+            !settleViewResult(it->second, *sig.item->kids[3]))
+          return std::nullopt;
+      }
     if (!sig.result)
       return fail(n, "'" + sig.name + "' is used before its return type is "
                      "known; annotate it, as in 'let " + sig.name +
@@ -9377,7 +9394,11 @@ class Gen {
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     if (!sig.result && !inferResult(sig, lam)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[caps ? "apply" : symbol].push_back(symbol);
+    // Listed once: a lambda lifted again after a generic's definition
+    // check, which keeps no functions, is the same overload.
+    std::vector<std::string> &set = overloads_[caps ? "apply" : symbol];
+    if (!llvm::is_contained(set, symbol))
+      set.push_back(symbol);
     pendingInstances_.push_back(symbol);
     return symbol;
   }
@@ -9458,12 +9479,47 @@ class Gen {
     costs_ = std::move(savedCosts);
     tmp.erase();
     if (!r || isUnit(r->type)) {
-      fail(at, "cannot tell what this lambda returns; give its result "
-               "type, as in 'let (x : i32) : i32 => x * x'");
+      if (sig.viewResult)
+        fail(at, "cannot tell which view '" + sig.source() +
+                     "' returns: its body must build one, a key range "
+                     "'m.[lo .. hi]' or filter and map stages over one");
+      else
+        fail(at, "cannot tell what this lambda returns; give its result "
+                 "type, as in 'let (x : i32) : i32 => x * x'");
       return false;
     }
     sig.result = r->type;
     return true;
+  }
+
+  // `: borrowed(m) view` (ADR 0105, section 5): the result is the view the
+  // body built, which is also the part of it the caller holds by loan.
+  bool settleViewResult(sema::FuncSig &sig, const Node &at) {
+    if (!sig.viewResult)
+      return true;
+    if (viewKind(sig.result) < 0) {
+      fail(at, "'" + sig.source() + "' returns a view, but its body gives " +
+                   typeName(sig.result) +
+                   "; a view is a key range 'm.[lo .. hi]', or filter and "
+                   "map stages over one or over a view");
+      return false;
+    }
+    sig.lentType = sig.result;
+    return true;
+  }
+
+  // Whether `item` is defined here, not read from an interface.
+  static bool hasBody(const Node &item) {
+    return item.flags.find("import from:") == std::string::npos &&
+           item.kids.size() > 3 && item.kids[3]->kind != NodeKind::None;
+  }
+
+  static std::string viewResultUnseen(const std::string &name) {
+    return "'" + name +
+           "' returns a view, whose type comes from its body, "
+           "and an importer does not see the body; export a function that "
+           "walks or consumes the view, or one that returns a "
+           "Pia.Range.range_view, instead";
   }
 
   // --- captures (ADR 0044, section 6) ---------------------------------
@@ -12996,6 +13052,15 @@ class Gen {
                      unmet + "'" + r.text + "' is not an @embed binding");
         continue;
       }
+      // `: borrowed(m) view` is the type the body builds, which an
+      // importer, seeing no body, cannot form (ADR 0105, section 5).
+      if (llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+            auto f = sigs_.find(s);
+            return f != sigs_.end() && f->second.viewResult;
+          })) {
+        diags_.error(r.loc, viewResultUnseen(r.text));
+        continue;
+      }
       if (std::optional<std::string> name = privateType(type, shown))
         diags_.error(r.loc, "'" + r.text + "' is exported, but its type "
                                 "names '" + *name + "', which no interface "
@@ -14597,6 +14662,11 @@ class Gen {
       if (!inst.result && !retAnnotOf(generic) &&
           llvm::StringRef(generic.name).starts_with("lambda@") &&
           !inferResult(inst, *generic.item))
+        return nullptr;
+      // So does one whose result is `: borrowed(m) view`.
+      if (!inst.result && inst.viewResult &&
+          (!inferResult(inst, *generic.item) ||
+           !settleViewResult(inst, *generic.item)))
         return nullptr;
       if (!inst.result && !retAnnotOf(generic)) {
         fail(*generic.item, "a generic function needs its return type for "
@@ -19441,17 +19511,50 @@ class Gen {
            f.ends_with(".move");
   }
 
-  // A pipeline stage of a walk's source, `filter p v` or `map g v` (`v |>
-  // filter p` in the prelude): its kind and function, or null for any
-  // other expression. `next` is set to the view it adapts.
+  // A pipeline stage of a walk's source, `filter p v`, `map g v`, `take n
+  // v`, `drop n v`, `take_while p v` or `enumerate v` (`v |> filter p` in
+  // the prelude): its kind and argument, or null for any other
+  // expression. `next` is set to the view it adapts. `#count n v` is a
+  // hidden stage a consumer adds: it counts the entries that reach it
+  // into the local n.
+  enum class StageKind { Filter, Map, Take, Drop, TakeWhile, Enumerate, Count };
   struct Stage {
-    bool keep; // filter, else map
-    const Node *fn;
+    StageKind kind;
+    const Node *fn; // the function, count or counter; null for enumerate
+    bool keep() const { return kind == StageKind::Filter; }
+    // Whether the entry it gives is the entry it takes.
+    bool passes() const {
+      return kind != StageKind::Map && kind != StageKind::Enumerate;
+    }
+    // Whether it is one of filter and map, which fold into a predicate.
+    bool folds() const {
+      return kind == StageKind::Filter || kind == StageKind::Map;
+    }
   };
+  static const char *stageName(StageKind k) {
+    switch (k) {
+    case StageKind::Filter:
+      return "filter";
+    case StageKind::Map:
+      return "map";
+    case StageKind::Take:
+      return "take";
+    case StageKind::Drop:
+      return "drop";
+    case StageKind::TakeWhile:
+      return "take_while";
+    case StageKind::Enumerate:
+      return "enumerate";
+    case StageKind::Count:
+      return "#count";
+    }
+    return "";
+  }
   static std::optional<Stage> stageOf(const Node &n, const Node *&next) {
     if (n.kind != NodeKind::Apply)
       return std::nullopt;
-    // `filter p v`, or `(filter p) v` as the prelude's `$b $a` may build.
+    // `filter p v`, or `(filter p) v` as the prelude's `$b $a` may build;
+    // `enumerate v` takes no argument.
     const Node *head = nullptr, *fn = nullptr;
     if (n.kids.size() == 3) {
       head = n.kids[0].get();
@@ -19462,16 +19565,30 @@ class Gen {
       head = n.kids[0]->kids[0].get();
       fn = n.kids[0]->kids[1].get();
       next = n.kids[1].get();
+    } else if (n.kids.size() == 2 && n.kids[0]->kind == NodeKind::Name) {
+      head = n.kids[0].get();
+      next = n.kids[1].get();
     } else {
       return std::nullopt;
     }
     if (head->kind != NodeKind::Name || !head->flags.empty())
       return std::nullopt;
     llvm::StringRef f = head->text;
-    if (f == "filter" || f == "Pia.Range.filter")
-      return Stage{true, fn};
-    if (f == "map" || f == "Pia.Range.map")
-      return Stage{false, fn};
+    f.consume_front("Pia.Range.");
+    if (!fn)
+      return f == "enumerate"
+                 ? std::optional<Stage>(Stage{StageKind::Enumerate, nullptr})
+                 : std::nullopt;
+    static const std::pair<const char *, StageKind> kinds[] = {
+        {"filter", StageKind::Filter},
+        {"map", StageKind::Map},
+        {"take", StageKind::Take},
+        {"drop", StageKind::Drop},
+        {"take_while", StageKind::TakeWhile},
+        {"#count", StageKind::Count}};
+    for (auto [name, kind] : kinds)
+      if (f == name && (kind != StageKind::Count || head->text == name))
+        return Stage{kind, fn};
     return std::nullopt;
   }
 
@@ -19545,7 +19662,41 @@ class Gen {
   // is walked or consumed, its type is peeled back into the stages over
   // `v.src.[v.lo .. v.hi]`, and the walk is the inlined one.
 
-  // Which Pia.Range view `t` is: 0 a range, 1 a filter, 2 a map, or -1.
+  // Which Pia.Range view `t` is: 0 a range, 1 a filter, 2 a map, 3 a
+  // take, 4 a drop, 5 a take_while, 6 an enumerate, or -1. A stage's
+  // kind is `stageOfView` of it.
+  static constexpr const char *kViewTypes[] = {
+      "Pia.Range.range_view",    "Pia.Range.filter_view",
+      "Pia.Range.map_view",      "Pia.Range.take_view",
+      "Pia.Range.drop_view",     "Pia.Range.take_while_view",
+      "Pia.Range.enumerate_view"};
+  static StageKind stageOfView(int kind) {
+    static const StageKind kinds[] = {StageKind::Filter,   StageKind::Filter,
+                                      StageKind::Map,      StageKind::Take,
+                                      StageKind::Drop,     StageKind::TakeWhile,
+                                      StageKind::Enumerate};
+    return kinds[kind];
+  }
+  // The field of a stage's view that holds its argument, or null.
+  static const char *viewArgField(StageKind k) {
+    switch (k) {
+    case StageKind::Filter:
+    case StageKind::TakeWhile:
+      return "pred";
+    case StageKind::Map:
+      return "func";
+    case StageKind::Take:
+    case StageKind::Drop:
+      return "n";
+    default:
+      return nullptr;
+    }
+  }
+  // Whether the stage's argument is a closure the walk calls.
+  static bool callsArg(StageKind k) {
+    return k == StageKind::Filter || k == StageKind::Map ||
+           k == StageKind::TakeWhile;
+  }
   int viewKind(Type t) {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     if (!rt)
@@ -19553,13 +19704,9 @@ class Gen {
     const sema::Instance *in = types_.instanceOf(rt);
     if (!in)
       return -1;
-    llvm::StringRef g = in->generic;
-    if (g == "Pia.Range.range_view")
-      return 0;
-    if (g == "Pia.Range.filter_view")
-      return 1;
-    if (g == "Pia.Range.map_view")
-      return 2;
+    for (int k = 0; k < int(std::size(kViewTypes)); ++k)
+      if (in->generic == kViewTypes[k])
+        return k;
     return -1;
   }
 
@@ -19663,15 +19810,24 @@ class Gen {
       std::vector<Type> ts = walkTypes(c, "item", 4);
       return ts.empty() ? Type() : ts.back();
     }
-    case 1:
-      return viewElement(in->args[0]);
     case 2:
       if (const sema::FuncSig *ap = applyFor(in->args[1], 1))
         return ap->result;
       return Type();
-    default:
-      return Type();
+    case 6: {
+      Type e = viewElement(in->args[0]);
+      return e ? indexed(e, syntax::SourceLoc()) : Type();
     }
+    case -1:
+      return Type();
+    default:
+      return viewElement(in->args[0]);
+    }
+  }
+
+  // `(usize, e)`, the tuple `enumerate` gives (ADR 0112).
+  Type indexed(Type e, syntax::SourceLoc at) {
+    return types_.instantiate("__pia_tuple2", {types_.usize(), e}, at);
   }
 
   // An escaping view as a value: the record of each layer, lent from the
@@ -19719,6 +19875,31 @@ class Gen {
     if (!elem)
       return fail(*next, "cannot tell the type of the entries of " +
                              typeName(inner->type));
+    std::string generic =
+        std::string("Pia.Range.") + stageName(st->kind) + "_view";
+    if (!types_.generic(generic))
+      return fail(n, "a pipeline used as a value is a Pia.Range view: "
+                     "import Pia.Range.Views (ADR 0105, section 5)");
+    // `take n` and `drop n` hold their count, `enumerate` nothing.
+    if (!callsArg(st->kind)) {
+      llvm::SmallVector<Value> fields{inner->value};
+      Lenders l = lendersOf(*next);
+      if (st->fn) {
+        R count = genExpr(*st->fn, types_.usize());
+        if (count)
+          count = coerce(*count, types_.usize(), *st->fn);
+        if (!count)
+          return count;
+        fields.push_back(count->value);
+      }
+      Type vt = types_.instantiate(generic, {inner->type}, at);
+      if (!vt)
+        return std::nullopt;
+      Value v = create<RecordOp>(loc(n), mlir::cast<RecordType>(vt), fields);
+      if (!l.empty())
+        lent_[&n] = std::move(l);
+      return TV{v, vt};
+    }
     // The stage's function as a closure value. A lambda's untyped
     // parameter takes the entries' type; a named function is wrapped in
     // a lambda that calls it.
@@ -19763,14 +19944,10 @@ class Gen {
     if (ap->params[1].type != elem)
       return fail(*st->fn, "this stage takes " + typeName(ap->params[1].type) +
                                ", but the view gives " + typeName(elem));
-    if (st->keep && !isBool(ap->result))
-      return fail(*st->fn, "a filter's function gives a bool, not " +
+    if (st->kind != StageKind::Map && !isBool(ap->result))
+      return fail(*st->fn, std::string("a ") + stageName(st->kind) +
+                               "'s function gives a bool, not " +
                                typeName(ap->result));
-    const char *generic =
-        st->keep ? "Pia.Range.filter_view" : "Pia.Range.map_view";
-    if (!types_.generic(generic))
-      return fail(n, "a pipeline used as a value is a Pia.Range view: "
-                     "import Pia.Range.Views (ADR 0105, section 5)");
     Type vt = types_.instantiate(generic, {inner->type, f->type}, at);
     if (!vt)
       return std::nullopt;
@@ -19799,11 +19976,15 @@ class Gen {
       f->add(syntax::clone(*of));
       return f;
     };
-    std::vector<std::pair<bool, std::string>> layers;
+    std::vector<std::pair<StageKind, std::string>> layers;
     for (int kind = viewKind(t); kind > 0; kind = viewKind(t)) {
-      std::string f = base + "f" + std::to_string(layers.size());
-      e.lets.emplace_back(f, field(path, kind == 1 ? "pred" : "func"));
-      layers.emplace_back(kind == 1, f);
+      StageKind k = stageOfView(kind);
+      std::string f;
+      if (const char *arg = viewArgField(k)) {
+        f = base + "f" + std::to_string(layers.size());
+        e.lets.emplace_back(f, field(path, arg));
+      }
+      layers.emplace_back(k, f);
       path = field(path, "inner");
       t = types_.instanceOf(t)->args[0];
     }
@@ -19816,20 +19997,29 @@ class Gen {
     e.source->add(syntax::makeNode(NodeKind::Name, at, base + "src"));
     e.source->add(std::move(range));
     for (auto it = layers.rbegin(); it != layers.rend(); ++it)
-      e.source =
-          stageNode(it->first, syntax::makeNode(NodeKind::Name, at, it->second),
-                    std::move(e.source), at);
+      e.source = stageNode(
+          it->first,
+          it->second.empty() ? nullptr
+                             : syntax::makeNode(NodeKind::Name, at, it->second),
+          std::move(e.source), at);
     return e;
   }
 
-  // `filter f v` or `map f v`, as stageOf reads it.
-  static syntax::NodePtr stageNode(bool keep, syntax::NodePtr f,
+  // `filter f v`, `map f v`, `enumerate v` and so on, as stageOf reads
+  // them.
+  static syntax::NodePtr stageNode(StageKind kind, syntax::NodePtr f,
                                    syntax::NodePtr v, syntax::SourceLoc at) {
     syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
-    c->add(syntax::makeNode(NodeKind::Name, at, keep ? "filter" : "map"));
-    c->add(std::move(f));
+    c->add(syntax::makeNode(NodeKind::Name, at, stageName(kind)));
+    if (f)
+      c->add(std::move(f));
     c->add(std::move(v));
     return c;
+  }
+  static syntax::NodePtr stageNode(const Stage &st, syntax::NodePtr v,
+                                   syntax::SourceLoc at) {
+    return stageNode(st.kind, st.fn ? syntax::clone(*st.fn) : nullptr,
+                     std::move(v), at);
   }
 
   // `let x = value in ... body`, for each of `lets` in order.
@@ -19877,6 +20067,262 @@ class Gen {
     return t;
   }
 
+  // Whether `v` is a call of a function that returns a view, such as one
+  // whose result is written `: borrowed(m) view`.
+  bool returnsView(const Node &v) {
+    if (v.kind != NodeKind::Apply || v.kids.empty())
+      return false;
+    const Node &head = *v.kids[0];
+    if (head.kind != NodeKind::Name || !head.flags.empty() || lookup(head.text))
+      return false;
+    std::vector<sema::FuncSig *> set = overloadSet(head.text);
+    return !set.empty() && llvm::all_of(set, [&](const sema::FuncSig *s) {
+      return s->viewResult || viewKind(s->result) >= 0;
+    });
+  }
+
+  // `f v` that returns a view, walked or consumed with `stages` after it:
+  // the call bound to a hidden local first, so the view is a value that
+  // expandView can take apart, then `replace` of the pipeline over it.
+  syntax::NodePtr
+  bindViewCall(const Node &call, const std::vector<Stage> &stages,
+               llvm::function_ref<syntax::NodePtr(syntax::NodePtr)> replace,
+               syntax::SourceLoc at) {
+    std::string x = "#viewc" + std::to_string(walkCount_++);
+    std::vector<std::pair<std::string, syntax::NodePtr>> lets;
+    lets.emplace_back(x, syntax::clone(call));
+    syntax::NodePtr source = syntax::makeNode(NodeKind::Name, at, x);
+    for (const Stage &st : stages)
+      source = stageNode(st, std::move(source), at);
+    return wrapLets(lets, replace(std::move(source)), at);
+  }
+
+  // Each stage of a view of type `t` holds a closure, applied through its
+  // `apply`. A view parameter generic over a stage's type must say it is
+  // one, or the expanded walk has nothing to call.
+  bool viewStagesCallable(const Node &at, Type t) {
+    for (int kind = viewKind(t); kind > 0; kind = viewKind(t)) {
+      const sema::Instance *in = types_.instanceOf(t);
+      StageKind k = stageOfView(kind);
+      Type f = callsArg(k) ? in->args[1] : Type();
+      if (f && !applyFor(f, 1)) {
+        Type elem = viewElement(in->args[0]);
+        std::string name = typeName(f);
+        std::string msg = "this view's ";
+        msg += stageName(k);
+        msg += " stage has the type '";
+        msg += name;
+        msg += "', which is not known to be a function, so the walk cannot "
+               "call it; constrain it, as in '(";
+        msg += name;
+        msg += " : type where Function ";
+        msg += name;
+        msg += " ";
+        msg += elem ? typeName(elem) : std::string("t");
+        msg += k == StageKind::Map ? " r)'" : " bool)'";
+        fail(at, msg);
+        return false;
+      }
+      t = in->args[0];
+    }
+    return true;
+  }
+
+  // A consumer whose pipeline keeps state (take, drop, take_while,
+  // enumerate), or `first v`, as a walk of `pipeline`: `what` is 0 for
+  // count, 1 any, 2 every, 3 first. Its result is a hidden local the walk
+  // writes: count adds a hidden counting stage, so the count is bounded
+  // as enumerate's index is; first walks `pipeline |> take 1`.
+  R consumeByWalk(const Node &n, const Node &pipeline, int what, const Node *q,
+                  Type expected) {
+    syntax::SourceLoc at = n.loc;
+    std::string r = "#consume" + std::to_string(walkCount_++);
+    std::string x = r + "x";
+    auto name = [&](const std::string &t) {
+      return syntax::makeNode(NodeKind::Name, at, t);
+    };
+    auto assign = [&](syntax::NodePtr e) {
+      syntax::NodePtr a = syntax::makeNode(NodeKind::Assign, at);
+      a->add(name(r));
+      a->add(std::move(e));
+      return a;
+    };
+    syntax::NodePtr source = syntax::clone(pipeline);
+    syntax::NodePtr body = syntax::makeNode(NodeKind::Unit, at);
+    syntax::NodePtr init;
+    Type type;
+    switch (what) {
+    case 0:
+      source = stageNode(StageKind::Count, name(r), std::move(source), at);
+      init = syntax::makeNode(NodeKind::IntLit, at, "0");
+      type = types_.usize();
+      break;
+    case 1:
+    case 2: {
+      // any: true once q holds of an entry; every: false once it fails.
+      bool any = what == 1;
+      if (q->kind == NodeKind::Lambda)
+        for (const syntax::NodePtr &k : q->kids)
+          if (k->kind == NodeKind::Contracts && k != q->kids.back())
+            return fail(*k, "a lambda in a pipeline is inlined, where its "
+                            "requires and ensures would be checked by "
+                            "nothing; name a function with them");
+      init = syntax::makeNode(NodeKind::BoolLit, at, any ? "false" : "true");
+      body = syntax::makeNode(NodeKind::If, at);
+      body->add(applyStage(*q, x, at));
+      if (any)
+        body->add(assign(syntax::makeNode(NodeKind::BoolLit, at, "true")));
+      else
+        body->add(syntax::makeNode(NodeKind::Unit, at));
+      if (any)
+        body->add(syntax::makeNode(NodeKind::Unit, at));
+      else
+        body->add(assign(syntax::makeNode(NodeKind::BoolLit, at, "false")));
+      type = boolType();
+      break;
+    }
+    default: {
+      Type elem = entryType(pipeline);
+      if (!elem)
+        return fail(pipeline, "cannot tell the type of the entries this "
+                              "pipeline gives");
+      if (!types_.generic("Pia.Core.Option.option"))
+        return fail(n, "'first' gives a Pia.Core.Option.option: import "
+                       "Pia.Core.Option.Optional");
+      type = types_.instantiate("Pia.Core.Option.option", {elem}, at);
+      if (!type)
+        return std::nullopt;
+      source = stageNode(StageKind::Take,
+                         syntax::makeNode(NodeKind::IntLit, at, "1"),
+                         std::move(source), at);
+      init = name("None");
+      syntax::NodePtr some = syntax::makeNode(NodeKind::Apply, at);
+      some->add(name("Some"));
+      some->add(name(x));
+      body = assign(std::move(some));
+      break;
+    }
+    }
+    syntax::NodePtr annots = syntax::makeNode(NodeKind::LoopAnnots, at);
+    if (what == 3) {
+      // What the last stages ask of the entry first gives, the filters and
+      // take_whiles after the last map or enumerate whose function is a
+      // lambda or a named function, holds of it: `match r with | Some z ->
+      // p z && ... | _ -> true`. A closure held by a view is not called in
+      // a contract.
+      syntax::NodePtr holds;
+      std::string z = r + "z";
+      const Node *v = &pipeline;
+      for (;;) {
+        const Node *next = nullptr;
+        std::optional<Stage> st = stageOf(*v, next);
+        if (!st || !st->passes())
+          break;
+        v = next;
+        if (st->kind != StageKind::Filter && st->kind != StageKind::TakeWhile)
+          continue;
+        if (st->fn->kind != NodeKind::Lambda &&
+            (st->fn->kind != NodeKind::Name || !st->fn->flags.empty() ||
+             lookup(st->fn->text) ||
+             llvm::StringRef(st->fn->text).starts_with("#")))
+          continue;
+        syntax::NodePtr p = applyStage(*st->fn, z, at);
+        if (!p)
+          continue;
+        if (holds) {
+          syntax::NodePtr both = syntax::makeNode(NodeKind::Apply, at);
+          both->add(name("and"));
+          both->add(std::move(p));
+          both->add(std::move(holds));
+          p = std::move(both);
+        }
+        holds = std::move(p);
+      }
+      if (holds) {
+        syntax::NodePtr m = syntax::makeNode(NodeKind::Match, at);
+        m->add(name(r));
+        syntax::NodePtr some = syntax::makeNode(NodeKind::Arm, at);
+        syntax::NodePtr pat = syntax::makeNode(NodeKind::PCtor, at, "Some");
+        pat->add(syntax::makeNode(NodeKind::PVar, at, z));
+        some->add(std::move(pat));
+        some->add(std::move(holds));
+        syntax::NodePtr none = syntax::makeNode(NodeKind::Arm, at);
+        none->add(syntax::makeNode(NodeKind::PVar, at, "_"));
+        none->add(syntax::makeNode(NodeKind::BoolLit, at, "true"));
+        m->add(std::move(some));
+        m->add(std::move(none));
+        syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
+        inv->add(std::move(m));
+        annots->add(std::move(inv));
+      }
+    }
+    syntax::NodePtr loop = syntax::makeNode(NodeKind::For, at);
+    loop->add(syntax::makeNode(NodeKind::PVar, at, x));
+    loop->add(std::move(source));
+    loop->add(syntax::makeNode(NodeKind::None, at));
+    loop->add(std::move(annots));
+    loop->add(std::move(body));
+    syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+    seq->add(std::move(loop));
+    seq->add(name(r));
+    syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, at);
+    annot->add(syntax::makeNode(NodeKind::Modifiers, at, "mutable"));
+    annot->add(syntax::makeNode(NodeKind::TypeName, at,
+                                typeAlias(type, "consume@" + placeOf(n))));
+    annot->add(syntax::makeNode(NodeKind::None, at));
+    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, r);
+    madeLets_.insert(let.get());
+    let->add(syntax::makeNode(NodeKind::Params, at));
+    let->add(retAnnotNode(std::move(annot), at));
+    let->add(syntax::makeNode(NodeKind::Contracts, at));
+    let->add(std::move(init));
+    let->add(std::move(seq));
+    return genExpr(*keep(std::move(let)), expected);
+  }
+
+  // The type of the entries a walk of `pipeline` gives its body: the walk
+  // generated once, on its own in a function thrown away after, with a
+  // body that only names the entry.
+  Type entryType(const Node &pipeline) {
+    syntax::SourceLoc at = pipeline.loc;
+    std::string x = "#entry" + std::to_string(walkCount_++);
+    syntax::NodePtr loop = syntax::makeNode(NodeKind::For, at);
+    loop->add(syntax::makeNode(NodeKind::PVar, at, x));
+    loop->add(syntax::clone(pipeline));
+    loop->add(syntax::makeNode(NodeKind::None, at));
+    loop->add(syntax::makeNode(NodeKind::LoopAnnots, at));
+    loop->add(syntax::makeNode(NodeKind::Unit, at));
+    const Node &walk = *keep(std::move(loop));
+    OpBuilder::InsertionGuard guard(b_);
+    b_.setInsertionPointToEnd(module_.getBody());
+    auto tmp = create<mlir::func::FuncOp>(loc(pipeline), "#entry",
+                                          b_.getFunctionType({}, {}));
+    Block *entry = tmp.addEntryBlock();
+    b_.setInsertionPointToStart(entry);
+    auto savedScopes = scopes_;
+    auto savedMoved = moved_;
+    auto savedLent = lent_;
+    auto savedWalking = walking_;
+    auto savedFrames = frames_;
+    unsigned savedDepth = loopDepth_;
+    std::vector<Counter> savedCosts = costs_;
+    size_t errors = diags_.count();
+    probe_ = x;
+    probed_ = Type();
+    (void)genExpr(walk, Type());
+    probe_.clear();
+    diags_.truncate(errors);
+    scopes_ = std::move(savedScopes);
+    moved_ = std::move(savedMoved);
+    lent_ = std::move(savedLent);
+    walking_ = std::move(savedWalking);
+    frames_ = std::move(savedFrames);
+    loopDepth_ = savedDepth;
+    costs_ = std::move(savedCosts);
+    tmp.erase();
+    return probed_;
+  }
+
   // A consumer of a pipeline over a key range: `count v`, `every q v`,
   // `any q v` or `extend s v`, as written or as `v |> count`. Nothing,
   // with no error, when n is not one, so the call is resolved as any
@@ -19908,8 +20354,11 @@ class Gen {
     bool isAny = what == "any" && q;
     // `extend s v` inserts the entries v keeps into s; q is s.
     bool isExtend = what == "extend" && q;
-    if (!isCount && !isEvery && !isAny && !isExtend)
+    // `first v` gives the first entry of a pipeline, or None.
+    bool isFirst = what == "first" && !q;
+    if (!isCount && !isEvery && !isAny && !isExtend && !isFirst)
       return std::nullopt;
+    const Node *full = v;
     std::vector<Stage> stages;
     for (;;) {
       const Node *next = nullptr;
@@ -19920,14 +20369,27 @@ class Gen {
       v = next;
     }
     std::reverse(stages.begin(), stages.end());
+    // A view returned by a call is bound first, then consumed as a value.
+    if (returnsView(*v)) {
+      auto consume = [&](syntax::NodePtr source) {
+        syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+        c->add(syntax::clone(*head));
+        if (q)
+          c->add(syntax::clone(*q));
+        c->add(std::move(source));
+        return c;
+      };
+      return genExpr(*keep(bindViewCall(*v, stages, consume, n.loc)), expected);
+    }
     // A view value is consumed as the pipeline it was built from; its
     // stages' closures are captured by the predicate made below.
     if (std::optional<Type> vt = viewValue(*v)) {
       syntax::SourceLoc at = n.loc;
+      if (!viewStagesCallable(n, *vt))
+        return R(std::nullopt);
       Expanded e = expandView(*v, *vt, at);
       for (const Stage &st : stages)
-        e.source =
-            stageNode(st.keep, syntax::clone(*st.fn), std::move(e.source), at);
+        e.source = stageNode(st, std::move(e.source), at);
       syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
       c->add(syntax::clone(*head));
       if (q)
@@ -19935,9 +20397,32 @@ class Gen {
       c->add(std::move(e.source));
       return genExpr(*keep(wrapLets(e.lets, std::move(c), at)), expected);
     }
-    if (v->kind != NodeKind::Index || v->kids.size() != 2 ||
-        v->kids[1]->kind != NodeKind::Range ||
-        v->kids[0]->kind != NodeKind::Name || !v->kids[0]->flags.empty())
+    bool isRange = v->kind == NodeKind::Index && v->kids.size() == 2 &&
+                   v->kids[1]->kind == NodeKind::Range &&
+                   v->kids[0]->kind == NodeKind::Name &&
+                   v->kids[0]->flags.empty();
+    // A stage that keeps state, or `first`, which stops at one entry, is
+    // a walk: the module's consumers take one predicate. `first m` of a
+    // container with no stages, or `first xs.[a .. b]` of what is not a
+    // walkable container, is any other call.
+    bool stateful =
+        llvm::any_of(stages, [](const Stage &st) { return !st.folds(); });
+    if (isFirst && stages.empty() && !rangeViewSource(*v))
+      return std::nullopt;
+    if (isExtend && stateful)
+      for (const Stage &st : stages)
+        if (!st.folds())
+          return R(fail(n, std::string("extending a set or map from a view "
+                                       "takes filter stages only, not ") +
+                               stageName(st.kind)));
+    if (isFirst || stateful)
+      return consumeByWalk(n, *full,
+                           isCount   ? 0
+                           : isAny   ? 1
+                           : isEvery ? 2
+                                     : 3,
+                           q, expected);
+    if (!isRange)
       return std::nullopt;
     const Node &range = *v->kids[1];
     const Node &m = *v->kids[0];
@@ -19948,7 +20433,7 @@ class Gen {
     // Refused before the callee is looked up: no container takes it.
     if (isExtend)
       for (const Stage &st : stages)
-        if (!st.keep)
+        if (!st.keep())
           return R(fail(*st.fn, "extending a set or map from a key range "
                                 "takes filter stages only: it inserts the "
                                 "range's own entries, which a map would "
@@ -19995,7 +20480,7 @@ class Gen {
           return applyStage(*q, y, at);
         }
         const Stage &st = stages[i];
-        if (st.keep) {
+        if (st.keep()) {
           syntax::NodePtr cond = syntax::makeNode(NodeKind::If, at);
           cond->add(applyStage(*st.fn, y, at));
           cond->add(through(i + 1, y));
@@ -20057,20 +20542,30 @@ class Gen {
       src = next;
     }
     std::reverse(stages.begin(), stages.end());
+    // A view returned by a call is bound first, then walked as a value.
+    if (returnsView(*src)) {
+      auto walk = [&](syntax::NodePtr source) {
+        syntax::NodePtr loop = syntax::clone(n);
+        loop->kids[1] = std::move(source);
+        return loop;
+      };
+      return genExpr(*keep(bindViewCall(*src, stages, walk, n.loc)), Type());
+    }
     // A view value walks as the pipeline it was built from: its stages
     // over its container's key range, then the stages written here.
     if (std::optional<Type> vt = viewValue(*src)) {
       syntax::SourceLoc at = n.loc;
+      if (!viewStagesCallable(n, *vt))
+        return std::nullopt;
       Expanded e = expandView(*src, *vt, at);
       for (const Stage &st : stages)
-        e.source =
-            stageNode(st.keep, syntax::clone(*st.fn), std::move(e.source), at);
+        e.source = stageNode(st, std::move(e.source), at);
       syntax::NodePtr loop = syntax::clone(n);
       loop->kids[1] = std::move(e.source);
       return genExpr(*keep(wrapLets(e.lets, std::move(loop), at)), Type());
     }
     for (const Stage &st : stages)
-      if (st.fn->kind == NodeKind::Lambda)
+      if (st.fn && st.fn->kind == NodeKind::Lambda)
         for (const syntax::NodePtr &k : st.fn->kids)
           if (k->kind == NodeKind::Contracts && k != st.fn->kids.back())
             return fail(*k, "a lambda in a pipeline is inlined into the "
@@ -20191,6 +20686,55 @@ class Gen {
       inv->add(call(fn("cursor")));
       loopAnnots->add(std::move(inv));
     }
+    // The state of take, drop, take_while, enumerate and a consumer's
+    // count, carried by the loop in hidden locals: stage i's `<cursor>s<i>`
+    // is its count so far (take, drop, enumerate, count), or whether to go
+    // on (take_while); `<cursor>n<i>` is take's or drop's bound, and
+    // `<cursor>h<i>` says an entry reached a counting stage in this
+    // iteration. A count goes up only after `advance`, whose contract
+    // shows the measure fell, so it stays below the measure at the start,
+    // `left` at `<cursor>c0`, and cannot overflow.
+    auto state = [&](size_t i, char what) {
+      return cursor + what + std::to_string(i);
+    };
+    auto counter = [&](size_t i) {
+      return stages[i].kind == StageKind::Count ? stages[i].fn->text
+                                                : state(i, 's');
+    };
+    auto counts = [](const Stage &st) {
+      return st.kind == StageKind::Enumerate || st.kind == StageKind::Count;
+    };
+    auto apply2 = [&](const char *f, syntax::NodePtr a, syntax::NodePtr b) {
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+      c->add(name(f));
+      c->add(std::move(a));
+      c->add(std::move(b));
+      return c;
+    };
+    auto invariant = [&](syntax::NodePtr e) {
+      syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
+      inv->add(std::move(e));
+      loopAnnots->add(std::move(inv));
+    };
+    bool anyCount = llvm::any_of(stages, counts);
+    std::string start = cursor + "c0";
+    for (size_t i = 0; i < stages.size(); ++i) {
+      const Stage &st = stages[i];
+      if (st.kind == StageKind::Take || st.kind == StageKind::Drop)
+        invariant(apply2("le", name(state(i, 's')), name(state(i, 'n'))));
+      if (!counts(st))
+        continue;
+      invariant(apply2("eq", name(state(i, 'h')),
+                       syntax::makeNode(NodeKind::BoolLit, at, "false")));
+      syntax::NodePtr from = call(fn("left"));
+      from->kids.back() = name(start);
+      invariant(apply2("le", apply2("add", name(counter(i)), call(fn("left"))),
+                       std::move(from)));
+      // Every entry that reached this stage passed each take before it.
+      for (size_t j = 0; j < i; ++j)
+        if (stages[j].kind == StageKind::Take)
+          invariant(apply2("le", name(counter(i)), name(state(j, 's'))));
+    }
     {
       syntax::NodePtr dec = syntax::makeNode(NodeKind::Decreases, at);
       dec->add(call(fn("left")));
@@ -20204,8 +20748,8 @@ class Gen {
     // so its `m` is `@keeps` and the walk's loan of m stands.
     syntax::NodePtr walked = syntax::clone(body);
     bool writesEntry = false;
-    if (!other &&
-        llvm::none_of(stages, [](const Stage &st) { return !st.keep; })) {
+    if (!other && !anyCount &&
+        llvm::all_of(stages, [](const Stage &st) { return st.passes(); })) {
       std::function<void(syntax::NodePtr &)> through = [&](syntax::NodePtr &x) {
         if (x->kind == NodeKind::Lambda)
           return;
@@ -20290,12 +20834,73 @@ class Gen {
           return last;
         }
         const Stage &st = stages[i];
-        if (st.keep) {
+        auto assign = [&](const std::string &v, syntax::NodePtr e) {
+          syntax::NodePtr a = syntax::makeNode(NodeKind::Assign, at);
+          a->add(name(v));
+          a->add(std::move(e));
+          return a;
+        };
+        auto then = [&](syntax::NodePtr a, syntax::NodePtr b) {
+          syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+          seq->add(std::move(a));
+          seq->add(std::move(b));
+          return seq;
+        };
+        auto bump = [&](const std::string &v) {
+          return assign(v, apply2("add", name(v),
+                                  syntax::makeNode(NodeKind::IntLit, at, "1")));
+        };
+        auto ifElse = [&](syntax::NodePtr c, syntax::NodePtr a,
+                          syntax::NodePtr b) {
           syntax::NodePtr cond = syntax::makeNode(NodeKind::If, at);
-          cond->add(applyStage(*st.fn, x, at));
-          cond->add(through(i + 1, x));
-          cond->add(syntax::makeNode(NodeKind::Unit, at));
+          cond->add(std::move(c));
+          cond->add(std::move(a));
+          cond->add(std::move(b));
           return cond;
+        };
+        switch (st.kind) {
+        case StageKind::Filter:
+          return ifElse(applyStage(*st.fn, x, at), through(i + 1, x),
+                        syntax::makeNode(NodeKind::Unit, at));
+        case StageKind::Take:
+          // The loop's condition stops it once the count reaches n.
+          return then(bump(state(i, 's')), through(i + 1, x));
+        case StageKind::Drop:
+          return ifElse(apply2("lt", name(state(i, 's')), name(state(i, 'n'))),
+                        bump(state(i, 's')), through(i + 1, x));
+        case StageKind::TakeWhile:
+          // The first entry p rejects stops the loop.
+          return ifElse(
+              applyStage(*st.fn, x, at), through(i + 1, x),
+              assign(state(i, 's'),
+                     syntax::makeNode(NodeKind::BoolLit, at, "false")));
+        case StageKind::Count:
+          return then(assign(state(i, 'h'),
+                             syntax::makeNode(NodeKind::BoolLit, at, "true")),
+                      through(i + 1, x));
+        case StageKind::Enumerate: {
+          std::string y = cursor + "e" + std::to_string(i + 1);
+          syntax::NodePtr pair = syntax::makeNode(NodeKind::RecordLit, at);
+          pair->flags = "tuple";
+          for (const auto &[f, v] :
+               {std::pair("_0", counter(i)), std::pair("_1", x)}) {
+            syntax::NodePtr fi = syntax::makeNode(NodeKind::FieldInit, at, f);
+            fi->add(name(v));
+            pair->add(std::move(fi));
+          }
+          syntax::NodePtr m = syntax::makeNode(NodeKind::LetIn, at, y);
+          madeLets_.insert(m.get());
+          m->add(syntax::makeNode(NodeKind::Params, at));
+          m->add(syntax::makeNode(NodeKind::None, at));
+          m->add(syntax::makeNode(NodeKind::Contracts, at));
+          m->add(std::move(pair));
+          m->add(then(assign(state(i, 'h'),
+                             syntax::makeNode(NodeKind::BoolLit, at, "true")),
+                      through(i + 1, y)));
+          return m;
+        }
+        case StageKind::Map:
+          break;
         }
         std::string y = cursor + "e" + std::to_string(i + 1);
         syntax::NodePtr m = syntax::makeNode(NodeKind::LetIn, at, y);
@@ -20315,8 +20920,43 @@ class Gen {
     syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
     seq->add(std::move(let));
     seq->add(std::move(step));
+    // Each count an entry reached goes up after the cursor moves on.
+    for (size_t i = 0; i < stages.size(); ++i) {
+      if (!counts(stages[i]))
+        continue;
+      syntax::NodePtr up = syntax::makeNode(NodeKind::Sequence, at);
+      syntax::NodePtr add = syntax::makeNode(NodeKind::Assign, at);
+      add->add(name(counter(i)));
+      add->add(apply2("add", name(counter(i)),
+                      syntax::makeNode(NodeKind::IntLit, at, "1")));
+      syntax::NodePtr reset = syntax::makeNode(NodeKind::Assign, at);
+      reset->add(name(state(i, 'h')));
+      reset->add(syntax::makeNode(NodeKind::BoolLit, at, "false"));
+      up->add(std::move(add));
+      up->add(std::move(reset));
+      syntax::NodePtr cond = syntax::makeNode(NodeKind::If, at);
+      cond->add(name(state(i, 'h')));
+      cond->add(std::move(up));
+      cond->add(syntax::makeNode(NodeKind::Unit, at));
+      syntax::NodePtr more = syntax::makeNode(NodeKind::Sequence, at);
+      more->add(std::move(seq));
+      more->add(std::move(cond));
+      seq = std::move(more);
+    }
+    // take and take_while end the loop early: it goes on while each
+    // take's count is below its n and each take_while has kept every
+    // entry, and only then asks the cursor.
+    syntax::NodePtr goOn = call(fn("more"));
+    for (size_t i = stages.size(); i-- > 0;) {
+      if (stages[i].kind == StageKind::Take)
+        goOn = apply2("and",
+                      apply2("lt", name(state(i, 's')), name(state(i, 'n'))),
+                      std::move(goOn));
+      else if (stages[i].kind == StageKind::TakeWhile)
+        goOn = apply2("and", name(state(i, 's')), std::move(goOn));
+    }
     syntax::NodePtr loop = syntax::makeNode(NodeKind::While, at);
-    loop->add(call(fn("more")));
+    loop->add(std::move(goOn));
     loop->add(std::move(loopAnnots));
     loop->add(std::move(seq));
     const Node &whileNode = *keep(std::move(loop));
@@ -20350,8 +20990,9 @@ class Gen {
         }
         bind(lo, v->value, v->type, false);
       }
-      for (auto [bound, hidden] : {std::pair(range->kids[0].get(), lo),
-                                   std::pair(range->kids[1].get(), hi)}) {
+      for (const auto &[bound, hidden] :
+           {std::pair(range->kids[0].get(), lo),
+            std::pair(range->kids[1].get(), hi)}) {
         if (half)
           break;
         R v = genExpr(*bound, key);
@@ -20364,6 +21005,49 @@ class Gen {
         bind(hidden, v->value, v->type, false);
       }
     }
+    // Each stage's state, its bound evaluated once, before the walk.
+    for (size_t i = 0; i < stages.size(); ++i) {
+      const Stage &st = stages[i];
+      auto init = [&](const std::string &v, syntax::NodePtr e, Type t,
+                      bool isMutable) {
+        R r = genExpr(*keep(std::move(e)), t);
+        if (r && t)
+          r = coerce(*r, t, stages[i].fn ? *stages[i].fn : n);
+        if (r)
+          bind(v, r->value, r->type, isMutable);
+        return bool(r);
+      };
+      bool ok = true;
+      switch (st.kind) {
+      case StageKind::Take:
+      case StageKind::Drop:
+        ok =
+            init(state(i, 'n'), syntax::clone(*st.fn), types_.usize(), false) &&
+            init(state(i, 's'), syntax::makeNode(NodeKind::IntLit, at, "0"),
+                 types_.usize(), true);
+        break;
+      case StageKind::TakeWhile:
+        ok =
+            init(state(i, 's'), syntax::makeNode(NodeKind::BoolLit, at, "true"),
+                 Type(), true);
+        break;
+      case StageKind::Enumerate:
+        ok = init(state(i, 's'), syntax::makeNode(NodeKind::IntLit, at, "0"),
+                  types_.usize(), true);
+        [[fallthrough]];
+      case StageKind::Count:
+        ok = ok && init(state(i, 'h'),
+                        syntax::makeNode(NodeKind::BoolLit, at, "false"),
+                        Type(), true);
+        break;
+      default:
+        break;
+      }
+      if (!ok) {
+        popScope();
+        return std::nullopt;
+      }
+    }
     syntax::NodePtr begin = syntax::makeNode(NodeKind::Apply, at);
     begin->add(name(fn("begin")));
     args(begin);
@@ -20373,6 +21057,8 @@ class Gen {
       return c;
     }
     bind(cursor, c->value, c->type, true);
+    if (anyCount)
+      bind(start, c->value, c->type, false);
     walking_.emplace_back(b, src);
     if (other)
       walking_.emplace_back(lookup(other->text), other);
@@ -22036,6 +22722,10 @@ class Gen {
                   n.kind == NodeKind::PRecord) &&
                  n.flags == "tuple") {
         arities.insert(n.kids.size());
+      } else if (n.kind == NodeKind::Name &&
+                 (n.text == "enumerate" || n.text == "Pia.Range.enumerate")) {
+        // `v |> enumerate` gives `(usize, e)` pairs (ADR 0105, section 5).
+        arities.insert(2);
       }
       return false;
     });
@@ -23829,6 +24519,10 @@ class Gen {
   // name that starts its walk: a walk lends its container for the whole
   // loop, so nothing in the body may write it (ADR 0105, section 2).
   std::vector<std::pair<BindingPtr, const Node *>> walking_;
+  // While entryType generates a walk only to learn its entries' type: the
+  // entry's name, and the type it was bound at.
+  std::string probe_;
+  Type probed_;
   // The `?` each hidden `#tryN` result came from, for `let e = entry m k ?`.
   std::map<std::string, const Node *> tryNodes_;
   // The hidden name of a tuple that `let e, inserted = insert m k v ? in`
