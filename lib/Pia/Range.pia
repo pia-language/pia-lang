@@ -98,6 +98,7 @@ interface Laws = sig
   let spec rest_len : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> usize
   let spec rest_at : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> (i : usize) -> r
   let spec left : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> usize
+  let spec ok : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> bool
   let more : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> bool
   let item : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : map_view v g) -> r
   let step : (v : type) -> (e : type where View v e) -> (r : type) -> (g : type where Function g e r) -> (x : inout mutable map_view v g) -> unit
@@ -105,6 +106,7 @@ interface Laws = sig
   let spec rest_len : (v : type) -> (e : type where View v e) -> (x : take_view v) -> usize
   let spec rest_at : (v : type) -> (e : type where View v e) -> (x : take_view v) -> (i : usize) -> e
   let spec left : (v : type) -> (e : type where View v e) -> (x : take_view v) -> usize
+  let spec ok : (v : type) -> (e : type where View v e) -> (x : take_view v) -> bool
   let more : (v : type) -> (e : type where View v e) -> (x : take_view v) -> bool
   let item : (v : type) -> (e : type where View v e) -> (x : take_view v) -> e
   let step : (v : type) -> (e : type where View v e) -> (x : inout mutable take_view v) -> unit
@@ -114,6 +116,7 @@ interface Laws = sig
   let spec left : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> usize
   (** The drop's inner view past its first n entries. *)
   let skipped : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> v
+  let spec ok : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> bool
   let more : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> bool
   let item : (v : type) -> (e : type where View v e) -> (x : drop_view v) -> e
   let step : (v : type) -> (e : type where View v e) -> (x : inout mutable drop_view v) -> unit
@@ -121,6 +124,7 @@ interface Laws = sig
   let spec rest_len : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> usize
   let spec rest_at : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> (i : usize) -> e
   let spec left : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> usize
+  let spec ok : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> bool
   let more : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> bool
   let item : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : take_while_view v f) -> e
   let step : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : inout mutable take_while_view v f) -> unit
@@ -130,6 +134,7 @@ interface Laws = sig
   let spec left : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> usize
   (** The filter's inner view past the entries p rejects. *)
   let seek : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> v
+  let spec ok : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> bool
   let more : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> bool
   let item : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : filter_view v f) -> e
   (** A filter's step: keep's entry j is the one that was j + 1. *)
@@ -146,6 +151,7 @@ interface Laws = sig
   let spec rest_len : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> usize
   let spec rest_at : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> (i : usize) -> e
   let spec left : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> usize
+  let spec ok : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> bool
   let more : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> bool
   let item : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : range_view c k) -> e
   let step : (c : type) -> (k : type) -> (u : type) -> (e : type where Walk c k u e) -> (x : inout mutable range_view c k) -> unit
@@ -166,20 +172,26 @@ let enumerate_view = let (v : type) => type { inner : v }
    one either, since each call of a requirement that returns a slice is
    a fresh one, so two calls of `rest x` need not agree. The model and
    the measure are `let spec` requirements: contracts call them, and a
-   box over View, `view e`, knows them as its theory's, with no entry. *)
+   box over View, `view e`, knows them as its theory's, with no entry.
+   `ok x` says the view may be walked: a range view's container is
+   valid, an adaptor's inner view is. Every call needs it and a step
+   keeps it; a container that is always valid makes it `true`. *)
 let meta View (v : type) (e : type) : concept = sig
+  let spec ok : (x : v) -> bool
   let more : (x : v) -> bool
+    requires ok x
   let item : (x : v) -> e
-    requires more x
+    requires ok x && more x
   let step : (x : inout mutable v) -> unit
-    requires more x
+    requires ok x && more x
+    ensures ok x
     ensures rest_len x = old (rest_len x) - 1
     ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
   let spec left : (x : v) -> usize
   let spec rest_len : (x : v) -> usize
   let spec rest_at : (x : v) -> (i : usize) -> e
-  let lemma more_rest (x : v) ensures more x = (rest_len x > 0)
-  let lemma item_head (x : v) requires more x ensures item x = rest_at x 0
+  let lemma more_rest (x : v) requires ok x ensures more x = (rest_len x > 0)
+  let lemma item_head (x : v) requires ok x && more x ensures item x = rest_at x 0
   let lemma left_rest (x : v) ensures left x = rest_len x
 end
 
@@ -309,15 +321,18 @@ let lemma pick_within (v : type) (e : type where View v e) (f : type where Funct
 let spec rest_len (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) : usize = rest_len x.inner
 let spec rest_at (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) (i : usize) : r = each x.func x.inner i
 let spec left (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) : usize = rest_len x.inner
+let spec ok (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) : bool = ok x.inner
 let more (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) : bool
+  requires ok x
   ensures result = (rest_len x > 0)
 = more x.inner
 let item (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : map_view v g) : r
-  requires more x
+  requires ok x && more x
   ensures result = rest_at x 0
 = x.func (item x.inner)
 let step (v : type) (e : type where View v e) (r : type) (g : type where Function g e r) (x : inout mutable map_view v g) : unit
-  requires more x
+  requires ok x && more x
+  ensures ok x
   ensures rest_len x = old (rest_len x) - 1
   ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
 = step x.inner
@@ -326,15 +341,18 @@ let step (v : type) (e : type where View v e) (r : type) (g : type where Functio
 let spec rest_len (v : type) (e : type where View v e) (x : take_view v) : usize = prefix_len x.n x.inner
 let spec rest_at (v : type) (e : type where View v e) (x : take_view v) (i : usize) : e = rest_at x.inner i
 let spec left (v : type) (e : type where View v e) (x : take_view v) : usize = prefix_len x.n x.inner
+let spec ok (v : type) (e : type where View v e) (x : take_view v) : bool = ok x.inner
 let more (v : type) (e : type where View v e) (x : take_view v) : bool
+  requires ok x
   ensures result = (rest_len x > 0)
 = x.n > 0 && more x.inner
 let item (v : type) (e : type where View v e) (x : take_view v) : e
-  requires more x
+  requires ok x && more x
   ensures result = rest_at x 0
 = item x.inner
 let step (v : type) (e : type where View v e) (x : inout mutable take_view v) : unit
-  requires more x
+  requires ok x && more x
+  ensures ok x
   ensures rest_len x = old (rest_len x) - 1
   ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
 = step x.inner;
@@ -348,11 +366,13 @@ let spec left (v : type) (e : type where View v e) (x : drop_view v) : usize = s
 
 (* inner after skipping min n (rest_len inner) entries. *)
 let skipped (v : type) (e : type where View v e) (x : drop_view v) : v
+  requires ok x
+  ensures ok result
   ensures shifted x.inner result (prefix_len x.n x.inner)
 = let y : mutable = x.inner in
   let k : mutable usize = 0 in
   while k < x.n && more y
-    invariant k <= x.n && shifted x.inner y k
+    invariant ok y && k <= x.n && shifted x.inner y k
     decreases left y
   do
     step y;
@@ -360,15 +380,18 @@ let skipped (v : type) (e : type where View v e) (x : drop_view v) : v
   done;
   y
 
+let spec ok (v : type) (e : type where View v e) (x : drop_view v) : bool = ok x.inner
 let more (v : type) (e : type where View v e) (x : drop_view v) : bool
+  requires ok x
   ensures result = (rest_len x > 0)
 = more (skipped x)
 let item (v : type) (e : type where View v e) (x : drop_view v) : e
-  requires more x
+  requires ok x && more x
   ensures result = rest_at x 0
 = item (skipped x)
 let step (v : type) (e : type where View v e) (x : inout mutable drop_view v) : unit
-  requires more x
+  requires ok x && more x
+  ensures ok x
   ensures rest_len x = old (rest_len x) - 1
   ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
 = let y : mutable = skipped x in
@@ -381,16 +404,19 @@ let step (v : type) (e : type where View v e) (x : inout mutable drop_view v) : 
 let spec rest_len (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) : usize = lead x.pred x.inner 0
 let spec rest_at (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) (i : usize) : e = rest_at x.inner i
 let spec left (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) : usize = lead x.pred x.inner 0
+let spec ok (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) : bool = ok x.inner
 let more (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) : bool
+  requires ok x
   ensures result = (rest_len x > 0)
 = lead_at x.pred x.inner 0;
   more x.inner && x.pred (item x.inner)
 let item (v : type) (e : type where View v e) (f : type where Function f e bool) (x : take_while_view v f) : e
-  requires more x
+  requires ok x && more x
   ensures result = rest_at x 0
 = item x.inner
 let step (v : type) (e : type where View v e) (f : type where Function f e bool) (x : inout mutable take_while_view v f) : unit
-  requires more x
+  requires ok x && more x
+  ensures ok x
   ensures rest_len x = old (rest_len x) - 1
   ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
 = let y0 = x.inner in
@@ -406,6 +432,8 @@ let spec left (v : type) (e : type where View v e) (f : type where Function f e 
 (* inner past the entries p rejects, up to the first it keeps or the
    end. *)
 let seek (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) : v
+  requires ok x
+  ensures ok result
   ensures rest_len result <= rest_len x.inner
   ensures shifted x.inner result (rest_len x.inner - rest_len result)
   ensures forall (m in 0 .. rest_len x.inner - rest_len result). x.pred (rest_at x.inner m) = false
@@ -413,7 +441,7 @@ let seek (v : type) (e : type where View v e) (f : type where Function f e bool)
 = let y : mutable = x.inner in
   let k : mutable usize = 0 in
   while more y && x.pred (item y) = false
-    invariant shifted x.inner y k
+    invariant ok y && shifted x.inner y k
     invariant forall (m in 0 .. k). x.pred (rest_at x.inner m) = false
     decreases left y
   do
@@ -422,7 +450,9 @@ let seek (v : type) (e : type where View v e) (f : type where Function f e bool)
   done;
   y
 
+let spec ok (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) : bool = ok x.inner
 let more (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) : bool
+  requires ok x
   ensures result = (rest_len x > 0)
 = let y = seek x in
   kept_skip x.pred x.inner 0 (rest_len x.inner - rest_len y);
@@ -430,7 +460,7 @@ let more (v : type) (e : type where View v e) (f : type where Function f e bool)
   kept_at x.pred y 0;
   more y
 let item (v : type) (e : type where View v e) (f : type where Function f e bool) (x : filter_view v f) : e
-  requires more x
+  requires ok x && more x
   ensures result = rest_at x 0
 = let y = seek x in
   kept_skip x.pred x.inner 0 (rest_len x.inner - rest_len y);
@@ -487,7 +517,8 @@ let lemma stepped (v : type) (e : type where View v e) (f : type where Function 
   picked p a y1 k (kept p y1 0)
 
 let step (v : type) (e : type where View v e) (f : type where Function f e bool) (x : inout mutable filter_view v f) : unit
-  requires more x
+  requires ok x && more x
+  ensures ok x
   ensures rest_len x = old (rest_len x) - 1
   ensures forall (j in 0 .. rest_len x). rest_at x j = old (rest_at x (j + 1))
 = let a = x.inner in
@@ -505,10 +536,12 @@ let step (v : type) (e : type where View v e) (f : type where Function f e bool)
 
 (* count v = len (rest v). *)
 let count_view (v : type) (e : type where View v e) (x : v) : usize
+  requires ok x
   ensures result = rest_len x
 = let y : mutable = x in
   let n : mutable usize = 0 in
   while more y
+    invariant ok y
     invariant n + rest_len y = rest_len x
     decreases left y
   do
@@ -519,30 +552,32 @@ let count_view (v : type) (e : type where View v e) (x : v) : usize
 
 (* every q v: q holds of each entry of rest v. *)
 let every_view (v : type) (e : type where View v e) (f : type where Function f e bool) (q : f) (x : v) : bool
+  requires ok x
   ensures result = (forall (i in 0 .. rest_len x). q (rest_at x i))
 = let y : mutable = x in
-  let ok : mutable = true in
+  let all : mutable = true in
   let k : mutable usize = 0 in
-  while ok && more y
-    invariant shifted x y k
-    invariant ok = (forall (i in 0 .. k). q (rest_at x i))
+  while all && more y
+    invariant ok y && shifted x y k
+    invariant all = (forall (i in 0 .. k). q (rest_at x i))
     decreases left y
   do
     assert (item y = rest_at x k);
-    ok <- q (item y);
+    all <- q (item y);
     step y;
     k <- k + 1
   done;
-  ok
+  all
 
 (* any q v: q holds of some entry of rest v. *)
 let any_view (v : type) (e : type where View v e) (f : type where Function f e bool) (q : f) (x : v) : bool
+  requires ok x
   ensures result = (exists (i in 0 .. rest_len x). q (rest_at x i))
 = let y : mutable = x in
   let found : mutable = false in
   let k : mutable usize = 0 in
   while found = false && more y
-    invariant shifted x y k
+    invariant ok y && shifted x y k
     invariant found = (exists (i in 0 .. k). q (rest_at x i))
     decreases left y
   do
@@ -562,23 +597,26 @@ let any_view (v : type) (e : type where View v e) (f : type where Function f e b
    lo hi`, the low bound past the first, from which a range view walks on.
    A container's own module meets it, found by its record's module. *)
 let meta Walk (c : type) (k : type) (u : type) (e : type) : concept = sig
+  let spec ok : (m : c) -> bool
   let cursor : (m : c) -> (lo : k) -> (hi : k) -> (p : u) -> bool
   let begin : (m : c) -> (lo : k) -> (hi : k) -> u
+    requires ok m
     ensures cursor m lo hi result
   let more : (m : c) -> (lo : k) -> (hi : k) -> (p : u) -> bool
-    requires cursor m lo hi p
+    requires ok m && cursor m lo hi p
   let item : (m : c) -> (lo : k) -> (hi : k) -> (p : u) -> e
-    requires cursor m lo hi p && more m lo hi p
+    requires ok m && cursor m lo hi p && more m lo hi p
   let span : (m : c) -> (lo : k) -> (hi : k) -> usize
   let entry : (m : c) -> (lo : k) -> (hi : k) -> (i : usize) -> e
   let after : (m : c) -> (lo : k) -> (hi : k) -> k
-    requires span m lo hi > 0
+    requires ok m && span m lo hi > 0
     ensures span m result hi = span m lo hi - 1
     ensures forall (i in 0 .. span m result hi). entry m result hi i = entry m lo hi (i + 1)
   let lemma begun (m : c) (lo : k) (hi : k)
+    requires ok m
     ensures more m lo hi (begin m lo hi) = (span m lo hi > 0)
   let lemma begun_item (m : c) (lo : k) (hi : k)
-    requires span m lo hi > 0
+    requires ok m && span m lo hi > 0
     ensures item m lo hi (begin m lo hi) = entry m lo hi 0
 end
 
@@ -586,15 +624,18 @@ end
 let spec rest_len (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) : usize = span x.src x.lo x.hi
 let spec rest_at (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) (i : usize) : e = entry x.src x.lo x.hi i
 let spec left (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) : usize = span x.src x.lo x.hi
+let spec ok (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) : bool = ok x.src
 let more (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) : bool
+  requires ok x
   ensures result = (rest_len x > 0)
 = more x.src x.lo x.hi (begin x.src x.lo x.hi)
 let item (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : range_view c k) : e
-  requires more x
+  requires ok x && more x
   ensures result = rest_at x 0
 = item x.src x.lo x.hi (begin x.src x.lo x.hi)
 let step (c : type) (k : type) (u : type) (e : type where Walk c k u e) (x : inout mutable range_view c k) : unit
-  requires more x
+  requires ok x && more x
+  ensures ok x
   ensures rest_len x = old (rest_len x) - 1
   ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
 = x.lo <- after x.src x.lo x.hi
