@@ -458,7 +458,14 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
       return mlir::success();
     }
     bool first = true;
+    // A slice of records is several slices that share the first one's
+    // length, so only that one is checked to own nothing when filled.
+    llvm::SmallVector<int> shares;
+    leafLengthOf(r, 0, shares);
+    unsigned k = 0;
     for (auto [v, b] : llvm::zip_equal(adaptor.getValue(), adaptor.getBuffer())) {
+      bool sharer = k < shares.size() && shares[k] >= 0;
+      ++k;
       // A field read back from the same place, as `xs.[i].r <- v` leaves
       // the other fields, needs no write.
       // Not a move out of a linear element, whose mark the verifier reads
@@ -472,7 +479,7 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
       auto store = make<StoreOp>(rw, op.getLoc(), v, b, index);
       // The store that empties an element moved out stays spec-only.
       for (llvm::StringRef mark : {"pia.moved_out", "pia.fills"})
-        if (op->hasAttr(mark))
+        if (op->hasAttr(mark) && !(sharer && mark == "pia.fills"))
           store->setAttr(mark, op->getAttr(mark));
       if (!first) shareBounds(rw, store);
       first = false;

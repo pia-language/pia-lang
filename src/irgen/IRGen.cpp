@@ -12119,6 +12119,19 @@ class Gen {
     return std::nullopt;
   }
 
+  // Whether a parameter taken with modifiers `have` meets a requirement's
+  // `want`. They must be the same, except that `moved` and a plain copy are
+  // one for a type that is copied: nothing @linear, no drop, no slice. So a
+  // container whose insert moves its keys, for keys that own bytes, still
+  // meets a concept that copies them at u32, and the other way round.
+  bool modesMeet(const std::string &have, const std::string &want, Type t) {
+    if (have == want)
+      return true;
+    bool movedOrCopied =
+        (have.empty() && want == "moved") || (have == "moved" && want.empty());
+    return movedOrCopied && !isLinear(t) && !hasDrop(t) && !holdsSlices(t);
+  }
+
   // Why no function meets the requirement `r`, a `let name : type`
   // contracts item of a concept or an interface, or nothing when one does:
   // a function with that name, exactly that type and modifiers, and a
@@ -12181,7 +12194,7 @@ class Gen {
       bool same = true;
       for (size_t i = 0; i < ptypes.size(); ++i)
         same = same && cand->params[i].type == ptypes[i] &&
-               cand->params[i].modifiers == mods[i];
+               modesMeet(cand->params[i].modifiers, mods[i], ptypes[i]);
       if (same) found = cand;
     }
     // A generic function meets it at the type arguments its parameters
@@ -12247,7 +12260,7 @@ class Gen {
       return nullptr;
     for (size_t i = 0; i < ptypes.size(); ++i)
       if (inst->params[i].type != ptypes[i] ||
-          inst->params[i].modifiers != mods[i])
+          !modesMeet(inst->params[i].modifiers, mods[i], ptypes[i]))
         return nullptr;
     return inst;
   }
@@ -13218,6 +13231,31 @@ class Gen {
          generic.name, why});
   }
 
+  // A proof at stand-ins keeps which slots of its stand-in buffers are
+  // full only when it says so, testing `moved xs.[i]` in a contract or
+  // assertion: then it is proved once for every instance, linear ones
+  // included (#1141). One that never tests a slot is proved as if its
+  // elements were copied, and an instance whose stores move elements is
+  // proved on its own (dischargedByGeneric, #1333).
+  void unmarkStandInSlots(mlir::func::FuncOp f) {
+    bool tests = false;
+    f.walk([&](MovedOp) { tests = true; });
+    if (tests)
+      return;
+    llvm::SmallVector<StoreOp> gone;
+    f.walk([&](StoreOp s) {
+      if (!standIns_.contains(s.getValue().getType()))
+        return;
+      // The store that marks a move puts back the value read, so without
+      // its mark it says nothing.
+      if (s->hasAttr("pia.moved_out"))
+        gone.push_back(s);
+      s->removeAttr("pia.fills");
+    });
+    for (StoreOp s : gone)
+      s.erase();
+  }
+
   // Why the function `f`, made at stand-in types, is not one the verifier
   // can prove over sorts, or empty. Values of a type parameter may only be
   // passed on, stored in and loaded from buffers and records, chosen
@@ -13271,8 +13309,8 @@ class Gen {
       if (mlir::isa<mlir::func::CallOp, mlir::func::ReturnOp, mlir::scf::IfOp,
                     mlir::scf::YieldOp, mlir::scf::WhileOp,
                     mlir::scf::ConditionOp, mlir::scf::ForOp, LoadOp, StoreOp,
-                    SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp>(
-              op))
+                    SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp,
+                    MovedOp>(op))
         return;
       if (op->getDialect() &&
           op->getDialect()->getNamespace() == "pia_contract")
@@ -13573,6 +13611,7 @@ class Gen {
       auto f = module_.lookupSymbol<mlir::func::FuncOp>(m);
       if (!f) return;
       if (f.isExternal()) continue;
+      unmarkStandInSlots(f);
       std::string why = notAbstract(f);
       if (why.empty())
         why = unboundedCost(f);
@@ -15053,7 +15092,8 @@ class Gen {
     Value v = create<LoadOp>(loc(n), elem, buf->value, *idx);
     if (!contract_ && !ghost_ && ownsSlices(elem))
       noteMoveOut(n, buf->value, *idx, v, elem);
-    else if (!contract_ && !ghost_ && (isLinear(elem) || hasDrop(elem)) &&
+    else if (!contract_ && !ghost_ &&
+             (isLinear(elem) || hasDrop(elem) || standIns_.contains(elem)) &&
              !launchItem_)
       noteMoveOutOwner(n, buf->value, *idx, v, elem);
     return TV{v, elem};
@@ -15069,7 +15109,10 @@ class Gen {
                         Type elem) {
     const Node &place = *n.kids[0];
     if (!writable(place) && !writablePath(place)) {
-      copiedOwner_[&n] = {n.loc, elem};
+      // A stand-in is copied at a plain instance; a linear one is checked
+      // where it is made.
+      if (!standIns_.contains(elem))
+        copiedOwner_[&n] = {n.loc, elem};
       return;
     }
     auto store = create<StoreOp>(loc(n), v, buf, idx);
@@ -15808,7 +15851,8 @@ class Gen {
   // have been moved out of (#1227). The verifier proves it from the mark.
   void fillElement(StoreOp store, Type elem) {
     if (contract_ || ghost_ || (launchItem_ && !ownsSlices(elem)) ||
-        !(ownsSlices(elem) || isLinear(elem) || hasDrop(elem)))
+        !(ownsSlices(elem) || isLinear(elem) || hasDrop(elem) ||
+          standIns_.contains(elem)))
       return;
     store->setAttr("pia.fills", b_.getUnitAttr());
   }

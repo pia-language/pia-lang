@@ -2,8 +2,9 @@
    that may be copied. At a @linear instance the slot's state matters: a
    store must go where an element was moved out, or a live one is lost
    (#1333). Such an instance is proved on its own, so `put<tok>` fails
-   where `keep` hands it a live slot, and `refill<tok>` proves, its own
-   precondition saying the slot is empty.
+   where `keep` hands it a live slot. A generic that says which slots are
+   full, as `refill` does, is proved once as if its stand-in were @linear,
+   and that proof serves `refill<tok>` too (#1141).
 // RUN: not piac --verify %s | FileCheck %s
 *)
 
@@ -28,7 +29,9 @@ let fill (xs : inout mutable [tok]) (x : moved tok) : unit
 = refill xs x
 
 (*
-// CHECK: generic_linear_slots.pia:14:3: failed: the slot it fills was moved out of
+// CHECK: generic_linear_slots.pia:20:3: proved: the slot it fills was moved out of [generic]
+// CHECK: generic_linear_slots.pia:15:3: failed: the slot it fills was moved out of
+// CHECK: 'refill<tok>' is an instance of the generic proof of 'refill'
 // CHECK-NOT: failed
 // CHECK: 1 failed
 *)

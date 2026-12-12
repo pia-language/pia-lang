@@ -673,6 +673,8 @@ let put (s : inout mutable [ticket]) (t : moved ticket) : unit
 = s.[0] <- t
 ```
 
+A generic function over `t` that says `moved xs.[i]` is proved once, as if `t` were `@linear`, and that proof serves every instance, as `refill` does in `tests/verify/generic_linear_slots.pia`. A generic that never says `moved` is proved as if its elements were copied, so a `@linear` instance of it is proved on its own, and so is an instance at an element that owns slices, which must also own nothing where it is stored.
+
 A parameter can be a pattern too, written `(pattern : type)`, and so can a function literal's. Its contracts name the pieces, as if each were a parameter of its own:
 
 ```ocaml
@@ -892,7 +894,7 @@ let alike (t : type where Same t) (a : t) (b : t) : bool = same a b
 let red_alike (p : pixel) (q : pixel) : bool = alike p q
 ```
 
-A type that meets a concept directly uses its own functions. An adapter is used when the call names it, as in `alike<Same = by_red> p q`, or when it is the only way the type meets the concept, as here. Its laws are proved about its own functions. Two adapters for the same concept and type, with neither named, are an error that names both.
+A type that meets a concept directly uses its own functions, with the requirement's types and modifiers; for a type that is copied (nothing `@linear`, no drop, no slice), a `moved` parameter and a plain one are the same, so a map whose `insert` moves its keys still meets a concept that copies them at `u32` (`tests/verify/concept_moved_params.pia`). An adapter is used when the call names it, as in `alike<Same = by_red> p q`, or when it is the only way the type meets the concept, as here. Its laws are proved about its own functions. Two adapters for the same concept and type, with neither named, are an error that names both.
 
 Functions may share a name when their parameter types differ. They form an overload set, and each call picks the one that fits its arguments best: an exact type beats a conversion, and a function that is not generic beats a generic one. A generic overload whose type arguments do not meet its constraints drops out of the call, so it is only chosen for the types it can serve. Overloads with the same parameter types are told apart by their preconditions, and each call gets the most specific one whose precondition is proved where it is made. The choice is made at compile time, from proofs, and never adds a test at run time:
 

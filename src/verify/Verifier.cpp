@@ -9671,17 +9671,25 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   if (!proof) return false;
   // A store that moves a linear element into or out of its slot has a
   // goal on the slot's state at the instance that the proof, over a stand-
-  // in that may be copied, never had (#1333): the instance is proved.
-  auto slotMoves = [](mlir::func::FuncOp f) {
+  // in that may be copied, never had (#1333): the instance is proved. A
+  // proof that tests `moved` kept the stand-ins' slots, as many marks as
+  // a linear instance's. An element that owns slices is also checked to
+  // own nothing where it is stored, by their lengths, which a stand-in
+  // has none of: an instance with more such stores than its proof is
+  // proved on its own; one the proof already had, as a box, it proved.
+  auto slotMoves = [](mlir::func::FuncOp f, bool slices) {
     unsigned n = 0;
     f.walk([&](StoreOp s) {
-      if (!mlir::isa<SliceType>(s.getValue().getType()) &&
-          (s->hasAttr("pia.moved_out") || s->hasAttr("pia.fills")))
-        ++n;
+      if (!mlir::isa<SliceType>(s.getValue().getType()))
+        n +=
+            !slices && (s->hasAttr("pia.moved_out") || s->hasAttr("pia.fills"));
+      else
+        n += slices && s->hasAttr("pia.fills");
     });
     return n;
   };
-  if (slotMoves(inst) > slotMoves(proof))
+  if (slotMoves(inst, true) > slotMoves(proof, true) ||
+      slotMoves(inst, false) > slotMoves(proof, false))
     return false;
   llvm::SmallVector<mlir::func::CallOp> mine, theirs;
   // A callee's cost bound is read through calls of its contract, which
