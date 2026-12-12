@@ -1412,12 +1412,15 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     }
   }
   for (const auto &[t, id] : *closed) {
-    const std::string pack = theory + "_pack_" + id;
+    std::string pack;
+    append(pack, theory, "_pack_", id);
     BoxOp op;
     op.kind = BoxOp::Pack;
-    op.descriptor = "pia$t$" + id + "$" + m;
-    for (const ViewReq *q : callable)
-      op.thunks.push_back(theory + "_thunk_" + q->name + "_" + id);
+    append(op.descriptor, "pia$t$", id, "$", m);
+    for (const ViewReq *q : callable) {
+      op.thunks.emplace_back();
+      append(op.thunks.back(), theory, "_thunk_", q->name, "_", id);
+    }
     // The box's model is the value's: each model function of the box is
     // the value's, and so is each one with code, in contracts.
     std::vector<std::string> model;
@@ -1430,14 +1433,18 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
           append(bound, "(", p.name, " : ", p.type, ") ");
           extra += " " + p.name;
         }
-      model.push_back((bound.empty() ? "" : "forall " + bound + ". ") + theory +
-                      "." + q.name + "_of result" + extra + " = " + q.name +
-                      " v" + extra);
+      std::string fact;
+      if (!bound.empty())
+        append(fact, "forall ", bound, ". ");
+      append(fact, theory, ".", q.name, "_of result", extra, " = ", q.name,
+             " v", extra);
+      model.push_back(std::move(fact));
     }
     std::string ensures;
     for (const std::string &c : model)
       append(ensures, "\n  ensures ", c);
-    const std::string holds = theory + ".holds_" + id;
+    std::string holds;
+    append(holds, theory, ".holds_", id);
     const std::string loan = lent.count(t) ? "borrowed(v) " : "";
     if (!spills.count(t)) {
       ops[pack] = op;
@@ -1452,7 +1459,8 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     // which the box's drop gives back, and boxing it fails when the heap
     // has no room. Codegen asks for the block only when the view does not
     // fit the target's line, which is larger on some targets.
-    const std::string give = theory + "_give_" + id;
+    std::string give;
+    append(give, theory, "_give_", id);
     BoxOp g;
     g.kind = BoxOp::Give;
     g.lease = "pia$l$heap";
