@@ -12,8 +12,8 @@
 # The proof benchmark (ADR 0032) runs only when the `changes` job finds a
 # change that can move a gated cost (tools/bench/needs_bench.py), and every
 # night on main whatever changed. Running the workflow by hand runs it too.
-# It gates on Linux, in the `bench` job's three shards, with one parallel
-# pass on pull requests and pushes (about 10 minutes a shard), and both
+# It gates on Linux, in the `bench` job's six shards, with one parallel
+# pass on pull requests and pushes (about 5 minutes a shard), and both
 # passes and their determinism check at night (a manual run, such as a
 # release, takes the one pass). At night `bench-macos` also
 # proves the corpus in three macOS shards, to check that arm64 costs the
@@ -822,7 +822,7 @@ jobs:
           if-no-files-found: ignore
 
   # The proof build-time benchmark (ADR 0032), gated on Linux. The corpus
-  # is split into three shards, balanced by the baseline's wall times
+  # is split into six shards, balanced by the baseline's wall times
   # (proof_bench.py --shard), each on a runner of its own with the Linux
   # job's piac. The rlimit cost of a query is the same on Linux as on the
   # iMac and on macOS, so this gates on the one baseline; wall times are
@@ -831,7 +831,7 @@ jobs:
   # parallel, as the gate a release is cut on; the nightly run proves it on
   # one thread too, and checks that both agree.
   bench:
-    name: proof benchmark (Linux, shard ${{ matrix.shard }}/3)
+    name: proof benchmark (Linux, shard ${{ matrix.shard }}/6)
     if: needs.changes.outputs.bench == 'true' && needs.linux.result == 'success'
     needs: [changes, linux]
     runs-on: ubuntu-24.04
@@ -839,7 +839,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        # Six shards since #1315 balanced them on main's wall times: the
+        # slowest took about 9 minutes of a pull request's gate in three
+        # and takes about 5 in six. bench-gate checks it read all six.
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
 
@@ -880,7 +883,7 @@ jobs:
           python3 tools/bench/proof_bench.py
           --piac "${{ runner.temp }}/piac"
           --host github-ubuntu-24.04
-          --shard ${{ matrix.shard }}/3
+          --shard ${{ matrix.shard }}/6
           --passes "$PASSES"
           --proof-cache "${{ runner.temp }}/proof-cache"
           --out bench-${{ matrix.shard }}.json
@@ -905,7 +908,7 @@ jobs:
           path: bench-${{ matrix.shard }}.json
           if-no-files-found: ignore
 
-  # One check for branch protection to require, standing for the three
+  # One check for branch protection to require, standing for the six
   # Linux shards: a matrix job's checks are named after its shards when it
   # runs, but get one unexpanded name when it is skipped, so neither name
   # can be required. Skipped shards (nothing a gated cost depends on
@@ -947,6 +950,16 @@ jobs:
           pattern: proof-bench-linux-*
           path: shards
           merge-multiple: true
+
+      # The gate reads whatever shard reports it finds, so a shard whose
+      # report went missing would drop its files from the gate unseen.
+      - name: Check every shard reported
+        if: needs.changes.outputs.bench == 'true'
+        run: |
+          ls shards
+          for k in 1 2 3 4 5 6; do
+            test -s "shards/bench-$k.json" || { echo "::error::no report from Linux shard $k/6"; exit 1; }
+          done
 
       - name: Download the codegen benchmark
         if: needs.changes.outputs.bench == 'true'
@@ -1188,7 +1201,7 @@ jobs:
           gh workflow run ci.yml --ref bench/ratchet
 
   # The nightly arm64 cost check: the corpus in three shards on macos-15,
-  # as the Linux bench job splits it, in one parallel pass, against the same
+  # balanced as the Linux bench job's are, in one parallel pass, against the same
   # baseline. Only at night and by hand: three macOS runners per pull request
   # would take most of the account's concurrent macOS jobs from other runs.
   bench-macos:
