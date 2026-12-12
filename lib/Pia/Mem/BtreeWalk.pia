@@ -335,6 +335,136 @@ interface Walks = sig
     requires c = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less keys.[t] lo)
     ensures count_in keys cnt llive lo hi n <= (if c < len keys then count_in keys cnt llive keys.[c] hi n else 0)
     decreases n
+  (** How many of the first n slots hold a live key from x up to hi that p holds for: what a filtered walk of the keys from x up to hi counts. *)
+  let spec count_in_where : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (hi : k) -> (p : k -> bool) -> (n : usize) -> usize
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    ensures result <= n
+    decreases n
+  (** `count_in_where` over entries, keys with their values. *)
+  let spec count_in_where : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (n : usize) -> usize
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    ensures result <= n
+    decreases n
+  (** A higher lower bound counts no more keys p holds for. *)
+  let lemma count_mono_where : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (y : k) -> (hi : k) -> (p : k -> bool) -> (n : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    requires less x y = false
+    ensures count_in_where keys cnt llive x hi p n <= count_in_where keys cnt llive y hi p n
+    decreases n
+  (** `count_mono_where` over entries, keys with their values. *)
+  let lemma count_mono_where : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (y : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (n : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    requires less x y = false
+    ensures count_in_where keys vals cnt llive x hi p n <= count_in_where keys vals cnt llive y hi p n
+    decreases n
+  (** From a key above c's, the filtered count drops by c's own slot, when p holds for it. *)
+  let lemma fewer_in_where : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (c : usize) -> (y : k) -> (hi : k) -> (p : k -> bool) -> (n : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    requires c < len keys && less keys.[c] y
+    ensures count_in_where keys cnt llive y hi p n + (if c < n && llive.[c / 8] && c % 8 < cnt.[c / 8] && less keys.[c] hi && p keys.[c] then 1 else 0) <= count_in_where keys cnt llive keys.[c] hi p n
+    decreases n
+  (** `fewer_in_where` over entries, keys with their values. *)
+  let lemma fewer_in_where : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (c : usize) -> (y : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (n : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    requires c < len keys && less keys.[c] y
+    ensures count_in_where keys vals cnt llive y hi p n + (if c < n && llive.[c / 8] && c % 8 < cnt.[c / 8] && less keys.[c] hi && p { key = keys.[c]; value = vals.[c] } then 1 else 0) <= count_in_where keys vals cnt llive keys.[c] hi p n
+    decreases n
+  (** A filtered walk at a live slot c below hi, whose key p holds for, has c's entry still to count. *)
+  let lemma one_in_where : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (c : usize) -> (hi : k) -> (p : k -> bool) -> (n : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    requires c < n && llive.[c / 8] && c % 8 < cnt.[c / 8] && less keys.[c] hi && p keys.[c]
+    ensures 1 <= count_in_where keys cnt llive keys.[c] hi p n
+    decreases n
+  (** `one_in_where` over entries, keys with their values. *)
+  let lemma one_in_where : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (c : usize) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (n : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    requires c < n && llive.[c / 8] && c % 8 < cnt.[c / 8] && less keys.[c] hi && p { key = keys.[c]; value = vals.[c] }
+    ensures 1 <= count_in_where keys vals cnt llive keys.[c] hi p n
+    decreases n
+  (** Nothing is left to count from x up to hi when x is not below hi. *)
+  let lemma none_in_where : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (hi : k) -> (p : k -> bool) -> (n : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    requires less x hi = false
+    ensures count_in_where keys cnt llive x hi p n = 0
+    decreases n
+  (** `none_in_where` over entries, keys with their values. *)
+  let lemma none_in_where : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (n : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    requires less x hi = false
+    ensures count_in_where keys vals cnt llive x hi p n = 0
+    decreases n
+  (** From c's key the filtered count is at most c's own entry, when p holds for it, and the count from w's, the next key. *)
+  let lemma more_in_where : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (c : usize) -> (w : usize) -> (hi : k) -> (p : k -> bool) -> (n : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys && c < len keys && w <= len keys
+    requires forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false
+    requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> w < len keys && less keys.[t] keys.[w] = false
+    ensures count_in_where keys cnt llive keys.[c] hi p n <= (if c < n && p keys.[c] then 1 else 0) + (if w < len keys then count_in_where keys cnt llive keys.[w] hi p n else 0)
+    decreases n
+  (** `more_in_where` over entries, keys with their values. *)
+  let lemma more_in_where : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (c : usize) -> (w : usize) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (n : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys && c < len keys && w <= len keys
+    requires forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false
+    requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> w < len keys && less keys.[t] keys.[w] = false
+    ensures count_in_where keys vals cnt llive keys.[c] hi p n <= (if c < n && p { key = keys.[c]; value = vals.[c] } then 1 else 0) + (if w < len keys then count_in_where keys vals cnt llive keys.[w] hi p n else 0)
+    decreases n
+  (** A filtered walk from the least key not below lo counts every key from lo up to hi that p holds for; with no such key there is none. *)
+  let lemma ceil_in_where : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (c : usize) -> (lo : k) -> (hi : k) -> (p : k -> bool) -> (n : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys && c <= len keys
+    requires c < len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false ==> less keys.[t] keys.[c] = false)
+    requires c = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less keys.[t] lo)
+    ensures count_in_where keys cnt llive lo hi p n <= (if c < len keys then count_in_where keys cnt llive keys.[c] hi p n else 0)
+    decreases n
+  (** `ceil_in_where` over entries, keys with their values. *)
+  let lemma ceil_in_where : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (c : usize) -> (lo : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (n : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys && c <= len keys
+    requires c < len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false ==> less keys.[t] keys.[c] = false)
+    requires c = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less keys.[t] lo)
+    ensures count_in_where keys vals cnt llive lo hi p n <= (if c < len keys then count_in_where keys vals cnt llive keys.[c] hi p n else 0)
+    decreases n
+  (** What a range walk at c has checked: p gives want for every live key from lo up to hi below c's key, or for all of them when c is the end. *)
+  let spec checked : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (lo : k) -> (hi : k) -> (p : k -> bool) -> (want : bool) -> (c : usize) -> bool
+    requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+  (** `checked` over entries, keys with their values. *)
+  let spec checked : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (lo : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (want : bool) -> (c : usize) -> bool
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+  (** A walk from the least key not below lo has checked nothing yet. *)
+  let lemma checked_none : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (lo : k) -> (hi : k) -> (p : k -> bool) -> (want : bool) -> (c : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+    requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false ==> c < len keys && less keys.[t] keys.[c] = false
+    ensures checked keys cnt llive lo hi p want c
+  (** `checked_none` over entries, keys with their values. *)
+  let lemma checked_none : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (lo : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (want : bool) -> (c : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+    requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false ==> c < len keys && less keys.[t] keys.[c] = false
+    ensures checked keys vals cnt llive lo hi p want c
+  (** A step from c to the next key w checks c's key, once p gives want for it: no other live slot holds a key equivalent to c's. *)
+  let lemma checked_step : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (lo : k) -> (hi : k) -> (p : k -> bool) -> (want : bool) -> (c : usize) -> (w : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && c < len keys && w <= len keys
+    requires checked keys cnt llive lo hi p want c && p keys.[c] = want
+    requires forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false
+    requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> w < len keys && less keys.[t] keys.[w] = false
+    ensures checked keys cnt llive lo hi p want w
+  (** `checked_step` over entries, keys with their values. *)
+  let lemma checked_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (lo : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (want : bool) -> (c : usize) -> (w : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c < len keys && w <= len keys
+    requires checked keys vals cnt llive lo hi p want c && p { key = keys.[c]; value = vals.[c] } = want
+    requires forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false
+    requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> w < len keys && less keys.[t] keys.[w] = false
+    ensures checked keys vals cnt llive lo hi p want w
+  (** A finished walk, at the end or at a key not below hi, checked every key the tree has from lo up to hi, when p gives equivalent keys the same answer. *)
+  let lemma checked_all : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (lo : k) -> (hi : k) -> (p : k -> bool) -> (want : bool) -> (c : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+    requires checked keys cnt llive lo hi p want c
+    requires c < len keys ==> less keys.[c] hi = false
+    requires forall (a : k) (b : k). Pia.Mem.Map.equiv a b ==> p a = p b
+    ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z && less z lo = false && less z hi ==> p z = want
+  (** A finished walk, at the end or at a key not below hi, checked every entry the tree maps from lo up to hi, when p gives equivalent keys with the same value the same answer. *)
+  let lemma checked_all : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (keys : [k]) -> (vals : [v]) -> (cnt : [usize]) -> (llive : [bool]) -> (lo : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> (want : bool) -> (c : usize) -> unit
+    requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+    requires checked keys vals cnt llive lo hi p want c
+    requires c < len keys ==> less keys.[c] hi = false
+    requires forall (a : k) (b : k) (y : v). Pia.Mem.Map.equiv a b ==> p { key = a; value = y } = p { key = b; value = y }
+    ensures forall (z : k) (y : v). Pia.Mem.BtreeInsert.maps keys vals cnt llive z y && less z lo = false && less z hi ==> p { key = z; value = y } = want
 end
 
 (* a < b <= c gives a < c, in a strict weak order. *)
@@ -994,3 +1124,242 @@ let lemma ceil_in (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usi
   decreases n
 = if n = 0 then ()
   else ceil_in keys cnt llive c lo hi (n - 1)
+
+(* How many of the first n slots hold a live key from x up to hi that p
+   holds for: what a filtered walk of the keys from x up to hi counts. *)
+let spec count_in_where (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (x : k) (hi : k) (p : k -> bool) (n : usize) : usize
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  ensures result <= n
+  decreases n
+= if n = 0 then 0
+  else count_in_where keys cnt llive x hi p (n - 1) + (if llive.[(n - 1) / 8] && (n - 1) % 8 < cnt.[(n - 1) / 8] && less keys.[n - 1] x = false && less keys.[n - 1] hi && p keys.[n - 1] then 1 else 0)
+
+
+(* `count_in_where` over entries, keys with their values. *)
+let spec count_in_where (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (x : k) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (n : usize) : usize
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  ensures result <= n
+  decreases n
+= if n = 0 then 0
+  else count_in_where keys vals cnt llive x hi p (n - 1) + (if llive.[(n - 1) / 8] && (n - 1) % 8 < cnt.[(n - 1) / 8] && less keys.[n - 1] x = false && less keys.[n - 1] hi && p { key = keys.[n - 1]; value = vals.[n - 1] } then 1 else 0)
+
+
+(* A higher lower bound counts no more keys p holds for. *)
+let lemma count_mono_where (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (x : k) (y : k) (hi : k) (p : k -> bool) (n : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  requires less x y = false
+  ensures count_in_where keys cnt llive x hi p n <= count_in_where keys cnt llive y hi p n
+  decreases n
+= if n = 0 then ()
+  else (
+    count_mono_where keys cnt llive x y hi p (n - 1);
+    if less keys.[n - 1] x = false then le_le y x keys.[n - 1] else ())
+
+
+(* `count_mono_where` over entries, keys with their values. *)
+let lemma count_mono_where (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (x : k) (y : k) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (n : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  requires less x y = false
+  ensures count_in_where keys vals cnt llive x hi p n <= count_in_where keys vals cnt llive y hi p n
+  decreases n
+= if n = 0 then ()
+  else (
+    count_mono_where keys vals cnt llive x y hi p (n - 1);
+    if less keys.[n - 1] x = false then le_le y x keys.[n - 1] else ())
+
+
+(* From a key above c's, the filtered count drops by c's own slot, when p
+   holds for it. *)
+let lemma fewer_in_where (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (c : usize) (y : k) (hi : k) (p : k -> bool) (n : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  requires c < len keys && less keys.[c] y
+  ensures count_in_where keys cnt llive y hi p n + (if c < n && llive.[c / 8] && c % 8 < cnt.[c / 8] && less keys.[c] hi && p keys.[c] then 1 else 0) <= count_in_where keys cnt llive keys.[c] hi p n
+  decreases n
+= if n = 0 then ()
+  else (
+    fewer_in_where keys cnt llive c y hi p (n - 1);
+    if less keys.[n - 1] y = false then lt_le keys.[c] y keys.[n - 1] else ())
+
+
+(* `fewer_in_where` over entries, keys with their values. *)
+let lemma fewer_in_where (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (c : usize) (y : k) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (n : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  requires c < len keys && less keys.[c] y
+  ensures count_in_where keys vals cnt llive y hi p n + (if c < n && llive.[c / 8] && c % 8 < cnt.[c / 8] && less keys.[c] hi && p { key = keys.[c]; value = vals.[c] } then 1 else 0) <= count_in_where keys vals cnt llive keys.[c] hi p n
+  decreases n
+= if n = 0 then ()
+  else (
+    fewer_in_where keys vals cnt llive c y hi p (n - 1);
+    if less keys.[n - 1] y = false then lt_le keys.[c] y keys.[n - 1] else ())
+
+
+(* A filtered walk at a live slot c below hi, whose key p holds for, has
+   c's entry still to count. *)
+let lemma one_in_where (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (c : usize) (hi : k) (p : k -> bool) (n : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  requires c < n && llive.[c / 8] && c % 8 < cnt.[c / 8] && less keys.[c] hi && p keys.[c]
+  ensures 1 <= count_in_where keys cnt llive keys.[c] hi p n
+  decreases n
+= if n = c + 1 then (
+    assert (less keys.[c] keys.[c] = false);
+    assert (n - 1 = c);
+    assert (count_in_where keys cnt llive keys.[c] hi p n = count_in_where keys cnt llive keys.[c] hi p c + 1))
+  else (
+    one_in_where keys cnt llive c hi p (n - 1);
+    assert (count_in_where keys cnt llive keys.[c] hi p (n - 1) <= count_in_where keys cnt llive keys.[c] hi p n))
+
+
+(* `one_in_where` over entries, keys with their values. *)
+let lemma one_in_where (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (c : usize) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (n : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  requires c < n && llive.[c / 8] && c % 8 < cnt.[c / 8] && less keys.[c] hi && p { key = keys.[c]; value = vals.[c] }
+  ensures 1 <= count_in_where keys vals cnt llive keys.[c] hi p n
+  decreases n
+= if n = c + 1 then (
+    assert (less keys.[c] keys.[c] = false);
+    assert (n - 1 = c))
+  else one_in_where keys vals cnt llive c hi p (n - 1)
+
+
+(* Nothing is left to count from x up to hi when x is not below hi. *)
+let lemma none_in_where (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (x : k) (hi : k) (p : k -> bool) (n : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  requires less x hi = false
+  ensures count_in_where keys cnt llive x hi p n = 0
+  decreases n
+= if n = 0 then ()
+  else (
+    none_in_where keys cnt llive x hi p (n - 1);
+    if less keys.[n - 1] x = false then le_le hi x keys.[n - 1] else ())
+
+
+(* `none_in_where` over entries, keys with their values. *)
+let lemma none_in_where (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (x : k) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (n : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  requires less x hi = false
+  ensures count_in_where keys vals cnt llive x hi p n = 0
+  decreases n
+= if n = 0 then ()
+  else (
+    none_in_where keys vals cnt llive x hi p (n - 1);
+    if less keys.[n - 1] x = false then le_le hi x keys.[n - 1] else ())
+
+
+(* From c's key the filtered count is at most c's own entry, when p holds
+   for it, and the count from w's, the next key. *)
+let lemma more_in_where (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (c : usize) (w : usize) (hi : k) (p : k -> bool) (n : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys && c < len keys && w <= len keys
+  requires forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false
+  requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> w < len keys && less keys.[t] keys.[w] = false
+  ensures count_in_where keys cnt llive keys.[c] hi p n <= (if c < n && p keys.[c] then 1 else 0) + (if w < len keys then count_in_where keys cnt llive keys.[w] hi p n else 0)
+  decreases n
+= if n = 0 then ()
+  else more_in_where keys cnt llive c w hi p (n - 1)
+
+
+(* `more_in_where` over entries, keys with their values. *)
+let lemma more_in_where (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (c : usize) (w : usize) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (n : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys && c < len keys && w <= len keys
+  requires forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false
+  requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> w < len keys && less keys.[t] keys.[w] = false
+  ensures count_in_where keys vals cnt llive keys.[c] hi p n <= (if c < n && p { key = keys.[c]; value = vals.[c] } then 1 else 0) + (if w < len keys then count_in_where keys vals cnt llive keys.[w] hi p n else 0)
+  decreases n
+= if n = 0 then ()
+  else more_in_where keys vals cnt llive c w hi p (n - 1)
+
+
+(* A filtered walk from the least key not below lo counts every key from
+   lo up to hi that p holds for; with no such key there is none. *)
+let lemma ceil_in_where (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (c : usize) (lo : k) (hi : k) (p : k -> bool) (n : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys && c <= len keys
+  requires c < len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false ==> less keys.[t] keys.[c] = false)
+  requires c = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less keys.[t] lo)
+  ensures count_in_where keys cnt llive lo hi p n <= (if c < len keys then count_in_where keys cnt llive keys.[c] hi p n else 0)
+  decreases n
+= if n = 0 then ()
+  else ceil_in_where keys cnt llive c lo hi p (n - 1)
+
+
+(* `ceil_in_where` over entries, keys with their values. *)
+let lemma ceil_in_where (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (c : usize) (lo : k) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (n : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && n <= len keys && c <= len keys
+  requires c < len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false ==> less keys.[t] keys.[c] = false)
+  requires c = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less keys.[t] lo)
+  ensures count_in_where keys vals cnt llive lo hi p n <= (if c < len keys then count_in_where keys vals cnt llive keys.[c] hi p n else 0)
+  decreases n
+= if n = 0 then ()
+  else ceil_in_where keys vals cnt llive c lo hi p (n - 1)
+
+
+(* What a range walk at c has checked: p gives want for every live key
+   from lo up to hi below c's key, or for all of them when c is the end. *)
+let spec checked (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (lo : k) (hi : k) (p : k -> bool) (want : bool) (c : usize) : bool
+  requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+= forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false && less keys.[t] hi && (c < len keys ==> less keys.[t] keys.[c]) ==> p keys.[t] = want
+
+
+(* `checked` over entries, keys with their values. *)
+let spec checked (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (lo : k) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (want : bool) (c : usize) : bool
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+= forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false && less keys.[t] hi && (c < len keys ==> less keys.[t] keys.[c]) ==> p { key = keys.[t]; value = vals.[t] } = want
+
+
+(* A walk from the least key not below lo has checked nothing yet. *)
+let lemma checked_none (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (lo : k) (hi : k) (p : k -> bool) (want : bool) (c : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+  requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false ==> c < len keys && less keys.[t] keys.[c] = false
+  ensures checked keys cnt llive lo hi p want c
+= ()
+
+
+(* `checked_none` over entries, keys with their values. *)
+let lemma checked_none (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (lo : k) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (want : bool) (c : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+  requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[t] lo = false ==> c < len keys && less keys.[t] keys.[c] = false
+  ensures checked keys vals cnt llive lo hi p want c
+= ()
+
+
+(* A step from c to the next key w checks c's key, once p gives want for
+   it: no other live slot holds a key equivalent to c's. *)
+let lemma checked_step (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (lo : k) (hi : k) (p : k -> bool) (want : bool) (c : usize) (w : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && c < len keys && w <= len keys
+  requires checked keys cnt llive lo hi p want c && p keys.[c] = want
+  requires forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false
+  requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> w < len keys && less keys.[t] keys.[w] = false
+  ensures checked keys cnt llive lo hi p want w
+= ()
+
+(* `checked_step` over entries, keys with their values. *)
+let lemma checked_step (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (lo : k) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (want : bool) (c : usize) (w : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c < len keys && w <= len keys
+  requires checked keys vals cnt llive lo hi p want c && p { key = keys.[c]; value = vals.[c] } = want
+  requires forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false
+  requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less keys.[c] keys.[t] ==> w < len keys && less keys.[t] keys.[w] = false
+  ensures checked keys vals cnt llive lo hi p want w
+= ()
+
+(* A finished walk, at the end or at a key not below hi, checked every key
+   the tree has from lo up to hi, when p gives equivalent keys the same
+   answer. *)
+let lemma checked_all (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (lo : k) (hi : k) (p : k -> bool) (want : bool) (c : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+  requires checked keys cnt llive lo hi p want c
+  requires c < len keys ==> less keys.[c] hi = false
+  requires forall (a : k) (b : k). Pia.Mem.Map.equiv a b ==> p a = p b
+  ensures forall (z : k). Pia.Mem.Btree.has keys cnt llive z && less z lo = false && less z hi ==> p z = want
+  with Pia.Mem.Btree.has
+= ()
+
+
+(* A finished walk, at the end or at a key not below hi, checked every
+   entry the tree maps from lo up to hi, when p gives equivalent keys with
+   the same value the same answer. *)
+let lemma checked_all (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [k]) (vals : [v]) (cnt : [usize]) (llive : [bool]) (lo : k) (hi : k) (p : Pia.Mem.Map.entry k v -> bool) (want : bool) (c : usize) : unit
+  requires len vals = len keys && len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+  requires checked keys vals cnt llive lo hi p want c
+  requires c < len keys ==> less keys.[c] hi = false
+  requires forall (a : k) (b : k) (y : v). Pia.Mem.Map.equiv a b ==> p { key = a; value = y } = p { key = b; value = y }
+  ensures forall (z : k) (y : v). Pia.Mem.BtreeInsert.maps keys vals cnt llive z y && less z lo = false && less z hi ==> p { key = z; value = y } = want
+  with Pia.Mem.BtreeInsert.maps
+= ()
