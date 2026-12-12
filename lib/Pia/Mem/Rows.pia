@@ -18,6 +18,10 @@
      every present segment are live, distinct blocks of a
      `Pia.Mem.Pool.Freeing` allocator m the caller passes in, so many rows
      can share one (a B+ map shares five among about nineteen).
+   - `at` and `put_at` read and write element i of row l by row, at
+     offset (l & 63) * 8 + i of segment l >> 6, the segment index a
+     caller's other accesses to node l share, so the compiled code reads
+     the directory entry once.
    - The row operations (`insert_row`, `erase_row`, `shift_up_row`,
      `shift_down_row`, `lower_row`) run Pia.Mem.Map's sorted-run kernels
      on the segment and rewrite the row's eight elements of the view; they
@@ -65,7 +69,7 @@ interface RowStore = sig
     requires coupled g && present g (e / 512)
     ensures result = g.v.[e]
   (** Writes element e of a present segment; the books and every other element stay. *)
-  let put : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (e : usize) -> (x : t) -> unit
+  let put : (t : type) -> (r : region) -> (@keeps g : inout mutable rows t r) -> (e : usize) -> (x : t) -> unit
     requires coupled g && present g (e / 512)
     ensures coupled g && same_books (old g) g
     ensures forall (j : usize). present g j = old (present g j)
@@ -75,6 +79,17 @@ interface RowStore = sig
   let lemma row_base : (l : usize) -> unit
     requires l < 536870912
     ensures l * 8 = (l >> 6) * 512 + (l & 63) * 8 && (l & 63) * 8 + 8 <= 512 && l >> 6 = l / 64
+  (** Reads element i of row l of a present segment, by row: the segment is l >> 6, which a caller reading l's other rows' elements shares, so the directory is read once. *)
+  let at : (t : type) -> (r : region) -> (g : borrowed rows t r) -> (l : usize) -> (i : usize) -> t
+    requires coupled g && present g (l / 64) && l < 536870912 && i < 8
+    ensures result = g.v.[l * 8 + i]
+  (** Writes element i of row l of a present segment, by row (as `at` reads); the books and every other element stay. *)
+  let put_at : (t : type) -> (r : region) -> (@keeps g : inout mutable rows t r) -> (l : usize) -> (i : usize) -> (x : t) -> unit
+    requires coupled g && present g (l / 64) && l < 536870912 && i < 8
+    ensures coupled g && same_books (old g) g
+    ensures forall (j : usize). present g j = old (present g j)
+    ensures g.v.[l * 8 + i] = x
+    ensures forall (e in 0 .. len g.v). e = l * 8 + i || g.v.[e] = old (g.v.[e])
   (** The eight elements of ks from o are sorted up to n. *)
   let spec sorted_at : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (o : usize) -> (n : usize) -> bool
     requires o + 8 <= len ks && n <= 8
@@ -201,6 +216,20 @@ interface RowStore = sig
     ensures result <= n
     ensures forall (i in 0 .. result). less g.v.[l * 8 + i] x
     ensures forall (i in result .. n). less g.v.[l * 8 + i] x = false
+  (** How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step). *)
+  let upper8 : (k : type where Pia.Core.Order.Ord k) -> (sg : [k]) -> (o : usize) -> (b : usize) -> (f : usize) -> (x : k) -> usize
+    requires o + 8 <= len sg && b <= f && f <= 8
+    requires Pia.Mem.Map.sorted sg.[o + b .. o + f] (f - b)
+    ensures result <= f - b
+    ensures forall (i in 0 .. result). less x sg.[o + b + i] = false
+    ensures forall (i in result .. f - b). less x sg.[o + b + i]
+  (** C++: std::upper_bound over the f - b sorted elements of row l from b: how many are not above x, read from the row's segment, found once. *)
+  let upper_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed rows k r) -> (l : usize) -> (b : usize) -> (f : usize) -> (x : k) -> usize
+    requires coupled g && present g (l / 64)
+    requires b <= f && f <= 8 && Pia.Mem.Map.sorted g.v.[l * 8 + b .. l * 8 + f] (f - b)
+    ensures result <= f - b
+    ensures forall (i in 0 .. result). less x g.v.[l * 8 + b + i] = false
+    ensures forall (i in result .. f - b). less x g.v.[l * 8 + b + i]
   (** The directory and every present segment are live blocks of m, the segments distinct and apart from the directory. *)
   let spec owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> bool @opaque
   (** What owned says of the allocator and the directory. *)
@@ -387,6 +416,11 @@ interface RowStore = sig
   let lemma fresh_owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> unit
     requires ready m && g.held = 0 && g.dir.owner = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) g.dir.i
     ensures owned g m
+  (** make's work over a given view z, the zero view the caller makes: generic in t, so proved once (make, which makes z, is proved at each instance). *)
+  let make_on : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : inout mutable a) -> (spec z : [t; 4294967296]) -> result (rows t r) Pia.Mem.Alloc.oom
+    requires ready m
+    ensures ready m && owner m = old (owner m)
+    ensures (match result with | Ok g -> coupled g && owned g m && g.held = 0 && len g.dir.slot = 1 && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) g.dir.i | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
   (** No segment held, over a directory of one entry from m. *)
   let make : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : inout mutable a) -> result (rows t r) Pia.Mem.Alloc.oom
     requires ready m
@@ -482,7 +516,7 @@ let get (t : type) (r : region) (g : borrowed rows t r) (e : usize) : t
   g.dir.slot.[e >> 9].slot.[e & 511]
 
 (* Writes element e of a present segment; the books and every other element stay. *)
-let put (t : type) (r : region) (g : inout mutable rows t r) (e : usize) (x : t) : unit
+let put (t : type) (r : region) (@keeps g : inout mutable rows t r) (e : usize) (x : t) : unit
   with linked
 = split_at e;
   g.dir.slot.[e >> 9].slot.[e & 511] <- x;
@@ -508,6 +542,18 @@ let lemma copied8 (k : type where Pia.Core.Order.Ord k) (a : [k]) (ao : usize) (
 let lemma row_view (t : type) (r : region) (g : rows t r) (l : usize) : unit
   with linked
 = row_base l
+
+(* Reads element i of row l: by row, so the segment index is l >> 6, the one a caller's other reads of node l compute too. *)
+let at (t : type) (r : region) (g : borrowed rows t r) (l : usize) (i : usize) : t
+= row_view g l;
+  g.dir.slot.[l >> 6].slot.[(l & 63) * 8 + i]
+
+(* Writes element i of row l, by row. *)
+let put_at (t : type) (r : region) (@keeps g : inout mutable rows t r) (l : usize) (i : usize) (x : t) : unit
+  with linked
+= row_base l;
+  g.dir.slot.[l >> 6].slot.[(l & 63) * 8 + i] <- x;
+  g.v.[l * 8 + i] <- x
 
 (* Element o of segment j lies in row l only inside l's eight slots of segment l >> 6. *)
 let lemma row_in (l : usize) (h : usize) : unit
@@ -617,9 +663,18 @@ let shift_down_row (t : type) (r : region) (g : inout mutable rows t r) (l : usi
   assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
   recouple (old g) g l
 
-(* The first of the n sorted elements of the row at offset o not less than x (lower_row's step). *)
+(* The first of the n sorted elements of the row at offset o not less than x (lower_row's step): a count with no branch over the row's 8 slots, those past n counting none. *)
 let low8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (n : usize) (x : k) : usize
-= Pia.Mem.Map.lower sg.[o .. o + 8] n x
+= let u : mutable usize = 0 in
+  for i in 0 .. 8
+    invariant u <= i && u <= n
+    invariant forall (j in 0 .. u). less sg.[o + j] x
+    invariant forall (j in u .. n). j >= i || less sg.[o + j] x = false
+  do
+    (if u < i && i < n then Pia.Mem.Map.above sg.[o .. o + 8] n u x else ());
+    if i < n && less sg.[o + i] x then u <- u + 1 else ()
+  done;
+  u
 
 (* The first of row l's n sorted elements not less than x. *)
 let lower_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed rows k r) (l : usize) (n : usize) (x : k) : usize
@@ -628,6 +683,28 @@ let lower_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed r
   let o = (l & 63) * 8 in
   Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
   low8 g.dir.slot.[s].slot o n x
+
+(* How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step): a count with no branch over the 8 - b slots from b, those past f counting none, so that the loop has a fixed length. *)
+let upper8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (b : usize) (f : usize) (x : k) : usize
+= let c = f - b in
+  let u : mutable usize = 0 in
+  for i in 0 .. 8 - b
+    invariant u <= i && u <= c
+    invariant forall (j in 0 .. u). less x sg.[o + b + j] = false
+    invariant forall (j in u .. c). j >= i || less x sg.[o + b + j]
+  do
+    (if u < i && i < c then Pia.Mem.Map.beyond sg.[o + b .. o + f] c u x else ());
+    if i < c && less x sg.[o + b + i] = false then u <- u + 1 else ()
+  done;
+  u
+
+(* C++: std::upper_bound over the f - b sorted elements of row l from b: how many are not above x, read from the row's segment, found once. *)
+let upper_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed rows k r) (l : usize) (b : usize) (f : usize) (x : k) : usize
+= row_view g l;
+  let s = l >> 6 in
+  let o = (l & 63) * 8 in
+  Pia.Mem.Map.copied g.v.[l * 8 + b .. l * 8 + f] g.dir.slot.[s].slot.[o + b .. o + f] (f - b);
+  upper8 g.dir.slot.[s].slot o b f x
 
 (* The directory and every present segment are live blocks of m, the segments distinct and apart from the directory. *)
 let spec owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : rows t r) (m : a) : bool @opaque =
@@ -799,16 +876,22 @@ let lemma fresh_owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r 
   with owned
 = ()
 
-(* No segment held, over a directory of one entry from m. *)
-let make (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : inout mutable a) : result (rows t r) Pia.Mem.Alloc.oom
+(* make's work over a given view z, the zero view the caller makes:
+   generic in t, so proved once. *)
+let make_on (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : inout mutable a) (spec z : [t; 4294967296]) : result (rows t r) Pia.Mem.Alloc.oom
 = match take_leases m 1 with
   | Err e -> Err e
   | Ok d ->
-    let spec z : [t; 4294967296] = zeros in
     let g : rows t r = { dir = d; held = 0; v = z } in
     fresh_coupled g;
     fresh_owned g m;
     Ok g
+
+(* No segment held, over a directory of one entry from m. It makes the
+   zero view, so it is proved at each instance; make_on is the rest. *)
+let make (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : inout mutable a) : result (rows t r) Pia.Mem.Alloc.oom
+= let spec z : [t; 4294967296] = zeros in
+  make_on<t = t> m z
 
 (* Moves the first n leases of src into dst's empty entries, leaving src's
    empty; as Pia.Mem.Segments.move_all. `>= 0`: #962. *)

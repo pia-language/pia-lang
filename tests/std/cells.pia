@@ -1,7 +1,7 @@
 (* Pia.Mem.Cells (#1075): one element per node on segments of 64 that
    never move, over a Freeing allocator the caller passes in, proved once
-   for every element type and allocator (make, which fills the view with
-   zeros, at each instance).
+   for every element type and allocator (make, which makes the zero view
+   for make_on, at each instance).
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/cells.goals
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
@@ -12,7 +12,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 304 proved, 0 failed, 0 skipped
+// CHECK: 307 proved, 0 failed, 0 skipped
 *)
 
 (* The interface hides the segments' link to the view behind `linked`,

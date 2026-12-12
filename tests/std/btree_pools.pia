@@ -1,8 +1,8 @@
 (* Pia.Mem.BtreePools (#1075): the B+ tree's leaf and inner node pools on
    Pia.Mem.Rows and Pia.Mem.Cells, proved once for every key and value
-   type and every allocator. Only make, and new_ks, which make the stores
-   whose element type is the key or value type (Rows' and Cells' make fill
-   their views with zeros), are proved at each instance.
+   type and every allocator. Only make, which makes the zero views of the
+   key and value types and hands them to make_on, is proved at each
+   instance.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_pools.goals
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
@@ -12,16 +12,16 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OptRows.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
 // RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.BtreePools.BtreePoolStore.piai
 *)
 
-(* Every goal is proved; make and new_ks wait for their instances.
+(* Every goal is proved; make, which only makes the zero views, waits for its instances.
 // CHECK-NOT: failed
-// CHECK: 'new_ks' is proved at each instance
 // CHECK: 'make' is proved at each instance
-// CHECK: 3125 proved, 0 failed, 0 skipped
+// CHECK: 4022 proved, 0 failed, 0 skipped
 *)
 
 (* Importers see the pools through a few opaque facts: the invariant

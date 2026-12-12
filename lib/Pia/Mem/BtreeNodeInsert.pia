@@ -1,0 +1,1201 @@
+(* Pia.Mem.BtreeNodeInsert: inserting into the B+ tree over the segmented
+   node pools (#1075), top down as Pia.Mem.BtreeInsert does, on
+   Pia.Mem.BtreePools through Pia.Mem.BtreeNodes and
+   Pia.Mem.BtreeNodeGrow.
+
+   - A split takes its new node from the pool itself (`alloc_leaf`,
+     `alloc_inner`), so the allocators are inout. Every split leaves a
+     valid tree, so when the pool runs out of memory part way down, the
+     insert returns Err and the tree is valid and holds the same keys.
+   - Taking a node keeps the pool's data only at the nodes that were live
+     (`lkept`, `nkept`); the tree's specs look only at live nodes, so
+     `leaves_kept`, `has_kept`, `inner_lkept` and `inner_nkept` carry
+     them across, and `after_leaf` and `after_inner` do it for the pools.
+   - A node just taken is live in the pool before it holds anything, so
+     each kernel takes the tree's live flags from before as a spec array
+     (`ll0`, `il0`), as Pia.Mem.BtreeNodeGrow's do.
+   - There is no free counter or free-leaf stack: the pools' live flags
+     are the tree's, and the pools find a free node. *)
+module Pia.Mem.BtreeNodeInsert : BtreeNodeInserts
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeNodes.BtreeNodeKernels
+import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
+
+interface BtreeNodeInserts = sig
+  (** The leaves are ok in pool b when they were in pool a, the same leaves are live, and each live leaf has the same keys, count and range. *)
+  let lemma leaves_kept : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (ca : [usize]) -> (lpa : [u32]) -> (loa : [k]) -> (lopa : [bool]) -> (hia : [k]) -> (hopa : [bool]) -> (lva : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lpb : [u32]) -> (lob : [k]) -> (lopb : [bool]) -> (hib : [k]) -> (hopb : [bool]) -> (lvb : [bool]) -> unit
+    requires len ca <= 4294967295 && len ka = 8 * len ca && len kb = len ka && len cb = len ca
+    requires len lpa = len ca && len loa = len ca && len lopa = len ca && len hia = len ca && len hopa = len ca && len lva = len ca
+    requires len lpb = len ca && len lob = len ca && len lopb = len ca && len hib = len ca && len hopb = len ca && len lvb = len ca
+    requires forall (e in 0 .. len lva). lvb.[e] = lva.[e]
+    requires forall (e in 0 .. len ka). lva.[e / 8] ==> kb.[e] = ka.[e]
+    requires forall (e in 0 .. len ca). lva.[e] ==> cb.[e] = ca.[e] && lob.[e] = loa.[e] && lopb.[e] = lopa.[e] && hib.[e] = hia.[e] && hopb.[e] = hopa.[e]
+    requires Pia.Mem.Btree.leaves_ok ka ca lpa loa lopa hia hopa lva
+    ensures Pia.Mem.Btree.leaves_ok kb cb lpb lob lopb hib hopb lvb
+  (** The tree holds the same keys in pool b as in pool a when the same leaves are live and each has the same keys and count. *)
+  let lemma has_kept : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (ca : [usize]) -> (lva : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lvb : [bool]) -> unit
+    requires len ka = 8 * len ca && len kb = len ka && len cb = len ca && len lva = len ca && len lvb = len ca
+    requires forall (e in 0 .. len lva). lvb.[e] = lva.[e]
+    requires forall (e in 0 .. len ka). lva.[e / 8] ==> kb.[e] = ka.[e]
+    requires forall (e in 0 .. len ca). lva.[e] ==> cb.[e] = ca.[e]
+    ensures forall (z : k). Pia.Mem.Btree.has kb cb lvb z = Pia.Mem.Btree.has ka ca lva z
+  (** Child j of n is ok when its leaf side changed only at leaves not live. *)
+  let lemma kid_lkept : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (ka : [k]) -> (ca : [usize]) -> (lpa : [u32]) -> (loa : [k]) -> (lopa : [bool]) -> (hia : [k]) -> (hopa : [bool]) -> (lva : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lpb : [u32]) -> (lob : [k]) -> (lopb : [bool]) -> (hib : [k]) -> (hopb : [bool]) -> (lvb : [bool]) -> (n : usize) -> (j : usize) -> unit
+    requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
+    requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
+    requires len ca <= 4294967295 && len ka = 8 * len ca && len kb = len ka && len cb = len ca
+    requires len lpa = len ca && len loa = len ca && len lopa = len ca && len hia = len ca && len hopa = len ca && len lva = len ca
+    requires len lpb = len ca && len lob = len ca && len lopb = len ca && len hib = len ca && len hopb = len ca && len lvb = len ca
+    requires forall (e in 0 .. len lva). lvb.[e] = lva.[e]
+    requires forall (e in 0 .. len ca). lva.[e] ==> lpb.[e] = lpa.[e] && lob.[e] = loa.[e] && lopb.[e] = lopa.[e] && hib.[e] = hia.[e] && hopb.[e] = hopa.[e]
+    requires n < len deg && j < deg.[n] && deg.[n] <= 8
+    requires Pia.Mem.Btree.kid_ok seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva n j
+    ensures Pia.Mem.Btree.kid_ok seps kids deg ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb n j
+  (** Node n routes when its leaf side changed only at leaves not live. *)
+  let lemma route_lkept : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (ka : [k]) -> (ca : [usize]) -> (lpa : [u32]) -> (loa : [k]) -> (lopa : [bool]) -> (hia : [k]) -> (hopa : [bool]) -> (lva : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lpb : [u32]) -> (lob : [k]) -> (lopb : [bool]) -> (hib : [k]) -> (hopb : [bool]) -> (lvb : [bool]) -> (n : usize) -> unit
+    requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
+    requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
+    requires len ca <= 4294967295 && len ka = 8 * len ca && len kb = len ka && len cb = len ca
+    requires len lpa = len ca && len loa = len ca && len lopa = len ca && len hia = len ca && len hopa = len ca && len lva = len ca
+    requires len lpb = len ca && len lob = len ca && len lopb = len ca && len hib = len ca && len hopb = len ca && len lvb = len ca
+    requires forall (e in 0 .. len lva). lvb.[e] = lva.[e]
+    requires forall (e in 0 .. len ca). lva.[e] ==> lpb.[e] = lpa.[e] && lob.[e] = loa.[e] && lopb.[e] = lopa.[e] && hib.[e] = hia.[e] && hopb.[e] = hopa.[e]
+    requires n < len deg
+    requires Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva n
+    ensures Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb n
+  (** The internal nodes route when their leaf side changed only at leaves not live. *)
+  let lemma inner_lkept : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (kids : [u32]) -> (deg : [usize]) -> (ht : [usize]) -> (ipar : [u32]) -> (ilo : [k]) -> (ilop : [bool]) -> (ihi : [k]) -> (ihop : [bool]) -> (ilive : [bool]) -> (ka : [k]) -> (ca : [usize]) -> (lpa : [u32]) -> (loa : [k]) -> (lopa : [bool]) -> (hia : [k]) -> (hopa : [bool]) -> (lva : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lpb : [u32]) -> (lob : [k]) -> (lopb : [bool]) -> (hib : [k]) -> (hopb : [bool]) -> (lvb : [bool]) -> unit
+    requires len deg <= 4294967295 && len seps = 8 * len deg && len kids = 8 * len deg
+    requires len ht = len deg && len ipar = len deg && len ilo = len deg && len ilop = len deg && len ihi = len deg && len ihop = len deg && len ilive = len deg
+    requires len ca <= 4294967295 && len ka = 8 * len ca && len kb = len ka && len cb = len ca
+    requires len lpa = len ca && len loa = len ca && len lopa = len ca && len hia = len ca && len hopa = len ca && len lva = len ca
+    requires len lpb = len ca && len lob = len ca && len lopb = len ca && len hib = len ca && len hopb = len ca && len lvb = len ca
+    requires forall (e in 0 .. len lva). lvb.[e] = lva.[e]
+    requires forall (e in 0 .. len ca). lva.[e] ==> lpb.[e] = lpa.[e] && lob.[e] = loa.[e] && lopb.[e] = lopa.[e] && hib.[e] = hia.[e] && hopb.[e] = hopa.[e]
+    requires Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva
+    ensures Pia.Mem.Btree.inner_ok seps kids deg ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb
+  (** Element i of row n is in row n. *)
+  let lemma row8 : (n : usize) -> (i : usize) -> unit
+    requires n <= 4294967295 && i < 8
+    ensures (n * 8 + i) / 8 = n
+  (** Row n of the live node n is the same in b as in a. *)
+  let lemma rows_eq : (k : type) -> (sa : [k]) -> (kida : [u32]) -> (sb : [k]) -> (kidb : [u32]) -> (ila : [bool]) -> (n : usize) -> unit
+    requires len ila <= 4294967295 && len sa = 8 * len ila && len kida = len sa && len sb = len sa && len kidb = len sa && n < len ila && ila.[n]
+    requires forall (e in 0 .. len sa). ila.[e / 8] ==> sb.[e] = sa.[e] && kidb.[e] = kida.[e]
+    ensures forall (e in n * 8 .. n * 8 + 8). sb.[e] = sa.[e] && kidb.[e] = kida.[e]
+  (** Node n's children are different nodes in b when they are in a and its row and degree are a's. *)
+  let lemma dist_b : (k : type where Pia.Core.Order.Ord k) -> (sa : [k]) -> (kida : [u32]) -> (da : [usize]) -> (hta : [usize]) -> (ipa : [u32]) -> (loa : [k]) -> (lopa : [bool]) -> (hia : [k]) -> (hopa : [bool]) -> (ila : [bool]) -> (sb : [k]) -> (kidb : [u32]) -> (db : [usize]) -> (htb : [usize]) -> (ipb : [u32]) -> (lob : [k]) -> (lopb : [bool]) -> (hib : [k]) -> (hopb : [bool]) -> (ilb : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (n : usize) -> unit
+    requires len da <= 4294967295 && len sa = 8 * len da && len kida = 8 * len da && len sb = len sa && len kidb = len kida && len db = len da
+    requires len hta = len da && len ipa = len da && len loa = len da && len lopa = len da && len hia = len da && len hopa = len da && len ila = len da
+    requires len htb = len da && len ipb = len da && len lob = len da && len lopb = len da && len hib = len da && len hopb = len da && len ilb = len da
+    requires len cnt <= 4294967295 && len keys = 8 * len cnt
+    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+    requires n < len da && db.[n] = da.[n]
+    requires forall (e in n * 8 .. n * 8 + 8). kidb.[e] = kida.[e]
+    requires Pia.Mem.Btree.routes sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive n
+    ensures forall (i in 0 .. db.[n]). forall (j in 0 .. db.[n]). i = j || kidb.[n * 8 + i] <> kidb.[n * 8 + j]
+  (** The same internal nodes are live in a and b, and each live one has the same degree, height, parent and range. Opaque, so its quantifiers stay out of the lemmas that pass it on; nagree_at says what it says at a node. *)
+  let spec nagree : (k : type) -> (da : [usize]) -> (db : [usize]) -> (hta : [usize]) -> (htb : [usize]) -> (ipa : [u32]) -> (ipb : [u32]) -> (loa : [k]) -> (lob : [k]) -> (lopa : [bool]) -> (lopb : [bool]) -> (hia : [k]) -> (hib : [k]) -> (hopa : [bool]) -> (hopb : [bool]) -> (ila : [bool]) -> (ilb : [bool]) -> bool @opaque
+  (** nagree, from what it says. *)
+  let lemma nagree_mk : (k : type) -> (da : [usize]) -> (db : [usize]) -> (hta : [usize]) -> (htb : [usize]) -> (ipa : [u32]) -> (ipb : [u32]) -> (loa : [k]) -> (lob : [k]) -> (lopa : [bool]) -> (lopb : [bool]) -> (hia : [k]) -> (hib : [k]) -> (hopa : [bool]) -> (hopb : [bool]) -> (ila : [bool]) -> (ilb : [bool]) -> unit
+    requires len db = len da && len hta = len da && len htb = len da && len ipa = len da && len ipb = len da && len loa = len da && len lob = len da && len lopa = len da && len lopb = len da && len hia = len da && len hib = len da && len hopa = len da && len hopb = len da && len ila = len da && len ilb = len da
+    requires forall (e in 0 .. len ila). ilb.[e] = ila.[e]
+    requires forall (e in 0 .. len da). ila.[e] ==> db.[e] = da.[e] && htb.[e] = hta.[e] && ipb.[e] = ipa.[e] && lob.[e] = loa.[e] && lopb.[e] = lopa.[e] && hib.[e] = hia.[e] && hopb.[e] = hopa.[e]
+    ensures nagree da db hta htb ipa ipb loa lob lopa lopb hia hib hopa hopb ila ilb
+  (** What nagree says at node e. *)
+  let lemma nagree_at : (k : type) -> (da : [usize]) -> (db : [usize]) -> (hta : [usize]) -> (htb : [usize]) -> (ipa : [u32]) -> (ipb : [u32]) -> (loa : [k]) -> (lob : [k]) -> (lopa : [bool]) -> (lopb : [bool]) -> (hia : [k]) -> (hib : [k]) -> (hopa : [bool]) -> (hopb : [bool]) -> (ila : [bool]) -> (ilb : [bool]) -> (e : usize) -> unit
+    requires nagree da db hta htb ipa ipb loa lob lopa lopb hia hib hopa hopb ila ilb && e < len da
+    ensures ilb.[e] = ila.[e] && (ila.[e] ==> db.[e] = da.[e] && htb.[e] = hta.[e] && ipb.[e] = ipa.[e] && lob.[e] = loa.[e] && lopb.[e] = lopa.[e] && hib.[e] = hia.[e] && hopb.[e] = hopa.[e])
+  (** Child j of the live node n is ok when the internal side changed only at nodes not live. *)
+  let lemma kid_nkept : (k : type where Pia.Core.Order.Ord k) -> (sa : [k]) -> (kida : [u32]) -> (da : [usize]) -> (hta : [usize]) -> (ipa : [u32]) -> (loa : [k]) -> (lopa : [bool]) -> (hia : [k]) -> (hopa : [bool]) -> (ila : [bool]) -> (sb : [k]) -> (kidb : [u32]) -> (db : [usize]) -> (htb : [usize]) -> (ipb : [u32]) -> (lob : [k]) -> (lopb : [bool]) -> (hib : [k]) -> (hopb : [bool]) -> (ilb : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (n : usize) -> (j : usize) -> unit
+    requires len da <= 4294967295 && len sa = 8 * len da && len kida = 8 * len da && len sb = len sa && len kidb = len kida && len db = len da
+    requires len hta = len da && len ipa = len da && len loa = len da && len lopa = len da && len hia = len da && len hopa = len da && len ila = len da
+    requires len htb = len da && len ipb = len da && len lob = len da && len lopb = len da && len hib = len da && len hopb = len da && len ilb = len da
+    requires len cnt <= 4294967295 && len keys = 8 * len cnt
+    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+    requires nagree da db hta htb ipa ipb loa lob lopa lopb hia hib hopa hopb ila ilb
+    requires forall (e in n * 8 .. n * 8 + 8). sb.[e] = sa.[e] && kidb.[e] = kida.[e]
+    requires n < len da && ila.[n] && j < da.[n] && da.[n] <= 8
+    requires Pia.Mem.Btree.kid_ok sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive n j
+    ensures Pia.Mem.Btree.kid_ok sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive n j
+  (** The live node n routes when the internal side changed only at nodes not live. *)
+  let lemma route_nkept : (k : type where Pia.Core.Order.Ord k) -> (sa : [k]) -> (kida : [u32]) -> (da : [usize]) -> (hta : [usize]) -> (ipa : [u32]) -> (loa : [k]) -> (lopa : [bool]) -> (hia : [k]) -> (hopa : [bool]) -> (ila : [bool]) -> (sb : [k]) -> (kidb : [u32]) -> (db : [usize]) -> (htb : [usize]) -> (ipb : [u32]) -> (lob : [k]) -> (lopb : [bool]) -> (hib : [k]) -> (hopb : [bool]) -> (ilb : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (n : usize) -> unit
+    requires len da <= 4294967295 && len sa = 8 * len da && len kida = 8 * len da && len sb = len sa && len kidb = len kida && len db = len da
+    requires len hta = len da && len ipa = len da && len loa = len da && len lopa = len da && len hia = len da && len hopa = len da && len ila = len da
+    requires len htb = len da && len ipb = len da && len lob = len da && len lopb = len da && len hib = len da && len hopb = len da && len ilb = len da
+    requires len cnt <= 4294967295 && len keys = 8 * len cnt
+    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+    requires nagree da db hta htb ipa ipb loa lob lopa lopb hia hib hopa hopb ila ilb
+    requires forall (e in n * 8 .. n * 8 + 8). sb.[e] = sa.[e] && kidb.[e] = kida.[e]
+    requires n < len da && ila.[n]
+    requires Pia.Mem.Btree.routes sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive n
+    ensures Pia.Mem.Btree.routes sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive n
+  (** The internal nodes route when the internal side changed only at nodes not live. *)
+  let lemma inner_nkept : (k : type where Pia.Core.Order.Ord k) -> (sa : [k]) -> (kida : [u32]) -> (da : [usize]) -> (hta : [usize]) -> (ipa : [u32]) -> (loa : [k]) -> (lopa : [bool]) -> (hia : [k]) -> (hopa : [bool]) -> (ila : [bool]) -> (sb : [k]) -> (kidb : [u32]) -> (db : [usize]) -> (htb : [usize]) -> (ipb : [u32]) -> (lob : [k]) -> (lopb : [bool]) -> (hib : [k]) -> (hopb : [bool]) -> (ilb : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> unit
+    requires len da <= 4294967295 && len sa = 8 * len da && len kida = 8 * len da && len sb = len sa && len kidb = len kida && len db = len da
+    requires len hta = len da && len ipa = len da && len loa = len da && len lopa = len da && len hia = len da && len hopa = len da && len ila = len da
+    requires len htb = len da && len ipb = len da && len lob = len da && len lopb = len da && len hib = len da && len hopb = len da && len ilb = len da
+    requires len cnt <= 4294967295 && len keys = 8 * len cnt
+    requires len lpar = len cnt && len llo = len cnt && len llop = len cnt && len lhi = len cnt && len lhop = len cnt && len llive = len cnt
+    requires forall (e in 0 .. len ila). ilb.[e] = ila.[e]
+    requires forall (e in 0 .. len sa). ila.[e / 8] ==> sb.[e] = sa.[e] && kidb.[e] = kida.[e]
+    requires forall (e in 0 .. len da). ila.[e] ==> db.[e] = da.[e] && htb.[e] = hta.[e] && ipb.[e] = ipa.[e] && lob.[e] = loa.[e] && lopb.[e] = lopa.[e] && hib.[e] = hia.[e] && hopb.[e] = hopa.[e]
+    requires Pia.Mem.Btree.inner_ok sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive
+    ensures Pia.Mem.Btree.inner_ok sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive
+  (** The leaf pool's live flags, with leaf m clear: the tree's flags before m was taken from the pool. *)
+  let spec lbut : (k : type) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (ll0 : [bool]) -> (m : usize) -> bool
+  (** Separator s and child m go in at j + 1 of node p, whose later slots move up one; only p's slots change. *)
+  let put_lsep : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (seps : inout mutable Pia.Mem.Rows.rows k r) -> (kids : inout mutable Pia.Mem.Rows.rows u32 r) -> (deg : inout mutable Pia.Mem.Cells.cells usize r) -> (p : usize) -> (j : usize) -> (s : k) -> (m : usize) -> unit
+    requires Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.present seps (p / 64) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.present kids (p / 64) && Pia.Mem.Cells.coupled deg && Pia.Mem.Cells.present deg (p / 64)
+    requires len deg.v = 536870912 && p < 536870912 && deg.v.[p] < 8 && j < deg.v.[p] && m < 536870912
+    ensures Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.same_books (old seps) seps && (forall (h : usize). Pia.Mem.Rows.present seps h = old (Pia.Mem.Rows.present seps h))
+    ensures Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.same_books (old kids) kids && (forall (h : usize). Pia.Mem.Rows.present kids h = old (Pia.Mem.Rows.present kids h))
+    ensures Pia.Mem.Cells.coupled deg && Pia.Mem.Cells.same_books (old deg) deg && (forall (h : usize). Pia.Mem.Cells.present deg h = old (Pia.Mem.Cells.present deg h))
+    ensures len deg.v = 536870912 && deg.v.[p] = old (deg.v.[p]) + 1 && seps.v.[p * 8 + j + 1] = s && kids.v.[p * 8 + j + 1] = m && kids.v.[p * 8 + j] = old (kids.v.[p * 8 + j])
+    ensures Pia.Mem.BtreeSplit.prefix (old seps.v) (old kids.v) seps.v kids.v p j && Pia.Mem.BtreeSplit.shifted (old seps.v) (old kids.v) seps.v kids.v p j (old (deg.v.[p]))
+    ensures Pia.Mem.BtreeSplit.others (old seps.v) (old kids.v) (old deg.v) seps.v kids.v deg.v p
+    ensures forall (n in 0 .. len deg.v). n = p || deg.v.[n] = old (deg.v.[n])
+  (** Row m's first four elements take row l's last four; only row m changes. *)
+  let half4 : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (l : usize) -> (m : usize) -> unit
+    requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (l / 64) && Pia.Mem.Rows.present g (m / 64)
+    requires l < 536870912 && m < 536870912 && l <> m
+    ensures Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h))
+    ensures forall (t in 0 .. 4). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
+    ensures forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + 8) || g.v.[e] = old (g.v.[e])
+  (** Row m's first four elements take row l's last four; only row m changes. *)
+  let half4_v : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.OptRows.orows t r) -> (l : usize) -> (m : usize) -> unit
+    requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (l / 64) && Pia.Mem.OptRows.present g (m / 64)
+    requires l < 536870912 && m < 536870912 && l <> m
+    ensures Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g && (forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h))
+    ensures forall (t in 0 .. 4). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
+    ensures forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + 8) || g.v.[e] = old (g.v.[e])
+  (** Leaf l keeps its first four keys and values, leaf m takes the last four, and each has four. *)
+  let leaf_keys : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (keys : inout mutable Pia.Mem.Rows.rows k r) -> (vals : inout mutable Pia.Mem.OptRows.orows v r) -> (cnt : inout mutable Pia.Mem.Cells.cells usize r) -> (l : usize) -> (m : usize) -> (spec la : [bool]) -> (spec lb : [bool]) -> unit
+    requires len keys.v = 4294967296 && len vals.v = 4294967296 && len la = 536870912 && len lb = 536870912 && cnt.v.[l] = 8
+    requires la.[l] && la.[m] = false && lb.[m] && (forall (n in 0 .. 536870912). n = m || lb.[n] = la.[n])
+    requires Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.present keys (l / 64) && Pia.Mem.Rows.present keys (m / 64)
+    requires Pia.Mem.OptRows.coupled vals && Pia.Mem.OptRows.present vals (l / 64) && Pia.Mem.OptRows.present vals (m / 64)
+    requires Pia.Mem.Cells.coupled cnt && Pia.Mem.Cells.present cnt (l / 64) && Pia.Mem.Cells.present cnt (m / 64)
+    requires len cnt.v = 536870912 && l < 536870912 && m < 536870912 && l <> m
+    ensures Pia.Mem.Rows.coupled keys && Pia.Mem.Rows.same_books (old keys) keys && (forall (h : usize). Pia.Mem.Rows.present keys h = old (Pia.Mem.Rows.present keys h))
+    ensures Pia.Mem.OptRows.coupled vals && Pia.Mem.OptRows.same_books (old vals) vals && (forall (h : usize). Pia.Mem.OptRows.present vals h = old (Pia.Mem.OptRows.present vals h))
+    ensures Pia.Mem.Cells.coupled cnt && Pia.Mem.Cells.same_books (old cnt) cnt && (forall (h : usize). Pia.Mem.Cells.present cnt h = old (Pia.Mem.Cells.present cnt h))
+    ensures len cnt.v = 536870912 && cnt.v.[l] = 4 && cnt.v.[m] = 4
+    ensures Pia.Mem.BtreeSplit.low4 (old keys.v) keys.v l && Pia.Mem.BtreeSplit.high4 (old keys.v) keys.v l m && Pia.Mem.BtreeSplit.kframe (old keys.v) (old cnt.v) keys.v cnt.v l m
+    ensures Pia.Mem.BtreeNodePair.pairs_all (old keys.v) (old vals.v) (old cnt.v) la keys.v vals.v cnt.v lb && Pia.Mem.BtreeNodePair.pairs_all keys.v vals.v cnt.v lb (old keys.v) (old vals.v) (old cnt.v) la
+  (** l's range ends at s, where m's begins; m takes the rest of l's range and names p as its parent. Only l and m change. *)
+  let leaf_meta : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (lpar : inout mutable Pia.Mem.Cells.cells u32 r) -> (llo : inout mutable Pia.Mem.Cells.cells k r) -> (llop : inout mutable Pia.Mem.Cells.cells bool r) -> (lhi : inout mutable Pia.Mem.Cells.cells k r) -> (lhop : inout mutable Pia.Mem.Cells.cells bool r) -> (l : usize) -> (m : usize) -> (p : usize) -> (s : k) -> unit
+    requires Pia.Mem.Cells.coupled lpar && Pia.Mem.Cells.present lpar (l / 64) && Pia.Mem.Cells.present lpar (m / 64)
+    requires Pia.Mem.Cells.coupled llo && Pia.Mem.Cells.present llo (l / 64) && Pia.Mem.Cells.present llo (m / 64)
+    requires Pia.Mem.Cells.coupled llop && Pia.Mem.Cells.present llop (l / 64) && Pia.Mem.Cells.present llop (m / 64)
+    requires Pia.Mem.Cells.coupled lhi && Pia.Mem.Cells.present lhi (l / 64) && Pia.Mem.Cells.present lhi (m / 64)
+    requires Pia.Mem.Cells.coupled lhop && Pia.Mem.Cells.present lhop (l / 64) && Pia.Mem.Cells.present lhop (m / 64)
+    requires l < 536870912 && m < 536870912 && l <> m && p < 536870912
+    ensures Pia.Mem.Cells.coupled lpar && Pia.Mem.Cells.same_books (old lpar) lpar && (forall (h : usize). Pia.Mem.Cells.present lpar h = old (Pia.Mem.Cells.present lpar h))
+    ensures Pia.Mem.Cells.coupled llo && Pia.Mem.Cells.same_books (old llo) llo && (forall (h : usize). Pia.Mem.Cells.present llo h = old (Pia.Mem.Cells.present llo h))
+    ensures Pia.Mem.Cells.coupled llop && Pia.Mem.Cells.same_books (old llop) llop && (forall (h : usize). Pia.Mem.Cells.present llop h = old (Pia.Mem.Cells.present llop h))
+    ensures Pia.Mem.Cells.coupled lhi && Pia.Mem.Cells.same_books (old lhi) lhi && (forall (h : usize). Pia.Mem.Cells.present lhi h = old (Pia.Mem.Cells.present lhi h))
+    ensures Pia.Mem.Cells.coupled lhop && Pia.Mem.Cells.same_books (old lhop) lhop && (forall (h : usize). Pia.Mem.Cells.present lhop h = old (Pia.Mem.Cells.present lhop h))
+    ensures forall (n in 0 .. 536870912). n = l || n = m || (lpar.v.[n] = old (lpar.v.[n]) && llo.v.[n] = old (llo.v.[n]) && llop.v.[n] = old (llop.v.[n]) && lhi.v.[n] = old (lhi.v.[n]) && lhop.v.[n] = old (lhop.v.[n]))
+    ensures lpar.v.[l] = old (lpar.v.[l]) && llo.v.[l] = old (llo.v.[l]) && llop.v.[l] = old (llop.v.[l]) && lhi.v.[l] = s && lhop.v.[l] = false
+    ensures lpar.v.[m] = p && llo.v.[m] = s && llop.v.[m] = false && lhi.v.[m] = old (lhi.v.[l]) && lhop.v.[m] = old (lhop.v.[l])
+  (** Leaf l, child j of the height-1 node pn and full, gives its last four keys and values to leaf m, just taken from the pool; l's fifth key becomes pn's separator j + 1 and m its child j + 1. The tree holds the same keys. *)
+  let leaf_split : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec ll0 : [bool]) -> (pn : usize) -> (j : usize) -> (l : usize) -> (m : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p00 && Pia.Mem.BtreePools.lkept p00.lf p.lf && (forall (n in 0 .. 536870912). ll0.[n] = p00.lf.llive.v.[n])
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && lbut p ll0 m
+    requires Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll0
+    requires Pia.Mem.Btree.leaves_ok p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll0
+    requires pn < 536870912 && p.nd.ilive.v.[pn] && p.nd.ht.v.[pn] = 1 && p.nd.deg.v.[pn] < 8 && j < p.nd.deg.v.[pn]
+    requires p.nd.kids.v.[pn * 8 + j] = l && l < 536870912 && p.lf.cnt.v.[l] = 8
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
+    ensures Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = Pia.Mem.Btree.has (old p.lf.keys.v) (old p.lf.cnt.v) ll0 z
+    ensures forall (c : usize). Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c = old (Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c)
+    ensures forall (e in 0 .. 536870912). p.nd.ht.v.[e] = old (p.nd.ht.v.[e]) && p.nd.ilo.v.[e] = old (p.nd.ilo.v.[e]) && p.nd.ilop.v.[e] = old (p.nd.ilop.v.[e]) && p.nd.ihi.v.[e] = old (p.nd.ihi.v.[e]) && p.nd.ihop.v.[e] = old (p.nd.ihop.v.[e]) && p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]) && p.lf.llive.v.[e] = old (p.lf.llive.v.[e])
+    ensures p.lf.llive.v.[l] && p.lf.llive.v.[m] && p.lf.cnt.v.[l] = 4 && p.lf.cnt.v.[m] = 4
+    ensures p.lf.llo.v.[l] = old (p.lf.llo.v.[l]) && p.lf.llop.v.[l] = old (p.lf.llop.v.[l]) && p.lf.lhi.v.[l] = old (p.lf.keys.v.[l * 8 + 4]) && p.lf.lhop.v.[l] = false
+    ensures p.lf.llo.v.[m] = old (p.lf.keys.v.[l * 8 + 4]) && p.lf.llop.v.[m] = false && p.lf.lhi.v.[m] = old (p.lf.lhi.v.[l]) && p.lf.lhop.v.[m] = old (p.lf.lhop.v.[l])
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 <= old (Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912) + 1
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** The tree whose root is rt: a leaf with no internal node when lf, else the tallest internal node; both pools route and are in order. *)
+  let spec tree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (lf : bool) -> bool
+    requires Pia.Mem.BtreeNodes.shaped p
+  (** The potential of the inner pool, Pia.Mem.BtreeGrow.pot over its degrees and live flags: what full nodes owe the splits to come. *)
+  let spec pt : (k : type) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> int
+  (** What inserts may still spend of the inner pool's room: three for each node it can take without an allocator, less the potential. An insert spends four at most. *)
+  let spec phi : (k : type) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> int
+  (** The height of the tree at rt: none for a lone leaf, else its root's. *)
+  let spec hgt : (k : type) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (lf : bool) -> int
+  (** A split: one node taken, the potential down three: what inserts may spend is no less. *)
+  let lemma phi_split : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires len p0.nd.deg.v = 536870912 && len p0.nd.ilive.v = 536870912 && len p.nd.deg.v = 536870912 && len p.nd.ilive.v = 536870912
+    requires Pia.Mem.BtreePools.iroom p >= Pia.Mem.BtreePools.iroom p0 - 1 && Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 + 3 <= Pia.Mem.BtreeGrow.pot p0.nd.deg.v p0.nd.ilive.v 536870912
+    ensures phi p >= phi p0
+  (** A new root: one node taken, the potential the same: three spent. *)
+  let lemma phi_root : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires len p0.nd.deg.v = 536870912 && len p0.nd.ilive.v = 536870912 && len p.nd.deg.v = 536870912 && len p.nd.ilive.v = 536870912
+    requires Pia.Mem.BtreePools.iroom p >= Pia.Mem.BtreePools.iroom p0 - 1 && Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = Pia.Mem.BtreeGrow.pot p0.nd.deg.v p0.nd.ilive.v 536870912
+    ensures phi p >= phi p0 - 3
+  (** A leaf split: the potential up one at most. *)
+  let lemma pt_bump : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires len p0.nd.deg.v = 536870912 && len p0.nd.ilive.v = 536870912 && len p.nd.deg.v = 536870912 && len p.nd.ilive.v = 536870912
+    requires Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 <= Pia.Mem.BtreeGrow.pot p0.nd.deg.v p0.nd.ilive.v 536870912 + 1
+    ensures pt p <= pt p0 + 1
+  (** A full live node among the first 2^29 and room to spend: the inner pool can take a node. *)
+  let lemma phi_full : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires len p0.nd.deg.v = 536870912 && len p0.nd.ilive.v = 536870912
+    requires Pia.Mem.BtreeGrow.pot p0.nd.deg.v p0.nd.ilive.v 536870912 >= 4
+    ensures phi p0 >= 1 ==> Pia.Mem.BtreePools.iroom p0 >= 2
+  (** The tallest node stays the tallest when the heights and live flags of live nodes are the same. *)
+  let lemma tall_eq : (hta : [usize]) -> (ila : [bool]) -> (htb : [usize]) -> (ilb : [bool]) -> (c : usize) -> unit
+    requires len ila = len hta && len htb = len hta && len ilb = len hta && c < len hta && ila.[c]
+    requires forall (e in 0 .. len ila). ilb.[e] = ila.[e]
+    requires forall (e in 0 .. len hta). ila.[e] ==> htb.[e] = hta.[e]
+    requires Pia.Mem.BtreeGrow.tall hta ila c
+    ensures Pia.Mem.BtreeGrow.tall htb ilb c
+  (** After c split into c and d, the root stays the tallest. *)
+  let lemma tall_split : (k : type where Pia.Core.Order.Ord k) -> (hta : [usize]) -> (iloa : [k]) -> (ilopa : [bool]) -> (ihia : [k]) -> (ihopa : [bool]) -> (ilva : [bool]) -> (htb : [usize]) -> (ilob : [k]) -> (ilopb : [bool]) -> (ihib : [k]) -> (ihopb : [bool]) -> (ilvb : [bool]) -> (c : usize) -> (d : usize) -> (root : usize) -> unit
+    requires len iloa = len hta && len ilopa = len hta && len ihia = len hta && len ihopa = len hta && len ilva = len hta
+    requires len htb = len hta && len ilob = len hta && len ilopb = len hta && len ihib = len hta && len ihopb = len hta && len ilvb = len hta
+    requires Pia.Mem.BtreeGrow.scal hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d
+    requires c < len hta && d < len hta && root < len hta && root <> c && root <> d && c <> d
+    requires ilva.[c] && ilvb.[c] && ilvb.[d] && htb.[c] = hta.[c] && htb.[d] = hta.[c] && hta.[c] < hta.[root]
+    requires Pia.Mem.BtreeGrow.tall hta ilva root
+    ensures Pia.Mem.BtreeGrow.tall htb ilvb root
+    ensures htb.[root] = hta.[root] && ilvb.[root] = ilva.[root] && ilopb.[root] = ilopa.[root] && ihopb.[root] = ihopa.[root]
+  (** After taking an inner node (or failing to): the tree from p0 is valid over p's stores with il, p0's live flags, and holds the same keys. *)
+  let lemma nf_kept : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (il : [bool]) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p0 && Pia.Mem.BtreeNodes.leaves_fine p0
+    requires Pia.Mem.BtreePools.nkept p0.nd p.nd && Pia.Mem.BtreePools.lsame p0.lf p.lf
+    requires len il = 536870912 && (forall (e in 0 .. len il). il.[e] = p0.nd.ilive.v.[e])
+    ensures Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v
+    ensures Pia.Mem.BtreeNodes.leaves_fine p && (forall (z : k). Pia.Mem.BtreeNodes.holds p z = Pia.Mem.BtreeNodes.holds p0 z)
+    ensures forall (e in 0 .. 536870912). il.[e] ==> p.nd.deg.v.[e] = p0.nd.deg.v.[e] && p.nd.ht.v.[e] = p0.nd.ht.v.[e] && p.nd.ilo.v.[e] = p0.nd.ilo.v.[e] && p.nd.ilop.v.[e] = p0.nd.ilop.v.[e] && p.nd.ihi.v.[e] = p0.nd.ihi.v.[e] && p.nd.ihop.v.[e] = p0.nd.ihop.v.[e]
+    ensures forall (e in 0 .. 4294967296). il.[e / 8] ==> p.nd.kids.v.[e] = p0.nd.kids.v.[e] && p.nd.seps.v.[e] = p0.nd.seps.v.[e]
+  (** After taking a leaf (or failing to): the tree from p0 is valid over p's stores with ll, p0's leaf live flags, and holds the same keys. *)
+  let lemma lf_kept : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (ll : [bool]) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p0 && Pia.Mem.BtreeNodes.leaves_fine p0
+    requires Pia.Mem.BtreePools.lkept p0.lf p.lf && Pia.Mem.BtreePools.nsame p0.nd p.nd
+    requires len ll = 536870912 && (forall (e in 0 .. len ll). ll.[e] = p0.lf.llive.v.[e])
+    ensures Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll
+    ensures Pia.Mem.Btree.leaves_ok p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll
+    ensures forall (z : k). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v ll z = Pia.Mem.BtreeNodes.holds p0 z
+    ensures forall (e in 0 .. 536870912). p.nd.ilive.v.[e] = p0.nd.ilive.v.[e] && p.nd.deg.v.[e] = p0.nd.deg.v.[e] && p.nd.ht.v.[e] = p0.nd.ht.v.[e] && p.nd.ilop.v.[e] = p0.nd.ilop.v.[e] && p.nd.ihop.v.[e] = p0.nd.ihop.v.[e]
+    ensures forall (e in 0 .. 536870912). ll.[e] ==> p.lf.cnt.v.[e] = p0.lf.cnt.v.[e] && p.lf.llo.v.[e] = p0.lf.llo.v.[e] && p.lf.llop.v.[e] = p0.lf.llop.v.[e] && p.lf.lhi.v.[e] = p0.lf.lhi.v.[e] && p.lf.lhop.v.[e] = p0.lf.lhop.v.[e]
+    ensures forall (e in 0 .. 4294967296). ll.[e / 8] ==> p.lf.keys.v.[e] = p0.lf.keys.v.[e]
+    ensures forall (e in 0 .. 4294967296). p.nd.kids.v.[e] = p0.nd.kids.v.[e]
+  (** The root leaf l gets rt, just taken from the pool, above it as the root of a tree of height 1. *)
+  let leaf_root : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (l : usize) -> (rt : usize) -> unit
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.but p il0 rt && Pia.Mem.BtreeGrow.bare il0
+    requires Pia.Mem.BtreeNodes.leaves_fine p && l < 536870912 && p.lf.llive.v.[l] && p.lf.llop.v.[l] && p.lf.lhop.v.[l]
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p && Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v rt
+    ensures p.nd.ilive.v.[rt] && p.nd.ht.v.[rt] = 1 && p.nd.ilop.v.[rt] && p.nd.ihop.v.[rt] && p.nd.deg.v.[rt] = 1
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = 0
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** The index of internal node n's child whose range holds x, when n's does. *)
+  let pick : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (n : usize) -> (x : k) -> usize
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
+    requires n < 536870912 && p.nd.ilive.v.[n] && Pia.Mem.BtreeNodes.routes_at p n && Pia.Mem.BtreeNodes.inner_in p n x
+    ensures result < p.nd.deg.v.[n] && p.nd.deg.v.[n] <= 8
+    ensures p.nd.ht.v.[n] = 1 ==> (let m : usize = p.nd.kids.v.[n * 8 + result] in m < 536870912 && p.lf.llive.v.[m] && Pia.Mem.BtreeNodes.leaf_in p m x)
+    ensures p.nd.ht.v.[n] <> 1 ==> (let m : usize = p.nd.kids.v.[n * 8 + result] in m < 536870912 && p.nd.ilive.v.[m] && p.nd.ht.v.[m] + 1 = p.nd.ht.v.[n] && Pia.Mem.BtreeNodes.inner_in p m x)
+  (** From live internal node n, whose range holds x, down to the internal node one high whose range holds x: the parent of the leaf that does. *)
+  let base : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (n : usize) -> (x : k) -> usize
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p
+    requires n < 536870912 && p.nd.ilive.v.[n] && Pia.Mem.BtreeNodes.inner_in p n x
+    ensures result < 536870912 && p.nd.ilive.v.[result] && p.nd.ht.v.[result] = 1 && Pia.Mem.BtreeNodes.inner_in p result x
+  (** Slot i of row n. *)
+  let lemma slot8 : (n : usize) -> (i : usize) -> unit
+    requires n < 536870912 && i < 8
+    ensures (n * 8 + i) / 8 = n && (n * 8 + i) % 8 = i && n * 8 + i < 4294967296
+  (** x's place in leaf l: the index of its key, or l's count when the tree has no x. *)
+  let leaf_find : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (x : k) -> usize
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.leaves_fine p
+    requires l < 536870912 && p.lf.llive.v.[l] && Pia.Mem.BtreeNodes.leaf_in p l x
+    ensures result <= p.lf.cnt.v.[l] && p.lf.cnt.v.[l] <= 8
+    ensures result < p.lf.cnt.v.[l] ==> Pia.Mem.Map.equiv p.lf.keys.v.[l * 8 + result] x
+    ensures result = p.lf.cnt.v.[l] ==> Pia.Mem.BtreeNodes.holds p x = false
+  (** After a key went into a leaf: still routed, and the keys are p0's and x. *)
+  let lemma put_kept : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (x : k) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p
+    requires Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p0.lf.keys.v p0.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v
+    requires forall (e in 0 .. len p.lf.llive.v). p.lf.llive.v.[e] = p0.lf.llive.v.[e]
+    requires forall (z : k). Pia.Mem.Btree.has p0.lf.keys.v p0.lf.cnt.v p.lf.llive.v z ==> Pia.Mem.BtreeNodes.holds p z
+    requires forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> Pia.Mem.Btree.has p0.lf.keys.v p0.lf.cnt.v p.lf.llive.v z || Pia.Mem.Map.equiv x z
+    ensures Pia.Mem.BtreeNodes.routed p
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p0 z ==> Pia.Mem.BtreeNodes.holds p z
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> Pia.Mem.BtreeNodes.holds p0 z || Pia.Mem.Map.equiv x z
+  (** Gives slot i of live leaf l the value y; nothing else changes. *)
+  let leaf_set : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (@keeps p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (i : usize) -> (y : v) -> unit
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && l < 536870912 && p.lf.llive.v.[l] && i < 8
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
+    ensures Pia.Mem.BtreePools.nsame (old p.nd) p.nd && Pia.Mem.BtreeNodes.lmeta (old p.lf) p.lf
+    ensures p.lf.keys.v.[l * 8 + i] = old (p.lf.keys.v.[l * 8 + i]) && p.lf.cnt.v.[l] = old (p.lf.cnt.v.[l]) && p.lf.llive.v.[l]
+    ensures p.lf.vals.v.[l * 8 + i] = y
+    ensures Pia.Mem.BtreeNodes.routed p = old (Pia.Mem.BtreeNodes.routed p) && Pia.Mem.BtreeNodes.leaves_fine p = old (Pia.Mem.BtreeNodes.leaves_fine p)
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures Pia.Mem.BtreeNodePair.kv_but (old p) p (p.lf.keys.v.[l * 8 + i])
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** Puts x with value y into leaf l, which has room and whose range holds x, or gives x the value y when the tree has it and over; true when x is new. *)
+  let leaf_add : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (x : k) -> (y : v) -> (over : bool) -> (bool, usize)
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    requires l < 536870912 && p.lf.llive.v.[l] && p.lf.cnt.v.[l] < 8 && Pia.Mem.BtreeNodes.leaf_in p l x
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    ensures Pia.Mem.BtreePools.nsame (old p.nd) p.nd && Pia.Mem.BtreeNodes.lmeta (old p.lf) p.lf
+    ensures Pia.Mem.BtreeNodes.holds p x && ((result.0 || over) ==> Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x y)
+    ensures result.0 = (old (Pia.Mem.BtreeNodes.holds p x) = false)
+    ensures forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) ==> Pia.Mem.BtreeNodes.holds p z
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z) || Pia.Mem.Map.equiv x z
+    ensures Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v result.1 x
+    ensures Pia.Mem.BtreeNodePair.kv_but (old p) p x
+    ensures result.0 || over || Pia.Mem.BtreeNodePair.kv (old p) p
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** After an inner split: the same keys. *)
+  let lemma split_holds : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.lnopar p0.lf p.lf
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = Pia.Mem.BtreeNodes.holds p0 z
+  (** Leaf stores the same: the leaves stay fine and hold the same keys. *)
+  let lemma same_leaves : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.leaves_fine p0 && Pia.Mem.BtreePools.lsame p0.lf p.lf
+    ensures Pia.Mem.BtreeNodes.leaves_fine p && (forall (z : k). Pia.Mem.BtreeNodes.holds p z = Pia.Mem.BtreeNodes.holds p0 z)
+    ensures forall (e in 0 .. 536870912). p.lf.llive.v.[e] = p0.lf.llive.v.[e] && p.lf.llop.v.[e] = p0.lf.llop.v.[e] && p.lf.lhop.v.[e] = p0.lf.lhop.v.[e]
+  (** Inner nodes and leaf bounds the same, still routed with fine leaves: the same tree. *)
+  let lemma tree_kept : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (lf : bool) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && tree p0 rt lf
+    requires Pia.Mem.BtreePools.nsame p0.nd p.nd && Pia.Mem.BtreeNodes.lmeta p0.lf p.lf && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    ensures tree p rt lf
+  (** inner_split, with the tree at rt kept: the root stays the tallest and the keys the same. *)
+  let split_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (c : usize) -> (d : usize) -> unit
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.but p il0 d && Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v && Pia.Mem.BtreeNodes.leaves_fine p
+    requires at < 536870912 && il0.[at] && 1 < p.nd.ht.v.[at] && p.nd.deg.v.[at] < 8 && j < p.nd.deg.v.[at]
+    requires p.nd.kids.v.[at * 8 + j] = c && c < 536870912 && il0.[c] && p.nd.deg.v.[c] = 8
+    requires rt < 536870912 && il0.[rt] && p.nd.ilop.v.[rt] && p.nd.ihop.v.[rt] && Pia.Mem.BtreeGrow.tall p.nd.ht.v il0 rt && p.nd.ht.v.[c] < p.nd.ht.v.[rt]
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures p.nd.ilive.v.[c] && p.nd.ilive.v.[d] && p.nd.deg.v.[c] = 4 && p.nd.deg.v.[d] = 4 && p.nd.ht.v.[c] = old (p.nd.ht.v.[c]) && p.nd.ht.v.[d] = old (p.nd.ht.v.[c])
+    ensures p.nd.ilo.v.[c] = old (p.nd.ilo.v.[c]) && p.nd.ilop.v.[c] = old (p.nd.ilop.v.[c]) && p.nd.ihi.v.[c] = old (p.nd.seps.v.[c * 8 + 4]) && p.nd.ihop.v.[c] = false
+    ensures p.nd.ilo.v.[d] = old (p.nd.seps.v.[c * 8 + 4]) && p.nd.ilop.v.[d] = false && p.nd.ihi.v.[d] = old (p.nd.ihi.v.[c]) && p.nd.ihop.v.[d] = old (p.nd.ihop.v.[c])
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures il0.[c] ==> Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 + 3 <= Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
+    ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** grow_root, with the leaves kept fine and the keys the same. *)
+  let grow_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (c : usize) -> (rt : usize) -> unit
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.but p il0 rt && Pia.Mem.BtreeNodes.leaves_fine p
+    requires c < 536870912 && rt <> c && il0.[c] && p.nd.ilop.v.[c] && p.nd.ihop.v.[c] && 1 <= p.nd.ht.v.[c] && p.nd.ht.v.[c] < 4294967295
+    requires Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v
+    requires Pia.Mem.BtreeGrow.tall p.nd.ht.v il0 c
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false && p.nd.deg.v.[rt] = 1
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[c]) + 1 && p.nd.kids.v.[rt * 8] = c && p.nd.deg.v.[c] = old (p.nd.deg.v.[c]) && p.nd.ht.v.[c] = old (p.nd.ht.v.[c])
+    ensures p.nd.ilive.v.[c] && p.nd.ilop.v.[c] = old (p.nd.ilop.v.[c]) && p.nd.ihop.v.[c] = old (p.nd.ihop.v.[c])
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** leaf_add, with the tree at rt kept. *)
+  let tree_add : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (spec lf : bool) -> (l : usize) -> (x : k) -> (y : v) -> (over : bool) -> (bool, usize)
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lf
+    requires l < 536870912 && p.lf.llive.v.[l] && p.lf.cnt.v.[l] < 8 && Pia.Mem.BtreeNodes.leaf_in p l x
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lf
+    ensures Pia.Mem.BtreeNodes.holds p x && ((result.0 || over) ==> Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x y)
+    ensures result.0 = (old (Pia.Mem.BtreeNodes.holds p x) = false)
+    ensures forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) ==> Pia.Mem.BtreeNodes.holds p z
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z) || Pia.Mem.Map.equiv x z
+    ensures Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v result.1 x
+    ensures Pia.Mem.BtreeNodePair.kv_but p00 p x
+    ensures result.0 || over || Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
+    ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = old (Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912)
+    ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** Node at, which has room, has its full child c at j split, with the new half taken from the pool; the result is the half whose range holds x. On Err the tree is the same. *)
+  let inner_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    requires at < 536870912 && p.nd.ilive.v.[at] && 1 < p.nd.ht.v.[at] && p.nd.deg.v.[at] < 8 && j < p.nd.deg.v.[at]
+    requires (let c : usize = p.nd.kids.v.[at * 8 + j] in c < 536870912 && p.nd.ilive.v.[c] && p.nd.deg.v.[c] = 8 && p.nd.ht.v.[c] + 1 = p.nd.ht.v.[at] && Pia.Mem.BtreeNodes.inner_in p c x)
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (match result with | Ok n -> n < 536870912 && p.nd.ilive.v.[n] && p.nd.deg.v.[n] < 8 && p.nd.ht.v.[n] + 1 = old (p.nd.ht.v.[at]) && Pia.Mem.BtreeNodes.inner_in p n x | Err _ -> true)
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
+    ensures (match result with | Ok _ -> phi p >= phi (old p) | Err _ -> true)
+    ensures phi (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** Node at, of height 1 with room, has its full leaf l at j split, with the new leaf taken from the pool; the result is the leaf whose range holds x. On Err the tree is the same. *)
+  let leaf_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    requires at < 536870912 && p.nd.ilive.v.[at] && p.nd.ht.v.[at] = 1 && p.nd.deg.v.[at] < 8 && j < p.nd.deg.v.[at]
+    requires (let l : usize = p.nd.kids.v.[at * 8 + j] in l < 536870912 && p.lf.llive.v.[l] && p.lf.cnt.v.[l] = 8 && Pia.Mem.BtreeNodes.leaf_in p l x)
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (match result with | Ok n -> n < 536870912 && p.lf.llive.v.[n] && p.lf.cnt.v.[n] < 8 && Pia.Mem.BtreeNodes.leaf_in p n x | Err _ -> true)
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p) && p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
+    ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && pt p <= pt (old p) + 1 | Err _ -> true)
+    ensures Pia.Mem.BtreePools.lroom (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** Node at, of height 1 with room, gives the leaf at j whose range holds x, split first when full. On Err the tree is the same. *)
+  let leaf_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    requires at < 536870912 && p.nd.ilive.v.[at] && p.nd.ht.v.[at] = 1 && p.nd.deg.v.[at] < 8 && j < p.nd.deg.v.[at]
+    requires (let l : usize = p.nd.kids.v.[at * 8 + j] in l < 536870912 && p.lf.llive.v.[l] && Pia.Mem.BtreeNodes.leaf_in p l x)
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (match result with | Ok n -> n < 536870912 && p.lf.llive.v.[n] && p.lf.cnt.v.[n] < 8 && Pia.Mem.BtreeNodes.leaf_in p n x | Err _ -> true)
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p) && p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
+    ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && pt p <= pt (old p) + 1 | Err _ -> true)
+    ensures Pia.Mem.BtreePools.lroom (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** The root leaf rt gets a node taken from the pool above it: the result is the root of a tree of height 1. On Err the tree is the same. *)
+  let root_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt true
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (match result with | Ok n -> tree p n false && p.nd.deg.v.[n] < 8 | Err _ -> tree p rt true)
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p)
+    ensures (match result with | Ok n -> phi p >= phi (old p) - 3 && p.nd.ht.v.[n] = 1 | Err _ -> true)
+    ensures phi (old p) >= 3 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** Where the descent for x starts: the root, or when the root is full, the half of it that holds x after a new root went above it. On Err the tree is valid. *)
+  let top : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : inout mutable usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (match result with | Ok n -> n < 536870912 && p.nd.ilive.v.[n] && p.nd.deg.v.[n] < 8 && 1 <= p.nd.ht.v.[n] && Pia.Mem.BtreeNodes.inner_in p n x | Err _ -> true)
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p)
+    ensures (match result with | Ok _ -> phi p >= phi (old p) - (if old (p.nd.deg.v.[rt]) < 8 then 0 else 3) && p.nd.ht.v.[rt] <= old (p.nd.ht.v.[rt]) + (if old (p.nd.deg.v.[rt]) < 8 then 0 else 1) | Err _ -> true)
+    ensures phi (old p) >= 4 && old (p.nd.ht.v.[rt]) < 4294967295 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** From node at, which has room and whose range holds x, down to the leaf for x, splitting every full node on the way; the leaf has room. On Err the tree is the same. *)
+  let descend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    requires at < 536870912 && p.nd.ilive.v.[at] && p.nd.deg.v.[at] < 8 && 1 <= p.nd.ht.v.[at] && Pia.Mem.BtreeNodes.inner_in p at x
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt false
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (match result with | Ok l -> l < 536870912 && p.lf.llive.v.[l] && p.lf.cnt.v.[l] < 8 && Pia.Mem.BtreeNodes.leaf_in p l x | Err _ -> true)
+    ensures Pia.Mem.BtreeNodePair.kv p00 p
+    ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && phi p >= phi (old p) - 1 | Err _ -> true)
+    ensures phi (old p) >= 1 && Pia.Mem.BtreePools.lroom (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** Puts x with value y into the tree at rt (a leaf when lfy), or gives x the value y when the tree has it and over: true when x is new, and the slot of x. A split takes its node from the pool; when a pool or the height runs out, Err, and the tree holds the same keys. *)
+  let pool_insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rt : inout mutable usize) -> (lfy : inout mutable bool) -> (x : k) -> (y : v) -> (over : bool) -> result (bool, usize) Pia.Mem.Alloc.oom
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
+    ensures (match result with | Ok a -> Pia.Mem.BtreeNodes.holds p x && ((a.0 || over) ==> Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x y) && a.0 = (old (Pia.Mem.BtreeNodes.holds p x) = false) && Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v a.1 x | Err _ -> true)
+    ensures (match result with | Ok _ -> (forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) ==> Pia.Mem.BtreeNodes.holds p z) && (forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> old (Pia.Mem.BtreeNodes.holds p z) || Pia.Mem.Map.equiv x z) | Err _ -> forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z))
+    ensures (match result with | Ok a -> Pia.Mem.BtreeNodePair.kv_but (old p) p x && (a.0 || over || Pia.Mem.BtreeNodePair.kv (old p) p) | Err _ -> Pia.Mem.BtreeNodePair.kv (old p) p)
+    ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && phi p >= phi (old p) - 4 && hgt p rt lfy <= old (hgt p rt lfy) + 1 | Err _ -> true)
+    ensures Pia.Mem.BtreePools.lroom (old p) >= 1 && phi (old p) >= 4 && old (hgt p rt lfy) < 4294967294 ==> (match result with | Ok _ -> true | Err _ -> false)
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+end
+
+(* The leaves are ok in pool b when they were in pool a, the same leaves
+   are live, and each live leaf has the same keys, count and range. *)
+let lemma leaves_kept (k : type where Pia.Core.Order.Ord k) (ka : [k]) (ca : [usize]) (lpa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (lva : [bool]) (kb : [k]) (cb : [usize]) (lpb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (lvb : [bool]) : unit
+= Pia.Mem.Btree.disjoint_of ka ca lpa loa lopa hia hopa lva;
+  (with Pia.Mem.Btree.disjoint in assert (Pia.Mem.Btree.disjoint lob lopb hib hopb lvb));
+  for n in 0 .. len ca
+    invariant forall (e in 0 .. n). lvb.[e] = false || Pia.Mem.Btree.leaf_ok kb cb lob lopb hib hopb e
+  do
+    if lva.[n] then (
+      Pia.Mem.Btree.leaf_of ka ca lpa loa lopa hia hopa lva n;
+      for i in 0 .. 8
+        invariant forall (t in 0 .. i). kb.[n * 8 + t] = ka.[n * 8 + t]
+      do
+        assert ((n * 8 + i) / 8 = n)
+      done;
+      Pia.Mem.BtreeSplit.leaf_same ka ca loa lopa hia hopa kb cb lob lopb hib hopb n)
+    else ()
+  done;
+  Pia.Mem.Btree.leaves_by kb cb lpb lob lopb hib hopb lvb
+
+(* The tree holds the same keys in pool b as in pool a. *)
+let lemma has_kept (k : type where Pia.Core.Order.Ord k) (ka : [k]) (ca : [usize]) (lva : [bool]) (kb : [k]) (cb : [usize]) (lvb : [bool]) : unit
+  with Pia.Mem.Btree.has
+= ()
+
+(* Child j of n is ok when its leaf side changed only at leaves not live. *)
+let lemma kid_lkept (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (ka : [k]) (ca : [usize]) (lpa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (lva : [bool]) (kb : [k]) (cb : [usize]) (lpb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (lvb : [bool]) (n : usize) (j : usize) : unit
+  with Pia.Mem.Btree.kid_ok
+= let m : usize = kids.[n * 8 + j] in
+  if m < len ca then (
+    assert (lvb.[m] = lva.[m]);
+    if lva.[m] then assert (lpb.[m] = lpa.[m] && lob.[m] = loa.[m] && lopb.[m] = lopa.[m] && hib.[m] = hia.[m] && hopb.[m] = hopa.[m]) else ())
+  else ()
+
+(* Node n routes when its leaf side changed only at leaves not live. *)
+let lemma route_lkept (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (ka : [k]) (ca : [usize]) (lpa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (lva : [bool]) (kb : [k]) (cb : [usize]) (lpb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (lvb : [bool]) (n : usize) : unit
+= dist_b seps kids deg ht ipar ilo ilop ihi ihop ilive seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva n;
+  assert (forall (i in 0 .. deg.[n]). forall (j in 0 .. deg.[n]). i = j || kids.[n * 8 + i] <> kids.[n * 8 + j]);
+  Pia.Mem.Btree.route_deg seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva n;
+  for j in 0 .. deg.[n]
+    invariant forall (e in 0 .. j). Pia.Mem.Btree.kid_ok seps kids deg ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb n e
+  do
+    Pia.Mem.Btree.route_kid seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva n j;
+    kid_lkept seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva kb cb lpb lob lopb hib hopb lvb n j
+  done;
+  Pia.Mem.Btree.routes_by seps kids deg ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb n
+
+(* The internal nodes route when their leaf side changed only at leaves
+   not live. *)
+let lemma inner_lkept (k : type where Pia.Core.Order.Ord k) (seps : [k]) (kids : [u32]) (deg : [usize]) (ht : [usize]) (ipar : [u32]) (ilo : [k]) (ilop : [bool]) (ihi : [k]) (ihop : [bool]) (ilive : [bool]) (ka : [k]) (ca : [usize]) (lpa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (lva : [bool]) (kb : [k]) (cb : [usize]) (lpb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (lvb : [bool]) : unit
+  with Pia.Mem.Btree.inner_ok
+= for n in 0 .. len deg
+    invariant forall (e in 0 .. n). ilive.[e] = false || Pia.Mem.Btree.routes seps kids deg ht ipar ilo ilop ihi ihop ilive kb cb lpb lob lopb hib hopb lvb e
+  do
+    if ilive.[n] then route_lkept seps kids deg ht ipar ilo ilop ihi ihop ilive ka ca lpa loa lopa hia hopa lva kb cb lpb lob lopb hib hopb lvb n else ()
+  done
+
+(* Child j of the live node n is ok when the internal side changed only
+   at nodes not live. *)
+let lemma kid_nkept (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]) (da : [usize]) (hta : [usize]) (ipa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (ila : [bool]) (sb : [k]) (kidb : [u32]) (db : [usize]) (htb : [usize]) (ipb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (ilb : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (n : usize) (j : usize) : unit
+  with Pia.Mem.Btree.kid_ok
+= nagree_at da db hta htb ipa ipb loa lob lopa lopb hia hib hopa hopb ila ilb n;
+  assert (kidb.[n * 8 + j] = kida.[n * 8 + j] && sb.[n * 8 + j] = sa.[n * 8 + j]);
+  (if j + 1 < 8 then assert (sb.[n * 8 + j + 1] = sa.[n * 8 + j + 1]) else ());
+  let m : usize = kida.[n * 8 + j] in
+  if m < len da then nagree_at da db hta htb ipa ipb loa lob lopa lopb hia hib hopa hopb ila ilb m else ()
+
+(* The same internal nodes are live in a and b, and each live one has the
+   same degree, height, parent and range. Opaque. *)
+let spec nagree (k : type) (da : [usize]) (db : [usize]) (hta : [usize]) (htb : [usize]) (ipa : [u32]) (ipb : [u32]) (loa : [k]) (lob : [k]) (lopa : [bool]) (lopb : [bool]) (hia : [k]) (hib : [k]) (hopa : [bool]) (hopb : [bool]) (ila : [bool]) (ilb : [bool]) : bool @opaque =
+  len db = len da && len hta = len da && len htb = len da && len ipa = len da && len ipb = len da && len loa = len da && len lob = len da && len lopa = len da && len lopb = len da && len hia = len da && len hib = len da && len hopa = len da && len hopb = len da && len ila = len da && len ilb = len da
+  && (forall (e in 0 .. len ila). ilb.[e] = ila.[e])
+  && (forall (e in 0 .. len da). ila.[e] ==> db.[e] = da.[e] && htb.[e] = hta.[e] && ipb.[e] = ipa.[e] && lob.[e] = loa.[e] && lopb.[e] = lopa.[e] && hib.[e] = hia.[e] && hopb.[e] = hopa.[e])
+
+(* nagree, from what it says. *)
+let lemma nagree_mk (k : type) (da : [usize]) (db : [usize]) (hta : [usize]) (htb : [usize]) (ipa : [u32]) (ipb : [u32]) (loa : [k]) (lob : [k]) (lopa : [bool]) (lopb : [bool]) (hia : [k]) (hib : [k]) (hopa : [bool]) (hopb : [bool]) (ila : [bool]) (ilb : [bool]) : unit
+  with nagree
+= ()
+
+(* What nagree says at node e. *)
+let lemma nagree_at (k : type) (da : [usize]) (db : [usize]) (hta : [usize]) (htb : [usize]) (ipa : [u32]) (ipb : [u32]) (loa : [k]) (lob : [k]) (lopa : [bool]) (lopb : [bool]) (hia : [k]) (hib : [k]) (hopa : [bool]) (hopb : [bool]) (ila : [bool]) (ilb : [bool]) (e : usize) : unit
+  with nagree
+= ()
+
+(* Element i of row n is in row n. *)
+let lemma row8 (n : usize) (i : usize) : unit
+= ()
+
+(* Row n of the live node n is the same in b as in a. *)
+let lemma rows_eq (k : type) (sa : [k]) (kida : [u32]) (sb : [k]) (kidb : [u32]) (ila : [bool]) (n : usize) : unit
+= for i in 0 .. 8
+    invariant forall (e in n * 8 .. n * 8 + i). sb.[e] = sa.[e] && kidb.[e] = kida.[e]
+  do
+    row8 n i
+  done
+
+(* The live node n routes when the internal side changed only at nodes
+   not live. *)
+let lemma route_nkept (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]) (da : [usize]) (hta : [usize]) (ipa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (ila : [bool]) (sb : [k]) (kidb : [u32]) (db : [usize]) (htb : [usize]) (ipb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (ilb : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (n : usize) : unit
+= nagree_at da db hta htb ipa ipb loa lob lopa lopb hia hib hopa hopb ila ilb n;
+  dist_b sa kida da hta ipa loa lopa hia hopa ila sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive n;
+  assert (forall (i in 0 .. db.[n]). forall (j in 0 .. db.[n]). i = j || kidb.[n * 8 + i] <> kidb.[n * 8 + j]);
+  Pia.Mem.Btree.route_deg sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive n;
+  let f = da.[n] in
+  Pia.Mem.Map.copied sa.[n * 8 + 1 .. n * 8 + f] sb.[n * 8 + 1 .. n * 8 + f] (f - 1);
+  Pia.Mem.BtreeNodes.sorted_to sb (n * 8 + 1) (n * 8 + f) (n * 8 + db.[n]);
+  for j in 0 .. f
+    invariant forall (e in 0 .. j). Pia.Mem.Btree.kid_ok sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive n e
+  do
+    Pia.Mem.Btree.route_kid sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive n j;
+    kid_nkept sa kida da hta ipa loa lopa hia hopa ila sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive n j
+  done;
+  Pia.Mem.Btree.routes_by sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive n
+
+(* Node n's children are different nodes in b. *)
+let lemma dist_b (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]) (da : [usize]) (hta : [usize]) (ipa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (ila : [bool]) (sb : [k]) (kidb : [u32]) (db : [usize]) (htb : [usize]) (ipb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (ilb : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (n : usize) : unit
+= Pia.Mem.Btree.route_deg sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive n;
+  let f = da.[n] in
+  for i in 0 .. f
+    invariant forall (e in 0 .. i). forall (y in 0 .. f). e = y || kidb.[n * 8 + e] <> kidb.[n * 8 + y]
+  do
+    for y in 0 .. f
+      invariant forall (z in 0 .. y). i = z || kidb.[n * 8 + i] <> kidb.[n * 8 + z]
+    do
+      if i <> y then Pia.Mem.Btree.route_distinct sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive n i y else ()
+    done
+  done
+
+(* The internal nodes route when the internal side changed only at nodes
+   not live. *)
+let lemma inner_nkept (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]) (da : [usize]) (hta : [usize]) (ipa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (ila : [bool]) (sb : [k]) (kidb : [u32]) (db : [usize]) (htb : [usize]) (ipb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (ilb : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) : unit
+  with Pia.Mem.Btree.inner_ok, Pia.Mem.Btree.levels
+= nagree_mk da db hta htb ipa ipb loa lob lopa lopb hia hib hopa hopb ila ilb;
+  for n in 0 .. len da
+    invariant forall (e in 0 .. n). ilb.[e] = false || Pia.Mem.Btree.routes sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive e
+  do
+    if ila.[n] then (rows_eq sa kida sb kidb ila n; route_nkept sa kida da hta ipa loa lopa hia hopa ila sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive n) else ()
+  done
+
+(* The leaf pool's live flags, with leaf m clear: the tree's flags before
+   m was taken from the pool. *)
+let spec lbut (k : type) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (ll0 : [bool]) (m : usize) : bool =
+  len ll0 = 536870912 && len p.lf.llive.v = 536870912 && m < 536870912 && ll0.[m] = false && p.lf.llive.v.[m]
+  && (forall (e in 0 .. len ll0). e = m || ll0.[e] = p.lf.llive.v.[e])
+
+(* Separator s and child m go in at j + 1 of node p; only p's slots
+   change. *)
+let put_lsep (k : type where Pia.Core.Order.Ord k) (r : region) (seps : inout mutable Pia.Mem.Rows.rows k r) (kids : inout mutable Pia.Mem.Rows.rows u32 r) (deg : inout mutable Pia.Mem.Cells.cells usize r) (p : usize) (j : usize) (s : k) (m : usize) : unit
+= let d = Pia.Mem.BtreeNodes.ck deg p in
+  Pia.Mem.Rows.shift_up_row seps p (j + 1) d;
+  Pia.Mem.BtreeNodeGrow.to_range (old seps.v) seps.v p;
+  Pia.Mem.BtreeNodes.wk seps p (j + 1) s;
+  Pia.Mem.Rows.shift_up_row kids p (j + 1) d;
+  Pia.Mem.BtreeNodeGrow.to_range (old kids.v) kids.v p;
+  let mu : u32 = m in
+  Pia.Mem.BtreeNodes.wk kids p (j + 1) mu;
+  Pia.Mem.Cells.put deg p (d + 1);
+  Pia.Mem.BtreeGrow.prefix_by (old seps.v) (old kids.v) seps.v kids.v p j;
+  Pia.Mem.BtreeGrow.shifted_by (old seps.v) (old kids.v) seps.v kids.v p j d;
+  Pia.Mem.BtreeInsert.others_by (old seps.v) (old kids.v) (old deg.v) seps.v kids.v deg.v p
+
+(* Row m's first four elements take row l's last four. *)
+let half4 (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (l : usize) (m : usize) : unit
+= for i in 0 .. 4
+    invariant Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h))
+    invariant forall (t in 0 .. i). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
+    invariant forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + i) || g.v.[e] = old (g.v.[e])
+  do
+    let x = Pia.Mem.BtreeNodes.rk g l (4 + i) in
+    Pia.Mem.BtreeNodes.wk g m i x
+  done
+
+(* Row m's first four elements take row l's last four. *)
+let half4_v (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (l : usize) (m : usize) : unit
+= for i in 0 .. 4
+    invariant Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g && (forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h))
+    invariant forall (t in 0 .. i). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
+    invariant forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + i) || g.v.[e] = old (g.v.[e])
+  do
+    Pia.Mem.BtreeNodes.cv g m i l (4 + i)
+  done
+
+(* Leaf l keeps its first four keys and values, leaf m takes the last
+   four. *)
+let leaf_keys (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (keys : inout mutable Pia.Mem.Rows.rows k r) (vals : inout mutable Pia.Mem.OptRows.orows v r) (cnt : inout mutable Pia.Mem.Cells.cells usize r) (l : usize) (m : usize) (spec la : [bool]) (spec lb : [bool]) : unit
+= half4 keys l m;
+  half4_v vals l m;
+  Pia.Mem.Cells.put cnt l 4;
+  Pia.Mem.Cells.put cnt m 4;
+  Pia.Mem.BtreeSplit.low4_by (old keys.v) keys.v l;
+  Pia.Mem.BtreeSplit.high4_by (old keys.v) keys.v l m;
+  Pia.Mem.BtreeInsert.kframe_by (old keys.v) (old cnt.v) keys.v cnt.v l m;
+  Pia.Mem.BtreeNodePair.half_idx (old keys.v) keys.v l m;
+  Pia.Mem.BtreeNodePair.half_idx (old vals.v) vals.v l m;
+  Pia.Mem.BtreeNodePair.all_split (old keys.v) (old vals.v) (old cnt.v) la keys.v vals.v cnt.v lb l m
+
+(* l's range ends at s, where m's begins; m takes the rest of l's range
+   and names p as its parent. *)
+let leaf_meta (k : type where Pia.Core.Order.Ord k) (r : region) (lpar : inout mutable Pia.Mem.Cells.cells u32 r) (llo : inout mutable Pia.Mem.Cells.cells k r) (llop : inout mutable Pia.Mem.Cells.cells bool r) (lhi : inout mutable Pia.Mem.Cells.cells k r) (lhop : inout mutable Pia.Mem.Cells.cells bool r) (l : usize) (m : usize) (p : usize) (s : k) : unit
+= let pu : u32 = p in
+  let h = Pia.Mem.BtreeNodes.ck lhi l in
+  let ho = Pia.Mem.BtreeNodes.ck lhop l in
+  Pia.Mem.Cells.put lpar m pu;
+  Pia.Mem.Cells.put llo m s;
+  Pia.Mem.Cells.put llop m false;
+  Pia.Mem.Cells.put lhi m h;
+  Pia.Mem.Cells.put lhop m ho;
+  Pia.Mem.Cells.put lhi l s;
+  Pia.Mem.Cells.put lhop l false
+
+(* Leaf l, child j of pn and full, gives its last four keys and values to
+   the leaf m, just taken from the pool. *)
+let leaf_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec ll0 : [bool]) (pn : usize) (j : usize) (l : usize) (m : usize) : unit
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm pn;
+  Pia.Mem.BtreePools.ok_leaf p km vm um zm bm m;
+  Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll0 pn;
+  Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll0 pn j;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll0 pn;
+  Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll0 l;
+  Pia.Mem.BtreeInsert.sep_less p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll0 pn j l;
+  let s = Pia.Mem.BtreeNodes.rk p.lf.keys l 4 in
+  put_lsep p.nd.seps p.nd.kids p.nd.deg pn j s m;
+  leaf_meta p.lf.lpar p.lf.llo p.lf.llop p.lf.lhi p.lf.lhop l m pn s;
+  leaf_keys p.lf.keys p.lf.vals p.lf.cnt l m ll0 p.lf.llive.v;
+  Pia.Mem.BtreeInsert.frame_by (old p.lf.cnt.v) (old p.lf.lpar.v) (old p.lf.llo.v) (old p.lf.llop.v) (old p.lf.lhi.v) (old p.lf.lhop.v) ll0 p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l m;
+  assert (l <> m && p.lf.llive.v.[l] && ll0.[l]);
+  assert (Pia.Mem.BtreeSplit.prefix (old p.nd.seps.v) (old p.nd.kids.v) p.nd.seps.v p.nd.kids.v pn j && Pia.Mem.BtreeSplit.shifted (old p.nd.seps.v) (old p.nd.kids.v) p.nd.seps.v p.nd.kids.v pn j (old (p.nd.deg.v.[pn])));
+  assert (Pia.Mem.BtreeSplit.others (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v pn);
+  assert (p.nd.seps.v.[pn * 8 + j + 1] = s && p.nd.kids.v.[pn * 8 + j + 1] = m && s = old (p.lf.keys.v.[l * 8 + 4]));
+  assert (p.lf.lpar.v.[l] = old (p.lf.lpar.v.[l]) && p.lf.llo.v.[l] = old (p.lf.llo.v.[l]) && p.lf.llop.v.[l] = old (p.lf.llop.v.[l]) && p.lf.lhi.v.[l] = s && p.lf.lhop.v.[l] = false);
+  assert (p.lf.lpar.v.[m] = pn && p.lf.llo.v.[m] = s && p.lf.llop.v.[m] = false && p.lf.lhi.v.[m] = old (p.lf.lhi.v.[l]) && p.lf.lhop.v.[m] = old (p.lf.lhop.v.[l]));
+  assert (Pia.Mem.Btree.inner_ok (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v (old p.lf.keys.v) (old p.lf.cnt.v) (old p.lf.lpar.v) (old p.lf.llo.v) (old p.lf.llop.v) (old p.lf.lhi.v) (old p.lf.lhop.v) ll0);
+  Pia.Mem.BtreeSplit.inner_split (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v (old p.lf.keys.v) (old p.lf.cnt.v) (old p.lf.lpar.v) (old p.lf.llo.v) (old p.lf.llop.v) (old p.lf.lhi.v) (old p.lf.lhop.v) ll0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v pn j l m s;
+  Pia.Mem.BtreeSplit.leaves_split (old p.lf.keys.v) (old p.lf.cnt.v) (old p.lf.lpar.v) (old p.lf.llo.v) (old p.lf.llop.v) (old p.lf.lhi.v) (old p.lf.lhop.v) ll0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l m;
+  Pia.Mem.BtreeSplit.split_model (old p.lf.keys.v) (old p.lf.cnt.v) ll0 p.lf.keys.v p.lf.cnt.v p.lf.llive.v l m;
+  Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
+  Pia.Mem.BtreeNodes.ok_rekept (old p) p km vm um zm bm;
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreeInsert.bump_pot (old p.nd.deg.v) p.nd.ilive.v p.nd.deg.v pn;
+  Pia.Mem.BtreeNodePair.kv_alloc p00 (old p) ll0;
+  Pia.Mem.BtreeNodePair.kv_close p00 (old p.lf.keys.v) (old p.lf.vals.v) (old p.lf.cnt.v) ll0 p
+
+(* The tree whose root is rt: a leaf with no internal node when lf, else
+   the tallest internal node; both pools route and are in order. *)
+let spec tree (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (rt : usize) (lf : bool) : bool =
+  Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p && rt < 536870912
+  && (if lf then Pia.Mem.BtreeGrow.bare p.nd.ilive.v && p.lf.llive.v.[rt] && p.lf.llop.v.[rt] && p.lf.lhop.v.[rt]
+      else p.nd.ilive.v.[rt] && p.nd.ilop.v.[rt] && p.nd.ihop.v.[rt] && Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v rt && 1 <= p.nd.ht.v.[rt])
+
+(* The potential of the inner pool. *)
+let spec pt (k : type) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) : int =
+  if len p.nd.ilive.v = 536870912 && len p.nd.deg.v = 536870912 then int (Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912) else 0
+
+(* What inserts may still spend of the inner pool's room. *)
+let spec phi (k : type) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) : int =
+  3 * Pia.Mem.BtreePools.iroom p - pt p
+
+(* The height of the tree at rt. *)
+let spec hgt (k : type) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (rt : usize) (lf : bool) : int =
+  if lf then 0 else (if rt < len p.nd.ht.v then int p.nd.ht.v.[rt] else 0)
+
+(* A split: one node taken, the potential down three: what inserts may spend is no less. *)
+let lemma phi_split (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= ()
+
+(* A new root: one node taken, the potential the same: three spent. *)
+let lemma phi_root (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= ()
+
+(* A leaf split: the potential up one at most. *)
+let lemma pt_bump (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= ()
+
+(* A full live node among the first 2^29 and room to spend: the inner pool can take a node. *)
+let lemma phi_full (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) : unit
+= ()
+
+(* The tallest node stays the tallest when the heights and live flags of
+   live nodes are the same. *)
+let lemma tall_eq (hta : [usize]) (ila : [bool]) (htb : [usize]) (ilb : [bool]) (c : usize) : unit
+  with Pia.Mem.BtreeGrow.tall
+= ()
+
+(* After c split into c and d, the root stays the tallest. *)
+let lemma tall_split (k : type where Pia.Core.Order.Ord k) (hta : [usize]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilva : [bool]) (htb : [usize]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (c : usize) (d : usize) (root : usize) : unit
+= Pia.Mem.BtreeGrow.scal_at hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d root;
+  for q in 0 .. len hta
+    invariant forall (e in 0 .. q). ilvb.[e] = false || e = root || htb.[e] < htb.[root]
+  do
+    if q = c || q = d then ()
+    else (
+      Pia.Mem.BtreeGrow.scal_at hta iloa ilopa ihia ihopa ilva htb ilob ilopb ihib ihopb ilvb c d q;
+      (if ilva.[q] then Pia.Mem.BtreeGrow.tall_at hta ilva root q else ()))
+  done;
+  Pia.Mem.BtreeGrow.tall_by htb ilvb root
+
+(* After taking an inner node: the tree from p0 over p's stores. *)
+let lemma nf_kept (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (il : [bool]) : unit
+= Pia.Mem.BtreePools.nkept_open p0.nd p.nd;
+  Pia.Mem.BtreePools.lsame_open p0.lf p.lf;
+  inner_lkept p0.nd.seps.v p0.nd.kids.v p0.nd.deg.v p0.nd.ht.v p0.nd.ipar.v p0.nd.ilo.v p0.nd.ilop.v p0.nd.ihi.v p0.nd.ihop.v p0.nd.ilive.v p0.lf.keys.v p0.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
+  inner_nkept p0.nd.seps.v p0.nd.kids.v p0.nd.deg.v p0.nd.ht.v p0.nd.ipar.v p0.nd.ilo.v p0.nd.ilop.v p0.nd.ihi.v p0.nd.ihop.v p0.nd.ilive.v p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
+  leaves_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
+  has_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.llive.v
+
+(* After taking a leaf: the tree from p0 over p's stores. *)
+let lemma lf_kept (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (ll : [bool]) : unit
+= Pia.Mem.BtreePools.nsame_open p0.nd p.nd;
+  Pia.Mem.BtreePools.lkept_open p0.lf p.lf;
+  inner_lkept p0.nd.seps.v p0.nd.kids.v p0.nd.deg.v p0.nd.ht.v p0.nd.ipar.v p0.nd.ilo.v p0.nd.ilop.v p0.nd.ihi.v p0.nd.ihop.v p0.nd.ilive.v p0.lf.keys.v p0.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll;
+  inner_nkept p0.nd.seps.v p0.nd.kids.v p0.nd.deg.v p0.nd.ht.v p0.nd.ipar.v p0.nd.ilo.v p0.nd.ilop.v p0.nd.ihi.v p0.nd.ihop.v p0.nd.ilive.v p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll;
+  leaves_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll;
+  has_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v ll
+
+(* The root leaf l gets rt above it as the root of a tree of height 1. *)
+let leaf_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (l : usize) (rt : usize) : unit
+  with Pia.Mem.Btree.inner_ok
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm rt;
+  Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  let lu : u32 = l in
+  let ru : u32 = rt in
+  Pia.Mem.Cells.put p.nd.deg rt 1;
+  Pia.Mem.Cells.put p.nd.ht rt 1;
+  Pia.Mem.BtreeNodes.wk p.nd.kids rt 0 lu;
+  Pia.Mem.Cells.put p.nd.ilop rt true;
+  Pia.Mem.Cells.put p.nd.ihop rt true;
+  Pia.Mem.Cells.put p.lf.lpar l ru;
+  Pia.Mem.BtreeGrow.leaves_lpar p.lf.keys.v p.lf.cnt.v (old p.lf.lpar.v) p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
+  Pia.Mem.BtreeGrow.span_open p.nd.ilo.v.[rt] p.nd.ihi.v.[rt];
+  (with Pia.Mem.Btree.kid_ok in assert (Pia.Mem.Btree.kid_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v rt 0));
+  Pia.Mem.BtreeGrow.sorted_none p.nd.seps.v.[rt * 8 + 1 .. rt * 8 + 1];
+  Pia.Mem.Btree.routes_by p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v rt;
+  assert (forall (n in 0 .. 536870912). p.nd.ilive.v.[n] = false || n = rt);
+  Pia.Mem.BtreeInsert.light_pot p.nd.deg.v p.nd.ilive.v 536870912;
+  Pia.Mem.BtreeGrow.levels_one p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ht.v p.nd.ilive.v rt;
+  Pia.Mem.BtreeGrow.tall_by p.nd.ht.v p.nd.ilive.v rt;
+  Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
+  Pia.Mem.BtreePools.kept_leaf_mk (old p.lf) p.lf;
+  Pia.Mem.BtreePools.ok_kept (old p) p km vm um zm bm;
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreeNodePair.kv_eq (old p) p;
+  Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p
+
+(* The index of internal node n's child whose range holds x. *)
+let pick (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (n : usize) (x : k) : usize
+= Pia.Mem.BtreePools.ok_inner p km vm um zm bm n;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n;
+  let f = Pia.Mem.BtreeNodes.ck p.nd.deg n in
+  Pia.Mem.BtreeNodes.sorted_to p.nd.seps.v (n * 8 + 1) (n * 8 + p.nd.deg.v.[n]) (n * 8 + f);
+  let u = Pia.Mem.BtreeNodes.upper_at p.nd.seps n 1 f x in
+  Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n u;
+  let m : usize = Pia.Mem.BtreeNodes.rk p.nd.kids n u in
+  let lop = Pia.Mem.BtreeNodes.ck p.nd.ilop n in
+  let hop = Pia.Mem.BtreeNodes.ck p.nd.ihop n in
+  let hn = Pia.Mem.BtreeNodes.ck p.nd.ht n in
+  let ao = u = 0 && lop in
+  let a = if u = 0 then Pia.Mem.BtreeNodes.ck p.nd.ilo n else Pia.Mem.BtreeNodes.rk p.nd.seps n u in
+  let bo = u + 1 = f && hop in
+  let b = if u + 1 = f then Pia.Mem.BtreeNodes.ck p.nd.ihi n else Pia.Mem.BtreeNodes.rk p.nd.seps n (u + 1) in
+  (if hn = 1 then Pia.Mem.Btree.cover_in p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v m ao a bo b x
+   else Pia.Mem.Btree.cover_in p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v m ao a bo b x);
+  u
+
+(* From live internal node n, whose range holds x, down to the internal node one high whose range holds x: the parent of the leaf that does. *)
+let base (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (n : usize) (x : k) : usize
+= let at : mutable usize = n in
+  Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm n;
+  let h : mutable usize = Pia.Mem.BtreeNodes.ck p.nd.ht n in
+  while h > 1
+    invariant at < 536870912 && p.nd.ilive.v.[at] && Pia.Mem.BtreeNodes.routes_at p at && Pia.Mem.BtreeNodes.inner_in p at x && h = p.nd.ht.v.[at]
+    decreases h
+  do
+    let c = Pia.Mem.BtreeNodes.child<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm at x in
+    at <- c;
+    Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
+    Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
+    h <- h - 1
+  done;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
+  at
+
+(* Slot i of row n. *)
+let lemma slot8 (n : usize) (i : usize) : unit
+= ()
+
+(* x's place in leaf l: the index of its key, or l's count when the tree
+   has no x. *)
+let leaf_find (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (x : k) : usize
+= Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
+  Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
+  let c = Pia.Mem.BtreeNodes.ck p.lf.cnt l in
+  let q = Pia.Mem.Rows.lower_row p.lf.keys l c x in
+  let hit = if q < c then less x (Pia.Mem.BtreeNodes.rk p.lf.keys l q) = false else false in
+  if hit then q
+  else (
+    (if q < c then Pia.Mem.Map.beyond p.lf.keys.v.[l * 8 .. l * 8 + 8] c q x else ());
+    Pia.Mem.Btree.alone p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l x;
+    c)
+
+(* After a key went into a leaf: still routed, and the keys are p0's and
+   x. *)
+let lemma put_kept (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (x : k) : unit
+= Pia.Mem.BtreeInsert.inner_keys p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p0.lf.keys.v p0.lf.cnt.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
+  has_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p0.lf.keys.v p0.lf.cnt.v p.lf.llive.v
+
+(* Gives slot i of live leaf l the value y. *)
+let leaf_set (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (@keeps p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (i : usize) (y : v) : unit
+= Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreeNodes.wv p.lf.vals l i y;
+  Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
+  Pia.Mem.BtreeNodes.ok_rekept (old p) p km vm um zm bm;
+  Pia.Mem.BtreePools.nsame_mk (old p.nd) p.nd;
+  Pia.Mem.BtreeNodes.lmeta_mk (old p.lf) p.lf;
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreeNodePair.but_set p.lf.keys.v (old p.lf.vals.v) p.lf.cnt.v p.lf.llive.v p.lf.vals.v (l * 8 + i) p.lf.keys.v.[l * 8 + i];
+  Pia.Mem.BtreeNodePair.kvb_mk (old p) p (p.lf.keys.v.[l * 8 + i])
+
+(* Puts x with value y into leaf l, or gives x the value y when the tree
+   has it and over; true when x is new. *)
+let leaf_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (x : k) (y : v) (over : bool) : (bool, usize)
+= Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  let i = leaf_find<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x in
+  let c = Pia.Mem.BtreeNodes.ck p.lf.cnt l in
+  if i < c then (
+    slot8 l i;
+    Pia.Mem.Btree.has_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + i) x;
+    (if over then (
+       leaf_set<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l i y;
+       Pia.Mem.BtreeNodePair.kvb_swap (old p) p (p.lf.keys.v.[l * 8 + i]) x;
+       Pia.Mem.BtreeInsert.maps_at p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v (l * 8 + i) x y)
+     else (
+       Pia.Mem.BtreeNodePair.kv_refl p;
+       Pia.Mem.BtreeNodePair.kvb_of p p x;
+       Pia.Mem.BtreePools.nsame_mk (old p.nd) p.nd;
+       Pia.Mem.BtreeNodes.lmeta_mk (old p.lf) p.lf));
+    assert (Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + i) x);
+    (false, l * 8 + i))
+  else (
+    let q = Pia.Mem.BtreeNodes.leaf_put<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x y in
+    slot8 l q;
+    Pia.Mem.BtreeNodes.lmeta_open (old p.lf) p.lf;
+    Pia.Mem.BtreeNodePair.but_put (old p.lf.keys.v) (old p.lf.vals.v) (old p.lf.cnt.v) (old p.lf.llive.v) p.lf.keys.v p.lf.vals.v p.lf.cnt.v l q x;
+    Pia.Mem.BtreeNodePair.but_relive (old p.lf.keys.v) (old p.lf.vals.v) (old p.lf.cnt.v) (old p.lf.llive.v) p.lf.keys.v p.lf.vals.v p.lf.cnt.v (old p.lf.llive.v) p.lf.llive.v x;
+    Pia.Mem.BtreeNodePair.kvb_mk (old p) p x;
+    Pia.Mem.BtreeInsert.maps_at p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v (l * 8 + q) x y;
+    put_kept (old p) p x;
+    assert (Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + q) x);
+    (true, l * 8 + q))
+
+(* After an inner split: the same keys. *)
+let lemma split_holds (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= Pia.Mem.BtreeNodeGrow.lnopar_open p0.lf p.lf;
+  has_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.llive.v
+
+(* Leaf stores the same: fine leaves, the same keys. *)
+let lemma same_leaves (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) : unit
+= Pia.Mem.BtreePools.lsame_open p0.lf p.lf;
+  leaves_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
+  has_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.llive.v
+
+(* Inner nodes and leaf bounds the same: the same tree. *)
+let lemma tree_kept (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (rt : usize) (lf : bool) : unit
+= Pia.Mem.BtreePools.nsame_open p0.nd p.nd;
+  Pia.Mem.BtreeNodes.lmeta_open p0.lf p.lf;
+  if lf then () else tall_eq p0.nd.ht.v p0.nd.ilive.v p.nd.ht.v p.nd.ilive.v rt
+
+(* inner_split, with the tree at rt kept. *)
+let split_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (spec rt : usize) (at : usize) (j : usize) (c : usize) (d : usize) : unit
+= Pia.Mem.BtreeNodeGrow.inner_split<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm il0 at j c d;
+  split_holds (old p) p;
+  Pia.Mem.BtreeNodeGrow.lnopar_open (old p.lf) p.lf;
+  Pia.Mem.BtreeNodePair.kv_eq (old p) p;
+  Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+  Pia.Mem.BtreeGrow.scal_at (old p.nd.ht.v) (old p.nd.ilo.v) (old p.nd.ilop.v) (old p.nd.ihi.v) (old p.nd.ihop.v) il0 p.nd.ht.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v c d rt;
+  tall_split (old p.nd.ht.v) (old p.nd.ilo.v) (old p.nd.ilop.v) (old p.nd.ihi.v) (old p.nd.ihop.v) il0 p.nd.ht.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v c d rt
+
+(* grow_root, with the leaves kept fine and the keys the same. *)
+let grow_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (c : usize) (rt : usize) : unit
+= Pia.Mem.BtreeNodeGrow.grow_root<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm il0 c rt;
+  same_leaves (old p) p;
+  Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
+  Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p
+
+(* leaf_add, with the tree at rt kept. *)
+let tree_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (spec lf : bool) (l : usize) (x : k) (y : v) (over : bool) : (bool, usize)
+= let a = leaf_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x y over in
+  tree_kept (old p) p rt lf;
+  Pia.Mem.BtreePools.nsame_open (old p.nd) p.nd;
+  Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v p.nd.ilive.v 536870912;
+  Pia.Mem.BtreeNodePair.kvb_of p00 (old p) x;
+  Pia.Mem.BtreeNodePair.kvb_trans p00 (old p) p x;
+  (if a.0 || over then () else Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p);
+  a
+
+(* Splits node at's full child at j, with the new half from the pool. *)
+let inner_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (j : usize) (x : k) : result usize Pia.Mem.Alloc.oom
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
+  let c : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at j in
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm c;
+  let s = Pia.Mem.BtreeNodes.rk p.nd.seps c 4 in
+  Pia.Mem.BtreeGrow.tall_at p.nd.ht.v p.nd.ilive.v rt at;
+  Pia.Mem.BtreeGrow.pot_full p.nd.deg.v p.nd.ilive.v c 536870912;
+  phi_full p;
+  match Pia.Mem.BtreePools.alloc_inner p km vm um zm bm with
+  | Err e ->
+    Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+    nf_kept (old p) p p.nd.ilive.v;
+    Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
+    Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+    tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v p.nd.ilive.v rt;
+    Err e
+  | Ok d ->
+    Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+    let dn : usize = d in
+    nf_kept (old p) p (old p.nd.ilive.v);
+    Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v (old p.nd.ilive.v) 536870912;
+    Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
+    Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+    tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v (old p.nd.ilive.v) rt;
+    Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+    split_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) rt at j c dn;
+    phi_split (old p) p;
+    if less x s then Ok c else Ok dn
+
+(* Splits node at's full leaf at j, with the new leaf from the pool. *)
+let leaf_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (j : usize) (x : k) : result usize Pia.Mem.Alloc.oom
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
+  let l : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at j in
+  Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  let s = Pia.Mem.BtreeNodes.rk p.lf.keys l 4 in
+  match Pia.Mem.BtreePools.alloc_leaf p km vm um zm bm with
+  | Err e ->
+    Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+    lf_kept (old p) p p.lf.llive.v;
+    Pia.Mem.BtreeNodePair.kv_lkept (old p) p;
+    Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+    tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v p.nd.ilive.v rt;
+    Err e
+  | Ok m ->
+    Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+    let mn : usize = m in
+    lf_kept (old p) p (old p.lf.llive.v);
+    Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v p.nd.ilive.v 536870912;
+    tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v p.nd.ilive.v rt;
+    Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+    leaf_split<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) (old p.lf.llive.v) at j l mn;
+    pt_bump (old p) p;
+    Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+    if less x s then Ok l else Ok mn
+
+(* The leaf at j of node at, split first when full. *)
+let leaf_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (j : usize) (x : k) : result usize Pia.Mem.Alloc.oom
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
+  let l : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at j in
+  Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
+  Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
+  if Pia.Mem.BtreeNodes.ck p.lf.cnt l = 8 then leaf_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at j x
+  else Ok l
+
+(* The root leaf rt gets a node from the pool above it. *)
+let root_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : usize) : result usize Pia.Mem.Alloc.oom
+= match Pia.Mem.BtreePools.alloc_inner p km vm um zm bm with
+  | Err e ->
+    Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+    nf_kept (old p) p p.nd.ilive.v;
+    same_leaves (old p) p;
+    Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
+    Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+    Err e
+  | Ok n ->
+    Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+    let rn : usize = n in
+    nf_kept (old p) p (old p.nd.ilive.v);
+    same_leaves (old p) p;
+    Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
+    Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+    leaf_root<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) rt rn;
+    Ok rn
+
+(* Where the descent for x starts. *)
+let top (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : inout mutable usize) (x : k) : result usize Pia.Mem.Alloc.oom
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm rt;
+  let c = rt in
+  Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c;
+  if Pia.Mem.BtreeNodes.ck p.nd.deg c < 8 then Ok c
+  else if Pia.Mem.BtreeNodes.ck p.nd.ht c >= 4294967295 then Err Pia.Mem.Alloc.OutOfMemory
+  else (
+    Pia.Mem.BtreeGrow.pot_full p.nd.deg.v p.nd.ilive.v c 536870912;
+    phi_full p;
+    match Pia.Mem.BtreePools.alloc_inner p km vm um zm bm with
+    | Err e ->
+      Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+      nf_kept (old p) p p.nd.ilive.v;
+      Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
+      Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+      tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v p.nd.ilive.v c;
+      Err e
+    | Ok n ->
+      Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+      let rn : usize = n in
+      nf_kept (old p) p (old p.nd.ilive.v);
+      Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
+      Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+      tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v (old p.nd.ilive.v) c;
+      Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v (old p.nd.ilive.v) 536870912;
+      Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+      grow_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) c rn;
+      phi_root (old p) p;
+      rt <- rn;
+      inner_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rn rn 0 x)
+
+(* From node at down to the leaf for x. *)
+let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (x : k) : result usize Pia.Mem.Alloc.oom
+  decreases p.nd.ht.v.[at]
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
+  Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
+  let h = Pia.Mem.BtreeNodes.ck p.nd.ht at in
+  let j = pick<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm at x in
+  if h = 1 then leaf_at<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at j x
+  else (
+    let c : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at j in
+    Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c;
+    Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c;
+    Pia.Mem.BtreePools.ok_inner p km vm um zm bm c;
+    if Pia.Mem.BtreeNodes.ck p.nd.deg c = 8 then (
+      match inner_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at j x with
+      | Err e -> Err e
+      | Ok n -> descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt n x)
+    else descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt c x)
+
+(* Puts x with value y into the tree at rt. *)
+let pool_insert (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rt : inout mutable usize) (lfy : inout mutable bool) (x : k) (y : v) (over : bool) : result (bool, usize) Pia.Mem.Alloc.oom
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreeNodePair.kv_refl p;
+  let go : mutable bool = true in
+  (if lfy then (
+     Pia.Mem.BtreePools.ok_leaf p km vm um zm bm rt;
+     Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v rt;
+     Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v rt;
+     if Pia.Mem.BtreeNodes.ck p.lf.cnt rt = 8 then (
+       match root_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt with
+       | Err e -> go <- false
+       | Ok n -> (rt <- n; lfy <- false))
+     else ())
+   else ());
+  if go = false then Err Pia.Mem.Alloc.OutOfMemory
+  else if lfy then (
+    Ok (tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt true rt x y over))
+  else (
+    match top<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt x with
+    | Err e -> Err e
+    | Ok at ->
+      match descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt at x with
+      | Err e -> Err e
+      | Ok l ->
+        Ok (tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt false l x y over))

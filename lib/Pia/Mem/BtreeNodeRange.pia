@@ -1,0 +1,156 @@
+(* Pia.Mem.BtreeNodeRange: range walks over the B+ tree on the segmented
+   node pools (#1075), as Pia.Mem.BtreeRange does over flat arrays, on
+   Pia.Mem.BtreePools through Pia.Mem.BtreeNodeWalk.
+
+   - `pool_ceil x` gives the slot of the least key not less than x (C++
+     lower_bound), or 2^32: the key after the greatest key below x, or the
+     first key when none is below.
+   - `pool_range lo hi dst` writes the keys in [lo, hi) to dst in
+     increasing order and returns how many, a step (`range_step`, `emit`)
+     at a time from `pool_ceil lo`; its invariant is BtreeRange's `got`,
+     over the pools' views.
+   - Every kernel only reads the pools, is generic in the key, value and
+     allocator types and is proved once. *)
+module Pia.Mem.BtreeNodeRange : BtreeNodeRanges
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeWalk.Walks
+import Pia.Mem.BtreeRange.Ranges
+import Pia.Mem.BtreeNodes.BtreeNodeKernels
+import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
+import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
+import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
+
+interface BtreeNodeRanges = sig
+  (** The key at live slot s of the pools' leaves. *)
+  let key_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (s : usize) -> k
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && s < 4294967296 && p.lf.llive.v.[s / 8]
+    ensures result = p.lf.keys.v.[s]
+  (** C++: std::map::lower_bound. The slot of the least key of the tree at rt not less than x, or 2^32 when there is none. *)
+  let pool_ceil : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (rt : usize) -> (lf : bool) -> (x : k) -> usize
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
+    ensures result <= 4294967296
+    ensures result < 4294967296 ==> p.lf.llive.v.[result / 8] && result % 8 < p.lf.cnt.v.[result / 8] && less p.lf.keys.v.[result] x = false
+    ensures result < 4294967296 ==> (forall (t in 0 .. 4294967296). p.lf.llive.v.[t / 8] && t % 8 < p.lf.cnt.v.[t / 8] && less p.lf.keys.v.[t] x = false ==> less p.lf.keys.v.[t] p.lf.keys.v.[result] = false)
+    ensures result = 4294967296 ==> (forall (t in 0 .. 4294967296). p.lf.llive.v.[t / 8] && t % 8 < p.lf.cnt.v.[t / 8] ==> less p.lf.keys.v.[t] x)
+  (** Writes y, the key at slot s, to dst at n: the keys written stay sorted, in [lo, hi), held by the tree, and every key the tree has from lo up to the one at s2 is among them. *)
+  let emit : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (lo : k) -> (hi : k) -> (dst : borrowed inout mutable [k]) -> (n : usize) -> (s : usize) -> (s2 : usize) -> (y : k) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p && n < len dst && s < 4294967296 && s2 <= 4294967296 && y = p.lf.keys.v.[s]
+    requires Pia.Mem.BtreeRange.got p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo dst n s
+    requires s2 < 4294967296 ==> (forall (z : k). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v z && less p.lf.keys.v.[s] z ==> less z p.lf.keys.v.[s2] = false)
+    requires s2 = 4294967296 ==> (forall (z : k). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v z ==> less p.lf.keys.v.[s] z = false)
+    requires n > 0 ==> less dst.[n - 1] p.lf.keys.v.[s]
+    requires forall (i in 0 .. n). i + 1 >= n || Pia.Mem.Map.nb dst i
+    requires forall (i in 0 .. n). less dst.[i] lo = false && less dst.[i] hi
+    requires forall (i in 0 .. n). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v dst.[i]
+    requires Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v p.lf.keys.v.[s] && less p.lf.keys.v.[s] lo = false && less p.lf.keys.v.[s] hi
+    ensures len dst = old (len dst) && dst.[n] = p.lf.keys.v.[s]
+    ensures forall (i in 0 .. n + 1). i + 1 >= n + 1 || Pia.Mem.Map.nb dst i
+    ensures forall (i in 0 .. n + 1). less dst.[i] lo = false && less dst.[i] hi
+    ensures forall (i in 0 .. n + 1). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v dst.[i]
+    ensures Pia.Mem.BtreeRange.got p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo dst (n + 1) s2
+  (** One step of pool_range: writes the key at slot s when it is below hi, and moves s to the next key; false when the walk stops. *)
+  let range_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (rt : usize) -> (lf : bool) -> (lo : k) -> (hi : k) -> (dst : borrowed inout mutable [k]) -> (n : usize) -> (s : usize) -> (usize, usize, bool)
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
+    requires n < len dst && s <= 4294967296
+    requires s < 4294967296 ==> p.lf.llive.v.[s / 8] && s % 8 < p.lf.cnt.v.[s / 8] && less p.lf.keys.v.[s] lo = false
+    requires n > 0 && s < 4294967296 ==> less dst.[n - 1] p.lf.keys.v.[s]
+    requires forall (i in 0 .. n). i + 1 >= n || Pia.Mem.Map.nb dst i
+    requires forall (i in 0 .. n). less dst.[i] lo = false && less dst.[i] hi
+    requires forall (i in 0 .. n). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v dst.[i]
+    requires Pia.Mem.BtreeRange.got p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo dst n s
+    ensures result.0 <= len dst && len dst = old (len dst) && result.1 <= 4294967296
+      && (result.1 < 4294967296 ==> p.lf.llive.v.[result.1 / 8] && result.1 % 8 < p.lf.cnt.v.[result.1 / 8] && less p.lf.keys.v.[result.1] lo = false)
+      && (result.0 > 0 && result.1 < 4294967296 ==> less dst.[result.0 - 1] p.lf.keys.v.[result.1])
+      && (forall (i in 0 .. result.0). i + 1 >= result.0 || Pia.Mem.Map.nb dst i)
+      && (forall (i in 0 .. result.0). less dst.[i] lo = false && less dst.[i] hi)
+      && (forall (i in 0 .. result.0). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v dst.[i])
+      && Pia.Mem.BtreeRange.got p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo dst result.0 result.1
+      && (result.2 || result.1 = 4294967296 || less p.lf.keys.v.[result.1] hi = false)
+    ensures (result.0 = n + 1 && result.2) || (result.0 = n && result.2 = false)
+  (** Writes the keys of the tree at rt in [lo, hi) to dst in increasing order, and returns how many; when dst is not filled, every such key is among them. *)
+  let pool_range : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (rt : usize) -> (lf : bool) -> (lo : k) -> (hi : k) -> (dst : borrowed inout mutable [k]) -> usize
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
+    ensures result <= len dst && len dst = old (len dst)
+    ensures Pia.Mem.Map.sorted dst result
+    ensures forall (i in 0 .. result). less dst.[i] lo = false && less dst.[i] hi
+    ensures forall (i in 0 .. result). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v dst.[i]
+    ensures result < len dst ==> (forall (z : k). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v z && less z lo = false && less z hi ==> (exists (i in 0 .. result). Pia.Mem.Map.equiv dst.[i] z))
+end
+
+(* The key at live slot s of the pools' leaves. *)
+let key_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (s : usize) : k
+= let l = s / 8 in
+  let i = s % 8 in
+  assert (l * 8 + i = s && l < 536870912 && i < 8);
+  Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  Pia.Mem.BtreeNodes.rk p.lf.keys l i
+
+(* C++: std::map::lower_bound. The slot of the least key of the tree at rt not less than x, or 2^32 when there is none. *)
+let pool_ceil (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (rt : usize) (lf : bool) (x : k) : usize
+= let q = Pia.Mem.BtreeNodeWalk.pool_prev p km vm um zm bm rt lf x in
+  if q < 4294967296 then (
+    let y = key_at p km vm um zm bm q in
+    Pia.Mem.BtreeNodeWalk.pool_next p km vm um zm bm rt lf y)
+  else Pia.Mem.BtreeNodeWalk.pool_first p km vm um zm bm rt lf
+
+(* Writes y, the key at slot s, to dst at n: the keys written stay sorted, in [lo, hi), held by the tree, and every key the tree has from lo up to the one at s2 is among them. *)
+let emit (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (lo : k) (hi : k) (dst : borrowed inout mutable [k]) (n : usize) (s : usize) (s2 : usize) (y : k) : unit
+= dst.[n] <- y;
+  Pia.Mem.BtreeRange.got_step p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo (old dst) dst n s s2;
+  Pia.Mem.BtreeRange.has_keep p.lf.keys.v p.lf.cnt.v p.lf.llive.v (old dst) dst n;
+  Pia.Mem.BtreeRange.up_keep (old dst) dst n
+
+(* One step of pool_range: writes the key at slot s when it is below hi, and moves s to the next key; false when the walk stops. *)
+let range_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (rt : usize) (lf : bool) (lo : k) (hi : k) (dst : borrowed inout mutable [k]) (n : usize) (s : usize) : (usize, usize, bool)
+= if s < 4294967296 then (
+    let y = key_at p km vm um zm bm s in
+    if less y hi then (
+      Pia.Mem.BtreeRange.slot_has p.lf.keys.v p.lf.cnt.v p.lf.llive.v s;
+      let s2 = Pia.Mem.BtreeNodeWalk.pool_next p km vm um zm bm rt lf y in
+      (if s2 < 4294967296 then Pia.Mem.BtreeWalk.next_has p.lf.keys.v p.lf.cnt.v p.lf.llive.v y s2 else Pia.Mem.BtreeWalk.next_none_has p.lf.keys.v p.lf.cnt.v p.lf.llive.v y);
+      emit p km vm um zm bm lo hi dst n s s2 y;
+      (n + 1, s2, true))
+    else (n, s, false))
+  else (n, s, false)
+
+(* Writes the keys of the tree at rt in [lo, hi) to dst in increasing order, and returns how many; when dst is not filled, every such key is among them. *)
+let pool_range (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (rt : usize) (lf : bool) (lo : k) (hi : k) (dst : borrowed inout mutable [k]) : usize
+= let s : mutable usize = pool_ceil p km vm um zm bm rt lf lo in
+  (if s < 4294967296 then Pia.Mem.BtreeRange.ceil_has p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo s else Pia.Mem.BtreeRange.ceil_none_has p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo);
+  Pia.Mem.BtreeRange.got_start p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo dst s;
+  let n : mutable usize = 0 in
+  let go : mutable bool = true in
+  while go && n < len dst
+    invariant n <= len dst && len dst = old (len dst) && s <= 4294967296
+    invariant s < 4294967296 ==> p.lf.llive.v.[s / 8] && s % 8 < p.lf.cnt.v.[s / 8] && less p.lf.keys.v.[s] lo = false
+    invariant n > 0 && s < 4294967296 ==> less dst.[n - 1] p.lf.keys.v.[s]
+    invariant forall (i in 0 .. n). i + 1 >= n || Pia.Mem.Map.nb dst i
+    invariant forall (i in 0 .. n). less dst.[i] lo = false && less dst.[i] hi
+    invariant forall (i in 0 .. n). Pia.Mem.Btree.has p.lf.keys.v p.lf.cnt.v p.lf.llive.v dst.[i]
+    invariant Pia.Mem.BtreeRange.got p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo dst n s
+    invariant go || s = 4294967296 || less p.lf.keys.v.[s] hi = false
+    decreases len dst - n + (if go then 1 else 0)
+  do
+    let r = range_step p km vm um zm bm rt lf lo hi dst n s in
+    n <- r.0;
+    s <- r.1;
+    go <- r.2
+  done;
+  (if n < len dst then Pia.Mem.BtreeRange.got_done p.lf.keys.v p.lf.cnt.v p.lf.llive.v lo hi dst n s else ());
+  n

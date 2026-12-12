@@ -1,5 +1,5 @@
-(* Pia.Mem.BtreeGrow (ADR 0092, step 2, #661): an internal node's split
-   and a new root, proved once for every ordered key type.
+(* Pia.Mem.BtreeGrow (ADR 0092, step 2, #661): the theory of an internal
+   node's split and a new root, proved once for every ordered key type.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_grow.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
@@ -12,5 +12,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 3069 proved, 0 failed, 0 skipped
+// CHECK: 2731 proved, 0 failed, 0 skipped
 *)
