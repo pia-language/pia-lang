@@ -1954,7 +1954,10 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       }
       std::string qualified = module + "." + k->text;
       // Two interfaces of one module may list the same function.
-      if (!imported.insert(qualified + " : " + sig).second)
+      std::string key = qualified;
+      key += " : ";
+      key += sig;
+      if (!imported.insert(key).second)
         continue;
       NodePtr fn = importedFunction(*k, module, members, at, where, diags);
       if (!fn)
@@ -2161,8 +2164,9 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
   }
   // Each is loaded once, after this file's own imports, so one that is
   // also this file's is in its scope.
-  for (size_t i = 0; i < wanted.size(); ++i) {
-    Wanted w = wanted[i];
+  // By index, and each copied: loading one may add to `wanted`.
+  for (size_t i = 0; i < wanted.size(); ++i) { // NOLINT(modernize-loop-convert)
+    Wanted w = wanted[i]; // NOLINT(performance-unnecessary-copy-initialization)
     load(w.path, w.at, w.trusting, nullptr);
   }
   program.kids = std::move(out);
