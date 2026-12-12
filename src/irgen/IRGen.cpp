@@ -20356,7 +20356,11 @@ class Gen {
     bool isExtend = what == "extend" && q;
     // `first v` gives the first entry of a pipeline, or None.
     bool isFirst = what == "first" && !q;
-    if (!isCount && !isEvery && !isAny && !isExtend && !isFirst)
+    // `fold v` combines the values v gives, in key order, with their
+    // type's Monoid: each map stage gives the next value, and an entry a
+    // filter rejects gives `empty`.
+    bool isFold = what == "fold" && !q;
+    if (!isCount && !isEvery && !isAny && !isExtend && !isFirst && !isFold)
       return std::nullopt;
     const Node *full = v;
     std::vector<Stage> stages;
@@ -20475,6 +20479,8 @@ class Gen {
       std::function<syntax::NodePtr(size_t, const std::string &)> through =
           [&](size_t i, const std::string &y) -> syntax::NodePtr {
         if (i == stages.size()) {
+          if (isFold)
+            return syntax::makeNode(NodeKind::Name, at, y);
           if (isCount || isExtend)
             return syntax::makeNode(NodeKind::BoolLit, at, "true");
           return applyStage(*q, y, at);
@@ -20484,8 +20490,9 @@ class Gen {
           syntax::NodePtr cond = syntax::makeNode(NodeKind::If, at);
           cond->add(applyStage(*st.fn, y, at));
           cond->add(through(i + 1, y));
-          cond->add(syntax::makeNode(NodeKind::BoolLit, at,
-                                     isEvery ? "true" : "false"));
+          cond->add(isFold ? syntax::makeNode(NodeKind::Name, at, "empty")
+                           : syntax::makeNode(NodeKind::BoolLit, at,
+                                              isEvery ? "true" : "false"));
           return cond;
         }
         std::string z = x + "m" + std::to_string(i);
@@ -20498,8 +20505,14 @@ class Gen {
         let->add(through(i + 1, z));
         return let;
       };
-      if (stages.empty() && !isExtend) {
+      if (stages.empty() && !isExtend && !isFold) {
         c->add(syntax::clone(*q));
+      } else if (isFold && stages.size() == 1 &&
+                 stages[0].kind == StageKind::Map &&
+                 stages[0].fn->kind == NodeKind::Name) {
+        // `|> map g |> fold` folds g itself, so the result's contract
+        // names g: `fold_inside m lo hi g`.
+        c->add(syntax::clone(*stages[0].fn));
       } else {
         syntax::NodePtr lam = syntax::makeNode(NodeKind::Lambda, at);
         // A view's stages are closures in hidden locals (expandView),
