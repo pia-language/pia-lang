@@ -1,5 +1,5 @@
-(* Pia.Mem.BtreeWalk (ADR 0092, step 2, #661): the B+ tree's ordered
-   walks, the next and previous live key around any key and the first and
+(* Pia.Mem.BtreeWalk (ADR 0092, step 2, #661): the theory of the B+
+   tree's ordered walks, the next and previous live key around any key and the first and
    last, proved once for every ordered key type.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_walk.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
@@ -15,5 +15,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 1988 proved, 0 failed, 0 skipped
+// CHECK: 1461 proved, 0 failed, 0 skipped
 *)

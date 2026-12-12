@@ -26,6 +26,15 @@ exports_files([
     "BtreeSplit.pia",
     "Capacity.pia",
     "BtreePools.pia",
+    "BtreeNodes.pia",
+    "BtreeNodeGrow.pia",
+    "BtreeNodeInsert.pia",
+    "BtreeNodePair.pia",
+    "BtreeNodeRebalance.pia",
+    "BtreeNodeInner.pia",
+    "BtreeNodeErase.pia",
+    "BtreeNodeWalk.pia",
+    "BtreeNodeRange.pia",
     "Cells.pia",
     "BtreeWalk.pia",
     "HashKeyed.pia",
@@ -35,6 +44,7 @@ exports_files([
     "Map.pia",
     "NodeHash.pia",
     "NodeSparse.pia",
+    "Never.pia",
     "Nodes.pia",
     "Pool.pia",
     "RbTree.pia",
@@ -50,6 +60,7 @@ exports_files([
     "Segments.pia",
     "Release.pia",
     "Rows.pia",
+    "OptRows.pia",
     "Slab.pia",
     "SparseHash.pia",
     "Vec.pia",
@@ -271,6 +282,39 @@ pia_library(
     ],
 )
 
+# An allocator that never lends a block (#1075): a Freeing instance whose
+# take always fails, for storage a container keeps none of, such as a
+# keys-only set's value rows. tests/std/never.pia checks its goals.
+pia_library(
+    name = "never",
+    src = "Never.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":pool",
+    ],
+)
+
+# Rows that may be absent (#1075): Pia.Mem.Rows inside an option, with a
+# view that stands for them either way, so the B+ tree's value rows can be
+# left out for a keys-only set. tests/std/opt_rows.pia checks its goals.
+pia_library(
+    name = "opt_rows",
+    src = "OptRows.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":map",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
 # One element per node on segments of 64 that never move, over a Freeing
 # allocator the caller passes in (#1075): the B+ tree's per-node fields
 # beside its rows in :rows, segment for segment. tests/std/cells.pia
@@ -299,6 +343,276 @@ pia_library(
         ":blocks",
         ":cells",
         ":map",
+        ":opt_rows",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# The B+ tree's node-level kernels over :btree_pools (#1075): child, seek
+# and leaf_put on the segmented pools, Pia.Mem.Btree's specs over their
+# views. tests/std/btree_nodes.pia checks its goals.
+pia_library(
+    name = "btree_nodes",
+    src = "BtreeNodes.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_pools",
+        ":cells",
+        ":map",
+        ":opt_rows",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeGrow's kernels over :btree_pools (#1075): a new root and an
+# internal node split on the segmented pools, the new node taken by the
+# caller. tests/std/btree_node_grow.pia checks its goals.
+pia_library(
+    name = "btree_node_grow",
+    src = "BtreeNodeGrow.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":opt_rows",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Value frames for the kernels on the segmented pools (#1230): which
+# key-value pairs a kernel kept, so writing one key leaves the others'
+# values alone. tests/std/btree_node_pair.pia checks its goals.
+pia_library(
+    name = "btree_node_pair",
+    src = "BtreeNodePair.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_insert",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":opt_rows",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeInsert's top-down insert on the segmented pools: a split
+# takes its new node from the pool, and running out of memory part way
+# down leaves a valid tree. tests/std/btree_node_insert.pia checks its
+# goals.
+pia_library(
+    name = "btree_node_insert",
+    src = "BtreeNodeInsert.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_pair",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":opt_rows",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeRebalance's leaf borrow and merge on the segmented pools:
+# the merge gives the emptied leaf back to its pool.
+# tests/std/btree_node_rebalance.pia checks its goals.
+pia_library(
+    name = "btree_node_rebalance",
+    src = "BtreeNodeRebalance.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_insert",
+        ":btree_node_pair",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_rebalance",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":opt_rows",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeInner's internal-node borrow and merge on the segmented
+# pools: the merge gives the emptied node back to its pool.
+# tests/std/btree_node_inner.pia checks its goals.
+pia_library(
+    name = "btree_node_inner",
+    src = "BtreeNodeInner.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_inner",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_insert",
+        ":btree_node_pair",
+        ":btree_node_rebalance",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_rebalance",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":opt_rows",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeErase's erase on the segmented pools, top-down: each child
+# under half full is fixed before the descent steps into it, and merges
+# and the root's collapse give emptied nodes back to their pools.
+# tests/std/btree_node_erase.pia checks its goals.
+pia_library(
+    name = "btree_node_erase",
+    src = "BtreeNodeErase.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_erase",
+        ":btree_grow",
+        ":btree_inner",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_inner",
+        ":btree_node_insert",
+        ":btree_node_pair",
+        ":btree_node_rebalance",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_rebalance",
+        ":btree_split",
+        ":cells",
+        ":map",
+        ":opt_rows",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeWalk's ordered walks on the segmented pools: next, prev,
+# succ, first and last, reading only.
+# tests/std/btree_node_walk.pia checks its goals.
+pia_library(
+    name = "btree_node_walk",
+    src = "BtreeNodeWalk.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_insert",
+        ":btree_node_pair",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_split",
+        ":btree_walk",
+        ":cells",
+        ":map",
+        ":opt_rows",
+        ":pool",
+        ":release",
+        ":rows",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Pia.Mem.BtreeRange's range walks on the segmented pools: pool_ceil and
+# pool_range, reading only. tests/std/btree_node_range.pia checks its goals.
+pia_library(
+    name = "btree_node_range",
+    src = "BtreeNodeRange.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":btree",
+        ":btree_grow",
+        ":btree_insert",
+        ":btree_node_grow",
+        ":btree_node_insert",
+        ":btree_node_pair",
+        ":btree_node_walk",
+        ":btree_nodes",
+        ":btree_pools",
+        ":btree_range",
+        ":btree_split",
+        ":btree_walk",
+        ":cells",
+        ":map",
+        ":opt_rows",
         ":pool",
         ":release",
         ":rows",
@@ -919,14 +1233,28 @@ pia_library(
         ":btree_grow",
         ":btree_inner",
         ":btree_insert",
+        ":btree_node_erase",
+        ":btree_node_grow",
+        ":btree_node_inner",
+        ":btree_node_insert",
+        ":btree_node_pair",
+        ":btree_node_range",
+        ":btree_node_rebalance",
+        ":btree_node_walk",
+        ":btree_nodes",
+        ":btree_pools",
         ":btree_range",
         ":btree_rebalance",
         ":btree_split",
         ":btree_walk",
+        ":cells",
         ":heap",
         ":map",
+        ":never",
+        ":opt_rows",
         ":pool",
         ":release",
+        ":rows",
         ":slab",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",

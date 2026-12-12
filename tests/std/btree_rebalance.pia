@@ -1,5 +1,5 @@
-(* Pia.Mem.BtreeRebalance (ADR 0092, step 2, #661): borrowing and
-   merging between neighbouring leaves, with the parent's separators,
+(* Pia.Mem.BtreeRebalance (ADR 0092, step 2, #661): the theory of
+   borrowing and merging between neighbouring leaves, with the parent's separators,
    proved once for every ordered key type.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_rebalance.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
@@ -14,5 +14,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 2888 proved, 0 failed, 0 skipped
+// CHECK: 2429 proved, 0 failed, 0 skipped
 *)
