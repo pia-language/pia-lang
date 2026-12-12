@@ -16,6 +16,18 @@ let put2 (xs : inout mutable [u16]) (a : u16) (b : u16) : unit
   ensures len xs = old (len xs) && xs.[0] = a && xs.[1] = b
 = xs.[0] <- a; xs.[1] <- b
 
+(* A take from a pool of two blocks, both live, fails and changes
+   nothing. A call of its own: giving the block back inside the match
+   would leave p as the match chose it, which later writes cannot reach
+   (#1352). *)
+let take_none (p : inout mutable Pia.Mem.Pool.pool u16) (x : u32) (y : u32) : unit
+  requires Pia.Mem.Pool.ok p && p.cap = 2 && x < 2 && y < 2 && x <> y
+  requires Pia.Mem.Blocks.Blocks.live p.heap x && Pia.Mem.Blocks.Blocks.live p.heap y
+  ensures Pia.Mem.Pool.ok p && p.cap = old p.cap && p.size = old p.size && p.id = old p.id && p.heap = old p.heap
+= match Pia.Mem.Pool.take p with
+  | Ok c -> (assert false; Pia.Mem.Pool.give p c)
+  | Err _ -> ()
+
 (* Two blocks of two u16s: a third take fails and changes nothing, and
    after a give the next take succeeds, maybe with the same block. *)
 let runs_out (m : borrowed mutable [u16]) (f : borrowed mutable [u32]) (q : borrowed mutable [u32]) : result u16 Pia.Mem.Alloc.oom
@@ -29,9 +41,7 @@ let runs_out (m : borrowed mutable [u16]) (f : borrowed mutable [u32]) (q : borr
   | Ok bb ->
     let b : mutable Pia.Mem.Pool.lease u16 = bb in
     put2 b.slot 3 4;
-    (match Pia.Mem.Pool.take p with
-     | Ok c -> (assert false; Pia.Mem.Pool.give p c)
-     | Err _ -> ());
+    take_none p a.i b.i;
     assert Pia.Mem.Blocks.Blocks.live p.heap a.i && Pia.Mem.Blocks.Blocks.live p.heap b.i;
     let i = b.i in
     Pia.Mem.Pool.give p b;

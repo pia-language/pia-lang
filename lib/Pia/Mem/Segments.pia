@@ -247,10 +247,21 @@ let widen (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia
       assert (forall (j in 0 .. len g.dir.slot). seg_ok g j);
       Ok ())
 
+(* Room in the directory for one more segment: doubles it when it is
+   full. A call of its own, so that grow writes through the directory
+   the call returns, not one an `if` chose (#1352). *)
+let room (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia.Mem.Alloc.oom
+  requires ok g
+  ensures ok g && g.held = old g.held && g.bits = old g.bits
+  ensures (match result with | Ok () -> g.held < len g.dir.slot | Err _ -> true)
+  ensures forall (j in 0 .. cap g). at g j = old (at g j)
+  with whole
+= if g.held = len g.dir.slot then widen g else Ok ()
+
 (* Adds a segment of size g elements. *)
 let grow (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia.Mem.Alloc.oom
   with whole
-= (if g.held = len g.dir.slot then widen g else Ok ())?;
+= room g?;
   inside g.bits g.held;
   let z : usize = 1 << g.bits in
   match Pia.Mem.Heap.take g.alloc z with
