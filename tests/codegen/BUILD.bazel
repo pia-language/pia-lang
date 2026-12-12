@@ -7,7 +7,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS", "PIAC_TARGET_FLAGS")
 # Codegen v0 (M6). The lit tests check the lowering and run on any host.
 lit_tests(
     name = "codegen_tests",
-    srcs = glob(["*.pia"], exclude = ["floats.pia", "saturate.pia", "bits.pia", "bit_counts.pia", "ffi_run.pia", "slices.pia", "consts.pia", "variants.pia", "record_buffers.pia", "arena.pia", "module_state.pia", "state_init_run.pia", "borrow_payload_run.pia", "loan_fields_run.pia", "pages.pia", "foreign_slices.pia", "spec_state.pia", "box_concept.pia", "box_error_payload.pia", "rec_run.pia", "slice_buffers_run.pia", "local_arrays.pia", "spread.pia", "collectives.pia", "thinlto.pia"]),
+    srcs = glob(["*.pia"], exclude = ["floats.pia", "saturate.pia", "bits.pia", "bit_counts.pia", "ffi_run.pia", "slices.pia", "consts.pia", "variants.pia", "record_buffers.pia", "arena.pia", "module_state.pia", "state_init_run.pia", "borrow_payload_run.pia", "inout_payload_run.pia", "loan_fields_run.pia", "pages.pia", "foreign_slices.pia", "spec_state.pia", "box_concept.pia", "box_error_payload.pia", "rec_run.pia", "slice_buffers_run.pia", "local_arrays.pia", "spread.pia", "collectives.pia", "thinlto.pia"]),
     # tiled_matmul_simd.pia makes Pia.Simd's interface from its source.
     data = ["//lib/Pia:Simd.pia"],
     # Its 676 goals take most of a minute, and it compiles twice more.
@@ -527,6 +527,22 @@ sh_test(
     srcs = ["run_main_test.sh"],
     args = ["$(rootpath :loan_fields_run)"],
     data = [":loan_fields_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# inout_payload_run.pia, an `inout` binder on a variant's payload
+# (ADR 0112): `main` writes a payload's field and buffer in place.
+pia_binary(
+    name = "inout_payload_run",
+    src = "inout_payload_run.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "inout_payload_run_test",
+    srcs = ["run_main_test.sh"],
+    args = ["$(rootpath :inout_payload_run)"],
+    data = [":inout_payload_run"],
     target_compatible_with = PIA_TARGETS,
 )
 
