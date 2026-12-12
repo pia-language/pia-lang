@@ -191,3 +191,42 @@ py_test(
     ],
     main = "doc_examples_test.py",
 )
+
+# The range showcase (docs/ranges.pia.md, ADR 0105, #1269): a literate page
+# whose program imports the B+ tree map and Pia.Range, so their sources are
+# data, which the page builds interfaces from as `lib/...`. It proves only
+# the page's own functions (`--verify-only=ranges.pia.md`): the map's
+# instance at its types is proved by tests/std/btree_map_edges.pia.
+py_test(
+    name = "ranges_docs_test",
+    size = "medium",
+    srcs = ["doc_examples_test.py"],
+    args = ["$(rootpath //tools/piac)", "$(rootpath //docs:ranges.pia.md)"],
+    data = [
+        "//docs:ranges.pia.md",
+        "//lib/Pia:Range.pia",
+        "//lib/Pia/Core:Option.pia",
+        "//lib/Pia/Core:Order.pia",
+        "//lib/Pia/Mem:Alloc.pia",
+        "//lib/Pia/Mem:Blocks.pia",
+        "//lib/Pia/Mem:Btree.pia",
+        "//lib/Pia/Mem:BtreeErase.pia",
+        "//lib/Pia/Mem:BtreeGrow.pia",
+        "//lib/Pia/Mem:BtreeInner.pia",
+        "//lib/Pia/Mem:BtreeInsert.pia",
+        "//lib/Pia/Mem:BtreeMap.pia",
+        "//lib/Pia/Mem:BtreeRange.pia",
+        "//lib/Pia/Mem:BtreeRebalance.pia",
+        "//lib/Pia/Mem:BtreeSplit.pia",
+        "//lib/Pia/Mem:BtreeWalk.pia",
+        "//lib/Pia/Mem:Heap.pia",
+        "//lib/Pia/Mem:Map.pia",
+        "//lib/Pia/Mem:Pool.pia",
+        "//lib/Pia/Mem:Release.pia",
+        "//lib/Pia/Mem:Slab.pia",
+        "//lib/Pia/Sys:Pages.pia",
+        "//lib/Pia/Sys/Gen:arm64_macos.pia",
+        "//tools/piac",
+    ],
+    main = "doc_examples_test.py",
+)

@@ -29,6 +29,7 @@ exports_files([
     "pull.pia.md",
     "pull_gpu.pia.md",
     "pull_spread.pia.md",
+    "ranges.pia.md",
     "sediment.pia.md",
     "streams.pia.md",
     "tour.md",

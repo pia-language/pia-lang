@@ -156,6 +156,6 @@ Python in `tests/` and `tools/` follows [PEP 8](https://peps.python.org/pep-0008
 ## Documentation
 
 - Write in plain, full sentences, in British spelling, as the existing pages do.
-- **Every example is a test.** Each `ocaml` block in the user documentation goes through `piac --verify`, and each `console` block that starts with `$ piac` must match the real output (`bazel test //tests/docs:doc_examples_test`). Paste output from a real run. Do not edit it by hand.
+- **Every example is a test.** Each `ocaml` block in the user documentation goes through `piac --verify`, and each `console` block that starts with `$ piac` must match the real output (`bazel test //tests/docs:doc_examples_test`). Paste output from a real run. Do not edit it by hand, except to elide lines with a `...` line or to match a value that changes from run to run, such as a counterexample's witness, with a FileCheck-style `{{regex}}`: `z = {{[0-9]+}}` (`tests/docs/doc_examples_test.py` lists the markers).
 - A change to how the language works starts as a design note or an [ADR](adr/README.md), so the reasoning is written before the code.
 - The site must build with `mkdocs build --strict`.

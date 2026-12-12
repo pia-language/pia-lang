@@ -132,6 +132,7 @@ average_fixed.pia:2:3: proved: the postcondition holds [presburger]
 - [Demo: edge detection](demo.md): a real program built with Pia, and a bug the compiler catches
 - [Demo: stream delineation](streams.pia.md): a literate Pia program that finds the streams and watersheds in a terrain, with every step proved
 - [A tour of Pia](tour.md): the language as it is today, every example tested
+- [Ranges: a sensor log, walked and proved](ranges.pia.md): key ranges, pipelines, escaping views, set operators and moves on one B+ tree map, as a literate page whose every goal is proved
 - [How verification works](verification.md): goals, intervals, Z3 and counterexamples
 - [Build times](build-times.md): how long the demos and benchmarks take to prove and compile, beside C, C++, Rust and Zig
 - [Status and roadmap](status.md): what works, what does not yet, and what is next
