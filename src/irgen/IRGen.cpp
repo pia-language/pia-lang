@@ -12971,7 +12971,20 @@ class Gen {
                  llvm::any_of(req.kids[2]->kids, [](const NodePtr &c) {
                    return c->kind == NodeKind::Costs;
                  });
-    if (writesParam(*req.kids[0]->kids[1]) || costs) {
+    // A postcondition that names `result` more than once, as a `forall`
+    // over it does, must mean one call: the lemma's copies of the call
+    // would each be a fresh value when the function is not pure (#1394).
+    // As a function, the call is made once and `result` is its value.
+    unsigned results = 0;
+    if (!hasFlag(*found.item, "lemma") && !hasFlag(*found.item, "spec"))
+      for (const syntax::NodePtr &c : req.kids[2]->kids)
+        if (c->kind == NodeKind::Ensures)
+          syntax::preorder(*c, [&](const Node &n) {
+            if (n.kind == NodeKind::Name && n.text == "result")
+              ++results;
+            return true;
+          });
+    if (writesParam(*req.kids[0]->kids[1]) || costs || results > 1) {
       queueContractCall(req, key, names, found, scope, via);
       return;
     }

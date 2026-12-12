@@ -1,0 +1,41 @@
+(* A call in a contract to a function with effects (here a loop with no
+   measure, so not pure) is a value that meets the callee's postcondition
+   where its precondition holds, also inside a callee's precondition at
+   its call site: a caller that requires `okk x && mo x` meets a callee
+   that requires the same (#1390). Only the contract says what the value
+   is, so a caller that requires less still fails.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let spec okk (x : u32) : bool = x > 0
+
+let mo (x : u32) : bool
+  requires okk x
+  ensures result = (x > 5)
+= let y : mutable = x in
+  while y > 100 do
+    y <- y - 1
+  done;
+  x > 5
+
+let it (x : u32) : u32
+  requires okk x && mo x
+= x
+
+let same (x : u32) : u32
+  requires okk x && mo x
+= it x
+
+let stronger (x : u32) : u32
+  requires x > 9
+= it x
+
+let weaker (x : u32) : u32
+  requires x > 3
+= it x
+
+(*
+// CHECK-DAG: contract_effect_calls.pia:26:3: proved: the precondition of 'it' holds
+// CHECK-DAG: contract_effect_calls.pia:30:3: proved: the precondition of 'it' holds
+// CHECK-DAG: contract_effect_calls.pia:34:3: failed: the precondition of 'it' holds
+// CHECK: 6 proved, 1 failed, 1 skipped
+*)
