@@ -985,12 +985,26 @@ let typed.default (t : type) : mutable made t program
 = Unmade { k = 0 }
 
 (* A default heap of owner home, for a permit; the permit back when the
-   pages could not be mapped. *)
+   pages could not be mapped.
+
+   A type's default heap holds as much as its tiers' numbering allows
+   (#1375): tier 0 has 2^21 spans, the most a block number below 2^30
+   can name, so 1 GiB of blocks up to 512 B (16M boxes of 64 B), and
+   tiers 1 to 3 have 4, 8 and 16 GiB. The mapping is MAP_NORESERVE and
+   a slab takes its spans in order, so only the spans a tier has used,
+   and the books' pages for them, are ever committed: a tier grows as it
+   is used. Where the system refuses that much address space (a strict
+   overcommit policy, a ulimit -v), the heap falls back to the sizes it
+   had before, 2 MiB, 32 MiB, 512 MiB and 2 GiB. Lifting the numbering
+   limit is ADR 0132's span pool (step 3). *)
 let start (p : moved permit) : result (heap program) permit
 = let sp : mutable Pia.Sys.Pages.space program = { maps = 0 } in
-  match build sp (home - p.k) 4096 1024 256 16 with
+  match build sp (home - p.k) 2097152 131072 4096 128 with
   | Ok h -> (match p with | { k } -> Ok h)
-  | Err _ -> Err p
+  | Err _ ->
+    (match build sp (home - p.k) 4096 1024 256 16 with
+     | Ok h -> (match p with | { k } -> Ok h)
+     | Err _ -> Err p)
 
 (* A container's handle on t's default heap, the Pia.Mem.Pool.Freeing
    instance a container made without naming an allocator holds (ADR 0120,
