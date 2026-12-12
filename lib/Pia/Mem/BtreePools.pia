@@ -482,6 +482,12 @@ interface BtreePoolStore = sig
   let lemma seg_zero : (v : [bool]) -> (j : usize) -> unit
     requires len v = 536870912 && j < 8388608 && nl v (j * 64) 64 = 0
     ensures forall (e in 0 .. len v). e / 64 = j ==> v.[e] = false
+  (** Segment j's flags cleared where they were already clear: the flags are as they were. *)
+  let lemma seg_kept : (v0 : [bool]) -> (v : [bool]) -> (j : usize) -> unit
+    requires len v0 = 536870912 && len v = len v0 && j < 8388608
+    requires nl v0 (j * 64) 64 = 0 && (forall (o in 0 .. 64). v.[j * 64 + o] = false)
+    requires forall (e in 0 .. len v). e / 64 = j || v.[e] = v0.[e]
+    ensures forall (e in 0 .. len v). v.[e] = v0.[e]
   (** One flag of segment j flipped: its count moves by one. *)
   let lemma seg_flip : (v0 : [bool]) -> (v : [bool]) -> (e : usize) -> unit
     requires len v0 = 536870912 && len v = len v0 && e < len v
@@ -984,6 +990,14 @@ interface BtreePoolStore = sig
     ensures forall (h : usize). Pia.Mem.Cells.present g h = old (Pia.Mem.Cells.present g h)
     ensures forall (o in 0 .. 64). g.v.[j * 64 + o] = false
     ensures forall (e in 0 .. len g.v). e / 64 = j || g.v.[e] = old (g.v.[e])
+  (** Clears the 64 flags of present segment j of g where v0, which g matches outside segment j, has none live: g's flags end as v0's. *)
+  let wipe_kept : (a : type where Pia.Mem.Pool.Freeing a bool r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells bool r) -> (m : borrowed a) -> (spec tg : [u16]) -> (T : u8) -> (j : usize) -> (spec v0 : [bool]) -> unit
+    requires cok g m tg T && Pia.Mem.Cells.present g j && j < 8388608
+    requires len v0 = 536870912 && len g.v = len v0 && nl v0 (j * 64) 64 = 0
+    requires forall (e in 0 .. len g.v). e / 64 = j || g.v.[e] = v0.[e]
+    ensures cok g m tg T && Pia.Mem.Cells.same_books (old g) g
+    ensures forall (h : usize). Pia.Mem.Cells.present g h = old (Pia.Mem.Cells.present g h)
+    ensures len g.v = len v0 && (forall (e in 0 .. len g.v). g.v.[e] = v0.[e])
   (** The census stands over a lease with the same first H counts and the same flags. *)
   let lemma cnt_ext : (r : region) -> (s0 : Pia.Mem.Pool.lease usize r) -> (s : Pia.Mem.Pool.lease usize r) -> (H : usize) -> (low : usize) -> (v : [bool]) -> unit
     requires counted s0 H low v && H <= len s.slot
@@ -2556,6 +2570,16 @@ let lemma seg_zero (v : [bool]) (j : usize) : unit
 = nl_zero v (j * 64) 64;
   assert (forall (e in 0 .. len v). e / 64 = j ==> e = j * 64 + (e - j * 64))
 
+(* Segment j's flags cleared where they were already clear: the flags are as they were. *)
+let lemma seg_kept (v0 : [bool]) (v : [bool]) (j : usize) : unit
+  requires len v0 = 536870912 && len v = len v0 && j < 8388608
+  requires nl v0 (j * 64) 64 = 0 && (forall (o in 0 .. 64). v.[j * 64 + o] = false)
+  requires forall (e in 0 .. len v). e / 64 = j || v.[e] = v0.[e]
+  ensures forall (e in 0 .. len v). v.[e] = v0.[e]
+= seg_zero v0 j;
+  seg_none v j;
+  seg_zero v j
+
 (* One flag of segment j flipped: its count moves by one. *)
 let lemma seg_flip (v0 : [bool]) (v : [bool]) (e : usize) : unit
   requires len v0 = 536870912 && len v = len v0 && e < len v
@@ -3400,6 +3424,17 @@ let wipe (a : type where Pia.Mem.Pool.Freeing a bool r) (r : region) (g : inout 
     put_c g m tg T (j * 64 + o) false
   done
 
+(* Clears the 64 flags of present segment j of g where v0, which g matches outside segment j, has none live: g's flags end as v0's. *)
+let wipe_kept (a : type where Pia.Mem.Pool.Freeing a bool r) (r : region) (g : inout mutable Pia.Mem.Cells.cells bool r) (m : borrowed a) (spec tg : [u16]) (T : u8) (j : usize) (spec v0 : [bool]) : unit
+  requires cok g m tg T && Pia.Mem.Cells.present g j && j < 8388608
+  requires len v0 = 536870912 && len g.v = len v0 && nl v0 (j * 64) 64 = 0
+  requires forall (e in 0 .. len g.v). e / 64 = j || g.v.[e] = v0.[e]
+  ensures cok g m tg T && Pia.Mem.Cells.same_books (old g) g
+  ensures forall (h : usize). Pia.Mem.Cells.present g h = old (Pia.Mem.Cells.present g h)
+  ensures len g.v = len v0 && (forall (e in 0 .. len g.v). g.v.[e] = v0.[e])
+= wipe g m tg T j;
+  seg_kept v0 g.v j
+
 (* The census stands over a lease with the same first H counts and the same flags. *)
 let lemma cnt_ext (r : region) (s0 : Pia.Mem.Pool.lease usize r) (s : Pia.Mem.Pool.lease usize r) (H : usize) (low : usize) (v : [bool]) : unit
   requires counted s0 H low v && H <= len s.slot
@@ -3644,7 +3679,6 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
     let c : usize = if j = lf.held then 0 else lf.segn.slot.[j] in
     set_l lf.segn j c;
     assert (forall (i in 0 .. j). lf.segn.slot.[i] = 64);
-    lf.held <- (if j = lf.held then j + 1 else lf.held);
     if c <> 0 then (
       nl_same (old lf.llive.v) lf.llive.v (j * 64) 64;
       cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
@@ -3656,15 +3690,36 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
       match fill_leaf lf tk tv tu tz tb km vm um zm bm j (old (blocks km)) (old tk.tg) (old (blocks vm)) (old tv.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg) with
       | Err e -> (
         clear_leaf lf tk tv tu tz tb km vm um zm bm j (old (blocks km)) (old tk.tg) (old (blocks vm)) (old tv.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg);
-        nl_same (old lf.llive.v) lf.llive.v (j * 64) 64;
-        cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
+        cnt_view (old lf.segn) lf.held lf.low (old lf.llive.v) lf.llive.v;
+        cnt_ext (old lf.segn) lf.segn lf.held lf.low lf.llive.v;
+        assert (old lf.held <= lf.held && lf.held <= len lf.segn.slot);
+        assert (lf.held <= lf.vals.held && old lf.vals.held <= lf.vals.held && lf.vals.held <= len lf.vals.dir.slot);
+        assert (lf.held <= lf.cnt.held && old lf.cnt.held <= lf.cnt.held && lf.cnt.held <= len lf.cnt.dir.slot);
+        assert (lf.held <= lf.lpar.held && old lf.lpar.held <= lf.lpar.held && lf.lpar.held <= len lf.lpar.dir.slot);
+        assert (lf.held <= lf.keys.held && old lf.keys.held <= lf.keys.held && lf.keys.held <= len lf.keys.dir.slot);
+        assert (lf.held <= lf.llo.held && old lf.llo.held <= lf.llo.held && lf.llo.held <= len lf.llo.dir.slot);
+        assert (lf.held <= lf.lhi.held && old lf.lhi.held <= lf.lhi.held && lf.lhi.held <= len lf.lhi.dir.slot);
+        assert (lf.held <= lf.llop.held && old lf.llop.held <= lf.llop.held && lf.llop.held <= len lf.llop.dir.slot);
+        assert (lf.held <= lf.lhop.held && old lf.lhop.held <= lf.lhop.held && lf.lhop.held <= len lf.lhop.dir.slot);
+        assert (lf.held <= lf.llive.held && old lf.llive.held <= lf.llive.held && lf.llive.held <= len lf.llive.dir.slot);
   lfol_set (old lf) 8388608 lf 8388608 j;
         Err e)
       | Ok () -> (
         assert (forall (i in 0 .. j). lf.segn.slot.[i] = 64);
-        wipe lf.llive bm tb.tg 3 j;
+        wipe_kept lf.llive bm tb.tg 3 j (old lf.llive.v);
         nl_same (old lf.llive.v) lf.llive.v (j * 64) 64;
+        lf.held <- (if j = lf.held then j + 1 else lf.held);
         cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
+        assert (old lf.held <= lf.held && lf.held <= len lf.segn.slot);
+        assert (lf.held <= lf.vals.held && old lf.vals.held <= lf.vals.held && lf.vals.held <= len lf.vals.dir.slot);
+        assert (lf.held <= lf.cnt.held && old lf.cnt.held <= lf.cnt.held && lf.cnt.held <= len lf.cnt.dir.slot);
+        assert (lf.held <= lf.lpar.held && old lf.lpar.held <= lf.lpar.held && lf.lpar.held <= len lf.lpar.dir.slot);
+        assert (lf.held <= lf.keys.held && old lf.keys.held <= lf.keys.held && lf.keys.held <= len lf.keys.dir.slot);
+        assert (lf.held <= lf.llo.held && old lf.llo.held <= lf.llo.held && lf.llo.held <= len lf.llo.dir.slot);
+        assert (lf.held <= lf.lhi.held && old lf.lhi.held <= lf.lhi.held && lf.lhi.held <= len lf.lhi.dir.slot);
+        assert (lf.held <= lf.llop.held && old lf.llop.held <= lf.llop.held && lf.llop.held <= len lf.llop.dir.slot);
+        assert (lf.held <= lf.lhop.held && old lf.lhop.held <= lf.lhop.held && lf.lhop.held <= len lf.lhop.dir.slot);
+        assert (lf.held <= lf.llive.held && old lf.llive.held <= lf.llive.held && lf.llive.held <= len lf.llive.dir.slot);
   lfol_set (old lf) 8388608 lf j j;
         assert (Pia.Mem.Rows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j);
         Ok j)))
@@ -3799,7 +3854,6 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
     let c : usize = if j = nd.held then 0 else nd.segn.slot.[j] in
     set_l nd.segn j c;
     assert (forall (i in 0 .. j). nd.segn.slot.[i] = 64);
-    nd.held <- (if j = nd.held then j + 1 else nd.held);
     if c <> 0 then (
       nl_same (old nd.ilive.v) nd.ilive.v (j * 64) 64;
       cnt_upd (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
@@ -3811,15 +3865,38 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
       match fill_inner nd tk tu tz tb km um zm bm j (old (blocks km)) (old tk.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg) with
       | Err e -> (
         clear_inner nd tk tu tz tb km um zm bm j (old (blocks km)) (old tk.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg);
-        nl_same (old nd.ilive.v) nd.ilive.v (j * 64) 64;
-        cnt_upd (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
+        cnt_view (old nd.segn) nd.held nd.low (old nd.ilive.v) nd.ilive.v;
+        cnt_ext (old nd.segn) nd.segn nd.held nd.low nd.ilive.v;
+        assert (old nd.held <= nd.held && nd.held <= len nd.segn.slot);
+        assert (nd.held <= nd.kids.held && old nd.kids.held <= nd.kids.held && nd.kids.held <= len nd.kids.dir.slot);
+        assert (nd.held <= nd.ipar.held && old nd.ipar.held <= nd.ipar.held && nd.ipar.held <= len nd.ipar.dir.slot);
+        assert (nd.held <= nd.deg.held && old nd.deg.held <= nd.deg.held && nd.deg.held <= len nd.deg.dir.slot);
+        assert (nd.held <= nd.ht.held && old nd.ht.held <= nd.ht.held && nd.ht.held <= len nd.ht.dir.slot);
+        assert (nd.held <= nd.seps.held && old nd.seps.held <= nd.seps.held && nd.seps.held <= len nd.seps.dir.slot);
+        assert (nd.held <= nd.ilo.held && old nd.ilo.held <= nd.ilo.held && nd.ilo.held <= len nd.ilo.dir.slot);
+        assert (nd.held <= nd.ihi.held && old nd.ihi.held <= nd.ihi.held && nd.ihi.held <= len nd.ihi.dir.slot);
+        assert (nd.held <= nd.ilop.held && old nd.ilop.held <= nd.ilop.held && nd.ilop.held <= len nd.ilop.dir.slot);
+        assert (nd.held <= nd.ihop.held && old nd.ihop.held <= nd.ihop.held && nd.ihop.held <= len nd.ihop.dir.slot);
+        assert (nd.held <= nd.ilive.held && old nd.ilive.held <= nd.ilive.held && nd.ilive.held <= len nd.ilive.dir.slot);
   nfol_set (old nd) 8388608 nd 8388608 j;
         Err e)
       | Ok () -> (
         assert (forall (i in 0 .. j). nd.segn.slot.[i] = 64);
-        wipe nd.ilive bm tb.tg 6 j;
+        wipe_kept nd.ilive bm tb.tg 6 j (old nd.ilive.v);
         nl_same (old nd.ilive.v) nd.ilive.v (j * 64) 64;
+        nd.held <- (if j = nd.held then j + 1 else nd.held);
         cnt_upd (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
+        assert (old nd.held <= nd.held && nd.held <= len nd.segn.slot);
+        assert (nd.held <= nd.kids.held && old nd.kids.held <= nd.kids.held && nd.kids.held <= len nd.kids.dir.slot);
+        assert (nd.held <= nd.ipar.held && old nd.ipar.held <= nd.ipar.held && nd.ipar.held <= len nd.ipar.dir.slot);
+        assert (nd.held <= nd.deg.held && old nd.deg.held <= nd.deg.held && nd.deg.held <= len nd.deg.dir.slot);
+        assert (nd.held <= nd.ht.held && old nd.ht.held <= nd.ht.held && nd.ht.held <= len nd.ht.dir.slot);
+        assert (nd.held <= nd.seps.held && old nd.seps.held <= nd.seps.held && nd.seps.held <= len nd.seps.dir.slot);
+        assert (nd.held <= nd.ilo.held && old nd.ilo.held <= nd.ilo.held && nd.ilo.held <= len nd.ilo.dir.slot);
+        assert (nd.held <= nd.ihi.held && old nd.ihi.held <= nd.ihi.held && nd.ihi.held <= len nd.ihi.dir.slot);
+        assert (nd.held <= nd.ilop.held && old nd.ilop.held <= nd.ilop.held && nd.ilop.held <= len nd.ilop.dir.slot);
+        assert (nd.held <= nd.ihop.held && old nd.ihop.held <= nd.ihop.held && nd.ihop.held <= len nd.ihop.dir.slot);
+        assert (nd.held <= nd.ilive.held && old nd.ilive.held <= nd.ilive.held && nd.ilive.held <= len nd.ilive.dir.slot);
   nfol_set (old nd) 8388608 nd j j;
         assert (Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j);
         Ok j)))
