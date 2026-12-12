@@ -1,0 +1,74 @@
+(* A record that holds a loan of a B+ tree map (ADR 0105, step 3): a
+   key range view borrows the map, which is @linear, and the map's own
+   `count` reads it through the view's field. Only this file's goals are
+   proved: the map's instance is proved by btree_map_edges.pia.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Btree.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeSplit.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeGrow.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeRebalance.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeInner.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeErase.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeWalk.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeMap.pia
+// RUN: piac --verify --iface-path=%t --verify-only=%s %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeRebalance.Rebalances
+import Pia.Mem.BtreeInner.Inners
+import Pia.Mem.BtreeErase.Erases
+import Pia.Mem.BtreeWalk.Walks
+import Pia.Mem.BtreeRange.Ranges
+import Pia.Mem.BtreeMap.BtreeMaps
+
+let range_view = let (c : type) => type { src : borrowed c; lo : u16; hi : u16 }
+
+let over (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (lo : u16) (hi : u16) : borrowed(m) range_view (Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r))
+  ensures result.lo = lo && result.hi = hi
+= { src = m; lo = lo; hi = hi }
+
+(* The view's count is the map's: within the function, the field is the
+   map itself. *)
+let counted (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : usize
+  requires Pia.Mem.BtreeMap.valid m
+  ensures result = Pia.Mem.BtreeMap.inside m 10 30
+= let v : range_view (Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) = { src = m; lo = 10; hi = 30 } in
+  Pia.Mem.BtreeMap.count v.src v.lo v.hi
+
+(* Through a call, what the callee's contract says of the view: its bounds,
+   and the map is still valid, since nothing can change it while the view
+   is live. *)
+let counted_over (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : usize
+  requires Pia.Mem.BtreeMap.valid m
+= let v = over m 10 30 in
+  Pia.Mem.BtreeMap.count m v.lo v.hi
+
+(*
+// CHECK-NOT: failed
+// CHECK: 5 proved, 0 failed, 0 skipped
+*)

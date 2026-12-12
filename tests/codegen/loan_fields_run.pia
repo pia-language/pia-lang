@@ -1,0 +1,27 @@
+(* A record that holds a loan (ADR 0105, step 3) runs as its lender: a
+   view built over a @linear bag, copied, and read through by a borrowed
+   call, sees the bag's own fields and elements, and the bag is then
+   consumed. The exit status is the verdict: 0 when every read agreed. *)
+
+let bag = type { n : usize; xs : [u8] } @linear
+
+let view = let (c : type) => type { src : borrowed c; lo : usize; hi : usize }
+
+let over (b : bag) (lo : usize) (hi : usize) : borrowed(b) view bag
+= { src = b; lo = lo; hi = hi }
+
+let ends (b : bag) (lo : usize) (hi : usize) : u32
+  requires lo < hi && hi <= len b.xs
+= b.xs.[lo] + b.xs.[hi - 1]
+
+let close (b : moved bag) : usize = let { n; xs = _ } = b in n
+
+let main () : i32 =
+  let a : mutable [u8; 4] = [1; 2; 3; 4] in
+  let b : bag = { n = 7; xs = a } in
+  let v = over b 1 3 in
+  let w = v in
+  let s = (if w.hi <= len w.src.xs && w.lo < w.hi then ends w.src w.lo w.hi else 0) in
+  let k = v.src.n in
+  let e = close b in
+  if s = 5 && k = 7 && e = 7 then 0 else 1

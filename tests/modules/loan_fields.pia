@@ -1,0 +1,46 @@
+(* An importer uses a record that holds a loan (ADR 0105, step 3) from
+   another module's interface: the interface keeps the field's `borrowed`,
+   so the importer's `window bag` is lent from the bag it is built from,
+   by a literal here or by `open_window` there, and what it knows of the
+   window's field through a call is what the interface's contract says.
+// RUN: piac --emit=interface -o %t %S/Inputs/views.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Mem.Views.Views.piai
+// RUN: piac --verify %S/Inputs/views.pia | FileCheck --check-prefix=LIB %s
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Mem.Views.Views
+
+let width (w : Mem.Views.window Mem.Views.bag) : usize
+  requires w.lo <= w.hi
+  ensures result = w.hi - w.lo
+= w.hi - w.lo
+
+(* The window's field is the bag, read through the importer's call. *)
+let through (b : Mem.Views.bag) : usize
+  ensures result = b.n
+= let w = Mem.Views.open_window b 2 5 in
+  Mem.Views.size w.src
+
+(* Built here, the field is the bag itself. *)
+let local_view (b : Mem.Views.bag) : usize
+  requires b.n < 100
+  ensures result = b.n + 3
+= let w : Mem.Views.window Mem.Views.bag = { src = b; lo = 0; hi = 3 } in
+  w.src.n + width w
+
+(* A local bag is consumed once the window's last use is past. *)
+let owner (xs : [u8]) : usize
+  ensures result = len xs
+= let b : Mem.Views.bag = { n = len xs; xs = xs } in
+  let w = Mem.Views.open_window b 0 0 in
+  let k = w.src.n in
+  let e = Mem.Views.close_bag b in
+  if k = e then k else 0
+
+(*
+// IFACE: let window = let (c : type) => type { src : borrowed c; lo : usize; hi : usize }
+// LIB-NOT: failed
+// LIB: 0 failed, 0 skipped
+// CHECK-NOT: failed
+// CHECK: 7 proved, 0 failed, 0 skipped
+*)
