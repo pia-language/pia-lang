@@ -14,13 +14,16 @@ namespace {
 // uninterpreted sort uses: a wide index and at least two values per
 // element give 2^256 or more. A narrow one, such as an array of bool by
 // bool, has four, so two opaque values a model keeps apart could be the
-// same array.
+// same array. An array of such arrays, as a buffer of slices or a pool's
+// segment directory is, has more values still; left as arrays, they are
+// the ones whose extensionality axioms multiply fastest (#1135).
 bool roomy(const z3::sort &s) {
   if (!s.is_array() || Z3_get_array_arity(s.ctx(), s) != 1)
     return false;
   z3::sort d = s.array_domain(), r = s.array_range();
   bool wide = (d.is_bv() && d.bv_size() >= 8) || d.is_int() || d.is_real();
-  return wide && (r.is_bool() || r.is_bv() || r.is_int() || r.is_real());
+  return wide &&
+         (r.is_bool() || r.is_bv() || r.is_int() || r.is_real() || roomy(r));
 }
 
 bool isUninterpreted(const z3::expr &e) {
