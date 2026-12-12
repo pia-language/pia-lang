@@ -2747,6 +2747,13 @@ class Gen {
     copiedOut_.clear();
     elementRoots_.clear();
     copiedOwner_.clear();
+    // Reads through a loan held by a record field are this function's own.
+    struct LentScope {
+      std::map<const Node *, std::pair<syntax::SourceLoc, std::string>> &moves;
+      std::map<const Node *, std::pair<syntax::SourceLoc, std::string>> saved;
+      ~LentScope() { moves = std::move(saved); }
+    } lentScope{lentMoves_, std::move(lentMoves_)};
+    lentMoves_.clear();
     loopDepth_ = 0;
     frames_.clear();
     frames_.emplace_back();
@@ -3068,6 +3075,14 @@ class Gen {
       // A @linear element, or one with a drop, read as a value out of a
       // buffer this function cannot write would stay in its slot as well:
       // two reads, two consumers (#1210).
+      for (const auto &[node, what] : lentMoves_) {
+        diags_.error(what.first,
+                     "this moves " + what.second +
+                         " out, but the field holds a loan of a value its "
+                         "record does not own (ADR 0105); read it, or pass "
+                         "it to a 'borrowed' parameter, instead");
+        owned = false;
+      }
       for (const auto &[node, what] : copiedOwner_) {
         diags_.error(what.first,
                      "this moves an element of the type " +
@@ -5929,7 +5944,11 @@ class Gen {
         borrowedSource =
             !root->refMode.empty() || root->borrowedPart ||
             (root->isParam && !sema::hasModifier(root->modifiers, "moved"));
+      // What a loan a record field holds reads is borrowed too (ADR 0105).
+      borrowedSource |= lentReads_.count(n.kids[0].get()) > 0;
     }
+    if (borrowedSource && lentReads_.count(n.kids[0].get()))
+      unconsume(*n.kids[0]);
     // Reading a borrowed @linear value to test its tag moves nothing out
     // of it (#1279); its payloads are loans, checked in `consumed`.
     if (borrowedSource && isLinear(s->type))
@@ -6488,6 +6507,19 @@ class Gen {
       Type ft = rt.getFieldTypes()[*i];
       std::vector<std::string> sub = path;
       sub.push_back(f->text);
+      // A field that holds a loan of a value that owns something is read
+      // through its record, as `v.src`: a name bound to it would own what
+      // its lender owns (ADR 0105).
+      if (rt.isLentField(*i) && owning(ft) &&
+          !(!f->kids.empty() && f->kids[0]->kind == NodeKind::PVar &&
+            f->kids[0]->text == "_")) {
+        fail(*f, which(f->text) + " of " + typeName(rt) +
+                     " holds a loan of a value it does not own, so a "
+                     "pattern cannot take it out; leave it with '_' and "
+                     "read it through the record, as in 'v." +
+                     f->text + "'");
+        return false;
+      }
       if (f->kids.empty() || f->kids[0]->kind == NodeKind::None) {
         binds.push_back({f->text, sub, nullptr, f->loc, "", ft});
         continue;
@@ -6505,7 +6537,7 @@ class Gen {
           binds.push_back({core.text, sub, subType, core.loc, core.flags, ft});
           continue;
         }
-        if (isLinear(ft)) {
+        if (!rt.isLentField(*i) && isLinear(ft)) {
           fail(*f, "'_' drops " + which(f->text) +
                        ", which is @linear; bind it and consume it");
           return false;
@@ -6537,7 +6569,7 @@ class Gen {
       std::string name = field.getValue().str();
       if (seen.count(name))
         continue;
-      if (isLinear(rt.getFieldTypes()[j])) {
+      if (!rt.isLentField(j) && isLinear(rt.getFieldTypes()[j])) {
         fail(*pat, "this pattern drops " + which(name) +
                        ", which is @linear; bind it and consume it");
         return false;
@@ -8649,6 +8681,15 @@ class Gen {
       if (!sema::hasModifier(sig.params[i].modifiers, "moved"))
         unconsume(*args[i]);
       else if (!moveArgument(*args[i], c->type, sig, sig.params[i]))
+        return std::nullopt;
+      // A loan a record field holds is read-only (ADR 0105).
+      if ((writes(sig.params[i]) ||
+           sema::hasModifier(sig.params[i].modifiers, "mutable")) &&
+          !sema::hasModifier(sig.params[i].modifiers, "moved") &&
+          !sig.params[i].spec &&
+          !notThroughLoan(*args[i], "it cannot be passed to '" +
+                                        sig.params[i].name + "' of '" +
+                                        sig.name + "', which may write it"))
         return std::nullopt;
       if (!emptyBox(*args[i], c->type, sig, sig.params[i]) ||
           !fullForGeneric(*args[i], *c, sig, i))
@@ -15508,6 +15549,30 @@ class Gen {
         fields.push_back(r->value);
         continue;
       }
+      // A field that holds a loan (ADR 0105) borrows its value: a local,
+      // a parameter, a field of one, or what another loan reads. The
+      // record is then lent from it (noteLenders), so the lender cannot
+      // change while the record is used.
+      if (rt.isLentField(*rt.fieldIndex(name.getValue())) && !contract_ &&
+          !ghost_) {
+        const Node &lv = *init->kids[0];
+        R v = genExpr(lv, ft);
+        if (!v)
+          return v;
+        R c = coerce(*v, ft, lv);
+        if (!c)
+          return c;
+        std::vector<std::string> path;
+        if (!placeOf(lv, path) && !lentReads_.count(&lv) && owning(ft))
+          return fail(lv, "the field '" + name.str() + "' of " + typeName(rt) +
+                              " holds a loan, so it is given a named value "
+                              "to borrow, such as a local, a parameter or a "
+                              "field of one; bind this value first");
+        unconsume(lv);
+        fields.push_back(c->value);
+        sources.emplace_back(name.str(), &lv, c->value);
+        continue;
+      }
       R v = genExpr(*init->kids[0], ft);
       if (!v) return v;
       R c = coerce(*v, ft, *init->kids[0]);
@@ -15607,9 +15672,20 @@ class Gen {
     if (rt.isSpecField(*i))
       specFieldSeen_ = true;
     Value v = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+    // A read through a loan a field holds (ADR 0105) is a borrow of the
+    // lender: it may be read and lent again, never moved out.
+    bool lent = rt.isLentField(*i) || lentReads_.count(n.kids[0].get());
+    if (lent)
+      lentReads_.insert(&n);
+    else
+      lentReads_.erase(&n);
     // The outer read of a chain, `x.b` in `x.b.c`, borrows this one.
-    if (!inFieldChain_)
-      consumeField(n, ft);
+    if (!inFieldChain_) {
+      if (lent)
+        noteLentRead(n, ft);
+      else
+        consumeField(n, ft);
+    }
     return stored(n, TV{v, ft});
   }
 
@@ -15684,6 +15760,11 @@ class Gen {
     }
     const Node &place = *n.kids[0];
     const Node &valueNode = *n.kids[1];
+    if (!writingBack_ &&
+        !notThroughLoan(place, place.kind == NodeKind::Index
+                                   ? "its elements cannot be written"
+                                   : "it cannot be assigned"))
+      return std::nullopt;
     // `r <- y` through a ref, and `m.[k] <- y` on a container (ADR 0103).
     if (place.kind == NodeKind::Name && place.flags.empty())
       if (BindingPtr r = lookup(place.text); r && isRefType(r->type)) {
@@ -16098,6 +16179,8 @@ class Gen {
     if (!rt || types_.isVariant(rt) || markedLinear(t))
       return false;
     for (auto [j, f] : llvm::enumerate(rt.getFieldNames())) {
+      if (rt.isLentField(j))
+        continue;
       std::vector<std::string> sub = path;
       sub.push_back(f.getValue().str());
       if (!partsConsumed(b, rt.getFieldTypes()[j], sub))
@@ -16116,7 +16199,10 @@ class Gen {
     auto rt = mlir::dyn_cast<RecordType>(t);
     if (!rt || types_.isVariant(rt))
       return false;
-    return llvm::any_of(rt.getFieldTypes(), [&](Type f) { return owning(f); });
+    for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isLentField(i) && owning(f))
+        return true;
+    return false;
   }
 
   // Whether `t` is itself marked `@linear`, rather than holding a field
@@ -16183,6 +16269,18 @@ class Gen {
   bool moveArgument(const Node &arg, Type t, const sema::FuncSig &sig,
                     const sema::Param &p) {
     if (contract_ || ghost_ || copied(t)) return true;
+    // A loan a record field holds is not the record's to give (ADR 0105).
+    if (lentReads_.count(&arg) && owning(t)) {
+      lentMoves_.erase(&arg);
+      fail(arg, "'" + spelled(arg) +
+                    "' holds a loan of a value its record does not own, so "
+                    "it cannot be moved to '" +
+                    p.name + "' of '" + sig.name +
+                    "' (ADR 0105); pass it to a 'borrowed' parameter, or "
+                    "move the lender itself once the record's last use is "
+                    "past");
+      return false;
+    }
     if (arg.kind != NodeKind::Name || !arg.flags.empty()) return true;
     BindingPtr b = lookup(arg.text);
     if (!b) return true;
@@ -16439,8 +16537,9 @@ class Gen {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     if (!rt || depth > 8 || !(isLinear(t) || hasDrop(t)))
       return false;
-    for (Type f : rt.getFieldTypes())
-      if (mlir::isa<SliceType>(f) || ownsSlices(f, depth + 1))
+    for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isLentField(i) &&
+          (mlir::isa<SliceType>(f) || ownsSlices(f, depth + 1)))
         return true;
     return false;
   }
@@ -16454,8 +16553,10 @@ class Gen {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     if (!rt || !(isLinear(t) || hasDrop(t)))
       return false;
-    return llvm::any_of(rt.getFieldTypes(),
-                        [&](Type f) { return holdsSlices(f); });
+    for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isLentField(i) && holdsSlices(f))
+        return true;
+    return false;
   }
 
   // Whether a value of type t holds a slice, in itself or in a field.
@@ -16477,9 +16578,11 @@ class Gen {
       if (size_t lt = name.find('<'); lt != llvm::StringRef::npos)
         if (linearGenerics_.count(name.substr(0, lt).str())) return true;
     }
+    // A field that holds a loan (ADR 0105) is its lender's to consume.
     if (auto rt = mlir::dyn_cast<RecordType>(t))
-      for (Type f : rt.getFieldTypes())
-        if (isLinear(f)) return true;
+      for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+        if (!rt.isLentField(i) && isLinear(f))
+          return true;
     return false;
   }
 
@@ -17805,7 +17908,8 @@ class Gen {
         isRefType(t))
       return false;
     for (auto [j, ft] : llvm::enumerate(rt.getFieldTypes()))
-      if (!rt.isSpecField(j) && (hasDrop(ft) || dropsFields(ft)))
+      if (!rt.isSpecField(j) && !rt.isLentField(j) &&
+          (hasDrop(ft) || dropsFields(ft)))
         return true;
     return false;
   }
@@ -17817,7 +17921,7 @@ class Gen {
     auto rt = mlir::cast<RecordType>(t);
     for (auto [j, name] : llvm::enumerate(rt.getFieldNames())) {
       Type ft = rt.getFieldTypes()[j];
-      if (rt.isSpecField(j))
+      if (rt.isSpecField(j) || rt.isLentField(j))
         continue;
       path.push_back(name.getValue().str());
       if (hasDrop(ft))
@@ -18255,10 +18359,24 @@ class Gen {
           w &= writable(*n.kids[i]);
         }
         break;
-      case NodeKind::RecordLit:
-        for (const syntax::NodePtr &f : n.kids)
-          if (!f->kids.empty()) addLenders(l, lendersOf(*f->kids[0]));
+      case NodeKind::RecordLit: {
+        auto rt = mlir::dyn_cast<RecordType>(r.type);
+        for (const syntax::NodePtr &f : n.kids) {
+          if (f->kids.empty())
+            continue;
+          addLenders(l, lendersOf(*f->kids[0]));
+          // A field that holds a loan lends the record its value's own
+          // local too, unless the value is read through another loan,
+          // whose lenders it then shares (ADR 0105).
+          std::optional<unsigned> i =
+              rt ? rt.fieldIndex(f->text) : std::nullopt;
+          if (!i || !rt.isLentField(*i) || lentReads_.count(f->kids[0].get()))
+            continue;
+          if (BindingPtr root = rootOf(*f->kids[0]))
+            addLenders(l, {root});
+        }
         break;
+      }
       default:
         break;
     }
@@ -18276,6 +18394,9 @@ class Gen {
     if (lentTypes_.count(t.getAsOpaquePointer())) return true;
     if (auto rt = mlir::dyn_cast<RecordType>(t)) {
       if (holdsRegionField(rt)) return true;
+      // A field that holds a loan borrows from its lender (ADR 0105).
+      if (!rt.getLentFields().empty())
+        return true;
       for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
         if (!(inCode && rt.isSpecField(i)) && mayBorrow(f, depth + 1, inCode))
           return true;
@@ -18822,9 +18943,87 @@ class Gen {
         n.loc, "moved out by its use as a value", false, &n, false, loopDepth_};
   }
 
+  // `n`, a read through a loan a record field holds, as a value: it would
+  // move the lender's value out when its type owns something, unless it
+  // turns out to be a borrow (ADR 0105).
+  void noteLentRead(const Node &n, Type ft) {
+    if (contract_ || ghost_ || specPlace_ || writingBack_)
+      return;
+    if (!owning(ft) || isRefType(ft))
+      return;
+    lentMoves_[&n] = {n.loc, "'" + spelled(n) + "'"};
+  }
+
+  // A field chain as written, `v.src.inner`, for a message.
+  static std::string spelled(const Node &n) {
+    if (n.kind == NodeKind::Name)
+      return n.text;
+    if (n.kind == NodeKind::Field && !n.kids.empty())
+      return spelled(*n.kids[0]) + "." + n.text;
+    return "the value";
+  }
+
+  // The field marked `borrowed` (ADR 0105) that the place `n`, a chain of
+  // field reads and element reads from a local, reaches through, as
+  // `v.src` in `v.src.xs.[i]`; empty when it reaches through none.
+  std::string loanIn(const Node &n) {
+    std::vector<const Node *> chain;
+    const Node *at = &n;
+    while ((at->kind == NodeKind::Field || at->kind == NodeKind::Index) &&
+           !at->kids.empty()) {
+      chain.push_back(at);
+      at = at->kids[0].get();
+    }
+    if (at->kind != NodeKind::Name || !at->flags.empty())
+      return "";
+    BindingPtr b = lookup(at->text);
+    if (!b)
+      return "";
+    Type t = b->type;
+    for (auto it = chain.rbegin(); it != chain.rend() && t; ++it) {
+      const Node &k = **it;
+      if (k.kind == NodeKind::Index) {
+        t = k.kids.size() > 1 && k.kids[1]->kind == NodeKind::Range
+                ? t
+                : elementType(t);
+        continue;
+      }
+      auto rt = mlir::dyn_cast<RecordType>(t);
+      if (!rt)
+        return "";
+      std::optional<unsigned> i = rt.fieldIndex(k.text);
+      if (!i)
+        return "";
+      if (rt.isLentField(*i))
+        return spelled(k);
+      t = rt.getFieldTypes()[*i];
+    }
+    return "";
+  }
+
+  // An error at `n` when the place it names reaches through a loan a
+  // record field holds: a loan is read-only, so the lent value cannot be
+  // assigned, written in place or passed to be written (ADR 0105).
+  bool notThroughLoan(const Node &n, const std::string &how) {
+    if (contract_ || ghost_ || specPlace_)
+      return true;
+    std::string field = loanIn(n);
+    if (field.empty())
+      return true;
+    fail(n, "'" + field +
+                "' holds a read-only loan of a value its record "
+                "does not own, so " +
+                how +
+                " (ADR 0105); write the lender "
+                "itself once the record's last use is past");
+    return false;
+  }
+
   // `n` was only borrowed: a field read, `len`, or an argument of a
   // borrowed parameter.
   void unconsume(const Node &n) {
+    if (n.kind == NodeKind::Field)
+      lentMoves_.erase(&n);
     if (n.kind == NodeKind::Index)
       keepElement(n);
     if (n.kind == NodeKind::Field && !parts_.empty()) {
@@ -18870,7 +19069,7 @@ class Gen {
     // A payload a match binds out of a value this function only borrows
     // is a loan too (#1241): the caller still owns it and consumes it, so
     // an arm that reads it consumes nothing (#1279).
-    if (b->borrowedPart && isLinear(b->type)) {
+    if (b->borrowedPart && owning(b->type)) {
       auto m = moved_.find(b);
       if (m == moved_.end())
         return true;
@@ -22872,6 +23071,18 @@ class Gen {
       b->writable = false;
     b->closure = valueNode.kind == NodeKind::Lambda;
     b->borrowedPart = borrowedLets_.count(&n) > 0;
+    // `let s = v.src`: a name for what a loan a record field holds reads
+    // is a loan too, read-only, and its lender's to consume (ADR 0105).
+    if (!contract_ && !ghost_ && lentReads_.count(&valueNode) &&
+        owning(v->type)) {
+      if (sema::hasModifier(modifiers, "mutable"))
+        return fail(n, "'" + spelled(valueNode) +
+                           "' holds a read-only loan of a value its record "
+                           "does not own, so '" +
+                           n.text + "' cannot be 'mutable' (ADR 0105)");
+      lentMoves_.erase(&valueNode);
+      b->borrowedPart = true;
+    }
     // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2) is a
     // loan of its source and of each part on the way to its element, and
     // of whatever the source borrows; an `inout` one writes back into its
@@ -23092,6 +23303,13 @@ class Gen {
   // from if the read turns out to be a borrow.
   std::map<const Node *, BindingPtr> elementRoots_;
   std::map<const Node *, syntax::SourceLoc> copiedOut_;
+  // Field reads through a loan a record field holds (ADR 0105): every read
+  // that reaches a field marked `borrowed`, as `v.src` and `v.src.inner`.
+  std::set<const Node *> lentReads_;
+  // Those read as values of a type that owns something: each would move
+  // the lender's value out, so each is an error unless the read turns out
+  // to be a borrow (`unconsume`). With what the message names.
+  std::map<const Node *, std::pair<syntax::SourceLoc, std::string>> lentMoves_;
   // Elements that are @linear or have a drop but hold no slices, read as
   // values: nothing can empty the slot left behind, so each is an error
   // unless the read turns out to be a borrow (#1210).
