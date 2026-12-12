@@ -2583,15 +2583,25 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (stored_by m.keys.slot m.tags.slot p; Ok ({ at = p; found = true }, false))
   else
     (stored_none m.keys.slot m.tags.slot x;
-     (* p is already x's empty slot unless the table must grow (#1028). *)
-     let got : result usize Pia.Mem.Alloc.oom = if (m.len + 1) * 4 <= m.buckets * 3 then Ok p else room m x in
-     let q = got? in
-     let ks : mutable = m.keys.slot in
-     let vs : mutable = m.vals.slot in
-     let gs : mutable = m.tags.slot in
-     fill_kept ks vs gs m.buckets q x y m.galloc m.tags.i;
-     m.len <- m.len + 1;
-     Ok ({ at = q; found = true }, true))
+     (* p is already x's empty slot unless the table must grow (#1028).
+        Each branch fills its own slot: a slot chosen by an `if` whose
+        other branch grew the table would be written through buffers the
+        `if` chose, which no goal can follow (#1352). *)
+     if (m.len + 1) * 4 <= m.buckets * 3 then
+       (let ks : mutable = m.keys.slot in
+        let vs : mutable = m.vals.slot in
+        let gs : mutable = m.tags.slot in
+        fill_kept ks vs gs m.buckets p x y m.galloc m.tags.i;
+        m.len <- m.len + 1;
+        Ok ({ at = p; found = true }, true))
+     else
+       (let q = room m x? in
+        let ks : mutable = m.keys.slot in
+        let vs : mutable = m.vals.slot in
+        let gs : mutable = m.tags.slot in
+        fill_kept ks vs gs m.buckets q x y m.galloc m.tags.i;
+        m.len <- m.len + 1;
+        Ok ({ at = q; found = true }, true)))
 
 (* Erases the entry in the full slot p, giving its key's and value's
    blocks back to the map's allocator (ADR 0114, s4). *)
@@ -3576,14 +3586,21 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
   if p < len s.keys.slot && s.tags.slot.[p] <> 0 then (stored_by s.keys.slot s.tags.slot p; Ok false)
   else
     (stored_none s.keys.slot s.tags.slot x;
-     (* p is already x's empty slot unless the table must grow (#1028). *)
-     let got : result usize Pia.Mem.Alloc.oom = if (s.len + 1) * 4 <= s.buckets * 3 then Ok p else room s x in
-     let q = got? in
-     let ks : mutable = s.keys.slot in
-     let gs : mutable = s.tags.slot in
-     fill_key_kept ks gs s.buckets q x s.galloc s.tags.i;
-     s.len <- s.len + 1;
-     Ok true)
+     (* p is already x's empty slot unless the table must grow (#1028).
+        Each branch fills its own slot, as in the map's insert (#1352). *)
+     if (s.len + 1) * 4 <= s.buckets * 3 then
+       (let ks : mutable = s.keys.slot in
+        let gs : mutable = s.tags.slot in
+        fill_key_kept ks gs s.buckets p x s.galloc s.tags.i;
+        s.len <- s.len + 1;
+        Ok true)
+     else
+       (let q = room s x? in
+        let ks : mutable = s.keys.slot in
+        let gs : mutable = s.tags.slot in
+        fill_key_kept ks gs s.buckets q x s.galloc s.tags.i;
+        s.len <- s.len + 1;
+        Ok true))
 
 (* Removes x's key; true when the set had one. Every other key stays, and
    no key comes. *)
@@ -4021,13 +4038,18 @@ let check_map_access (r : region) (m : inout mutable flat_hash_map u32 u64 (Pia.
 let check_map_moves (r : region) (m : inout mutable flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r)) : result u64 Pia.Mem.Alloc.oom @allow(double_probe)
   requires valid m
 = let q = (match consume m 1 with | Some y -> y | None -> 0) in
-  let w = (if contains m 2 then take m 2 else 0) in
   let cell : mutable Pia.Core.Option.option u64 = None in
   let got = move m 5 cell in
   let u = (match cell with | Some y -> y | None -> 0) in
-  let changed = (if contains m 3 && contains m 4 = false then update m 3 { key = 4; val = 40 } else Ok ()) in
-  changed?;
+  let w = (if contains m 2 then take m 2 else 0) in
   Ok (q / 4 + w / 4 + u / 4)
+
+(* An update under a test, in a function of its own: after an `if` that
+   may have written m, later writes would go through buffers the `if`
+   chose, which no goal can follow (#1352). *)
+let check_map_update (r : region) (m : inout mutable flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r)) : result unit Pia.Mem.Alloc.oom @allow(double_probe)
+  requires valid m
+= if contains m 3 && contains m 4 = false then update m 3 { key = 4; val = 40 } else Ok ()
 
 (* Indexing at the module's instances: a ref read, written with set
    twice, and a set's read-only element. *)
@@ -4138,12 +4160,16 @@ let check_set_access (r : region) (t : inout mutable flat_hash_set u32 (Pia.Mem.
   requires valid t
 = let j = (match find t 6 with | Some y -> y | None -> 0) in
   let l = (match consume t 7 with | Some y -> y | None -> 0) in
-  let x = (if contains t 6 then take t 6 else 0) in
   let cell : mutable Pia.Core.Option.option u32 = None in
   let got = move t 8 cell in
-  let changed = (if contains t 5 && contains t 9 = false then update t 5 9 else Ok ()) in
-  changed?;
+  let x = (if contains t 6 then take t 6 else 0) in
   Ok (j / 4 + l / 4 + x / 4)
+
+(* An update under a test, in a function of its own, as for the map
+   (#1352). *)
+let check_set_update (r : region) (t : inout mutable flat_hash_set u32 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) : result unit Pia.Mem.Alloc.oom @allow(double_probe)
+  requires valid t
+= if contains t 5 && contains t 9 = false then update t 5 9 else Ok ()
 
 let check_map_swap (r : region) (a : inout mutable flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r) (b : inout mutable flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r) : bool
   requires valid a && valid b

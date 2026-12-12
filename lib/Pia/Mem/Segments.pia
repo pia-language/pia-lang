@@ -103,6 +103,12 @@ interface Segmented = sig
     ensures ok g && g.held = old g.held && g.bits = old g.bits
     ensures (match result with | Ok () -> g.held < len g.dir.slot | Err _ -> true)
     ensures forall (j in 0 .. cap g). at g j = old (at g j)
+  (** Room in the directory for one more segment: doubles it when it is full. *)
+  let room : (t : type) -> (r : region) -> (g : inout mutable segs t r) -> result unit Pia.Mem.Alloc.oom
+    requires ok g
+    ensures ok g && g.held = old g.held && g.bits = old g.bits
+    ensures (match result with | Ok () -> g.held < len g.dir.slot | Err _ -> true)
+    ensures forall (j in 0 .. cap g). at g j = old (at g j)
   (** Adds a segment, doubling the directory when it is full, or OutOfMemory with nothing changed. *)
   let grow : (t : type) -> (r : region) -> (g : inout mutable segs t r) -> result unit Pia.Mem.Alloc.oom
     requires ok g
@@ -247,17 +253,34 @@ let widen (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia
       assert (forall (j in 0 .. len g.dir.slot). seg_ok g j);
       Ok ())
 
+(* Room in the directory for one more segment: doubles it when it is
+   full. A call of its own, so that grow writes through the directory
+   the call returns, not one an `if` chose (#1352). *)
+let room (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia.Mem.Alloc.oom
+  with whole
+= if g.held = len g.dir.slot then widen g else Ok ()
+
 (* Adds a segment of size g elements. *)
 let grow (t : type) (r : region) (g : inout mutable segs t r) : result unit Pia.Mem.Alloc.oom
   with whole
-= (if g.held = len g.dir.slot then widen g else Ok ())?;
+= room g?;
   inside g.bits g.held;
   let z : usize = 1 << g.bits in
   match Pia.Mem.Heap.take g.alloc z with
-  | Err e -> Err e
+  | Err e ->
+    (assert (Pia.Mem.Heap.ready g.alloc && g.dir.owner = Pia.Mem.Heap.owner g.alloc);
+     assert (Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks g.alloc) g.dir.i);
+     assert (forall (j in 0 .. len g.dir.slot). seg_ok g j);
+     Err e)
   | Ok s ->
+    assert (forall (j in 0 .. g.held). g.dir.slot.[j].i <> s.i);
     g.dir.slot.[g.held] <- s;
     g.held <- g.held + 1;
+    assert (forall (j in 0 .. len g.dir.slot). seg_ok g j);
+    assert (forall (j in 0 .. g.held). forall (k in 0 .. g.held). j <> k ==> g.dir.slot.[j].i <> g.dir.slot.[k].i);
+    assert (Pia.Mem.Heap.ready g.alloc && g.dir.owner = Pia.Mem.Heap.owner g.alloc);
+    assert (Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks g.alloc) g.dir.i);
+    assert (len g.dir.slot >= 1 && len g.dir.slot <= 65536 && g.held <= len g.dir.slot && g.held <= 65536);
     Ok ()
 
 (* An empty segmented array over a, with a directory of one; a is closed when that fails. *)

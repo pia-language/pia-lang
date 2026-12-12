@@ -604,11 +604,7 @@ let rotate_dk (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t :
   let cl = Pia.Mem.Segments.get t.g c in
   Pia.Mem.RbRotate.put2 t c { key = cl.key; val = cl.val; left = (if d then cl.left else o); right = (if d then o else cl.right); up = co.up; red = cc } (Pia.Mem.RbRotate.risen t.view.[c] t.view.[o] o d cc hc);
   Pia.Mem.RbRotate.put2 t o { key = co.key; val = co.val; left = (if d then m else co.left); right = (if d then co.right else m); up = c; red = cr } (Pia.Mem.RbRotate.downed t.view.[o] (old (t.view.[c])) c d m cr hr);
-  (if m <> 0 then
-     (Pia.Mem.RbTree.is_at t m;
-      let cm = Pia.Mem.Segments.get t.g m in
-      Pia.Mem.RbRotate.put2 t m { key = cm.key; val = cm.val; left = cm.left; right = cm.right; up = o; red = cm.red } (Pia.Mem.RbRotate.reup t.view.[m] o))
-   else ());
+  Pia.Mem.RbRotate.reup_at t m o;
   (if q <> 0 then
      (Pia.Mem.RbTree.is_at t q;
       let cq = Pia.Mem.Segments.get t.g q in
