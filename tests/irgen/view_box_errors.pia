@@ -1,10 +1,12 @@
 (* What `view e` refuses (ADR 0105, views as boxes). A result written
    `: borrowed(m) view e` is the view its body builds, and that view must
    give e. A view that holds its container by loan, as every
-   `range_view` does, cannot be boxed yet: in a box the field would be
-   its lender's address, which the box's layout does not store yet. A
-   view too large for a box's line is in view_box_size_errors.pia, and
-   `view e` without Pia.Range in view_box_import_errors.pia.
+   `range_view` does, is boxed with the container's buffers held by
+   address, so the box is lent from the view, as a `: borrowed(m)` result
+   is: the container cannot be written while the box is used, after its
+   `widen` or in a walk of it. A view too large for a box's line is in
+   view_box_size_errors.pia, and `view e` without Pia.Range in
+   view_box_import_errors.pia.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
 // RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 *)
@@ -46,8 +48,22 @@ let after (s : shelf) (lo : usize) (hi : usize) : usize
 
 let counted (v : view u8) : usize ensures result = rest_len v = Pia.Range.count_view v
 
-let boxed (s : shelf) : usize
-= let r : Pia.Range.range_view shelf usize = { src = s; lo = 0; hi = len s.xs } in
-(* CHECK: view_box_errors.pia:[[@LINE+2]]:12: error: a view of Pia.Range.range_view<shelf, usize> holds its container by loan, and cannot be boxed as 'view e' yet: a box would store the lender's address, which its layout does not do yet (ADR 0105, views as boxes)
+(* CHECK: view_box_errors.pia:[[@LINE+5]]:3: error: 's' is lent to 'b', so it cannot be assigned here; 'b' is used later, at [[@LINE+6]]:11, and a borrow lasts until its last use
 *)
-  counted (widen r)
+let written (s : mutable shelf) (t : shelf) : usize
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = 0; hi = len s.xs } in
+  let b : view u8 = widen r in
+  s <- t;
+  counted b
+
+(* CHECK: view_box_errors.pia:[[@LINE+7]]:5: error: 's' is lent to 'r', so it cannot be assigned here; 'r' was bound outside this loop, so its borrow lasts through the loop, and a borrow lasts until its last use
+*)
+let walk_written (s : mutable shelf) (t : shelf) : usize
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = 0; hi = len s.xs } in
+  let b : view u8 = widen r in
+  let n : mutable usize = 0 in
+  for x in b do
+    s <- t;
+    n <- n +| 1
+  done;
+  n

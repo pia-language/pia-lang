@@ -210,6 +210,19 @@ LeaseNames leaseNames(const Node &program) {
   return {};
 }
 
+// How the program names Pia.Mem.Alloc's `oom`, which `widen` of a view
+// that spills to the heap returns (ADR 0105, views as boxes): as `lease`
+// does, or by its full name once the import's definitions are in the
+// program. Empty when it has none.
+std::string viewOom(const Node &program, const LeaseNames &lease) {
+  if (!lease.oom.empty())
+    return lease.oom;
+  for (const NodePtr &item : program.kids)
+    if (item->text == "Pia.Mem.Alloc.oom")
+      return item->text;
+  return "";
+}
+
 // Whether the program imports Pia.Mem.Shared, Pia.Mem.Pool and
 // Pia.Mem.Alloc: a box over a concept is then also made in a shared
 // allocator (ADR 0120, step 9), as `box_in C a r`. Their names, by their
@@ -948,6 +961,7 @@ bool resultOf(const Node &parent, const Node &n) {
 
 void rewriteViews(Node &n, bool inResult, bool haveConcept,
                   std::map<std::string, std::string> &views,
+                  std::map<std::string, syntax::SourceLoc> &firstAt,
                   syntax::Diagnostics &diags) {
   if (n.kind == NodeKind::TypeApp && n.kids.size() == 2 &&
       n.kids[0]->kind == NodeKind::TypeName && n.kids[0]->text == "view" &&
@@ -970,13 +984,15 @@ void rewriteViews(Node &n, bool inResult, bool haveConcept,
     }
     const std::string id = identOf(entry);
     views[id] = entry;
+    firstAt.emplace(id, n.loc);
     n.kind = NodeKind::TypeName;
     n.text = "box_view_" + id;
     n.kids.clear();
     return;
   }
   for (NodePtr &k : n.kids)
-    rewriteViews(*k, inResult || resultOf(n, *k), haveConcept, views, diags);
+    rewriteViews(*k, inResult || resultOf(n, *k), haveConcept, views, firstAt,
+                 diags);
 }
 
 // Whether `n` writes `view e` anywhere but a function's result.
@@ -1030,17 +1046,42 @@ bool hasWord(const std::string &mods, const std::string &word) {
 //   `rest_len v` knows the box's, and every law holds of the box.
 //
 // `closed` is each widened type's source text and the identifier it is
-// spelled by, known in the second pass.
+// spelled by, known in the second pass; `spills`, those of them too large
+// for a box's line on every target, which live out of line in a block
+// from the heap (Dean, 2026-12-12: "spill to the default heap"). A box
+// that may hold one owns that block: it has a drop, which gives the
+// block back, so it is not copied, its requirements borrow it, and
+// `widen` of a type that spills returns a result, `Err OutOfMemory` when
+// the heap has no room, of `oom`, the program's name for Pia.Mem.Alloc's.
+// `lent` are those that hold a container by loan: their box holds the
+// lender's buffers by address, so `widen`'s result is lent from the view,
+// as a `: borrowed(m)` result is, and the box cannot outlive the lender
+// nor see it written.
 std::string
 viewSource(const std::string &entry, const Node &concept, Text &text,
            const std::vector<std::pair<std::string, std::string>> *closed,
-           int words, std::map<std::string, BoxOp> &ops,
-           std::set<std::string> &directs, std::set<std::string> &inoutThunks,
-           syntax::Diagnostics &diags, syntax::SourceLoc at) {
+           const std::set<std::string> &spills,
+           const std::set<std::string> &lent, const std::string &oom, int words,
+           std::map<std::string, BoxOp> &ops, std::set<std::string> &directs,
+           std::set<std::string> &inoutThunks, syntax::Diagnostics &diags,
+           syntax::SourceLoc at) {
   const std::string m = "view_" + identOf(entry);
   const std::string theory = "erased_" + m;
   const std::string boxType = "box_" + m;
   const std::string self = "self_";
+  const bool owning = closed && !spills.empty();
+  if (owning && oom.empty()) {
+    diags.error(at, "a view of " + *spills.begin() +
+                        " is too large for a 'view " + entry +
+                        "' box's line, so boxing it takes a block from the "
+                        "heap and can fail: import Pia.Mem.Alloc, whose "
+                        "'oom' its 'widen' returns (ADR 0105, views as "
+                        "boxes)");
+    return "";
+  }
+  // A requirement that reads the box takes it as written, which lends a
+  // box that owns a block, so the box still meets View.
+  const std::string reads;
   std::string tparam, eparam;
   for (const NodePtr &p : concept.kids[0]->kids) {
     if (p->kind != NodeKind::Param)
@@ -1242,9 +1283,10 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
       continue;
     }
     const std::string mods = q.inout ? "inout mutable " : "";
+    const std::string boxMods = q.inout ? mods : reads;
     std::map<std::string, std::string> onSelf = outside;
     onSelf[recv] = self;
-    std::map<std::string, std::string> onBox = outside;
+    const std::map<std::string, std::string> &onBox = outside;
     // What a call through the box gives: its result, the theory's
     // function of the box; or for `step`, the requirement's own
     // `ensures`, over the box's model, and the box still holds its type.
@@ -1263,9 +1305,9 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
       return out;
     };
     const std::string call = theory + "_call_" + q.name;
-    append(src, "let ", call, params(q, self, boxType, mods), " : ", q.result,
-           contracts(q, NodeKind::Requires, onSelf), post(self, onSelf),
-           "\n= abort ()\n\n");
+    append(src, "let ", call, params(q, self, boxType, boxMods), " : ",
+           q.result, contracts(q, NodeKind::Requires, onSelf),
+           post(self, onSelf), "\n= abort ()\n\n");
     const int entryNo = static_cast<int>(
         std::find(callable.begin(), callable.end(), &q) - callable.begin());
     if (closed) {
@@ -1277,7 +1319,8 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
       for (const auto &[t, id] : *closed) {
         std::map<std::string, std::string> onValue;
         onValue[recv] = self;
-        const std::string thunk = theory + "_thunk_" + q.name + "_" + id;
+        std::string thunk;
+        append(thunk, theory, "_thunk_", q.name, "_", id);
         if (q.inout)
           inoutThunks.insert(thunk);
         append(src, "let ", thunk, params(q, self, t, mods), " : ", q.result,
@@ -1285,26 +1328,28 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
                args(q, self), "\n\n");
       }
     }
-    append(src, "let ", q.name, params(q, recv, boxType, mods), " : ", q.result,
-           contracts(q, NodeKind::Requires, onBox), post(recv, onBox),
+    append(src, "let ", q.name, params(q, recv, boxType, boxMods), " : ",
+           q.result, contracts(q, NodeKind::Requires, onBox), post(recv, onBox),
            "\n= ", call, args(q, recv), "\n\n");
     // Where the verifier proves which type the box holds, the call is to
     // that type's entry by name: the box is erased to its value there.
     if (closed)
       for (const auto &[t, id] : *closed) {
-        const std::string direct = theory + "_direct_" + q.name + "_" + id;
+        std::string direct;
+        append(direct, theory, "_direct_", q.name, "_", id);
         BoxOp d;
         d.kind = BoxOp::Call;
         d.entry = entryNo;
         d.words = words;
-        d.direct = "pia$t$" + id + "$" + m + "$" + std::to_string(entryNo);
+        append(d.direct, "pia$t$", id, "$", m, "$", std::to_string(entryNo));
         ops[direct] = d;
-        const std::string holds = theory + ".holds_" + id;
-        append(src, "let ", direct, params(q, self, boxType, mods), " : ",
+        std::string holds;
+        append(holds, theory, ".holds_", id);
+        append(src, "let ", direct, params(q, self, boxType, boxMods), " : ",
                q.result, contracts(q, NodeKind::Requires, onSelf),
                "\n  requires ", holds, " ", self, post(self, onSelf),
                "\n= abort ()\n\n");
-        append(src, "let ", q.name, params(q, recv, boxType, mods), " : ",
+        append(src, "let ", q.name, params(q, recv, boxType, boxMods), " : ",
                q.result, contracts(q, NodeKind::Requires, onBox),
                "\n  requires ", holds, " ", recv, post(recv, onBox),
                "\n= ", direct, args(q, recv), "\n\n");
@@ -1319,6 +1364,53 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
   }
   append(src, "let ", theory, "_check (t : type where ", cref, " t ", entry,
          ") (v : t) : unit = ()\n\n");
+  // A box that may own a block gives it back when dropped, through its
+  // descriptor's drop entry, which for a view held inline does nothing.
+  if (owning) {
+    const std::string dropThrough = theory + "_drop";
+    BoxOp d;
+    d.kind = BoxOp::Drop;
+    ops[dropThrough] = d;
+    append(src, "let ", dropThrough, " (b : moved ", boxType,
+           ") : unit = abort ()\n\n");
+    append(src, "let drop (b : moved ", boxType, ") : unit = ", dropThrough,
+           " b\n\n");
+    // Its consumers: Pia.Range's count_view, every_view and any_view walk
+    // a copy of the view they lend, and a box that owns a block is not
+    // copied, so these take it moved and walk it, dropping it at the end.
+    const std::string bx = "(b : moved " + boxType + ")";
+    const std::string fq =
+        "(f : type where Function f " + entry + " bool) (q : f) ";
+    append(src, "let ", theory, "_count ", bx,
+           " : usize\n  ensures result = old (rest_len b)\n"
+           "= let y : mutable = b in\n  let n : mutable usize = 0 in\n"
+           "  while more y\n    invariant n + rest_len y = old (rest_len b)\n"
+           "    decreases left y\n  do\n    step y;\n    n <- n + 1\n"
+           "  done;\n  n\n\n");
+    for (const char *what : {"every", "any"}) {
+      const bool every = std::string(what) == "every";
+      const std::string acc = every ? "ok" : "found";
+      const std::string all = every ? "forall" : "exists";
+      append(src, "let ", theory, "_", what, " ", fq, bx,
+             " : bool\n  ensures result = (", all,
+             " (i in 0 .. old (rest_len b)). q (old (rest_at b i)))\n"
+             "= let y : mutable = b in\n  let ",
+             acc, " : mutable = ", every ? "true" : "false",
+             " in\n  let k : mutable usize = 0 in\n  while ",
+             every ? "ok" : "found = false",
+             " && more y\n"
+             "    invariant k <= old (rest_len b) && rest_len y = old "
+             "(rest_len b) - k\n"
+             "    invariant forall (i in 0 .. rest_len y). rest_at y i = old "
+             "(rest_at b (i + k))\n    invariant ",
+             acc, " = (", all,
+             " (i in 0 .. k). q (old (rest_at b i)))\n"
+             "    decreases left y\n  do\n"
+             "    assert (item y = old (rest_at b k));\n    ",
+             acc, " <- q (item y);\n    step y;\n    k <- k + 1\n  done;\n  ",
+             acc, "\n\n");
+    }
+  }
   for (const auto &[t, id] : *closed) {
     const std::string pack = theory + "_pack_" + id;
     BoxOp op;
@@ -1326,12 +1418,11 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     op.descriptor = "pia$t$" + id + "$" + m;
     for (const ViewReq *q : callable)
       op.thunks.push_back(theory + "_thunk_" + q->name + "_" + id);
-    ops[pack] = op;
     // The box's model is the value's: each model function of the box is
     // the value's, and so is each one with code, in contracts.
-    std::string model;
+    std::vector<std::string> model;
     for (const ViewReq &q : reqs) {
-      if (q.inout)
+      if (q.inout || !q.spec)
         continue;
       std::string bound, extra;
       for (const Param &p : q.params)
@@ -1339,17 +1430,53 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
           append(bound, "(", p.name, " : ", p.type, ") ");
           extra += " " + p.name;
         }
-      if (!q.spec)
-        continue;
-      append(model, "\n  ensures ",
-             bound.empty() ? "" : "forall " + bound + ". ", theory, ".", q.name,
-             "_of result", extra, " = ", q.name, " v", extra);
+      model.push_back((bound.empty() ? "" : "forall " + bound + ". ") + theory +
+                      "." + q.name + "_of result" + extra + " = " + q.name +
+                      " v" + extra);
     }
-    append(src, "let ", pack, " (v : ", t, ") : ", boxType, "\n  ensures ",
-           theory, ".holds_", id, " result", model, "\n= abort ()\n\n");
-    append(src, "let widen (v : ", t, ") : ", boxType, "\n  ensures ", theory,
-           ".holds_", id, " result", model, "\n= ", theory, "_check v;\n  ",
-           pack, " v\n\n");
+    std::string ensures;
+    for (const std::string &c : model)
+      append(ensures, "\n  ensures ", c);
+    const std::string holds = theory + ".holds_" + id;
+    const std::string loan = lent.count(t) ? "borrowed(v) " : "";
+    if (!spills.count(t)) {
+      ops[pack] = op;
+      append(src, "let ", pack, " (v : ", t, ") : ", loan, boxType,
+             "\n  ensures ", holds, " result", ensures, "\n= abort ()\n\n");
+      append(src, "let widen (v : ", t, ") : ", loan, boxType, "\n  ensures ",
+             holds, " result", ensures, "\n= ", theory, "_check v;\n  ", pack,
+             " v\n\n");
+      continue;
+    }
+    // Too large for the line: the view goes in a block from the heap,
+    // which the box's drop gives back, and boxing it fails when the heap
+    // has no room. Codegen asks for the block only when the view does not
+    // fit the target's line, which is larger on some targets.
+    const std::string give = theory + "_give_" + id;
+    BoxOp g;
+    g.kind = BoxOp::Give;
+    g.lease = "pia$l$heap";
+    g.words = words;
+    ops[give] = g;
+    op.lease = g.lease;
+    ops[pack] = op;
+    std::string inOk = holds + " b";
+    for (const std::string &c : model) {
+      std::string onB = c;
+      for (size_t at = onB.find("_of result"); at != std::string::npos;
+           at = onB.find("_of result", at))
+        onB.replace(at, 10, "_of b");
+      inOk += " && (" + onB + ")";
+    }
+    append(src, "let ", give, " (v : borrowed ", t, ") : u64\n= abort ()\n\n");
+    append(src, "let ", pack, " (blk : u64) (v : ", t, ") : ", loan, boxType,
+           "\n  requires blk > 0\n  ensures ", holds, " result", ensures,
+           "\n= abort ()\n\n");
+    append(src, "let widen (v : ", t, ") : ", loan, "result ", boxType, " ",
+           oom, "\n  ensures (match result with | Ok b -> ", inOk,
+           " | Err _ -> true)\n= ", theory, "_check v;\n  let blk = ", give,
+           " v in\n  if blk = 0 then Err OutOfMemory else Ok (", pack,
+           " blk v)\n\n");
   }
   return src;
 }
@@ -1456,39 +1583,44 @@ void checkStated(const std::string &fn, syntax::SourceLoc at,
     // A caller sees what a function writes into a mutable slice.
     bool inout = hasWord(mods, "inout") || (many && hasWord(mods, "mutable"));
     if (many) {
-      std::string each =
-          "forall (i in 0 .. len " + name + "). full " + name + ".[i]";
-      if (!out && !statedIn(contracts, NodeKind::Requires, name))
-        diags.error(at, "'" + fn + "' takes the boxes in '" + name +
-                            "' and states no state for them: add 'requires " +
-                            each +
-                            "', or 'unknown' for an element callers "
-                            "may pass in any state (ADR 0046: each box in a "
-                            "slice is its own, and every contract states its "
-                            "state)");
-      if ((out || inout) && !statedIn(contracts, NodeKind::Ensures, name))
-        diags.error(at, "'" + fn + "' may write the boxes in '" + name +
-                            "' and states no state it leaves them in: add "
-                            "'ensures " +
-                            each +
-                            "' (ADR 0046: each box in a "
-                            "slice is its own, and every contract states its "
-                            "state)");
+      std::string each;
+      append(each, "forall (i in 0 .. len ", name, "). full ", name, ".[i]");
+      if (!out && !statedIn(contracts, NodeKind::Requires, name)) {
+        std::string msg;
+        append(msg, "'", fn, "' takes the boxes in '", name,
+               "' and states no state for them: add 'requires ", each,
+               "', or 'unknown' for an element callers may pass in any "
+               "state (ADR 0046: each box in a slice is its own, and every "
+               "contract states its state)");
+        diags.error(at, msg);
+      }
+      if ((out || inout) && !statedIn(contracts, NodeKind::Ensures, name)) {
+        std::string msg;
+        append(msg, "'", fn, "' may write the boxes in '", name,
+               "' and states no state it leaves them in: add 'ensures ", each,
+               "' (ADR 0046: each box in a slice is its own, and every "
+               "contract states its state)");
+        diags.error(at, msg);
+      }
       continue;
     }
-    if (!out && !statedIn(contracts, NodeKind::Requires, name))
-      diags.error(at, "'" + fn + "' takes the box '" + name +
-                          "' and states no state for it: add 'requires full " +
-                          name + "', or 'requires unknown " + name +
-                          "' when callers may pass any (ADR 0046: every "
-                          "contract states a box's state)");
-    if ((out || inout) && !statedIn(contracts, NodeKind::Ensures, name))
-      diags.error(at, "'" + fn + "' hands back the box '" + name +
-                          "' and states no state it leaves it in: add "
-                          "'ensures full " +
-                          name + "', 'ensures full " + name +
-                          " = false' or 'ensures unknown " + name +
-                          "' (ADR 0046: every contract states a box's state)");
+    if (!out && !statedIn(contracts, NodeKind::Requires, name)) {
+      std::string msg;
+      append(msg, "'", fn, "' takes the box '", name,
+             "' and states no state for it: add 'requires full ", name,
+             "', or 'requires unknown ", name,
+             "' when callers may pass any (ADR 0046: every contract states a "
+             "box's state)");
+      diags.error(at, msg);
+    }
+    if ((out || inout) && !statedIn(contracts, NodeKind::Ensures, name)) {
+      std::string msg;
+      append(msg, "'", fn, "' hands back the box '", name,
+             "' and states no state it leaves it in: add 'ensures full ", name,
+             "', 'ensures full ", name, " = false' or 'ensures unknown ", name,
+             "' (ADR 0046: every contract states a box's state)");
+      diags.error(at, msg);
+    }
   }
   if (isBox(result) && !statedIn(contracts, NodeKind::Ensures, "result"))
     diags.error(at, "'" + fn +
@@ -1587,14 +1719,35 @@ BoxOp boxOp(const Node &item) {
 
 namespace {
 
+// Gives `n` and everything in it the location `at`.
+void relocate(Node &n, syntax::SourceLoc at) {
+  n.loc = at;
+  for (NodePtr &k : n.kids)
+    relocate(*k, at);
+}
+
 // Adds the items of `view entry`, spelled `box_view_<id>`, to `program`.
 // False after an error.
 bool expandView(Node &program, const std::string &id, const std::string &entry,
-                const Node *concept, Text &text,
+                syntax::SourceLoc use, const Node *concept, Text &text,
                 const std::map<std::string, std::vector<std::string>> *widened,
-                int words, syntax::Diagnostics &diags) {
+                const ViewFacts *facts, const std::string &oom, int words,
+                syntax::Diagnostics &diags) {
   // The widened types' source texts, from the first pass, each with the
-  // identifier it is spelled by.
+  // identifier it is spelled by; and those too large for the line, with
+  // where the first is widened.
+  std::set<std::string> spills, lent;
+  syntax::SourceLoc at = program.loc;
+  if (facts) {
+    if (auto sp = facts->spills.find("view_" + id); sp != facts->spills.end())
+      for (const auto &[t, where] : sp->second) {
+        if (spills.empty())
+          at = where;
+        spills.insert(t);
+      }
+    if (auto l = facts->lent.find("view_" + id); l != facts->lent.end())
+      lent = l->second;
+  }
   std::vector<std::pair<std::string, std::string>> types;
   const std::vector<std::pair<std::string, std::string>> *closed = nullptr;
   if (widened) {
@@ -1623,8 +1776,9 @@ bool expandView(Node &program, const std::string &id, const std::string &entry,
   conceptBoxes().insert("box_" + m);
   std::map<std::string, BoxOp> ops;
   std::set<std::string> directs, inoutThunks;
-  std::string src = viewSource(entry, *concept, *from, closed, words, ops,
-                               directs, inoutThunks, diags, program.loc);
+  std::string src =
+      viewSource(entry, *concept, *from, closed, spills, lent, oom, words, ops,
+                 directs, inoutThunks, diags, at);
   if (diags.hasErrors())
     return false;
   syntax::Diagnostics local;
@@ -1659,6 +1813,9 @@ bool expandView(Node &program, const std::string &id, const std::string &entry,
       flag(*k, "box_widen");
     if (k->kind == NodeKind::LetItem && inoutThunks.count(k->text))
       flag(*k, "box_inout");
+    // Its goals and errors are at the first `view e` the program writes,
+    // not at lines of the generated source past the program's end.
+    relocate(*k, use);
     program.kids.push_back(std::move(k));
   }
   return true;
@@ -1668,7 +1825,8 @@ bool expandView(Node &program, const std::string &id, const std::string &entry,
 
 void expandErasedBoxes(
     Node &program, std::string_view source, syntax::Diagnostics &diags,
-    const std::map<std::string, std::vector<std::string>> *widened, int words) {
+    const std::map<std::string, std::vector<std::string>> *widened, int words,
+    const ViewFacts *facts) {
   std::set<std::string> unsized = unsizedTypes(program);
   std::map<std::string, const Node *> cs = concepts(program);
   std::set<std::string> used;
@@ -1681,10 +1839,12 @@ void expandErasedBoxes(
   // `view e`, a box over Pia.Range's View at e (ADR 0105, views as
   // boxes), by the name e is spelled by.
   std::map<std::string, std::string> views;
+  std::map<std::string, syntax::SourceLoc> viewAt;
   if (!ownView(program))
     for (NodePtr &item : program.kids)
       if (!syntax::isConceptItem(*item))
-        rewriteViews(*item, false, cs.count(kViewConcept) != 0, views, diags);
+        rewriteViews(*item, false, cs.count(kViewConcept) != 0, views, viewAt,
+                     diags);
   for (NodePtr &item : program.kids) {
     if (syntax::isConceptItem(*item)) continue;
     rewriteTypes(*item, false, unsized, cs, used, diags, sharedBox);
@@ -1866,8 +2026,8 @@ void expandErasedBoxes(
     }
   }
   for (const auto &[id, entry] : views)
-    if (!expandView(program, id, entry, cs.at(kViewConcept), text, widened,
-                    words, diags))
+    if (!expandView(program, id, entry, viewAt[id], cs.at(kViewConcept), text,
+                    widened, facts, viewOom(program, lease), words, diags))
       return;
 }
 

@@ -1,12 +1,18 @@
-(* A view too large for its box's line (ADR 0105, views as boxes): a
-   view owns nothing, so its box has no allocator, and a view whose state
-   does not fit the line inline is an error that names its size, not a
-   hidden allocation. `wide` is 112 bytes, more than the line holds on
-   either target.
+(* A view too large for its box's line (ADR 0105, views as boxes; Dean,
+   2026-12-12: "spill to the default heap"): `wide` is 112 bytes, more
+   than the line holds inline on either target, so it lives in a block
+   from the heap, and boxing it can fail. Its `widen` returns a result,
+   which a caller that wants the box passes on with `?`; one that does not
+   is an error. The box then owns the block and is not copied, so a
+   function that only borrows a box cannot walk it.
+   view_box_spill_import_errors.pia is the same view without
+   Pia.Mem.Alloc, whose `oom` the result carries.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
-// RUN: not piac --emit=llvm --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 *)
 import Pia.Range.Laws
+import Pia.Mem.Alloc.Allocators
 
 let pad = type { a : u64; b : u64; c : u64; d : u64 }
 let wide = type { at : usize; hi : usize; p : pad; q : pad; r : pad }
@@ -21,10 +27,17 @@ let step (x : inout mutable wide) : unit
   ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
 = x.at <- x.at + 1
 
-let counted (v : view usize) : usize ensures result = rest_len v = v |> count
+let counted (v : moved view usize) : usize ensures result = old (rest_len v) = v |> count
 
+(* CHECK: view_box_size_errors.pia:[[@LINE+2]]:41: error: expected box_view_usize, found result<box_view_usize, Pia.Mem.Alloc.oom>
+*)
 let boxed (x : wide) : usize = counted (widen x)
 
-(*
-// CHECK: error: this view takes 112 bytes, more than the {{[0-9]+}} a 'view e' box's cache line holds inline; capture less in its stages (boxing a view with an allocator you name, 'box_in', is not built yet; ADR 0105, views as boxes)
+let has_seven (v : view usize) : bool
+= let f : mutable = false in
+(* CHECK: view_box_size_errors.pia:[[@LINE+2]]:12: error: 'v' is borrowed by this function, so it cannot be consumed here; take it as 'moved'
 *)
+  for x in v do
+    if x = 7 then f <- true else ()
+  done;
+  f

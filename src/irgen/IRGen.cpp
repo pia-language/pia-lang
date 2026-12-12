@@ -9286,17 +9286,17 @@ class Gen {
           return fail(n, "a value of " + typeName(t->second) + " borrows, "
                              "and cannot be boxed as a concept: the box "
                              "could outlive its lender (ADR 0046)");
-        // A view that holds its container by loan, `src : borrowed c`:
-        // in a box the field would be the lender's address, which the box
-        // layout does not store yet, and the box's words would hide the
-        // loan (ADR 0105, views as boxes).
-        if (holdsLentField(t->second))
-          return fail(n, "a view of " + typeName(t->second) +
-                             " holds its container by loan, and cannot be "
-                             "boxed as 'view e' yet: a box would store the "
-                             "lender's address, which its layout does not "
-                             "do yet (ADR 0105, views as boxes)");
+        if (options_.viewWidens)
+          recordViewWiden(generic, t->second, n.loc);
       }
+    // The first run's `widen` of a view that holds its container by loan
+    // (ADR 0105, views as boxes): the second's is `borrowed(v)`, and so is
+    // this one's box, so that both see the same loans.
+    bool lentBox = false;
+    if (options_.viewWidens && generic.item &&
+        hasFlag(*generic.item, "box_widen") && args.size() == 1)
+      if (auto t = bound.find("t"); t != bound.end())
+        lentBox = holdsLentField(t->second);
     Choice choice;
     std::optional<std::string> why =
         constraintsUnmet(generic, bound, named, &choice);
@@ -9318,7 +9318,16 @@ class Gen {
     if (why) return fail(n, *why);
     sema::FuncSig *inst = genericInstance(generic, bound, choice);
     if (!inst) return std::nullopt;
-    return genCall(n, *inst, args, &early);
+    R out = genCall(n, *inst, args, &early);
+    if (out && lentBox && !contract_ && !ghost_) {
+      const Node &a = *args[0];
+      Lenders lenders = lendersOf(a);
+      if (a.kind == NodeKind::Name && a.flags.empty())
+        if (BindingPtr b = lookup(a.text))
+          addLenders(lenders, {b});
+      lent_[&n] = std::move(lenders);
+    }
+    return out;
   }
 
   // --- function values (ADR 0044, step 1) ----------------------------
@@ -17768,6 +17777,8 @@ class Gen {
                              b_.getStringAttr(box.descriptor),
                              b_.getArrayAttr(thunks), drop, lease, args)
                .getOperation();
+      if (!sig.params.empty())
+        markLentLeaves(op, sig.params.back().type);
       // The object is the last parameter, after a lease's block.
       if (options_.debugNames && !results.empty() && !sig.params.empty() &&
           sig.params.back().type) {
@@ -17785,6 +17796,8 @@ class Gen {
       op = create<BoxGiveOp>(loc(body), results.front(),
                              b_.getStringAttr(box.lease), args)
                .getOperation();
+      if (!sig.params.empty())
+        markLentLeaves(op, sig.params.back().type);
       op->setAttr("pia.words", b_.getI64IntegerAttr(box.words));
     } else if (box.kind == BoxOp::Holds) {
       mlir::IntegerAttr entries;
@@ -17820,6 +17833,32 @@ class Gen {
     if (results.empty() || isUnit(sig.result))
       return unit();
     return TV{op->getResult(0), sig.result};
+  }
+
+  // Which leaves of a boxed object of type `t`, in the order records are
+  // flattened, are in a field that holds a container by loan (ADR 0105,
+  // views as boxes): `pia.lent_leaves` on `op`, so codegen stores a buffer
+  // among them as its address, which the box's entries read it back
+  // from. A buffer anywhere else is not held in a box.
+  void markLentLeaves(mlir::Operation *op, Type t) {
+    llvm::SmallVector<int64_t> lent;
+    int64_t next = 0;
+    std::function<void(Type, bool)> walk = [&](Type u, bool inLent) {
+      if (auto rt = mlir::dyn_cast<RecordType>(u);
+          rt && !rt.getFieldTypes().empty()) {
+        for (auto [i, ft] : llvm::enumerate(rt.getFieldTypes()))
+          walk(ft, inLent || rt.isLentField(i));
+        return;
+      }
+      llvm::SmallVector<Type> parts;
+      transforms::recordLeaves(u, parts);
+      for (size_t k = 0; k < parts.size(); ++k, ++next)
+        if (inLent)
+          lent.push_back(next);
+    };
+    walk(t, false);
+    if (!lent.empty())
+      op->setAttr("pia.lent_leaves", b_.getDenseI64ArrayAttr(lent));
   }
 
   // `unsafe f x`: a call of a foreign function that has no contract. The
@@ -18684,6 +18723,79 @@ class Gen {
   // as `vec<u8>` holds `buf`. Each such field's type then may borrow.
   // Whether a value of `t` holds a field lent from a container, `src :
   // borrowed c` (ADR 0105, step 3), at any depth.
+  // The first run's record of a type boxed as `view e` (ADR 0105, views
+  // as boxes): its box, from the generic `widen`'s result, and its bytes.
+  void recordViewWiden(const sema::FuncSig &generic, Type t,
+                       syntax::SourceLoc at) {
+    std::function<const Node *(const Node &)> boxOf =
+        [&](const Node &n) -> const Node * {
+      if (n.kind == NodeKind::TypeName &&
+          llvm::StringRef(n.text).starts_with("box_view_"))
+        return &n;
+      for (const syntax::NodePtr &k : n.kids)
+        if (const Node *b = boxOf(*k))
+          return b;
+      return nullptr;
+    };
+    const Node *ret = retAnnotOf(generic);
+    const Node *box = ret ? boxOf(*ret) : nullptr;
+    if (!box)
+      return;
+    std::string type = sema::typeName(t);
+    for (const Options::ViewWiden &w : *options_.viewWidens)
+      if (w.box == box->text && w.type == type)
+        return;
+    options_.viewWidens->push_back(
+        {box->text, type, viewBoxBytes(t).value_or(-1), holdsLentField(t), at});
+  }
+
+  // The bytes a view of type `t` takes in a box's line, laid out as
+  // codegen lays out a box's object: each field in turn at its own
+  // alignment, and in a lent field, a buffer of its lender's as its
+  // address, and a slice's length after it. None when a field cannot be
+  // held in a box.
+  std::optional<int64_t> viewBoxBytes(Type t) {
+    llvm::SmallVector<int64_t> sizes;
+    std::function<bool(Type, unsigned, bool)> leaves =
+        [&](Type u, unsigned depth, bool lent) -> bool {
+      if (auto rt = mlir::dyn_cast<RecordType>(u)) {
+        if (depth > 8 || types_.isVariant(rt))
+          return false;
+        for (auto [i, ft] : llvm::enumerate(rt.getFieldTypes()))
+          if (!leaves(ft, depth + 1, lent || rt.isLentField(i)))
+            return false;
+        return true;
+      }
+      if (lent && mlir::isa<SliceType, ArrayType>(u)) {
+        // A buffer of records is one buffer per field (ADR 0047).
+        llvm::SmallVector<Type> parts;
+        transforms::recordLeaves(u, parts);
+        for (Type p : parts)
+          sizes.append(mlir::isa<SliceType>(p) ? 2 : 1, 8);
+        return true;
+      }
+      if (types_.isUnit(u))
+        return true;
+      std::optional<int64_t> n =
+          mlir::isa<IntType, mlir::FloatType>(u) || u == types_.boolType()
+              ? byteSize(u)
+              : std::nullopt;
+      if (!n || *n == 0 || *n > 8)
+        return false;
+      sizes.push_back(*n);
+      return true;
+    };
+    if (!leaves(t, 0, false))
+      return std::nullopt;
+    int64_t end = 0, align = 1;
+    for (int64_t n : sizes) {
+      end = llvm::alignTo(end, n);
+      end += n;
+      align = std::max(align, n);
+    }
+    return static_cast<int64_t>(llvm::alignTo(end, align));
+  }
+
   static bool holdsLentField(Type t, unsigned depth = 0) {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     if (!rt || depth > 8)
@@ -20842,10 +20954,17 @@ class Gen {
             return R(fail(n, "a 'view e' box is consumed as it is; put its "
                              "stages on the view before boxing it"));
           syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+          // A box that owns a block, a view spilled to the heap, is not
+          // copied: its own consumers take it moved.
+          std::string own = "erased_" + rt.getName().drop_front(4).str() +
+                            (isCount   ? "_count"
+                             : isEvery ? "_every"
+                                       : "_any");
           c->add(syntax::makeNode(NodeKind::Name, n.loc,
-                                  isCount   ? "Pia.Range.count_view"
-                                  : isEvery ? "Pia.Range.every_view"
-                                            : "Pia.Range.any_view"));
+                                  hasDrop(rt) ? own.c_str()
+                                  : isCount   ? "Pia.Range.count_view"
+                                  : isEvery   ? "Pia.Range.every_view"
+                                              : "Pia.Range.any_view"));
           if (q)
             c->add(syntax::clone(*q));
           c->add(syntax::clone(*v));
@@ -21039,13 +21158,23 @@ class Gen {
     loop->add(call("more"));
     loop->add(std::move(loopAnnots));
     loop->add(std::move(let));
+    // A box that may own a block (a view that spills to the heap) is
+    // moved into the walk, which drops it when it ends.
+    if (hasDrop(b->type)) {
+      syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+      seq->add(std::move(loop));
+      seq->add(call("drop"));
+      loop = std::move(seq);
+    }
     const Node &whileNode = *keep(std::move(loop));
     R v = genExpr(src, b->type);
     if (!v)
       return v;
     pushScope();
     bind(start, v->value, v->type, false);
-    bind(cursor, v->value, v->type, true);
+    // The copy is lent from what the box is, a view's container: it
+    // cannot be written while the walk reads it through the box.
+    bind(cursor, v->value, v->type, true)->lenders = b->lenders;
     R w = genExpr(whileNode, Type());
     popScope();
     return w;
@@ -23527,6 +23656,19 @@ class Gen {
   R genTry(const Node &n, const Node &t, Type expected) {
     R r = genExpr(*t.kids[0], Type());
     if (!r) return r;
+    // The first of two runs over `view e` boxes (ADR 0105, views as
+    // boxes) does not know which views spill to the heap, whose `widen`
+    // returns a result: a `?` after one passes the box on, so that the
+    // run still finds every type the function widens. The second run
+    // checks the `?`.
+    if (options_.viewWidens)
+      if (auto rt = mlir::dyn_cast<RecordType>(r->type);
+          rt && rt.getName().starts_with("box_view_")) {
+        syntax::NodePtr same = syntax::clone(*t.kids[0]);
+        const Node &rest = *keep(cloneWith(n, &t, same));
+        addTails(rest);
+        return genExpr(rest, expected);
+      }
     if (!isResultType(r->type))
       return fail(t, "'?' passes on the error of a result, but this is " +
                          typeName(r->type));
@@ -25546,10 +25688,22 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
   expandErasedBoxes(*first, options.source, diags);
   if (diags.hasErrors()) return nullptr;
   std::map<std::string, std::vector<std::string>> widened;
+  // The views too large for a box's line on every target, which spill to
+  // the heap (ADR 0105, views as boxes).
+  ViewFacts facts;
   {
     syntax::Diagnostics scratch;
+    std::vector<Options::ViewWiden> views;
+    Options firstOptions = options;
+    firstOptions.viewWidens = &views;
     auto module =
-        generateWithTypeTheories(*first, filename, ctx, scratch, options);
+        generateWithTypeTheories(*first, filename, ctx, scratch, firstOptions);
+    for (const Options::ViewWiden &w : views) {
+      if (w.bytes > kViewInlineBytes)
+        facts.spills[w.box.substr(4)].emplace(instanceSource(w.type), w.at);
+      if (w.lent)
+        facts.lent[w.box.substr(4)].insert(instanceSource(w.type));
+    }
     if (scratch.hasErrors() || !module) {
       for (const syntax::Diagnostic &d : scratch.errors())
         diags.error(d.loc, d.message);
@@ -25641,7 +25795,7 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
     }
   syntax::NodePtr second = syntax::clone(programIn);
   int words = targetModelFor(options.triple) == "arm64_macos" ? 16 : 8;
-  expandErasedBoxes(*second, options.source, diags, &byConcept, words);
+  expandErasedBoxes(*second, options.source, diags, &byConcept, words, &facts);
   if (diags.hasErrors()) return nullptr;
   return generateWithTypeTheories(*second, filename, ctx, diags, options);
 }
