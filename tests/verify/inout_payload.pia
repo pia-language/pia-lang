@@ -1,0 +1,91 @@
+(* An `inout` binder on a variant's payload (ADR 0112, section 2) is a
+   writable ref to the payload in place: writes through it are writes to
+   the matched value's payload, which the verifier sees as the payload at
+   the arm's end being the binder's final value, under the same tag.
+   tests/irgen/inout_payload_errors.pia has the programs it refuses: a tag
+   change while the ref is live, and a buffer replaced under `@keeps`.
+// RUN: piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let maybe = let (t : type) => type | Nothing | Just of t
+
+let cell = type { n : u32; buf : [u32] }
+
+let holder = type { b : maybe cell; a : u32 }
+
+let spec has (o : maybe cell) : bool = match o with | Just c -> true | Nothing -> false
+let spec num (o : maybe cell) : u32 = match o with | Just c -> c.n | Nothing -> 0
+let spec width (o : maybe cell) : usize = match o with | Just c -> len c.buf | Nothing -> 0
+let spec at (o : maybe cell) (i : usize) : u32 =
+  match o with | Just c -> (if i < len c.buf then c.buf.[i] else 0) | Nothing -> 0
+
+(* A field write in place: the tag and the other fields stay. *)
+let bump (h : inout mutable holder) : unit
+  requires num h.b < 100
+  ensures has h.b = old (has h.b) && h.a = old h.a
+  ensures num h.b = (if has h.b then old (num h.b) + 1 else 0)
+= match h.b with
+  | Just (inout c) -> c.n <- c.n + 1
+  | Nothing -> ()
+
+(* An element write into the payload's buffer, under `@keeps`: the caller's
+   loans of the buffer survive, and only element i changed. *)
+let poke (@keeps h : inout mutable holder) (i : usize) (x : u32) : unit
+  requires has h.b ==> i < width h.b
+  ensures has h.b = old (has h.b) && width h.b = old (width h.b)
+  ensures has h.b ==> at h.b i = x
+  ensures forall (j in 0 .. width h.b). j = i || at h.b j = old (at h.b j)
+= match h.b with
+  | Just (inout c) -> c.buf.[i] <- x
+  | Nothing -> ()
+
+(* The `@linear` case, as Pia.Mem.OptRows' rows: the ref is passed on to a
+   `@keeps` writer, and goes back into the record it came from. *)
+let tok = type { k : u32; vs : [u32] } @linear
+
+let rows = type { g : maybe tok; spec v : [u32] } @linear
+
+let spec some (o : rows) : bool = match o.g with | Just t -> true | Nothing -> false
+let spec key (o : rows) : u32 = match o.g with | Just t -> t.k | Nothing -> 0
+
+let set (@keeps t : inout mutable tok) (x : u32) : unit
+  ensures t.k = x
+= t.k <- x
+
+let put (@keeps o : inout mutable rows) (x : u32) : unit
+  ensures some o = old (some o)
+  ensures some o ==> key o = x
+= match o.g with
+  | Just (inout t) -> set t x
+  | Nothing -> ()
+
+(* A mutable local, and a ref in an `if`'s branch: the write reaches the
+   local after the match. *)
+let local (k : bool) : u32
+  ensures result = (if k then 5 else 1)
+= let h : mutable maybe cell = Just { n = 1; buf = [] } in
+  if k then (match h with | Just (inout c) -> c.n <- 5 | Nothing -> ()) else ();
+  match h with
+  | Just (borrowed c) -> c.n
+  | Nothing -> 0
+
+(* A payload two fields deep: bind the record that holds it first. *)
+let outer = type { h : holder; z : u32 }
+
+let deep (o : inout mutable outer) : unit
+  requires num o.h.b < 100
+  ensures num o.h.b = (if has o.h.b then old (num o.h.b) + 1 else 0)
+= let { inout h; _ } = o in
+  match h.b with
+  | Just (inout c) -> c.n <- c.n + 1
+  | Nothing -> ()
+
+(* A record pattern's `inout` binder in an `if`'s branch writes back
+   there (#1361). *)
+let twice (h : inout mutable holder) (k : bool) : unit
+  requires h.a < 100
+  ensures h.a = (if k then old h.a + 1 else old h.a)
+= if k then (let { inout a; _ } = h in a <- a + 1) else ()
+
+(* CHECK: 18 proved, 0 failed
+*)
