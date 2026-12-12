@@ -5932,8 +5932,12 @@ public:
     // specification, such as a call to an ordinary function with a
     // precondition: `ok m p && more m p` reads `more m p` only where
     // `ok m p` holds (#1367).
-    bool inContract =
-        spec_.contains(call.getOperation()) || call->hasAttr("pia.in_contract");
+    // A spec function's body has its own guards (specBodyGuard, #973).
+    auto encloser = call->getParentOfType<mlir::func::FuncOp>();
+    bool inSpecBody =
+        encloser && encloser->hasAttr(PiaDialect::getSpecAttrName());
+    bool inContract = spec_.contains(call.getOperation()) ||
+                      (call->hasAttr("pia.in_contract") && !inSpecBody);
     Value guard = inContract ? contractGuard(call.getOperation()) : Value();
     // A call that is code rather than specification, such as `n % d` once
     // it is lowered to a call, has its facts assumed where its
