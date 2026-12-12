@@ -17,6 +17,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.SparseHash.SparseHashes
+import Pia.Math.Cost.Scan
 
 (* 1 when the key was added. *)
 let added_one (r : region) (m : inout mutable Pia.Mem.SparseHash.flat_sparse_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r)) (k : u32) (v : u64) : int{0..1}

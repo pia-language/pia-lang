@@ -1,0 +1,32 @@
+(* An `inout` binder on a variant's payload writes in place (ADR 0112,
+   section 2): `poke` writes one element of the payload's buffer, and the
+   write back of the payload into `h.b`, under the same tag, copies
+   nothing. The record goes by reference, read-only: no store but the
+   element's.
+// RUN: piac -O2 --emit=llvm --no-lint %s 2>/dev/null | FileCheck %s
+// CHECK-LABEL: define {{.*}}void @"__pia$InoutPayload$poke$ref"(
+// CHECK-SAME: readonly
+// CHECK-NOT: store
+// CHECK: store i32 %0,
+// CHECK-NOT: store
+// CHECK: ret void
+*)
+module InoutPayload : Api
+
+interface Api = sig
+  let maybe = let (t : type) => type | Nothing | Just of t
+  let cell = type { n : u32; buf : [u32]; p0 : u64; p1 : u64; p2 : u64; p3 : u64; p4 : u64; p5 : u64 }
+  let holder = type { b : maybe cell; a : u32 }
+  let poke : (@keeps h : inout mutable holder) -> (x : u32) -> unit
+end
+
+let maybe = let (t : type) => type | Nothing | Just of t
+
+let cell = type { n : u32; buf : [u32]; p0 : u64; p1 : u64; p2 : u64; p3 : u64; p4 : u64; p5 : u64 }
+
+let holder = type { b : maybe cell; a : u32 }
+
+let poke (@keeps h : inout mutable holder) (x : u32) : unit
+= match h.b with
+  | Just (inout c) -> if len c.buf > 3 then c.buf.[3] <- x else ()
+  | Nothing -> ()
