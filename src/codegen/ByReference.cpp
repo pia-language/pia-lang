@@ -4,15 +4,19 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
@@ -125,6 +129,269 @@ Type elementOf(mlir::MemRefType m) {
   return e;
 }
 
+// A generic type's static (ADR 0120) that holds a record is one global per
+// field, `<instance>$<leaf>`, and a slice field two, `$<leaf>$a` and
+// `$<leaf>$l`. Its functions move the whole record out, hand it to a
+// function such as `Heap.take`, and store it back, which copied every
+// field in and out of a block in the frame on each call (#1376). Laid out
+// as one block, with each field where a by-reference callee's block puts
+// it, a call can work on the static in place.
+constexpr llvm::StringLiteral kStaticPrefix = "__pia_static_";
+
+// Where a field global of a record static goes: its instance, its leaf,
+// and its part's order within the leaf.
+struct StaticPart {
+  std::string base;
+  int64_t leaf = 0;
+  int64_t order = 0;
+};
+
+std::optional<StaticPart> staticPart(llvm::StringRef name) {
+  if (!name.starts_with(kStaticPrefix))
+    return std::nullopt;
+  auto split = [](llvm::StringRef s) {
+    size_t at = s.rfind('$');
+    return at == llvm::StringRef::npos
+               ? std::pair<llvm::StringRef, llvm::StringRef>{}
+               : std::pair{s.take_front(at), s.drop_front(at + 1)};
+  };
+  auto [rest, last] = split(name);
+  StaticPart p;
+  if (last == "l") {
+    p.order = 1 << 20;
+  } else if (last.consume_front("a")) {
+    if (!last.empty() && last.getAsInteger(10, p.order))
+      return std::nullopt;
+  } else {
+    rest = name;
+  }
+  auto [base, leaf] = split(rest);
+  if (base.size() <= kStaticPrefix.size() || leaf.empty() ||
+      leaf.getAsInteger(10, p.leaf))
+    return std::nullopt;
+  p.base = base.str();
+  return p;
+}
+
+// Makes each record static one global named by its instance, a byte
+// buffer holding a word per field (two per slice, its address then its
+// length), and each use of a field a view of its word. Every object that
+// uses an instance lays it out the same way, from the same fields.
+llvm::StringMap<mlir::MemRefType> packStatics(mlir::ModuleOp module) {
+  struct Field {
+    int64_t leaf, order;
+    mlir::memref::GlobalOp g;
+  };
+  std::map<std::string, std::vector<Field>> groups;
+  for (auto g : module.getOps<mlir::memref::GlobalOp>())
+    if (auto p = staticPart(g.getSymName()))
+      groups[p->base].push_back({p->leaf, p->order, g});
+  llvm::StringMap<mlir::MemRefType> packs;
+  if (groups.empty())
+    return packs;
+  llvm::StringMap<llvm::SmallVector<mlir::memref::GetGlobalOp>> gets;
+  llvm::StringSet<> elsewhere;
+  if (auto uses = mlir::SymbolTable::getSymbolUses(&module.getBodyRegion()))
+    for (const mlir::SymbolTable::SymbolUse &use : *uses) {
+      llvm::StringRef name = use.getSymbolRef().getRootReference();
+      if (auto get = mlir::dyn_cast<mlir::memref::GetGlobalOp>(use.getUser()))
+        gets[name].push_back(get);
+      else
+        elsewhere.insert(name);
+    }
+  mlir::MLIRContext *ctx = module.getContext();
+  auto i8 = mlir::IntegerType::get(ctx, 8);
+  for (auto &[base, fields] : groups) {
+    llvm::sort(fields, [](const Field &a, const Field &b) {
+      return std::pair(a.leaf, a.order) < std::pair(b.leaf, b.order);
+    });
+    // Every leaf from the first, each a word of at most 64 bits.
+    bool fits = !module.lookupSymbol(base) && fields.front().leaf == 0;
+    std::optional<llvm::StringRef> visibility =
+        fields.front().g.getSymVisibility();
+    for (size_t i = 0; fits && i < fields.size(); ++i) {
+      Field &f = fields[i];
+      if (i > 0 && f.leaf != fields[i - 1].leaf &&
+          f.leaf != fields[i - 1].leaf + 1)
+        fits = false;
+      mlir::MemRefType t = f.g.getType();
+      Type e = t.getElementType();
+      auto it = mlir::dyn_cast<mlir::IntegerType>(e);
+      fits = fits && t.hasStaticShape() && t.getNumElements() == 1 &&
+             t.getLayout().isIdentity() && !t.getMemorySpace() &&
+             (mlir::isa<mlir::IndexType>(e) || (it && it.getWidth() <= 64)) &&
+             !f.g.getConstant() && !elsewhere.contains(f.g.getSymName()) &&
+             f.g.getSymVisibility() == visibility;
+      if (auto init = f.g.getInitialValue())
+        fits = fits && mlir::isa<mlir::DenseIntElementsAttr>(*init);
+    }
+    if (!fits)
+      continue;
+    int64_t bytes = int64_t(fields.size()) * kWord;
+    llvm::SmallVector<int8_t> init(bytes, 0);
+    for (auto [i, f] : llvm::enumerate(fields)) {
+      auto value = f.g.getInitialValue();
+      if (!value)
+        continue;
+      llvm::APInt v = *mlir::cast<mlir::DenseIntElementsAttr>(*value)
+                           .value_begin<llvm::APInt>();
+      uint64_t word =
+          v.getBitWidth() >= 64 ? v.getZExtValue() : v.zext(64).getZExtValue();
+      unsigned width =
+          mlir::isa<mlir::IndexType>(f.g.getType().getElementType())
+              ? 64
+              : v.getBitWidth();
+      // Little-endian, as every target is: the field's bytes from its
+      // word's first.
+      for (unsigned b = 0; b * 8 < width; ++b)
+        init[i * kWord + b] = int8_t((word >> (8 * b)) & 0xff);
+    }
+    auto type = mlir::MemRefType::get({bytes}, i8);
+    mlir::OpBuilder b(fields.front().g);
+    make<mlir::memref::GlobalOp>(
+        b, fields.front().g.getLoc(), base,
+        visibility ? b.getStringAttr(*visibility) : mlir::StringAttr(), type,
+        mlir::DenseIntElementsAttr::get(
+            mlir::RankedTensorType::get({bytes}, i8), llvm::ArrayRef(init)),
+        /*constant=*/false, b.getI64IntegerAttr(16));
+    for (auto [i, f] : llvm::enumerate(fields)) {
+      for (mlir::memref::GetGlobalOp get : gets[f.g.getSymName()]) {
+        mlir::OpBuilder at(get);
+        auto whole =
+            make<mlir::memref::GetGlobalOp>(at, get.getLoc(), type, base);
+        Value shift = make<mlir::arith::ConstantIndexOp>(at, get.getLoc(),
+                                                         int64_t(i) * kWord);
+        auto view = make<mlir::memref::ViewOp>(
+            at, get.getLoc(), get.getType(), whole, shift, mlir::ValueRange{});
+        get.replaceAllUsesWith(view.getResult());
+        get.erase();
+      }
+      f.g.erase();
+    }
+    packs[base] = type;
+  }
+  return packs;
+}
+
+// The static block and the byte of it that `buffer` is a view of, if it
+// is one.
+std::optional<std::pair<llvm::StringRef, int64_t>>
+slotOf(Value buffer, const llvm::StringMap<mlir::MemRefType> &packs) {
+  auto view = buffer.getDefiningOp<mlir::memref::ViewOp>();
+  if (!view || !view.getSizes().empty())
+    return std::nullopt;
+  auto get = view.getSource().getDefiningOp<mlir::memref::GetGlobalOp>();
+  if (!get || !packs.count(get.getName()))
+    return std::nullopt;
+  auto shift = mlir::getConstantIntValue(view.getByteShift());
+  if (!shift)
+    return std::nullopt;
+  return std::pair{get.getName(), *shift};
+}
+
+// A private function that is only ever called, with a view of the same
+// word of a static in the same place in every call, uses that view
+// itself, so that the static is visible where it is used: a function's
+// static is reached through its callers' arguments (ADR 0120). Decided
+// optimistically, as constants are propagated, so that a recursive
+// function that hands its own argument on still sees the view.
+void resolveStaticArgs(mlir::ModuleOp module,
+                       const llvm::StringMap<mlir::MemRefType> &packs) {
+  if (packs.empty())
+    return;
+  llvm::StringMap<llvm::SmallVector<mlir::func::CallOp>> calls;
+  llvm::StringSet<> elsewhere;
+  if (auto uses = mlir::SymbolTable::getSymbolUses(&module.getBodyRegion()))
+    for (const mlir::SymbolTable::SymbolUse &use : *uses) {
+      llvm::StringRef name = use.getSymbolRef().getRootReference();
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(use.getUser()))
+        calls[name].push_back(call);
+      else
+        elsewhere.insert(name);
+    }
+  // Each candidate argument's word, or nothing once two calls disagree.
+  using Slot = std::optional<std::pair<llvm::StringRef, int64_t>>;
+  llvm::DenseMap<Value, Slot> slots;
+  llvm::SmallVector<mlir::func::FuncOp> funcs;
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    if (f.isExternal() || !f.isPrivate() ||
+        elsewhere.contains(f.getSymName()) || !calls.count(f.getSymName()))
+      continue;
+    funcs.push_back(f);
+    for (mlir::BlockArgument arg : f.getBody().front().getArguments())
+      if (!arg.use_empty() && mlir::isa<mlir::MemRefType>(arg.getType()))
+        slots[arg] = std::nullopt;
+  }
+  llvm::DenseSet<Value> seen, lost;
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (mlir::func::FuncOp f : funcs)
+      for (mlir::BlockArgument arg : f.getBody().front().getArguments()) {
+        if (!slots.count(arg) || lost.contains(arg))
+          continue;
+        Slot slot = slots[arg];
+        bool known = seen.contains(arg), same = true;
+        for (mlir::func::CallOp call : calls[f.getSymName()]) {
+          Value v = call.getOperand(arg.getArgNumber());
+          Slot s = slotOf(v, packs);
+          if (!s && slots.count(v)) {
+            if (lost.contains(v)) {
+              same = false;
+              break;
+            }
+            if (!seen.contains(v))
+              continue; // not known yet: assumed to agree
+            s = slots[v];
+          }
+          if (!s || (known && *s != *slot)) {
+            same = false;
+            break;
+          }
+          slot = s;
+          known = true;
+        }
+        if (!same) {
+          lost.insert(arg);
+          changed = true;
+        } else if (known && !seen.contains(arg)) {
+          seen.insert(arg);
+          slots[arg] = slot;
+          changed = true;
+        }
+      }
+  }
+  for (mlir::func::FuncOp f : funcs) {
+    mlir::Block &entry = f.getBody().front();
+    for (mlir::BlockArgument arg : entry.getArguments()) {
+      if (!seen.contains(arg) || lost.contains(arg))
+        continue;
+      auto [pack, off] = *slots[arg];
+      mlir::OpBuilder b = mlir::OpBuilder::atBlockBegin(&entry);
+      auto whole = make<mlir::memref::GetGlobalOp>(b, arg.getLoc(),
+                                                   packs.lookup(pack), pack);
+      Value shift = make<mlir::arith::ConstantIndexOp>(b, arg.getLoc(), off);
+      auto view = make<mlir::memref::ViewOp>(b, arg.getLoc(), arg.getType(),
+                                             whole, shift, mlir::ValueRange{});
+      arg.replaceAllUsesWith(view.getResult());
+    }
+  }
+}
+
+// The module that owns a static, as its link symbols spell it: the
+// segments of its instance's name before the family, whose name has a dot
+// (`Pia$Mem$Cache` of `__pia_static_Pia$Mem$Cache$objects.cache_item_`).
+std::string ownerOf(llvm::StringRef pack) {
+  llvm::SmallVector<llvm::StringRef> segments;
+  pack.drop_front(kStaticPrefix.size()).split(segments, '$');
+  std::string owner;
+  for (llvm::StringRef s : segments) {
+    if (s.contains('.'))
+      return owner;
+    owner += (owner.empty() ? "" : "$") + s.str();
+  }
+  return "";
+}
+
 // What one of this pass's own operations does to a block: a store of
 // `value` into the slot at `off`, a load of `value` from it, or a call
 // that may write any of the `size` bytes from `off`.
@@ -166,7 +433,9 @@ void forget(Contents &s, Value root, int64_t off, int64_t size) {
 
 class Rewriter {
 public:
-  explicit Rewriter(mlir::ModuleOp module) : module_(module) {}
+  Rewriter(mlir::ModuleOp module,
+           const llvm::StringMap<mlir::MemRefType> &packs)
+      : module_(module), packs_(packs) {}
 
   void run(const ThreadedArgs &threaded, const llvm::StringSet<> &fixed,
            llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int>> &moved) {
@@ -227,6 +496,18 @@ public:
 private:
   llvm::StringSet<> forced_;
   mlir::ModuleOp module_;
+  const llvm::StringMap<mlir::MemRefType> &packs_;
+  // The words of each static that something reads, other than through a
+  // by-reference call: a callee may leave any other word as it likes.
+  std::set<std::pair<std::string, int64_t>> readSlots_;
+  bool readSlotsFound_ = false;
+  // Each function's address of each static block it works on in place,
+  // and every such address.
+  std::map<std::pair<mlir::Operation *, std::string>, Value> staticRoots_;
+  llvm::DenseSet<Value> inPlace_;
+  // Whether a function, or one it calls, may read or write a static that
+  // `owner` owns, by the owner.
+  std::map<std::string, llvm::DenseMap<mlir::Operation *, bool>> touches_;
   std::vector<Callee> callees_;
   llvm::StringMap<size_t> byName_;
   llvm::DenseMap<mlir::Operation *, Access> access_;
@@ -297,6 +578,260 @@ private:
   void helper(mlir::Operation *op) {
     helpers_.push_back(op);
     alive_.insert(op);
+  }
+
+  static bool mayWrite(mlir::Operation &op) {
+    if (op.getNumRegions() > 0)
+      return true;
+    auto effects = mlir::dyn_cast<mlir::MemoryEffectOpInterface>(op);
+    return !effects || effects.hasEffect<mlir::MemoryEffects::Write>() ||
+           effects.hasEffect<mlir::MemoryEffects::Free>();
+  }
+
+  void forgetStatics(Contents &s) {
+    for (auto it = s.begin(); it != s.end();)
+      if (inPlace_.contains(Value::getFromOpaquePointer(it->first.first)))
+        it = s.erase(it);
+      else
+        ++it;
+  }
+
+  // The address of the static block `pack` in `f`, made at its entry.
+  Value staticRoot(mlir::func::FuncOp f, llvm::StringRef pack) {
+    auto [it, fresh] =
+        staticRoots_.try_emplace({f.getOperation(), pack.str()}, Value());
+    if (!fresh)
+      return it->second;
+    mlir::OpBuilder b = mlir::OpBuilder::atBlockBegin(&f.getBody().front());
+    mlir::MemRefType type = packs_.lookup(pack);
+    auto whole = make<mlir::memref::GetGlobalOp>(b, f.getLoc(), type, pack);
+    auto cast = make<mlir::UnrealizedConversionCastOp>(
+        b, f.getLoc(), mlir::TypeRange{descriptorOf(type)},
+        mlir::ValueRange{whole});
+    Value p = make<mlir::LLVM::ExtractValueOp>(b, f.getLoc(), cast.getResult(0),
+                                               llvm::ArrayRef<int64_t>{1});
+    it->second = p;
+    inPlace_.insert(p);
+    return p;
+  }
+
+  // Each word of a static that is read, or whose view goes anywhere but a
+  // load or a store, in the whole module.
+  void findReadSlots() {
+    if (readSlotsFound_)
+      return;
+    readSlotsFound_ = true;
+    module_.walk([&](mlir::memref::ViewOp view) {
+      auto slot = slotOf(view.getResult(), packs_);
+      if (!slot)
+        return;
+      for (mlir::OpOperand &use : view.getResult().getUses()) {
+        mlir::Operation *user = use.getOwner();
+        auto st = mlir::dyn_cast<mlir::memref::StoreOp>(user);
+        if (st && st.getValueToStore() != view.getResult())
+          continue;
+        // An argument the callee no longer uses, since it has a view of
+        // its own (resolveStaticArgs).
+        if (auto call = mlir::dyn_cast<mlir::func::CallOp>(user))
+          if (auto callee = module_.lookupSymbol<mlir::func::FuncOp>(
+                  call.getCalleeAttr());
+              callee && !callee.isExternal() &&
+              callee.getArgument(use.getOperandNumber()).use_empty())
+            continue;
+        readSlots_.insert({slot->first.str(), slot->second});
+      }
+    });
+  }
+
+  // Whether `f`, or anything it calls, may read or write a static that
+  // `owner` owns: one it names, or another module's export of the owner.
+  bool touchesStatics(mlir::func::FuncOp f, const std::string &owner) {
+    auto &memo = touches_[owner];
+    if (auto it = memo.find(f.getOperation()); it != memo.end())
+      return it->second;
+    // Everything `f` reaches, recursion included, and whether any of it
+    // touches a static itself.
+    llvm::SmallVector<mlir::func::FuncOp> work{f};
+    llvm::DenseSet<mlir::Operation *> seen{f.getOperation()};
+    bool touches = false;
+    while (!work.empty() && !touches) {
+      mlir::func::FuncOp g = work.pop_back_val();
+      if (g.isExternal()) {
+        touches = owner.empty() ||
+                  g.getSymName().starts_with(("__pia$" + owner + "$"));
+        continue;
+      }
+      g.walk([&](mlir::Operation *op) {
+        if (touches)
+          return;
+        if (auto get = mlir::dyn_cast<mlir::memref::GetGlobalOp>(op)) {
+          touches = get.getName().starts_with(kStaticPrefix);
+          return;
+        }
+        if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
+          // A callee already rewritten has its by-reference entry's name.
+          Callee *known = calleeOf(call);
+          auto callee = known ? known->f
+                              : module_.lookupSymbol<mlir::func::FuncOp>(
+                                    call.getCalleeAttr());
+          if (!callee)
+            touches = true;
+          else if (seen.insert(callee.getOperation()).second)
+            work.push_back(callee);
+          return;
+        }
+        if (mlir::isa<mlir::CallOpInterface>(op))
+          touches = true;
+      });
+    }
+    memo[f.getOperation()] = touches;
+    return touches;
+  }
+
+  // `v` is a slice's first element's address, as a static's function
+  // stores it: `r`'s aligned pointer plus its offset in bytes.
+  static bool isAddressOf(Value v, Value r) {
+    auto add = v.getDefiningOp<mlir::arith::AddIOp>();
+    if (!add)
+      return false;
+    auto mt = mlir::cast<mlir::MemRefType>(r.getType());
+    Type e = mt.getElementType();
+    int64_t size = mlir::isa<mlir::IndexType>(e)
+                       ? kWord
+                       : (e.getIntOrFloatBitWidth() + 7) / 8;
+    for (int i = 0; i < 2; ++i) {
+      auto ptr =
+          add.getOperand(i)
+              .getDefiningOp<mlir::memref::ExtractAlignedPointerAsIndexOp>();
+      if (!ptr || ptr.getSource() != r)
+        continue;
+      Value off = add.getOperand(1 - i);
+      if (auto mul = off.getDefiningOp<mlir::arith::MulIOp>()) {
+        for (int j = 0; j < 2; ++j)
+          if (mlir::getConstantIntValue(mul.getOperand(j)) == size) {
+            off = mul.getOperand(1 - j);
+            size = 1;
+            break;
+          }
+        if (size != 1)
+          return false;
+      } else if (size != 1) {
+        return false;
+      }
+      auto meta = off.getDefiningOp<mlir::memref::ExtractStridedMetadataOp>();
+      return meta && meta.getSource() == r && off == meta.getOffset();
+    }
+    return false;
+  }
+
+  static bool isLengthOf(Value v, Value r) {
+    auto dim = v.getDefiningOp<mlir::memref::DimOp>();
+    return dim && dim.getSource() == r && dim.getConstantIndex() == 0;
+  }
+
+  // Where in a static `call` may work on its threaded values in place:
+  // the static block and the offset of the callee's block in it. It may
+  // when right after it, before anything else reads or writes memory,
+  // every value it hands back is stored to the word of the static it
+  // would have in the block, or handed in that place to a later call that
+  // works in place there, or is not used and its word is read nowhere.
+  // Then whatever the call writes in the block is what the program would
+  // have stored there, and the callee itself does not reach the static.
+  std::optional<std::pair<llvm::StringRef, int64_t>> staticHome(
+      mlir::func::CallOp call,
+      const std::map<mlir::Operation *, std::pair<llvm::StringRef, int64_t>>
+          &inPlace) {
+    if (packs_.empty())
+      return std::nullopt;
+    Callee &c = *calleeOf(call);
+    for (Value v : call.getOperands())
+      if (slotOf(v, packs_))
+        return std::nullopt;
+    std::optional<llvm::StringRef> pack;
+    int64_t base = 0;
+    auto agree = [&](llvm::StringRef p, int64_t at, unsigned k) {
+      int64_t b = at - c.offsets[k];
+      if (pack && (*pack != p || base != b))
+        return false;
+      pack = p;
+      base = b;
+      return true;
+    };
+    unsigned n = c.threaded.size();
+    llvm::SmallVector<bool> found(n, false);
+    llvm::SmallVector<std::optional<int64_t>> address(n), length(n);
+    llvm::SmallVector<unsigned> unused;
+    unsigned left = n;
+    for (unsigned k = 0; k < n; ++k)
+      if (call.getResult(c.kept + k).use_empty()) {
+        found[k] = true;
+        unused.push_back(k);
+        --left;
+      }
+    for (mlir::Operation *op = call->getNextNode(); op && left;
+         op = op->getNextNode()) {
+      if (auto st = mlir::dyn_cast<mlir::memref::StoreOp>(op)) {
+        auto slot = slotOf(st.getMemRef(), packs_);
+        if (!slot)
+          return std::nullopt;
+        Value v = st.getValueToStore();
+        for (unsigned k = 0; k < n; ++k) {
+          if (found[k])
+            continue;
+          Value r = call.getResult(c.kept + k);
+          if (!isSlice(r.getType())) {
+            if (v != r)
+              continue;
+            if (!agree(slot->first, slot->second, k))
+              return std::nullopt;
+            found[k] = true;
+            --left;
+            continue;
+          }
+          if (isAddressOf(v, r))
+            address[k] = slot->second;
+          else if (isLengthOf(v, r))
+            length[k] = slot->second;
+          else
+            continue;
+          if (!address[k] || !length[k])
+            continue;
+          if (*length[k] != *address[k] + kWord ||
+              !agree(slot->first, *address[k], k))
+            return std::nullopt;
+          found[k] = true;
+          --left;
+        }
+        continue;
+      }
+      auto next = mlir::dyn_cast<mlir::func::CallOp>(op);
+      if (auto it = next ? inPlace.find(op) : inPlace.end();
+          it != inPlace.end()) {
+        Callee &d = *calleeOf(next);
+        for (auto [j, a] : llvm::enumerate(d.threaded))
+          for (unsigned k = 0; k < n; ++k)
+            if (!found[k] && next.getOperand(a) == call.getResult(c.kept + k)) {
+              if (!agree(it->second.first, it->second.second + d.offsets[j], k))
+                return std::nullopt;
+              found[k] = true;
+              --left;
+            }
+        continue;
+      }
+      if (op->getNumRegions() > 0 || !mlir::isMemoryEffectFree(op))
+        return std::nullopt;
+    }
+    if (left || !pack)
+      return std::nullopt;
+    findReadSlots();
+    for (unsigned k : unused)
+      for (int64_t w = 0; w < *bytesOf(c.types[k]); w += kWord)
+        if (readSlots_.count({pack->str(), base + c.offsets[k] + w}))
+          return std::nullopt;
+    if (base < 0 || base + c.size > packs_.lookup(*pack).getNumElements() ||
+        touchesStatics(c.f, ownerOf(*pack)))
+      return std::nullopt;
+    return std::pair{*pack, base};
   }
 
   // Whether every use of `f` is a direct call, from a function's body or
@@ -497,9 +1032,22 @@ private:
                                        mlir::ValueRange{offset},
                                        mlir::LLVM::GEPNoWrapFlags::inbounds |
                                            mlir::LLVM::GEPNoWrapFlags::nuw);
-      Value s = make<mlir::LLVM::UndefOp>(b, loc, storedAs(t));
+      // A static keeps a slice's address as an integer, which is what
+      // its functions store there: storing the same type lets LLVM see a
+      // store of the value just loaded from the same word.
+      Value first = p;
+      Type stored = storedAs(t);
+      if (inPlace_.contains(root)) {
+        auto i64 = b.getI64Type();
+        auto asInt = make<mlir::LLVM::PtrToIntOp>(b, loc, i64, p);
+        helper(asInt);
+        first = asInt;
+        stored =
+            mlir::LLVM::LLVMStructType::getLiteral(b.getContext(), {i64, i64});
+      }
+      Value s = make<mlir::LLVM::UndefOp>(b, loc, stored);
       helper(s.getDefiningOp());
-      auto s1 = make<mlir::LLVM::InsertValueOp>(b, loc, s, p,
+      auto s1 = make<mlir::LLVM::InsertValueOp>(b, loc, s, first,
                                                 llvm::ArrayRef<int64_t>{0});
       auto s2 = make<mlir::LLVM::InsertValueOp>(b, loc, s1, size,
                                                 llvm::ArrayRef<int64_t>{1});
@@ -542,16 +1090,26 @@ private:
 
   Value load(mlir::OpBuilder &b, mlir::Location loc, Value root, int64_t off,
              Type t) {
-    auto l =
-        make<mlir::LLVM::LoadOp>(b, loc, storedAs(t), at(b, loc, root, off),
-                                 static_cast<unsigned>(kWord));
+    bool asInts = isSlice(t) && inPlace_.contains(root);
+    Type stored = storedAs(t);
+    if (asInts)
+      stored = mlir::LLVM::LLVMStructType::getLiteral(
+          b.getContext(), {b.getI64Type(), b.getI64Type()});
+    auto l = make<mlir::LLVM::LoadOp>(b, loc, stored, at(b, loc, root, off),
+                                      static_cast<unsigned>(kWord));
     helper(l);
     Value v = l;
     if (isSlice(t)) {
       auto mt = mlir::cast<mlir::MemRefType>(t);
       auto i64 = b.getI64Type();
-      auto p = make<mlir::LLVM::ExtractValueOp>(b, loc, v,
-                                                llvm::ArrayRef<int64_t>{0});
+      Value p = make<mlir::LLVM::ExtractValueOp>(b, loc, v,
+                                                 llvm::ArrayRef<int64_t>{0});
+      helper(p.getDefiningOp());
+      if (asInts) {
+        p = make<mlir::LLVM::IntToPtrOp>(
+            b, loc, mlir::LLVM::LLVMPointerType::get(b.getContext()), p);
+        helper(p.getDefiningOp());
+      }
       auto n = make<mlir::LLVM::ExtractValueOp>(b, loc, v,
                                                 llvm::ArrayRef<int64_t>{1});
       auto zero =
@@ -560,8 +1118,8 @@ private:
           make<mlir::LLVM::ConstantOp>(b, loc, i64, b.getI64IntegerAttr(1));
       Value d = make<mlir::LLVM::UndefOp>(b, loc, descriptorOf(mt));
       helper(d.getDefiningOp());
-      for (mlir::Operation *op : {p.getOperation(), n.getOperation(),
-                                  zero.getOperation(), one.getOperation()})
+      for (mlir::Operation *op :
+           {n.getOperation(), zero.getOperation(), one.getOperation()})
         helper(op);
       std::pair<Value, llvm::SmallVector<int64_t>> parts[] = {
           {p, {0}}, {p, {1}}, {zero, {2}}, {n, {3, 0}}, {one, {4, 0}}};
@@ -714,6 +1272,13 @@ private:
         calls.push_back(call);
     });
     auto home = home_.find(f.getOperation());
+    // Which calls may work on a static in place, decided before any is
+    // rewritten, last first, since a call that hands its values to the
+    // next one is decided by it.
+    std::map<mlir::Operation *, std::pair<llvm::StringRef, int64_t>> inPlace;
+    for (mlir::func::CallOp call : llvm::reverse(calls))
+      if (auto at = staticHome(call, inPlace))
+        inPlace[call] = *at;
     for (mlir::func::CallOp call : calls) {
       Callee &c = *calleeOf(call);
       // Each argument votes for the base that puts it where it already is:
@@ -740,6 +1305,10 @@ private:
           root = key.first == 0 ? home->second.first : scratchOf(f).root;
           base = key.second;
         }
+      if (auto it = inPlace.find(call); it != inPlace.end()) {
+        root = staticRoot(f, it->second.first);
+        base = it->second.second;
+      }
       if (!root) {
         Scratch &s = scratchOf(f);
         auto [it, fresh] = s.at.try_emplace(c.f.getOperation(), s.size);
@@ -796,7 +1365,8 @@ private:
           if (!into && a && a->kind == Access::Store && a->value == carried)
             into = a;
         });
-        if (!into)
+        // A static is written only where the program writes it.
+        if (!into || inPlace_.contains(into->root))
           continue;
         auto loadedThere = [&](Value v) {
           auto l = v.getDefiningOp();
@@ -864,6 +1434,11 @@ private:
   }
 
   void visit(mlir::Operation &op, Contents &s, bool mark) {
+    // Anything else that may write memory may write a static.
+    if (!inPlace_.empty() && !accessOf(&op) &&
+        !mlir::isa<mlir::scf::IfOp, mlir::scf::ForOp, mlir::scf::WhileOp>(op) &&
+        mayWrite(op))
+      forgetStatics(s);
     if (const Access *a = accessOf(&op)) {
       std::pair<void *, int64_t> key{a->root.getAsOpaquePointer(), a->off};
       switch (a->kind) {
@@ -1074,7 +1649,11 @@ passByReference(mlir::ModuleOp module, const ThreadedArgs &threaded,
                 const llvm::StringSet<> &fixed,
                 const llvm::StringSet<> &forced) {
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int>> moved;
-  Rewriter r(module);
+  // Every object lays out each record static the same way, so this runs
+  // at every optimisation level.
+  llvm::StringMap<mlir::MemRefType> packs = packStatics(module);
+  resolveStaticArgs(module, packs);
+  Rewriter r(module, packs);
   for (const auto &name : forced)
     r.force(name.getKey());
   r.run(threaded, fixed, moved);

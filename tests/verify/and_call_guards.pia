@@ -1,0 +1,39 @@
+(* A call to an ordinary function in a contract, which is not
+   specification since the function has a precondition, is still read only
+   under the short-circuit guard it sits behind, so its precondition is
+   checked only there: `ok m p && more m p` checks `more`'s
+   `requires ok m p` only where `ok m p` holds (#1367). The call on the
+   left of `&&` is still checked everywhere.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let s = type { n : usize }
+
+let spec ok (m : s) (p : usize) : bool = p = m.n
+
+let more (m : s) (p : usize) : bool
+  requires ok m p
+= p > 0
+
+let item (m : s) (p : usize) : u8
+  requires ok m p && more m p
+= 1
+
+let implied (m : s) (p : usize) : u8
+  requires ok m p ==> more m p
+= 1
+
+let either (m : s) (p : usize) : u8
+  requires p <> m.n || more m p
+= 1
+
+let left (m : s) (p : usize) : u8
+  requires more m p && ok m p
+= 1
+
+(*
+// CHECK-DAG: and_call_guards.pia:18:22: proved: the precondition of 'more' holds
+// CHECK-DAG: and_call_guards.pia:22:23: proved: the precondition of 'more' holds
+// CHECK-DAG: and_call_guards.pia:26:24: proved: the precondition of 'more' holds
+// CHECK-DAG: and_call_guards.pia:30:12: failed: the precondition of 'more' holds
+// CHECK: 3 proved, 1 failed, 0 skipped
+*)
