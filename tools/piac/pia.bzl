@@ -1,6 +1,7 @@
 """Bazel rules for compiling Pia programs with piac."""
 
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load(":targets.bzl", "PIAC_TARGET_FLAGS")
 
 # Solver threads for each piac action. By default piac uses one per core, so
@@ -85,6 +86,16 @@ def _target_args(ctx):
         return ["--target=x86_64-unknown-linux-gnu", "--cpu=x86-64-v3"]
     return ["--target=arm64-apple-macosx14.0.0", "--cpu=apple-m1"]
 
+def _heap_args(ctx):
+    """`--heap-bytes` when the build sets //tools/piac:heap_bytes (#1375):
+    the address space each default heap reserves, in place of the target
+    model's `heap_bytes`. It applies to every module of the build, the
+    library's heap included, so a whole program agrees on it."""
+    n = ctx.attr._heap_bytes[BuildSettingInfo].value
+    if n:
+        return ["--heap-bytes=%d" % n]
+    return []
+
 def _debug_args(ctx):
     """`-g -O0` under `bazel build -c dbg`, as Bazel gives C and C++ (#658):
     the objects carry DWARF for gdb and lldb, and the code is as written, so
@@ -151,6 +162,7 @@ def _pia_library_impl(ctx):
     goals = ctx.actions.declare_file(ctx.label.name + ".goals")
     args = ["--emit=obj", "-o", obj.path, "--bitcode=" + bc.path, "--report=" + goals.path] + _target_args(ctx)
     args += _debug_args(ctx)
+    args += _heap_args(ctx)
     args += ["--iface-path=" + d.path for d in imported]
     args += embed_args
     args += ["--allow-unproved=" + spec for spec in ctx.attr.allow_unproved]
@@ -220,6 +232,10 @@ Under `bazel build -c dbg` the module is compiled with `-g -O0`, so its
 object and bitcode carry DWARF for gdb and lldb (docs/codegen.md, "Debug
 info").
 
+`bazel build --//tools/piac:heap_bytes=<n>` sets how much address space
+each type's default heap reserves (`piac --heap-bytes`, #1375) for every
+module of the build; 0, the default, keeps the target model's.
+
 `embeds` declares binary files available to `@embed(file = "...")` (ADR 0070).
 `allow_unproved`, `solver_rlimit` and `solver_timeout_ms` are as for
 pia_object. `lean_receipts` are pia_lean_proof targets, whose receipts
@@ -235,6 +251,7 @@ prove the module's lemmas and models given `by lean` (ADR 0061).
         "solver_timeout_ms": attr.int(default = 600000),
         "_linux": attr.label(default = "@platforms//os:linux"),
         "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
+        "_heap_bytes": attr.label(default = "//tools/piac:heap_bytes"),
         "_piac": attr.label(
             default = "//tools/piac",
             executable = True,

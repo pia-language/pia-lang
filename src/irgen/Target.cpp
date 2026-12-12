@@ -136,11 +136,14 @@ void foldTargetIs(NodePtr &n, const std::string &model,
 
 } // namespace
 
-std::optional<int64_t> targetModelValue(std::string_view triple,
-                                        const std::string &name) {
+std::optional<int64_t>
+targetModelValue(std::string_view triple, const std::string &name,
+                 const std::map<std::string, int64_t> &set) {
   std::string model = targetModelFor(triple);
   if (model.empty())
     return std::nullopt;
+  if (auto given = set.find(name); given != set.end())
+    return given->second;
   // The models' values are literals, read once from the theory's source.
   static const std::map<std::string, std::map<std::string, int64_t>> values =
       [] {
@@ -184,7 +187,8 @@ bool usesTargetTheory(const Node &program) {
 
 bool addTargetTheory(Node &program, std::string_view triple,
                      syntax::Diagnostics &diags,
-                     std::map<std::string, std::string> *targetOf) {
+                     std::map<std::string, std::string> *targetOf,
+                     const std::map<std::string, int64_t> &values) {
   std::string model = targetModelFor(triple);
   if (model.empty()) {
     diags.error(program.loc,
@@ -266,13 +270,36 @@ bool addTargetTheory(Node &program, std::string_view triple,
   if (diags.hasErrors())
     return false;
 
+  // A value the build sets replaces the model's literal, and the model,
+  // no longer the one the compiler's tests proved, is proved here.
+  bool changed = false;
+  for (const auto &[name, value] : values) {
+    bool found = false;
+    for (NodePtr &item : theory->kids)
+      if (item->kind == NodeKind::Model && item->text == model)
+        for (NodePtr &m : item->kids)
+          if (m->text == name && m->kids.size() > 3 &&
+              m->kids[3]->kind == NodeKind::IntLit) {
+            m->kids[3]->text = std::to_string(value);
+            found = true;
+          }
+    if (!found) {
+      diags.error(program.loc, "the model '" + model +
+                                   "' of 'Target' gives no number '" + name +
+                                   "' to set");
+      return false;
+    }
+    changed = true;
+  }
+
   std::vector<NodePtr> items;
   for (NodePtr &item : theory->kids) {
     bool keep = item->kind == NodeKind::Theory ||
                 (item->kind == NodeKind::Model && item->text == model);
     if (!keep)
       continue;
-    item->flags = "builtin";
+    if (!(changed && item->kind == NodeKind::Model))
+      item->flags = "builtin";
     items.push_back(std::move(item));
   }
   for (NodePtr &item : program.kids) {

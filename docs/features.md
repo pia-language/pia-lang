@@ -110,6 +110,7 @@ Every feature `piac` builds today, with the page that explains it and a working 
 | Consistency of trusted theories | [verifier](verifier.md#theories) | [trust_checks](../tests/verify/trust_checks.pia) |
 | Theories built by metaprograms, such as `machine` | [theories](theories.md#state-machines), [meta](meta.md#theory-building-metaprograms) | [machine](../tests/verify/machine.pia) |
 | The target as a theory, and `@target(m)` items | [theories](theories.md#the-target), [ADR 0049](adr/0049-targets-are-theories.md) | [target](../tests/verify/target.pia), [target_items](../tests/verify/target_items.pia), [target_theory](../tests/verify/target_theory.pia) |
+| A default heap's address space set by the build, `piac --heap-bytes` | [getting started](getting-started.md), [theories](theories.md#the-target) | [target_heap_bytes](../tests/codegen/target_heap_bytes.pia), [box_many_run](../tests/std/Inputs/box_many_run.pia) |
 
 ## Generics, overloading and metaprograms
 

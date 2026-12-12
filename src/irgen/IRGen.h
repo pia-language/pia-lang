@@ -38,6 +38,9 @@ struct Options {
   // The triple code is generated for, which picks the model of the
   // built-in theory `Target` (ADR 0049); empty for the host's.
   std::string triple;
+  // Values the build gives the target's model in place of its own, as
+  // `piac --heap-bytes` sets `heap_bytes` (#1375).
+  std::map<std::string, int64_t> targetValues;
   // Hermetic lookup options for `@embed(file = ...)` (ADR 0070).
   syntax::EmbedOptions embeds;
   // If non-null, populated with every resolved `@embed` blob in source order
