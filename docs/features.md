@@ -100,7 +100,7 @@ Every feature `piac` builds today, with the page that explains it and a working 
 
 | Feature | Explained in | Examples |
 | --- | --- | --- |
-| Theories: sorts, abstract functions, axioms and triggers | [theories](theories.md), [verifier](verifier.md#theories) | [theory_lip](../tests/verify/theory_lip.pia), [theory_closure](../tests/verify/theory_closure.pia), [theory_buffers](../tests/verify/theory_buffers.pia) |
+| Theories: sorts, abstract functions, axioms and triggers | [theories](theories.md), [verifier](verifier.md#theories) | [theory_lip](../tests/verify/theory_lip.pia), [theory_closure](../tests/verify/theory_closure.pia), [theory_buffers](../tests/verify/theory_buffers.pia), [theory_record_results](../tests/verify/theory_record_results.pia) |
 | Models, which prove a theory's axioms | [theories](theories.md#writing-a-theory) | [models](../tests/verify/models.pia), [model_check](../tests/verify/model_check.pia) |
 | Inhabited carriers: a model proves each sort's type has a value, found by the solver or named with `@witness(e)` | [verifier](verifier.md#theories), [ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md) | [model_carriers](../tests/verify/model_carriers.pia) |
 | Type-level metaprograms over `usize` and the target: `target_value`, value arguments computed by a metaprogram, and constraints on a generic type's arguments | [meta](meta.md#type-level-metaprograms), [ADR 0087](adr/0087-simd-vectors-as-a-library-type.md) | [target_queries](../tests/verify/target_queries.pia), [target_query_errors](../tests/irgen/target_query_errors.pia), [target_meta](../tests/codegen/target_meta.pia) |
@@ -110,6 +110,7 @@ Every feature `piac` builds today, with the page that explains it and a working 
 | Consistency of trusted theories | [verifier](verifier.md#theories) | [trust_checks](../tests/verify/trust_checks.pia) |
 | Theories built by metaprograms, such as `machine` | [theories](theories.md#state-machines), [meta](meta.md#theory-building-metaprograms) | [machine](../tests/verify/machine.pia) |
 | The target as a theory, and `@target(m)` items | [theories](theories.md#the-target), [ADR 0049](adr/0049-targets-are-theories.md) | [target](../tests/verify/target.pia), [target_items](../tests/verify/target_items.pia), [target_theory](../tests/verify/target_theory.pia) |
+| A default heap's address space set by the build, `piac --heap-bytes` | [getting started](getting-started.md), [theories](theories.md#the-target) | [target_heap_bytes](../tests/codegen/target_heap_bytes.pia), [box_many_run](../tests/std/Inputs/box_many_run.pia) |
 
 ## Generics, overloading and metaprograms
 

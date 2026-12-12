@@ -260,7 +260,9 @@ class Parser {
           n->add(item());
         // `@source "file" "positions"`, only in an interface artifact, says
         // where the definition after it was written (#928).
-        if (n->text == "source")
+        // `@imports "M.I" ...` lists the interfaces its module imports
+        // (#1383).
+        if (n->text == "source" || n->text == "imports")
           while (at(K::String)) {
             n->add(makeNode(N::StringLit, loc(), std::string(tok().text)));
             take();

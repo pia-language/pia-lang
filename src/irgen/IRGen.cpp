@@ -11564,7 +11564,7 @@ class Gen {
     // `target_value "vector_bits"`, for the target being compiled for
     // (ADR 0087).
     host.target = [this](const std::string &name) {
-      return targetModelValue(options_.triple, name);
+      return targetModelValue(options_.triple, name, options_.targetValues);
     };
     interp_.setTypeHost(std::move(host));
     types_.setTypeFunctions(
@@ -25868,7 +25868,8 @@ generateOnce(const syntax::Node &program, std::string_view filename,
   std::map<std::string, std::string> targetOf;
   if (usesTargetTheory(erased ? *erased : program)) {
     targeted = syntax::clone(erased ? *erased : program);
-    if (!addTargetTheory(*targeted, options.triple, diags, &targetOf))
+    if (!addTargetTheory(*targeted, options.triple, diags, &targetOf,
+                         options.targetValues))
       return nullptr;
   }
   // And one that names `Memory` gets RC11 (ADR 0052, section 4).
