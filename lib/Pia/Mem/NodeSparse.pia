@@ -54,6 +54,7 @@ import Pia.Mem.Map.Maps
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.SparseHash.SparseHashes
+import Pia.Math.Cost.Scan
 import Pia.Mem.Nodes.NodeStore
 
 interface NodeSparses = sig

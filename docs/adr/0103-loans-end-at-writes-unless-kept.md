@@ -50,6 +50,8 @@ An `inout` parameter marked `@keeps` promises that every loan taken from the arg
 
 The promise is checked, not trusted. A buffer moves only when something replaces it: an assignment to a field that holds one, an assignment to the whole value, or passing the value to a parameter that may do either, an `out` one or an `inout` one that is not `@keeps`. A slice cannot be assigned whole. So IRGen rejects each of these when its target is a `@keeps` parameter, or a part of one, and holds a buffer at any depth (a slice field, or a region field such as `vs : borrowed(r) mutable [v]`). Writing elements in place, and assigning fields that hold no buffer, stay allowed. A callee that only writes in place passes with no annotations, and one that reallocates or swaps in a new buffer is an error that names the field. The rule is checked when the function is built, so the storage it keeps costs no goal.
 
+An `inout` pattern binder into a `@keeps` value, such as `Some (inout g)` on `o.g` ([ADR 0112](0112-core-tuples-and-multiple-results.md), amendment of 2026-12-12), is `@keeps` itself: it may write the elements, not replace a buffer, and its write back into `o` is then allowed.
+
 An interface carries `@keeps` with the function, so a caller in another module relies on the proof made in the module that defines it ([ADR 0039](0039-module-and-interface-syntax.md)).
 
 ### 3. What a kept loan sees afterwards is ordinary contracts

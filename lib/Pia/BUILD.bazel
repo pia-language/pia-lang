@@ -14,6 +14,7 @@ exports_files([
     "Linalg.pia",
     "Math.pia",
     "Par.pia",
+    "Range.pia",
     "Scalar.pia",
     "Simd.pia",
     "Time.pia",
@@ -34,6 +35,16 @@ pia_library(
 pia_library(
     name = "linalg",
     src = "Linalg.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Range (ADR 0105, section 5): the view records a pipeline becomes
+# when it escapes, `range_view`, `filter_view` and `map_view`, which IRGen
+# builds and expands back into the inlined walk. tests/verify/range_views.pia
+# and tests/std/btree_range_view.pia use it.
+pia_library(
+    name = "range",
+    src = "Range.pia",
     target_compatible_with = PIA_TARGETS,
 )
 

@@ -21,6 +21,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.SparseHash.SparseHashes
+import Pia.Math.Cost.Scan
 
 interface Api @abi(c) = sig
   let mb_insert : (n : int{1..10000000}) -> (iters : int{1..1000000000}) -> u64

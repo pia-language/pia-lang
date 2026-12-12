@@ -515,6 +515,10 @@ struct FuncSig {
   // Its result is written as a function type, `: u8 -> u8`: an opaque
   // type that meets `Function`, the closure the body makes (ADR 0044).
   bool arrowResult = false;
+  // Its result is written `: borrowed(m) view`: a Pia.Range view whose
+  // exact type, which names its stages' closures, is the one the body
+  // builds, inferred as an arrow result is (ADR 0105, section 5).
+  bool viewResult = false;
   bool isHigherOrder() const { return !fnParams.empty(); }
   // One of several functions that share the written name `item->text`
   // (ADR 0034). `name`, the symbol, then carries the parameter types.
