@@ -12622,13 +12622,21 @@ class Gen {
   // `want`. They must be the same, except that `moved` and a plain copy are
   // one for a type that is copied: nothing @linear, no drop, no slice. So a
   // container whose insert moves its keys, for keys that own bytes, still
-  // meets a concept that copies them at u32, and the other way round.
+  // meets a concept that copies them at u32, and the other way round. A
+  // plain copy of a value that owns nothing also meets `borrowed`.
   bool modesMeet(const std::string &have, const std::string &want, Type t) {
     if (have == want)
       return true;
     bool movedOrCopied =
         (have.empty() && want == "moved") || (have == "moved" && want.empty());
-    return movedOrCopied && !isLinear(t) && !hasDrop(t) && !holdsSlices(t);
+    if (movedOrCopied)
+      return !isLinear(t) && !hasDrop(t) && !holdsSlices(t);
+    // A requirement that only borrows, as Pia.Range's Walk borrows its
+    // container, is met by a function that takes a plain copy of a value
+    // that owns nothing: the copy changes nothing the caller holds.
+    if (have.empty() && want == "borrowed")
+      return !isLinear(t) && !hasDrop(t);
+    return false;
   }
 
   // Why no function meets the requirement `r`, a `let name : type`

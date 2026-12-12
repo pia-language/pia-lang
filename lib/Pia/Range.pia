@@ -599,16 +599,16 @@ let any_view (v : type) (e : type where View v e) (f : type where Function f e b
 let meta Walk (c : type) (k : type) (u : type) (e : type) : concept = sig
   let spec ok : (m : c) -> bool
   let cursor : (m : c) -> (lo : k) -> (hi : k) -> (p : u) -> bool
-  let begin : (m : c) -> (lo : k) -> (hi : k) -> u
+  let begin : (m : borrowed c) -> (lo : k) -> (hi : k) -> u
     requires ok m
     ensures cursor m lo hi result
-  let more : (m : c) -> (lo : k) -> (hi : k) -> (p : u) -> bool
+  let more : (m : borrowed c) -> (lo : k) -> (hi : k) -> (p : u) -> bool
     requires ok m && cursor m lo hi p
-  let item : (m : c) -> (lo : k) -> (hi : k) -> (p : u) -> e
+  let item : (m : borrowed c) -> (lo : k) -> (hi : k) -> (p : u) -> e
     requires ok m && cursor m lo hi p && more m lo hi p
   let span : (m : c) -> (lo : k) -> (hi : k) -> usize
   let entry : (m : c) -> (lo : k) -> (hi : k) -> (i : usize) -> e
-  let after : (m : c) -> (lo : k) -> (hi : k) -> k
+  let after : (m : borrowed c) -> (lo : k) -> (hi : k) -> k
     requires ok m && span m lo hi > 0
     ensures span m result hi = span m lo hi - 1
     ensures forall (i in 0 .. span m result hi). entry m result hi i = entry m lo hi (i + 1)
