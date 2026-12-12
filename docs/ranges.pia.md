@@ -32,6 +32,10 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore
 import Pia.Mem.Btree.Btrees
 import Pia.Mem.BtreeSplit.Splits
 import Pia.Mem.BtreeGrow.Grows
@@ -41,6 +45,16 @@ import Pia.Mem.BtreeInner.Inners
 import Pia.Mem.BtreeErase.Erases
 import Pia.Mem.BtreeWalk.Walks
 import Pia.Mem.BtreeRange.Ranges
+import Pia.Mem.BtreeNodes.BtreeNodeKernels
+import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
+import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
+import Pia.Mem.BtreeNodeRebalance.BtreeNodeRebalances
+import Pia.Mem.BtreeNodeInner.BtreeNodeInners
+import Pia.Mem.BtreeNodeErase.BtreeNodeErases
+import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
+import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
+import Pia.Mem.Never.Nevers
 import Pia.Mem.BtreeMap.BtreeMaps
 import Pia.Range.Views
 ```
@@ -62,15 +76,29 @@ $ piac --emit=interface -o . lib/Pia/Mem/Slab.pia
 $ piac --emit=interface -o . lib/Pia/Sys/Gen/arm64_macos.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Pages.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Heap.pia
-$ piac --emit=interface -o . lib/Pia/Mem/Btree.pia
-$ piac --emit=interface -o . lib/Pia/Mem/BtreeSplit.pia
-$ piac --emit=interface -o . lib/Pia/Mem/BtreeGrow.pia
-$ piac --emit=interface -o . lib/Pia/Mem/BtreeInsert.pia
-$ piac --emit=interface -o . lib/Pia/Mem/BtreeRebalance.pia
-$ piac --emit=interface -o . lib/Pia/Mem/BtreeInner.pia
-$ piac --emit=interface -o . lib/Pia/Mem/BtreeErase.pia
-$ piac --emit=interface -o . lib/Pia/Mem/BtreeWalk.pia
-$ piac --emit=interface -o . lib/Pia/Mem/BtreeRange.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Rows.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/OptRows.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Cells.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreePools.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Btree.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeSplit.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeGrow.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeInsert.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeRebalance.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeInner.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeErase.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeWalk.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeRange.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodes.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeGrow.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodePair.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeInsert.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeRebalance.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeInner.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeErase.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeWalk.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeRange.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Never.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeMap.pia
 $ piac --emit=interface -o . lib/Pia/Range.pia
 ```
@@ -103,13 +131,19 @@ value for it, so the two `assert`s below are proved, not checked at run
 time. The walk ends because its cursor moves forward through a finite map;
 there is no index to get wrong.
 
+`valid log` and `holds_value log ...` are the map module's own functions,
+`Pia.Mem.BtreeMap.valid` and `Pia.Mem.BtreeMap.holds_value`. A call names
+them without their module because their first argument is a map: when no
+function of that name in scope takes it, piac looks in the module that
+defines the argument's type, as it does for a walk.
+
 ```pia
 let peak (r : region) (log : log_map r) (t0 : u16) (t1 : u16) : u8
-  requires Pia.Mem.BtreeMap.valid log
+  requires valid log
 = let top : mutable u8 = 0 in
   for e in log.[t0 .. t1] do
     assert t0 <= e.key && e.key < t1;
-    assert Pia.Mem.BtreeMap.holds_value log e.key e.value;
+    assert holds_value log e.key e.value;
     if e.value > top then top <- e.value
   done;
   top
@@ -125,7 +159,7 @@ pipeline is one loop over the window, with each stage folded into it.
 
 ```pia
 let busy (r : region) (log : log_map r) (t0 : u16) (t1 : u16) : usize
-  requires Pia.Mem.BtreeMap.valid log
+  requires valid log
 = log.[t0 .. t1] |> filter (let (e) => e.value > 200) |> count
 ```
 
@@ -135,7 +169,7 @@ entry that passes the filter.
 
 ```pia
 let first_three (r : region) (log : log_map r) (t0 : u16) (t1 : u16) : int{0..3}
-  requires Pia.Mem.BtreeMap.valid log
+  requires valid log
 = log.[t0 .. t1] |> filter (let (e) => e.value > 200) |> take 3 |> count
 ```
 
@@ -144,7 +178,7 @@ number of entries the walk can still visit, so it cannot overflow:
 
 ```pia
 let readings (r : region) (log : log_map r) : usize
-  requires Pia.Mem.BtreeMap.valid log
+  requires valid log
 = let last : mutable usize = 0 in
   for (i, e) in log.[0 .. 1440] |> enumerate do
     last <- i + 1
@@ -157,7 +191,7 @@ let readings (r : region) (log : log_map r) : usize
 
 ```pia
 let first_alarm (r : region) (log : log_map r) (t0 : u16) (t1 : u16) : u16
-  requires Pia.Mem.BtreeMap.valid log
+  requires valid log
 = match log.[t0 .. t1] |> filter (let (e) => e.value > 200) |> first with
   | Some e -> (assert e.value > 200; e.key)
   | None -> t1
@@ -178,12 +212,12 @@ so the same facts are proved.
 
 ```pia
 let alarms (r : region) (log : log_map r) (t0 : u16) (t1 : u16) : borrowed(log) view
-  requires Pia.Mem.BtreeMap.valid log
+  requires valid log
   ensures result.inner.lo = t0 && result.inner.hi = t1
 = log.[t0 .. t1] |> filter (let (e) => e.value > 200)
 
 let working_hours (r : region) (log : log_map r) : usize
-  requires Pia.Mem.BtreeMap.valid log
+  requires valid log
 = let v = alarms log 480 1020 in
   for e in v do
     assert e.value > 200
@@ -200,10 +234,10 @@ operator is one merge of the two trees, in order, with no set built:
 
 ```pia
 let together (r : region) (a : minutes r) (b : minutes r) : usize
-  requires Pia.Mem.BtreeMap.valid a && Pia.Mem.BtreeMap.valid b
+  requires valid a && valid b
 = let n : mutable usize = 0 in
   for k in a & b invariant n <= 1440 do
-    assert Pia.Mem.BtreeMap.holds a k && Pia.Mem.BtreeMap.holds b k;
+    assert holds a k && holds b k;
     n <- (if n < 1440 then n + 1 else n)
   done;
   n
@@ -215,12 +249,12 @@ The contract says what `s` holds when it succeeds:
 
 ```pia
 let both_into (r : region) (s : inout mutable minutes r) (a : borrowed minutes r) (b : borrowed minutes r) : result unit Pia.Mem.Alloc.oom
-  requires Pia.Mem.BtreeMap.valid s && Pia.Mem.BtreeMap.valid a && Pia.Mem.BtreeMap.valid b
-  ensures Pia.Mem.BtreeMap.valid s
+  requires valid s && valid a && valid b
+  ensures valid s
   ensures (match result with
-           | Ok -> forall (z : u16). Pia.Mem.BtreeMap.holds a z && Pia.Mem.BtreeMap.holds b z ==> Pia.Mem.BtreeMap.holds s z
+           | Ok -> forall (z : u16). holds a z && holds b z ==> holds s z
            | Err _ -> true)
-= Pia.Mem.BtreeMap.extend s (a & b) ?;
+= extend s (a & b) ?;
   Ok ()
 ```
 
@@ -234,23 +268,25 @@ program as `either.pia` and proved on its own:
 <!-- flags: --iface-path=. --verify-only=either -->
 ```ocaml
 let either (r : region) (s : inout mutable minutes r) (a : borrowed minutes r) (b : borrowed minutes r) : result unit Pia.Mem.Alloc.oom
-  requires Pia.Mem.BtreeMap.valid s && Pia.Mem.BtreeMap.valid a && Pia.Mem.BtreeMap.valid b
-  ensures Pia.Mem.BtreeMap.valid s
+  requires valid s && valid a && valid b
+  ensures valid s
   ensures (match result with
-           | Ok -> forall (z : u16). Pia.Mem.BtreeMap.holds s z ==> Pia.Mem.BtreeMap.holds a z && Pia.Mem.BtreeMap.holds b z
+           | Ok -> forall (z : u16). holds s z ==> holds a z && holds b z
            | Err _ -> true)
-= Pia.Mem.BtreeMap.extend s (a | b) ?;
+= extend s (a | b) ?;
   Ok ()
 ```
 
-The counterexample is a minute `z` that `a` holds and `b` does not, which
-`a | b` put in `s`. Which minute the solver picks can differ from run to run:
+The counterexample is a minute `z` that `s` holds and `b` does not: one
+`s` held before the call, or one `a | b` put there from `a` alone. Which
+minute the solver picks, and so whether `a` holds it, can differ from run to
+run:
 
 ```console
 $ piac --verify --iface-path=. --verify-only=either either.pia
 ...
 either.pia:{{[0-9]+}}:3: failed: the postcondition holds
-  counterexample: z = {{[0-9]+}}, holds s z = true, holds a z = true, holds b z = false, and {{[0-9]+}} fields only opaque functions read
+  counterexample: z = {{[0-9]+}}, holds s z = true, holds a z = {{(true|false)}}, holds b z = false, and {{[0-9]+}} fields only opaque functions read
 ...
 2 proved, 1 failed, 0 skipped
 ```
@@ -266,13 +302,13 @@ error and nothing has moved:
 
 ```pia
 let archive (r : region) (log : inout mutable log_map r) (cold : inout mutable log_map r) (cutoff : u16) : result unit Pia.Mem.Alloc.oom
-  requires Pia.Mem.BtreeMap.valid log && Pia.Mem.BtreeMap.valid cold
-  ensures Pia.Mem.BtreeMap.valid log && Pia.Mem.BtreeMap.valid cold
+  requires valid log && valid cold
+  ensures valid log && valid cold
   ensures (match result with
-           | Ok -> forall (z : u16). Pia.Mem.BtreeMap.holds log z ==> cutoff <= z
-           | Err _ -> forall (z : u16). Pia.Mem.BtreeMap.holds log z = Pia.Mem.BtreeMap.holds (old log) z)
+           | Ok -> forall (z : u16). holds log z ==> cutoff <= z
+           | Err _ -> forall (z : u16). holds log z = holds (old log) z)
 = let n = log.[0 .. cutoff] |> count in
-  Pia.Mem.BtreeMap.reserve cold n ?;
+  reserve cold n ?;
   log.[0 .. cutoff] ~> cold;
   Ok ()
 ```
@@ -283,13 +319,13 @@ just the keys before it, and on failure neither map's keys have changed.
 
 ```pia
 let spill (r : region) (log : inout mutable log_map r) (cold : inout mutable log_map r) (cutoff : u16) : result unit Pia.Mem.Alloc.oom
-  requires Pia.Mem.BtreeMap.valid log && Pia.Mem.BtreeMap.valid cold
-  ensures Pia.Mem.BtreeMap.valid log && Pia.Mem.BtreeMap.valid cold
+  requires valid log && valid cold
+  ensures valid log && valid cold
   ensures (match result with
-           | Ok -> (forall (z : u16). Pia.Mem.BtreeMap.holds log z = (Pia.Mem.BtreeMap.holds (old log) z && cutoff <= z))
-                   && (forall (z : u16). Pia.Mem.BtreeMap.holds cold z = (Pia.Mem.BtreeMap.holds (old cold) z || (Pia.Mem.BtreeMap.holds (old log) z && z < cutoff)))
-           | Err _ -> (forall (z : u16). Pia.Mem.BtreeMap.holds log z = Pia.Mem.BtreeMap.holds (old log) z)
-                      && (forall (z : u16). Pia.Mem.BtreeMap.holds cold z = Pia.Mem.BtreeMap.holds (old cold) z))
+           | Ok -> (forall (z : u16). holds log z = (holds (old log) z && cutoff <= z))
+                   && (forall (z : u16). holds cold z = (holds (old cold) z || (holds (old log) z && z < cutoff)))
+           | Err _ -> (forall (z : u16). holds log z = holds (old log) z)
+                      && (forall (z : u16). holds cold z = holds (old cold) z))
 = splice log.[0 .. cutoff] cold ?;
   Ok ()
 ```
@@ -302,9 +338,9 @@ the entry reads back what was written. Here a sensor's spikes are clamped:
 
 ```pia
 let clamp (r : region) (log : inout mutable log_map r) (t0 : u16) (t1 : u16) : unit
-  requires Pia.Mem.BtreeMap.valid log
-  ensures Pia.Mem.BtreeMap.valid log
-= for e in log.[t0 .. t1] invariant Pia.Mem.BtreeMap.valid log do
+  requires valid log
+  ensures valid log
+= for e in log.[t0 .. t1] invariant valid log do
     if e.value > 250 then e.value <- 250;
     assert e.value <= 250
   done
@@ -320,17 +356,17 @@ is about to visit, so it is an error, not a bug found in testing:
 <!-- flags: --iface-path=. --verify-only=loaned -->
 ```ocaml
 let loaned (r : region) (log : inout mutable log_map r) : unit
-  requires Pia.Mem.BtreeMap.valid log
+  requires valid log
 = for e in log.[0 .. 60] do
-    let _ = Pia.Mem.BtreeMap.erase log e.key in ()
+    let _ = erase log e.key in ()
   done
 ```
 
 ```console
 $ piac --verify --iface-path=. --verify-only=loaned loaned.pia
-loaned.pia:{{[0-9]+}}:36: error: 'log' is lent to the walk at {{[0-9]+}}:12, so it cannot be passed to 'Pia.Mem.BtreeMap.erase<u16, u8, Pia.Mem.Heap.typed<u16>, Pia.Mem.Heap.typed<u8>, Pia.Mem.Heap.typed<u32>, Pia.Mem.Heap.typed<usize>, Pia.Mem.Heap.typed<bool>>', whose 'm' is not '@keeps' and so may move what it lent, inside it; a walk lends its container until the loop ends
-      let _ = Pia.Mem.BtreeMap.erase log e.key in ()
-                                     ^
+loaned.pia:{{[0-9]+}}:19: error: 'log' is lent to the walk at {{[0-9]+}}:12, so it cannot be passed to 'Pia.Mem.BtreeMap.erase<u16, u8, Pia.Mem.Heap.typed<u16>, Pia.Mem.Heap.typed<u8>, Pia.Mem.Heap.typed<u32>, Pia.Mem.Heap.typed<usize>, Pia.Mem.Heap.typed<bool>>', whose 'm' is not '@keeps' and so may move what it lent, inside it; a walk lends its container until the loop ends
+      let _ = erase log e.key in ()
+                    ^
 ```
 
 To erase the keys of a window, move them out with `~>` or `splice`, or
