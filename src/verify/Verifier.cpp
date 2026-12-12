@@ -4518,7 +4518,11 @@ public:
       Value root = rootOf(m.getBuffer());
       Value at = elementIndex(m.getBuffer(), in[1], views);
       Value held = inner ? inner->lookup(root) : Value();
-      if (!held && &arrays == &arrays_)
+      // The function's own buffer: its state is made when first asked
+      // for, inside a quantifier of a contract too (#1141).
+      if (!held && (&arrays == &arrays_ ||
+                    (root.getParentRegion() &&
+                     fn_->isAncestor(root.getParentRegion()->getParentOp()))))
         held = heldOf(root);
       if (!held)
         held = innerLengths_.lookup(root);
