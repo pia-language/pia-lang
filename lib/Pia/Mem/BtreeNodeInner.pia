@@ -1,0 +1,579 @@
+(* Pia.Mem.BtreeNodeInner: rebalancing the B+ tree's internal nodes after
+   an erase over the segmented node pools (#1075), as Pia.Mem.BtreeInner
+   does over flat arrays, on Pia.Mem.BtreePools through
+   Pia.Mem.BtreeNodes.
+
+   - `inner_borrow_right` and `inner_borrow_left` move one child, with
+     the separator above it, between internal nodes a and b, children j
+     and j + 1 of a node g of height 2 or more, and move g's separator
+     between them; the moved child names its new parent.
+   - `inner_merge` moves all of b's children into a, takes b's slot out
+     of g, and gives b back to its pool (`release_inner`), so it takes
+     the allocators.
+   - Each states BtreeInner's facts over the pools' views and keeps the
+     pools' invariant `ok`; the store-level helpers (`sd_row`, `su_row`,
+     `br_rows`, `bl_rows`, `mg_rows`) move the separators, children and
+     degrees.
+   - Every kernel is generic in the key, value and allocator types and
+     proved once. *)
+module Pia.Mem.BtreeNodeInner : BtreeNodeInners
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeRebalance.Rebalances
+import Pia.Mem.BtreeInner.Inners
+import Pia.Mem.BtreeNodes.BtreeNodeKernels
+import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
+import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
+import Pia.Mem.BtreeNodeRebalance.BtreeNodeRebalances
+
+interface BtreeNodeInners = sig
+  (** Node q's slots 1 .. n - 1 move down one, to 0 .. n - 2; only row q changes. *)
+  let sd_row : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (q : usize) -> (n : usize) -> unit
+    requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (q / 64) && q < 536870912 && 1 <= n && n <= 8 && len g.v = 4294967296
+    ensures Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h)) && len g.v = 4294967296
+    ensures forall (t in q * 8 .. q * 8 + n - 1). g.v.[t] = old (g.v.[t + 1])
+    ensures forall (t in 0 .. len g.v). (q * 8 <= t && t < q * 8 + 8) || g.v.[t] = old (g.v.[t])
+  (** The slot moves of inner_borrow_right: b's first child and g's separator j + 1 go to the end of a, b's first separator becomes g's separator j + 1, and b's slots move down one. Only g's, a's and b's slots and a's and b's degrees change. *)
+  let br_rows : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (seps : inout mutable Pia.Mem.Rows.rows k r) -> (kids : inout mutable Pia.Mem.Rows.rows u32 r) -> (deg : inout mutable Pia.Mem.Cells.cells usize r) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> unit
+    requires Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.present seps (g / 64) && Pia.Mem.Rows.present seps (a / 64) && Pia.Mem.Rows.present seps (b / 64) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.present kids (g / 64) && Pia.Mem.Rows.present kids (a / 64) && Pia.Mem.Rows.present kids (b / 64) && Pia.Mem.Cells.coupled deg && Pia.Mem.Cells.present deg (a / 64) && Pia.Mem.Cells.present deg (b / 64)
+    requires len seps.v = 4294967296 && len kids.v = 4294967296 && len deg.v = 536870912
+    requires g < 536870912 && a < 536870912 && b < 536870912 && g <> a && g <> b && a <> b && j + 1 < 8
+    requires deg.v.[a] = da && deg.v.[b] = db && da < 8 && 2 <= db && db <= 8
+    ensures Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.same_books (old seps) seps && (forall (h : usize). Pia.Mem.Rows.present seps h = old (Pia.Mem.Rows.present seps h)) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.same_books (old kids) kids && (forall (h : usize). Pia.Mem.Rows.present kids h = old (Pia.Mem.Rows.present kids h)) && Pia.Mem.Cells.coupled deg && Pia.Mem.Cells.same_books (old deg) deg && (forall (h : usize). Pia.Mem.Cells.present deg h = old (Pia.Mem.Cells.present deg h))
+    ensures len seps.v = 4294967296 && len kids.v = 4294967296 && len deg.v = 536870912
+    ensures deg.v.[a] = da + 1 && deg.v.[b] = db - 1
+    ensures forall (n in 0 .. len deg.v). n = a || n = b || deg.v.[n] = old (deg.v.[n])
+    ensures forall (t in a * 8 .. a * 8 + da). seps.v.[t] = old (seps.v.[t]) && kids.v.[t] = old (kids.v.[t])
+    ensures seps.v.[a * 8 + da] = old (seps.v.[g * 8 + j + 1]) && kids.v.[a * 8 + da] = old (kids.v.[b * 8])
+    ensures forall (t in g * 8 .. g * 8 + 8). t = g * 8 + j + 1 || seps.v.[t] = old (seps.v.[t])
+    ensures forall (t in g * 8 .. g * 8 + 8). kids.v.[t] = old (kids.v.[t])
+    ensures seps.v.[g * 8 + j + 1] = old (seps.v.[b * 8 + 1])
+    ensures forall (t in b * 8 .. b * 8 + db - 1). seps.v.[t] = old (seps.v.[t + 1]) && kids.v.[t] = old (kids.v.[t + 1])
+    ensures forall (t in 0 .. 4294967296). (g * 8 <= t && t < g * 8 + 8) || (a * 8 <= t && t < a * 8 + 8) || (b * 8 <= t && t < b * 8 + 8) || (seps.v.[t] = old (seps.v.[t]) && kids.v.[t] = old (kids.v.[t]))
+  (** Internal node a, child j of the live node g of height 2 or more, takes the first child of b, child j + 1, after its own, with g's separator j + 1 before it; g's separator j + 1, b's lower bound and a's upper bound become b's old first separator, and the moved child names a. The tree stays ok and holds the same keys; heights, live flags and open ends stay, and so do the leaves but for the moved child's parent. *)
+  let inner_borrow_right : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (g : usize) -> (j : usize) -> unit
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    requires g < 536870912 && p.nd.ilive.v.[g] && 2 <= p.nd.ht.v.[g] && j + 1 < p.nd.deg.v.[g]
+    requires (let a : usize = p.nd.kids.v.[g * 8 + j] in a < 536870912 && p.nd.deg.v.[a] < 8)
+    requires (let b : usize = p.nd.kids.v.[g * 8 + j + 1] in b < 536870912 && 2 <= p.nd.deg.v.[b])
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (let a : usize = old (p.nd.kids.v.[g * 8 + j]) in let b : usize = old (p.nd.kids.v.[g * 8 + j + 1]) in forall (n in 0 .. 536870912). n = a || n = b || (p.nd.ilo.v.[n] = old (p.nd.ilo.v.[n]) && p.nd.ihi.v.[n] = old (p.nd.ihi.v.[n])))
+    ensures forall (e in 0 .. 536870912). p.nd.ht.v.[e] = old (p.nd.ht.v.[e]) && p.nd.ilop.v.[e] = old (p.nd.ilop.v.[e]) && p.nd.ihop.v.[e] = old (p.nd.ihop.v.[e]) && p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]) && p.lf.llive.v.[e] = old (p.lf.llive.v.[e]) && p.lf.cnt.v.[e] = old (p.lf.cnt.v.[e]) && p.lf.llo.v.[e] = old (p.lf.llo.v.[e]) && p.lf.llop.v.[e] = old (p.lf.llop.v.[e]) && p.lf.lhi.v.[e] = old (p.lf.lhi.v.[e]) && p.lf.lhop.v.[e] = old (p.lf.lhop.v.[e])
+    ensures forall (c : usize). Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c = old (Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c)
+    ensures Pia.Mem.BtreeNodePair.kv (old p) p
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** Node q's slots 0 .. n - 1 move up one, to 1 .. n; only row q changes. *)
+  let su_row : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (q : usize) -> (n : usize) -> unit
+    requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (q / 64) && q < 536870912 && n < 8 && len g.v = 4294967296
+    ensures Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h)) && len g.v = 4294967296
+    ensures forall (t in q * 8 + 1 .. q * 8 + n + 1). g.v.[t] = old (g.v.[t - 1])
+    ensures forall (t in 0 .. len g.v). (q * 8 < t && t < q * 8 + 8) || g.v.[t] = old (g.v.[t])
+  (** The slot moves of inner_borrow_left: b's slots move up one, a's last child and g's separator j + 1 go to the front of b, and a's last separator becomes g's separator j + 1. Only g's, a's and b's slots and a's and b's degrees change. *)
+  let bl_rows : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (seps : inout mutable Pia.Mem.Rows.rows k r) -> (kids : inout mutable Pia.Mem.Rows.rows u32 r) -> (deg : inout mutable Pia.Mem.Cells.cells usize r) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> unit
+    requires Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.present seps (g / 64) && Pia.Mem.Rows.present seps (a / 64) && Pia.Mem.Rows.present seps (b / 64) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.present kids (g / 64) && Pia.Mem.Rows.present kids (a / 64) && Pia.Mem.Rows.present kids (b / 64) && Pia.Mem.Cells.coupled deg && Pia.Mem.Cells.present deg (a / 64) && Pia.Mem.Cells.present deg (b / 64)
+    requires len seps.v = 4294967296 && len kids.v = 4294967296 && len deg.v = 536870912
+    requires g < 536870912 && a < 536870912 && b < 536870912 && g <> a && g <> b && a <> b && j + 1 < 8
+    requires deg.v.[a] = da && deg.v.[b] = db && 2 <= da && da <= 8 && 1 <= db && db < 8
+    ensures Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.same_books (old seps) seps && (forall (h : usize). Pia.Mem.Rows.present seps h = old (Pia.Mem.Rows.present seps h)) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.same_books (old kids) kids && (forall (h : usize). Pia.Mem.Rows.present kids h = old (Pia.Mem.Rows.present kids h)) && Pia.Mem.Cells.coupled deg && Pia.Mem.Cells.same_books (old deg) deg && (forall (h : usize). Pia.Mem.Cells.present deg h = old (Pia.Mem.Cells.present deg h))
+    ensures len seps.v = 4294967296 && len kids.v = 4294967296 && len deg.v = 536870912
+    ensures deg.v.[a] = da - 1 && deg.v.[b] = db + 1
+    ensures forall (n in 0 .. len deg.v). n = a || n = b || deg.v.[n] = old (deg.v.[n])
+    ensures forall (t in a * 8 .. a * 8 + da - 1). seps.v.[t] = old (seps.v.[t]) && kids.v.[t] = old (kids.v.[t])
+    ensures kids.v.[b * 8] = old (kids.v.[a * 8 + da - 1]) && seps.v.[b * 8 + 1] = old (seps.v.[g * 8 + j + 1])
+    ensures forall (t in g * 8 .. g * 8 + 8). t = g * 8 + j + 1 || seps.v.[t] = old (seps.v.[t])
+    ensures forall (t in g * 8 .. g * 8 + 8). kids.v.[t] = old (kids.v.[t])
+    ensures seps.v.[g * 8 + j + 1] = old (seps.v.[a * 8 + da - 1])
+    ensures forall (t in b * 8 + 1 .. b * 8 + db + 1). kids.v.[t] = old (kids.v.[t - 1])
+    ensures forall (t in b * 8 + 2 .. b * 8 + db + 1). seps.v.[t] = old (seps.v.[t - 1])
+    ensures forall (t in 0 .. 4294967296). (g * 8 <= t && t < g * 8 + 8) || (a * 8 <= t && t < a * 8 + 8) || (b * 8 <= t && t < b * 8 + 8) || (seps.v.[t] = old (seps.v.[t]) && kids.v.[t] = old (kids.v.[t]))
+  (** Internal node b, child j + 1 of the live node g of height 2 or more, takes the last child of a, child j, before its own, with g's separator j + 1 after it; g's separator j + 1, b's lower bound and a's upper bound become a's old last separator, and the moved child names b. The tree stays ok and holds the same keys; heights, live flags and open ends stay, and so do the leaves but for the moved child's parent. *)
+  let inner_borrow_left : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (g : usize) -> (j : usize) -> unit
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    requires g < 536870912 && p.nd.ilive.v.[g] && 2 <= p.nd.ht.v.[g] && j + 1 < p.nd.deg.v.[g]
+    requires (let a : usize = p.nd.kids.v.[g * 8 + j] in a < 536870912 && 2 <= p.nd.deg.v.[a])
+    requires (let b : usize = p.nd.kids.v.[g * 8 + j + 1] in b < 536870912 && p.nd.deg.v.[b] < 8)
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (let a : usize = old (p.nd.kids.v.[g * 8 + j]) in let b : usize = old (p.nd.kids.v.[g * 8 + j + 1]) in forall (n in 0 .. 536870912). n = a || n = b || (p.nd.ilo.v.[n] = old (p.nd.ilo.v.[n]) && p.nd.ihi.v.[n] = old (p.nd.ihi.v.[n])))
+    ensures forall (e in 0 .. 536870912). p.nd.ht.v.[e] = old (p.nd.ht.v.[e]) && p.nd.ilop.v.[e] = old (p.nd.ilop.v.[e]) && p.nd.ihop.v.[e] = old (p.nd.ihop.v.[e]) && p.nd.ilive.v.[e] = old (p.nd.ilive.v.[e]) && p.lf.llive.v.[e] = old (p.lf.llive.v.[e]) && p.lf.cnt.v.[e] = old (p.lf.cnt.v.[e]) && p.lf.llo.v.[e] = old (p.lf.llo.v.[e]) && p.lf.llop.v.[e] = old (p.lf.llop.v.[e]) && p.lf.lhi.v.[e] = old (p.lf.lhi.v.[e]) && p.lf.lhop.v.[e] = old (p.lf.lhop.v.[e])
+    ensures forall (c : usize). Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c = old (Pia.Mem.BtreeGrow.tall p.nd.ht.v p.nd.ilive.v c)
+    ensures Pia.Mem.BtreeNodePair.kv (old p) p
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** Row b's slots s .. n - 1 go to row a's slots o + s .. o + n - 1; only those slots of row a change. *)
+  let ap_row : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (a : usize) -> (b : usize) -> (o : usize) -> (n : usize) -> (s : usize) -> unit
+    requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (a / 64) && Pia.Mem.Rows.present g (b / 64) && a < 536870912 && b < 536870912 && a <> b && o + n <= 8 && s <= n && len g.v = 4294967296
+    ensures Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h)) && len g.v = 4294967296
+    ensures forall (t in a * 8 + o + s .. a * 8 + o + n). g.v.[t] = old (g.v.[t + b * 8 - a * 8 - o])
+    ensures forall (t in 0 .. len g.v). (a * 8 + o + s <= t && t < a * 8 + o + n) || g.v.[t] = old (g.v.[t])
+  (** The slot moves of inner_merge: b's children and separators go after a's, with g's separator j + 1 between, and g's slot j + 1 is taken out. Only g's and a's slots and degrees change. *)
+  let mg_rows : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (seps : inout mutable Pia.Mem.Rows.rows k r) -> (kids : inout mutable Pia.Mem.Rows.rows u32 r) -> (deg : inout mutable Pia.Mem.Cells.cells usize r) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> (dg : usize) -> unit
+    requires Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.present seps (g / 64) && Pia.Mem.Rows.present seps (a / 64) && Pia.Mem.Rows.present seps (b / 64) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.present kids (g / 64) && Pia.Mem.Rows.present kids (a / 64) && Pia.Mem.Rows.present kids (b / 64) && Pia.Mem.Cells.coupled deg && Pia.Mem.Cells.present deg (g / 64) && Pia.Mem.Cells.present deg (a / 64)
+    requires len seps.v = 4294967296 && len kids.v = 4294967296 && len deg.v = 536870912
+    requires g < 536870912 && a < 536870912 && b < 536870912 && g <> a && g <> b && a <> b && j + 1 < dg && dg <= 8
+    requires deg.v.[a] = da && deg.v.[g] = dg && 1 <= da && 1 <= db && da + db <= 8
+    ensures Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.same_books (old seps) seps && (forall (h : usize). Pia.Mem.Rows.present seps h = old (Pia.Mem.Rows.present seps h)) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.same_books (old kids) kids && (forall (h : usize). Pia.Mem.Rows.present kids h = old (Pia.Mem.Rows.present kids h)) && Pia.Mem.Cells.coupled deg && Pia.Mem.Cells.same_books (old deg) deg && (forall (h : usize). Pia.Mem.Cells.present deg h = old (Pia.Mem.Cells.present deg h))
+    ensures len seps.v = 4294967296 && len kids.v = 4294967296 && len deg.v = 536870912
+    ensures deg.v.[a] = da + db && deg.v.[g] = dg - 1
+    ensures forall (n in 0 .. len deg.v). n = g || n = a || deg.v.[n] = old (deg.v.[n])
+    ensures forall (t in a * 8 .. a * 8 + da). seps.v.[t] = old (seps.v.[t]) && kids.v.[t] = old (kids.v.[t])
+    ensures seps.v.[a * 8 + da] = old (seps.v.[g * 8 + j + 1])
+    ensures forall (t in a * 8 + da .. a * 8 + da + db). kids.v.[t] = old (kids.v.[t + b * 8 - a * 8 - da])
+    ensures forall (t in a * 8 + da + 1 .. a * 8 + da + db). seps.v.[t] = old (seps.v.[t + b * 8 - a * 8 - da])
+    ensures forall (t in g * 8 .. g * 8 + j + 1). seps.v.[t] = old (seps.v.[t]) && kids.v.[t] = old (kids.v.[t])
+    ensures forall (t in g * 8 + j + 1 .. g * 8 + dg - 1). seps.v.[t] = old (seps.v.[t + 1]) && kids.v.[t] = old (kids.v.[t + 1])
+    ensures forall (t in 0 .. 4294967296). (g * 8 <= t && t < g * 8 + 8) || (a * 8 <= t && t < a * 8 + 8) || (seps.v.[t] = old (seps.v.[t]) && kids.v.[t] = old (kids.v.[t]))
+  (** A parent fact for the children at lo .. e - 1 and at e holds for those at lo .. e. *)
+  let lemma adopt_ext : (kids : [u32]) -> (lpar : [u32]) -> (ipar : [u32]) -> (hb : usize) -> (a : usize) -> (lo : usize) -> (e : usize) -> unit
+    requires e < len kids && len lpar = 536870912 && len ipar = 536870912
+    requires forall (t in lo .. e). (let y : usize = kids.[t] in (hb = 1 ==> y < 536870912 && lpar.[y] = a) && (hb <> 1 ==> y < 536870912 && ipar.[y] = a))
+    requires (let y : usize = kids.[e] in (hb = 1 ==> y < 536870912 && lpar.[y] = a) && (hb <> 1 ==> y < 536870912 && ipar.[y] = a))
+    ensures forall (t in lo .. e + 1). (let y : usize = kids.[t] in (hb = 1 ==> y < 536870912 && lpar.[y] = a) && (hb <> 1 ==> y < 536870912 && ipar.[y] = a))
+  (** Every child of b names a as its parent; nothing else changes, and only parents that were b. *)
+  let adopt : (r : region) -> (ht : borrowed Pia.Mem.Cells.cells usize r) -> (kids : borrowed Pia.Mem.Rows.rows u32 r) -> (ipar : inout mutable Pia.Mem.Cells.cells u32 r) -> (lpar : inout mutable Pia.Mem.Cells.cells u32 r) -> (a : usize) -> (b : usize) -> (db : usize) -> unit
+    requires Pia.Mem.Cells.coupled ht && Pia.Mem.Cells.present ht (b / 64) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.present kids (b / 64) && Pia.Mem.Cells.coupled ipar && Pia.Mem.Cells.coupled lpar
+    requires len kids.v = 4294967296 && len ipar.v = 536870912 && len lpar.v = 536870912 && len ht.v = 536870912 && a < 536870912 && b < 536870912 && db <= 8
+    requires forall (e in b * 8 .. b * 8 + db). (let y : usize = kids.v.[e] in y < 536870912 && (if ht.v.[b] = 1 then lpar.v.[y] = b && Pia.Mem.Cells.present lpar (y / 64) else ipar.v.[y] = b && Pia.Mem.Cells.present ipar (y / 64)))
+    ensures Pia.Mem.Cells.coupled ipar && Pia.Mem.Cells.same_books (old ipar) ipar && (forall (h : usize). Pia.Mem.Cells.present ipar h = old (Pia.Mem.Cells.present ipar h)) && Pia.Mem.Cells.coupled lpar && Pia.Mem.Cells.same_books (old lpar) lpar && (forall (h : usize). Pia.Mem.Cells.present lpar h = old (Pia.Mem.Cells.present lpar h)) && len ipar.v = 536870912 && len lpar.v = 536870912
+    ensures forall (e in b * 8 .. b * 8 + db). (let y : usize = kids.v.[e] in (ht.v.[b] = 1 ==> y < 536870912 && lpar.v.[y] = a) && (ht.v.[b] <> 1 ==> y < 536870912 && ipar.v.[y] = a))
+    ensures forall (n in 0 .. 536870912). ipar.v.[n] = old (ipar.v.[n]) || (ht.v.[b] <> 1 && old (ipar.v.[n]) = b)
+    ensures forall (n in 0 .. 536870912). lpar.v.[n] = old (lpar.v.[n]) || (ht.v.[b] = 1 && old (lpar.v.[n]) = b)
+  (** Every child of the live node b is live and its segment present, in the leaf pool when b has height 1, else in the inner pool, and names b: what adopt asks. *)
+  let lemma kids_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (b : usize) -> unit
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p
+    requires b < 536870912 && p.nd.ilive.v.[b]
+    ensures p.nd.deg.v.[b] <= 8
+    ensures forall (e in b * 8 .. b * 8 + p.nd.deg.v.[b]). (let y : usize = p.nd.kids.v.[e] in y < 536870912 && (if p.nd.ht.v.[b] = 1 then p.lf.lpar.v.[y] = b && Pia.Mem.Cells.present p.lf.lpar (y / 64) else p.nd.ipar.v.[y] = b && Pia.Mem.Cells.present p.nd.ipar (y / 64)))
+  (** The internal nodes of p are p0's with b's children and separators after a's, g's separator j + 1 between, a's upper bound b's, g's slot j + 1 gone, and b's children naming a. Live flags aside, every other internal node's data is p0's. Opaque, so its quantifiers stay out of the kernels' goals; mgn_open says what it says. *)
+  let spec mgn : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> (dg : usize) -> bool
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && g < 536870912 && a < 536870912 && b < 536870912 && j + 1 < dg && dg <= 8 && 1 <= db && da + db <= 8
+  (** mgn, from what it says. *)
+  let lemma mgn_mk : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> (dg : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && g < 536870912 && a < 536870912 && b < 536870912 && j + 1 < dg && dg <= 8 && 1 <= db && da + db <= 8
+    requires p.nd.deg.v.[a] = da + db && p.nd.deg.v.[g] = dg - 1 && (forall (n in 0 .. 536870912). n = g || n = a || p.nd.deg.v.[n] = p0.nd.deg.v.[n])
+    requires forall (t in a * 8 .. a * 8 + da). p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t]
+    requires p.nd.seps.v.[a * 8 + da] = p0.nd.seps.v.[g * 8 + j + 1]
+    requires forall (t in a * 8 + da .. a * 8 + da + db). p.nd.kids.v.[t] = p0.nd.kids.v.[t + b * 8 - a * 8 - da]
+    requires forall (t in a * 8 + da + 1 .. a * 8 + da + db). p.nd.seps.v.[t] = p0.nd.seps.v.[t + b * 8 - a * 8 - da]
+    requires forall (t in g * 8 .. g * 8 + j + 1). p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t]
+    requires forall (t in g * 8 + j + 1 .. g * 8 + dg - 1). p.nd.seps.v.[t] = p0.nd.seps.v.[t + 1] && p.nd.kids.v.[t] = p0.nd.kids.v.[t + 1]
+    requires forall (t in 0 .. 4294967296). (g * 8 <= t && t < g * 8 + 8) || (a * 8 <= t && t < a * 8 + 8) || (p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t])
+    requires p.nd.ihi.v.[a] = p0.nd.ihi.v.[b] && p.nd.ihop.v.[a] = p0.nd.ihop.v.[b]
+    requires forall (n in 0 .. 536870912). n = a || (p.nd.ihi.v.[n] = p0.nd.ihi.v.[n] && p.nd.ihop.v.[n] = p0.nd.ihop.v.[n])
+    requires forall (n in 0 .. 536870912). p.nd.ht.v.[n] = p0.nd.ht.v.[n] && p.nd.ilo.v.[n] = p0.nd.ilo.v.[n] && p.nd.ilop.v.[n] = p0.nd.ilop.v.[n]
+    requires forall (n in 0 .. 536870912). p.nd.ipar.v.[n] = p0.nd.ipar.v.[n] || (p0.nd.ht.v.[b] <> 1 && p0.nd.ipar.v.[n] = b)
+    ensures mgn p0 p g j a b da db dg
+  (** What mgn says. *)
+  let lemma mgn_open : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> (dg : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && g < 536870912 && a < 536870912 && b < 536870912 && j + 1 < dg && dg <= 8 && 1 <= db && da + db <= 8
+    requires mgn p0 p g j a b da db dg
+    ensures p.nd.deg.v.[a] = da + db && p.nd.deg.v.[g] = dg - 1 && (forall (n in 0 .. 536870912). n = g || n = a || p.nd.deg.v.[n] = p0.nd.deg.v.[n])
+    ensures forall (t in a * 8 .. a * 8 + da). p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t]
+    ensures p.nd.seps.v.[a * 8 + da] = p0.nd.seps.v.[g * 8 + j + 1]
+    ensures forall (t in a * 8 + da .. a * 8 + da + db). p.nd.kids.v.[t] = p0.nd.kids.v.[t + b * 8 - a * 8 - da]
+    ensures forall (t in a * 8 + da + 1 .. a * 8 + da + db). p.nd.seps.v.[t] = p0.nd.seps.v.[t + b * 8 - a * 8 - da]
+    ensures forall (t in g * 8 .. g * 8 + j + 1). p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t]
+    ensures forall (t in g * 8 + j + 1 .. g * 8 + dg - 1). p.nd.seps.v.[t] = p0.nd.seps.v.[t + 1] && p.nd.kids.v.[t] = p0.nd.kids.v.[t + 1]
+    ensures forall (t in 0 .. 4294967296). (g * 8 <= t && t < g * 8 + 8) || (a * 8 <= t && t < a * 8 + 8) || (p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t])
+    ensures p.nd.ihi.v.[a] = p0.nd.ihi.v.[b] && p.nd.ihop.v.[a] = p0.nd.ihop.v.[b]
+    ensures forall (n in 0 .. 536870912). n = a || (p.nd.ihi.v.[n] = p0.nd.ihi.v.[n] && p.nd.ihop.v.[n] = p0.nd.ihop.v.[n])
+    ensures forall (n in 0 .. 536870912). p.nd.ht.v.[n] = p0.nd.ht.v.[n] && p.nd.ilo.v.[n] = p0.nd.ilo.v.[n] && p.nd.ilop.v.[n] = p0.nd.ilop.v.[n]
+    ensures forall (n in 0 .. 536870912). p.nd.ipar.v.[n] = p0.nd.ipar.v.[n] || (p0.nd.ht.v.[b] <> 1 && p0.nd.ipar.v.[n] = b)
+  (** The leaves of p are p0's but for the parents of b's children, which name a, and b's children name a in p's parents. Opaque; mgl_open says what it says. *)
+  let spec mgl : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (a : usize) -> (b : usize) -> (db : usize) -> bool
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && a < 536870912 && b < 536870912 && db <= 8
+  (** mgl, from what it says. *)
+  let lemma mgl_mk : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (a : usize) -> (b : usize) -> (db : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && a < 536870912 && b < 536870912 && db <= 8
+    requires forall (n in 0 .. 536870912). p.lf.lpar.v.[n] = p0.lf.lpar.v.[n] || (p0.nd.ht.v.[b] = 1 && p0.lf.lpar.v.[n] = b)
+    requires forall (e in b * 8 .. b * 8 + db). (let y : usize = p0.nd.kids.v.[e] in (p0.nd.ht.v.[b] = 1 ==> y < 536870912 && p.lf.lpar.v.[y] = a) && (p0.nd.ht.v.[b] <> 1 ==> y < 536870912 && p.nd.ipar.v.[y] = a))
+    requires forall (e in 0 .. 4294967296). p.lf.keys.v.[e] = p0.lf.keys.v.[e]
+    requires forall (n in 0 .. 536870912). p.lf.cnt.v.[n] = p0.lf.cnt.v.[n] && p.lf.llo.v.[n] = p0.lf.llo.v.[n] && p.lf.llop.v.[n] = p0.lf.llop.v.[n] && p.lf.lhi.v.[n] = p0.lf.lhi.v.[n] && p.lf.lhop.v.[n] = p0.lf.lhop.v.[n] && p.lf.llive.v.[n] = p0.lf.llive.v.[n]
+    ensures mgl p0 p a b db
+  (** What mgl says. *)
+  let lemma mgl_open : (k : type) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (a : usize) -> (b : usize) -> (db : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && a < 536870912 && b < 536870912 && db <= 8
+    requires mgl p0 p a b db
+    ensures forall (n in 0 .. 536870912). p.lf.lpar.v.[n] = p0.lf.lpar.v.[n] || (p0.nd.ht.v.[b] = 1 && p0.lf.lpar.v.[n] = b)
+    ensures forall (e in b * 8 .. b * 8 + db). (let y : usize = p0.nd.kids.v.[e] in (p0.nd.ht.v.[b] = 1 ==> y < 536870912 && p.lf.lpar.v.[y] = a) && (p0.nd.ht.v.[b] <> 1 ==> y < 536870912 && p.nd.ipar.v.[y] = a))
+    ensures forall (e in 0 .. 4294967296). p.lf.keys.v.[e] = p0.lf.keys.v.[e]
+    ensures forall (n in 0 .. 536870912). p.lf.cnt.v.[n] = p0.lf.cnt.v.[n] && p.lf.llo.v.[n] = p0.lf.llo.v.[n] && p.lf.llop.v.[n] = p0.lf.llop.v.[n] && p.lf.lhi.v.[n] = p0.lf.lhi.v.[n] && p.lf.lhop.v.[n] = p0.lf.lhop.v.[n] && p.lf.llive.v.[n] = p0.lf.llive.v.[n]
+  (** The data moves of inner_merge, with b still live: a takes b's children and separators after its own and b's upper bound, g loses slot j + 1, and b's children name a. The pools stay ok; p is (old p) merged, mgn and mgl. *)
+  let merge_nodes : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> (dg : usize) -> unit
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p
+    requires g < 536870912 && a < 536870912 && b < 536870912 && g <> a && g <> b && a <> b
+    requires p.nd.ilive.v.[g] && p.nd.ilive.v.[a] && p.nd.ilive.v.[b]
+    requires p.nd.deg.v.[a] = da && p.nd.deg.v.[b] = db && p.nd.deg.v.[g] = dg && j + 1 < dg && dg <= 8 && 1 <= da && 1 <= db && da + db <= 8
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
+    ensures mgn (old p) p g j a b da db dg && mgl (old p) p a b db
+    ensures forall (n in 0 .. 536870912). p.nd.ilive.v.[n] = old (p.nd.ilive.v.[n])
+    ensures Pia.Mem.BtreeNodePair.kv (old p) p
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** Internal node b goes back to its pool after a merge into a: p stays p0 merged, every view keeping its data, and only b's live flag changes. *)
+  let release_nd : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p0 : Pia.Mem.BtreePools.pools k v r) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> (dg : usize) -> unit
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && b < 536870912 && p.nd.ilive.v.[b] && Pia.Mem.BtreeNodes.shaped p0 && g < 536870912 && a < 536870912 && j + 1 < dg && dg <= 8 && 1 <= db && da + db <= 8 && mgn p0 p g j a b da db dg && mgl p0 p a b db
+    requires Pia.Mem.BtreeNodePair.kv p0 p
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p0 && mgn p0 p g j a b da db dg && mgl p0 p a b db
+    ensures p.nd.ilive.v.[b] = false && (forall (n in 0 .. 536870912). n = b || p.nd.ilive.v.[n] = old (p.nd.ilive.v.[n]))
+    ensures Pia.Mem.BtreeNodePair.kv p0 p
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** The internal nodes after a merge: p's route. *)
+  let lemma im_nd : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> (dg : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p0
+    requires g < 536870912 && p0.nd.ilive.v.[g] && 2 <= p0.nd.ht.v.[g] && dg = p0.nd.deg.v.[g] && j + 1 < dg && dg <= 8
+    requires p0.nd.kids.v.[g * 8 + j] = a && p0.nd.kids.v.[g * 8 + j + 1] = b && a < 536870912 && b < 536870912
+    requires da = p0.nd.deg.v.[a] && db = p0.nd.deg.v.[b] && 1 <= db && da + db <= 8
+    requires mgn p0 p g j a b da db dg && mgl p0 p a b db
+    requires p.nd.ilive.v.[b] = false && (forall (n in 0 .. 536870912). n = b || p.nd.ilive.v.[n] = p0.nd.ilive.v.[n])
+    ensures Pia.Mem.BtreeNodes.routed p
+  (** The leaves after a merge: p's are in order and hold p0's keys. *)
+  let lemma im_lf : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (a : usize) -> (b : usize) -> (db : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.leaves_fine p0
+    requires a < 536870912 && b < 536870912 && db <= 8 && mgl p0 p a b db
+    ensures Pia.Mem.BtreeNodes.leaves_fine p
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = Pia.Mem.BtreeNodes.holds p0 z
+  (** Internal node b, child j + 1 of the live node g of height 2 or more, merges into a, child j, when their children fit in one node: a takes b's children and separators after its own, with g's separator j + 1 between, and b's upper bound; g loses slot j + 1, b's children name a, and b goes back to its pool. The tree stays ok and holds the same keys; heights, lower bounds and the leaves stay, and only b's live flag changes. *)
+  let inner_merge : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (g : usize) -> (j : usize) -> unit
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    requires g < 536870912 && p.nd.ilive.v.[g] && 2 <= p.nd.ht.v.[g] && j + 1 < p.nd.deg.v.[g]
+    requires (let a : usize = p.nd.kids.v.[g * 8 + j] in let b : usize = p.nd.kids.v.[g * 8 + j + 1] in a < 536870912 && b < 536870912 && p.nd.deg.v.[a] + p.nd.deg.v.[b] <= 8)
+    ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
+    ensures (let b : usize = old (p.nd.kids.v.[g * 8 + j + 1]) in b < 536870912 && p.nd.ilive.v.[b] = false && (forall (n in 0 .. 536870912). n = b || p.nd.ilive.v.[n] = old (p.nd.ilive.v.[n])))
+    ensures p.nd.deg.v.[g] = old (p.nd.deg.v.[g]) - 1 && p.nd.kids.v.[g * 8 + j] = old (p.nd.kids.v.[g * 8 + j])
+    ensures forall (n in 0 .. 536870912). p.nd.ht.v.[n] = old (p.nd.ht.v.[n]) && p.nd.ilo.v.[n] = old (p.nd.ilo.v.[n]) && p.nd.ilop.v.[n] = old (p.nd.ilop.v.[n]) && (n = old (p.nd.kids.v.[g * 8 + j]) || (p.nd.ihi.v.[n] = old (p.nd.ihi.v.[n]) && p.nd.ihop.v.[n] = old (p.nd.ihop.v.[n])))
+    ensures forall (n in 0 .. 536870912). p.lf.cnt.v.[n] = old (p.lf.cnt.v.[n]) && p.lf.llo.v.[n] = old (p.lf.llo.v.[n]) && p.lf.llop.v.[n] = old (p.lf.llop.v.[n]) && p.lf.lhi.v.[n] = old (p.lf.lhi.v.[n]) && p.lf.lhop.v.[n] = old (p.lf.lhop.v.[n]) && p.lf.llive.v.[n] = old (p.lf.llive.v.[n])
+    ensures Pia.Mem.BtreeNodePair.kv (old p) p
+    ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+end
+
+(* Node q's slots 1 .. n - 1 move down one, to 0 .. n - 2; only row q changes. *)
+let sd_row (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (q : usize) (n : usize) : unit
+= for e in q * 8 .. q * 8 + n - 1
+    invariant Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h)) && len g.v = 4294967296
+    invariant forall (t in q * 8 .. e). g.v.[t] = old (g.v.[t + 1])
+    invariant forall (t in 0 .. len g.v). (q * 8 <= t && t < e) || g.v.[t] = old (g.v.[t])
+  do
+    let i = e - q * 8 in
+    let x = Pia.Mem.BtreeNodes.rk g q (i + 1) in
+    Pia.Mem.BtreeNodes.wk g q i x
+  done
+
+(* The slot moves of inner_borrow_right: b's first child and g's separator j + 1 go to the end of a, b's first separator becomes g's separator j + 1, and b's slots move down one. Only g's, a's and b's slots and a's and b's degrees change. *)
+let br_rows (k : type where Pia.Core.Order.Ord k) (r : region) (seps : inout mutable Pia.Mem.Rows.rows k r) (kids : inout mutable Pia.Mem.Rows.rows u32 r) (deg : inout mutable Pia.Mem.Cells.cells usize r) (g : usize) (j : usize) (a : usize) (b : usize) (da : usize) (db : usize) : unit
+= let s1 = Pia.Mem.BtreeNodes.rk seps g (j + 1) in
+  let t1 = Pia.Mem.BtreeNodes.rk seps b 1 in
+  let c = Pia.Mem.BtreeNodes.rk kids b 0 in
+  assert (a * 8 + 8 <= b * 8 || b * 8 + 8 <= a * 8);
+  assert (g * 8 + 8 <= b * 8 || b * 8 + 8 <= g * 8);
+  assert (g * 8 + 8 <= a * 8 || a * 8 + 8 <= g * 8);
+  Pia.Mem.BtreeNodes.wk seps a da s1;
+  Pia.Mem.BtreeNodes.wk seps g (j + 1) t1;
+  Pia.Mem.BtreeNodes.wk kids a da c;
+  assert (forall (t in b * 8 .. b * 8 + 8). seps.v.[t] = old (seps.v.[t]) && kids.v.[t] = old (kids.v.[t]));
+  sd_row seps b db;
+  sd_row kids b db;
+  Pia.Mem.Cells.put deg a (da + 1);
+  Pia.Mem.Cells.put deg b (db - 1)
+
+(* Internal node a, child j of the live node g of height 2 or more, takes the first child of b, child j + 1, after its own, with g's separator j + 1 before it; g's separator j + 1, b's lower bound and a's upper bound become b's old first separator, and the moved child names a. The tree stays ok and holds the same keys; heights, live flags and open ends stay, and so do the leaves but for the moved child's parent. *)
+let inner_borrow_right (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (g : usize) (j : usize) : unit
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm g;
+  Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g;
+  Pia.Mem.BtreeInner.pq_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g j;
+  let a : usize = Pia.Mem.BtreeNodes.rk p.nd.kids g j in
+  let b : usize = Pia.Mem.BtreeNodes.rk p.nd.kids g (j + 1) in
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm a;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm b;
+  Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v b 0;
+  let c : usize = Pia.Mem.BtreeNodes.rk p.nd.kids b 0 in
+  let w = Pia.Mem.BtreeNodes.rk p.nd.seps b 1 in
+  let ha = Pia.Mem.BtreeNodes.ck p.nd.ht a in
+  (if ha = 1 then Pia.Mem.BtreePools.ok_leaf p km vm um zm bm c else Pia.Mem.BtreePools.ok_inner p km vm um zm bm c);
+  let da = Pia.Mem.BtreeNodes.ck p.nd.deg a in
+  let db = Pia.Mem.BtreeNodes.ck p.nd.deg b in
+  let au : u32 = a in
+  br_rows p.nd.seps p.nd.kids p.nd.deg g j a b da db;
+  Pia.Mem.Cells.put p.nd.ilo b w;
+  Pia.Mem.Cells.put p.nd.ihi a w;
+  (if ha = 1 then Pia.Mem.Cells.put p.lf.lpar c au else Pia.Mem.Cells.put p.nd.ipar c au);
+  Pia.Mem.BtreeInner.route_p_br (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) (old p.nd.ipar.v) (old p.nd.ilo.v) (old p.nd.ihi.v) p.nd.ihop.v p.nd.ilive.v (old p.lf.lpar.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ipar.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.lpar.v p.nd.ht.v p.nd.ilop.v p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g j a b;
+  Pia.Mem.BtreeInner.route_q_br (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) (old p.nd.ipar.v) (old p.nd.ilo.v) (old p.nd.ihi.v) p.nd.ihop.v p.nd.ilive.v (old p.lf.lpar.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ipar.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.lpar.v p.nd.ht.v p.nd.ilop.v p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g j a b;
+  Pia.Mem.BtreeInner.same3_by (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v g a b;
+  Pia.Mem.BtreeInner.bnd2_by (old p.nd.ilo.v) (old p.nd.ihi.v) p.nd.ihop.v p.nd.ilive.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v a b;
+  Pia.Mem.BtreeInner.par2_by (old p.nd.ipar.v) p.nd.ipar.v a b;
+  Pia.Mem.BtreeInner.par2_by (old p.lf.lpar.v) p.lf.lpar.v a b;
+  Pia.Mem.BtreeInner.inner_b (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) (old p.nd.ipar.v) (old p.nd.ilo.v) (old p.nd.ihi.v) p.nd.ihop.v p.nd.ilive.v (old p.lf.lpar.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ipar.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.lpar.v p.nd.ht.v p.nd.ilop.v p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g j a b w;
+  Pia.Mem.BtreeGrow.leaves_lpar p.lf.keys.v p.lf.cnt.v (old p.lf.lpar.v) p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
+  Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
+  Pia.Mem.BtreeNodes.ok_rekept (old p) p km vm um zm bm;
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreeNodePair.kv_eq (old p) p
+
+(* Node q's slots 0 .. n - 1 move up one, to 1 .. n; only row q changes. *)
+let su_row (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (q : usize) (n : usize) : unit
+= let e : mutable usize = q * 8 + n in
+  while e > q * 8
+    invariant q * 8 <= e && e <= q * 8 + n
+    invariant Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h)) && len g.v = 4294967296
+    invariant forall (t in e .. q * 8 + n). g.v.[t + 1] = old (g.v.[t])
+    invariant forall (t in 0 .. len g.v). (e < t && t < q * 8 + 8) || g.v.[t] = old (g.v.[t])
+    decreases e
+  do
+    let i = e - q * 8 in
+    let x = Pia.Mem.BtreeNodes.rk g q (i - 1) in
+    Pia.Mem.BtreeNodes.wk g q i x;
+    assert (g.v.[e] = old (g.v.[e - 1]));
+    e <- e - 1
+  done
+
+(* The slot moves of inner_borrow_left: b's slots move up one, a's last child and g's separator j + 1 go to the front of b, and a's last separator becomes g's separator j + 1. Only g's, a's and b's slots and a's and b's degrees change. *)
+let bl_rows (k : type where Pia.Core.Order.Ord k) (r : region) (seps : inout mutable Pia.Mem.Rows.rows k r) (kids : inout mutable Pia.Mem.Rows.rows u32 r) (deg : inout mutable Pia.Mem.Cells.cells usize r) (g : usize) (j : usize) (a : usize) (b : usize) (da : usize) (db : usize) : unit
+= let s1 = Pia.Mem.BtreeNodes.rk seps g (j + 1) in
+  let u = Pia.Mem.BtreeNodes.rk seps a (da - 1) in
+  let c = Pia.Mem.BtreeNodes.rk kids a (da - 1) in
+  assert (a * 8 + 8 <= b * 8 || b * 8 + 8 <= a * 8);
+  assert (g * 8 + 8 <= b * 8 || b * 8 + 8 <= g * 8);
+  assert (g * 8 + 8 <= a * 8 || a * 8 + 8 <= g * 8);
+  su_row seps b db;
+  su_row kids b db;
+  Pia.Mem.BtreeNodes.wk kids b 0 c;
+  Pia.Mem.BtreeNodes.wk seps b 1 s1;
+  Pia.Mem.BtreeNodes.wk seps g (j + 1) u;
+  Pia.Mem.Cells.put deg a (da - 1);
+  Pia.Mem.Cells.put deg b (db + 1)
+
+(* Internal node b, child j + 1 of the live node g of height 2 or more, takes the last child of a, child j, before its own, with g's separator j + 1 after it; g's separator j + 1, b's lower bound and a's upper bound become a's old last separator, and the moved child names b. The tree stays ok and holds the same keys; heights, live flags and open ends stay, and so do the leaves but for the moved child's parent. *)
+let inner_borrow_left (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (g : usize) (j : usize) : unit
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm g;
+  Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g;
+  Pia.Mem.BtreeInner.pq_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g j;
+  let a : usize = Pia.Mem.BtreeNodes.rk p.nd.kids g j in
+  let b : usize = Pia.Mem.BtreeNodes.rk p.nd.kids g (j + 1) in
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm a;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm b;
+  let da = Pia.Mem.BtreeNodes.ck p.nd.deg a in
+  let db = Pia.Mem.BtreeNodes.ck p.nd.deg b in
+  Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v a (da - 1);
+  let c : usize = Pia.Mem.BtreeNodes.rk p.nd.kids a (da - 1) in
+  let w = Pia.Mem.BtreeNodes.rk p.nd.seps a (da - 1) in
+  let ha = Pia.Mem.BtreeNodes.ck p.nd.ht a in
+  (if ha = 1 then Pia.Mem.BtreePools.ok_leaf p km vm um zm bm c else Pia.Mem.BtreePools.ok_inner p km vm um zm bm c);
+  let bu : u32 = b in
+  bl_rows p.nd.seps p.nd.kids p.nd.deg g j a b da db;
+  Pia.Mem.Cells.put p.nd.ilo b w;
+  Pia.Mem.Cells.put p.nd.ihi a w;
+  (if ha = 1 then Pia.Mem.Cells.put p.lf.lpar c bu else Pia.Mem.Cells.put p.nd.ipar c bu);
+  Pia.Mem.BtreeInner.route_p_bl (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) (old p.nd.ipar.v) (old p.nd.ilo.v) (old p.nd.ihi.v) p.nd.ihop.v p.nd.ilive.v (old p.lf.lpar.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ipar.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.lpar.v p.nd.ht.v p.nd.ilop.v p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g j a b;
+  Pia.Mem.BtreeInner.route_q_bl (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) (old p.nd.ipar.v) (old p.nd.ilo.v) (old p.nd.ihi.v) p.nd.ihop.v p.nd.ilive.v (old p.lf.lpar.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ipar.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.lpar.v p.nd.ht.v p.nd.ilop.v p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g j a b;
+  Pia.Mem.BtreeInner.same3_by (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v g a b;
+  Pia.Mem.BtreeInner.bnd2_by (old p.nd.ilo.v) (old p.nd.ihi.v) p.nd.ihop.v p.nd.ilive.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v a b;
+  Pia.Mem.BtreeInner.par2_by (old p.nd.ipar.v) p.nd.ipar.v a b;
+  Pia.Mem.BtreeInner.par2_by (old p.lf.lpar.v) p.lf.lpar.v a b;
+  Pia.Mem.BtreeInner.inner_b (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) (old p.nd.ipar.v) (old p.nd.ilo.v) (old p.nd.ihi.v) p.nd.ihop.v p.nd.ilive.v (old p.lf.lpar.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ipar.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.lpar.v p.nd.ht.v p.nd.ilop.v p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g j a b w;
+  Pia.Mem.BtreeGrow.leaves_lpar p.lf.keys.v p.lf.cnt.v (old p.lf.lpar.v) p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
+  Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
+  Pia.Mem.BtreeNodes.ok_rekept (old p) p km vm um zm bm;
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreeNodePair.kv_eq (old p) p
+
+(* Row b's slots s .. n - 1 go to row a's slots o + s .. o + n - 1; only those slots of row a change. *)
+let ap_row (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (a : usize) (b : usize) (o : usize) (n : usize) (s : usize) : unit
+= assert (a * 8 + 8 <= b * 8 || b * 8 + 8 <= a * 8);
+  for e in a * 8 + o + s .. a * 8 + o + n
+    invariant Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h)) && len g.v = 4294967296
+    invariant forall (t in a * 8 + o + s .. e). g.v.[t] = old (g.v.[t + b * 8 - a * 8 - o])
+    invariant forall (t in 0 .. len g.v). (a * 8 + o + s <= t && t < e) || g.v.[t] = old (g.v.[t])
+  do
+    let i = e - a * 8 - o in
+    assert (b * 8 + i = e + b * 8 - a * 8 - o && i < n);
+    let x = Pia.Mem.BtreeNodes.rk g b i in
+    Pia.Mem.BtreeNodes.wk g a (o + i) x;
+    assert (g.v.[e] = old (g.v.[e + b * 8 - a * 8 - o]))
+  done
+
+(* The slot moves of inner_merge: b's children and separators go after a's, with g's separator j + 1 between, and g's slot j + 1 is taken out. Only g's and a's slots and degrees change. *)
+let mg_rows (k : type where Pia.Core.Order.Ord k) (r : region) (seps : inout mutable Pia.Mem.Rows.rows k r) (kids : inout mutable Pia.Mem.Rows.rows u32 r) (deg : inout mutable Pia.Mem.Cells.cells usize r) (g : usize) (j : usize) (a : usize) (b : usize) (da : usize) (db : usize) (dg : usize) : unit
+= let s1 = Pia.Mem.BtreeNodes.rk seps g (j + 1) in
+  assert (a * 8 + 8 <= b * 8 || b * 8 + 8 <= a * 8);
+  assert (g * 8 + 8 <= b * 8 || b * 8 + 8 <= g * 8);
+  assert (g * 8 + 8 <= a * 8 || a * 8 + 8 <= g * 8);
+  ap_row kids a b da db 0;
+  ap_row seps a b da db 1;
+  Pia.Mem.BtreeNodes.wk seps a da s1;
+  Pia.Mem.BtreeNodeRebalance.slot_row seps g j dg;
+  Pia.Mem.BtreeNodeRebalance.slot_row kids g j dg;
+  Pia.Mem.Cells.put deg a (da + db);
+  Pia.Mem.Cells.put deg g (dg - 1)
+
+(* A parent fact for the children at lo .. e - 1 and at e holds for those at lo .. e. *)
+let lemma adopt_ext (kids : [u32]) (lpar : [u32]) (ipar : [u32]) (hb : usize) (a : usize) (lo : usize) (e : usize) : unit
+= ()
+
+(* Every child of b names a as its parent; nothing else changes, and only parents that were b. *)
+let adopt (r : region) (ht : borrowed Pia.Mem.Cells.cells usize r) (kids : borrowed Pia.Mem.Rows.rows u32 r) (ipar : inout mutable Pia.Mem.Cells.cells u32 r) (lpar : inout mutable Pia.Mem.Cells.cells u32 r) (a : usize) (b : usize) (db : usize) : unit
+= let au : u32 = a in
+  let hb = Pia.Mem.BtreeNodes.ck ht b in
+  for e in b * 8 .. b * 8 + db
+    invariant Pia.Mem.Cells.coupled ipar && Pia.Mem.Cells.same_books (old ipar) ipar && (forall (h : usize). Pia.Mem.Cells.present ipar h = old (Pia.Mem.Cells.present ipar h)) && Pia.Mem.Cells.coupled lpar && Pia.Mem.Cells.same_books (old lpar) lpar && (forall (h : usize). Pia.Mem.Cells.present lpar h = old (Pia.Mem.Cells.present lpar h)) && len ipar.v = 536870912 && len lpar.v = 536870912
+    invariant forall (t in b * 8 .. e). (let y : usize = kids.v.[t] in (hb = 1 ==> y < 536870912 && lpar.v.[y] = a) && (hb <> 1 ==> y < 536870912 && ipar.v.[y] = a))
+    invariant forall (n in 0 .. 536870912). ipar.v.[n] = old (ipar.v.[n]) || (hb <> 1 && old (ipar.v.[n]) = b)
+    invariant forall (n in 0 .. 536870912). lpar.v.[n] = old (lpar.v.[n]) || (hb = 1 && old (lpar.v.[n]) = b)
+  do
+    let y : usize = Pia.Mem.BtreeNodes.rk kids b (e - b * 8) in
+    assert (b * 8 + (e - b * 8) = e && y = kids.v.[e]);
+    (if hb = 1 then Pia.Mem.Cells.put lpar y au else Pia.Mem.Cells.put ipar y au);
+    assert ((hb = 1 ==> y < 536870912 && lpar.v.[y] = a) && (hb <> 1 ==> y < 536870912 && ipar.v.[y] = a));
+    adopt_ext kids.v lpar.v ipar.v hb a (b * 8) e
+  done
+
+(* Every child of the live node b is live and its segment present, in the leaf pool when b has height 1, else in the inner pool, and names b: what adopt asks. *)
+let lemma kids_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) (b : usize) : unit
+= Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v b;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v b;
+  for e in b * 8 .. b * 8 + p.nd.deg.v.[b]
+    invariant forall (t in b * 8 .. e). (let y : usize = p.nd.kids.v.[t] in y < 536870912 && (if p.nd.ht.v.[b] = 1 then p.lf.lpar.v.[y] = b && Pia.Mem.Cells.present p.lf.lpar (y / 64) else p.nd.ipar.v.[y] = b && Pia.Mem.Cells.present p.nd.ipar (y / 64)))
+  do
+    Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v b (e - b * 8);
+    assert (b * 8 + (e - b * 8) = e);
+    let y : usize = p.nd.kids.v.[e] in
+    if p.nd.ht.v.[b] = 1 then Pia.Mem.BtreePools.ok_leaf p km vm um zm bm y
+    else Pia.Mem.BtreePools.ok_inner p km vm um zm bm y
+  done
+
+(* The internal nodes of p are p0's with b's children and separators after a's, g's separator j + 1 between, a's upper bound b's, g's slot j + 1 gone, and b's children naming a. Live flags aside, every other internal node's data is p0's. Opaque, so its quantifiers stay out of the kernels' goals; mgn_open says what it says. *)
+let spec mgn (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (g : usize) (j : usize) (a : usize) (b : usize) (da : usize) (db : usize) (dg : usize) : bool @opaque
+= p.nd.deg.v.[a] = da + db && p.nd.deg.v.[g] = dg - 1 && (forall (n in 0 .. 536870912). n = g || n = a || p.nd.deg.v.[n] = p0.nd.deg.v.[n])
+  && (forall (t in a * 8 .. a * 8 + da). p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t])
+  && p.nd.seps.v.[a * 8 + da] = p0.nd.seps.v.[g * 8 + j + 1]
+  && (forall (t in a * 8 + da .. a * 8 + da + db). p.nd.kids.v.[t] = p0.nd.kids.v.[t + b * 8 - a * 8 - da])
+  && (forall (t in a * 8 + da + 1 .. a * 8 + da + db). p.nd.seps.v.[t] = p0.nd.seps.v.[t + b * 8 - a * 8 - da])
+  && (forall (t in g * 8 .. g * 8 + j + 1). p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t])
+  && (forall (t in g * 8 + j + 1 .. g * 8 + dg - 1). p.nd.seps.v.[t] = p0.nd.seps.v.[t + 1] && p.nd.kids.v.[t] = p0.nd.kids.v.[t + 1])
+  && (forall (t in 0 .. 4294967296). (g * 8 <= t && t < g * 8 + 8) || (a * 8 <= t && t < a * 8 + 8) || (p.nd.seps.v.[t] = p0.nd.seps.v.[t] && p.nd.kids.v.[t] = p0.nd.kids.v.[t]))
+  && p.nd.ihi.v.[a] = p0.nd.ihi.v.[b] && p.nd.ihop.v.[a] = p0.nd.ihop.v.[b]
+  && (forall (n in 0 .. 536870912). n = a || (p.nd.ihi.v.[n] = p0.nd.ihi.v.[n] && p.nd.ihop.v.[n] = p0.nd.ihop.v.[n]))
+  && (forall (n in 0 .. 536870912). p.nd.ht.v.[n] = p0.nd.ht.v.[n] && p.nd.ilo.v.[n] = p0.nd.ilo.v.[n] && p.nd.ilop.v.[n] = p0.nd.ilop.v.[n])
+  && (forall (n in 0 .. 536870912). p.nd.ipar.v.[n] = p0.nd.ipar.v.[n] || (p0.nd.ht.v.[b] <> 1 && p0.nd.ipar.v.[n] = b))
+
+(* mgn, from what it says. *)
+let lemma mgn_mk (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (g : usize) (j : usize) (a : usize) (b : usize) (da : usize) (db : usize) (dg : usize) : unit
+  with mgn
+= ()
+
+(* What mgn says. *)
+let lemma mgn_open (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (g : usize) (j : usize) (a : usize) (b : usize) (da : usize) (db : usize) (dg : usize) : unit
+  with mgn
+= ()
+
+(* The leaves of p are p0's but for the parents of b's children, which name a, and b's children name a in p's parents. Opaque; mgl_open says what it says. *)
+let spec mgl (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (a : usize) (b : usize) (db : usize) : bool @opaque
+= (forall (n in 0 .. 536870912). p.lf.lpar.v.[n] = p0.lf.lpar.v.[n] || (p0.nd.ht.v.[b] = 1 && p0.lf.lpar.v.[n] = b))
+  && (forall (e in b * 8 .. b * 8 + db). (let y : usize = p0.nd.kids.v.[e] in (p0.nd.ht.v.[b] = 1 ==> y < 536870912 && p.lf.lpar.v.[y] = a) && (p0.nd.ht.v.[b] <> 1 ==> y < 536870912 && p.nd.ipar.v.[y] = a)))
+  && (forall (e in 0 .. 4294967296). p.lf.keys.v.[e] = p0.lf.keys.v.[e])
+  && (forall (n in 0 .. 536870912). p.lf.cnt.v.[n] = p0.lf.cnt.v.[n] && p.lf.llo.v.[n] = p0.lf.llo.v.[n] && p.lf.llop.v.[n] = p0.lf.llop.v.[n] && p.lf.lhi.v.[n] = p0.lf.lhi.v.[n] && p.lf.lhop.v.[n] = p0.lf.lhop.v.[n] && p.lf.llive.v.[n] = p0.lf.llive.v.[n])
+
+(* mgl, from what it says. *)
+let lemma mgl_mk (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (a : usize) (b : usize) (db : usize) : unit
+  with mgl
+= ()
+
+(* What mgl says. *)
+let lemma mgl_open (k : type) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (a : usize) (b : usize) (db : usize) : unit
+  with mgl
+= ()
+
+(* The data moves of inner_merge, with b still live: a takes b's children and separators after its own and b's upper bound, g loses slot j + 1, and b's children name a. The pools stay ok; p is (old p) merged, mgn and mgl. *)
+let merge_nodes (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (g : usize) (j : usize) (a : usize) (b : usize) (da : usize) (db : usize) (dg : usize) : unit
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm g;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm a;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm b;
+  kids_in p km vm um zm bm b;
+  let hq = Pia.Mem.BtreeNodes.ck p.nd.ihi b in
+  let hoq = Pia.Mem.BtreeNodes.ck p.nd.ihop b in
+  adopt p.nd.ht p.nd.kids p.nd.ipar p.lf.lpar a b db;
+  mg_rows p.nd.seps p.nd.kids p.nd.deg g j a b da db dg;
+  Pia.Mem.Cells.put p.nd.ihi a hq;
+  Pia.Mem.Cells.put p.nd.ihop a hoq;
+  Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
+  Pia.Mem.BtreeNodes.ok_rekept (old p) p km vm um zm bm;
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  mgn_mk (old p) p g j a b da db dg;
+  mgl_mk (old p) p a b db;
+  Pia.Mem.BtreeNodePair.kv_eq (old p) p
+
+(* Internal node b goes back to its pool after a merge into a: p stays p0 merged, every view keeping its data, and only b's live flag changes. *)
+let release_nd (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p0 : Pia.Mem.BtreePools.pools k v r) (g : usize) (j : usize) (a : usize) (b : usize) (da : usize) (db : usize) (dg : usize) : unit
+= Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  mgn_open p0 p g j a b da db dg;
+  mgl_open p0 p a b db;
+  let bu : u32 = b in
+  Pia.Mem.BtreePools.release_inner p km vm um zm bm bu;
+  Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
+  Pia.Mem.BtreePools.ndata_open (old p.nd) p.nd;
+  Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
+  mgn_mk p0 p g j a b da db dg;
+  mgl_mk p0 p a b db;
+  Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
+  Pia.Mem.BtreeNodePair.kv_trans p0 (old p) p
+
+(* The internal nodes after a merge: p's route. *)
+let lemma im_nd (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (g : usize) (j : usize) (a : usize) (b : usize) (da : usize) (db : usize) (dg : usize) : unit
+= mgn_open p0 p g j a b da db dg;
+  mgl_open p0 p a b db;
+  Pia.Mem.BtreeInner.same3_by p0.nd.seps.v p0.nd.kids.v p0.nd.deg.v p.nd.seps.v p.nd.kids.v p.nd.deg.v g a b;
+  Pia.Mem.BtreeInner.bnd2_by p0.nd.ilo.v p0.nd.ihi.v p0.nd.ihop.v p0.nd.ilive.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v a b;
+  Pia.Mem.BtreeInner.par2_by p0.nd.ipar.v p.nd.ipar.v a b;
+  Pia.Mem.BtreeInner.par2_by p0.lf.lpar.v p.lf.lpar.v a b;
+  Pia.Mem.BtreeInner.inner_m p0.nd.seps.v p0.nd.kids.v p0.nd.deg.v p0.nd.ipar.v p0.nd.ilo.v p0.nd.ihi.v p0.nd.ihop.v p0.nd.ilive.v p0.lf.lpar.v p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ipar.v p.nd.ilo.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.lpar.v p0.nd.ht.v p0.nd.ilop.v p0.lf.keys.v p0.lf.cnt.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v g j a b;
+  Pia.Mem.BtreeNodeInsert.inner_nkept p.nd.seps.v p.nd.kids.v p.nd.deg.v p0.nd.ht.v p.nd.ipar.v p.nd.ilo.v p0.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p0.lf.keys.v p0.lf.cnt.v p.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v;
+  Pia.Mem.BtreeNodeInsert.inner_lkept p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p0.lf.keys.v p0.lf.cnt.v p.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v
+
+(* The leaves after a merge: p's are in order and hold p0's keys. *)
+let lemma im_lf (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (a : usize) (b : usize) (db : usize) : unit
+= mgl_open p0 p a b db;
+  Pia.Mem.BtreeGrow.leaves_lpar p0.lf.keys.v p0.lf.cnt.v p0.lf.lpar.v p.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v;
+  Pia.Mem.BtreeNodeInsert.leaves_kept p0.lf.keys.v p0.lf.cnt.v p.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
+  Pia.Mem.BtreeNodeInsert.has_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.llive.v
+
+(* Internal node b, child j + 1 of the live node g of height 2 or more, merges into a, child j, when their children fit in one node: a takes b's children and separators after its own, with g's separator j + 1 between, and b's upper bound; g loses slot j + 1, b's children name a, and b goes back to its pool. The tree stays ok and holds the same keys; heights, lower bounds and the leaves stay, and only b's live flag changes. *)
+let inner_merge (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (g : usize) (j : usize) : unit
+= Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm g;
+  Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g;
+  Pia.Mem.BtreeInner.pq_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v g j;
+  let a : usize = Pia.Mem.BtreeNodes.rk p.nd.kids g j in
+  let b : usize = Pia.Mem.BtreeNodes.rk p.nd.kids g (j + 1) in
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm a;
+  Pia.Mem.BtreePools.ok_inner p km vm um zm bm b;
+  let da = Pia.Mem.BtreeNodes.ck p.nd.deg a in
+  let db = Pia.Mem.BtreeNodes.ck p.nd.deg b in
+  let dg = Pia.Mem.BtreeNodes.ck p.nd.deg g in
+  merge_nodes p km vm um zm bm g j a b da db dg;
+  release_nd p km vm um zm bm (old p) g j a b da db dg;
+  im_nd (old p) p g j a b da db dg;
+  im_lf (old p) p a b db;
+  mgn_open (old p) p g j a b da db dg;
+  mgl_open (old p) p a b db

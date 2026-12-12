@@ -1,0 +1,39 @@
+(* Pia.Mem.BtreeNodePair (#1230): value frames for the B+ tree kernels
+   over the segmented node pools. `kv p0 p` says two pools' leaves hold
+   the same key-value pairs, `kv_but p0 p x` the same but for x's, and
+   `kv_maps`/`kvb_maps` turn them into BtreeInsert's `maps`, so a map can
+   prove that writing one key leaves every other key's value alone.
+// RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_node_pair.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OptRows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Btree.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeSplit.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodes.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodePair.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.BtreeNodePair.BtreeNodePairs.piai
+*)
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: 867 proved, 0 failed, 0 skipped
+*)
+
+(* The frames say what a map needs.
+// IFACE: let spec kv :
+// IFACE: let spec kv_but :
+// IFACE: let lemma kv_maps :
+// IFACE-SAME: ensures forall (z : k) (w : v). Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v z w = Pia.Mem.BtreeInsert.maps p0.lf.keys.v p0.lf.vals.v p0.lf.cnt.v p0.lf.llive.v z w
+// IFACE: let lemma kvb_maps :
+// IFACE-SAME: ensures forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==>
+*)

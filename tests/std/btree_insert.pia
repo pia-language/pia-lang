@@ -1,5 +1,5 @@
-(* Pia.Mem.BtreeInsert (ADR 0092, step 2, #661): the top-down insert,
-   splitting full nodes on the way down, proved once for every ordered
+(* Pia.Mem.BtreeInsert (ADR 0092, step 2, #661): the theory of the
+   top-down insert, splitting full nodes on the way down, proved once for every ordered
    key type.
 // RUN: FileCheck %s < %S/../../lib/Pia/Mem/btree_insert.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
@@ -14,5 +14,5 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 1410 proved, 0 failed, 0 skipped
+// CHECK: 373 proved, 0 failed, 0 skipped
 *)
