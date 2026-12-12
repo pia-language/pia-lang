@@ -2005,18 +2005,42 @@ public:
 
   // Whether the callee's contracts or body test `moved` of parameter `i`.
   bool testsMoved(mlir::func::FuncOp callee, unsigned i) {
-    auto inserted = movedParams_.try_emplace(callee.getOperation());
-    llvm::SmallVector<bool> &tests = inserted.first->second;
-    if (inserted.second) {
-      tests.assign(callee.getNumArguments(), false);
+    Operation *key = callee.getOperation();
+    if (!movedParams_.count(key)) {
+      llvm::SmallVector<bool> tests(callee.getNumArguments(), false);
+      // Inserted before the walk, so a recursive call sees what is known.
+      movedParams_[key] = tests;
+      auto param = [&](Value buffer) -> int {
+        auto a = mlir::dyn_cast<mlir::BlockArgument>(rootOf(buffer));
+        if (!a || a.getOwner() != &callee.getBody().front())
+          return -1;
+        return a.getArgNumber();
+      };
       if (!callee.isExternal())
-        callee.walk([&](MovedOp m) {
-          if (auto a =
-                  mlir::dyn_cast<mlir::BlockArgument>(rootOf(m.getBuffer()));
-              a && a.getOwner() == &callee.getBody().front())
-            tests[a.getArgNumber()] = true;
+        callee.walk([&](Operation *op) {
+          if (auto m = mlir::dyn_cast<MovedOp>(op)) {
+            if (int a = param(m.getBuffer()); a >= 0)
+              tests[a] = true;
+            return;
+          }
+          // A spec function it passes the buffer to may test it, as a
+          // map's `vacant` does through `vacant_at` (#1141).
+          auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+          if (!call)
+            return;
+          auto g = mlir::dyn_cast_or_null<mlir::func::FuncOp>(
+              mlir::SymbolTable::lookupNearestSymbolFrom(call,
+                                                         call.getCalleeAttr()));
+          if (!g || g.isExternal() || !g->hasAttr("pia.spec"))
+            return;
+          for (auto [j, operand] : llvm::enumerate(call.getOperands()))
+            if (mlir::isa<ArrayType, SliceType>(operand.getType()))
+              if (int a = param(operand); a >= 0 && testsMoved(g, j))
+                tests[a] = true;
         });
+      movedParams_[key] = tests;
     }
+    const llvm::SmallVector<bool> &tests = movedParams_[key];
     return i < tests.size() && tests[i];
   }
 
@@ -7321,13 +7345,25 @@ public:
             if (!lens)
               return Value();
             args.inner[formal] = lens;
+          } else if (testsMoved(callee, i)) {
+            if (Value held = d.oldInner ? d.oldInner->lookup(o.getValue())
+                                        : entryInner_.lookup(o.getValue()))
+              args.inner[formal] = held;
           }
           continue;
         }
         Value root = rootOf(actual);
-        if (holdsSlices(actual.getType())) {
+        // A buffer of slices passes its elements' lengths; one whose slots
+        // the spec function tests, which are full (#1141).
+        bool slots = !holdsSlices(actual.getType()) && testsMoved(callee, i);
+        if (holdsSlices(actual.getType()) || slots) {
           Value lens = d.inner.lookup(root);
           if (!lens) lens = innerLengths_.lookup(root);
+          // The function's own buffer, as it is now: the state is made
+          // when first asked for.
+          if (!lens && slots && !d.oldArrays &&
+              fn_->isAncestor(root.getParentRegion()->getParentOp()))
+            lens = heldOf(root);
           if (!lens) return Value();
           if (actual != root) {
             Value off = d.views.lookup(actual);

@@ -1,0 +1,34 @@
+(* A spec function that says which slots are full may call another that
+   tests them, as a map's `valid` calls `vacant` and `vacant` calls
+   `vacant_at` (#1141): the slot states reach the inner one, and a generic
+   that tests slots through them is proved as if its key were @linear,
+   while a buffer of another type parameter it only copies, a map's
+   values, stays plain.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let spec vacant_at (k : type) (ks : [k]) (tags : [u8]) (hole : usize) : bool
+  requires len tags = len ks
+= forall (j in 0 .. len ks). (tags.[j] = 0 || j = hole) = moved ks.[j]
+
+let spec vacant (k : type) (ks : [k]) (tags : [u8]) : bool
+  requires len tags = len ks
+= vacant_at ks tags (len ks)
+
+let fill (k : type) (t : type) (ks : inout mutable [k]) (vs : inout mutable [t]) (tags : inout mutable [u8]) (p : usize) (x : moved k) (y : t) : unit
+  requires len tags = len ks && len vs = len ks && p < len ks && tags.[p] = 0 && vacant ks tags
+  ensures len tags = old (len tags) && len ks = old (len ks) && vacant ks tags
+= ks.[p] <- x; vs.[p] <- y; tags.[p] <- 1
+
+let shift (k : type) (ks : inout mutable [k]) (tags : inout mutable [u8]) (hole : usize) (i : usize) : unit
+  requires len tags = len ks && hole < len ks && i < len ks && hole <> i && tags.[hole] <> 0 && tags.[i] <> 0 && vacant_at ks tags hole
+  ensures len tags = old (len tags) && len ks = old (len ks) && vacant_at ks tags i
+= ks.[hole] <- ks.[i]; tags.[hole] <- tags.[i]
+
+(*
+// CHECK: spec_slot_states.pia:21:3: proved: the slot it fills was moved out of [generic]
+// CHECK-NOT: spec_slot_states.pia:21:16: {{.*}}moved out of
+// CHECK: spec_slot_states.pia:26:16: proved: the element is in its slot
+// CHECK-NOT: failed
+// CHECK: 0 failed
+*)

@@ -13937,13 +13937,36 @@ class Gen {
   // elements were copied, and an instance whose stores move elements is
   // proved on its own (dischargedByGeneric, #1333).
   void unmarkStandInSlots(mlir::func::FuncOp f) {
-    bool tests = false;
-    f.walk([&](MovedOp) { tests = true; });
-    if (tests)
-      return;
+    // The element types whose slots it tests, itself or through a spec
+    // function it calls, as a map's `valid` does (#1141). Stores of the
+    // other stand-ins, a map's values, stay copies.
+    llvm::DenseSet<Type> tested;
+    llvm::DenseSet<mlir::Operation *> seen;
+    std::function<void(mlir::func::FuncOp)> collect =
+        [&](mlir::func::FuncOp g) {
+          if (!g || !seen.insert(g).second)
+            return;
+          g.walk([&](mlir::Operation *op) {
+            if (auto m = mlir::dyn_cast<MovedOp>(op)) {
+              Type t = m.getBuffer().getType();
+              if (auto sl = mlir::dyn_cast<SliceType>(t))
+                tested.insert(sl.getElementType());
+              else if (auto a = mlir::dyn_cast<ArrayType>(t))
+                tested.insert(a.getElementType());
+              return;
+            }
+            if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+              if (auto callee = module_.lookupSymbol<mlir::func::FuncOp>(
+                      call.getCallee()))
+                if (callee->hasAttr("pia.spec"))
+                  collect(callee);
+          });
+        };
+    collect(f);
     llvm::SmallVector<StoreOp> gone;
     f.walk([&](StoreOp s) {
-      if (!standIns_.contains(s.getValue().getType()))
+      Type t = s.getValue().getType();
+      if (!standIns_.contains(t) || tested.contains(t))
         return;
       // The store that marks a move puts back the value read, so without
       // its mark it says nothing.
