@@ -396,6 +396,18 @@ let folded (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typ
   assert one = empty;
   Pia.Mem.BtreeMap.fold m 10 30 value_of
 
+(* The same through the pipeline: `m.[lo .. hi] |> map g |> fold` folds
+   g's values in key order with their type's monoid, and a filter gives
+   `empty` for an entry it rejects. *)
+let piped_fold (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : total
+  requires Pia.Mem.BtreeMap.valid m
+  ensures result = Pia.Mem.BtreeMap.fold_inside m 10 30 value_of
+= m.[10 .. 30] |> map value_of |> fold
+
+let odd_total (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : total
+  requires Pia.Mem.BtreeMap.valid m
+= m.[10 .. 30] |> filter (let (e : Pia.Mem.Map.entry u16 u8) => e.key % 2 = 1) |> map value_of |> fold
+
 (*
 // CHECK-NOT: failed
 // CHECK: proved, 0 failed, 0 skipped
