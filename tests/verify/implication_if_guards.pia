@@ -1,0 +1,59 @@
+(* An `if` on the right of `==>` is read only where the left side holds,
+   and each of its branches only where its condition sends it there. So an
+   index in a branch that calls a spec function or compares at a type
+   parameter is checked only under the guard, as `(b && ..) || ..` is, and
+   so is a call's precondition (#1346). A call outside the guard, or in
+   the arm the guard does not cover, is still checked everywhere.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let spec pos (x : u32) : bool = x > 0
+
+let lemma call (xs : [u32]) (c : usize) (b : bool) : unit
+  requires c < len xs ==> (if b then pos xs.[c] else true)
+  ensures true
+= ()
+
+let lemma generic (k : type) (xs : [k]) (y : k) (c : usize) (b : bool) : unit
+  requires c < len xs ==> (if b then xs.[c] = y else true)
+  ensures true
+= ()
+
+let spec at (xs : [u32]) (c : usize) : bool
+  requires c < len xs
+= xs.[c] > 0
+
+let lemma in_then (xs : [u32]) (c : usize) (b : bool) : unit
+  requires c < len xs ==> (if b then at xs c else true)
+  ensures true
+= ()
+
+let lemma in_else (xs : [u32]) (c : usize) (b : bool) : unit
+  requires c < len xs && c > 0 ==> (if b then true else at xs c)
+  ensures true
+= ()
+
+let lemma by_condition (xs : [u32]) (c : usize) : unit
+  requires if c < len xs then at xs c else true
+  ensures true
+= ()
+
+let lemma unguarded (xs : [u32]) (c : usize) (b : bool) : unit
+  requires if b then at xs c else true
+  ensures true
+= ()
+
+let lemma other_arm (xs : [u32]) (c : usize) : unit
+  requires if c < len xs then true else at xs c
+  ensures true
+= ()
+
+(*
+// CHECK-DAG: implication_if_guards.pia:12:42: proved: the index is within bounds
+// CHECK-DAG: implication_if_guards.pia:17:38: proved: the index is within bounds
+// CHECK-DAG: implication_if_guards.pia:26:38: proved: the precondition of 'at' holds
+// CHECK-DAG: implication_if_guards.pia:31:57: proved: the precondition of 'at' holds
+// CHECK-DAG: implication_if_guards.pia:36:31: proved: the precondition of 'at' holds
+// CHECK-DAG: implication_if_guards.pia:41:22: failed: the precondition of 'at' holds
+// CHECK-DAG: implication_if_guards.pia:46:41: failed: the precondition of 'at' holds
+// CHECK: 13 proved, 2 failed, 0 skipped
+*)
