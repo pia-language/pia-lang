@@ -6071,6 +6071,15 @@ public:
       Value app = abstractCall(callee, args);
       Value r = env_.lookup(call.getResult(0));
       if (app && r) assume(eq(r, app));
+      // A slice is its fresh contents and length, each the function's.
+      if (Value len = abstractLen(callee, args)) {
+        Value res = call.getResult(0);
+        Value arr = arrays_.lookup(res), held = lengths_.lookup(res);
+        if (app && arr && app.getType() == arr.getType())
+          assume(eq(arr, app));
+        if (held)
+          assume(eq(held, len));
+      }
     }
     // A spec function's result is its definition applied to the arguments,
     // and so is a pure function's, so a call in code and one in a contract
@@ -6614,6 +6623,22 @@ public:
     return app;
   }
 
+  // The length of `f a`'s slice for an abstract `f` with a slice result,
+  // or null for any other: like its contents, a function of the arguments.
+  Value abstractLen(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args) {
+    Value fun = abstractLens_.lookup(callee.getOperation());
+    if (!fun)
+      return Value();
+    for (Value a : args)
+      if (!a)
+        return Value();
+    Value app = args.empty() ? fun
+                             : create<mlir::smt::ApplyFuncOp>(
+                                   bvType(), fun, mlir::ValueRange(args));
+    define(inRange(app, indexRange()));
+    return app;
+  }
+
   // The model of `callee`'s theory that this `@target` function is
   // compiled for, or "" outside one. A model's witness copy of a lemma or
   // spec function (ADR 0036) stands in that model too: the contracts of
@@ -6684,6 +6709,22 @@ public:
         funs.back().getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
       }
       if (ok && !funs.empty()) specFuns_[f.getOperation()] = std::move(funs);
+      // An abstract function's slice result is its contents and its
+      // length, each a function of the arguments, so two calls with the
+      // same arguments return the same slice (#1368).
+      if (ok && isAbstract(f) && f.getNumResults() == 1 &&
+          mlir::isa<SliceType>(f.getFunctionType().getResult(0)) &&
+          !holdsSlices(f.getFunctionType().getResult(0))) {
+        Type ft = domain.empty()
+                      ? bvType()
+                      : mlir::smt::SMTFuncType::get(ctx_, domain, bvType());
+        std::string name =
+            theoryOf(f).empty() ? specSymbol(f, 0) : smtSymbol(f.getSymName());
+        Value lenFun = create<mlir::smt::DeclareFunOp>(
+            ft, b_.getStringAttr(name + "!len"));
+        lenFun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
+        abstractLens_[f.getOperation()] = lenFun;
+      }
     }
   }
 
@@ -7354,6 +7395,14 @@ public:
         }
       }
       result = abstractCall(calleeOf(call), args);
+      // A slice result is a buffer: its contents and its length, which
+      // later reads and `len` find, with a placeholder value (#1368).
+      if (Value len = abstractLen(calleeOf(call), args);
+          len && result && mlir::isa<mlir::smt::ArrayType>(result.getType())) {
+        d.arrays[v] = result;
+        d.lengths[v] = len;
+        result = bv(0);
+      }
     } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
                call &&
                (result = inlineFacedView(
@@ -7900,6 +7949,8 @@ public:
   // result, the definitions being unfolded, and definitions made inside a
   // quantifier, which it takes as hypotheses.
   llvm::DenseMap<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // The length function of each abstract function with a slice result.
+  llvm::DenseMap<Operation *, Value> abstractLens_;
   // How many of pc_'s guards come from something other than an `if` that
   // yields a value: a statement `if`, a loop or an iteration.
   unsigned statementGuards_ = 0;

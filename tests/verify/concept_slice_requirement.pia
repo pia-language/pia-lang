@@ -1,0 +1,27 @@
+(* A concept's requirement that returns a slice is a function of its
+   arguments, as one returning a number is: its contents and its length are
+   each uninterpreted functions of them, so two calls with the same argument
+   return the same slice, in code and in contracts (#1368).
+// RUN: piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+(*
+// CHECK: :20:3: proved: the assertion holds [generic]
+// CHECK: :26:3: proved: the assertion holds [generic]
+// CHECK: :27:3: proved: the index is within bounds [generic]
+// CHECK: :24:3: proved: the postcondition holds [generic]
+// CHECK: 4 proved, 0 failed, 0 skipped
+*)
+let meta R (v : type) : concept = sig
+  let rest : (x : v) -> [u8]
+end
+
+let same (v : type where R v) (x : v) : unit
+= assert (len (rest x) = len (rest x))
+
+let first (v : type where R v) (x : v) : u8
+  requires len (rest x) > 0
+  ensures result = (rest x).[0]
+= let s = rest x in
+  assert (s.[0] = (rest x).[0]);
+  s.[0]
