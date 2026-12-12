@@ -21151,6 +21151,12 @@ class Gen {
       loopAnnots->add(std::move(inv));
     }
     {
+      // The walk needs the view walkable, and each step keeps it so.
+      syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
+      inv->add(call("ok"));
+      loopAnnots->add(std::move(inv));
+    }
+    {
       syntax::NodePtr dec = syntax::makeNode(NodeKind::Decreases, at);
       dec->add(call("left"));
       loopAnnots->add(std::move(dec));
