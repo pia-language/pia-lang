@@ -1086,6 +1086,22 @@ interface BtreePoolStore = sig
     ensures forall (h : usize). Pia.Mem.Cells.present g h = old (Pia.Mem.Cells.present g h)
     ensures forall (o in 0 .. 64). g.v.[j * 64 + o] = false
     ensures forall (e in 0 .. len g.v). e / 64 = j || g.v.[e] = old (g.v.[e])
+  (** What wipe leaves when every other flag already matched v0 and j's 64 were false there: the flags are v0, and j's segment counts none. *)
+  let wipe_back : (a : type where Pia.Mem.Pool.Freeing a bool r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells bool r) -> (m : borrowed a) -> (spec tg : [u16]) -> (T : u8) -> (j : usize) -> (spec v0 : [bool]) -> unit
+    requires cok g m tg T && Pia.Mem.Cells.present g j && j < 8388608
+    requires len v0 = 536870912 && len g.v = len v0
+    requires forall (e in 0 .. len g.v). e / 64 = j || g.v.[e] = v0.[e]
+    requires forall (e in 0 .. len v0). e / 64 = j ==> v0.[e] = false
+    ensures cok g m tg T && Pia.Mem.Cells.same_books (old g) g
+    ensures forall (h : usize). Pia.Mem.Cells.present g h = old (Pia.Mem.Cells.present g h)
+    ensures len g.v = len v0 && (forall (e in 0 .. len g.v). g.v.[e] = v0.[e])
+    ensures nl g.v (j * 64) 64 = 0
+  (** The counts stay right when the first H stay and the flags are the same. *)
+  let lemma cnt_keep : (r : region) -> (s0 : Pia.Mem.Pool.lease usize r) -> (s : Pia.Mem.Pool.lease usize r) -> (H : usize) -> (low : usize) -> (v0 : [bool]) -> (v : [bool]) -> unit
+    requires counted s0 H low v0 && H <= len s.slot && len v = len v0
+    requires forall (i in 0 .. H). s.slot.[i] = s0.slot.[i]
+    requires forall (e in 0 .. len v). v.[e] = v0.[e]
+    ensures counted s H low v
   (** The census stands over a lease with the same first H counts and the same flags. *)
   let lemma cnt_ext : (r : region) -> (s0 : Pia.Mem.Pool.lease usize r) -> (s : Pia.Mem.Pool.lease usize r) -> (H : usize) -> (low : usize) -> (v : [bool]) -> unit
     requires counted s0 H low v && H <= len s.slot
