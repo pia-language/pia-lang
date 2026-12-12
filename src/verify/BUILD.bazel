@@ -61,6 +61,7 @@ cc_library(
     deps = [
         ":presburger",
         ":strategy",
+        "//src/sign",
         "@llvm-project//llvm:Support",
         "@z3//:z3_static",
     ],

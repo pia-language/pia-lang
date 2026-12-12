@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <thread>
 
+#include "sign/Sign.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Compression.h"
 #include "llvm/Support/FileSystem.h"
@@ -19,6 +21,8 @@ namespace {
 
 constexpr llvm::StringLiteral kGoalHeader = "pia-goal 1";
 constexpr llvm::StringLiteral kVerdictHeader = "pia-verdict 1";
+// What a verdict is signed as (ADR 0111, section 10.2).
+constexpr llvm::StringLiteral kVerdictKind = "pia-verdict";
 // A packed goal file: this line, then the zstd frame of the text.
 constexpr llvm::StringLiteral kPackedHeader = "pia-goal-zstd 1 ";
 // zstd's level: 3 is its default, and the files are mostly one assertion
@@ -332,9 +336,11 @@ std::optional<GoalFile> readGoal(llvm::StringRef bytes) {
   return g;
 }
 
-std::string writeVerdict(const Verdict &v, llvm::StringRef signature) {
+std::string writeVerdict(const Verdict &v, llvm::StringRef signature,
+                         llvm::StringRef goalHash) {
   Writer w;
   w.os << kVerdictHeader << "\n";
+  w.line("goal", goalHash);
   w.line("solver", signature);
   w.line("result", v.proved ? "proved" : "failed");
   w.blob("method", v.method);
@@ -386,7 +392,7 @@ bool timedOut(const Verdict &v) {
 
 int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
                    const std::string &outDir, unsigned jobs, unsigned timeoutMs,
-                   llvm::StringRef signature) {
+                   llvm::StringRef signature, const sign::SecretKey *key) {
   std::vector<std::string> files;
   for (const std::string &in : inputs) {
     if (!llvm::sys::fs::is_directory(in)) {
@@ -440,7 +446,19 @@ int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
       llvm::SmallString<256> out(outDir);
       llvm::sys::path::append(out,
                               llvm::sys::path::stem(files[i]) + ".verdict");
-      if (!writeAtomically(std::string(out), writeVerdict(v, signature))) {
+      std::string text =
+          writeVerdict(v, signature, sha256((*buf)->getBuffer()));
+      if (key) {
+        std::optional<std::string> sealed =
+            sign::seal(kVerdictKind, text, *key);
+        if (!sealed) {
+          status[i] = 2;
+          messages[i] = files[i] + ": the verdict could not be signed";
+          continue;
+        }
+        text = std::move(*sealed);
+      }
+      if (!writeAtomically(std::string(out), text)) {
         status[i] = 2;
         messages[i] = std::string(out) + ": cannot be written";
       }
@@ -489,6 +507,7 @@ int solveCommand(llvm::StringRef tool, const std::vector<std::string> &args,
   std::string outDir;
   unsigned jobs = 0, timeoutMs = 600000;
   bool show = false;
+  std::string signer;
   auto number = [](llvm::StringRef text, unsigned &out) {
     return !text.getAsInteger(10, out) && out > 0;
   };
@@ -502,7 +521,9 @@ int solveCommand(llvm::StringRef tool, const std::vector<std::string> &args,
     } else if (arg.consume_front("--solver-timeout=")) {
       if (!number(arg, timeoutMs))
         return 2;
-    } else if (arg == "--show")
+    } else if (arg.consume_front("--signer="))
+      signer = arg.str();
+    else if (arg == "--show")
       show = true;
     else if (arg.starts_with("-"))
       return 2;
@@ -513,7 +534,29 @@ int solveCommand(llvm::StringRef tool, const std::vector<std::string> &args,
     return showGoalFiles(tool, inputs);
   if (outDir.empty() || inputs.empty())
     return 2;
-  return solveGoalFiles(tool, inputs, outDir, jobs, timeoutMs, signature);
+  // The builder's key comes from the environment, never the command line
+  // or a file in the build's inputs, so it is in no action's key; the
+  // command names the key it expects, so a rotation changes the action.
+  // Told to sign without the key, nothing is solved: an unsigned verdict
+  // must not be cached where a signed one is expected.
+  std::optional<sign::SecretKey> key;
+  if (!signer.empty()) {
+    const char *text = std::getenv(kBuilderKeyVariable);
+    if (text)
+      key = sign::SecretKey::read(text);
+    if (!key) {
+      llvm::errs() << tool << ": --signer=" << signer << " needs the key in "
+                   << kBuilderKeyVariable << "\n";
+      return 2;
+    }
+    if (key->publicKey().id() != signer) {
+      llvm::errs() << tool << ": " << kBuilderKeyVariable << " holds key "
+                   << key->publicKey().id() << ", not " << signer << "\n";
+      return 2;
+    }
+  }
+  return solveGoalFiles(tool, inputs, outDir, jobs, timeoutMs, signature,
+                        key ? &*key : nullptr);
 }
 
 std::string sha256(llvm::StringRef bytes) {

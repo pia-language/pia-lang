@@ -97,9 +97,10 @@ pia_library(
     ],
 )
 
-# vec t a r, a growable vector over a Freeing allocator it holds (the
-# default heap's typed), with proved cost bounds: tests/std/mem.pia checks
-# its goals, tests/std/vec_edges.pia imports it and :vec_run runs it.
+# vec t a r, a growable vector over a Freeing allocator it holds (a typed
+# heap, or with `empty` its element type's default heap), with proved cost
+# bounds: tests/std/mem.pia checks its goals, tests/std/vec_edges.pia
+# imports it and :vec_run runs it.
 pia_library(
     name = "vec",
     src = "Vec.pia",
@@ -107,10 +108,13 @@ pia_library(
     deps = [
         ":alloc",
         ":blocks",
+        ":heap",
         ":pool",
         ":release",
+        ":slab",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
     ],
 )
 
@@ -581,6 +585,26 @@ pia_library(
     src = "Blocks.pia",
     lean_receipts = [":blocks_proof"],
     target_compatible_with = PIA_TARGETS,
+)
+
+# The flat map and set made on their types' default heaps (ADR 0120,
+# step 10), beside Map so that Map's importers need not import the heap.
+pia_library(
+    name = "flat",
+    src = "Flat.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":release",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
 )
 
 # The unordered maps and sets, flat_hash_map and flat_hash_set, and the

@@ -9691,6 +9691,29 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   if (slotMoves(inst, true) > slotMoves(proof, true) ||
       slotMoves(inst, false) > slotMoves(proof, false))
     return false;
+  // The invariants of another module's statics, which IRGen adds to an
+  // instance that reaches them, are kept by that module's functions, which
+  // alone write them; the generic's proof has none of their calls.
+  llvm::SmallVector<std::tuple<llvm::StringRef, unsigned, unsigned>> spans;
+  if (auto lines = inst->getAttrOfType<mlir::ArrayAttr>("pia.static_spans"))
+    for (auto a : lines.getAsRange<mlir::StringAttr>()) {
+      auto [rest, hi] = a.getValue().rsplit(':');
+      auto [file, lo] = rest.rsplit(':');
+      unsigned l = 0, h = 0;
+      if (!lo.getAsInteger(10, l) && !hi.getAsInteger(10, h))
+        spans.emplace_back(file, l, h);
+    }
+  auto inSpan = [&](mlir::Location l) {
+    bool hit = false;
+    l->walk([&](mlir::Location sub) {
+      if (auto f = mlir::dyn_cast<mlir::FileLineColLoc>(sub))
+        for (auto &[file, lo, hi] : spans)
+          if (f.getFilename() == file && f.getLine() >= lo && f.getLine() <= hi)
+            hit = true;
+      return mlir::WalkResult::advance();
+    });
+    return hit;
+  };
   llvm::SmallVector<mlir::func::CallOp> mine, theirs;
   // A callee's cost bound is read through calls of its contract, which
   // may differ at the instance (a concrete requirement with a constant
@@ -9700,6 +9723,8 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   // the record's derived equality, which is the same relation.
   inst.walk([&](mlir::func::CallOp c) {
     if (c->hasAttr("pia.cost_bound"))
+      return;
+    if (!spans.empty() && inSpan(c.getLoc()))
       return;
     auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
     if (!callee || !callee->hasAttr("pia.structural_eq"))

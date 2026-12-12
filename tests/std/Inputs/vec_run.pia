@@ -2,7 +2,8 @@
    pia_binary: a vector of u32 pushed from a capacity of 1 to 1,000
    elements, which grows it ten times and gives each old buffer back,
    read, written and popped, then freed. A second vector then grows on the
-   same heap, handed back by `reclaim`. It exits 0 when every result is
+   same heap, handed back by `reclaim`. Two more are made with `empty`,
+   on u32's default heap. It exits 0 when every result is
    right, and otherwise with the number of the first wrong one. *)
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
@@ -16,7 +17,7 @@ import Pia.Mem.Heap.Heaps
 import Pia.Mem.Vec.Vectors
 
 (* Pushes 0, 3, 6, ... up to n elements: 0, or the failed step. *)
-let fill (r : region) (v : inout mutable Pia.Mem.Vec.vec u32 (Pia.Mem.Heap.typed u32 r)) (n : u32) : i32 @allow(range_requires)
+let fill (r : region) (a : type where Pia.Mem.Pool.Freeing a u32 r) (v : inout mutable Pia.Mem.Vec.vec u32 a r) (n : u32) : i32 @allow(range_requires)
   requires Pia.Mem.Vec.valid v && v.len = 0 && n <= 100000
   ensures Pia.Mem.Vec.valid v
 = let failed : mutable bool = false in
@@ -28,7 +29,7 @@ let fill (r : region) (v : inout mutable Pia.Mem.Vec.vec u32 (Pia.Mem.Heap.typed
   done;
   if failed then 1 else 0
 
-let checks (r : region) (v : inout mutable Pia.Mem.Vec.vec u32 (Pia.Mem.Heap.typed u32 r)) : i32
+let checks (r : region) (a : type where Pia.Mem.Pool.Freeing a u32 r) (v : inout mutable Pia.Mem.Vec.vec u32 a r) : i32
   requires Pia.Mem.Vec.valid v
   ensures Pia.Mem.Vec.valid v
 = if v.len <> 1000 then 2
@@ -66,6 +67,29 @@ let run (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : i32
            Pia.Mem.Vec.free u;
            d)
 
+(* Two vectors made with `empty`, on u32's default heap (ADR 0120,
+   section 7), one after the other: the first makes the heap, the second
+   takes from it again after the first is freed. *)
+let defaults (k : u32) : i32
+= match Pia.Mem.Vec.empty<u32> with
+  | Err _ -> 30
+  | Ok w ->
+    let v : mutable = w in
+    let a = fill v 1000 in
+    let b = if a <> 0 then 31 else checks v in
+    Pia.Mem.Vec.free v;
+    if b <> 0 then 32
+    else
+      (match Pia.Mem.Vec.empty<u32> with
+       | Err _ -> 40
+       | Ok w2 ->
+         let u : mutable = w2 in
+         let c = fill u 1000 in
+         let d = if c <> 0 then 41 else checks u in
+         Pia.Mem.Vec.free u;
+         if d <> 0 then 42 else 0)
+
 let main () : i32 =
   let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
-  run sp
+  let e = run sp in
+  if e <> 0 then e else defaults 0

@@ -3,8 +3,8 @@
    generic over a record is proved at each instance (ADR 0043). Box takes
    its slots from its type's object cache (ADR 0120, section 6), and its
    count includes that cache's heap at u8; Vec is generic over the
-   Freeing concept (ADR 0100), so it gives
-   its old buffer back when it grows. Their interfaces carry regions
+   Freeing concept (ADR 0100), so it gives its old buffer back when it
+   grows, and `empty` makes one on its element type's default heap. Their interfaces carry regions
    (ADR 0042).
 // RUN: FileCheck --check-prefix=ALLOC %s < %S/../../lib/Pia/Mem/alloc.goals
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
@@ -18,5 +18,5 @@
 // BOX-NOT: failed
 // BOX: 291 proved, 0 failed, 0 skipped
 // VEC-NOT: failed
-// VEC: 101 proved, 0 failed, 0 skipped
+// VEC: 112 proved, 0 failed, 0 skipped
 *)

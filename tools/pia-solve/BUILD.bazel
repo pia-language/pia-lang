@@ -84,3 +84,24 @@ sh_test(
         "//tools/piac",
     ],
 )
+
+# Signed verdicts (ADR 0115, decision 8): with --signer and the builder's
+# key, every verdict names its goal and is sealed; without the key, or
+# with another one, pia-solve writes nothing.
+sh_test(
+    name = "signed_verdicts_test",
+    size = "small",
+    srcs = ["signed_verdicts_test.sh"],
+    args = [
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-solve)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //tests/verify:loops.pia)",
+    ],
+    data = [
+        ":pia-solve",
+        "//tests/verify:loops.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+)

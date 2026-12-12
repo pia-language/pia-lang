@@ -81,6 +81,9 @@ using R = std::optional<TV>;
 // `value`, and structured control flow threads the binding through
 // `scf.if` results and loop-carried values (docs/irgen.md).
 struct Binding {
+  // A static's buffer: module state, in the region `program` (ADR 0120,
+  // section 3), so what is read from it may outlive every local.
+  bool state = false;
   std::string name;
   Value value;
   Type type;
@@ -542,6 +545,37 @@ class Gen {
   std::string typeName(Type t) { return sema::typeName(t); }
   // The functions whose instance buffers are added (ensureStaticParams).
   std::set<std::string> staticParamsAdded_;
+  // Where each function's added static invariants are written, as
+  // "file:first:last" lines, for an instance of a generic from a module
+  // other than the static's: the verifier leaves their calls out when it
+  // matches the instance to its generic's proof (staticSpans).
+  std::map<std::string, std::vector<std::string>> staticSpans_;
+
+  // The lines `p` spans in its file, as "file:first:last".
+  std::string spanOf(const Node &p) {
+    uint32_t lo = UINT32_MAX, hi = 0;
+    std::string file;
+    syntax::preorder(p, [&](const Node &n) {
+      auto l = mlir::dyn_cast<mlir::FileLineColLoc>(loc(n));
+      if (!l)
+        return true;
+      if (file.empty())
+        file = l.getFilename().str();
+      if (l.getFilename() == file) {
+        lo = std::min(lo, l.getLine());
+        hi = std::max(hi, l.getLine());
+      }
+      return true;
+    });
+    if (file.empty())
+      return "";
+    std::string out = file;
+    out.append(":")
+        .append(std::to_string(lo))
+        .append(":")
+        .append(std::to_string(hi));
+    return out;
+  }
 
   // Spec-only state in code (ADR 0041): a value whose type is spec-only
   // (`int`, `real` or a theory's sort), or a record holding one. The
@@ -1959,6 +1993,14 @@ class Gen {
         if (!f || !f->invariant)
           continue;
         syntax::NodePtr p = instanceInvariant(*f, key);
+        // In an instance of another module's generic, the invariant is the
+        // static's module's to keep: only its functions write the static,
+        // and each requires and ensures it, so the instance keeps it by
+        // calling them, and its generic's proof still covers the rest.
+        if (!sig.typeArgs.empty() && !f->module.empty() &&
+            !fromModule(orig).empty() && fromModule(orig) != f->module)
+          if (std::string span = spanOf(*p); !span.empty())
+            staticSpans_[sig.name].push_back(std::move(span));
         syntax::NodePtr r = syntax::makeNode(NodeKind::Requires, p->loc);
         r->add(syntax::clone(*p));
         contracts.kids.insert(contracts.kids.begin(), std::move(r));
@@ -2039,6 +2081,8 @@ class Gen {
       b->modifiers = "borrowed inout mutable";
       b->writable = true;
       b->entry = op.getResult();
+      b->state = true;
+      b->lenders.push_back(regionBinding("program"));
       if (!assumeStateHeld(item, op.getResult(), t, true))
         return false;
       if (f->invariant) {
@@ -2132,6 +2176,13 @@ class Gen {
           if (t)
             args.push_back(b_.getStringAttr(sema::typeName(t)));
         fn->setAttr("pia.type_args", b_.getArrayAttr(args));
+        if (auto spans = staticSpans_.find(sig.name);
+            spans != staticSpans_.end()) {
+          llvm::SmallVector<mlir::Attribute> lines;
+          for (const std::string &span : spans->second)
+            lines.push_back(b_.getStringAttr(span));
+          fn->setAttr("pia.static_spans", b_.getArrayAttr(lines));
+        }
       }
     }
     // A specialisation of a higher-order function proved once is an
@@ -2246,6 +2297,13 @@ class Gen {
       b->keeps = p.keeps;
       b->entry = entry->getArgument(i);
       for (const std::string &r : p.regions) b->lenders.push_back(regionBinding(r));
+      // A static's buffer is module state, in the region `program`, which
+      // outlives every call: what is borrowed from it may be returned
+      // (ADR 0120, section 3).
+      if (p.isStatic) {
+        b->state = true;
+        b->lenders.push_back(regionBinding("program"));
+      }
       // A parameter of a type with regions, which names none, has one of
       // its own.
       if (p.regions.empty() && holdsRegionField(p.type))
@@ -2907,6 +2965,10 @@ class Gen {
         }
       }
       for (const BindingPtr &l : lendersOf(*bodyPtr)) {
+        // Module state outlives every call (ADR 0120, section 3): what a
+        // static lends, such as a lease from a heap it holds, may leave.
+        if (l->region && l->regionOf.empty() && l->name == "program")
+          continue;
         if (l->region && !l->regionOf.empty()) {
           fail(bodyNode, "'" + name + "' returns a value borrowed from what '" +
                              l->regionOf + "' borrows from; give '" +
@@ -10704,6 +10766,20 @@ class Gen {
                              plural(vps.size(), "argument"));
           continue;
         }
+        // `empty<u32, u64>` beside `empty<u32>`: a candidate with fewer
+        // type parameters than the call gives is another overload's, not
+        // an error.
+        if (targs) {
+          size_t positional = 0;
+          for (size_t i = 1; i < targs->kids.size(); ++i)
+            positional += targs->kids[i]->kind != NodeKind::NamedArg;
+          if (positional > cand->typeParams.size()) {
+            rejected.push_back(
+                label + " takes " +
+                plural(cand->typeParams.size(), "type argument"));
+            continue;
+          }
+        }
         if (!bindTypeArgs(*cand, targs, bound, &named)) return std::nullopt;
         bool clash = false;
         for (size_t i = 0; i < args.size() && !clash; ++i) {
@@ -11945,6 +12021,14 @@ class Gen {
     return std::nullopt;
   }
 
+  // Whether `t` is a type made from type parameters, a record such as
+  // `Heap.global<t>`, whose module's generic functions may meet a concept
+  // for every argument (#849).
+  bool isBlanketSubject(Type t) {
+    auto rec = mlir::dyn_cast_or_null<RecordType>(t);
+    return rec && llvm::StringRef(rec.getName()).contains('<');
+  }
+
   // Why `args` do not meet the concept `cname`, or nothing when they do. Decided
   // once per concept and arguments; laws and requirement contracts become
   // lemmas, proved for those arguments.
@@ -11953,11 +12037,18 @@ class Gen {
                                    const AdapterInfo *via = nullptr) {
     std::string key = cname + "<" + spellTypes(args) + ">";
     if (via) key += " by " + via->name;
+    if (promised_.count(key))
+      return std::nullopt;
+    // A concept whose subject is a type parameter is met only where the
+    // generic's constraints promise it. One whose subject is a concrete
+    // type made from type parameters, as `Heap.global t` for `Freeing
+    // (Heap.global t) t`, is decided like any other: its requirements are
+    // met by functions generic in those parameters, or not (#849).
+    if (!args.empty() && archetypes_.count(args[0]))
+      return "it is not promised by " + constraintsText(args[0]);
     for (Type t : args)
-      if (archetypes_.count(t)) {
-        if (promised_.count(key)) return std::nullopt;
+      if (archetypes_.count(t) && !isBlanketSubject(args[0]))
         return "it is not promised by " + constraintsText(t);
-      }
     // A generic that meets a requirement only if its own arguments already
     // meet the concept would be circular (genericMeeting).
     if (deciding_.count(key) && meetingGeneric_)
@@ -12051,8 +12142,10 @@ class Gen {
                                         pendingInstances_.end());
         if (!unmet(cname, {t})) continue;
         // Unmet: what it queued for the requirements it did meet goes.
-        for (size_t i = queued; i < queuedLog_.size(); ++i)
+        for (size_t i = queued; i < queuedLog_.size(); ++i) {
+          staticParamsAdded_.erase(queuedLog_[i]);
           sigs_.erase(queuedLog_[i]);
+        }
         pendingInstances_.assign(before.begin(), before.end());
         queuedLog_.resize(queued);
       }
@@ -13182,10 +13275,17 @@ class Gen {
     // Nothing else the check made survives it.
     if (!kept.count(key))
       if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(key)) f.erase();
-    for (auto it = sigs_.begin(); it != sigs_.end();)
-      it = before.count(it->first) || kept.count(it->first)
-               ? std::next(it)
-               : sigs_.erase(it);
+    for (auto it = sigs_.begin(); it != sigs_.end();) {
+      if (before.count(it->first) || kept.count(it->first)) {
+        ++it;
+        continue;
+      }
+      // A signature made again later, such as `share<k>` in the next
+      // generic's check or `share<u8>` after a dropped proof, takes its
+      // instance buffers again (ensureStaticParams, #1329).
+      staticParamsAdded_.erase(it->first);
+      it = sigs_.erase(it);
+    }
     pendingInstances_.resize(pending);
     // The instances at concrete types that the kept proof calls are made
     // as ordinary instances, outside the check (#815).
@@ -22458,6 +22558,13 @@ class Gen {
       if (valueNode.kind != NodeKind::Name)
         b->arrowType = types_.bareArrow(ft);
     b->lenders = lendersOf(valueNode);
+    // A value moved out of a static is lent from `program` (ADR 0120,
+    // section 3), however its read was generated.
+    if (valueNode.kind == NodeKind::Index && !valueNode.kids.empty() &&
+        valueNode.kids[0]->kind == NodeKind::Name &&
+        valueNode.kids[0]->flags.empty())
+      if (BindingPtr s = lookup(valueNode.kids[0]->text); s && s->state)
+        addLenders(b->lenders, s->lenders);
     if (isRefType(v->type) && valueNode.kind == NodeKind::Index) {
       if (!stableKey(*valueNode.kids[1]))
         return fail(*valueNode.kids[1], "the key of 'let " + n.text +
