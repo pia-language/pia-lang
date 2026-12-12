@@ -25652,7 +25652,7 @@ generateWithTypeTheories(const syntax::Node &program, std::string_view filename,
 
 // A type's instance name, `Pia.Range.take_view<upto>`, as source,
 // `(Pia.Range.take_view upto)`.
-static std::string instanceSource(llvm::StringRef name) {
+std::string instanceSource(llvm::StringRef name) {
   size_t open = name.find('<');
   if (open == llvm::StringRef::npos || !name.ends_with(">"))
     return name.str();
