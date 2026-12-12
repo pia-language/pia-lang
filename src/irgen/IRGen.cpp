@@ -19400,12 +19400,10 @@ class Gen {
       c->add(name(cursor));
       return c;
     };
+    // The loop's own invariants come first, so the cursor's, whose spec
+    // may require what they state about a container the body writes
+    // (`valid m`), is checked under them. They cannot name the cursor.
     syntax::NodePtr loopAnnots = syntax::makeNode(NodeKind::LoopAnnots, at);
-    {
-      syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
-      inv->add(call(fn("cursor")));
-      loopAnnots->add(std::move(inv));
-    }
     for (const syntax::NodePtr &a : annots.kids) {
       if (a->kind != NodeKind::Invariant)
         return fail(*a, "a walk ends when its container's cursor does, so "
@@ -19413,10 +19411,78 @@ class Gen {
       loopAnnots->add(syntax::clone(*a));
     }
     {
+      syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
+      inv->add(call(fn("cursor")));
+      loopAnnots->add(std::move(inv));
+    }
+    {
       syntax::NodePtr dec = syntax::makeNode(NodeKind::Decreases, at);
       dec->add(call(fn("left")));
       loopAnnots->add(std::move(dec));
     }
+    // `e.value <- y` in the body writes the entry in place (ADR 0105,
+    // section 2): `put_item m c y` through the walk's own cursor, then the
+    // same to the local copy, so later reads of `e.value` see y. Only
+    // where the name is the entry itself: a walk with no map stage over
+    // one container. The module's `put_item` keeps every key and slot,
+    // so its `m` is `@keeps` and the walk's loan of m stands.
+    syntax::NodePtr walked = syntax::clone(body);
+    bool writesEntry = false;
+    if (!other &&
+        llvm::none_of(stages, [](const Stage &st) { return !st.keep; })) {
+      std::function<void(syntax::NodePtr &)> through = [&](syntax::NodePtr &x) {
+        if (x->kind == NodeKind::Lambda)
+          return;
+        if (x->kind == NodeKind::Assign && x->kids.size() == 2 &&
+            x->kids[0]->kind == NodeKind::Field &&
+            x->kids[0]->text == "value" && x->kids[0]->kids.size() == 1 &&
+            x->kids[0]->kids[0]->kind == NodeKind::Name &&
+            x->kids[0]->kids[0]->flags.empty() &&
+            x->kids[0]->kids[0]->text == pattern.text) {
+          writesEntry = true;
+          syntax::SourceLoc wat = x->loc;
+          std::string y = cursor + "v";
+          syntax::NodePtr put = syntax::makeNode(NodeKind::Apply, wat);
+          put->add(name(fn("put_item")));
+          put->add(syntax::clone(*src));
+          put->add(name(cursor));
+          put->add(name(y));
+          syntax::NodePtr copy = syntax::makeNode(NodeKind::Assign, wat);
+          copy->add(std::move(x->kids[0]));
+          copy->add(name(y));
+          syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, wat);
+          seq->add(std::move(put));
+          seq->add(std::move(copy));
+          syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, wat, y);
+          madeLets_.insert(let.get());
+          let->add(syntax::makeNode(NodeKind::Params, wat));
+          let->add(syntax::makeNode(NodeKind::None, wat));
+          let->add(syntax::makeNode(NodeKind::Contracts, wat));
+          let->add(std::move(x->kids[1]));
+          let->add(std::move(seq));
+          x = std::move(let);
+          return;
+        }
+        for (syntax::NodePtr &k : x->kids)
+          through(k);
+      };
+      through(walked);
+      if (writesEntry && overloadSet(fn("put_item")).empty())
+        return fail(body, typeName(rt) +
+                              "'s entries cannot be written in "
+                              "a walk: '" +
+                              fn("put_item") + "' is not defined");
+    }
+    // The name the body reads, mutable when the body writes through it.
+    auto bindEntry = [&](syntax::NodePtr &let) {
+      if (!writesEntry)
+        return;
+      syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, at);
+      annot->add(syntax::makeNode(NodeKind::Modifiers, at, "mutable"));
+      annot->add(syntax::makeNode(NodeKind::None, at));
+      annot->add(syntax::makeNode(NodeKind::None, at));
+      let->kids[1] = retAnnotNode(std::move(annot), at);
+    };
     // The entry's name, bound to `item`, or with stages, to the last
     // stage's value; each stage binds the name the next one reads.
     std::string entry = stages.empty() ? pattern.text : cursor + "e0";
@@ -19427,12 +19493,14 @@ class Gen {
     let->add(syntax::makeNode(NodeKind::None, at));
     let->add(syntax::makeNode(NodeKind::Contracts, at));
     let->add(call(fn("item")));
+    if (stages.empty())
+      bindEntry(let);
     {
       std::function<syntax::NodePtr(size_t, const std::string &)> through =
           [&](size_t i, const std::string &x) -> syntax::NodePtr {
         if (i == stages.size()) {
           if (stages.empty())
-            return syntax::clone(body);
+            return syntax::clone(*walked);
           syntax::NodePtr last =
               syntax::makeNode(NodeKind::LetIn, at, pattern.text);
           madeLets_.insert(last.get());
@@ -19441,7 +19509,8 @@ class Gen {
           last->add(syntax::makeNode(NodeKind::None, at));
           last->add(syntax::makeNode(NodeKind::Contracts, at));
           last->add(name(x));
-          last->add(syntax::clone(body));
+          last->add(syntax::clone(*walked));
+          bindEntry(last);
           return last;
         }
         const Stage &st = stages[i];

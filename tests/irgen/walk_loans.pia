@@ -1,6 +1,7 @@
 (* A walk lends its container until the loop ends (ADR 0105, section
    2): the body may not pass it to an inout parameter that may move what
-   it lent, or assign it, as with any other loan (ADR 0103).
+   it lent, or assign it, as with any other loan (ADR 0103), and writes
+   through its entry only where the module says how.
 // RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
 let bag = type { xs : [u8; 4]; n : int{0..4} }
@@ -25,3 +26,11 @@ let cleared (b : bag) : unit
 let replaced (b : bag) : unit
 = let w : mutable bag = b in
   for x in w do w <- b done
+
+(* `e.value <- y` writes the entry in place through the module's
+   `put_item`, which a bag does not define.
+   CHECK: walk_loans.pia:[[@LINE+4]]:17: error: bag's entries cannot be written in a walk: 'put_item' is not defined
+*)
+let written (b : bag) : unit
+= let w : mutable bag = b in
+  for x in w do x.value <- 1 done
