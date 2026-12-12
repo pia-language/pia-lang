@@ -5928,9 +5928,13 @@ public:
                 (callee && callee->hasAttr(PiaDialect::getSpecAttrName()));
     // A call in a contract is needed only under its guard, so its
     // precondition is a goal, and its postconditions facts, only there.
-    Value guard = spec_.contains(call.getOperation())
-                      ? contractGuard(call.getOperation())
-                      : Value();
+    // That holds for a call IRGen made for a contract even when it is not
+    // specification, such as a call to an ordinary function with a
+    // precondition: `ok m p && more m p` reads `more m p` only where
+    // `ok m p` holds (#1367).
+    bool inContract =
+        spec_.contains(call.getOperation()) || call->hasAttr("pia.in_contract");
+    Value guard = inContract ? contractGuard(call.getOperation()) : Value();
     Demand pre;
     if (hasBody) {
       mlir::Block &entry = callee.getBody().front();
