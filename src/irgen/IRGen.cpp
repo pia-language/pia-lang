@@ -19643,6 +19643,7 @@ class Gen {
         if (s->params.size() != arity || s->params[0].type != rt || !s->result)
           continue;
         std::vector<Type> out;
+        out.reserve(s->params.size() + 1);
         for (const sema::Param &q : s->params)
           out.push_back(q.type);
         out.push_back(s->result);
@@ -19665,6 +19666,7 @@ class Gen {
       if (!types_.unify(*vps[0]->kids[0], rt, s->typeParams, bound))
         continue;
       std::vector<Type> out;
+      out.reserve(vps.size() + 1);
       size_t errors = diags_.count();
       for (const Node *q : vps)
         out.push_back(resolveUnder(*q->kids[0], bound));
@@ -20027,13 +20029,19 @@ class Gen {
       if (f && !applyFor(f, 1)) {
         Type elem = viewElement(in->args[0]);
         std::string name = typeName(f);
-        fail(at, std::string("this view's ") + stageName(k) +
-                     " stage has the type '" + name +
-                     "', which is not known to be a function, so the walk "
-                     "cannot call it; constrain it, as in '(" +
-                     name + " : type where Function " + name + " " +
-                     (elem ? typeName(elem) : std::string("t")) +
-                     (k == StageKind::Map ? " r" : " bool") + ")'");
+        std::string msg = "this view's ";
+        msg += stageName(k);
+        msg += " stage has the type '";
+        msg += name;
+        msg += "', which is not known to be a function, so the walk cannot "
+               "call it; constrain it, as in '(";
+        msg += name;
+        msg += " : type where Function ";
+        msg += name;
+        msg += " ";
+        msg += elem ? typeName(elem) : std::string("t");
+        msg += k == StageKind::Map ? " r)'" : " bool)'";
+        fail(at, msg);
         return false;
       }
       t = in->args[0];
@@ -20795,7 +20803,7 @@ class Gen {
           std::string y = cursor + "e" + std::to_string(i + 1);
           syntax::NodePtr pair = syntax::makeNode(NodeKind::RecordLit, at);
           pair->flags = "tuple";
-          for (auto [f, v] :
+          for (const auto &[f, v] :
                {std::pair("_0", counter(i)), std::pair("_1", x)}) {
             syntax::NodePtr fi = syntax::makeNode(NodeKind::FieldInit, at, f);
             fi->add(name(v));
@@ -20903,7 +20911,7 @@ class Gen {
         }
         bind(lo, v->value, v->type, false);
       }
-      for (auto [bound, hidden] : {std::pair(range->kids[0].get(), lo),
+      for (const auto &[bound, hidden] : {std::pair(range->kids[0].get(), lo),
                                    std::pair(range->kids[1].get(), hi)}) {
         if (half)
           break;
