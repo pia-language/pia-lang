@@ -284,9 +284,11 @@ bool addTargetTheory(Node &program, std::string_view triple,
             found = true;
           }
     if (!found) {
-      diags.error(program.loc, "the model '" + model +
-                                   "' of 'Target' gives no number '" + name +
-                                   "' to set");
+      std::string message = "the model '" + model;
+      message += "' of 'Target' gives no number '";
+      message += name;
+      message += "' to set";
+      diags.error(program.loc, message);
       return false;
     }
     changed = true;
