@@ -79,7 +79,7 @@ interface BtreeNodeKernels = sig
     requires Pia.Mem.Cells.coupled g && Pia.Mem.Cells.present g (n / 64)
     ensures result = g.v.[n]
   (** Writes element i of node n's row; the books and every other element stay. *)
-  let wk : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (n : usize) -> (i : usize) -> (x : t) -> unit
+  let wk : (t : type) -> (r : region) -> (@keeps g : inout mutable Pia.Mem.Rows.rows t r) -> (n : usize) -> (i : usize) -> (x : t) -> unit
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (n / 64) && n < 536870912 && i < 8
     ensures Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g
     ensures forall (j : usize). Pia.Mem.Rows.present g j = old (Pia.Mem.Rows.present g j)
@@ -90,14 +90,14 @@ interface BtreeNodeKernels = sig
     requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.some g && Pia.Mem.OptRows.present g (n / 64) && n < 536870912 && i < 8
     ensures result = g.v.[n * 8 + i]
   (** Writes element i of node n's value row, in the rows when they are there; the books and every other element stay. *)
-  let wv : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> (x : t) -> unit
+  let wv : (t : type) -> (r : region) -> (@keeps g : inout mutable Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> (x : t) -> unit
     requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (n / 64) && n < 536870912 && i < 8
     ensures Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g
     ensures forall (j : usize). Pia.Mem.OptRows.present g j = old (Pia.Mem.OptRows.present g j)
     ensures g.v.[n * 8 + i] = x
     ensures forall (e in 0 .. len g.v). e = n * 8 + i || g.v.[e] = old (g.v.[e])
   (** Copies element j of node m's value row to element i of node n's, in the rows when they are there; the books and every other element stay. *)
-  let cv : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> (m : usize) -> (j : usize) -> unit
+  let cv : (t : type) -> (r : region) -> (@keeps g : inout mutable Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> (m : usize) -> (j : usize) -> unit
     requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (n / 64) && Pia.Mem.OptRows.present g (m / 64) && n < 536870912 && i < 8 && m < 536870912 && j < 8
     ensures Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g
     ensures forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h)
@@ -244,7 +244,7 @@ let ck (t : type) (r : region) (g : borrowed Pia.Mem.Cells.cells t r) (n : usize
 
 (* Writes element i of node n's row; the books and every other element
    stay. *)
-let wk (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (n : usize) (i : usize) (x : t) : unit
+let wk (t : type) (r : region) (@keeps g : inout mutable Pia.Mem.Rows.rows t r) (n : usize) (i : usize) (x : t) : unit
 = row_seg n i;
   Pia.Mem.Rows.put_at g n i x
 
@@ -255,14 +255,14 @@ let rv (t : type) (r : region) (g : borrowed Pia.Mem.OptRows.orows t r) (n : usi
 
 (* Writes element i of node n's value row, in the rows when they are
    there; the books and every other element stay. *)
-let wv (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) (x : t) : unit
+let wv (t : type) (r : region) (@keeps g : inout mutable Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) (x : t) : unit
 = row_seg n i;
   Pia.Mem.OptRows.put_at g n i x
 
 (* Copies element j of node m's value row to element i of node n's, in
    the rows when they are there; the books and every other element
    stay. *)
-let cv (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) (m : usize) (j : usize) : unit
+let cv (t : type) (r : region) (@keeps g : inout mutable Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) (m : usize) (j : usize) : unit
 = row_seg n i;
   row_seg m j;
   Pia.Mem.OptRows.copy_at g n i m j

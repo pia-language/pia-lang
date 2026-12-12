@@ -69,7 +69,7 @@ interface RowStore = sig
     requires coupled g && present g (e / 512)
     ensures result = g.v.[e]
   (** Writes element e of a present segment; the books and every other element stay. *)
-  let put : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (e : usize) -> (x : t) -> unit
+  let put : (t : type) -> (r : region) -> (@keeps g : inout mutable rows t r) -> (e : usize) -> (x : t) -> unit
     requires coupled g && present g (e / 512)
     ensures coupled g && same_books (old g) g
     ensures forall (j : usize). present g j = old (present g j)
@@ -84,7 +84,7 @@ interface RowStore = sig
     requires coupled g && present g (l / 64) && l < 536870912 && i < 8
     ensures result = g.v.[l * 8 + i]
   (** Writes element i of row l of a present segment, by row (as `at` reads); the books and every other element stay. *)
-  let put_at : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (l : usize) -> (i : usize) -> (x : t) -> unit
+  let put_at : (t : type) -> (r : region) -> (@keeps g : inout mutable rows t r) -> (l : usize) -> (i : usize) -> (x : t) -> unit
     requires coupled g && present g (l / 64) && l < 536870912 && i < 8
     ensures coupled g && same_books (old g) g
     ensures forall (j : usize). present g j = old (present g j)
@@ -516,7 +516,7 @@ let get (t : type) (r : region) (g : borrowed rows t r) (e : usize) : t
   g.dir.slot.[e >> 9].slot.[e & 511]
 
 (* Writes element e of a present segment; the books and every other element stay. *)
-let put (t : type) (r : region) (g : inout mutable rows t r) (e : usize) (x : t) : unit
+let put (t : type) (r : region) (@keeps g : inout mutable rows t r) (e : usize) (x : t) : unit
   with linked
 = split_at e;
   g.dir.slot.[e >> 9].slot.[e & 511] <- x;
@@ -549,7 +549,7 @@ let at (t : type) (r : region) (g : borrowed rows t r) (l : usize) (i : usize) :
   g.dir.slot.[l >> 6].slot.[(l & 63) * 8 + i]
 
 (* Writes element i of row l, by row. *)
-let put_at (t : type) (r : region) (g : inout mutable rows t r) (l : usize) (i : usize) (x : t) : unit
+let put_at (t : type) (r : region) (@keeps g : inout mutable rows t r) (l : usize) (i : usize) (x : t) : unit
   with linked
 = row_base l;
   g.dir.slot.[l >> 6].slot.[(l & 63) * 8 + i] <- x;

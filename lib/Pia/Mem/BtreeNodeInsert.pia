@@ -348,7 +348,7 @@ interface BtreeNodeInserts = sig
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p0 z ==> Pia.Mem.BtreeNodes.holds p z
     ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z ==> Pia.Mem.BtreeNodes.holds p0 z || Pia.Mem.Map.equiv x z
   (** Gives slot i of live leaf l the value y; nothing else changes. *)
-  let leaf_set : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (i : usize) -> (y : v) -> unit
+  let leaf_set : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (@keeps p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (i : usize) -> (y : v) -> unit
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && l < 536870912 && p.lf.llive.v.[l] && i < 8
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
     ensures Pia.Mem.BtreePools.nsame (old p.nd) p.nd && Pia.Mem.BtreeNodes.lmeta (old p.lf) p.lf
@@ -940,7 +940,7 @@ let lemma put_kept (k : type where Pia.Core.Order.Ord k) (v : type) (r : region)
   has_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p0.lf.keys.v p0.lf.cnt.v p.lf.llive.v
 
 (* Gives slot i of live leaf l the value y. *)
-let leaf_set (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (i : usize) (y : v) : unit
+let leaf_set (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (@keeps p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (i : usize) (y : v) : unit
 = Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
   Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreeNodes.wv p.lf.vals l i y;

@@ -1124,6 +1124,15 @@ interface BtreeMaps = sig
     ensures (match result with
              | Ok -> forall (z : k). holds d z = (holds (old d) z || (holds m z && less z lo = false && less z hi && (exists (y : v). holds_value m z y && p { key = z; value = y })))
              | Err _ -> true)
+  (** `e.value <- y` in a walk `for e in m` (or over `m.[lo .. hi]`): writes y as the value of the entry at the walk's cursor c, in place. No key moves and no slot changes, so the walk's cursor, its measure and every loan stay as they were (ADR 0105, section 2). It writes the value row alone (leaf_set's steps), so every other part of m.p stays as it was. *)
+  let put_item : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (@keeps m : inout mutable btree_map k v ka va ua za ba r) -> (c : usize) -> (y : v) -> unit
+    requires valid m && cursor m c && c < 4294967296
+    ensures valid m && m.len = old m.len
+    ensures m.p.lf.keys.v = old m.p.lf.keys.v && m.p.lf.cnt.v = old m.p.lf.cnt.v && m.p.lf.llive.v = old m.p.lf.llive.v
+    ensures Pia.Mem.BtreeNodes.shaped m.p = old (Pia.Mem.BtreeNodes.shaped m.p)
+    ensures holds_value m m.p.lf.keys.v.[c] y
+    ensures forall (z : k). holds m z = holds (old m) z
+    ensures forall (t : usize). cursor (old m) t ==> cursor m t && left m t = left (old m) t
   (** The set: a map at bool values with no value rows, whose value allocator never lends. *)
   let btree_set = let (k : type) (ka : type) (ua : type) (za : type) (ba : type) (r : region) => type { m : btree_map k bool ka (Pia.Mem.Never.never bool r) ua za ba r }
   (** The set's invariant: the map's valid_core, its keys' tree. *)
@@ -3099,6 +3108,27 @@ let extend_where (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type whe
     c <- w
   done;
   if ok then (put_range m d lo hi p c; Ok ()) else Err Pia.Mem.Alloc.OutOfMemory
+
+(* `e.value <- y` in a walk `for e in m` (or over `m.[lo .. hi]`): writes y as the value of the entry at the walk's cursor c, in place. No key moves and no slot changes, so the walk's cursor, its measure and every loan stay as they were (ADR 0105, section 2). It writes the value row alone (leaf_set's steps), so every other part of m.p stays as it was. *)
+let put_item (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (@keeps m : inout mutable btree_map k v ka va ua za ba r) (c : usize) (y : v) : unit
+= valid_open m;
+  let l = c / 8 in
+  let i = c % 8 in
+  assert (l * 8 + i = c && l < 536870912 && i < 8 && m.some);
+  Pia.Mem.BtreePools.ok_leaf m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc l;
+  Pia.Mem.BtreePools.ok_coupled m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
+  Pia.Mem.BtreeNodes.wv m.p.lf.vals l i y;
+  Pia.Mem.BtreePools.kept_inner_mk (old m.p.nd) m.p.nd;
+  Pia.Mem.BtreeNodes.ok_rekept (old m.p) m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
+  Pia.Mem.BtreePools.nsame_mk (old m.p.nd) m.p.nd;
+  Pia.Mem.BtreeNodes.lmeta_mk (old m.p.lf) m.p.lf;
+  Pia.Mem.BtreeNodes.ok_shaped m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
+  Pia.Mem.BtreeNodePair.but_set m.p.lf.keys.v (old m.p.lf.vals.v) m.p.lf.cnt.v m.p.lf.llive.v m.p.lf.vals.v c m.p.lf.keys.v.[c];
+  Pia.Mem.BtreeNodePair.kvb_mk (old m.p) m.p m.p.lf.keys.v.[c];
+  Pia.Mem.BtreeNodePair.kvb_maps (old m.p) m.p m.p.lf.keys.v.[c];
+  Pia.Mem.BtreeNodeInsert.tree_kept (old m.p) m.p m.rt m.lfy;
+  Pia.Mem.BtreeInsert.maps_at m.p.lf.keys.v m.p.lf.vals.v m.p.lf.cnt.v m.p.lf.llive.v c m.p.lf.keys.v.[c] y;
+  valid_by m
 
 (* The set: a map at bool values with no value rows, whose value allocator never lends. *)
 let btree_set = let (k : type) (ka : type) (ua : type) (za : type) (ba : type) (r : region) => type { m : btree_map k bool ka (Pia.Mem.Never.never bool r) ua za ba r }
