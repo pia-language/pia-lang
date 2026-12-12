@@ -694,6 +694,8 @@ let put (s : inout mutable [ticket]) (t : moved ticket) : unit
 = s.[0] <- t
 ```
 
+A generic function over `t` that says `moved xs.[i]` is proved once, as if `t` were `@linear`, and that proof serves every instance, as `refill` does in `tests/verify/generic_linear_slots.pia`. A generic that never says `moved` is proved as if its elements were copied, so a `@linear` instance of it is proved on its own, and so is an instance at an element that owns slices, which must also own nothing where it is stored.
+
 A parameter can be a pattern too, written `(pattern : type)`, and so can a function literal's. Its contracts name the pieces, as if each were a parameter of its own:
 
 ```ocaml
@@ -862,7 +864,7 @@ let four (b : block u8 4) : usize
 
 ### Concepts
 
-A concept says what a type must provide. It is a metaprogram that returns a signature: each requirement is a function a type must have, a law is a lemma every type must prove, and `include` brings in another concept. A constraint on a type parameter, `(t : type where Ord t)`, names one:
+A concept says what a type must provide. It is a metaprogram that returns a signature: each requirement is a function a type must have, a law is a lemma every type must prove, and `include` brings in another concept; to include several, put each in parentheses, `include (Same t)`, so its arguments end there (`tests/verify/concept_includes.pia`). A constraint on a type parameter, `(t : type where Ord t)`, names one:
 
 ```ocaml
 let meta Same (t : type) : concept = sig
@@ -890,7 +892,7 @@ let max (t : type where Ord t) (a : t) (b : t) : t =
 let biggest (a : u8) (b : u8) : u8 = max a b
 ```
 
-A type meets a concept when a function with each requirement's name and exact type is in scope, so `u8` meets `Ord` through the two functions above. In scope are this module's functions, the concept's module's, and those of the module that defines each record the concept is checked at, so an importer's `flat_hash_map` meets `Pia.Mem.Map`'s `Map` through `Pia.Mem.HashMap`'s functions, there and in every instance of a generic over it (`tests/std/hash_map_edges.pia`). Each law is then proved for `u8`, from those functions' contracts. A call with a type that does not meet a constraint is an error that says what is missing: `bool does not meet Ord: no function 'same : bool -> bool -> bool' (from 'include Same')`. A generic body may use only what its constraints promise, and that is checked where the generic is written: with `(t : type where Same t)`, a call `less a b` is an error that suggests constraining `t` by `Ord t`, even if no caller has used the generic yet. Every other name in a generic's body means what it meant in the generic's own module: an importer's instance of `Pia.Mem.Slab`'s `take` calls the module's lemma `kept`, even when the importer defines a `kept` of its own, and the body's locals may share names with the importer's functions (`tests/modules/own_names.pia`).
+A type meets a concept when a function with each requirement's name and exact type is in scope, so `u8` meets `Ord` through the two functions above. In scope are this module's functions, the concept's module's, and those of the module that defines each record the concept is checked at, so an importer's `flat_hash_map` meets `Pia.Mem.Map`'s `Map` through `Pia.Mem.HashMap`'s functions, there and in every instance of a generic over it (`tests/std/hash_map_edges.pia`). Each law is then proved for `u8`, from those functions' contracts. In a generic body each law is a fact, triggered by the calls in its `requires`, and by those in its `ensures` too when the `requires` leaves a parameter out (`tests/verify/law_conclusion_trigger.pia`). A call with a type that does not meet a constraint is an error that says what is missing: `bool does not meet Ord: no function 'same : bool -> bool -> bool' (from 'include Same')`. A generic body may use only what its constraints promise, and that is checked where the generic is written: with `(t : type where Same t)`, a call `less a b` is an error that suggests constraining `t` by `Ord t`, even if no caller has used the generic yet. Every other name in a generic's body means what it meant in the generic's own module: an importer's instance of `Pia.Mem.Slab`'s `take` calls the module's lemma `kept`, even when the importer defines a `kept` of its own, and the body's locals may share names with the importer's functions (`tests/modules/own_names.pia`).
 
 A generic body may also use a concept at a type it builds from its own type parameters, when that type's module gives the instance for every argument: `Pia.Mem.Vec.empty` takes `(t : type where Release t program)` and passes `Pia.Mem.Heap.global t` where a `Freeing` allocator is wanted, though nothing constrains `global t`. The record's module defines `take`, `give` and the rest for every `t`, so piac decides the instance from that module's generic functions, once, and still proves each law at the generic's parameters (`tests/modules/blanket_instances.pia`). A concept whose subject is a type parameter itself still needs a constraint.
 
@@ -915,7 +917,7 @@ let alike (t : type where Same t) (a : t) (b : t) : bool = same a b
 let red_alike (p : pixel) (q : pixel) : bool = alike p q
 ```
 
-A type that meets a concept directly uses its own functions. An adapter is used when the call names it, as in `alike<Same = by_red> p q`, or when it is the only way the type meets the concept, as here. Its laws are proved about its own functions. Two adapters for the same concept and type, with neither named, are an error that names both.
+A type that meets a concept directly uses its own functions, with the requirement's types and modifiers; for a type that is copied (nothing `@linear`, no drop, no slice), a `moved` parameter and a plain one are the same, so a map whose `insert` moves its keys still meets a concept that copies them at `u32` (`tests/verify/concept_moved_params.pia`). An adapter is used when the call names it, as in `alike<Same = by_red> p q`, or when it is the only way the type meets the concept, as here. Its laws are proved about its own functions. Two adapters for the same concept and type, with neither named, are an error that names both.
 
 Functions may share a name when their parameter types differ. They form an overload set, and each call picks the one that fits its arguments best: an exact type beats a conversion, and a function that is not generic beats a generic one. A generic overload whose type arguments do not meet its constraints drops out of the call, so it is only chosen for the types it can serve. Overloads with the same parameter types are told apart by their preconditions, and each call gets the most specific one whose precondition is proved where it is made. The choice is made at compile time, from proofs, and never adds a test at run time:
 

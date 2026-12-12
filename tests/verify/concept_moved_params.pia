@@ -1,0 +1,37 @@
+(* A requirement's parameter taken `moved` is met by a function that
+   copies it, and the other way round, when the type is copied: nothing
+   @linear, no drop, no slice. A container can then move owned keys
+   through its insert and still meet a concept that copies plain ones
+   (#1141). For a @linear type the modifiers must agree, since a copy
+   would leave it in two places.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let meta Put (c : type) (k : type) : concept = sig
+  let put : (m : inout mutable c) -> (x : moved k) -> unit
+end
+
+let meta Copy (c : type) (k : type) : concept = sig
+  let copy_in : (m : inout mutable c) -> (x : k) -> unit
+end
+
+let cell = type { v : u32 }
+
+let put (m : inout mutable cell) (x : u32) : unit = m.v <- x
+
+let copy_in (m : inout mutable cell) (x : moved u32) : unit = m.v <- x
+
+let by_put (c : type) (k : type where Put c k) (m : inout mutable c) (x : moved k) : unit
+= put m x
+
+let by_copy (c : type) (k : type where Copy c k) (m : inout mutable c) (x : k) : unit
+= copy_in m x; copy_in m x
+
+let use (m : inout mutable cell) (y : u32) : unit
+= by_put m y; by_copy m y
+
+(*
+// CHECK: 'by_put<cell, u32>' is an instance of the generic proof of 'by_put'
+// CHECK-NOT: failed
+// CHECK: 0 failed
+*)
