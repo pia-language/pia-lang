@@ -1,0 +1,48 @@
+(* A type parameter that no value parameter mentions is deduced from a
+   constraint whose other arguments are known: a requirement of the
+   concept whose parameter types are known gives its result type. `Cursor
+   v e` with v known gives e from v's `get`, and `Function g a r` with g
+   known gives a and r from g's `apply`. So a wrapper over any cursor,
+   generic over the entry type, is called, and meets the concept, with
+   nothing written (ADR 0105, section 5: the View concept's adaptors).
+   Where no function or more than one says, the parameter is still not
+   deduced, and the call asks for it.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let meta Cursor (v : type) (e : type) : concept = sig
+  let get : (x : v) -> e
+  let size : (x : v) -> usize
+end
+
+let at = type { xs : [u8; 4]; i : usize }
+let get (x : at) : u8 = if x.i < 4 then x.xs.[x.i] else 0
+let size (x : at) : usize = 4
+
+(* e is in no parameter's type: Cursor v e and v give it. *)
+let twice = let (v : type) => type { inner : v }
+let get (v : type) (e : type where Cursor v e) (x : twice v) : e = get x.inner
+let size (v : type) (e : type where Cursor v e) (x : twice v) : usize = size x.inner
+
+(* Over a function object: a and r from its apply. *)
+let mapped = let (v : type) (g : type) => type { inner : v; func : g }
+let get (v : type) (e : type where Cursor v e) (r : type) (g : type where Function g e r) (x : mapped v g) : r = x.func (get x.inner)
+let size (v : type) (e : type where Cursor v e) (r : type) (g : type where Function g e r) (x : mapped v g) : usize = size x.inner
+
+let wide = type { by : u16 }
+let apply (g : wide) (y : u8) : u16 requires g.by < 100 = y + g.by
+
+(* Generic over any cursor: called at twice (twice at) and mapped. *)
+let first (v : type) (e : type where Cursor v e) (x : v) : e = get x
+
+let use (c : at) : u32 =
+  let t : twice (twice at) = { inner = { inner = c } } in
+  let m : mapped (twice at) wide = { inner = { inner = c }; func = { by = 1 } } in
+  let a : u8 = first t in
+  let b : u16 = get m in
+  a + b
+
+(*
+// CHECK: proved: 'first<twice<twice<at>>, u8>' is an instance of the generic proof of 'first'
+// CHECK: 0 failed, 0 skipped
+*)

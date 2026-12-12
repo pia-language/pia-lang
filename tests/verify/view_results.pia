@@ -4,7 +4,10 @@
    as a function-type result is (ADR 0044, step 7). Its callers get the
    whole layered type, so walking it, counting it, binding it first or
    passing it on all expand to the inlined loop; its `ensures` may name
-   `result.lo`, `result.inner.hi` and so on.
+   `result.lo`, `result.inner.hi` and so on. Written `view e`, as `hot`
+   and `doubled` are, it also names the entries' type, which the body's
+   view must give; within the module it is the same view, erased into one
+   loop where it is walked (ADR 0105, views as boxes).
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
@@ -54,7 +57,7 @@ let early (b : bag) : usize
 = hot b 3 |> count
 
 (* A filtered view returned, with a lambda that captures a parameter. *)
-let hot (b : bag) (lim : u8) : borrowed(b) view
+let hot (b : bag) (lim : u8) : borrowed(b) view u8
   requires b.n = 8
   ensures result.inner.lo = 0 && result.inner.hi = 8
 = b.[0 .. 8] |> filter (let [lim] (y : u8) => y > lim)
@@ -93,8 +96,10 @@ let passed (b : bag) : u32
   requires b.n = 8
 = total (hot b 3)
 
-(* A map over a filter: the map's closure type is in the result too. *)
-let doubled (b : bag) : borrowed(b) view
+(* A map over a filter: the map's closure type is in the result too.
+   `view u32` names the entries' type, which the map gives; `view` with
+   no entry type, as `narrower` below writes it, is the same view. *)
+let doubled (b : bag) : borrowed(b) view u32
   requires b.n = 8
   ensures result.inner.inner.lo = 2 && result.inner.inner.hi = 6
 = b.[2 .. 6] |> filter even |> map (let (y) : u32 => 2 * y)

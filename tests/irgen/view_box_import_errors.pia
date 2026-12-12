@@ -1,0 +1,7 @@
+(* `view e` is a box over Pia.Range's View concept (ADR 0105, views as
+   boxes), so a program that writes it imports Pia.Range.Laws.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+(* CHECK: view_box_import_errors.pia:[[@LINE+2]]:18: error: 'view u8' is a box over Pia.Range's View concept: import Pia.Range.Laws (ADR 0105, views as boxes)
+*)
+let counted (v : view u8) : usize = 0
