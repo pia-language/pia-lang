@@ -1,0 +1,182 @@
+(* Views that escape (ADR 0105, section 5, amended 2026-12-11): a key
+   range or a pipeline over one used as a value, not walked where it is
+   written, is a Pia.Range record that borrows its container, and where
+   it is walked or consumed it is expanded into the same loop as the
+   pipeline written in place. Here a view is bound by `let` and walked
+   later, returned from a function, passed to one (generic over a stage's
+   closure, proved once against `Function`), stored in a record, layered
+   with more stages, and counted or tested.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Range.Views
+
+(* A container of this file's own with a key range walk, as in
+   walks.pia, and the consumers `count`, `count_where` and `any`. *)
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+
+let spec cursor (b : bag) (lo : usize) (hi : usize) (c : usize) : bool = lo <= c && c <= hi && hi <= b.n
+let begin (b : bag) (lo : usize) (hi : usize) : usize requires lo <= hi && hi <= b.n ensures cursor b lo hi result = lo
+let more (b : bag) (lo : usize) (hi : usize) (c : usize) : bool requires cursor b lo hi c ensures result <==> c < hi = c < hi
+let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8 requires cursor b lo hi c && c < hi ensures result = b.xs.[c] = b.xs.[c]
+let advance (b : bag) (lo : usize) (hi : usize) (c : usize) : usize requires cursor b lo hi c && c < hi ensures cursor b lo hi result && result = c + 1 = c + 1
+let spec left (b : bag) (lo : usize) (hi : usize) (c : usize) : usize requires cursor b lo hi c = hi - c
+
+let count (b : bag) (lo : usize) (hi : usize) : usize
+  requires lo <= hi && hi <= b.n
+  ensures result = hi - lo
+= hi - lo
+
+let count_where (b : bag) (lo : usize) (hi : usize) (p : u8 -> bool) : usize
+  requires lo <= hi && hi <= b.n
+  ensures result <= hi - lo
+= let n : mutable usize = 0 in
+  for i in lo .. hi invariant n <= i - lo do
+    if p b.xs.[i] then n <- n + 1 else ()
+  done;
+  n
+
+let any (b : bag) (lo : usize) (hi : usize) (p : u8 -> bool) : bool
+  requires lo <= hi && hi <= b.n
+  ensures result ==> exists (i in lo .. hi). p b.xs.[i]
+= let f : mutable bool = false in
+  for i in lo .. hi invariant f ==> exists (j in lo .. hi). p b.xs.[j] do
+    if p b.xs.[i] then f <- true else ()
+  done;
+  f
+
+(* Bound by `let` and walked later: the walk is the one written in place,
+   so the filter's fact reaches the body. *)
+let later (b : bag) : u32
+  requires b.n = 8
+= let v = b.[2 .. 5] in
+  let t : mutable u32 = 0 in
+  for x in v invariant t <= 255 * 8 do
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+let big (b : bag) : u32
+  requires b.n = 8
+= let v = b.[0 .. 8] |> filter (let (y) => y > 100) in
+  let t : mutable u32 = 0 in
+  for x in v invariant t <= 255 * 8 do
+    assert x > 100;
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+(* Returned by a function that says what it borrows, and walked by its
+   caller; passed to a function; filters and maps layered, with a named
+   stage and a lambda that captures. *)
+let window (b : bag) (lo : usize) (hi : usize) : borrowed(b) Pia.Range.range_view bag usize
+  ensures result.lo = lo && result.hi = hi
+= b.[lo .. hi]
+
+let caller (b : bag) : u32
+  requires b.n = 8
+= let v = window b 2 5 in
+  let t : mutable u32 = 0 in
+  for x in v invariant t <= 255 * 8 do
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+let sum (v : Pia.Range.range_view bag usize) : u32
+  requires v.lo <= v.hi && v.hi <= v.src.n
+= let t : mutable u32 = 0 in
+  for x in v invariant t <= 255 * 8 do
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+let passes (b : bag) : u32
+  requires b.n = 8
+= sum b.[1 .. 4]
+
+let even (y : u8) : bool ensures result <==> y % 2 = 0 = y % 2 = 0
+
+let chain (b : bag) (lim : u8) : u32
+  requires b.n = 8
+= let v = b.[0 .. 8] |> filter even |> map (let (y) : u32 => 2 * y) |> filter (let [lim] (z : u32) => z > lim) in
+  let t : mutable u32 = 0 in
+  for x in v invariant t <= 510 * 8 do
+    assert x % 2 = 0 && x <= 510 && x > lim;
+    t <- (if t < 510 * 7 then t + x else t)
+  done;
+  t
+
+let layered (b : bag) : u32
+  requires b.n = 8
+= let v = b.[0 .. 8] |> filter even in
+  let w = v |> filter (let (y) => y > 10) in
+  let t : mutable u32 = 0 in
+  for x in w |> map (let (y) : u32 => y + 1) invariant t <= 256 * 8 do
+    assert x > 11;
+    t <- (if t < 256 * 7 then t + x else t)
+  done;
+  t
+
+(* A function over a filtered view, generic over its predicate's closure:
+   proved once, through `Function`, and called with views made in place
+   and bound first. *)
+let total (f : type where Function f u8 bool) (v : Pia.Range.filter_view (Pia.Range.range_view bag usize) f) : u32
+  requires v.inner.lo <= v.inner.hi && v.inner.hi <= v.inner.src.n
+= let t : mutable u32 = 0 in
+  for x in v invariant t <= 255 * 8 do
+    t <- (if t < 255 * 7 then t + x else t)
+  done;
+  t
+
+let use (b : bag) : u32
+  requires b.n = 8
+= total (b.[0 .. 8] |> filter (let (y) => y > 3))
+
+let use2 (b : bag) : u32
+  requires b.n = 8
+= let v = b.[0 .. 8] |> filter (let (y) => y > 3) in
+  total v
+
+(* Consumers: a range view counts with the container's `count`, and a
+   view with stages folds them into the predicate of `count_where` or
+   `any`. *)
+let counted (b : bag) : usize
+  requires b.n = 8
+  ensures result = 3
+= let v = b.[2 .. 5] in
+  v |> count
+
+let counted_where (b : bag) (lim : u8) : usize
+  requires b.n = 8
+= let v = b.[0 .. 8] |> filter (let [lim] (y : u8) => y > lim) in
+  v |> filter (let (y) => y < 200) |> count
+
+let found (b : bag) : bool
+  requires b.n = 8 && b.xs.[3] = 7
+= let v = b.[0 .. 8] |> map (let (y) : u32 => y + 1) in
+  v |> any (let (z) => z = 8)
+
+(* A view stored in a record, walked through the field; and the view's
+   `src` is the lender itself within the function. *)
+let holder = type { view : Pia.Range.range_view bag usize; tag : u8 }
+
+let stored (b : bag) : usize
+  requires b.n = 8
+  ensures result = 3
+= let h : holder = { view = b.[2 .. 5]; tag = 1 } in
+  let n : mutable usize = 0 in
+  for x in h.view invariant n <= 8 do n <- (if n < 8 then n + 1 else n) done;
+  h.view.hi - h.view.lo
+
+let same (b : bag) : bool
+  requires b.n = 8
+= let v = b.[2 .. 5] in
+  assert v.src.n = b.n && v.src.xs.[3] = b.xs.[3];
+  let ok : mutable bool = true in
+  for x in v invariant ok do ok <- ok && (x = x) done;
+  ok
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)

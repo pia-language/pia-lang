@@ -1,0 +1,42 @@
+(* What a view that escapes refuses (ADR 0105, section 5): its container
+   is lent to it, so it cannot be assigned or passed `inout` while the
+   view is used later; a filter's function gives a bool; and a pipeline
+   used as a value needs Pia.Range's views (range_view_import_errors.pia).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Range.Views
+
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+let spec cursor (b : bag) (lo : usize) (hi : usize) (c : usize) : bool = lo <= c && c <= hi && hi <= b.n
+let begin (b : bag) (lo : usize) (hi : usize) : usize requires lo <= hi && hi <= b.n ensures cursor b lo hi result = lo
+let more (b : bag) (lo : usize) (hi : usize) (c : usize) : bool requires cursor b lo hi c ensures result <==> c < hi = c < hi
+let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8 requires cursor b lo hi c && c < hi ensures result = b.xs.[c] = b.xs.[c]
+let advance (b : bag) (lo : usize) (hi : usize) (c : usize) : usize requires cursor b lo hi c && c < hi ensures cursor b lo hi result && result = c + 1 = c + 1
+let spec left (b : bag) (lo : usize) (hi : usize) (c : usize) : usize requires cursor b lo hi c = hi - c
+
+let clear (b : inout mutable bag) : unit = b.n <- 0
+
+(* CHECK: range_view_errors.pia:[[@LINE+4]]:3: error: 'b' is lent to 'v', so it cannot be assigned here; 'v' is used later, at [[@LINE+6]]:12, and a borrow lasts until its last use
+*)
+let assign_lender (b : mutable bag) : u32
+= let v = b.[0 .. 8] |> filter (let (y) => y > 3) in
+  b <- { xs = b.xs; n = 4 };
+  let t : mutable u32 = 0 in
+  for x in v do t <- t +| x done;
+  t
+
+(* CHECK: range_view_errors.pia:[[@LINE+4]]:9: error: 'b' is lent to 'v', so it cannot be passed to 'clear', whose 'b' is not '@keeps' and so may move what it lent, here; 'v' is used later, at [[@LINE+6]]:12
+*)
+let inout_lender (b : inout mutable bag) : usize
+= let v = b.[0 .. 8] in
+  clear b;
+  let n : mutable usize = 0 in
+  for x in v do n <- n +| 1 done;
+  n
+
+(* CHECK: range_view_errors.pia:[[@LINE+3]]:33: error: a filter's function gives a bool, not u8
+*)
+let not_bool (b : bag) : usize
+= let v = b.[0 .. 8] |> filter (let (y) : u8 => y + 1) in
+  0

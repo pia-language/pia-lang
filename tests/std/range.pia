@@ -1,0 +1,14 @@
+(* Pia.Range (ADR 0105, section 5): the records a pipeline becomes when it
+   escapes. The module is types only, so it has nothing to prove, and its
+   interface keeps the range view's loan.
+// RUN: FileCheck %s < %S/../../lib/Pia/range.goals
+// RUN: mkdir -p %t/range && piac --emit=interface -o %t/range %S/../../lib/Pia/Range.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/range/Pia.Range.Views.piai
+*)
+
+(* CHECK: 0 proved, 0 failed, 0 skipped
+// IFACE: module Pia.Range
+// IFACE: let range_view = let (c : type) (k : type) => type { src : borrowed c; lo : k; hi : k }
+// IFACE: let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
+// IFACE: let map_view = let (v : type) (g : type) => type { inner : v; func : g }
+*)
