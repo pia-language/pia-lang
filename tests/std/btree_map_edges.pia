@@ -379,6 +379,18 @@ let piped_extend (r : region) (s : inout mutable Pia.Mem.BtreeMap.btree_set u16 
 = extend s (m.[10 .. 30] |> filter (let (y : u16) => y % 2 = 0) |> filter (let (y : u16) => y % 7 <> 0)) ?;
   Ok ()
 
+(* A walk writes through its entry: `e.value <- y` puts y in the slot
+   the walk is at, in place, so the walk goes on over the same keys and
+   the map holds y for that key after. *)
+let doubled (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : unit
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 20
+  ensures Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 20
+= for e in m.[10 .. 30] invariant Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 20 do
+    let before = e.value in
+    e.value <- (if before < 100 then before * 2 else before);
+    assert before < 100 ==> e.value = before * 2
+  done
+
 (*
 // CHECK-NOT: failed
 // CHECK: proved, 0 failed, 0 skipped
