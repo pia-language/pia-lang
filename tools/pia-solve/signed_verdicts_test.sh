@@ -29,7 +29,9 @@ for v in "$work"/v/*.verdict; do
   sed -n 2p "$v" | grep -qx "goal $goal" || fail "$v does not name its goal"
   [ "$(tail -2 "$v" | head -1)" = "signed-by $id" ] ||
     fail "$v is not signed by $id"
-  tail -1 "$v" | grep -q '^signature [0-9a-f]\{6746\}$' ||
+  # BSD grep (macOS) caps a repetition count at 255, so count the hex
+  # digits with awk rather than grep '[0-9a-f]\{6746\}'.
+  tail -1 "$v" | awk '$1 == "signature" && NF == 2 && $2 ~ /^[0-9a-f]+$/ && length($2) == 6746 { ok = 1 } END { exit !ok }' ||
     fail "$v has no 3,373-byte signature"
 done
 [ "$n" -gt 0 ] || fail "no verdicts"
