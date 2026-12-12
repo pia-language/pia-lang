@@ -1,0 +1,32 @@
+(* A theory's abstract function with a record result is a function of
+   its arguments, one per field once records are scalarized: two calls
+   with the same arguments give the same record, so a function whose
+   postcondition is `result = th.g x` meets it by returning a call that
+   promises the same (#1393). A body that builds another record still
+   fails.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let pt = type { a : u8; b : u8 }
+
+let theory th = sig
+  let spec g : (x : u32) -> pt
+end
+
+let gc (x : u32) : pt
+  ensures result = th.g x
+= { a = 0; b = 0 }
+
+let f (x : u32) : pt
+  ensures result = th.g x
+= gc x
+
+let lemma h (x : u32) : unit
+  ensures th.g x = th.g x
+= ()
+
+(*
+// CHECK: theory_record_results.pia:16:3: failed: the postcondition holds
+// CHECK: theory_record_results.pia:20:3: proved: the postcondition holds
+// CHECK: theory_record_results.pia:24:3: proved: the postcondition holds
+// CHECK: 2 proved, 1 failed, 0 skipped
+*)

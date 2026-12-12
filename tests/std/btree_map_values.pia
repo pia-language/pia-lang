@@ -37,6 +37,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeWalk.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRange.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Never.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Exec.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeMap.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
@@ -73,6 +74,9 @@ import Pia.Mem.BtreeNodeErase.BtreeNodeErases
 import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
 import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
 import Pia.Mem.Never.Nevers
+(* BtreeMap's fold is re-checked in this file's scope (#1383), so the
+   Monoid's names must be in it. *)
+import Pia.Exec.Fork
 import Pia.Mem.BtreeMap.BtreeMaps
 
 (* insert a 1; insert b 2; get a = Some 1: the second insert keeps a's

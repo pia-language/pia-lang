@@ -150,6 +150,9 @@ lit_tests(
     data = [
         "Inputs/hof_overloads.pia",
         "Inputs/ratio_errors.pia",
+        "Inputs/view_box_run.pia",
+        "Inputs/view_box_spill_run.pia",
+        "Inputs/view_box_lent_run.pia",
         "Inputs/time_errors.pia",
         "Inputs/time_overflow.pia",
         "Inputs/simd_kernels.pia",
@@ -293,7 +296,11 @@ lit_tests(
     # callee, which halved them (21 s and 17 s alone). gif_lzw.pia,
     # inflate.pia, json_write.pia, safetensors.pia and tokenizer.pia left
     # when they began reading their modules' goal reports (#507).
+    # btree_map_edges.pia proves every BtreeMap instance through the
+    # segmented node stores since #1217: 3,510 goals, 384 s at --jobs=3 on
+    # Linux (195 s before), past 300 s on the macOS runner (#1386).
     sizes = {
+        "btree_map_edges.pia": "large",
         "json_derive_array.pia": "large",
         "json_derive_variant.pia": "large",
         "json_shape_derive.pia": "large",
@@ -344,6 +351,67 @@ sh_test(
     srcs = ["order_run_test.sh"],
     args = ["$(rootpath :order_run)"],
     data = [":order_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_run.pia, `view e` boxes walked and counted (ADR 0105,
+# views as boxes): through the descriptor, with `step` walking each view
+# in place in its box's line, and by name where the walk sees the
+# `widen`.
+pia_binary(
+    name = "view_box_run",
+    src = "Inputs/view_box_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:range"],
+)
+
+sh_test(
+    name = "view_box_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_run)"],
+    data = [":view_box_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_spill_run.pia, `view e` boxes of a view too large for
+# the line, spilled to a block from the heap that each box's drop gives
+# back (ADR 0105, views as boxes), with one that fits beside them.
+pia_binary(
+    name = "view_box_spill_run",
+    src = "Inputs/view_box_spill_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:range",
+        "//lib/Pia/Mem:alloc",
+    ],
+)
+
+sh_test(
+    name = "view_box_spill_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_spill_run)"],
+    data = [":view_box_spill_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_lent_run.pia, `view e` boxes of views that hold a
+# container by loan, the container's buffer held by address (ADR 0105,
+# views as boxes), one of them spilled to the heap.
+pia_binary(
+    name = "view_box_lent_run",
+    src = "Inputs/view_box_lent_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:range",
+        "//lib/Pia/Mem:alloc",
+    ],
+)
+
+sh_test(
+    name = "view_box_lent_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_lent_run)"],
+    data = [":view_box_lent_run"],
     target_compatible_with = PIA_TARGETS,
 )
 
@@ -1572,6 +1640,7 @@ pia_binary(
         "//lib/Pia/Mem:btree_range",
         "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:map",
+        "//lib/Pia:exec",
     ],
 )
 

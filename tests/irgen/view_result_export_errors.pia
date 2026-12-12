@@ -2,7 +2,8 @@
    body builds, whose type names its stages' closures (ADR 0105, section
    5). An importer sees no body, so it could not form that type: such a
    function cannot be exported, neither in the artifact nor in the
-   module's own build.
+   module's own build, written `view` or, naming its entries' type,
+   `view e` (ADR 0105, views as boxes).
 // RUN: mkdir -p %t/lib %t/out && piac --emit=interface -o %t/lib %S/../../lib/Pia/Range.pia
 // RUN: not piac --emit=interface --iface-path=%t/lib -o %t/out %s 2>&1 | FileCheck %s
 // RUN: not piac --emit=mlir --no-lint --iface-path=%t/lib %s 2>&1 | FileCheck %s
@@ -14,6 +15,9 @@ interface Hot = sig
 (* CHECK: view_result_export_errors.pia:[[@LINE+2]]:3: error: 'hot' returns a view, whose type comes from its body, and an importer does not see the body; export a function that walks or consumes the view, or one that returns a Pia.Range.range_view, instead
 *)
   let hot : (b : bag) -> borrowed(b) view
+(* CHECK: view_result_export_errors.pia:[[@LINE+2]]:3: error: 'warm' returns a view, whose type comes from its body, and an importer does not see the body; export a function that walks or consumes the view, or one that returns a Pia.Range.range_view, instead
+*)
+  let warm : (b : bag) -> borrowed(b) view u8
 end
 
 import Pia.Range.Views
@@ -25,3 +29,7 @@ let begin (b : bag) (lo : usize) (hi : usize) : usize requires lo <= hi && hi <=
 let hot (b : bag) : borrowed(b) view
   requires b.n = 8
 = b.[0 .. 8] |> filter (let (y) => y > 3)
+
+let warm (b : bag) : borrowed(b) view u8
+  requires b.n = 8
+= b.[0 .. 8] |> filter (let (y) => y > 5)

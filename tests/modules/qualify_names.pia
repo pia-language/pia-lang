@@ -1,7 +1,8 @@
 (* An interface artifact writes the names its module imported unqualified,
    or through an alias, with their module's path, since its importers do
    not have that module's imports (#977), also right after a quantifier's
-   dot (#1327).
+   dot (#1327). An importer calls `peek` unqualified through its
+   argument's type.
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: piac --emit=interface -o %t %S/Inputs/qualify_box.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/qualify_plain.pia
@@ -20,6 +21,14 @@ let same (b : box2 u8) : unit
 = ()
 
 let peeks (bs : [box2 u8]) : bool = all_peek bs
+
+(* `peek b` is not imported unqualified, but b's type is a record of
+   Demo.Qualify.Box, whose interface exports `peek`, so the call falls
+   back to Demo.Qualify.Box.peek. *)
+let peeked (b : box2 u8) : unit
+  requires peek b = 1u8
+  ensures fetch b = 1u8
+= ()
 
 (*
 // PLAIN: let spec get : (k : type) -> (b : Demo.Qualify.Box.box2 k) -> k

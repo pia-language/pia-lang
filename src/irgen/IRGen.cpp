@@ -1106,7 +1106,15 @@ class Gen {
         out.insert(n.kids[2]->text);
     }
     if (fn->kind == NodeKind::Name) {
-      const std::string &callee = fn->text;
+      // A call that falls back to the module of its first argument's type
+      // threads what that module's function does.
+      std::string callee = fn->text;
+      if (fn == n.kids[0].get())
+        if (std::string q = containerCallee(n); !q.empty())
+          callee = q;
+      if (fn == n.kids[0].get() && !overloadSet(fn->text).empty())
+        if (std::string q = requirementCallee(n); !q.empty())
+          callee = q;
       auto it = byCallee.find(callee);
       if (it == byCallee.end())
         it = byCallee.emplace(callee, threadedArgs(callee)).first;
@@ -2841,6 +2849,11 @@ class Gen {
     // box's type, and the box_dispatch lint names where it cannot.
     if (sig.item && hasFlag(*sig.item, "box_direct"))
       fn->setAttr("pia.box_direct", b_.getUnitAttr());
+    // A box's thunk whose receiver is `inout` (a view's `step`): its entry
+    // writes the object back into the box's line (ADR 0105, views as
+    // boxes).
+    if (sig.item && hasFlag(*sig.item, "box_inout"))
+      fn->setAttr("pia.box_inout", b_.getUnitAttr());
     // The lints its return type's `@allow` turns off, for the lints that
     // run after IRGen (box_dispatch).
     if (sig.item && sig.item->kids.size() > 1 &&
@@ -7758,6 +7771,155 @@ class Gen {
     return false;
   }
 
+  // The record type of a call's first argument, `x` or `old x`, read from
+  // its binding without generating it. Null for any other argument.
+  RecordType firstRecord(const Node &call) {
+    if (call.kids.size() < 2)
+      return {};
+    const Node *a = call.kids[1].get();
+    if (a->kind == NodeKind::Apply && a->kids.size() == 2 &&
+        a->kids[0]->kind == NodeKind::Name && a->kids[0]->flags.empty() &&
+        a->kids[0]->text == "old")
+      a = a->kids[1].get();
+    if (a->kind != NodeKind::Name || !a->flags.empty())
+      return {};
+    BindingPtr b = lookup(a->text);
+    return b ? mlir::dyn_cast_or_null<RecordType>(b->type) : RecordType();
+  }
+
+  // Whether some function of `set` may take a `t` first. One whose first
+  // parameter is another record or a number cannot; any other, a generic
+  // one whose parameter `t` fits, or one this cannot tell, may.
+  bool mayTakeFirst(llvm::ArrayRef<sema::FuncSig *> set, RecordType t) {
+    for (sema::FuncSig *f : set) {
+      if (!f->isGeneric()) {
+        if (f->params.empty())
+          continue;
+        Type p = f->params[0].type;
+        if (p == t || !mlir::isa_and_nonnull<RecordType, IntType>(p))
+          return true;
+        continue;
+      }
+      if (!f->item)
+        return true;
+      std::vector<const Node *> ps = valueParamsOf(*f);
+      if (ps.empty())
+        continue;
+      if (ps[0]->kids.empty() || ps[0]->kids[0]->kind != NodeKind::Annot ||
+          ps[0]->kids[0]->kids.size() < 2)
+        return true;
+      // unify lets a record of another name through, for coercion to
+      // check, so the written type's name is compared here.
+      const Node &w = *ps[0]->kids[0]->kids[1];
+      const Node *head =
+          w.kind == NodeKind::TypeApp && !w.kids.empty() ? w.kids[0].get() : &w;
+      if (head->kind != NodeKind::TypeName && head->kind != NodeKind::Name)
+        return true;
+      const sema::Generic *g = types_.generic(head->text);
+      if (llvm::is_contained(f->typeParams, head->text) ||
+          (g && g->value->flags == "alias") ||
+          shortName(head->text) == shortName(t.getName()))
+        return true;
+    }
+    return false;
+  }
+
+  // `btree_map` for `Pia.Mem.BtreeMap.btree_map<u16, u8>`.
+  static llvm::StringRef shortName(llvm::StringRef name) {
+    name = name.take_until([](char c) { return c == '<'; });
+    return name.substr(name.rfind('.') + 1);
+  }
+
+  // The function an unqualified call `f x ...` falls back to when no `f`
+  // in scope may take `x`: `M.f`, where M is the module that defines the
+  // record type of `x`, if its interface exports `f`. Walks, `m.[k]`,
+  // `drop`, `~>` and `splice` find their functions the same way. A local
+  // or imported `f` that takes `x` wins, so the fallback gives meaning only
+  // to calls that were errors. Empty when there is none.
+  std::string containerCallee(const Node &n) {
+    const Node &f = *n.kids[0];
+    if (f.kind != NodeKind::Name || !f.flags.empty() ||
+        f.text.find('.') != std::string::npos || lookup(f.text))
+      return "";
+    RecordType rt = firstRecord(n);
+    std::string from = rt ? moduleOf(rt) : "";
+    if (from.empty())
+      return "";
+    std::string q = from + "." + f.text;
+    auto hof = findHof(q);
+    if (overloadSet(q).empty() && hof == hofs_.end())
+      return "";
+    std::vector<sema::FuncSig *> here = overloadSet(f.text);
+    if (auto h = findHof(f.text); h != hofs_.end())
+      for (sema::FuncSig &sig : h->second)
+        here.push_back(&sig);
+    if (mayTakeFirst(here, rt))
+      return "";
+    return q;
+  }
+
+  // The function a qualified call `M.f x ...` from another module's
+  // generic code means when no `M.f` may take `x`: `R.f`, or `f` here,
+  // where R is the module that defines x's record type and meets the
+  // concept requirement `f` names. An import qualifies a generic's call of
+  // a requirement by its own module when that module also defines an `f`,
+  // as Pia.Range's `rest_len` for each adaptor; the instance's own is in
+  // the instance type's module (ADR 0105, views as boxes). Empty when
+  // there is none.
+  std::string requirementCallee(const Node &n) {
+    const Node &f = *n.kids[0];
+    if (f.kind != NodeKind::Name || !f.flags.empty() || lookup(f.text))
+      return "";
+    size_t dot = f.text.rfind('.');
+    if (dot == std::string::npos)
+      return "";
+    // The first argument's record type: of a name, `old` of one, or a
+    // field of one, `x.inner`, read without generating it.
+    std::function<RecordType(const Node &)> recordOf =
+        [&](const Node &a) -> RecordType {
+      if (a.kind == NodeKind::Apply && a.kids.size() == 2 &&
+          a.kids[0]->kind == NodeKind::Name && a.kids[0]->flags.empty() &&
+          a.kids[0]->text == "old")
+        return recordOf(*a.kids[1]);
+      if (a.kind == NodeKind::Name && a.flags.empty()) {
+        BindingPtr b = lookup(a.text);
+        return b ? mlir::dyn_cast_or_null<RecordType>(b->type) : RecordType();
+      }
+      if (a.kind == NodeKind::Field && a.kids.size() == 1)
+        if (RecordType base = recordOf(*a.kids[0]))
+          for (auto [name, t] :
+               llvm::zip(base.getFieldNames(), base.getFieldTypes()))
+            if (name == a.text)
+              return mlir::dyn_cast<RecordType>(t);
+      return {};
+    };
+    if (n.kids.size() < 2)
+      return "";
+    RecordType rt = recordOf(*n.kids[1]);
+    if (!rt)
+      return "";
+    std::string from = moduleOf(rt);
+    if (from == f.text.substr(0, dot))
+      return "";
+    std::string q = from.empty() ? f.text.substr(dot + 1)
+                                 : from + "." + f.text.substr(dot + 1);
+    if (mayTakeFirst(overloadSet(f.text), rt))
+      return "";
+    std::vector<sema::FuncSig *> there = overloadSet(q);
+    if (there.empty() || !mayTakeFirst(there, rt))
+      return "";
+    return q;
+  }
+
+  // `f x ...` as `q x ...`, for containerCallee.
+  R genQualifiedCall(const Node &n, const std::string &q, Type expected) {
+    syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+    c->add(syntax::makeNode(NodeKind::Name, n.kids[0]->loc, q));
+    for (size_t i = 1; i < n.kids.size(); ++i)
+      c->add(syntax::clone(*n.kids[i]));
+    return genApply(*keep(std::move(c)), expected);
+  }
+
   R genApply(const Node &n, Type expected) {
     if (n.flags == "drop") return genDrop(n);
     if (n.flags == "region") return genRegion(n, expected);
@@ -7891,6 +8053,15 @@ class Gen {
         for (const NodePtr &k : n.kids) call->add(syntax::clone(*k));
         return genApply(*keep(std::move(call)), expected);
       }
+    // `f x` where no `f` here takes `x`, but the module of `x`'s record
+    // type exports one, calls that module's `f`.
+    if (!local && !targs && fn.flags.empty() &&
+        (!overloadSet(fn.text).empty() || findHof(fn.text) != hofs_.end()))
+      if (std::string q = containerCallee(n); !q.empty())
+        return genQualifiedCall(n, q, expected);
+    if (!local && !targs && fn.flags.empty() && !overloadSet(fn.text).empty())
+      if (std::string q = requirementCallee(n); !q.empty())
+        return genQualifiedCall(n, q, expected);
     // A call of a `@collective` function in a spread body (ADR 0086).
     if (!local && fn.flags != "prelude" && &n != inCollective_ &&
         collectiveSig(fn.text))
@@ -8140,6 +8311,15 @@ class Gen {
                            ", as in 'costs " + c + " <= ...'");
       }
     }
+    if (!local && !targs && fn.flags.empty())
+      if (std::string q = containerCallee(n); !q.empty())
+        return genQualifiedCall(n, q, expected);
+    if (RecordType rt = firstRecord(n);
+        rt && !local && fn.text.find('.') == std::string::npos)
+      if (std::string from = moduleOf(rt); !from.empty())
+        return fail(fn, "'" + fn.text + "' is not a function, and " + from +
+                            ", which defines the type of its first "
+                            "argument, does not export one");
     return fail(fn, "'" + fn.text + "' is not a function");
   }
 
@@ -9087,6 +9267,7 @@ class Gen {
     if (const Node *retAnnot = retAnnotOf(generic))
       if (expected && !isUnit(expected))
         types_.unify(*retAnnot, expected, params, bound);
+    deduceFromConstraints(generic, bound);
     for (const std::string &t : params)
       if (!bound.count(t))
         return fail(n, "cannot tell what '" + t + "' is in this call of '" +
@@ -9105,7 +9286,17 @@ class Gen {
           return fail(n, "a value of " + typeName(t->second) + " borrows, "
                              "and cannot be boxed as a concept: the box "
                              "could outlive its lender (ADR 0046)");
+        if (options_.viewWidens)
+          recordViewWiden(generic, t->second, n.loc);
       }
+    // The first run's `widen` of a view that holds its container by loan
+    // (ADR 0105, views as boxes): the second's is `borrowed(v)`, and so is
+    // this one's box, so that both see the same loans.
+    bool lentBox = false;
+    if (options_.viewWidens && generic.item &&
+        hasFlag(*generic.item, "box_widen") && args.size() == 1)
+      if (auto t = bound.find("t"); t != bound.end())
+        lentBox = holdsLentField(t->second);
     Choice choice;
     std::optional<std::string> why =
         constraintsUnmet(generic, bound, named, &choice);
@@ -9127,7 +9318,16 @@ class Gen {
     if (why) return fail(n, *why);
     sema::FuncSig *inst = genericInstance(generic, bound, choice);
     if (!inst) return std::nullopt;
-    return genCall(n, *inst, args, &early);
+    R out = genCall(n, *inst, args, &early);
+    if (out && lentBox && !contract_ && !ghost_) {
+      const Node &a = *args[0];
+      Lenders lenders = lendersOf(a);
+      if (a.kind == NodeKind::Name && a.flags.empty())
+        if (BindingPtr b = lookup(a.text))
+          addLenders(lenders, {b});
+      lent_[&n] = std::move(lenders);
+    }
+    return out;
   }
 
   // --- function values (ADR 0044, step 1) ----------------------------
@@ -9503,6 +9703,16 @@ class Gen {
                    "; a view is a key range 'm.[lo .. hi]', or filter and "
                    "map stages over one or over a view");
       return false;
+    }
+    // `view e` names the entries' type, which the body's view must give.
+    if (sig.viewEntry) {
+      Type e = viewElement(sig.result);
+      if (e && e != sig.viewEntry) {
+        fail(at, "'" + sig.source() + "' returns a view of " +
+                     typeName(sig.viewEntry) + ", but its body's view gives " +
+                     typeName(e));
+        return false;
+      }
     }
     sig.lentType = sig.result;
     return true;
@@ -10695,6 +10905,16 @@ class Gen {
     // In a generic body, the requirements its constraints promise.
     if (auto r = promisedFns_.find(name); r != promisedFns_.end())
       for (sema::FuncSig *sig : r->second) out.push_back(sig);
+    // An imported generic's call of a name its module also defines reads
+    // `M.name`, and still means the requirement its constraints promise:
+    // Pia.Range's `rest_len x.inner` over a View v.
+    if (llvm::StringRef(name).starts_with(adlModule_ + ".") &&
+        !adlModule_.empty())
+      if (auto r = promisedFns_.find(name.substr(adlModule_.size() + 1));
+          r != promisedFns_.end())
+        for (sema::FuncSig *sig : r->second)
+          if (!llvm::is_contained(out, sig))
+            out.push_back(sig);
     // In code from another module, that module's functions by their own
     // names (ADR 0039, section 6).
     if (!adlModule_.empty() && name.find('.') == std::string::npos)
@@ -10900,6 +11120,9 @@ class Gen {
       const sema::FuncSig *origin = nullptr;  // the overload itself
       Choice choice;                          // its adapters
       std::string label;
+      // Whether a type argument came from a constraint rather than the
+      // arguments (deduceFromConstraints).
+      bool constrained = false;
     };
     // The signatures of generic instances that are only being considered:
     // an instance is made, and so generated and proved, only if it wins.
@@ -10925,6 +11148,7 @@ class Gen {
                                 std::to_string(cand->item->loc.line);
       sema::FuncSig *sig = cand;
       std::map<std::string, Type> bound;
+      bool constrained = false;
       // The adapters the call names, and those this candidate uses.
       std::map<std::string, std::string> named;
       Choice choice;
@@ -10962,6 +11186,10 @@ class Gen {
         if (const Node *ra = retAnnotOf(*cand))
           if (expected && !isUnit(expected))
             types_.unify(*ra, expected, cand->typeParams, bound);
+        size_t fromArguments = bound.size();
+        if (!clash)
+          deduceFromConstraints(*cand, bound);
+        constrained = bound.size() > fromArguments;
         std::string unknown;
         for (const std::string &t : cand->typeParams)
           if (!bound.count(t)) unknown = t;
@@ -10998,7 +11226,8 @@ class Gen {
                            plural(sig->params.size(), "argument"));
         continue;
       }
-      Candidate c{sig, cand->isGeneric(), bound, {}, cand, choice, label};
+      Candidate c{sig,   cand->isGeneric(), bound, {}, cand, choice,
+                  label, constrained};
       bool fits = true;
       for (size_t i = 0; i < args.size() && fits; ++i) {
         Type want = sig->params[i].type;
@@ -11030,6 +11259,11 @@ class Gen {
       }
       viable.push_back(std::move(c));
     }
+    // A candidate viable only through a type argument a constraint gave
+    // gives way to one the arguments alone make viable, so overloads that
+    // resolved before deduction from constraints still do.
+    if (llvm::any_of(viable, [](const Candidate &c) { return !c.constrained; }))
+      llvm::erase_if(viable, [](const Candidate &c) { return c.constrained; });
     // `--explain-overloads`: every candidate, why each one that was
     // removed was, and which one the call chose (ADR 0035).
     auto explain = [&](const Candidate *chosen, const std::string &outcome) {
@@ -11327,7 +11561,7 @@ class Gen {
     // `target_value "vector_bits"`, for the target being compiled for
     // (ADR 0087).
     host.target = [this](const std::string &name) {
-      return targetModelValue(options_.triple, name);
+      return targetModelValue(options_.triple, name, options_.targetValues);
     };
     interp_.setTypeHost(std::move(host));
     types_.setTypeFunctions(
@@ -12490,6 +12724,184 @@ class Gen {
     return std::nullopt;
   }
 
+  // Binds the type parameters of `generic` that its value parameters
+  // leave out from its constraints: a requirement of a concept whose
+  // parameter types are known says what its result is, so `View v e` with
+  // `v` bound binds `e` to the result of v's `item`, and `Function g a r`
+  // with `g` bound binds `a` and `r` from g's `apply`. So an adaptor over
+  // a view, `more (x : filter_view v f)`, needs no `e` written: the entry
+  // type is a function of the view's (ADR 0105, section 5). Only a
+  // function that meets the requirement alone binds anything.
+  void deduceFromConstraints(const sema::FuncSig &generic,
+                             std::map<std::string, Type> &bound,
+                             int depth = 0) {
+    if (depth > 8 || !generic.item)
+      return;
+    auto unbound = [&] {
+      return llvm::any_of(generic.typeParams, [&](const std::string &t) {
+        return !bound.count(t);
+      });
+    };
+    for (bool progress = true; progress && unbound();) {
+      progress = false;
+      for (const syntax::NodePtr &p : generic.item->kids[0]->kids) {
+        const Node *pred = wherePredicate(*p);
+        if (!pred)
+          continue;
+        std::vector<const Node *> cs;
+        constraintsOf(*pred, cs);
+        for (const Node *c : cs)
+          progress |= deduceFromConstraint(generic, *c, bound, depth);
+      }
+    }
+  }
+
+  // One constraint `C a1 .. an` of `generic` for deduceFromConstraints:
+  // true when it bound a type parameter.
+  bool deduceFromConstraint(const sema::FuncSig &generic, const Node &c,
+                            std::map<std::string, Type> &bound, int depth) {
+    auto found = concepts_.find(c.kids[0]->text);
+    if (found == concepts_.end())
+      return false;
+    const Node &item = *found->second;
+    std::vector<std::string> cparams;
+    for (const syntax::NodePtr &k : item.kids[0]->kids)
+      if (sema::isTypeParam(*k))
+        cparams.push_back(k->text);
+    if (cparams.size() + 1 != c.kids.size())
+      return false;
+    // The concept's parameters: known types, or the generic's unbound
+    // parameters they stand for.
+    std::map<std::string, Type> known;
+    std::map<std::string, std::string> wanted;
+    for (size_t i = 0; i < cparams.size(); ++i) {
+      const Node &a = *c.kids[i + 1];
+      if (llvm::is_contained(generic.typeParams, a.text)) {
+        if (auto b = bound.find(a.text); b != bound.end())
+          known[cparams[i]] = b->second;
+        else
+          wanted[cparams[i]] = a.text;
+      }
+    }
+    if (wanted.empty() || known.empty())
+      return false;
+    bool progress = false;
+    for (const syntax::NodePtr &r : item.kids[3]->kids) {
+      if (r->kind != NodeKind::SigVal)
+        continue;
+      // The requirement's parameter types, which must all be known.
+      const Node *cur = r->kids[0]->kids[1].get();
+      std::vector<Type> ptypes;
+      bool open = false;
+      {
+        std::vector<std::map<std::string, Type>> saved =
+            types_.replaceTypeScopes({known});
+        for (; cur->kind == NodeKind::ArrowType && !open;
+             cur = cur->kids[1].get()) {
+          const Node &d = *cur->kids[0];
+          if (mentionsUnbound(*d.kids[1], cparams, known)) {
+            open = true;
+            break;
+          }
+          Type t = types_.resolve(*d.kids[1]);
+          open = !t;
+          ptypes.push_back(t);
+        }
+        types_.replaceTypeScopes(std::move(saved));
+      }
+      // `Function g a r`: a's type is apply's parameter, from g alone.
+      if (open && r->text == "apply" && !ptypes.empty() &&
+          cur->kind == NodeKind::ArrowType) {
+        const sema::FuncSig *ap = applyFor(ptypes[0], 1);
+        if (!ap)
+          continue;
+        std::map<std::string, Type> more = known;
+        if (!types_.unify(*cur->kids[0]->kids[1], ap->params[1].type, cparams,
+                          more) ||
+            !types_.unify(*cur->kids[1], ap->result, cparams, more))
+          continue;
+        progress |= bindWanted(more, wanted, bound);
+        continue;
+      }
+      if (open || ptypes.empty() || !mentionsUnbound(*cur, cparams, known))
+        continue;
+      Type result = requirementResult(r->text, ptypes, depth);
+      if (!result)
+        continue;
+      std::map<std::string, Type> more = known;
+      if (types_.unify(*cur, result, cparams, more))
+        progress |= bindWanted(more, wanted, bound);
+    }
+    return progress;
+  }
+
+  // Copies to `bound` what `found` says of the concept parameters in
+  // `wanted`; true when it bound something.
+  static bool bindWanted(const std::map<std::string, Type> &found,
+                         const std::map<std::string, std::string> &wanted,
+                         std::map<std::string, Type> &bound) {
+    bool progress = false;
+    for (auto &[cparam, mine] : wanted)
+      if (auto f = found.find(cparam); f != found.end() && f->second)
+        progress |= bound.emplace(mine, f->second).second;
+    return progress;
+  }
+
+  // The result type of the one function `name` that takes exactly
+  // `ptypes`, a generic one at the type arguments they and its
+  // constraints deduce, or null when there is none or more than one.
+  Type requirementResult(const std::string &name,
+                         const std::vector<Type> &ptypes, int depth) {
+    std::vector<std::string> outerModules =
+        std::exchange(argModules_, recordModules(ptypes));
+    Type found;
+    int count = 0;
+    for (sema::FuncSig *cand : overloadSet(name)) {
+      if (!cand->isGeneric()) {
+        if (cand->params.size() != ptypes.size() || !cand->result)
+          continue;
+        bool same = true;
+        for (size_t i = 0; same && i < ptypes.size(); ++i)
+          same = cand->params[i].type == ptypes[i];
+        if (same && found != cand->result) {
+          found = cand->result;
+          ++count;
+        }
+        continue;
+      }
+      std::vector<const Node *> written = valueParamsOf(*cand);
+      if (written.size() != ptypes.size())
+        continue;
+      std::map<std::string, Type> b;
+      bool ok = true;
+      for (size_t i = 0; ok && i < written.size(); ++i)
+        ok = !written[i]->kids.empty() &&
+             written[i]->kids[0]->kind == NodeKind::Annot &&
+             types_.unify(*written[i]->kids[0], ptypes[i], cand->typeParams, b);
+      if (!ok)
+        continue;
+      deduceFromConstraints(*cand, b, depth + 1);
+      if (llvm::any_of(cand->typeParams,
+                       [&](const std::string &t) { return !b.count(t); }))
+        continue;
+      sema::FuncSig trial = *cand;
+      trial.typeArgs = b;
+      trial.result = Type();
+      std::optional<std::string> soft;
+      if (!substitute(trial, soft) || !trial.result)
+        continue;
+      bool same = trial.params.size() == ptypes.size();
+      for (size_t i = 0; same && i < ptypes.size(); ++i)
+        same = trial.params[i].type == ptypes[i];
+      if (same && found != trial.result) {
+        found = trial.result;
+        ++count;
+      }
+    }
+    argModules_ = std::move(outerModules);
+    return count == 1 ? found : Type();
+  }
+
   // The instance of `generic` with exactly the parameter types `ptypes`,
   // modifiers `mods` and result `result`, deduced from them, or null.
   sema::FuncSig *genericMeeting(const sema::FuncSig &generic,
@@ -12509,6 +12921,7 @@ class Gen {
     if (const Node *ret = retAnnotOf(generic))
       if (!types_.unify(*ret, result, generic.typeParams, bound))
         return nullptr;
+    deduceFromConstraints(generic, bound);
     for (const std::string &t : generic.typeParams)
       if (!bound.count(t))
         return nullptr;
@@ -17339,6 +17752,14 @@ class Gen {
     llvm::SmallVector<Type> results;
     if (!isUnit(sig.result))
       results.push_back(sig.result);
+    // A call whose receiver is `inout`, a view's `step` (ADR 0105, views
+    // as boxes), also gives the box back, walked in place.
+    std::vector<size_t> inout;
+    if (box.kind == BoxOp::Call)
+      for (size_t i : threaded(sig)) {
+        inout.push_back(i);
+        results.push_back(sig.params[i].type);
+      }
     llvm::SmallVector<Value> args(entry->getArguments().begin(),
                                   entry->getArguments().end());
     mlir::Operation *op;
@@ -17356,6 +17777,8 @@ class Gen {
                              b_.getStringAttr(box.descriptor),
                              b_.getArrayAttr(thunks), drop, lease, args)
                .getOperation();
+      if (!sig.params.empty())
+        markLentLeaves(op, sig.params.back().type);
       // The object is the last parameter, after a lease's block.
       if (options_.debugNames && !results.empty() && !sig.params.empty() &&
           sig.params.back().type) {
@@ -17373,6 +17796,8 @@ class Gen {
       op = create<BoxGiveOp>(loc(body), results.front(),
                              b_.getStringAttr(box.lease), args)
                .getOperation();
+      if (!sig.params.empty())
+        markLentLeaves(op, sig.params.back().type);
       op->setAttr("pia.words", b_.getI64IntegerAttr(box.words));
     } else if (box.kind == BoxOp::Holds) {
       mlir::IntegerAttr entries;
@@ -17397,10 +17822,43 @@ class Gen {
               .getOperation();
       if (!box.direct.empty())
         op->setAttr("pia.direct", b_.getStringAttr(box.direct));
+      if (!inout.empty()) {
+        op->setAttr("pia.inout", b_.getUnitAttr());
+        unsigned first = isUnit(sig.result) ? 0 : 1;
+        for (size_t k = 0; k < inout.size(); ++k)
+          if (BindingPtr b = lookup(sig.params[inout[k]].name))
+            b->value = op->getResult(first + k);
+      }
     }
-    if (results.empty())
+    if (results.empty() || isUnit(sig.result))
       return unit();
     return TV{op->getResult(0), sig.result};
+  }
+
+  // Which leaves of a boxed object of type `t`, in the order records are
+  // flattened, are in a field that holds a container by loan (ADR 0105,
+  // views as boxes): `pia.lent_leaves` on `op`, so codegen stores a buffer
+  // among them as its address, which the box's entries read it back
+  // from. A buffer anywhere else is not held in a box.
+  void markLentLeaves(mlir::Operation *op, Type t) {
+    llvm::SmallVector<int64_t> lent;
+    int64_t next = 0;
+    std::function<void(Type, bool)> walk = [&](Type u, bool inLent) {
+      if (auto rt = mlir::dyn_cast<RecordType>(u);
+          rt && !rt.getFieldTypes().empty()) {
+        for (auto [i, ft] : llvm::enumerate(rt.getFieldTypes()))
+          walk(ft, inLent || rt.isLentField(i));
+        return;
+      }
+      llvm::SmallVector<Type> parts;
+      transforms::recordLeaves(u, parts);
+      for (size_t k = 0; k < parts.size(); ++k, ++next)
+        if (inLent)
+          lent.push_back(next);
+    };
+    walk(t, false);
+    if (!lent.empty())
+      op->setAttr("pia.lent_leaves", b_.getDenseI64ArrayAttr(lent));
   }
 
   // `unsafe f x`: a call of a foreign function that has no contract. The
@@ -18263,6 +18721,93 @@ class Gen {
 
   // Whether a value of type `t` holds a field that borrows from a region,
   // as `vec<u8>` holds `buf`. Each such field's type then may borrow.
+  // Whether a value of `t` holds a field lent from a container, `src :
+  // borrowed c` (ADR 0105, step 3), at any depth.
+  // The first run's record of a type boxed as `view e` (ADR 0105, views
+  // as boxes): its box, from the generic `widen`'s result, and its bytes.
+  void recordViewWiden(const sema::FuncSig &generic, Type t,
+                       syntax::SourceLoc at) {
+    std::function<const Node *(const Node &)> boxOf =
+        [&](const Node &n) -> const Node * {
+      if (n.kind == NodeKind::TypeName &&
+          llvm::StringRef(n.text).starts_with("box_view_"))
+        return &n;
+      for (const syntax::NodePtr &k : n.kids)
+        if (const Node *b = boxOf(*k))
+          return b;
+      return nullptr;
+    };
+    const Node *ret = retAnnotOf(generic);
+    const Node *box = ret ? boxOf(*ret) : nullptr;
+    if (!box)
+      return;
+    std::string type = sema::typeName(t);
+    for (const Options::ViewWiden &w : *options_.viewWidens)
+      if (w.box == box->text && w.type == type)
+        return;
+    options_.viewWidens->push_back(
+        {box->text, type, viewBoxBytes(t).value_or(-1), holdsLentField(t), at});
+  }
+
+  // The bytes a view of type `t` takes in a box's line, laid out as
+  // codegen lays out a box's object: each field in turn at its own
+  // alignment, and in a lent field, a buffer of its lender's as its
+  // address, and a slice's length after it. None when a field cannot be
+  // held in a box.
+  std::optional<int64_t> viewBoxBytes(Type t) {
+    llvm::SmallVector<int64_t> sizes;
+    std::function<bool(Type, unsigned, bool)> leaves =
+        [&](Type u, unsigned depth, bool lent) -> bool {
+      if (auto rt = mlir::dyn_cast<RecordType>(u)) {
+        if (depth > 8 || types_.isVariant(rt))
+          return false;
+        for (auto [i, ft] : llvm::enumerate(rt.getFieldTypes()))
+          if (!leaves(ft, depth + 1, lent || rt.isLentField(i)))
+            return false;
+        return true;
+      }
+      if (lent && mlir::isa<SliceType, ArrayType>(u)) {
+        // A buffer of records is one buffer per field (ADR 0047).
+        llvm::SmallVector<Type> parts;
+        transforms::recordLeaves(u, parts);
+        for (Type p : parts)
+          sizes.append(mlir::isa<SliceType>(p) ? 2 : 1, 8);
+        return true;
+      }
+      if (types_.isUnit(u))
+        return true;
+      std::optional<int64_t> n =
+          mlir::isa<IntType, mlir::FloatType>(u) || u == types_.boolType()
+              ? byteSize(u)
+              : std::nullopt;
+      if (!n || *n == 0 || *n > 8)
+        return false;
+      sizes.push_back(*n);
+      return true;
+    };
+    if (!leaves(t, 0, false))
+      return std::nullopt;
+    int64_t end = 0, align = 1;
+    for (int64_t n : sizes) {
+      end = llvm::alignTo(end, n);
+      end += n;
+      align = std::max(align, n);
+    }
+    return static_cast<int64_t>(llvm::alignTo(end, align));
+  }
+
+  static bool holdsLentField(Type t, unsigned depth = 0) {
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt || depth > 8)
+      return false;
+    if (!rt.getLentFields().empty())
+      return true;
+    for (Type ft : rt.getFieldTypes())
+      if (holdsLentField(ft, depth + 1))
+        return true;
+    return false;
+  }
+
   bool holdsRegionField(Type t, unsigned depth = 0) {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     if (!rt || depth > 8) return false;
@@ -20356,7 +20901,11 @@ class Gen {
     bool isExtend = what == "extend" && q;
     // `first v` gives the first entry of a pipeline, or None.
     bool isFirst = what == "first" && !q;
-    if (!isCount && !isEvery && !isAny && !isExtend && !isFirst)
+    // `fold v` combines the values v gives, in key order, with their
+    // type's Monoid: each map stage gives the next value, and an entry a
+    // filter rejects gives `empty`.
+    bool isFold = what == "fold" && !q;
+    if (!isCount && !isEvery && !isAny && !isExtend && !isFirst && !isFold)
       return std::nullopt;
     const Node *full = v;
     std::vector<Stage> stages;
@@ -20397,6 +20946,35 @@ class Gen {
       c->add(std::move(e.source));
       return genExpr(*keep(wrapLets(e.lets, std::move(c), at)), expected);
     }
+    // A `view e` box is consumed by Pia.Range's consumers, proved once
+    // over View (ADR 0105, views as boxes).
+    if (v->kind == NodeKind::Name && v->flags.empty() &&
+        (isCount || isEvery || isAny))
+      if (BindingPtr vb = lookup(v->text)) {
+        auto rt = mlir::dyn_cast<RecordType>(vb->type);
+        if (rt && rt.getName().starts_with("box_view_") &&
+            isConceptBox(rt.getName().str())) {
+          if (!stages.empty())
+            return R(fail(n, "a 'view e' box is consumed as it is; put its "
+                             "stages on the view before boxing it"));
+          syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+          // A box that owns a block, a view spilled to the heap, is not
+          // copied: its own consumers take it moved.
+          std::string own = "erased_" + rt.getName().drop_front(4).str() +
+                            (isCount   ? "_count"
+                             : isEvery ? "_every"
+                                       : "_any");
+          c->add(syntax::makeNode(NodeKind::Name, n.loc,
+                                  hasDrop(rt) ? own.c_str()
+                                  : isCount   ? "Pia.Range.count_view"
+                                  : isEvery   ? "Pia.Range.every_view"
+                                              : "Pia.Range.any_view"));
+          if (q)
+            c->add(syntax::clone(*q));
+          c->add(syntax::clone(*v));
+          return genExpr(*keep(std::move(c)), expected);
+        }
+      }
     bool isRange = v->kind == NodeKind::Index && v->kids.size() == 2 &&
                    v->kids[1]->kind == NodeKind::Range &&
                    v->kids[0]->kind == NodeKind::Name &&
@@ -20475,6 +21053,8 @@ class Gen {
       std::function<syntax::NodePtr(size_t, const std::string &)> through =
           [&](size_t i, const std::string &y) -> syntax::NodePtr {
         if (i == stages.size()) {
+          if (isFold)
+            return syntax::makeNode(NodeKind::Name, at, y);
           if (isCount || isExtend)
             return syntax::makeNode(NodeKind::BoolLit, at, "true");
           return applyStage(*q, y, at);
@@ -20484,8 +21064,9 @@ class Gen {
           syntax::NodePtr cond = syntax::makeNode(NodeKind::If, at);
           cond->add(applyStage(*st.fn, y, at));
           cond->add(through(i + 1, y));
-          cond->add(syntax::makeNode(NodeKind::BoolLit, at,
-                                     isEvery ? "true" : "false"));
+          cond->add(isFold ? syntax::makeNode(NodeKind::Name, at, "empty")
+                           : syntax::makeNode(NodeKind::BoolLit, at,
+                                              isEvery ? "true" : "false"));
           return cond;
         }
         std::string z = x + "m" + std::to_string(i);
@@ -20498,8 +21079,14 @@ class Gen {
         let->add(through(i + 1, z));
         return let;
       };
-      if (stages.empty() && !isExtend) {
+      if (stages.empty() && !isExtend && !isFold) {
         c->add(syntax::clone(*q));
+      } else if (isFold && stages.size() == 1 &&
+                 stages[0].kind == StageKind::Map &&
+                 stages[0].fn->kind == NodeKind::Name) {
+        // `|> map g |> fold` folds g itself, so the result's contract
+        // names g: `fold_inside m lo hi g`.
+        c->add(syntax::clone(*stages[0].fn));
       } else {
         syntax::NodePtr lam = syntax::makeNode(NodeKind::Lambda, at);
         // A view's stages are closures in hidden locals (expandView),
@@ -20520,6 +21107,90 @@ class Gen {
       }
     }
     return R(genApply(*keep(std::move(c)), expected));
+  }
+
+  // `for x in v` over a `view e` box (ADR 0105, views as boxes): a
+  // `while` over a copy of the box that calls `more`, `item` and `step`
+  // through it, measured by `left`. What the body may assume comes from
+  // View's laws, so nothing about the type inside is needed.
+  R genBoxWalk(const Node &n, const Node &src, const BindingPtr &b) {
+    const Node &pattern = *n.kids[0];
+    const Node &annots = *n.kids[3];
+    if (pattern.kind != NodeKind::PVar)
+      return fail(pattern, "a walk of a 'view e' box binds its entry to a "
+                           "name, as in 'for x in v'");
+    syntax::SourceLoc at = n.loc;
+    std::string cursor = "#walk" + std::to_string(walkCount_++);
+    auto name = [&](const std::string &text) {
+      return syntax::makeNode(NodeKind::Name, at, text);
+    };
+    auto call = [&](const char *f) {
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+      c->add(name(f));
+      c->add(name(cursor));
+      return c;
+    };
+    syntax::NodePtr loopAnnots = syntax::makeNode(NodeKind::LoopAnnots, at);
+    for (const syntax::NodePtr &a : annots.kids) {
+      if (a->kind != NodeKind::Invariant)
+        return fail(*a, "a walk ends when its view does, so it takes "
+                        "invariants only");
+      loopAnnots->add(syntax::clone(*a));
+    }
+    // The copy holds the type the box held: where the walk sees the
+    // `widen`, each call is to that type's entry by name.
+    std::string start = cursor + "s";
+    {
+      auto rt = mlir::cast<RecordType>(b->type);
+      std::string same = "erased_" + rt.getName().drop_front(4).str() + "_same";
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+      c->add(name(same));
+      c->add(name(cursor));
+      c->add(name(start));
+      syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
+      inv->add(std::move(c));
+      loopAnnots->add(std::move(inv));
+    }
+    {
+      syntax::NodePtr dec = syntax::makeNode(NodeKind::Decreases, at);
+      dec->add(call("left"));
+      loopAnnots->add(std::move(dec));
+    }
+    // let x = item c in (body; step c)
+    syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+    seq->add(syntax::clone(*n.kids[4]));
+    seq->add(call("step"));
+    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+    madeLets_.insert(let.get());
+    let->add(syntax::makeNode(NodeKind::Params, at));
+    let->add(syntax::makeNode(NodeKind::None, at));
+    let->add(syntax::makeNode(NodeKind::Contracts, at));
+    let->add(call("item"));
+    let->add(std::move(seq));
+    syntax::NodePtr loop = syntax::makeNode(NodeKind::While, at);
+    loop->add(call("more"));
+    loop->add(std::move(loopAnnots));
+    loop->add(std::move(let));
+    // A box that may own a block (a view that spills to the heap) is
+    // moved into the walk, which drops it when it ends.
+    if (hasDrop(b->type)) {
+      syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+      seq->add(std::move(loop));
+      seq->add(call("drop"));
+      loop = std::move(seq);
+    }
+    const Node &whileNode = *keep(std::move(loop));
+    R v = genExpr(src, b->type);
+    if (!v)
+      return v;
+    pushScope();
+    bind(start, v->value, v->type, false);
+    // The copy is lent from what the box is, a view's container: it
+    // cannot be written while the walk reads it through the box.
+    bind(cursor, v->value, v->type, true)->lenders = b->lenders;
+    R w = genExpr(whileNode, Type());
+    popScope();
+    return w;
   }
 
   R genWalk(const Node &n) {
@@ -20626,6 +21297,13 @@ class Gen {
       return fail(*src, "a for loop walks a range 'lo..hi' or an Iterable "
                         "container, not " +
                             typeName(b->type));
+    if (rt.getName().starts_with("box_view_") &&
+        isConceptBox(rt.getName().str())) {
+      if (range || other || !stages.empty())
+        return fail(n, "a 'view e' box is walked as it is, as in 'for x in "
+                       "v'; walk its stages over the view before boxing it");
+      return genBoxWalk(n, *src, b);
+    }
     if (other) {
       BindingPtr ob = lookup(other->text);
       if (!ob)
@@ -22991,6 +23669,19 @@ class Gen {
   R genTry(const Node &n, const Node &t, Type expected) {
     R r = genExpr(*t.kids[0], Type());
     if (!r) return r;
+    // The first of two runs over `view e` boxes (ADR 0105, views as
+    // boxes) does not know which views spill to the heap, whose `widen`
+    // returns a result: a `?` after one passes the box on, so that the
+    // run still finds every type the function widens. The second run
+    // checks the `?`.
+    if (options_.viewWidens)
+      if (auto rt = mlir::dyn_cast<RecordType>(r->type);
+          rt && rt.getName().starts_with("box_view_")) {
+        syntax::NodePtr same = syntax::clone(*t.kids[0]);
+        const Node &rest = *keep(cloneWith(n, &t, same));
+        addTails(rest);
+        return genExpr(rest, expected);
+      }
     if (!isResultType(r->type))
       return fail(t, "'?' passes on the error of a result, but this is " +
                          typeName(r->type));
@@ -24972,6 +25663,29 @@ generateWithTypeTheories(const syntax::Node &program, std::string_view filename,
   return nullptr;
 }
 
+// A type's instance name, `Pia.Range.take_view<upto>`, as source,
+// `(Pia.Range.take_view upto)`.
+std::string instanceSource(llvm::StringRef name) {
+  size_t open = name.find('<');
+  if (open == llvm::StringRef::npos || !name.ends_with(">"))
+    return name.str();
+  std::string out = "(" + name.take_front(open).str();
+  llvm::StringRef args = name.drop_front(open + 1).drop_back(1);
+  int depth = 0;
+  size_t start = 0;
+  for (size_t i = 0; i <= args.size(); ++i) {
+    if (i < args.size() && args[i] == '<')
+      ++depth;
+    if (i < args.size() && args[i] == '>')
+      --depth;
+    if (i == args.size() || (args[i] == ',' && depth == 0)) {
+      out += " " + instanceSource(args.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  return out + ")";
+}
+
 mlir::OwningOpRef<mlir::ModuleOp>
 generateInherited(const syntax::Node &programIn, std::string_view filename,
                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
@@ -24987,10 +25701,22 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
   expandErasedBoxes(*first, options.source, diags);
   if (diags.hasErrors()) return nullptr;
   std::map<std::string, std::vector<std::string>> widened;
+  // The views too large for a box's line on every target, which spill to
+  // the heap (ADR 0105, views as boxes).
+  ViewFacts facts;
   {
     syntax::Diagnostics scratch;
+    std::vector<Options::ViewWiden> views;
+    Options firstOptions = options;
+    firstOptions.viewWidens = &views;
     auto module =
-        generateWithTypeTheories(*first, filename, ctx, scratch, options);
+        generateWithTypeTheories(*first, filename, ctx, scratch, firstOptions);
+    for (const Options::ViewWiden &w : views) {
+      if (w.bytes > kViewInlineBytes)
+        facts.spills[w.box.substr(4)].emplace(instanceSource(w.type), w.at);
+      if (w.lent)
+        facts.lent[w.box.substr(4)].insert(instanceSource(w.type));
+    }
     if (scratch.hasErrors() || !module) {
       for (const syntax::Diagnostic &d : scratch.errors())
         diags.error(d.loc, d.message);
@@ -25048,6 +25774,15 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
       }
       if (!rt || !rt.getName().starts_with("box_")) continue;
       std::string t = name.drop_front(open).drop_back(1).str();
+      // `view e` boxes views of any type, an adaptor's instance among
+      // them, written back as source (ADR 0105, views as boxes).
+      if (rt.getName().starts_with("box_view_")) {
+        auto &ts = widened[rt.getName().drop_front(4).str()];
+        std::string text = instanceSource(t);
+        if (!llvm::is_contained(ts, text))
+          ts.push_back(text);
+        continue;
+      }
       if (t.find_first_of("<>, ") != std::string::npos) {
         diags.error(programIn.loc,
                     "a box over a concept holds named types for now, and '" +
@@ -25061,6 +25796,9 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
     }
   }
   std::map<std::string, std::vector<std::string>> byConcept;
+  for (const auto &[key, ts] : widened)
+    if (llvm::StringRef(key).starts_with("view_"))
+      byConcept[key] = ts;
   for (const syntax::NodePtr &item : programIn.kids)
     if (syntax::isConceptItem(*item)) {
       std::string m;
@@ -25070,7 +25808,7 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
     }
   syntax::NodePtr second = syntax::clone(programIn);
   int words = targetModelFor(options.triple) == "arm64_macos" ? 16 : 8;
-  expandErasedBoxes(*second, options.source, diags, &byConcept, words);
+  expandErasedBoxes(*second, options.source, diags, &byConcept, words, &facts);
   if (diags.hasErrors()) return nullptr;
   return generateWithTypeTheories(*second, filename, ctx, diags, options);
 }
@@ -25094,7 +25832,8 @@ generateOnce(const syntax::Node &program, std::string_view filename,
   std::map<std::string, std::string> targetOf;
   if (usesTargetTheory(erased ? *erased : program)) {
     targeted = syntax::clone(erased ? *erased : program);
-    if (!addTargetTheory(*targeted, options.triple, diags, &targetOf))
+    if (!addTargetTheory(*targeted, options.triple, diags, &targetOf,
+                         options.targetValues))
       return nullptr;
   }
   // And one that names `Memory` gets RC11 (ADR 0052, section 4).

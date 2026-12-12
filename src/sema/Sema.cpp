@@ -2174,12 +2174,25 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
            inner->kids[1]->kind == NodeKind::Annot)
       inner = inner->kids[1].get();
     const Node &written = *inner->kids[1];
-    bool view = written.kind == NodeKind::TypeName && written.text == "view" &&
-                written.kids.empty() && !types.named("view") &&
+    // `view e` names the entries' type too (ADR 0105, views as boxes):
+    // within a module it is still the view the body builds.
+    const Node *entry = nullptr;
+    const Node *head = &written;
+    if (written.kind == NodeKind::TypeApp && written.kids.size() == 2) {
+      head = written.kids[0].get();
+      entry = written.kids[1].get();
+    }
+    bool view = head->kind == NodeKind::TypeName && head->text == "view" &&
+                head->kids.empty() && !types.named("view") &&
                 !types.generic("view");
     if (view) {
       sig.result = mlir::Type();
       sig.viewResult = true;
+      if (entry) {
+        sig.viewEntry = types.resolve(*entry);
+        if (!sig.viewEntry)
+          ok = false;
+      }
     } else {
       sig.result = types.resolveAnnot(*ret.kids[0]);
     }
