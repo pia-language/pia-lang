@@ -619,6 +619,31 @@ interface Walks = sig
     requires c < len keys ==> less keys.[c] hi = false
     requires forall (a : k) (b : k) (y : v). Pia.Mem.Map.equiv a b ==> p { key = a; value = y } = p { key = b; value = y }
     ensures forall (z : k) (y : v). Pia.Mem.BtreeInsert.maps keys vals cnt llive z y && less z lo = false && less z hi ==> p { key = z; value = y } = want
+  (** y lies past x: above it when past, else not below it. *)
+  let spec beyond : (k : type where Pia.Core.Order.Ord k) -> (x : k) -> (past : bool) -> (y : k) -> bool
+  (** The slot of the least live key of the first n slots that lies beyond x, or len keys when there is none: where a walk from x goes next, in key order. *)
+  let spec least_in : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (past : bool) -> (n : usize) -> usize
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    ensures result = len keys || result < n
+    decreases n
+  (** least_in gives a live slot whose key lies beyond x, or the end. *)
+  let lemma least_ok : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (past : bool) -> (n : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    ensures least_in keys cnt llive x past n < len keys ==> llive.[least_in keys cnt llive x past n / 8] && least_in keys cnt llive x past n % 8 < cnt.[least_in keys cnt llive x past n / 8] && beyond x past keys.[least_in keys cnt llive x past n]
+    decreases n
+  (** No live key of the first n slots beyond x is below least_in's. *)
+  let lemma least_min : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (past : bool) -> (n : usize) -> (t : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+    requires t < n && llive.[t / 8] && t % 8 < cnt.[t / 8] && beyond x past keys.[t]
+    ensures least_in keys cnt llive x past n < len keys && less keys.[t] keys.[least_in keys cnt llive x past n] = false
+    decreases n
+  (** A slot c that is live, beyond x and not above any live key beyond x, and whose key no other live slot holds, is least_in's; with no live key beyond x, the end is. What ties a walk's steps to least_in. *)
+  let lemma least_is : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (past : bool) -> (c : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+    requires c < len keys ==> llive.[c / 8] && c % 8 < cnt.[c / 8] && beyond x past keys.[c]
+    requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && beyond x past keys.[t] ==> c < len keys && less keys.[t] keys.[c] = false
+    requires c < len keys ==> (forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false)
+    ensures least_in keys cnt llive x past (len keys) = c
 end
 
 (* a < b <= c gives a < c, in a strict weak order. *)
@@ -1865,3 +1890,57 @@ let lemma checked_all (k : type where Pia.Core.Order.Ord k) (v : type) (keys : [
   ensures forall (z : k) (y : v). Pia.Mem.BtreeInsert.maps keys vals cnt llive z y && less z lo = false && less z hi ==> p { key = z; value = y } = want
   with Pia.Mem.BtreeInsert.maps
 = ()
+
+
+(* y lies past x: above it when past, else not below it. A function, not
+   an `if` in each goal, so a step's two kinds share one walk spec. *)
+let spec beyond (k : type where Pia.Core.Order.Ord k) (x : k) (past : bool) (y : k) : bool
+= if past then less x y else less y x = false
+
+(* The slot of the least live key of the first n slots that lies beyond
+   x, or len keys when there is none: where a walk from x goes next, in
+   key order. A key order spec of the walk, where slot order is not. *)
+let spec least_in (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (x : k) (past : bool) (n : usize) : usize
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  ensures result = len keys || result < n
+  decreases n
+= if n = 0 then len keys
+  else (if llive.[(n - 1) / 8] && (n - 1) % 8 < cnt.[(n - 1) / 8] && beyond x past keys.[n - 1]
+           && (least_in keys cnt llive x past (n - 1) >= len keys || less keys.[n - 1] keys.[least_in keys cnt llive x past (n - 1)])
+        then n - 1 else least_in keys cnt llive x past (n - 1))
+
+(* least_in gives a live slot whose key lies beyond x, or the end. *)
+let lemma least_ok (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (x : k) (past : bool) (n : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  ensures least_in keys cnt llive x past n < len keys ==> llive.[least_in keys cnt llive x past n / 8] && least_in keys cnt llive x past n % 8 < cnt.[least_in keys cnt llive x past n / 8] && beyond x past keys.[least_in keys cnt llive x past n]
+  decreases n
+= if n = 0 then ()
+  else (
+    least_ok keys cnt llive x past (n - 1);
+    let b = least_in keys cnt llive x past (n - 1) in
+    if llive.[(n - 1) / 8] && (n - 1) % 8 < cnt.[(n - 1) / 8] && beyond x past keys.[n - 1] && (b >= len keys || less keys.[n - 1] keys.[b])
+    then assert (least_in keys cnt llive x past n = n - 1)
+    else assert (least_in keys cnt llive x past n = b))
+
+(* No live key of the first n slots beyond x is below least_in's. One
+   slot at a time, so no goal quantifies over the recursion. *)
+let lemma least_min (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (x : k) (past : bool) (n : usize) (t : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && n <= len keys
+  requires t < n && llive.[t / 8] && t % 8 < cnt.[t / 8] && beyond x past keys.[t]
+  ensures least_in keys cnt llive x past n < len keys && less keys.[t] keys.[least_in keys cnt llive x past n] = false
+  decreases n
+= if t + 1 = n then assert (less keys.[t] keys.[t] = false)
+  else least_min keys cnt llive x past (n - 1) t
+
+(* A slot c that is live, beyond x and not above any live key beyond x,
+   and whose key no other live slot holds, is least_in's: the two are
+   each not above the other, so equivalent, so the same slot. With no
+   live key beyond x, the end is. *)
+let lemma least_is (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (x : k) (past : bool) (c : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt && c <= len keys
+  requires c < len keys ==> llive.[c / 8] && c % 8 < cnt.[c / 8] && beyond x past keys.[c]
+  requires forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && beyond x past keys.[t] ==> c < len keys && less keys.[t] keys.[c] = false
+  requires c < len keys ==> (forall (t in 0 .. len keys). t = c || llive.[t / 8] = false || cnt.[t / 8] <= t % 8 || Pia.Mem.Map.equiv keys.[t] keys.[c] = false)
+  ensures least_in keys cnt llive x past (len keys) = c
+= least_ok keys cnt llive x past (len keys);
+  if c < len keys then least_min keys cnt llive x past (len keys) c else ()

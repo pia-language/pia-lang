@@ -30,6 +30,7 @@ micro_benchmark(
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Sys:posix",
+        "//lib/Pia:exec",
     ],
     rust = "btree_calls.rs",
 )

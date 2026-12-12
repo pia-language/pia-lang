@@ -883,6 +883,7 @@ pia_library(
         ":slab",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia:exec",
         "//lib/Pia/Sys:pages",
     ],
 )
