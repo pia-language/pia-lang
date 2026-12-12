@@ -7671,6 +7671,14 @@ class Gen {
         c->add(syntax::makeNode(NodeKind::IntLit, ab.loc, std::to_string(op)));
         return genApply(*keep(std::move(c)), expected);
       }
+    // `m.[lo .. hi] |> filter p |> count`, and `every q` or `any q` in
+    // place of `count`, consume a pipeline over a key range where it is
+    // written (ADR 0105, section 5, amended 2026-12-11): the stages fold
+    // into one predicate on the range's entries, and the call is the
+    // container module's `count_where m lo hi p`, `every m lo hi p` or
+    // `any m lo hi p`, each proved once in the library.
+    if (std::optional<R> r = genRangeConsumer(n, expected))
+      return *r;
     // `splice m.[lo .. hi] d ?` and `m.[lo .. hi] ~> d`, which the prelude
     // spells `move m.[lo .. hi] d`, move a key range of m into d: they
     // call `splice m lo hi d` and `move m lo hi d` (ADR 0105, section 3).
@@ -19105,6 +19113,128 @@ class Gen {
     c->add(syntax::clone(f));
     c->add(syntax::makeNode(NodeKind::Name, at, x));
     return c;
+  }
+
+  // A consumer of a pipeline over a key range: `count v`, `every q v` or
+  // `any q v`, as written or as `v |> count`. Nothing, with no error, when
+  // n is not one, so the call is resolved as any other.
+  std::optional<R> genRangeConsumer(const Node &n, Type expected) {
+    if (n.kind != NodeKind::Apply)
+      return std::nullopt;
+    const Node *head = nullptr, *q = nullptr, *v = nullptr;
+    if (n.kids.size() == 2) {
+      if (n.kids[0]->kind == NodeKind::Apply && n.kids[0]->kids.size() == 2) {
+        head = n.kids[0]->kids[0].get();
+        q = n.kids[0]->kids[1].get();
+      } else {
+        head = n.kids[0].get();
+      }
+      v = n.kids[1].get();
+    } else if (n.kids.size() == 3) {
+      head = n.kids[0].get();
+      q = n.kids[1].get();
+      v = n.kids[2].get();
+    } else {
+      return std::nullopt;
+    }
+    if (head->kind != NodeKind::Name || !head->flags.empty())
+      return std::nullopt;
+    llvm::StringRef what = head->text;
+    bool isCount = what == "count" && !q;
+    bool isEvery = what == "every" && q;
+    bool isAny = what == "any" && q;
+    if (!isCount && !isEvery && !isAny)
+      return std::nullopt;
+    std::vector<Stage> stages;
+    for (;;) {
+      const Node *next = nullptr;
+      std::optional<Stage> st = stageOf(*v, next);
+      if (!st)
+        break;
+      stages.push_back(*st);
+      v = next;
+    }
+    std::reverse(stages.begin(), stages.end());
+    if (v->kind != NodeKind::Index || v->kids.size() != 2 ||
+        v->kids[1]->kind != NodeKind::Range ||
+        v->kids[0]->kind != NodeKind::Name || !v->kids[0]->flags.empty())
+      return std::nullopt;
+    const Node &range = *v->kids[1];
+    const Node &m = *v->kids[0];
+    BindingPtr mb = lookup(m.text);
+    auto rt = mb ? mlir::dyn_cast<RecordType>(mb->type) : RecordType();
+    if (!rt)
+      return std::nullopt;
+    std::string from = moduleOf(rt);
+    std::string fname =
+        isCount ? (stages.empty() ? "count" : "count_where") : what.str();
+    std::string callee = from.empty() ? fname : from + "." + fname;
+    // count_where, every and any take a function, so they are found
+    // among the higher-order functions.
+    if (overloadSet(callee).empty() && findHof(callee) == hofs_.end())
+      return std::nullopt;
+    if (range.kids.size() != 2 || range.kids[0]->kind == NodeKind::None ||
+        range.kids[1]->kind == NodeKind::None)
+      return R(fail(range, "counting or testing a key range takes both "
+                           "bounds, 'm.[lo .. hi]', for now"));
+    for (const Stage &st : stages)
+      if (st.fn->kind == NodeKind::Lambda)
+        for (const syntax::NodePtr &k : st.fn->kids)
+          if (k->kind == NodeKind::Contracts && k != st.fn->kids.back())
+            return R(fail(*k, "a lambda in a pipeline is inlined, where its "
+                              "requires and ensures would be checked by "
+                              "nothing; name a function with them"));
+    syntax::SourceLoc at = n.loc;
+    syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+    c->add(syntax::makeNode(NodeKind::Name, at, callee));
+    c->add(syntax::clone(m));
+    c->add(syntax::clone(*range.kids[0]));
+    c->add(syntax::clone(*range.kids[1]));
+    if (!stages.empty() || !isCount) {
+      // One predicate on the range's entries: each filter guards the
+      // rest, each map binds the next stage's input, and the last is q
+      // (or true, to count). A rejected entry is false, or true for
+      // `every`, which asks nothing of it.
+      std::string x = "#pick" + std::to_string(walkCount_++);
+      std::function<syntax::NodePtr(size_t, const std::string &)> through =
+          [&](size_t i, const std::string &y) -> syntax::NodePtr {
+        if (i == stages.size()) {
+          if (isCount)
+            return syntax::makeNode(NodeKind::BoolLit, at, "true");
+          return applyStage(*q, y, at);
+        }
+        const Stage &st = stages[i];
+        if (st.keep) {
+          syntax::NodePtr cond = syntax::makeNode(NodeKind::If, at);
+          cond->add(applyStage(*st.fn, y, at));
+          cond->add(through(i + 1, y));
+          cond->add(syntax::makeNode(NodeKind::BoolLit, at,
+                                     isEvery ? "true" : "false"));
+          return cond;
+        }
+        std::string z = x + "m" + std::to_string(i);
+        syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, z);
+        madeLets_.insert(let.get());
+        let->add(syntax::makeNode(NodeKind::Params, at));
+        let->add(syntax::makeNode(NodeKind::None, at));
+        let->add(syntax::makeNode(NodeKind::Contracts, at));
+        let->add(applyStage(*st.fn, y, at));
+        let->add(through(i + 1, z));
+        return let;
+      };
+      if (stages.empty()) {
+        c->add(syntax::clone(*q));
+      } else {
+        syntax::NodePtr lam = syntax::makeNode(NodeKind::Lambda, at);
+        syntax::NodePtr param = syntax::makeNode(NodeKind::LParam, at);
+        param->add(syntax::makeNode(NodeKind::PVar, at, x));
+        param->add(syntax::makeNode(NodeKind::None, at));
+        lam->add(std::move(param));
+        lam->add(through(0, x));
+        c->add(std::move(lam));
+      }
+    }
+    return R(genApply(*keep(std::move(c)), expected));
   }
 
   R genWalk(const Node &n) {

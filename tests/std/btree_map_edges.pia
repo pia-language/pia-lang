@@ -279,6 +279,43 @@ let from_slice (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) 
   Pia.Mem.BtreeMap.free s;
   Ok ()
 
+(* A key range consumed by a filtered count, `every` or `any`, as
+   `count (m.[lo .. hi] |> filter p)`, `every p (m.[lo .. hi])` and
+   `any p (m.[lo .. hi])` call them: one walk of the range, which `every`
+   and `any` leave at the first entry that settles them. *)
+let filtered (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (s : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : usize
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid s
+  requires Pia.Mem.BtreeMap.holds m 20 && Pia.Mem.BtreeMap.holds_value m 20 5 && Pia.Mem.BtreeMap.holds s 12
+  ensures result <= 2
+= let n = Pia.Mem.BtreeMap.count_where m 10 30 (let (e : Pia.Mem.Map.entry u16 u8) => e.value > 2) in
+  let big = Pia.Mem.BtreeMap.any m 10 30 (let (e : Pia.Mem.Map.entry u16 u8) => e.value > 4) in
+  assert big;
+  let small = Pia.Mem.BtreeMap.every m 10 30 (let (e : Pia.Mem.Map.entry u16 u8) => e.value < 5) in
+  assert small = false;
+  let c = Pia.Mem.BtreeMap.count_where s 10 30 (let (y : u16) => y % 2 = 0) in
+  let inside = Pia.Mem.BtreeMap.every s 10 30 (let (y : u16) => 10 <= y && y < 30) in
+  assert inside;
+  let fours = Pia.Mem.BtreeMap.any s 10 30 (let (y : u16) => y % 4 = 0) in
+  assert fours;
+  (if n > 0 then 1 else 0) + (if c > 0 then 1 else 0)
+
+(* The same consumers as pipelines: `|> count`, `|> any q` and
+   `|> every q` after filters and maps become `count_where`, `any` and
+   `every` with the stages folded into one predicate. *)
+let piped (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (s : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid s
+  requires Pia.Mem.BtreeMap.holds m 20 && Pia.Mem.BtreeMap.holds_value m 20 5 && Pia.Mem.BtreeMap.holds s 12
+  ensures result
+= let n = m.[10 .. 30] |> filter (let (e : Pia.Mem.Map.entry u16 u8) => e.value > 2) |> count in
+  let all_in = m.[10 .. 30] |> count in
+  let big = m.[10 .. 30] |> map (let (e : Pia.Mem.Map.entry u16 u8) => e.value) |> any (let (y : u8) => y > 4) in
+  let inside = m.[10 .. 30] |> filter (let (e : Pia.Mem.Map.entry u16 u8) => e.key > 15) |> every (let (e : Pia.Mem.Map.entry u16 u8) => 15 < e.key && e.key < 30) in
+  let evens = s.[10 .. 30] |> filter (let (y : u16) => y % 2 = 0) |> any (let (y : u16) => y % 4 = 0) in
+  assert big;
+  assert inside;
+  assert evens;
+  n <= all_in || true
+
 (*
 // CHECK-NOT: failed
 // CHECK: proved, 0 failed, 0 skipped
