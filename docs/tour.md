@@ -457,6 +457,29 @@ let two (m : [u8]) : u8 =
 
 A loan follows a value wherever it goes. A payload that `match` binds is lent from what its variant was, so `match find m x with Some w -> ...` keeps `m` lent while `w` is live, just as binding the option with `let` first does. A view of a buffer that a record holds from a region may be lent from the record itself, as `find (m : borrowed t r) : borrowed(m) mutable option [v]` is, so a call that may move the record's buffers ends it. An interface lists such a result, and a `@keeps` parameter, exactly as the definition does (`tests/verify/borrow_match_lease.pia`, `tests/irgen/borrow_match_errors.pia`, `tests/verify/borrow_interface.pia`). Matching a value the function only borrows binds its payload as a loan too, even a `@linear` one: an arm reads it and consumes nothing, since the caller still owns it, a view of it is lent from the matched value and may be returned, and moving it out is an error (`tests/verify/borrow_match_linear.pia`, `tests/irgen/borrow_match_linear_errors.pia`). A caller of a function that returns a view knows what its `ensures` says of each element, `result.[k]`, of the view it got (`tests/verify/call_slice_result.pia`).
 
+A record may hold a loan itself: a field marked `borrowed` holds a shared, read-only view of a value the record does not own, even a `@linear` one such as a B+ tree map. A literal `{ src = b; ... }` borrows `b` rather than moving it, so the record is lent from `b`, and a function that returns one says so with `borrowed(b)`. The field makes its record neither linear nor gives it a drop, so a view is copied and dropped freely, and a copy borrows from the same lender. `v.src` reads the lender's value: it may be read and passed to borrowed parameters, but moving it, assigning it, writing through it or passing it `inout` is an error. Within a function the field is the lender itself, so `v.src.n = b.n` needs no contract; through a call, the caller knows what the callee's `ensures` says, and since the lender cannot change while the view is used, that stays true ([ADR 0105](adr/0105-ranges-walks-and-set-operators.md), step 3; `tests/verify/loan_fields.pia`, `tests/irgen/loan_field_errors.pia`, `tests/modules/loan_fields.pia`):
+
+```ocaml
+let bag = type { n : usize; xs : [u8] } @linear
+let view = let (c : type) => type { src : borrowed c; lo : usize; hi : usize }
+
+let window (b : bag) (lo : usize) (hi : usize) : borrowed(b) view bag
+  ensures result.src.n = b.n && result.lo = lo && result.hi = hi
+= { src = b; lo = lo; hi = hi }
+
+let size (b : bag) : usize = b.n
+
+let through (b : bag) : usize
+  ensures result = b.n
+= let v = window b 0 1 in
+  let w = v in
+  size w.src
+```
+
+A key range, or a pipeline over one, may itself be such a view. Walked or counted where it is written, `for x in m.[lo .. hi] |> filter p` is one loop with no view value. Used as a value instead, bound by `let` and walked later, returned, passed to a function or stored in a record, it is a record of `Pia.Range` (import `Pia.Range.Views`) whose type names each layer: `m.[10 .. 30] |> filter p` is a `filter_view (range_view c k) f`, where `range_view` holds `m` by loan in `src`, with `lo` and `hi`, and `f` is the lambda's own closure type. So `m` cannot be written while the view is used. Where the view is walked, `for x in v`, or consumed, `v |> filter q |> count`, piac takes its type apart again into the pipeline over `v.src.[v.lo .. v.hi]` and builds the same loop as if it were written there, calling each closure directly, so it proves the same facts. A lambda stage's untyped parameter takes the entries' type, and one that reads a local lists it as a capture, `filter (let [lim] (y : u8) => y > lim)`, since the closure outlives the line. A function that returns a range view says what it borrows, `: borrowed(b) Pia.Range.range_view bag usize`, and one that takes a filtered view is generic over its predicate, `(f : type where Function f u8 bool) (v : Pia.Range.filter_view (Pia.Range.range_view bag usize) f)`, proved once through `Function` ([ADR 0105](adr/0105-ranges-walks-and-set-operators.md), section 5; `tests/verify/range_views.pia`, `tests/std/btree_range_view.pia`, `tests/irgen/range_view_errors.pia`).
+
+A filtered or mapped view's type names its lambdas' closure types, which have no name to write, so a function that returns one writes its result as `view`, with what it is lent from: `let hot (m : map16 r) : borrowed(m) view = m.[10 .. 30] |> filter (let (e) => e.value > 2)`. Its type is the one its body builds, found as a function-type result's is, so callers get every layer: `for e in hot m`, `let v = hot m in v |> count` and `hot m |> count` all expand to the inlined loop, and `hot`'s `ensures` may name `result.inner.lo` or `result.inner.hi`. A function generic over a view parameter's closure may return a view of it, `: borrowed(v) view`, and is then proved at each instance. Such a function cannot be exported, since an importer sees no body to take the type from; export one that walks or consumes the view, or returns a `range_view`, instead (`tests/verify/view_results.pia`, `tests/irgen/view_result_export_errors.pia`).
+
 ## Records
 
 Types are values in Pia, so a record type is bound with `let` like anything else. Records are values too: they can be built, passed, returned and copied.
@@ -653,7 +676,9 @@ let birthday (p : inout mutable person) : unit
   age <- age + 1
 ```
 
-A variant's payload can be bound `borrowed` as well: `match h.b with | Some (borrowed g) -> read g | None -> 0` reads a @linear payload in place, through a record the function only borrows, and leaves `h` whole. The matched value must be a named value or a field of one, every arm that binds a payload binds it `borrowed`, and `g` cannot be moved (`tests/verify/borrow_payload.pia`, `tests/irgen/borrow_payload_errors.pia`). An `inout` binder on a payload is not supported yet.
+A variant's payload can be bound `borrowed` as well: `match h.b with | Some (borrowed g) -> read g | None -> 0` reads a @linear payload in place, through a record the function only borrows, and leaves `h` whole. The matched value must be a named value or a field of one, every arm that binds a payload binds it `borrowed`, and `g` cannot be moved (`tests/verify/borrow_payload.pia`, `tests/irgen/borrow_payload_errors.pia`).
+
+An `inout` binder on a payload writes it in place: in `match o.g with | Some (inout g) -> put_at g l i x | None -> ()`, a field write or an element write through `g` is a write to `o.g`'s payload, and codegen copies nothing out or back. `o` must be a mutable local or an `inout mutable` parameter, and the matched value `o` or one field of it (bind a deeper record with `let { inout ...; _ }` first). The prover sees `o.g <- Some g` at `g`'s last use, so the tag is unchanged and the payload is `g`'s final value. Until then `o` is lent to `g`, so the arm can neither read `o` nor change its tag. A binder into a `@keeps` parameter is `@keeps` too, so the arm may write the payload's elements but not replace its buffers, and the function keeps its callers' loans (`tests/verify/inout_payload.pia`, `tests/irgen/inout_payload_errors.pia`, `tests/codegen/inout_payload.pia`).
 
 A parameter the function only borrows cannot have parts taken out of it. An `inout` parameter can, as long as the function assigns it whole again before every exit, as a container swaps in new buffers: take it apart, give the old parts back, and write `p <- { ... }` with the new ones. A ref needs a named value to refer to, so `borrowed` on a call's result is an error that says to bind it first.
 
@@ -672,6 +697,8 @@ let put (s : inout mutable [ticket]) (t : moved ticket) : unit
   ensures moved s.[0] = false
 = s.[0] <- t
 ```
+
+A generic function over `t` that says `moved xs.[i]` is proved once, as if `t` were `@linear`, and that proof serves every instance, as `refill` does in `tests/verify/generic_linear_slots.pia`. A generic that never says `moved` is proved as if its elements were copied, so a `@linear` instance of it is proved on its own, and so is an instance at an element that owns slices, which must also own nothing where it is stored.
 
 A parameter can be a pattern too, written `(pattern : type)`, and so can a function literal's. Its contracts name the pieces, as if each were a parameter of its own:
 
@@ -841,7 +868,7 @@ let four (b : block u8 4) : usize
 
 ### Concepts
 
-A concept says what a type must provide. It is a metaprogram that returns a signature: each requirement is a function a type must have, a law is a lemma every type must prove, and `include` brings in another concept. A constraint on a type parameter, `(t : type where Ord t)`, names one:
+A concept says what a type must provide. It is a metaprogram that returns a signature: each requirement is a function a type must have, a law is a lemma every type must prove, and `include` brings in another concept; to include several, put each in parentheses, `include (Same t)`, so its arguments end there (`tests/verify/concept_includes.pia`). A constraint on a type parameter, `(t : type where Ord t)`, names one:
 
 ```ocaml
 let meta Same (t : type) : concept = sig
@@ -869,7 +896,7 @@ let max (t : type where Ord t) (a : t) (b : t) : t =
 let biggest (a : u8) (b : u8) : u8 = max a b
 ```
 
-A type meets a concept when a function with each requirement's name and exact type is in scope, so `u8` meets `Ord` through the two functions above. In scope are this module's functions, the concept's module's, and those of the module that defines each record the concept is checked at, so an importer's `flat_hash_map` meets `Pia.Mem.Map`'s `Map` through `Pia.Mem.HashMap`'s functions, there and in every instance of a generic over it (`tests/std/hash_map_edges.pia`). Each law is then proved for `u8`, from those functions' contracts. A call with a type that does not meet a constraint is an error that says what is missing: `bool does not meet Ord: no function 'same : bool -> bool -> bool' (from 'include Same')`. A generic body may use only what its constraints promise, and that is checked where the generic is written: with `(t : type where Same t)`, a call `less a b` is an error that suggests constraining `t` by `Ord t`, even if no caller has used the generic yet. Every other name in a generic's body means what it meant in the generic's own module: an importer's instance of `Pia.Mem.Slab`'s `take` calls the module's lemma `kept`, even when the importer defines a `kept` of its own, and the body's locals may share names with the importer's functions (`tests/modules/own_names.pia`).
+A type meets a concept when a function with each requirement's name and exact type is in scope, so `u8` meets `Ord` through the two functions above. In scope are this module's functions, the concept's module's, and those of the module that defines each record the concept is checked at, so an importer's `flat_hash_map` meets `Pia.Mem.Map`'s `Map` through `Pia.Mem.HashMap`'s functions, there and in every instance of a generic over it (`tests/std/hash_map_edges.pia`). Each law is then proved for `u8`, from those functions' contracts. In a generic body each law is a fact, triggered by the calls in its `requires`, and by those in its `ensures` too when the `requires` leaves a parameter out (`tests/verify/law_conclusion_trigger.pia`). A call with a type that does not meet a constraint is an error that says what is missing: `bool does not meet Ord: no function 'same : bool -> bool -> bool' (from 'include Same')`. A generic body may use only what its constraints promise, and that is checked where the generic is written: with `(t : type where Same t)`, a call `less a b` is an error that suggests constraining `t` by `Ord t`, even if no caller has used the generic yet. Every other name in a generic's body means what it meant in the generic's own module: an importer's instance of `Pia.Mem.Slab`'s `take` calls the module's lemma `kept`, even when the importer defines a `kept` of its own, and the body's locals may share names with the importer's functions (`tests/modules/own_names.pia`).
 
 A generic body may also use a concept at a type it builds from its own type parameters, when that type's module gives the instance for every argument: `Pia.Mem.Vec.empty` takes `(t : type where Release t program)` and passes `Pia.Mem.Heap.global t` where a `Freeing` allocator is wanted, though nothing constrains `global t`. The record's module defines `take`, `give` and the rest for every `t`, so piac decides the instance from that module's generic functions, once, and still proves each law at the generic's parameters (`tests/modules/blanket_instances.pia`). A concept whose subject is a type parameter itself still needs a constraint.
 
@@ -894,7 +921,7 @@ let alike (t : type where Same t) (a : t) (b : t) : bool = same a b
 let red_alike (p : pixel) (q : pixel) : bool = alike p q
 ```
 
-A type that meets a concept directly uses its own functions. An adapter is used when the call names it, as in `alike<Same = by_red> p q`, or when it is the only way the type meets the concept, as here. Its laws are proved about its own functions. Two adapters for the same concept and type, with neither named, are an error that names both.
+A type that meets a concept directly uses its own functions, with the requirement's types and modifiers; for a type that is copied (nothing `@linear`, no drop, no slice), a `moved` parameter and a plain one are the same, so a map whose `insert` moves its keys still meets a concept that copies them at `u32` (`tests/verify/concept_moved_params.pia`). An adapter is used when the call names it, as in `alike<Same = by_red> p q`, or when it is the only way the type meets the concept, as here. Its laws are proved about its own functions. Two adapters for the same concept and type, with neither named, are an error that names both.
 
 Functions may share a name when their parameter types differ. They form an overload set, and each call picks the one that fits its arguments best: an exact type beats a conversion, and a function that is not generic beats a generic one. A generic overload whose type arguments do not meet its constraints drops out of the call, so it is only chosen for the types it can serve. Overloads with the same parameter types are told apart by their preconditions, and each call gets the most specific one whose precondition is proved where it is made. The choice is made at compile time, from proofs, and never adds a test at run time:
 

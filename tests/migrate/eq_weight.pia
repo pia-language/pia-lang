@@ -32,6 +32,14 @@ let twice (t : type where Pia.Core.Order.Eq t) (a : t) : bool = same a a
 
 let check (p : pixel) : bool = twice p
 
+(* A type over a region with its weight, both after the region parameter,
+   as Pia.Text.String's: it has its weight, so nothing is reported. *)
+let tagged = let (r : region) => type { n : u8 }
+
+let weight (r : region) (a : tagged r) : usize = 0
+
+let same (r : region) (a : tagged r) (b : tagged r) : bool = a.n = b.n
+
 (* Expected: pixel gets a weight; pair's same is reported.
 // CHECK: {{.*}}:23:1: [eq-weight] 'pixel' meets Eq, Hash or Release only with a 'weight'
 // CHECK: {{.*}}:27:1: [eq-weight] 'same' is an instance at 'pair t'

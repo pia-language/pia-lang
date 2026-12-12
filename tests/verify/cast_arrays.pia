@@ -1,0 +1,56 @@
+(* `cast b` and `size_of` take records with fixed-array fields (#1325),
+   such as a short string's 30 bytes beside its length: a buffer of them
+   keeps each element's array as one row, its length times its element's
+   bytes, and lays the rows after the fields with more alignment, so
+   `small` is 31 bytes and `text`, a variant of it, 1 + 31 + 8 = 40.
+   Every row starts zeroed. A buffer of leases whose slots hold records
+   with a slice, as a heap of strings lends, keeps each slot's slice field
+   as the address of its addresses, of its lengths, and its length, 24
+   bytes, so `lease word` is 24 + 16 + 4 = 44.
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let space = let (r : region) => type { maps : usize }
+
+let take (r : region) (s : borrowed inout mutable space r) (n : usize) : borrowed(r) out mutable [u8] @length(n)
+  ensures len result = n || len result = 0
+= extern "take"
+
+let small = type { bytes : [u8; 30]; len : int{0..30} }
+
+let text = type | Short of small | Long of u64
+
+let word = type { s : [u8]; k : u32 }
+
+let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear
+
+let sizes (x : u8) : bool
+  ensures result
+= size_of small = 31 && size_of text = 40 && size_of (lease word) = 44
+
+(* Short strings over bytes, one stored and read back. *)
+let shorts (r : region) (s : borrowed inout mutable space r) (n : int{1..1000}) : u64
+= let b : mutable = take s (n * 31) in
+  if len b = n * 31 then
+    (let d : mutable [small] = cast b in
+     if len d = n then
+       (let a : mutable [u8; 30] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 42] in
+        d.[n - 1] <- { bytes = a; len = 30 };
+        d.[n - 1].bytes.[29] + d.[n - 1].len)
+     else 0)
+  else 0
+
+(* Variants of them over bytes. *)
+let texts (r : region) (s : borrowed inout mutable space r) (n : int{1..1000}) : usize
+= let b : mutable = take s (n * 40) in
+  if len b = n * 40 then (let d : [text] = cast b in len d) else 0
+
+(* A directory of leases of words over bytes. *)
+let dirs (r : region) (s : borrowed inout mutable space r) (n : int{1..1000}) : usize
+= let b : mutable = take s (n * 44) in
+  if len b = n * 44 then (let d : [lease word] = cast b in len d) else 0
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)

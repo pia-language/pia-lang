@@ -33,8 +33,10 @@ using syntax::NodeKind;
 // The type an instance function is at, or "" when the item is not one.
 // `generic` says the signature has a type parameter.
 std::string instanceType(std::string_view sig, bool &generic) {
-  // Type parameters, `(t : type where ...)`, may come first.
-  static const std::string params = R"((?:\(\s*\w+\s*:\s*type[^()]*\)\s*)*)";
+  // Type and region parameters, `(t : type where ...)`, `(r : region)`,
+  // may come first.
+  static const std::string params =
+      R"((?:\(\s*\w+\s*:\s*(?:type|region)[^()]*\)\s*)*)";
   static const std::regex same(
       R"(^let\s+same\s*)" + params +
       R"(\(\s*\w+\s*:\s*([^()]+?)\s*\)\s*\(\s*\w+\s*:\s*\1\s*\)\s*:\s*bool)");
@@ -56,7 +58,7 @@ std::string instanceType(std::string_view sig, bool &generic) {
 // The type a `weight` is at, or "".
 std::string weightType(std::string_view sig) {
   static const std::regex weight(
-      R"(^let\s+(?:spec\s+)?weight\s*(?:\(\s*\w+\s*:\s*type[^()]*\)\s*)*\(\s*\w+\s*:\s*([^()]+?)\s*\)\s*:\s*usize)");
+      R"(^let\s+(?:spec\s+)?weight\s*(?:\(\s*\w+\s*:\s*(?:type|region)[^()]*\)\s*)*\(\s*\w+\s*:\s*([^()]+?)\s*\)\s*:\s*usize)");
   std::string text(sig);
   std::smatch m;
   if (std::regex_search(text, m, weight))

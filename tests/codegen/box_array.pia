@@ -1,0 +1,33 @@
+(* A local array of concept boxes in a module that widens nothing (#1372):
+   `pair` puts the two boxes it is given in `[box Shape; 2]`, two cache
+   lines on the stack, and sums their areas through them. With no `widen`
+   here the module has no descriptor, only Shape's empty control block,
+   whose drop entry is the no-op drop, which must still be defined.
+   tests/codegen/box_concept.pia runs a local array of boxes.
+// RUN: piac --emit=llvm --no-lint -O0 %s | FileCheck %s
+   The two rows, 16 words each on Apple silicon, where lit compiles:
+// CHECK-DAG: alloca { [16 x i64] }, i64 2
+// CHECK-DAG: define i32 @pair(
+// CHECK-DAG: define linkonce_odr void @"pia$box$nodrop"
+*)
+module BoxArray : Pair
+
+interface Pair @abi(c) = sig
+  let pair : (x : box Shape) -> (y : box Shape) -> u32
+    requires full x && full y
+end
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32 ensures result <= 10000
+end
+
+let total (xs : [box Shape]) : u32
+  requires len xs = 2
+  ensures result <= 20000
+  requires forall (i in 0 .. len xs). full xs.[i]
+= area xs.[0] + area xs.[1]
+
+let pair (x : box Shape) (y : box Shape) : u32
+= let xs : [box Shape; 2] = [x; y] in total xs

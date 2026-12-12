@@ -212,12 +212,20 @@ def Pia_RecordType : Pia_Type<"Record", "record"> {
   let parameters = (ins StringRefParameter<"the record's name">:$name,
                         ArrayRefParameter<"::mlir::StringAttr", "field names">:$fieldNames,
                         ArrayRefParameter<"::mlir::Type", "field types">:$fieldTypes,
-                        OptionalArrayRefParameter<"unsigned", "the positions of its spec fields (ADR 0058), in order">:$specFields);
+                        OptionalArrayRefParameter<"unsigned", "the positions of its spec fields (ADR 0058), in order">:$specFields,
+                        OptionalArrayRefParameter<"unsigned", "the positions of its fields that hold a loan, `src : borrowed c` (ADR 0105), in order">:$lentFields);
   let builders = [
     TypeBuilder<(ins "::llvm::StringRef":$name,
                      "::llvm::ArrayRef<::mlir::StringAttr>":$fieldNames,
                      "::llvm::ArrayRef<::mlir::Type>":$fieldTypes), [{
       return $_get($_ctxt, name, fieldNames, fieldTypes,
+                   ::llvm::ArrayRef<unsigned>{}, ::llvm::ArrayRef<unsigned>{});
+    }]>,
+    TypeBuilder<(ins "::llvm::StringRef":$name,
+                     "::llvm::ArrayRef<::mlir::StringAttr>":$fieldNames,
+                     "::llvm::ArrayRef<::mlir::Type>":$fieldTypes,
+                     "::llvm::ArrayRef<unsigned>":$specFields), [{
+      return $_get($_ctxt, name, fieldNames, fieldTypes, specFields,
                    ::llvm::ArrayRef<unsigned>{});
     }]>
   ];
@@ -230,6 +238,12 @@ def Pia_RecordType : Pia_Type<"Record", "record"> {
     /// writes, only specification reads, and codegen erases.
     bool isSpecField(unsigned i) const {
       return ::llvm::is_contained(getSpecFields(), i);
+    }
+    /// Whether field `i` holds a loan, `src : borrowed c` (ADR 0105): a
+    /// shared, read-only view of a value its record does not own, so it
+    /// makes the record neither linear nor give it a drop.
+    bool isLentField(unsigned i) const {
+      return ::llvm::is_contained(getLentFields(), i);
     }
   }];
 }

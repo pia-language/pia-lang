@@ -1292,7 +1292,10 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
     if (!type) return mlir::failure();
     Type elem = type.getElementType();
     auto fn = op->getParentOfType<mlir::func::FuncOp>();
-    if (!mlir::isa<mlir::IntegerType, mlir::IndexType, mlir::FloatType>(elem) ||
+    // A row of a local array of fixed arrays, such as `[box Shape; 2]`
+    // whose boxes are cache lines, is the row's C layout (#1372).
+    if (!mlir::isa<mlir::IntegerType, mlir::IndexType, mlir::FloatType,
+                   mlir::LLVM::LLVMStructType>(elem) ||
         !fn)
       return mlir::failure();
     Value storage;
@@ -1304,13 +1307,19 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
     // Zero is all bits clear for an integer and for a float (+0.0).
     // An array of indices is a lowered array of slices' addresses or
     // lengths (splitSliceBuffers): zero is an empty slice.
-    mlir::TypedAttr zeroAttr =
-        mlir::isa<mlir::FloatType>(elem)
-            ? mlir::TypedAttr(rw.getFloatAttr(elem, 0.0))
-        : mlir::isa<mlir::IndexType>(elem)
-            ? mlir::TypedAttr(rw.getIndexAttr(0))
-            : mlir::TypedAttr(rw.getIntegerAttr(elem, 0));
-    Value zero = make<mlir::arith::ConstantOp>(rw, loc, elem, zeroAttr);
+    // A row is zero in every word.
+    Value zero;
+    if (mlir::isa<mlir::LLVM::LLVMStructType>(elem)) {
+      zero = make<mlir::LLVM::ZeroOp>(rw, loc, elem);
+    } else {
+      mlir::TypedAttr zeroAttr =
+          mlir::isa<mlir::FloatType>(elem)
+              ? mlir::TypedAttr(rw.getFloatAttr(elem, 0.0))
+          : mlir::isa<mlir::IndexType>(elem)
+              ? mlir::TypedAttr(rw.getIndexAttr(0))
+              : mlir::TypedAttr(rw.getIntegerAttr(elem, 0));
+      zero = make<mlir::arith::ConstantOp>(rw, loc, elem, zeroAttr);
+    }
     Value lo = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
     Value hi = make<mlir::arith::ConstantIndexOp>(
         rw, loc, static_cast<int64_t>(op.getType().getLength()));
@@ -2219,7 +2228,14 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       // A buffer of slices' addresses and lengths are indices.
       Type et = type.getElementType();
       Value value;
-      if (auto st = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(et)) {
+      auto row = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(et);
+      if (row && fill.getInt() == 0 && !op->hasAttr("pia.fill_fields") &&
+          row.getBody().size() == 1 &&
+          mlir::isa<mlir::LLVM::LLVMArrayType>(row.getBody().front())) {
+        // A buffer of fixed arrays, a field of records cast from bytes
+        // (#1325): each row starts zeroed.
+        value = make<mlir::LLVM::ZeroOp>(rw, loc, row);
+      } else if (auto st = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(et)) {
         // A recursive variant's buffer (ADR 0047): IRGen sized each
         // element for this struct, so a struct of any other size would
         // hand out blocks too small for it.
@@ -3343,6 +3359,22 @@ void eraseContracts(mlir::ModuleOp module) {
       if (isStatement.count(p) || contractOnly.count(p)) return true;
     return false;
   };
+  // A spec parameter's argument is specification too (ADR 0058): the call
+  // drops it, so what computes it never runs, as with `h (old x)` passed
+  // for `spec w`. Left in code, a call of a code function there would keep
+  // the `old` it reads, which code cannot lower.
+  auto specOperand = [&](mlir::OpOperand &use) {
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(use.getOwner());
+    if (!call)
+      return false;
+    auto f = table->lookup<mlir::func::FuncOp>(call.getCallee());
+    unsigned at = use.getOperandNumber();
+    return f && at < f.getNumArguments() &&
+           f.getArgAttr(at, PiaDialect::getSpecStateAttrName());
+  };
+  auto specOnlyUse = [&](mlir::OpOperand &use) {
+    return specOperand(use) || insideOnly(use.getOwner());
+  };
   // Whether erasing `op` could lose an effect: a write, an allocation, or
   // a call that may write, which is one that takes a buffer (an `inout`
   // slice) or is inside a loop or branch being erased with it, unless it
@@ -3395,8 +3427,9 @@ void eraseContracts(mlir::ModuleOp module) {
       if (op->hasTrait<mlir::OpTrait::IsTerminator>()) return;
       if (mlir::isa<mlir::func::FuncOp>(op)) return;
       for (Value r : op->getResults())
-        for (mlir::Operation *user : r.getUsers())
-          if (!insideOnly(user)) return;
+        for (mlir::OpOperand &use : r.getUses())
+          if (!specOnlyUse(use))
+            return;
       if (writes(op)) return;
       contractOnly.insert(op);
       changed = true;
@@ -3410,6 +3443,15 @@ void eraseContracts(mlir::ModuleOp module) {
     return mlir::WalkResult::skip();
   });
   for (mlir::Operation *op : statements) op->erase();
+  // A spec argument whose computation goes stands erased until
+  // eraseSpecState drops it with the callee's spec parameter.
+  for (mlir::Operation *op : feeders)
+    for (Value r : op->getResults())
+      for (mlir::OpOperand &use : llvm::make_early_inc_range(r.getUses()))
+        if (specOperand(use)) {
+          OpBuilder b(use.getOwner());
+          use.set(make<ErasedOp>(b, use.getOwner()->getLoc(), r.getType()));
+        }
   // Users come after definitions, so the last goes first.
   for (mlir::Operation *op : llvm::reverse(feeders))
     if (op->use_empty()) op->erase();
@@ -3706,10 +3748,13 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
   for (auto g : module.getOps<mlir::LLVM::GlobalOp>())
     if (g->hasAttr("pia.box_thunks"))
       descriptors.push_back(g);
-  // The drop entry that does nothing, wherever a box is.
+  // The drop entry that does nothing, wherever a box is. The conversion
+  // has run, so a box is a descriptor or an empty control block naming it:
+  // a module that takes boxes but widens nothing has only the latter
+  // (#1372).
   bool boxes = !descriptors.empty();
-  module.walk([&](mlir::Operation *op) {
-    if (mlir::isa<BoxEmptyOp, BoxHoldsOp, BoxDropOp>(op))
+  module.walk([&](mlir::LLVM::AddressOfOp op) {
+    if (op.getGlobalName() == kBoxNoDrop)
       boxes = true;
   });
   // An LLVM function from the start, so that the empty control blocks,

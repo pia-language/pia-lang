@@ -1,0 +1,21 @@
+(* An importer of a record that holds a loan (ADR 0105, step 3) is held
+   to the loan the interface's `borrowed` field and `borrowed(b)` result
+   state: the bag cannot be consumed while its window is used later, and
+   the window's field cannot be moved out.
+// RUN: piac --emit=interface -o %t %S/Inputs/views.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Mem.Views.Views
+
+(* CHECK: loan_field_import_errors.pia:[[@LINE+5]]:31: error: 'b' is lent to 'w', so it cannot be moved to 'Mem.Views.close_bag' here; 'w' is used later, at [[@LINE+6]]:7
+*)
+let early (xs : [u8]) : usize
+= let b : Mem.Views.bag = { n = len xs; xs = xs } in
+  let w = Mem.Views.open_window b 0 0 in
+  let e = Mem.Views.close_bag b in
+  e + w.lo
+
+(* CHECK: loan_field_import_errors.pia:[[@LINE+3]]:62: error: 'w.src' holds a loan of a value its record does not own, so it cannot be moved to 'b' of 'Mem.Views.close_bag' (ADR 0105)
+*)
+let taken (b : Mem.Views.bag) : usize
+= let w = Mem.Views.open_window b 0 0 in Mem.Views.close_bag w.src

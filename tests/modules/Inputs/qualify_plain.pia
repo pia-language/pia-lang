@@ -1,10 +1,16 @@
 (* Exports names it imported unqualified, `{ box2, peek }`: its interface
-   artifact writes them through their module (#977). *)
+   artifact writes them through their module (#977), right after a
+   quantifier's dot too (#1327). *)
 module Demo.Qualify.Plain : Plains
 import Demo.Qualify.Box.Boxes { box2, peek }
 interface Plains = sig
   let spec get : (k : type) -> (b : box2 k) -> k
   let spec twice : (k : type) -> (b : box2 k) -> (k, k)
+  let all_peek : (k : type) -> (bs : [box2 k]) -> bool
 end
 let spec get (k : type) (b : box2 k) : k = b.x
 let spec twice (k : type) (b : box2 k) : (k, k) = (peek b, get b)
+(* A name right after a quantifier's dot is not a field (#1327). *)
+let all_peek (k : type) (bs : [box2 k]) : bool
+  ensures forall (i in 0 .. len bs). peek bs.[i] = peek bs.[i]
+= true

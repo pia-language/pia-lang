@@ -17,6 +17,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.SparseHash.SparseHashes
+import Pia.Math.Cost.Scan
 
 interface Run @abi(c) = sig
   (** 0 when every step worked, 1 when the heaps or map could not be made, 2 when the map lost a key, 3 when compact failed. *)

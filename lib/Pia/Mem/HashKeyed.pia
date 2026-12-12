@@ -1,0 +1,306 @@
+(* Pia.Mem.HashKeyed: searching and inserting into a dense hash map by a
+   borrowed form of its keys (ADR 0114, section 3).
+
+   `insert_by m w y ?` adds a key made from the borrowed w, with value y,
+   unless the map has a key matching w, and gives its slot and whether it
+   added one, as `insert` does. A key is made from w, in the map's byte
+   allocator (`Pia.Mem.Keyed.Make`), only on a miss: count-words copies a
+   word in once, the first time it sees it, and every later sight of it
+   is a search by the slice.
+
+   A module of its own over `Pia.Mem.HashMap`'s interface, so the maps'
+   importers need not import `Pia.Mem.Keyed`. *)
+module Pia.Mem.HashKeyed : ByKey
+
+import Pia.Core.Order.Ops
+import Pia.Core.Hash.Hash
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
+import Pia.Mem.Keyed.Keys
+import Pia.Mem.HashMap.HashMaps { run_step, run, run_start, tag, apart_held, bucket, chain, fill, fill_kept, flat_hash_map, full, held, kept, kept_moved, live, on, rebuild, slot_of, stored, stored_by, table, tagged, unique, valid }
+
+interface ByKey = sig
+  (** Some full slot holds a key that matches w. *)
+  let spec found_by : (k : type) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (ks : [k]) -> (tags : [u8]) -> (w : b) -> bool
+  (** The full slot at holds a key that matches w. *)
+  let spec at_by : (k : type) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (ks : [k]) -> (tags : [u8]) -> (at : usize) -> (w : b) -> bool
+  (** A full slot whose key matches w: w is found. *)
+  let lemma found_at : (k : type) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (ks : [k]) -> (tags : [u8]) -> (j : usize) -> (w : b) -> unit
+  (** No full slot's key matches w: w is not found. *)
+  let lemma found_none : (k : type) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (ks : [k]) -> (tags : [u8]) -> (w : b) -> unit
+  (** A table whose keys were all stored in ks0's finds w only if ks0 did. *)
+  let lemma found_kept : (k : type) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (ks0 : [k]) -> (tags0 : [u8]) -> (ks : [k]) -> (tags : [u8]) -> (w : b) -> unit
+  (** A key matching w, where no key matches w, is the same as none of them. *)
+  let lemma apart_by : (k : type) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (ks : [k]) -> (tags : [u8]) -> (x : k) -> (w : b) -> unit
+  (** A search by w that met only other keys up to an empty slot missed nothing. *)
+  let lemma miss_by : (k : type) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (w : b) -> (p : usize) -> unit
+  (** The first slot on from w's bucket, round the end, that is empty or holds a key matching w. *)
+  let walk_by : (k : type) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (w : b) -> (bk : usize) -> (t : u8) -> usize
+  (** The slot of the key matching w, or the first empty slot on from w's bucket when no key matches it. *)
+  let probe_by : (k : type) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (ks : [k]) -> (tags : [u8]) -> (m : usize) -> (w : b) -> usize
+  (** An entry made with a fresh block of g added, g keeping every block g0 had: still kept and apart. *)
+  let lemma kept_made : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (ks0 : [k]) -> (vs0 : [v]) -> (tags0 : [u8]) -> (ks : [k]) -> (vs : [v]) -> (tags : [u8]) -> (g0 : ga) -> (g : ga) -> (gi : u32) -> (x : k) -> (y : v) -> unit
+  (** fill_kept, for a key made in g: it holds nothing or a block g0 did not have live. *)
+  let fill_made : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [v]) -> (tags : borrowed inout mutable [u8]) -> (m : usize) -> (p : usize) -> (x : k) -> (y : v) -> (g : borrowed ga) -> (spec g0 : ga) -> (gi : u32) -> unit
+  (** Makes a key from w in the map's byte allocator and places it with value y at the empty slot q where w's search ended. *)
+  let place_made : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r && Pia.Mem.Keyed.Make ga k b r) -> (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> (y : v) -> (q : usize) -> result unit Pia.Mem.Alloc.oom
+  (** The empty slot where w's key goes, the map grown once, to twice its buckets, at three quarters' load. *)
+  let room_by : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> result usize Pia.Mem.Alloc.oom
+  (** Adds a key made from the borrowed w, with value y, unless the map has a key matching w, and gives its slot and whether it added one: `let e, inserted = insert_by m w y ?`. The key is copied into the map's byte allocator only on a miss. *)
+  let insert_by : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r && Pia.Mem.Keyed.Make ga k b r) -> (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
+end
+
+(* Search and insert by a borrowed key (ADR 0114, section 3): a map of
+   keys k is searched by a borrowed w : b through `Pia.Mem.Keyed.Keyed`,
+   and a key is made from w, in the map's byte allocator, only on a miss
+   (`Pia.Mem.Keyed.Make`). The laws of Keyed tie the search to the keys:
+   a key that matches w hashes as w does, so the probe stops at w's run,
+   and the keys matching w are those `same` as any one of them, so what
+   the probe finds is said of the keys, `stored`. *)
+
+(* Some full slot holds a key that matches w. *)
+let spec found_by (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (ks : [k]) (tags : [u8]) (w : b) : bool @opaque
+  requires len tags = len ks
+= exists (i in 0 .. len ks). tags.[i] <> 0 && matches ks.[i] w
+
+(* The full slot at holds a key that matches w. *)
+let spec at_by (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (ks : [k]) (tags : [u8]) (at : usize) (w : b) : bool =
+  if at < len ks && at < len tags then tags.[at] <> 0 && matches ks.[at] w else false
+
+(* A full slot whose key matches w: w is found. *)
+let lemma found_at (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (ks : [k]) (tags : [u8]) (j : usize) (w : b) : unit
+  requires len tags = len ks && j < len ks && tags.[j] <> 0 && matches ks.[j] w
+  ensures found_by ks tags w
+  with found_by
+= ()
+
+(* No full slot's key matches w: w is not found. *)
+let lemma found_none (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (ks : [k]) (tags : [u8]) (w : b) : unit
+  requires len tags = len ks
+  requires forall (j in 0 .. len ks). tags.[j] = 0 || matches ks.[j] w = false
+  ensures found_by ks tags w = false
+  with found_by
+= ()
+
+(* A table whose keys were all stored in ks0's finds w only if ks0 did:
+   a key matching w is `same` as the stored one, which then matches w
+   (the law `matched`). *)
+let lemma found_kept (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (ks0 : [k]) (tags0 : [u8]) (ks : [k]) (tags : [u8]) (w : b) : unit
+  requires len tags0 = len ks0 && len tags = len ks
+  requires forall (z : k). stored ks tags z ==> stored ks0 tags0 z
+  ensures found_by ks tags w ==> found_by ks0 tags0 w
+  with found_by, stored
+= if found_by ks0 tags0 w then ()
+  else
+    for j in 0 .. len ks
+      invariant forall (i in 0 .. j). tags.[i] = 0 || matches ks.[i] w = false
+    do
+      (if tags.[j] <> 0 then
+         (stored_by ks tags j;
+          assert (stored ks0 tags0 ks.[j]))
+       else ())
+    done
+
+(* A key x matching w, in a table where no key matches w, is the same as
+   no key there (the law `matched`). *)
+let lemma apart_by (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (ks : [k]) (tags : [u8]) (x : k) (w : b) : unit
+  requires len tags = len ks && matches x w
+  requires forall (j in 0 .. len ks). tags.[j] = 0 || matches ks.[j] w = false
+  ensures forall (j in 0 .. len ks). tags.[j] = 0 || same ks.[j] x = false
+= for j in 0 .. len ks
+    invariant forall (i in 0 .. j). tags.[i] = 0 || same ks.[i] x = false
+  do
+    (if tags.[j] <> 0 then
+       (assert (same x ks.[j] = matches ks.[j] w);
+        assert (same ks.[j] x = same x ks.[j]))
+     else ())
+  done
+
+(* miss, by w: a search that met only other keys on the run from w's
+   bucket to an empty slot missed nothing. *)
+let lemma miss_by (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (ks : [k]) (tags : [u8]) (m : usize) (w : b) (p : usize) : unit
+  requires table ks tags m && p < len ks && tags.[p] = 0
+  requires forall (j in 0 .. len ks). on (bucket (hash_by w) m) p j ==> tags.[j] <> 0 && matches ks.[j] w = false
+  ensures forall (j in 0 .. len ks). tags.[j] = 0 || matches ks.[j] w = false
+= for j in 0 .. len ks
+    invariant forall (i in 0 .. j). tags.[i] = 0 || matches ks.[i] w = false
+  do
+    (if tags.[j] <> 0 && matches ks.[j] w then
+       (tagged ks tags m j;
+        assert (hash ks.[j] = hash_by w);
+        if on (bucket (hash_by w) m) p j then () else (chain ks tags m j p; assert false))
+     else ())
+  done
+
+(* walk, by w: the first slot on from w's bucket bk, round the end, that
+   is empty or holds a key matching w. A slot whose tag is not w's holds
+   a key that cannot match it, so only a key with w's tag is compared. *)
+let walk_by (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (ks : [k]) (tags : [u8]) (m : usize) (w : b) (bk : usize) (t : u8) : usize
+  requires table ks tags m && bk = bucket (hash_by w) m && t = tag (hash_by w) && full tags (len ks) < len ks && len ks <= 4398046511104
+  ensures result < len ks
+  ensures tags.[result] <> 0 ==> matches ks.[result] w
+  ensures forall (j in 0 .. len ks). on bk result j ==> tags.[j] <> 0 && matches ks.[j] w = false
+= let n = len ks in
+  run_start tags bk;
+  let i : mutable usize = bk in
+  let c : mutable usize = 0 in
+  while tags.[i] <> 0 && (tags.[i] <> t || matches ks.[i] w = false)
+    invariant i < n && c <= full tags n && run tags bk i c
+    invariant forall (j in 0 .. n). on bk i j ==> tags.[j] <> 0 && matches ks.[j] w = false
+    decreases n - c
+  do
+    ((if tags.[i] <> t then (tagged ks tags m i; assert (hash ks.[i] <> hash_by w)) else ());
+     run_step tags bk i c;
+     c <- c + 1;
+     i <- if i + 1 = n then 0 else i + 1)
+  done;
+  i
+
+(* probe, by w: the slot of the key matching w, or the first empty slot
+   on from w's bucket when no key matches it. *)
+let probe_by (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (ks : [k]) (tags : [u8]) (m : usize) (w : b) : usize
+  requires table ks tags m && full tags (len ks) < len ks && len ks <= 4398046511104
+  ensures result < len ks
+  ensures tags.[result] <> 0 ==> matches ks.[result] w
+  ensures tags.[result] = 0 ==> forall (j in 0 .. len ks). tags.[j] = 0 || matches ks.[j] w = false
+  ensures forall (j in 0 .. len ks). on (bucket (hash_by w) m) result j ==> tags.[j] <> 0
+= let h = hash_by w in
+  let bk = slot_of h m in
+  let t0 : u64 = (h >> 57) + 128 in
+  let t : u8 = t0 in
+  let i = walk_by ks tags m w bk t in
+  (if tags.[i] = 0 then miss_by ks tags m w i else ());
+  i
+
+(* An entry made with a fresh block of g added, while g kept every block
+   g0 had live: the table is still kept and apart. The made key's block
+   was not live in g0, where every old entry's and the tags' block are. *)
+let lemma kept_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (ks0 : [k]) (vs0 : [v]) (tags0 : [u8]) (ks : [k]) (vs : [v]) (tags : [u8]) (g0 : ga) (g : ga) (gi : u32) (x : k) (y : v) : unit
+  requires len tags0 = len ks0 && len vs0 = len ks0 && len tags = len ks && len vs = len ks
+  requires kept<k, v> ks0 vs0 tags0 g0 gi && apart_held<k, v> ks0 vs0 tags0
+  requires holding y = false && owner g = owner g0 && Pia.Mem.Blocks.Blocks.live (blocks g0) gi
+  requires forall (d : u32). Pia.Mem.Blocks.Blocks.live (blocks g0) d ==> Pia.Mem.Blocks.Blocks.live (blocks g) d
+  requires holding x ==> holder x = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at x) && Pia.Mem.Blocks.Blocks.live (blocks g0) (held_at x) = false
+  requires forall (y2 : k) (w : v). live ks vs tags (len ks) y2 w ==> live ks0 vs0 tags0 (len ks0) y2 w || (y2 = x && w = y)
+  ensures kept<k, v> ks vs tags g gi && apart_held<k, v> ks vs tags
+  with kept, apart_held
+= ()
+
+(* fill_kept, for a key made from a borrowed form: x holds nothing or a
+   block of g that g0, the allocator before the key was made, did not
+   have live, and g has every block g0 had. *)
+let fill_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [v]) (tags : borrowed inout mutable [u8]) (m : usize) (p : usize) (x : k) (y : v) (g : borrowed ga) (spec g0 : ga) (gi : u32) : unit
+  requires table ks tags m && unique ks tags && len vs = len ks && len tags = len ks
+  requires p < len ks && tags.[p] = 0
+  requires forall (j in 0 .. len ks). on (bucket (hash x) m) p j ==> tags.[j] <> 0
+  requires forall (j in 0 .. len ks). tags.[j] = 0 || same ks.[j] x = false
+  requires kept<k, v> ks vs tags g0 gi && apart_held<k, v> ks vs tags && holding y = false
+  requires owner g = owner g0 && Pia.Mem.Blocks.Blocks.live (blocks g0) gi
+  requires forall (d : u32). Pia.Mem.Blocks.Blocks.live (blocks g0) d ==> Pia.Mem.Blocks.Blocks.live (blocks g) d
+  requires holding x ==> holder x = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at x) && Pia.Mem.Blocks.Blocks.live (blocks g0) (held_at x) = false
+  ensures len ks = old (len ks) && len vs = old (len vs) && len tags = old (len tags)
+  ensures table ks tags m && unique ks tags
+  ensures ks.[p] = x && vs.[p] = y && tags.[p] <> 0
+  ensures forall (z : k). stored ks tags z = (stored (old ks) (old tags) z || same x z)
+  ensures full tags (len tags) = full (old tags) (len tags) + 1
+  ensures kept<k, v> ks vs tags g gi && apart_held<k, v> ks vs tags
+= let h = hash x in
+  let t0 : u64 = (h >> 57) + 128 in
+  let tg : u8 = t0 in
+  fill ks vs tags m p x y tg;
+  kept_made<k, v> (old ks) (old vs) (old tags) ks vs tags g0 g gi x y
+
+(* Makes a key from w in the map's byte allocator and places it, with
+   value y, at the empty slot q that w's search ended at, under three
+   quarters' load. When the allocator has no room, the map is as it was. *)
+let place_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (b : type where Pia.Mem.Keyed.Keyed k b) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r && Pia.Mem.Keyed.Make ga k b r) (m : inout mutable flat_hash_map k v ka va ga r) (w : b) (y : v) (q : usize) : result unit Pia.Mem.Alloc.oom
+  requires valid m && holding y = false
+  requires q < len m.keys.slot && m.tags.slot.[q] = 0
+  requires forall (j in 0 .. len m.keys.slot). on (bucket (hash_by w) m.buckets) q j ==> m.tags.slot.[j] <> 0
+  requires forall (j in 0 .. len m.keys.slot). m.tags.slot.[j] = 0 || matches m.keys.slot.[j] w = false
+  requires (m.len + 1) * 4 <= m.buckets * 3
+  ensures valid m
+  ensures (match result with
+           | Ok -> m.len = old m.len + 1 && len m.keys.slot = old (len m.keys.slot) && m.tags.slot.[q] <> 0 && matches m.keys.slot.[q] w && m.vals.slot.[q] = y
+           | Err _ -> m.len = old m.len && m.keys.slot = old m.keys.slot && m.tags.slot = old m.tags.slot)
+  ensures (match result with
+           | Ok -> forall (z : k). stored m.keys.slot m.tags.slot z = (stored (old m.keys.slot) (old m.tags.slot) z || same m.keys.slot.[q] z)
+           | Err _ -> true)
+  ensures (match result with
+           | Ok -> forall (z : k). stored m.keys.slot m.tags.slot z = (stored (old m.keys.slot) (old m.tags.slot) z || matches z w)
+           | Err _ -> true)
+  with held
+= match make m.galloc w with
+  | Err e ->
+    (kept_moved<k, v> m.keys.slot m.vals.slot m.tags.slot m.keys.slot m.vals.slot m.tags.slot (old m.galloc) m.galloc m.tags.i m.tags.i;
+     Err e)
+  | Ok x ->
+    (apart_by m.keys.slot m.tags.slot x w;
+     let ks : mutable = m.keys.slot in
+     let vs : mutable = m.vals.slot in
+     let gs : mutable = m.tags.slot in
+     fill_made ks vs gs m.buckets q x y m.galloc (old m.galloc) m.tags.i;
+     m.len <- m.len + 1;
+     Ok ())
+
+(* room, by w, when the map is at three quarters' load: it grows to twice
+   its buckets, once, and gives the empty slot where w's key goes. *)
+let room_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (b : type where Pia.Mem.Keyed.Keyed k b) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable flat_hash_map k v ka va ga r) (w : b) : result usize Pia.Mem.Alloc.oom
+  requires valid m && found_by m.keys.slot m.tags.slot w = false
+  ensures valid m && m.len = old m.len
+  ensures forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
+  ensures (match result with
+           | Ok q -> q < len m.keys.slot && m.tags.slot.[q] = 0
+                     && (forall (j in 0 .. len m.keys.slot). on (bucket (hash_by w) m.buckets) q j ==> m.tags.slot.[j] <> 0)
+                     && (forall (j in 0 .. len m.keys.slot). m.tags.slot.[j] = 0 || matches m.keys.slot.[j] w = false)
+                     && (m.len + 1) * 4 <= m.buckets * 3
+           | Err _ -> true)
+= let grown : result unit Pia.Mem.Alloc.oom =
+    if (m.len + 1) * 4 <= m.buckets * 3 then Ok ()
+    else if m.buckets > 549755813888 then Err OutOfMemory
+    else rebuild m (2 * m.buckets) in
+  match grown with
+  | Err e -> Err e
+  | Ok ->
+    let q = probe_by m.keys.slot m.tags.slot m.buckets w in
+    (if m.tags.slot.[q] <> 0 then
+       (found_at m.keys.slot m.tags.slot q w;
+        found_kept (old m.keys.slot) (old m.tags.slot) m.keys.slot m.tags.slot w)
+     else ());
+    Ok q
+
+(* insert, by a borrowed form w of the key: adds a key made from w, with
+   value y, unless the map has a key matching w, and gives the key's slot
+   and whether it added one: `let e, inserted = insert_by m w y ?`. The
+   key is made, in the map's byte allocator, only on a miss, so a word
+   counted again is never copied. Every key stays, and a failed
+   allocation leaves the map's keys as they were. *)
+let insert_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (b : type where Pia.Mem.Keyed.Keyed k b) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r && Pia.Mem.Keyed.Make ga k b r) (m : inout mutable flat_hash_map k v ka va ga r) (w : b) (y : v) : result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
+  requires valid m && holding y = false
+  ensures valid m
+  ensures (match result with
+           | Ok (e, inserted) -> e.found && at_by m.keys.slot m.tags.slot e.at w && found_by m.keys.slot m.tags.slot w
+                     && inserted = (found_by (old m.keys.slot) (old m.tags.slot) w = false)
+                     && (forall (z : k). stored (old m.keys.slot) (old m.tags.slot) z ==> stored m.keys.slot m.tags.slot z)
+                     && (forall (z : k). stored m.keys.slot m.tags.slot z ==> stored (old m.keys.slot) (old m.tags.slot) z || matches z w)
+                     && (if inserted then m.len = old m.len + 1 && e.at < len m.vals.slot && m.vals.slot.[e.at] = y else m.len = old m.len)
+           | Err _ -> m.len = old m.len && (forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z))
+= let p = probe_by m.keys.slot m.tags.slot m.buckets w in
+  if m.tags.slot.[p] <> 0 then (found_at m.keys.slot m.tags.slot p w; Ok ({ at = p; found = true }, false))
+  else
+    (found_none m.keys.slot m.tags.slot w;
+     (* p is already w's empty slot unless the table must grow. *)
+     let got : result usize Pia.Mem.Alloc.oom = if (m.len + 1) * 4 <= m.buckets * 3 then Ok p else room_by m w in
+     let q = got? in
+     place_made m w y q?;
+     found_at m.keys.slot m.tags.slot q w;
+     Ok ({ at = q; found = true }, true))
+

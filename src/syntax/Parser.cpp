@@ -1003,7 +1003,12 @@ class Parser {
       SourceLoc start = loc();
       if (isConcept && at(K::Ident) && text() == "include") {
         take();
+        // `include (C a b)`: parentheses end the arguments, so another
+        // `include` can follow it; without them they run to the next `let`.
+        bool paren = accept(K::LParen);
         NodePtr t = type();
+        if (paren)
+          expect(K::RParen, "')' after the included concept");
         auto inc = makeNode(N::SigInclude, start);
         if (t->kind == N::TypeApp) {
           inc->text = t->kids[0]->text;

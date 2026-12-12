@@ -1,0 +1,73 @@
+(* Pia.Mem.Keyed (ADR 0114, section 3): a map of keys k is searched by a
+   borrowed b, and makes a key from one only on a miss. Pia.Text.string
+   meets both by [u8], so generic code over them, as a map's insert by a
+   borrowed key, takes a slice and copies it in once.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Capacity.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Keyed.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Text/String.pia
+// RUN: FileCheck --check-prefix=LIB %s < %S/../../lib/Pia/Mem/keyed.goals
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+
+(* The module's own goals.
+// LIB-NOT: failed
+// LIB: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+
+(* Every goal is proved, the laws of Keyed at string and [u8] among them.
+// CHECK-DAG: proved: the law 'hashed' of Pia.Mem.Keyed.Keyed<Pia.Text.String.string, [u8]> holds
+// CHECK-DAG: proved: the law 'matched' of Pia.Mem.Keyed.Keyed<Pia.Text.String.string, [u8]> holds
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Capacity.Capacities
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Posix.Posix
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Keyed.Keys
+import Pia.Text.String.Strings as S
+
+(* Generic code over Keyed, as a map searches by a borrowed form: a key
+   that matches w hashes as w does, which the law 'hashed' gives. *)
+let found (k : type) (b : type where Pia.Mem.Keyed.Keyed k b) (x : k) (w : b) : bool
+  ensures result ==> hash x = hash_by w
+= matches x w
+
+(* Generic code over Make, as a map copies a key in on a miss, then gives
+   it back as a map's erase does: nothing leaks. *)
+let made (r : region) (k : type) (b : type) (a : type where Pia.Mem.Keyed.Make a k b r) (m : inout mutable a) (w : b) : result bool Pia.Mem.Alloc.oom
+  requires ready m
+  ensures ready m
+  ensures (match result with | Ok f -> f | Err _ -> true)
+= match make m w with
+  | Err e -> Err e
+  | Ok x -> (
+    let f = matches x w in
+    (match release x with
+     | None -> ()
+     | Some l -> give m l);
+    Ok f)
+
+(* At string, by a slice, on the default heap's bytes. *)
+let roundtrip (r : region) (m : inout mutable Pia.Mem.Heap.typed u8 r) (w : [u8]) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready m
+= made<k = Pia.Text.String.string> m w

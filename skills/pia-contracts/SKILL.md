@@ -12,7 +12,7 @@ The verifier proves each function on its own, from its own contracts and the *co
 | `requires p` | precondition |
 | `ensures p` | postcondition; `result` is the returned value |
 | `old e` | in an `ensures`, `e` as it was on entry |
-| `moved s.[i]` | the element in slot `i` of a buffer of `@linear` elements (or ones with a drop) was moved out; a value read needs it false, a store needs it true |
+| `moved s.[i]` | the element in slot `i` of a buffer of `@linear` elements (or ones with a drop) was moved out; a value read needs it false, a store needs it true. A generic that says it is proved once for every instance |
 | `forall (i in lo..hi). p`, `exists (i in lo..hi). p` | bounded quantifiers |
 | `assert p`, `assume p` | proved here; assumed here without proof (avoid `assume`; it needs a `@trusted` file) |
 | `invariant p` | on a loop: holds on entry and after every iteration |

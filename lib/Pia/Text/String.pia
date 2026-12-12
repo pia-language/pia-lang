@@ -1,0 +1,358 @@
+(* Pia.Text.string: owned text (ADR 0114, section 1).
+   - A string is 32 bytes: up to 30 bytes inline, or a lease on a buffer
+     of `capacity_for n` bytes, whole cache lines, from the allocator of
+     whatever owns it (a map's byte heap, say). It is `@linear`, so one
+     that is neither freed nor moved into something that frees it is a
+     compile error, not a leak.
+   - It never grows by copying. Text that does not fit one buffer goes
+     into a concatenation tree (its own ADR).
+   - `view s` lends the bytes as a slice, with no copy, in either form.
+   - A container gives a string back through `Pia.Mem.Release`: `holding`,
+     `holder` and `held_at` name the block it holds, and `release` hands
+     its lease back.
+   - Strings compare and hash by content (`Eq`, `Hash`): `same` is `alike`,
+     byte for byte, and `hash` is FNV-1a over the bytes, the same function
+     `Pia.Core.Hash.bytes` computes, so two alike strings hash alike.
+   - Not yet: UTF-8 validity as an invariant, and `append` into a buffer's
+     spare room (#1141). *)
+module Pia.Text.String : Strings
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Capacity.Capacities
+
+interface Strings = sig
+  (** Up to 30 bytes, inline. *)
+  let small = type { bytes : [u8; 30]; len : int{0..30} }
+  (** Bytes in a buffer lent by an allocator: the first `n` of its slot. *)
+  let held = let (r : region) => type { bytes : Pia.Mem.Pool.lease u8 r; n : int{0..1099511627776} } where n <= len bytes.slot @linear
+  (** Owned text, inline when it fits. *)
+  let string = let (r : region) => type | Inline of small | Held of held r @linear
+  (** The most bytes a string holds inline. *)
+  let inline_max : usize
+    ensures result = 30
+  (** How many bytes s holds. *)
+  let spec size : (r : region) -> (s : string r) -> usize
+  (** The byte at i, for i below size s. *)
+  let spec at : (r : region) -> (s : string r) -> (i : usize) -> u8
+  (** Whether s holds a buffer, and whose block it is. *)
+  let spec holding : (r : region) -> (x : string r) -> bool
+  let spec holder : (r : region) -> (x : string r) -> int
+  let spec held_at : (r : region) -> (x : string r) -> u32
+  (** How many bytes s holds. *)
+  let length : (r : region) -> (s : string r) -> usize
+    ensures result = size s
+  (** The bytes, lent from s. *)
+  let view : (r : region) -> (s : string r) -> borrowed(s) [u8]
+    ensures len result = size s
+    ensures forall (i in 0 .. size s). result.[i] = at s i
+  (** Writes w into the front of dst, as copy does. *)
+  let fill : (dst : inout mutable [u8]) -> (w : [u8]) -> unit
+    requires len w <= len dst
+    ensures len dst = old (len dst)
+    ensures forall (i in 0 .. len w). dst.[i] = w.[i]
+  (** One step of FNV-1a, opaque to importers. *)
+  let spec mixed : (h : u64) -> (c : u8) -> u64
+  (** A string of the bytes of w: inline when they fit, else in a buffer of `capacity_for (len w)` bytes from m. *)
+  let copy : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u8 r) -> (m : inout mutable a) -> (w : [u8]) -> result (string r) Pia.Mem.Alloc.oom
+    requires ready m && len w <= 1099511627776
+    ensures ready m && owner m = old (owner m)
+    ensures (match result with
+             | Ok s -> size s = len w && (forall (i in 0 .. len w). at s i = w.[i])
+                       && (holding s = (len w > 30))
+                       && (holding s ==> holder s = owner m && Pia.Mem.Blocks.Blocks.live (old (blocks m)) (held_at s) = false
+                                         && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) (held_at s))
+                       && (holding s = false ==> blocks m = old (blocks m))
+             | Err _ -> len w > 30 && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))
+    ensures closing m <= old (closing m) + 1
+  (** Gives s's buffer back to m, the allocator it came from. *)
+  let free : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u8 r) -> (@keeps m : inout mutable a) -> (s : moved string r) -> unit
+    requires ready m
+    requires holding s ==> holder s = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) (held_at s)
+    ensures ready m && owner m = old (owner m)
+    ensures holding s ==> blocks m = Pia.Mem.Blocks.Blocks.give (old (blocks m)) (held_at s)
+    ensures holding s = false ==> blocks m = old (blocks m)
+  (** Whether a and b hold the same bytes. *)
+  let spec alike : (r : region) -> (a : string r) -> (b : string r) -> bool
+  (** FNV-1a of s's first n bytes. *)
+  let spec fnv_of : (r : region) -> (s : string r) -> (n : usize) -> u64
+  (** Eq, Hash and Release: each reads s's bytes once, with two calls. *)
+  let weight : (r : region) -> (s : string r) -> usize
+    ensures result = size s + 2
+  (** Eq: the same bytes. *)
+  let same : (r : region) -> (a : string r) -> (b : string r) -> bool
+    ensures result <==> alike a b
+    ensures result ==> fnv_of a (size a) = fnv_of b (size b)
+    costs calls <= weight b
+    costs iterations <= weight b
+  let lemma reflexive : (r : region) -> (a : string r) -> unit
+    ensures alike a a
+  let lemma symmetric : (r : region) -> (a : string r) -> (b : string r) -> unit
+    requires alike a b
+    ensures alike b a
+  let lemma transitive : (r : region) -> (a : string r) -> (b : string r) -> (c : string r) -> unit
+    requires alike a b && alike b c
+    ensures alike a c
+  (** Hash: FNV-1a of the bytes. *)
+  let hash : (r : region) -> (a : string r) -> u64
+    ensures result = fnv_of a (size a)
+    costs calls <= weight a
+    costs iterations <= weight a
+  let lemma agrees : (r : region) -> (a : string r) -> (b : string r) -> unit
+    requires alike a b
+    ensures fnv_of a (size a) = fnv_of b (size b)
+  (** Release: a held string hands back its buffer; an inline one holds none. *)
+  let release : (r : region) -> (x : moved string r) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+    ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
+    costs calls <= weight x
+    costs iterations <= weight x
+  (** Keyed string [u8]: a map of strings is searched by a borrowed slice. `names s w` says s holds the bytes of w, and `fnv_in w n` is FNV-1a of w's first n bytes. *)
+  let spec names : (r : region) -> (s : string r) -> (w : [u8]) -> bool
+  let spec fnv_in : (w : [u8]) -> (n : usize) -> u64
+  (** What searching by w costs: one read of its bytes, with two calls, saturating. *)
+  let reach : (w : [u8]) -> usize
+    ensures result = len w +| 2
+  (** Keyed: FNV-1a of w's bytes, as `hash` of a string holding them. *)
+  let hash_by : (w : [u8]) -> u64
+    ensures result = fnv_in w (len w)
+    costs calls <= reach w
+    costs iterations <= reach w
+  (** Keyed: whether x holds the bytes of w. *)
+  let matches : (r : region) -> (x : string r) -> (w : [u8]) -> bool
+    ensures result <==> names x w
+    ensures result ==> fnv_of x (size x) = fnv_in w (len w)
+    costs calls <= reach w
+    costs iterations <= reach w
+  let lemma hashed : (r : region) -> (x : string r) -> (w : [u8]) -> unit
+    requires names x w
+    ensures fnv_of x (size x) = fnv_in w (len w)
+  let lemma matched : (r : region) -> (x : string r) -> (z : string r) -> (w : [u8]) -> unit
+    requires names x w
+    ensures alike x z = names z w
+  (** Make: copies w into a key, inline when it fits, else into a fresh block of m; fails only when m has no room, or w is longer than a string holds (2^40 bytes). *)
+  let make : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u8 r) -> (m : inout mutable a) -> (w : [u8]) -> result (string r) Pia.Mem.Alloc.oom
+    requires ready m
+    ensures ready m && owner m = old (owner m)
+    ensures (match result with
+             | Ok x -> names x w
+                       && (holding x ==> holder x = owner m && Pia.Mem.Blocks.Blocks.live (old (blocks m)) (held_at x) = false
+                                         && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) (held_at x))
+                       && (holding x = false ==> blocks m = old (blocks m))
+             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+    ensures closing m <= old (closing m) + 1
+end
+
+let small = type { bytes : [u8; 30]; len : int{0..30} }
+let held = let (r : region) => type { bytes : Pia.Mem.Pool.lease u8 r; n : int{0..1099511627776} } where n <= len bytes.slot @linear
+let string = let (r : region) => type | Inline of small | Held of held r @linear
+
+let inline_max : usize = 30
+
+let spec size (r : region) (s : string r) : usize =
+  match s with
+  | Inline i -> i.len
+  | Held h -> h.n
+
+let spec at (r : region) (s : string r) (i : usize) : u8 =
+  match s with
+  | Inline v -> if i < 30 then v.bytes.[i] else 0
+  | Held h -> if i < len h.bytes.slot then h.bytes.slot.[i] else 0
+
+let spec holding (r : region) (x : string r) : bool =
+  match x with
+  | Inline _ -> false
+  | Held _ -> true
+
+let spec holder (r : region) (x : string r) : int =
+  match x with
+  | Inline _ -> 0
+  | Held h -> h.bytes.owner
+
+let spec held_at (r : region) (x : string r) : u32 =
+  match x with
+  | Inline _ -> 0
+  | Held h -> h.bytes.i
+
+let length (r : region) (s : string r) : usize @allow(duplicate_function, generic_candidate)
+= match s with
+  | Inline i -> i.len
+  | Held h -> h.n
+
+let view (r : region) (s : string r) : borrowed(s) [u8]
+= match s with
+  | Inline i -> i.bytes.[0 .. i.len]
+  | Held h -> h.bytes.slot.[0 .. h.n]
+
+(* dst.[0 .. len w] <- w, and nothing else of dst changes. *)
+let fill (dst : inout mutable [u8]) (w : [u8]) : unit
+= for i in 0 .. len w
+    invariant len dst = old (len dst)
+    invariant forall (j in 0 .. i). dst.[j] = w.[j]
+  do
+    dst.[i] <- w.[i]
+  done
+
+let copy (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout mutable a) (w : [u8]) : result (string r) Pia.Mem.Alloc.oom
+= if len w <= 30 then (
+    let b : mutable [u8; 30] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0] in
+    fill b w;
+    let n : int{0..30} = len w in
+    Ok (Inline { bytes = b; len = n }))
+  else (
+    match take m (Pia.Mem.Capacity.capacity_for (len w)) with
+    | Err e -> Err e
+    | Ok l -> (
+      let b : mutable Pia.Mem.Pool.lease u8 r = l in
+      fill b.slot w;
+      Ok (Held { bytes = b; n = len w })))
+
+let free (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (@keeps m : inout mutable a) (s : moved string r) : unit
+= match s with
+  | Inline _ -> ()
+  | Held h -> (match h with | { bytes; n = k } -> give m bytes)
+
+let spec alike (r : region) (a : string r) (b : string r) : bool =
+  size a = size b && (forall (i in 0 .. size a). at a i = at b i)
+
+(* One step of FNV-1a, as Pia.Core.Hash.fnv_step. Opaque, so hashes
+   compare as terms and the solver never multiplies. *)
+let spec mixed (h : u64) (c : u8) : u64 @overflow(wrap) @opaque = (h ^ c) * 1099511628211
+
+(* The step in code, with its cost. *)
+let step (h : u64) (c : u8) : u64 @overflow(wrap)
+  ensures result = mixed h c
+  costs calls <= 0
+  costs iterations <= 0
+  with mixed
+= (h ^ c) * 1099511628211
+
+(* Hashing one more byte is one more step. *)
+let lemma fnv_next (r : region) (s : string r) (n : usize) : unit
+  requires n < size s
+  ensures fnv_of s (n + 1) = mixed (fnv_of s n) (at s n)
+= ()
+
+let spec fnv_of (r : region) (s : string r) (n : usize) : u64
+  decreases n
+= if n = 0 then 14695981039346656037
+  else mixed (fnv_of s (n - 1)) (at s (n - 1))
+
+let lemma fnv_none (r : region) (s : string r) : unit
+  ensures fnv_of s 0 = 14695981039346656037
+= ()
+
+let weight (r : region) (s : string r) : usize
+= length s + 2
+
+let same (r : region) (a : string r) (b : string r) : bool
+= let x = view a in
+  let y = view b in
+  if len x <> len y then false
+  else (
+    let i : mutable usize = 0 in
+    while i < len y && x.[i] = y.[i]
+      invariant i <= len y
+      invariant forall (j in 0 .. i). at a j = at b j
+      invariant spent iterations <= i
+      invariant spent calls <= 2
+      decreases len y - i
+    do i <- i + 1 done;
+    if i = len y then (prefix_agrees a b (len y); true) else false)
+
+let lemma reflexive (r : region) (a : string r) : unit = ()
+let lemma symmetric (r : region) (a : string r) (b : string r) : unit = ()
+let lemma transitive (r : region) (a : string r) (b : string r) (c : string r) : unit = ()
+
+let hash (r : region) (a : string r) : u64
+= let x = view a in
+  let h : mutable u64 = 14695981039346656037 in
+  fnv_none a;
+  for i in 0 .. len x
+    invariant h = fnv_of a i
+    invariant spent iterations <= i
+    invariant spent calls <= i + 1
+  do
+    let c = x.[i] in
+    assert c = at a i;
+    fnv_next a i;
+    h <- step h c
+  done;
+  h
+
+(* Two strings with the same first n bytes hash those bytes alike. *)
+let lemma prefix_agrees (r : region) (a : string r) (b : string r) (n : usize) : unit
+  requires n <= size a && n <= size b
+  requires forall (i in 0 .. n). at a i = at b i
+  ensures fnv_of a n = fnv_of b n
+  decreases n
+= if n = 0 then ()
+  else (
+    prefix_agrees a b (n - 1);
+    fnv_next a (n - 1);
+    fnv_next b (n - 1))
+
+let lemma agrees (r : region) (a : string r) (b : string r) : unit
+= prefix_agrees a b (size a)
+
+let release (r : region) (x : moved string r) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
+= match x with
+  | Inline _ -> None
+  | Held h -> (match h with | { bytes; n = k } -> Some bytes)
+
+let spec names (r : region) (s : string r) (w : [u8]) : bool =
+  size s = len w && (forall (i in 0 .. len w). at s i = w.[i])
+
+let spec fnv_in (w : [u8]) (n : usize) : u64
+  decreases n
+= if n = 0 || n > len w then 14695981039346656037
+  else mixed (fnv_in w (n - 1)) w.[n - 1]
+
+let reach (w : [u8]) : usize
+= len w +| 2
+
+let hash_by (w : [u8]) : u64
+= let h : mutable u64 = 14695981039346656037 in
+  for i in 0 .. len w
+    invariant h = fnv_in w i
+    invariant spent iterations <= i
+    invariant spent calls <= i
+  do
+    h <- step h w.[i]
+  done;
+  h
+
+(* A string and a slice with the same first n bytes hash them alike. *)
+let lemma prefix_names (r : region) (s : string r) (w : [u8]) (n : usize) : unit
+  requires n <= size s && n <= len w
+  requires forall (i in 0 .. n). at s i = w.[i]
+  ensures fnv_of s n = fnv_in w n
+  decreases n
+= if n = 0 then ()
+  else (
+    prefix_names s w (n - 1);
+    fnv_next s (n - 1))
+
+let lemma hashed (r : region) (x : string r) (w : [u8]) : unit
+= prefix_names x w (len w)
+
+let lemma matched (r : region) (x : string r) (z : string r) (w : [u8]) : unit = ()
+
+let matches (r : region) (x : string r) (w : [u8]) : bool
+= let y = view x in
+  if len y <> len w then false
+  else (
+    let i : mutable usize = 0 in
+    while i < len w && y.[i] = w.[i]
+      invariant i <= len w
+      invariant forall (j in 0 .. i). at x j = w.[j]
+      invariant spent iterations <= i
+      invariant spent calls <= 1
+      decreases len w - i
+    do i <- i + 1 done;
+    if i = len w then (prefix_names x w (len w); true) else false)
+
+let make (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout mutable a) (w : [u8]) : result (string r) Pia.Mem.Alloc.oom
+= if len w > 1099511627776 then Err OutOfMemory else copy m w

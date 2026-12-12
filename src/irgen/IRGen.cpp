@@ -590,9 +590,9 @@ class Gen {
   // (`int`, `real` or a theory's sort), or a record holding one. The
   // verifier sees it and codegen erases it. A buffer of records is one
   // buffer per field, so a spec-only field of its elements is a buffer
-  // codegen erases, as `box`'s state is in a `vec (box t)`. A buffer whose
-  // elements are wholly spec-only cannot be, since its length is in code,
-  // and neither can a buffer nested in an element.
+  // codegen erases, as `box`'s state is in a `vec (box t)`, and so is one
+  // in a buffer nested in an element. A buffer whose elements are wholly
+  // spec-only cannot be, since its length is in code.
   static bool isSpecScalar(Type t) {
     return mlir::isa_and_nonnull<UnboundedIntType, RealType, SortType>(t);
   }
@@ -606,8 +606,12 @@ class Gen {
     if (!hasCodeLeaf(e)) return sema::specOnlyPart(e);
     if (auto r = mlir::dyn_cast<RecordType>(e))
       for (Type f : r.getFieldTypes()) {
+        // A buffer in an element is a buffer of buffers, one per field of
+        // its elements, so a spec-only field of those is erased as well
+        // (#1325): only a wholly spec-only element is not.
         if (mlir::isa<ArrayType, SliceType>(f))
-          if (Type x = sema::specOnlyPart(f)) return x;
+          if (Type x = specInBuffer(f))
+            return x;
         if (mlir::isa<RecordType>(f))
           if (Type x = specInElement(f)) return x;
       }
@@ -628,11 +632,14 @@ class Gen {
     return {};
   }
   std::string specInBufferMessage(Type t) {
-    return "type " + typeName(t) + ", whose buffer elements hold the "
-           "spec-only type " + typeName(specInBuffer(t)) + "; spec-only state "
+    return "type " + typeName(t) +
+           ", whose buffer elements hold the "
+           "spec-only type " +
+           typeName(specInBuffer(t)) +
+           "; spec-only state "
            "can be a parameter, a local, a record field or a field of a "
-           "buffer's records, but not a whole element of a buffer or part "
-           "of a buffer inside one (ADR 0041)";
+           "buffer's records, but not a whole element of a buffer (ADR "
+           "0041)";
   }
 
   // The spec-only `int` and `real` (ADR 0036).
@@ -955,9 +962,13 @@ class Gen {
         out.push_back(b);
     }
     // What a function with a cost clause has spent changes in any loop and
-    // at any call (ADR 0062).
-    for (const Counter &k : costs_)
-      out.push_back(k.spent);
+    // at any call (ADR 0062). A contract never runs and spends nothing, so
+    // its `if`s leave the counter alone: carried through an `if` inside a
+    // quantifier, the counter would be rebound to a value of that region
+    // and read outside it (#1348).
+    if (!contract_ && !ghost_)
+      for (const Counter &k : costs_)
+        out.push_back(k.spent);
     return out;
   }
 
@@ -1010,6 +1021,10 @@ class Gen {
         continue;
       }
       if (n.kind == NodeKind::LetIn && n.kids.size() > 3) {
+        // A desugared ref binder that writes back rebinds its source.
+        if (auto r = refLets_.find(&n);
+            r != refLets_.end() && r->second.mode == "inout")
+          out.insert(r->second.source->name);
         const Node &v = *n.kids[3];
         if (v.kind == NodeKind::Index && !v.kids.empty() &&
             v.kids[0]->kind == NodeKind::Name)
@@ -1018,6 +1033,22 @@ class Gen {
                  mk && mk->first->kind == NodeKind::Name)
           inner[n.text] = mk->first->text;
         continue;
+      }
+      // An `inout` binder in a pattern, `let { inout a; _ } = p` or
+      // `Some (inout x)`, writes back into the value it takes apart, so
+      // it rebinds that value's root (ADR 0112, section 2).
+      if (n.kind == NodeKind::Match && n.kids.size() > 1 &&
+          llvm::any_of(llvm::drop_begin(n.kids), [](const syntax::NodePtr &a) {
+            return !a->kids.empty() &&
+                   firstNode(*a->kids[0], [](const Node &k) {
+                     return k.kind == NodeKind::PVar && k.flags == "inout";
+                   }) != nullptr;
+          })) {
+        const Node *r = n.kids[0].get();
+        while (r->kind == NodeKind::Field && !r->kids.empty())
+          r = r->kids[0].get();
+        if (r->kind == NodeKind::Name && r->flags.empty())
+          out.insert(r->text);
       }
       // `let e, inserted = insert m k v ? in`: e is element 0's binder.
       if (n.kind == NodeKind::Match && n.flags == "let" && n.kids.size() > 1 &&
@@ -2112,6 +2143,12 @@ class Gen {
         !prepareStatics(sig, entryInstances))
       return;
     const Node &item = *sig.item;
+    if (sig.viewResult && sig.resultLender.empty() && !sig.lentFromRegion) {
+      fail(*item.kids[1], "a view is lent from its container, so its result "
+                          "says from which parameter, as in ': borrowed(m) "
+                          "view'");
+      return;
+    }
     // A generic function from another module's interface sees that
     // module's functions, as its own body did there (ADR 0039).
     AdlScope adl(adlModule_, fromModule(item));
@@ -2736,6 +2773,13 @@ class Gen {
     copiedOut_.clear();
     elementRoots_.clear();
     copiedOwner_.clear();
+    // Reads through a loan held by a record field are this function's own.
+    struct LentScope {
+      std::map<const Node *, std::pair<syntax::SourceLoc, std::string>> &moves;
+      std::map<const Node *, std::pair<syntax::SourceLoc, std::string>> saved;
+      ~LentScope() { moves = std::move(saved); }
+    } lentScope{lentMoves_, std::move(lentMoves_)};
+    lentMoves_.clear();
     loopDepth_ = 0;
     frames_.clear();
     frames_.emplace_back();
@@ -3057,6 +3101,14 @@ class Gen {
       // A @linear element, or one with a drop, read as a value out of a
       // buffer this function cannot write would stay in its slot as well:
       // two reads, two consumers (#1210).
+      for (const auto &[node, what] : lentMoves_) {
+        diags_.error(what.first,
+                     "this moves " + what.second +
+                         " out, but the field holds a loan of a value its "
+                         "record does not own (ADR 0105); read it, or pass "
+                         "it to a 'borrowed' parameter, instead");
+        owned = false;
+      }
       for (const auto &[node, what] : copiedOwner_) {
         diags_.error(what.first,
                      "this moves an element of the type " +
@@ -3074,6 +3126,8 @@ class Gen {
     if (!result) {
       result = body->type;
       sig.result = result;
+      if (!settleViewResult(sig, bodyNode))
+        return;
       fn.setType(b_.getFunctionType(argTypes, resultTypes(result)));
     }
     if (isSpec && isUnit(result)) {
@@ -5918,7 +5972,11 @@ class Gen {
         borrowedSource =
             !root->refMode.empty() || root->borrowedPart ||
             (root->isParam && !sema::hasModifier(root->modifiers, "moved"));
+      // What a loan a record field holds reads is borrowed too (ADR 0105).
+      borrowedSource |= lentReads_.count(n.kids[0].get()) > 0;
     }
+    if (borrowedSource && lentReads_.count(n.kids[0].get()))
+      unconsume(*n.kids[0]);
     // Reading a borrowed @linear value to test its tag moves nothing out
     // of it (#1279); its payloads are loans, checked in `consumed`.
     if (borrowedSource && isLinear(s->type))
@@ -5937,9 +5995,12 @@ class Gen {
       // A record or tuple pattern on the payload, `Ok (e, found)`, which
       // takes apart the payload bound to `bind` (ADR 0112).
       const Node *payloadPattern = nullptr;
-      // "borrowed" when `Some (borrowed x)` binds the payload as a ref to
-      // the matched value in place.
+      // "borrowed" or "inout" when `Some (borrowed x)` or `Some (inout x)`
+      // binds the payload as a ref to the matched value in place.
       std::string mode;
+      // The constructor as written, which an `inout` binder's write back
+      // applies to its final value.
+      std::string ctorName;
     };
     std::vector<ArmInfo> arms;
     std::set<std::string> covered;
@@ -6011,12 +6072,11 @@ class Gen {
             arms.push_back(a);
             continue;
           }
-          if (sub.kind == NodeKind::PVar && sub.flags == "inout")
-            return fail(sub, "an 'inout' binder on a payload is not "
-                             "supported yet; bind it by value, 'moved' or "
-                             "'borrowed'");
-          if (sub.kind == NodeKind::PVar && sub.flags == "borrowed")
-            a.mode = "borrowed";
+          if (sub.kind == NodeKind::PVar &&
+              (sub.flags == "borrowed" || sub.flags == "inout")) {
+            a.mode = sub.flags;
+            a.ctorName = pat.text;
+          }
           if (!only && (sub.kind != NodeKind::PVar ||
                         types_.isCtorName(sub.text)))
             return fail(sub, "only a name, '_' or a variant's only "
@@ -6037,9 +6097,11 @@ class Gen {
       }
       arms.push_back(a);
     }
-    // A `borrowed` payload binder (ADR 0112, section 2) refers to the
-    // payload in place: a loan of the matched value, which must be a named
-    // value or a field of one, and which the match then leaves whole.
+    // A `borrowed` or `inout` payload binder (ADR 0112, section 2) refers
+    // to the payload in place: a loan of the matched value, which must be a
+    // named value or a field of one, and which the match then leaves
+    // whole. An `inout` one writes back as `place <- Ctor x` at its last
+    // use, so the arm keeps the tag, and needs a place it may assign.
     std::vector<std::string> refBase;
     BindingPtr refRoot;
     {
@@ -6053,18 +6115,39 @@ class Gen {
       }
       if (refs && !contract_ && !ghost_) {
         refRoot = placeOf(*n.kids[0], refBase);
-        for (const ArmInfo &a : arms)
-          if (!a.mode.empty() && !refRoot)
-            return fail(*a.at, "'" + a.bind +
-                                   "' is bound 'borrowed', a ref to the "
+        for (const ArmInfo &a : arms) {
+          if (a.mode.empty())
+            continue;
+          if (!refRoot)
+            return fail(*a.at, "'" + a.bind + "' is bound '" + a.mode +
+                                   "', a ref to the "
                                    "matched value's payload in place, but "
                                    "that value is a temporary; bind it with "
                                    "'let' first, or bind '" +
                                    a.bind + "' by value");
+          if (a.mode != "inout")
+            continue;
+          if (refBase.size() > 1)
+            return fail(*a.at, "'" + a.bind +
+                                   "' is bound 'inout', which writes the "
+                                   "payload back into the matched value, "
+                                   "and only a named value or one field of "
+                                   "one can be assigned; bind the record "
+                                   "that holds it with 'let { inout ...; _ "
+                                   "}' first");
+          if (!refRoot->isMutable)
+            return fail(*a.at, "'" + a.bind +
+                                   "' is bound 'inout', which writes the "
+                                   "payload back into '" +
+                                   refRoot->name + "', and '" + refRoot->name +
+                                   "' is not mutable; take it 'inout "
+                                   "mutable', or declare it 'let " +
+                                   refRoot->name + " : mutable T = ...'");
+        }
         if (moves)
           return fail(n, "a 'match' that both refers to a payload and "
                          "moves one out is not supported yet; bind every "
-                         "payload 'borrowed', or none");
+                         "payload 'borrowed' or 'inout', or none");
         unconsume(*n.kids[0]);
       }
     }
@@ -6132,7 +6215,8 @@ class Gen {
         }
         body = letIn(a.bind, a.at->loc, std::move(value), std::move(body));
         if (!a.mode.empty() && refRoot)
-          refLets_[body.get()] = {refRoot, refBase, a.mode, n.kids[0].get()};
+          refLets_[body.get()] = {refRoot, refBase, a.mode, n.kids[0].get(),
+                                  a.ctorName};
       }
       if (!a.as.empty())
         body = letIn(a.as, a.asAt, hiddenName(), std::move(body));
@@ -6313,7 +6397,8 @@ class Gen {
         auto let = syntax::makeNode(NodeKind::LetIn, it->at, it->name);
         madeLets_.insert(let.get());
         if (isRef(*it) && root)
-          refLets_[let.get()] = {root, full(*it), it->mode, n.kids[0].get()};
+          refLets_[let.get()] = {root, full(*it), it->mode, n.kids[0].get(),
+                                 ""};
         let->add(syntax::makeNode(NodeKind::Params, it->at));
         if (it->type) {
           auto ret = syntax::makeNode(NodeKind::RetAnnot, it->at);
@@ -6477,6 +6562,19 @@ class Gen {
       Type ft = rt.getFieldTypes()[*i];
       std::vector<std::string> sub = path;
       sub.push_back(f->text);
+      // A field that holds a loan of a value that owns something is read
+      // through its record, as `v.src`: a name bound to it would own what
+      // its lender owns (ADR 0105).
+      if (rt.isLentField(*i) && owning(ft) &&
+          !(!f->kids.empty() && f->kids[0]->kind == NodeKind::PVar &&
+            f->kids[0]->text == "_")) {
+        fail(*f, which(f->text) + " of " + typeName(rt) +
+                     " holds a loan of a value it does not own, so a "
+                     "pattern cannot take it out; leave it with '_' and "
+                     "read it through the record, as in 'v." +
+                     f->text + "'");
+        return false;
+      }
       if (f->kids.empty() || f->kids[0]->kind == NodeKind::None) {
         binds.push_back({f->text, sub, nullptr, f->loc, "", ft});
         continue;
@@ -6494,7 +6592,7 @@ class Gen {
           binds.push_back({core.text, sub, subType, core.loc, core.flags, ft});
           continue;
         }
-        if (isLinear(ft)) {
+        if (!rt.isLentField(*i) && isLinear(ft)) {
           fail(*f, "'_' drops " + which(f->text) +
                        ", which is @linear; bind it and consume it");
           return false;
@@ -6526,7 +6624,7 @@ class Gen {
       std::string name = field.getValue().str();
       if (seen.count(name))
         continue;
-      if (isLinear(rt.getFieldTypes()[j])) {
+      if (!rt.isLentField(j) && isLinear(rt.getFieldTypes()[j])) {
         fail(*pat, "this pattern drops " + which(name) +
                        ", which is @linear; bind it and consume it");
         return false;
@@ -7689,6 +7787,9 @@ class Gen {
     // over filters calls `extend_where s m lo hi p`.
     if (std::optional<R> r = genRangeConsumer(n, expected))
       return *r;
+    // A pipeline used as a value is a view record (ADR 0105, section 5).
+    if (!contract_ && !ghost_ && escapingView(n))
+      return genView(n);
     // `splice m.[lo .. hi] d ?` and `m.[lo .. hi] ~> d`, which the prelude
     // spells `move m.[lo .. hi] d`, move a key range of m into d: they
     // call `splice m lo hi d` and `move m lo hi d` (ADR 0105, section 3).
@@ -8552,10 +8653,17 @@ class Gen {
                          plural(sig.params.size(), "argument") + ", given " +
                          std::to_string(args.size()) +
                          "; partial application is not supported yet");
-    // `: u8 -> u8`: the closure the body makes, inferred first.
-    if (!sig.result && sig.arrowResult)
-      if (auto it = sigs_.find(sig.name); it != sigs_.end() && &it->second == &sig)
-        inferResult(it->second, *sig.item);
+    // `: u8 -> u8`: the closure the body makes, inferred first; and so
+    // `: borrowed(m) view`, the view the body builds.
+    if (!sig.result && (sig.arrowResult || sig.viewResult))
+      if (auto it = sigs_.find(sig.name);
+          it != sigs_.end() && &it->second == &sig) {
+        if (sig.viewResult && !hasBody(*sig.item))
+          return fail(n, viewResultUnseen(sig.source()));
+        if (inferResult(it->second, *sig.item) &&
+            !settleViewResult(it->second, *sig.item->kids[3]))
+          return std::nullopt;
+      }
     if (!sig.result)
       return fail(n, "'" + sig.name + "' is used before its return type is "
                      "known; annotate it, as in 'let " + sig.name +
@@ -8638,6 +8746,15 @@ class Gen {
       if (!sema::hasModifier(sig.params[i].modifiers, "moved"))
         unconsume(*args[i]);
       else if (!moveArgument(*args[i], c->type, sig, sig.params[i]))
+        return std::nullopt;
+      // A loan a record field holds is read-only (ADR 0105).
+      if ((writes(sig.params[i]) ||
+           sema::hasModifier(sig.params[i].modifiers, "mutable")) &&
+          !sema::hasModifier(sig.params[i].modifiers, "moved") &&
+          !sig.params[i].spec &&
+          !notThroughLoan(*args[i], "it cannot be passed to '" +
+                                        sig.params[i].name + "' of '" +
+                                        sig.name + "', which may write it"))
         return std::nullopt;
       if (!emptyBox(*args[i], c->type, sig, sig.params[i]) ||
           !fullForGeneric(*args[i], *c, sig, i))
@@ -9275,7 +9392,11 @@ class Gen {
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     if (!sig.result && !inferResult(sig, lam)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[caps ? "apply" : symbol].push_back(symbol);
+    // Listed once: a lambda lifted again after a generic's definition
+    // check, which keeps no functions, is the same overload.
+    std::vector<std::string> &set = overloads_[caps ? "apply" : symbol];
+    if (!llvm::is_contained(set, symbol))
+      set.push_back(symbol);
     pendingInstances_.push_back(symbol);
     return symbol;
   }
@@ -9356,12 +9477,47 @@ class Gen {
     costs_ = std::move(savedCosts);
     tmp.erase();
     if (!r || isUnit(r->type)) {
-      fail(at, "cannot tell what this lambda returns; give its result "
-               "type, as in 'let (x : i32) : i32 => x * x'");
+      if (sig.viewResult)
+        fail(at, "cannot tell which view '" + sig.source() +
+                     "' returns: its body must build one, a key range "
+                     "'m.[lo .. hi]' or filter and map stages over one");
+      else
+        fail(at, "cannot tell what this lambda returns; give its result "
+                 "type, as in 'let (x : i32) : i32 => x * x'");
       return false;
     }
     sig.result = r->type;
     return true;
+  }
+
+  // `: borrowed(m) view` (ADR 0105, section 5): the result is the view the
+  // body built, which is also the part of it the caller holds by loan.
+  bool settleViewResult(sema::FuncSig &sig, const Node &at) {
+    if (!sig.viewResult)
+      return true;
+    if (viewKind(sig.result) < 0) {
+      fail(at, "'" + sig.source() + "' returns a view, but its body gives " +
+                   typeName(sig.result) +
+                   "; a view is a key range 'm.[lo .. hi]', or filter and "
+                   "map stages over one or over a view");
+      return false;
+    }
+    sig.lentType = sig.result;
+    return true;
+  }
+
+  // Whether `item` is defined here, not read from an interface.
+  static bool hasBody(const Node &item) {
+    return item.flags.find("import from:") == std::string::npos &&
+           item.kids.size() > 3 && item.kids[3]->kind != NodeKind::None;
+  }
+
+  static std::string viewResultUnseen(const std::string &name) {
+    return "'" + name +
+           "' returns a view, whose type comes from its body, "
+           "and an importer does not see the body; export a function that "
+           "walks or consumes the view, or one that returns a "
+           "Pia.Range.range_view, instead";
   }
 
   // --- captures (ADR 0044, section 6) ---------------------------------
@@ -12223,6 +12379,19 @@ class Gen {
     return std::nullopt;
   }
 
+  // Whether a parameter taken with modifiers `have` meets a requirement's
+  // `want`. They must be the same, except that `moved` and a plain copy are
+  // one for a type that is copied: nothing @linear, no drop, no slice. So a
+  // container whose insert moves its keys, for keys that own bytes, still
+  // meets a concept that copies them at u32, and the other way round.
+  bool modesMeet(const std::string &have, const std::string &want, Type t) {
+    if (have == want)
+      return true;
+    bool movedOrCopied =
+        (have.empty() && want == "moved") || (have == "moved" && want.empty());
+    return movedOrCopied && !isLinear(t) && !hasDrop(t) && !holdsSlices(t);
+  }
+
   // Why no function meets the requirement `r`, a `let name : type`
   // contracts item of a concept or an interface, or nothing when one does:
   // a function with that name, exactly that type and modifiers, and a
@@ -12285,7 +12454,7 @@ class Gen {
       bool same = true;
       for (size_t i = 0; i < ptypes.size(); ++i)
         same = same && cand->params[i].type == ptypes[i] &&
-               cand->params[i].modifiers == mods[i];
+               modesMeet(cand->params[i].modifiers, mods[i], ptypes[i]);
       if (same) found = cand;
     }
     // A generic function meets it at the type arguments its parameters
@@ -12351,7 +12520,7 @@ class Gen {
       return nullptr;
     for (size_t i = 0; i < ptypes.size(); ++i)
       if (inst->params[i].type != ptypes[i] ||
-          inst->params[i].modifiers != mods[i])
+          !modesMeet(inst->params[i].modifiers, mods[i], ptypes[i]))
         return nullptr;
     return inst;
   }
@@ -12881,6 +13050,15 @@ class Gen {
                      unmet + "'" + r.text + "' is not an @embed binding");
         continue;
       }
+      // `: borrowed(m) view` is the type the body builds, which an
+      // importer, seeing no body, cannot form (ADR 0105, section 5).
+      if (llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+            auto f = sigs_.find(s);
+            return f != sigs_.end() && f->second.viewResult;
+          })) {
+        diags_.error(r.loc, viewResultUnseen(r.text));
+        continue;
+      }
       if (std::optional<std::string> name = privateType(type, shown))
         diags_.error(r.loc, "'" + r.text + "' is exported, but its type "
                                 "names '" + *name + "', which no interface "
@@ -13333,6 +13511,31 @@ class Gen {
          generic.name, why});
   }
 
+  // A proof at stand-ins keeps which slots of its stand-in buffers are
+  // full only when it says so, testing `moved xs.[i]` in a contract or
+  // assertion: then it is proved once for every instance, linear ones
+  // included (#1141). One that never tests a slot is proved as if its
+  // elements were copied, and an instance whose stores move elements is
+  // proved on its own (dischargedByGeneric, #1333).
+  void unmarkStandInSlots(mlir::func::FuncOp f) {
+    bool tests = false;
+    f.walk([&](MovedOp) { tests = true; });
+    if (tests)
+      return;
+    llvm::SmallVector<StoreOp> gone;
+    f.walk([&](StoreOp s) {
+      if (!standIns_.contains(s.getValue().getType()))
+        return;
+      // The store that marks a move puts back the value read, so without
+      // its mark it says nothing.
+      if (s->hasAttr("pia.moved_out"))
+        gone.push_back(s);
+      s->removeAttr("pia.fills");
+    });
+    for (StoreOp s : gone)
+      s.erase();
+  }
+
   // Why the function `f`, made at stand-in types, is not one the verifier
   // can prove over sorts, or empty. Values of a type parameter may only be
   // passed on, stored in and loaded from buffers and records, chosen
@@ -13386,8 +13589,8 @@ class Gen {
       if (mlir::isa<mlir::func::CallOp, mlir::func::ReturnOp, mlir::scf::IfOp,
                     mlir::scf::YieldOp, mlir::scf::WhileOp,
                     mlir::scf::ConditionOp, mlir::scf::ForOp, LoadOp, StoreOp,
-                    SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp>(
-              op))
+                    SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp,
+                    MovedOp>(op))
         return;
       if (op->getDialect() &&
           op->getDialect()->getNamespace() == "pia_contract")
@@ -13688,6 +13891,7 @@ class Gen {
       auto f = module_.lookupSymbol<mlir::func::FuncOp>(m);
       if (!f) return;
       if (f.isExternal()) continue;
+      unmarkStandInSlots(f);
       std::string why = notAbstract(f);
       if (why.empty())
         why = unboundedCost(f);
@@ -13806,6 +14010,25 @@ class Gen {
     };
     for (const syntax::NodePtr &c : r.kids[1]->kids)
       if (c->kind == NodeKind::Requires) collect(*c);
+    // A parameter the hypotheses never name, such as z in `requires
+    // matches x w ensures same x z = matches z w`, leaves every pattern of
+    // them short of a variable; the conclusion's calls join the pattern
+    // then, or the law gets no trigger and is never a fact (#1324).
+    std::set<std::string> named;
+    for (const Node *c : calls)
+      syntax::preorder(*c, [&](const Node &n) {
+        if (n.kind == NodeKind::Name)
+          named.insert(n.text);
+        return true;
+      });
+    bool uncovered = false;
+    for (const syntax::NodePtr &p : r.kids[0]->kids)
+      if (!sema::isTypeParam(*p) && !p->text.empty() && !named.count(p->text))
+        uncovered = true;
+    if (!calls.empty() && uncovered)
+      for (const syntax::NodePtr &c : r.kids[1]->kids)
+        if (c->kind == NodeKind::Ensures)
+          collect(*c);
     if (calls.size() > 1) {
       Node *trig = attrs->add(syntax::makeNode(NodeKind::Attribute, at, "trigger"));
       for (const Node *c : calls) trig->add(syntax::clone(*c));
@@ -14438,6 +14661,11 @@ class Gen {
           llvm::StringRef(generic.name).starts_with("lambda@") &&
           !inferResult(inst, *generic.item))
         return nullptr;
+      // So does one whose result is `: borrowed(m) view`.
+      if (!inst.result && inst.viewResult &&
+          (!inferResult(inst, *generic.item) ||
+           !settleViewResult(inst, *generic.item)))
+        return nullptr;
       if (!inst.result && !retAnnotOf(generic)) {
         fail(*generic.item, "a generic function needs its return type for "
                             "now, as in 'let " + generic.name + " ... : T = "
@@ -14660,7 +14888,10 @@ class Gen {
     if (it == sigs_.end() && contract_) {
       Location l = loc(n);
       bool frame = n.flags == "state_frame";
+      const Node *outer = eqNode_;
+      eqNode_ = &n;
       Value eq = sameValue(l, a.value, c.value, a.type, frame);
+      eqNode_ = outer;
       // A state's frame, `s = old s` (sema::rewriteState), says nothing of
       // a field that has no equality here.
       if (!eq && frame)
@@ -14755,6 +14986,9 @@ class Gen {
   // `frame` is for a state's frame, `s = old s`: a field with no equality
   // here, such as a slice, says nothing, so the fields that have one still
   // carry across a call that only reads the state.
+  // The `=` in a contract whose records sameValue compares, for the buffer
+  // comparisons it makes in their fields.
+  const Node *eqNode_ = nullptr;
   Value sameValue(Location l, Value a, Value b, Type t, bool frame = false) {
     // A type parameter's stand-in has no fields, so field by field it would
     // always equal itself: in a generic's proof its values are equal only
@@ -14772,6 +15006,13 @@ class Gen {
       return create<mlir::arith::CmpIOp>(l, mlir::arith::CmpIPredicate::eq,
                                          a, b);
     if (mlir::isa<RecType>(t)) return create<RecEqOp>(l, a, b);
+    // A buffer field, such as a short string's bytes or a lease's slot
+    // (#1325), in a contract's `=` on its record: the same length and
+    // elements, as `=` on two buffers is there.
+    if (mlir::isa<ArrayType, SliceType>(t) && eqNode_ && !frame) {
+      R r = genBufferEq(*eqNode_, "=", TV{a, t}, TV{b, t});
+      return r ? r->value : Value();
+    }
     auto rt = mlir::dyn_cast<RecordType>(t);
     if (!rt) return Value();
     auto field = [&](Value v, llvm::StringRef name, Type ft) -> Value {
@@ -15072,6 +15313,10 @@ class Gen {
   R genIndex(const Node &n) {
     if (std::optional<R> c = genContainerIndex(n, refLet_ == &n))
       return *c;
+    // `m.[lo .. hi]` of a walkable container, used as a value, is a
+    // range view that borrows m (ADR 0105, section 5).
+    if (!contract_ && !ghost_ && rangeViewSource(n))
+      return genView(n);
     R buf = genExpr(*n.kids[0], Type());
     if (!buf) return buf;
     unconsume(*n.kids[0]);
@@ -15136,7 +15381,8 @@ class Gen {
     Value v = create<LoadOp>(loc(n), elem, buf->value, *idx);
     if (!contract_ && !ghost_ && ownsSlices(elem))
       noteMoveOut(n, buf->value, *idx, v, elem);
-    else if (!contract_ && !ghost_ && (isLinear(elem) || hasDrop(elem)) &&
+    else if (!contract_ && !ghost_ &&
+             (isLinear(elem) || hasDrop(elem) || standIns_.contains(elem)) &&
              !launchItem_)
       noteMoveOutOwner(n, buf->value, *idx, v, elem);
     return TV{v, elem};
@@ -15152,7 +15398,10 @@ class Gen {
                         Type elem) {
     const Node &place = *n.kids[0];
     if (!writable(place) && !writablePath(place)) {
-      copiedOwner_[&n] = {n.loc, elem};
+      // A stand-in is copied at a plain instance; a linear one is checked
+      // where it is made.
+      if (!standIns_.contains(elem))
+        copiedOwner_[&n] = {n.loc, elem};
       return;
     }
     auto store = create<StoreOp>(loc(n), v, buf, idx);
@@ -15422,6 +15671,30 @@ class Gen {
         fields.push_back(r->value);
         continue;
       }
+      // A field that holds a loan (ADR 0105) borrows its value: a local,
+      // a parameter, a field of one, or what another loan reads. The
+      // record is then lent from it (noteLenders), so the lender cannot
+      // change while the record is used.
+      if (rt.isLentField(*rt.fieldIndex(name.getValue())) && !contract_ &&
+          !ghost_) {
+        const Node &lv = *init->kids[0];
+        R v = genExpr(lv, ft);
+        if (!v)
+          return v;
+        R c = coerce(*v, ft, lv);
+        if (!c)
+          return c;
+        std::vector<std::string> path;
+        if (!placeOf(lv, path) && !lentReads_.count(&lv) && owning(ft))
+          return fail(lv, "the field '" + name.str() + "' of " + typeName(rt) +
+                              " holds a loan, so it is given a named value "
+                              "to borrow, such as a local, a parameter or a "
+                              "field of one; bind this value first");
+        unconsume(lv);
+        fields.push_back(c->value);
+        sources.emplace_back(name.str(), &lv, c->value);
+        continue;
+      }
       R v = genExpr(*init->kids[0], ft);
       if (!v) return v;
       R c = coerce(*v, ft, *init->kids[0]);
@@ -15521,9 +15794,20 @@ class Gen {
     if (rt.isSpecField(*i))
       specFieldSeen_ = true;
     Value v = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
+    // A read through a loan a field holds (ADR 0105) is a borrow of the
+    // lender: it may be read and lent again, never moved out.
+    bool lent = rt.isLentField(*i) || lentReads_.count(n.kids[0].get());
+    if (lent)
+      lentReads_.insert(&n);
+    else
+      lentReads_.erase(&n);
     // The outer read of a chain, `x.b` in `x.b.c`, borrows this one.
-    if (!inFieldChain_)
-      consumeField(n, ft);
+    if (!inFieldChain_) {
+      if (lent)
+        noteLentRead(n, ft);
+      else
+        consumeField(n, ft);
+    }
     return stored(n, TV{v, ft});
   }
 
@@ -15587,6 +15871,25 @@ class Gen {
     return unit();
   }
 
+  // What `v`, assigned to `b`, borrows. An `inout` binder's write back
+  // puts back what it took from `b`, so it borrows nothing from `b`
+  // itself or its parts for that.
+  std::vector<BindingPtr> lendersBack(const BindingPtr &b, const Node &v) {
+    std::vector<BindingPtr> l = lendersOf(v);
+    if (!writingBack_)
+      return l;
+    llvm::erase_if(l, [&](const BindingPtr &x) {
+      if (x == b)
+        return true;
+      for (auto it = parts_.lower_bound({b.get(), ""});
+           it != parts_.end() && it->first.first == b.get(); ++it)
+        if (it->second == x)
+          return true;
+      return false;
+    });
+    return l;
+  }
+
   R genAssign(const Node &n) {
     // An `inout` binder's write back into its source, at the end of its
     // loan, which is what the loan was for.
@@ -15594,10 +15897,21 @@ class Gen {
       writingBack_ = true;
       R r = genAssign(n);
       writingBack_ = false;
+      // The binder goes back where it came from, which still owns it: its
+      // use here, `Some x` for a payload, consumes nothing.
+      const Node *back = n.kids[1].get();
+      if (back->kind == NodeKind::Apply)
+        back = back->kids.back().get();
+      unconsume(*back);
       return r;
     }
     const Node &place = *n.kids[0];
     const Node &valueNode = *n.kids[1];
+    if (!writingBack_ &&
+        !notThroughLoan(place, place.kind == NodeKind::Index
+                                   ? "its elements cannot be written"
+                                   : "it cannot be assigned"))
+      return std::nullopt;
     // `r <- y` through a ref, and `m.[k] <- y` on a container (ADR 0103).
     if (place.kind == NodeKind::Name && place.flags.empty())
       if (BindingPtr r = lookup(place.text); r && isRefType(r->type)) {
@@ -15653,7 +15967,7 @@ class Gen {
         Gen &g;
         BindingPtr b;
         const Node &v;
-        ~AddLenders() { addLenders(b->lenders, g.lendersOf(v)); }
+        ~AddLenders() { addLenders(b->lenders, g.lendersBack(b, v)); }
       } addAfter{*this, b, valueNode};
       if (!i)
         return fail(place, typeName(rt) + " has no field '" + place.text + "'");
@@ -15758,7 +16072,7 @@ class Gen {
       // the next iteration's call reuses, and the local outlives it.
       b->value = contract_ || ghost_ ? c->value : ownArrays(loc(n), c->value);
       debugName(b->value, b->name, b->type);
-      addLenders(b->lenders, lendersOf(valueNode));
+      addLenders(b->lenders, lendersBack(b, valueNode));
       moved_.erase(b);  // a moved local holds a value again
       for (auto it = parts_.lower_bound({b.get(), ""});
            it != parts_.end() && it->first.first == b.get(); ++it)
@@ -15891,7 +16205,8 @@ class Gen {
   // have been moved out of (#1227). The verifier proves it from the mark.
   void fillElement(StoreOp store, Type elem) {
     if (contract_ || ghost_ || (launchItem_ && !ownsSlices(elem)) ||
-        !(ownsSlices(elem) || isLinear(elem) || hasDrop(elem)))
+        !(ownsSlices(elem) || isLinear(elem) || hasDrop(elem) ||
+          standIns_.contains(elem)))
       return;
     store->setAttr("pia.fills", b_.getUnitAttr());
   }
@@ -16011,6 +16326,8 @@ class Gen {
     if (!rt || types_.isVariant(rt) || markedLinear(t))
       return false;
     for (auto [j, f] : llvm::enumerate(rt.getFieldNames())) {
+      if (rt.isLentField(j))
+        continue;
       std::vector<std::string> sub = path;
       sub.push_back(f.getValue().str());
       if (!partsConsumed(b, rt.getFieldTypes()[j], sub))
@@ -16029,7 +16346,10 @@ class Gen {
     auto rt = mlir::dyn_cast<RecordType>(t);
     if (!rt || types_.isVariant(rt))
       return false;
-    return llvm::any_of(rt.getFieldTypes(), [&](Type f) { return owning(f); });
+    for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isLentField(i) && owning(f))
+        return true;
+    return false;
   }
 
   // Whether `t` is itself marked `@linear`, rather than holding a field
@@ -16096,6 +16416,18 @@ class Gen {
   bool moveArgument(const Node &arg, Type t, const sema::FuncSig &sig,
                     const sema::Param &p) {
     if (contract_ || ghost_ || copied(t)) return true;
+    // A loan a record field holds is not the record's to give (ADR 0105).
+    if (lentReads_.count(&arg) && owning(t)) {
+      lentMoves_.erase(&arg);
+      fail(arg, "'" + spelled(arg) +
+                    "' holds a loan of a value its record does not own, so "
+                    "it cannot be moved to '" +
+                    p.name + "' of '" + sig.name +
+                    "' (ADR 0105); pass it to a 'borrowed' parameter, or "
+                    "move the lender itself once the record's last use is "
+                    "past");
+      return false;
+    }
     if (arg.kind != NodeKind::Name || !arg.flags.empty()) return true;
     BindingPtr b = lookup(arg.text);
     if (!b) return true;
@@ -16352,8 +16684,9 @@ class Gen {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     if (!rt || depth > 8 || !(isLinear(t) || hasDrop(t)))
       return false;
-    for (Type f : rt.getFieldTypes())
-      if (mlir::isa<SliceType>(f) || ownsSlices(f, depth + 1))
+    for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isLentField(i) &&
+          (mlir::isa<SliceType>(f) || ownsSlices(f, depth + 1)))
         return true;
     return false;
   }
@@ -16367,8 +16700,10 @@ class Gen {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     if (!rt || !(isLinear(t) || hasDrop(t)))
       return false;
-    return llvm::any_of(rt.getFieldTypes(),
-                        [&](Type f) { return holdsSlices(f); });
+    for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isLentField(i) && holdsSlices(f))
+        return true;
+    return false;
   }
 
   // Whether a value of type t holds a slice, in itself or in a field.
@@ -16390,9 +16725,11 @@ class Gen {
       if (size_t lt = name.find('<'); lt != llvm::StringRef::npos)
         if (linearGenerics_.count(name.substr(0, lt).str())) return true;
     }
+    // A field that holds a loan (ADR 0105) is its lender's to consume.
     if (auto rt = mlir::dyn_cast<RecordType>(t))
-      for (Type f : rt.getFieldTypes())
-        if (isLinear(f)) return true;
+      for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+        if (!rt.isLentField(i) && isLinear(f))
+          return true;
     return false;
   }
 
@@ -17194,6 +17531,16 @@ class Gen {
         total += b;
         continue;
       }
+      // A fixed array of scalars, such as a short string's bytes (#1325):
+      // codegen keeps a buffer of them as one row per element, its length
+      // times its element's bytes.
+      if (auto a = mlir::dyn_cast<ArrayType>(f)) {
+        uint64_t b = scalarBytes(a.getElementType());
+        if (b == 0 || a.getLength() == 0)
+          return 0;
+        total += b * a.getLength();
+        continue;
+      }
       uint64_t b = scalarBytes(f);
       if (b == 0)
         return 0;
@@ -17225,7 +17572,19 @@ class Gen {
         total += b;
         continue;
       }
-      if (mlir::isa<SliceType>(f) || scalarBytes(f) == 0)
+      // A slice field of plain elements, such as a lease's in a string,
+      // is a buffer of slices in the slice of records: the address of its
+      // addresses, of its lengths, and its length, 24 bytes (#1325).
+      if (auto s = mlir::dyn_cast<SliceType>(f)) {
+        Type e = s.getElementType();
+        if (mlir::isa<SliceType>(e) ||
+            (mlir::isa<RecordType>(e) &&
+             !mlir::cast<RecordType>(e).getFieldTypes().empty()))
+          return 0;
+        total += 24;
+        continue;
+      }
+      if (scalarBytes(f) == 0 && !mlir::isa<ArrayType>(f))
         return 0;
       total += 16;
     }
@@ -17253,9 +17612,13 @@ class Gen {
       if (rt.isSpecField(i) ||
           mlir::isa<UnboundedIntType, RealType, SortType>(f))
         continue;
-      uint64_t bytes = mlir::isa<SliceType>(f)    ? 8
-                       : mlir::isa<RecordType>(f) ? recordAlign(f)
-                                                  : scalarBytes(f);
+      // A fixed array is aligned as its element is.
+      uint64_t bytes =
+          mlir::isa<SliceType>(f)    ? 8
+          : mlir::isa<RecordType>(f) ? recordAlign(f)
+          : mlir::isa<ArrayType>(f)
+              ? scalarBytes(mlir::cast<ArrayType>(f).getElementType())
+              : scalarBytes(f);
       a = std::max<uint64_t>(a, std::min<uint64_t>(8, bytes));
     }
     return a;
@@ -17692,7 +18055,8 @@ class Gen {
         isRefType(t))
       return false;
     for (auto [j, ft] : llvm::enumerate(rt.getFieldTypes()))
-      if (!rt.isSpecField(j) && (hasDrop(ft) || dropsFields(ft)))
+      if (!rt.isSpecField(j) && !rt.isLentField(j) &&
+          (hasDrop(ft) || dropsFields(ft)))
         return true;
     return false;
   }
@@ -17704,7 +18068,7 @@ class Gen {
     auto rt = mlir::cast<RecordType>(t);
     for (auto [j, name] : llvm::enumerate(rt.getFieldNames())) {
       Type ft = rt.getFieldTypes()[j];
-      if (rt.isSpecField(j))
+      if (rt.isSpecField(j) || rt.isLentField(j))
         continue;
       path.push_back(name.getValue().str());
       if (hasDrop(ft))
@@ -18142,10 +18506,24 @@ class Gen {
           w &= writable(*n.kids[i]);
         }
         break;
-      case NodeKind::RecordLit:
-        for (const syntax::NodePtr &f : n.kids)
-          if (!f->kids.empty()) addLenders(l, lendersOf(*f->kids[0]));
+      case NodeKind::RecordLit: {
+        auto rt = mlir::dyn_cast<RecordType>(r.type);
+        for (const syntax::NodePtr &f : n.kids) {
+          if (f->kids.empty())
+            continue;
+          addLenders(l, lendersOf(*f->kids[0]));
+          // A field that holds a loan lends the record its value's own
+          // local too, unless the value is read through another loan,
+          // whose lenders it then shares (ADR 0105).
+          std::optional<unsigned> i =
+              rt ? rt.fieldIndex(f->text) : std::nullopt;
+          if (!i || !rt.isLentField(*i) || lentReads_.count(f->kids[0].get()))
+            continue;
+          if (BindingPtr root = rootOf(*f->kids[0]))
+            addLenders(l, {root});
+        }
         break;
+      }
       default:
         break;
     }
@@ -18163,6 +18541,9 @@ class Gen {
     if (lentTypes_.count(t.getAsOpaquePointer())) return true;
     if (auto rt = mlir::dyn_cast<RecordType>(t)) {
       if (holdsRegionField(rt)) return true;
+      // A field that holds a loan borrows from its lender (ADR 0105).
+      if (!rt.getLentFields().empty())
+        return true;
       for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
         if (!(inCode && rt.isSpecField(i)) && mayBorrow(f, depth + 1, inCode))
           return true;
@@ -18548,6 +18929,11 @@ class Gen {
         return false;
       }
       work.insert(work.end(), x->lenders.begin(), x->lenders.end());
+      // A part of a value a ref binder refers into, `h.b` for
+      // `Some (inout c)`, has no value of its own: the value it is part
+      // of stands for it.
+      if (!x->value || !x->type)
+        continue;
       // A loan that is one of the lender's own buffers, as `let vs = m.vals`
       // is, wrote that buffer and no other: the verifier sees the write
       // in the lender already.
@@ -18574,7 +18960,9 @@ class Gen {
   // caller's loans from the parameter view those buffers (ADR 0103). Its
   // elements may still be written in place.
   bool keepsStorage(const Node &place, Type t, const std::string &how) {
-    if (contract_ || ghost_ || !t || !holdsSlice(t))
+    // An `inout` binder's write back puts back what it took: the binder
+    // is `@keeps` when its source is, so nothing replaced a buffer.
+    if (contract_ || ghost_ || writingBack_ || !t || !holdsSlice(t))
       return true;
     BindingPtr r = rootOf(place);
     if (!r || !r->keeps)
@@ -18709,9 +19097,87 @@ class Gen {
         n.loc, "moved out by its use as a value", false, &n, false, loopDepth_};
   }
 
+  // `n`, a read through a loan a record field holds, as a value: it would
+  // move the lender's value out when its type owns something, unless it
+  // turns out to be a borrow (ADR 0105).
+  void noteLentRead(const Node &n, Type ft) {
+    if (contract_ || ghost_ || specPlace_ || writingBack_)
+      return;
+    if (!owning(ft) || isRefType(ft))
+      return;
+    lentMoves_[&n] = {n.loc, "'" + spelled(n) + "'"};
+  }
+
+  // A field chain as written, `v.src.inner`, for a message.
+  static std::string spelled(const Node &n) {
+    if (n.kind == NodeKind::Name)
+      return n.text;
+    if (n.kind == NodeKind::Field && !n.kids.empty())
+      return spelled(*n.kids[0]) + "." + n.text;
+    return "the value";
+  }
+
+  // The field marked `borrowed` (ADR 0105) that the place `n`, a chain of
+  // field reads and element reads from a local, reaches through, as
+  // `v.src` in `v.src.xs.[i]`; empty when it reaches through none.
+  std::string loanIn(const Node &n) {
+    std::vector<const Node *> chain;
+    const Node *at = &n;
+    while ((at->kind == NodeKind::Field || at->kind == NodeKind::Index) &&
+           !at->kids.empty()) {
+      chain.push_back(at);
+      at = at->kids[0].get();
+    }
+    if (at->kind != NodeKind::Name || !at->flags.empty())
+      return "";
+    BindingPtr b = lookup(at->text);
+    if (!b)
+      return "";
+    Type t = b->type;
+    for (auto it = chain.rbegin(); it != chain.rend() && t; ++it) {
+      const Node &k = **it;
+      if (k.kind == NodeKind::Index) {
+        t = k.kids.size() > 1 && k.kids[1]->kind == NodeKind::Range
+                ? t
+                : elementType(t);
+        continue;
+      }
+      auto rt = mlir::dyn_cast<RecordType>(t);
+      if (!rt)
+        return "";
+      std::optional<unsigned> i = rt.fieldIndex(k.text);
+      if (!i)
+        return "";
+      if (rt.isLentField(*i))
+        return spelled(k);
+      t = rt.getFieldTypes()[*i];
+    }
+    return "";
+  }
+
+  // An error at `n` when the place it names reaches through a loan a
+  // record field holds: a loan is read-only, so the lent value cannot be
+  // assigned, written in place or passed to be written (ADR 0105).
+  bool notThroughLoan(const Node &n, const std::string &how) {
+    if (contract_ || ghost_ || specPlace_)
+      return true;
+    std::string field = loanIn(n);
+    if (field.empty())
+      return true;
+    fail(n, "'" + field +
+                "' holds a read-only loan of a value its record "
+                "does not own, so " +
+                how +
+                " (ADR 0105); write the lender "
+                "itself once the record's last use is past");
+    return false;
+  }
+
   // `n` was only borrowed: a field read, `len`, or an argument of a
   // borrowed parameter.
   void unconsume(const Node &n) {
+    if (n.kind == NodeKind::Field)
+      lentMoves_.erase(&n);
     if (n.kind == NodeKind::Index)
       keepElement(n);
     if (n.kind == NodeKind::Field && !parts_.empty()) {
@@ -18757,7 +19223,7 @@ class Gen {
     // A payload a match binds out of a value this function only borrows
     // is a loan too (#1241): the caller still owns it and consumes it, so
     // an arm that reads it consumes nothing (#1279).
-    if (b->borrowedPart && isLinear(b->type)) {
+    if (b->borrowedPart && owning(b->type)) {
       auto m = moved_.find(b);
       if (m == moved_.end())
         return true;
@@ -19137,6 +19603,408 @@ class Gen {
     return c;
   }
 
+  // --- views that escape (ADR 0105, section 5, amended 2026-12-11) ---
+  //
+  // A pipeline used as a value, rather than walked or consumed where it
+  // is written, is a record of Pia.Range: `m.[lo .. hi]` is a
+  // `range_view c k { src; lo; hi }` that holds m by loan, and each stage
+  // wraps it, `filter_view v f { inner; pred }` or `map_view v g { inner;
+  // func }`, with the stage's lambda as its closure. Where such a value
+  // is walked or consumed, its type is peeled back into the stages over
+  // `v.src.[v.lo .. v.hi]`, and the walk is the inlined one.
+
+  // Which Pia.Range view `t` is: 0 a range, 1 a filter, 2 a map, or -1.
+  int viewKind(Type t) {
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt)
+      return -1;
+    const sema::Instance *in = types_.instanceOf(rt);
+    if (!in)
+      return -1;
+    llvm::StringRef g = in->generic;
+    if (g == "Pia.Range.range_view")
+      return 0;
+    if (g == "Pia.Range.filter_view")
+      return 1;
+    if (g == "Pia.Range.map_view")
+      return 2;
+    return -1;
+  }
+
+  // The parameter and result types of the walk function `what` of `rt`'s
+  // module that takes `arity` arguments with rt first, instantiated at
+  // rt's type arguments: `begin m lo hi` gives the key type, `item m lo
+  // hi c` the element type. Empty when there is none.
+  std::vector<Type> walkTypes(RecordType rt, const char *what, size_t arity) {
+    std::string from = moduleOf(rt);
+    std::string f = from.empty() ? what : from + "." + what;
+    for (sema::FuncSig *s : overloadSet(f)) {
+      if (!s->isGeneric()) {
+        if (s->params.size() != arity || s->params[0].type != rt || !s->result)
+          continue;
+        std::vector<Type> out;
+        out.reserve(s->params.size() + 1);
+        for (const sema::Param &q : s->params)
+          out.push_back(q.type);
+        out.push_back(s->result);
+        return out;
+      }
+      if (!s->item || s->item->kids.size() < 2 ||
+          s->item->kids[0]->kind != NodeKind::Params)
+        continue;
+      std::vector<const Node *> vps;
+      for (const syntax::NodePtr &q : s->item->kids[0]->kids)
+        if (q->kind == NodeKind::Param && !sema::isTypeParam(*q) &&
+            !llvm::is_contained(s->typeParams, q->text) && !q->kids.empty() &&
+            q->kids[0]->kind == NodeKind::Annot)
+          vps.push_back(q.get());
+      const Node &ret = *s->item->kids[1];
+      if (vps.size() != arity || ret.kind != NodeKind::RetAnnot ||
+          ret.kids.empty())
+        continue;
+      std::map<std::string, Type> bound;
+      if (!types_.unify(*vps[0]->kids[0], rt, s->typeParams, bound))
+        continue;
+      std::vector<Type> out;
+      out.reserve(vps.size() + 1);
+      size_t errors = diags_.count();
+      for (const Node *q : vps)
+        out.push_back(resolveUnder(*q->kids[0], bound));
+      out.push_back(resolveUnder(*ret.kids[0], bound));
+      diags_.truncate(errors);
+      if (llvm::all_of(out, [](Type t) { return bool(t); }))
+        return out;
+    }
+    return {};
+  }
+
+  // The container `m.[lo .. hi]` walks, when n is a closed key range of a
+  // named record whose module defines a key range walk.
+  RecordType rangeViewSource(const Node &n) {
+    if (n.kind != NodeKind::Index || n.kids.size() != 2 ||
+        n.kids[1]->kind != NodeKind::Range ||
+        n.kids[0]->kind != NodeKind::Name || !n.kids[0]->flags.empty())
+      return RecordType();
+    const Node &range = *n.kids[1];
+    if (range.kids.size() != 2 || range.kids[0]->kind == NodeKind::None ||
+        range.kids[1]->kind == NodeKind::None)
+      return RecordType();
+    BindingPtr b = lookup(n.kids[0]->text);
+    auto rt = b ? mlir::dyn_cast<RecordType>(b->type) : RecordType();
+    if (!rt || isRefType(rt) || types_.isVariant(rt))
+      return RecordType();
+    std::string from = moduleOf(rt);
+    if (overloadSet(from.empty() ? "begin" : from + ".begin").empty())
+      return RecordType();
+    return rt;
+  }
+
+  // Whether `n`, generated as a value, is a view that escapes: a key
+  // range of a walkable container, or stages over one or over a view.
+  bool escapingView(const Node &n) {
+    const Node *v = &n;
+    size_t stages = 0;
+    for (;;) {
+      const Node *next = nullptr;
+      if (!stageOf(*v, next))
+        break;
+      v = next;
+      ++stages;
+    }
+    if (rangeViewSource(*v))
+      return true;
+    if (stages == 0 || v->kind != NodeKind::Name || !v->flags.empty())
+      return false;
+    BindingPtr b = lookup(v->text);
+    return b && viewKind(b->type) >= 0;
+  }
+
+  // The type of the entries a view gives.
+  Type viewElement(Type t) {
+    auto rt = mlir::cast<RecordType>(t);
+    const sema::Instance *in = types_.instanceOf(rt);
+    switch (viewKind(t)) {
+    case 0: {
+      auto c = mlir::dyn_cast<RecordType>(in->args[0]);
+      if (!c)
+        return Type();
+      std::vector<Type> ts = walkTypes(c, "item", 4);
+      return ts.empty() ? Type() : ts.back();
+    }
+    case 1:
+      return viewElement(in->args[0]);
+    case 2:
+      if (const sema::FuncSig *ap = applyFor(in->args[1], 1))
+        return ap->result;
+      return Type();
+    default:
+      return Type();
+    }
+  }
+
+  // An escaping view as a value: the record of each layer, lent from the
+  // container and from what each stage's closure borrows.
+  R genView(const Node &n) {
+    syntax::SourceLoc at = n.loc;
+    if (RecordType c = rangeViewSource(n)) {
+      if (!types_.generic("Pia.Range.range_view"))
+        return fail(n, "a key range used as a value, rather than walked "
+                       "where it is written, is a Pia.Range.range_view: "
+                       "import Pia.Range.Views (ADR 0105, section 5)");
+      std::vector<Type> begin = walkTypes(c, "begin", 3);
+      if (begin.empty() || begin[1] != begin[2])
+        return fail(n, typeName(c) + " cannot be viewed by key range: its "
+                                     "module defines no 'begin m lo hi' "
+                                     "with both bounds of one type");
+      Type vt = types_.instantiate("Pia.Range.range_view", {c, begin[1]}, at);
+      if (!vt)
+        return std::nullopt;
+      const Node &range = *n.kids[1];
+      syntax::NodePtr lit = syntax::makeNode(NodeKind::RecordLit, at);
+      const std::pair<const char *, const Node *> fields[] = {
+          {"src", n.kids[0].get()},
+          {"lo", range.kids[0].get()},
+          {"hi", range.kids[1].get()}};
+      for (auto [name, value] : fields) {
+        syntax::NodePtr f = syntax::makeNode(NodeKind::FieldInit, at, name);
+        f->add(syntax::clone(*value));
+        lit->add(std::move(f));
+      }
+      const Node &l = *keep(std::move(lit));
+      R r = genExpr(l, vt);
+      if (r)
+        passLenders(n, l);
+      return r;
+    }
+    const Node *next = nullptr;
+    std::optional<Stage> st = stageOf(n, next);
+    if (!st)
+      return fail(n, "not a view");
+    R inner = genExpr(*next, Type());
+    if (!inner)
+      return inner;
+    Type elem = viewElement(inner->type);
+    if (!elem)
+      return fail(*next, "cannot tell the type of the entries of " +
+                             typeName(inner->type));
+    // The stage's function as a closure value. A lambda's untyped
+    // parameter takes the entries' type; a named function is wrapped in
+    // a lambda that calls it.
+    const Node *fn = st->fn;
+    BindingPtr local = fn->kind == NodeKind::Name && fn->flags.empty()
+                           ? lookup(fn->text)
+                           : nullptr;
+    if (fn->kind == NodeKind::Lambda) {
+      syntax::NodePtr lam = syntax::clone(*fn);
+      for (syntax::NodePtr &k : lam->kids)
+        if (k->kind == NodeKind::LParam && k->kids.size() == 2 &&
+            k->kids[1]->kind == NodeKind::None)
+          k->kids[1] = annotOf(
+              *syntax::makeNode(NodeKind::TypeName, at,
+                                typeAlias(elem, "view@" + placeOf(*fn))),
+              at);
+      fn = keep(std::move(lam));
+    } else if (!local) {
+      std::string x = "#viewx" + std::to_string(walkCount_++);
+      syntax::NodePtr lam = syntax::makeNode(NodeKind::Lambda, at);
+      syntax::NodePtr param = syntax::makeNode(NodeKind::LParam, at);
+      param->add(syntax::makeNode(NodeKind::PVar, at, x));
+      param->add(
+          annotOf(*syntax::makeNode(NodeKind::TypeName, at,
+                                    typeAlias(elem, "view@" + placeOf(*fn))),
+                  at));
+      lam->add(std::move(param));
+      syntax::NodePtr call = syntax::makeNode(NodeKind::Apply, at);
+      call->add(syntax::clone(*fn));
+      call->add(syntax::makeNode(NodeKind::Name, at, x));
+      lam->add(std::move(call));
+      fn = keep(std::move(lam));
+    }
+    R f = genExpr(*fn, Type());
+    if (!f)
+      return f;
+    const sema::FuncSig *ap = applyFor(f->type, 1);
+    if (!ap)
+      return fail(*st->fn, "a stage of a view is a function of one entry, "
+                           "and this is " +
+                               typeName(f->type));
+    if (ap->params[1].type != elem)
+      return fail(*st->fn, "this stage takes " + typeName(ap->params[1].type) +
+                               ", but the view gives " + typeName(elem));
+    if (st->keep && !isBool(ap->result))
+      return fail(*st->fn, "a filter's function gives a bool, not " +
+                               typeName(ap->result));
+    const char *generic =
+        st->keep ? "Pia.Range.filter_view" : "Pia.Range.map_view";
+    if (!types_.generic(generic))
+      return fail(n, "a pipeline used as a value is a Pia.Range view: "
+                     "import Pia.Range.Views (ADR 0105, section 5)");
+    Type vt = types_.instantiate(generic, {inner->type, f->type}, at);
+    if (!vt)
+      return std::nullopt;
+    Value v = create<RecordOp>(loc(n), mlir::cast<RecordType>(vt),
+                               mlir::ValueRange{inner->value, f->value});
+    Lenders l = lendersOf(*next);
+    addLenders(l, lendersOf(*fn));
+    if (!l.empty())
+      lent_[&n] = std::move(l);
+    return TV{v, vt};
+  }
+
+  // A view value `v` (a name, or a field of one) taken back apart for a
+  // walk or a consumer: hidden locals for its container, bounds and each
+  // stage's closure, and the pipeline over them, innermost stage first.
+  struct Expanded {
+    std::vector<std::pair<std::string, syntax::NodePtr>> lets;
+    syntax::NodePtr source;
+  };
+  Expanded expandView(const Node &v, Type t, syntax::SourceLoc at) {
+    Expanded e;
+    std::string base = "#view" + std::to_string(walkCount_++);
+    syntax::NodePtr path = syntax::clone(v);
+    auto field = [&](const syntax::NodePtr &of, const char *name) {
+      syntax::NodePtr f = syntax::makeNode(NodeKind::Field, at, name);
+      f->add(syntax::clone(*of));
+      return f;
+    };
+    std::vector<std::pair<bool, std::string>> layers;
+    for (int kind = viewKind(t); kind > 0; kind = viewKind(t)) {
+      std::string f = base + "f" + std::to_string(layers.size());
+      e.lets.emplace_back(f, field(path, kind == 1 ? "pred" : "func"));
+      layers.emplace_back(kind == 1, f);
+      path = field(path, "inner");
+      t = types_.instanceOf(t)->args[0];
+    }
+    for (const char *part : {"src", "lo", "hi"})
+      e.lets.emplace_back(base + part, field(path, part));
+    syntax::NodePtr range = syntax::makeNode(NodeKind::Range, at);
+    range->add(syntax::makeNode(NodeKind::Name, at, base + "lo"));
+    range->add(syntax::makeNode(NodeKind::Name, at, base + "hi"));
+    e.source = syntax::makeNode(NodeKind::Index, at);
+    e.source->add(syntax::makeNode(NodeKind::Name, at, base + "src"));
+    e.source->add(std::move(range));
+    for (auto it = layers.rbegin(); it != layers.rend(); ++it)
+      e.source =
+          stageNode(it->first, syntax::makeNode(NodeKind::Name, at, it->second),
+                    std::move(e.source), at);
+    return e;
+  }
+
+  // `filter f v` or `map f v`, as stageOf reads it.
+  static syntax::NodePtr stageNode(bool keep, syntax::NodePtr f,
+                                   syntax::NodePtr v, syntax::SourceLoc at) {
+    syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+    c->add(syntax::makeNode(NodeKind::Name, at, keep ? "filter" : "map"));
+    c->add(std::move(f));
+    c->add(std::move(v));
+    return c;
+  }
+
+  // `let x = value in ... body`, for each of `lets` in order.
+  syntax::NodePtr
+  wrapLets(std::vector<std::pair<std::string, syntax::NodePtr>> &lets,
+           syntax::NodePtr body, syntax::SourceLoc at) {
+    for (auto it = lets.rbegin(); it != lets.rend(); ++it) {
+      syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, it->first);
+      madeLets_.insert(let.get());
+      let->add(syntax::makeNode(NodeKind::Params, at));
+      let->add(syntax::makeNode(NodeKind::None, at));
+      let->add(syntax::makeNode(NodeKind::Contracts, at));
+      let->add(std::move(it->second));
+      let->add(std::move(body));
+      body = std::move(let);
+    }
+    return body;
+  }
+
+  // The view value a walk's or a consumer's source names, after its
+  // written stages: a local, or a field of one, whose type is a view.
+  std::optional<Type> viewValue(const Node &v) {
+    if (v.kind == NodeKind::Name && v.flags.empty()) {
+      BindingPtr b = lookup(v.text);
+      if (b && viewKind(b->type) >= 0)
+        return b->type;
+      return std::nullopt;
+    }
+    if (v.kind != NodeKind::Field)
+      return std::nullopt;
+    std::vector<std::string> path;
+    BindingPtr root = placeOf(v, path);
+    if (!root)
+      return std::nullopt;
+    Type t = root->type;
+    for (const std::string &p : path) {
+      auto rt = mlir::dyn_cast<RecordType>(t);
+      std::optional<unsigned> i = rt ? rt.fieldIndex(p) : std::nullopt;
+      if (!i)
+        return std::nullopt;
+      t = rt.getFieldTypes()[*i];
+    }
+    if (viewKind(t) < 0)
+      return std::nullopt;
+    return t;
+  }
+
+  // Whether `v` is a call of a function that returns a view, such as one
+  // whose result is written `: borrowed(m) view`.
+  bool returnsView(const Node &v) {
+    if (v.kind != NodeKind::Apply || v.kids.empty())
+      return false;
+    const Node &head = *v.kids[0];
+    if (head.kind != NodeKind::Name || !head.flags.empty() || lookup(head.text))
+      return false;
+    std::vector<sema::FuncSig *> set = overloadSet(head.text);
+    return !set.empty() && llvm::all_of(set, [&](const sema::FuncSig *s) {
+      return s->viewResult || viewKind(s->result) >= 0;
+    });
+  }
+
+  // `f v` that returns a view, walked or consumed with `stages` after it:
+  // the call bound to a hidden local first, so the view is a value that
+  // expandView can take apart, then `replace` of the pipeline over it.
+  syntax::NodePtr
+  bindViewCall(const Node &call, const std::vector<Stage> &stages,
+               llvm::function_ref<syntax::NodePtr(syntax::NodePtr)> replace,
+               syntax::SourceLoc at) {
+    std::string x = "#viewc" + std::to_string(walkCount_++);
+    std::vector<std::pair<std::string, syntax::NodePtr>> lets;
+    lets.emplace_back(x, syntax::clone(call));
+    syntax::NodePtr source = syntax::makeNode(NodeKind::Name, at, x);
+    for (const Stage &st : stages)
+      source = stageNode(st.keep, syntax::clone(*st.fn), std::move(source), at);
+    return wrapLets(lets, replace(std::move(source)), at);
+  }
+
+  // Each stage of a view of type `t` holds a closure, applied through its
+  // `apply`. A view parameter generic over a stage's type must say it is
+  // one, or the expanded walk has nothing to call.
+  bool viewStagesCallable(const Node &at, Type t) {
+    for (int kind = viewKind(t); kind > 0; kind = viewKind(t)) {
+      const sema::Instance *in = types_.instanceOf(t);
+      Type f = in->args[1];
+      if (!applyFor(f, 1)) {
+        Type elem = viewElement(in->args[0]);
+        std::string name = typeName(f);
+        std::string msg = "this view's ";
+        msg += kind == 1 ? "filter" : "map";
+        msg += " stage has the type '";
+        msg += name;
+        msg += "', which is not known to be a function, so the walk cannot "
+               "call it; constrain it, as in '(";
+        msg += name;
+        msg += " : type where Function ";
+        msg += name;
+        msg += " ";
+        msg += elem ? typeName(elem) : std::string("t");
+        msg += kind == 1 ? " bool)'" : " r)'";
+        fail(at, msg);
+        return false;
+      }
+      t = in->args[0];
+    }
+    return true;
+  }
+
   // A consumer of a pipeline over a key range: `count v`, `every q v`,
   // `any q v` or `extend s v`, as written or as `v |> count`. Nothing,
   // with no error, when n is not one, so the call is resolved as any
@@ -19184,6 +20052,35 @@ class Gen {
       v = next;
     }
     std::reverse(stages.begin(), stages.end());
+    // A view returned by a call is bound first, then consumed as a value.
+    if (returnsView(*v)) {
+      auto consume = [&](syntax::NodePtr source) {
+        syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+        c->add(syntax::clone(*head));
+        if (q)
+          c->add(syntax::clone(*q));
+        c->add(std::move(source));
+        return c;
+      };
+      return genExpr(*keep(bindViewCall(*v, stages, consume, n.loc)), expected);
+    }
+    // A view value is consumed as the pipeline it was built from; its
+    // stages' closures are captured by the predicate made below.
+    if (std::optional<Type> vt = viewValue(*v)) {
+      syntax::SourceLoc at = n.loc;
+      if (!viewStagesCallable(n, *vt))
+        return R(std::nullopt);
+      Expanded e = expandView(*v, *vt, at);
+      for (const Stage &st : stages)
+        e.source =
+            stageNode(st.keep, syntax::clone(*st.fn), std::move(e.source), at);
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+      c->add(syntax::clone(*head));
+      if (q)
+        c->add(syntax::clone(*q));
+      c->add(std::move(e.source));
+      return genExpr(*keep(wrapLets(e.lets, std::move(c), at)), expected);
+    }
     if (v->kind != NodeKind::Index || v->kids.size() != 2 ||
         v->kids[1]->kind != NodeKind::Range ||
         v->kids[0]->kind != NodeKind::Name || !v->kids[0]->flags.empty())
@@ -19274,6 +20171,15 @@ class Gen {
         c->add(syntax::clone(*stages[0].fn));
       } else {
         syntax::NodePtr lam = syntax::makeNode(NodeKind::Lambda, at);
+        // A view's stages are closures in hidden locals (expandView),
+        // which the predicate captures as copies.
+        syntax::NodePtr caps = syntax::makeNode(NodeKind::Captures, at);
+        for (const Stage &st : stages)
+          if (st.fn->kind == NodeKind::Name &&
+              llvm::StringRef(st.fn->text).starts_with("#view"))
+            caps->add(syntax::makeNode(NodeKind::Capture, at, st.fn->text));
+        if (!caps->kids.empty())
+          lam->add(std::move(caps));
         syntax::NodePtr param = syntax::makeNode(NodeKind::LParam, at);
         param->add(syntax::makeNode(NodeKind::PVar, at, x));
         param->add(syntax::makeNode(NodeKind::None, at));
@@ -19305,6 +20211,29 @@ class Gen {
       src = next;
     }
     std::reverse(stages.begin(), stages.end());
+    // A view returned by a call is bound first, then walked as a value.
+    if (returnsView(*src)) {
+      auto walk = [&](syntax::NodePtr source) {
+        syntax::NodePtr loop = syntax::clone(n);
+        loop->kids[1] = std::move(source);
+        return loop;
+      };
+      return genExpr(*keep(bindViewCall(*src, stages, walk, n.loc)), Type());
+    }
+    // A view value walks as the pipeline it was built from: its stages
+    // over its container's key range, then the stages written here.
+    if (std::optional<Type> vt = viewValue(*src)) {
+      syntax::SourceLoc at = n.loc;
+      if (!viewStagesCallable(n, *vt))
+        return std::nullopt;
+      Expanded e = expandView(*src, *vt, at);
+      for (const Stage &st : stages)
+        e.source =
+            stageNode(st.keep, syntax::clone(*st.fn), std::move(e.source), at);
+      syntax::NodePtr loop = syntax::clone(n);
+      loop->kids[1] = std::move(e.source);
+      return genExpr(*keep(wrapLets(e.lets, std::move(loop), at)), Type());
+    }
     for (const Stage &st : stages)
       if (st.fn->kind == NodeKind::Lambda)
         for (const syntax::NodePtr &k : st.fn->kids)
@@ -22054,6 +22983,16 @@ class Gen {
     }
     const Node &fn = *fnp;
     auto ft = mlir::dyn_cast<mlir::FunctionType>(f->type);
+    // A field that holds a closure or a function object, such as a view's
+    // stage (ADR 0105, section 5): applied through its `apply`.
+    if (!ft && applyFor(f->type, n.kids.size() - 1)) {
+      auto call = syntax::makeNode(NodeKind::Apply, n.loc);
+      call->add(syntax::makeNode(NodeKind::Name, fn.loc, "apply"));
+      call->add(syntax::clone(fn));
+      for (size_t i = 1; i < n.kids.size(); ++i)
+        call->add(syntax::clone(*n.kids[i]));
+      return genApply(*keep(std::move(call)), expected);
+    }
     if (!ft)
       return fail(fn, "'." + fn.text + "' is " + typeName(f->type) +
                           ", not a function reference, so it cannot be "
@@ -22771,6 +23710,18 @@ class Gen {
       b->writable = false;
     b->closure = valueNode.kind == NodeKind::Lambda;
     b->borrowedPart = borrowedLets_.count(&n) > 0;
+    // `let s = v.src`: a name for what a loan a record field holds reads
+    // is a loan too, read-only, and its lender's to consume (ADR 0105).
+    if (!contract_ && !ghost_ && lentReads_.count(&valueNode) &&
+        owning(v->type)) {
+      if (sema::hasModifier(modifiers, "mutable"))
+        return fail(n, "'" + spelled(valueNode) +
+                           "' holds a read-only loan of a value its record "
+                           "does not own, so '" +
+                           n.text + "' cannot be 'mutable' (ADR 0105)");
+      lentMoves_.erase(&valueNode);
+      b->borrowedPart = true;
+    }
     // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2) is a
     // loan of its source and of each part on the way to its element, and
     // of whatever the source borrows; an `inout` one writes back into its
@@ -22791,8 +23742,20 @@ class Gen {
       b->lenders = std::move(ls);
       if (ref.mode == "inout") {
         b->isMutable = true;
+        // A ref into a `@keeps` value is `@keeps` too: nothing written
+        // through it may replace a buffer, so its write back puts back the
+        // storage it took (ADR 0103).
+        b->keeps = ref.source->keeps;
+        // Its buffers may be written where its source's may.
+        b->writable = writableValue(*ref.source);
         syntax::NodePtr place = syntax::clone(*ref.place);
-        if (!ref.path.empty()) {
+        syntax::NodePtr value = syntax::makeNode(NodeKind::Name, n.loc, n.text);
+        if (!ref.ctor.empty()) {
+          auto app = syntax::makeNode(NodeKind::Apply, n.loc);
+          app->add(syntax::makeNode(NodeKind::Name, n.loc, ref.ctor));
+          app->add(std::move(value));
+          value = std::move(app);
+        } else if (!ref.path.empty()) {
           auto f = syntax::makeNode(NodeKind::Field, n.loc, ref.path[0]);
           f->add(std::move(place));
           place = std::move(f);
@@ -22800,7 +23763,7 @@ class Gen {
         auto a = syntax::makeNode(NodeKind::Assign, n.loc);
         a->flags = "writeback";
         a->add(std::move(place));
-        a->add(syntax::makeNode(NodeKind::Name, n.loc, n.text));
+        a->add(std::move(value));
         writeBack = keep(std::move(a));
       }
     }
@@ -22975,6 +23938,9 @@ class Gen {
     std::vector<std::string> path;
     std::string mode;            // "borrowed" or "inout"
     const Node *place = nullptr; // the source as written
+    // A variant's payload, `Some (inout x)`: the constructor the write
+    // back applies, `place <- Some x`, rather than a field of `place`.
+    std::string ctor;
   };
   std::map<const Node *, RefLet> refLets_;
   // The assignments that write an `inout` binder back into its source.
@@ -22991,6 +23957,13 @@ class Gen {
   // from if the read turns out to be a borrow.
   std::map<const Node *, BindingPtr> elementRoots_;
   std::map<const Node *, syntax::SourceLoc> copiedOut_;
+  // Field reads through a loan a record field holds (ADR 0105): every read
+  // that reaches a field marked `borrowed`, as `v.src` and `v.src.inner`.
+  std::set<const Node *> lentReads_;
+  // Those read as values of a type that owns something: each would move
+  // the lender's value out, so each is an error unless the read turns out
+  // to be a borrow (`unconsume`). With what the message names.
+  std::map<const Node *, std::pair<syntax::SourceLoc, std::string>> lentMoves_;
   // Elements that are @linear or have a drop but hold no slices, read as
   // values: nothing can empty the slot left behind, so each is an error
   // unless the read turns out to be a borrow (#1210).

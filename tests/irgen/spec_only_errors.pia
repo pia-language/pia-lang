@@ -9,7 +9,7 @@
 let summary = type { width : usize; lip : real }
 let marks = type { lip : real; n : int }
 
-(* CHECK: spec_only_errors.pia:[[@LINE+2]]:11: error: the parameter 'xs' has type [marks], whose buffer elements hold the spec-only type real; spec-only state can be a parameter, a local, a record field or a field of a buffer's records, but not a whole element of a buffer or part of a buffer inside one (ADR 0041)
+(* CHECK: spec_only_errors.pia:[[@LINE+2]]:11: error: the parameter 'xs' has type [marks], whose buffer elements hold the spec-only type real; spec-only state can be a parameter, a local, a record field or a field of a buffer's records, but not a whole element of a buffer (ADR 0041)
 *)
 let many (xs : [marks]) : usize = len xs
 
