@@ -1331,6 +1331,10 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         t = t->kids[1].get();
       while (t->kind == N::Annot && t->kids.size() > 1)
         t = t->kids[1].get();
+      // `view e` too: within its module it is the view the body builds.
+      if (t->kind == N::TypeApp && t->kids.size() == 2 &&
+          t->kids[0]->kind == N::TypeName)
+        t = t->kids[0].get();
       if (t->kind == N::TypeName && t->text == "view" && t->kids.empty())
         diags.error(k->loc, "'" + k->text +
                                 "' returns a view, whose type comes from its "

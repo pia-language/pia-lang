@@ -74,6 +74,10 @@ ATTRIBUTE_EXEMPT = set()
 
 # Feature tests that test no feature of their own, and why.
 VERIFY_EXEMPT = {
+    # Inputs of container_calls.pia: the toy module it imports and the
+    # program whose error it checks, not features of their own.
+    "stack.pia",
+    "container_calls_bad.pia",
     # An IRGen regression: a call to a function that takes a function
     # carries its `inout` argument out of a loop or branch.
     "hof_threaded.pia",

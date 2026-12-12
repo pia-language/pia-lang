@@ -1337,8 +1337,8 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
 };
 
 // Builds a memref descriptor `{p, p, 0, [n], [1]}` for `n` elements at `p`.
-Value sliceFromPtr(mlir::ConversionPatternRewriter &rw, Location loc,
-                   mlir::MemRefType type, Value p, Value n) {
+Value sliceFromPtr(OpBuilder &rw, Location loc, mlir::MemRefType type, Value p,
+                   Value n) {
   auto i64 = rw.getI64Type();
   auto ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
   auto dims = mlir::LLVM::LLVMArrayType::get(i64, 1);
@@ -1442,14 +1442,26 @@ Value bytesAfter(OpBuilder &b, Location loc, Value p, int64_t bytes) {
 // Where each field of an object of machine types `leaves` goes in a box's
 // inline storage, in its C layout; and the object's size and alignment.
 // False when a field cannot be held inline.
+// A buffer among the leaves `lent` names, those in a field that holds a
+// container by loan (ADR 0105, views as boxes), is held as its address,
+// and a slice's length after it, as a closure holds one.
 struct BoxLayout {
   llvm::SmallVector<int64_t> offsets;
   int64_t size = 0, align = 1;
 };
-bool boxLayout(mlir::TypeRange leaves, BoxLayout &out) {
+bool boxLayout(mlir::TypeRange leaves, BoxLayout &out,
+               llvm::ArrayRef<int64_t> lent = {}) {
   int64_t end = 0;
-  for (Type t : leaves) {
+  for (auto [i, t] : llvm::enumerate(leaves)) {
     int64_t bytes = boxFieldBytes(t);
+    if (auto m = mlir::dyn_cast<mlir::MemRefType>(t);
+        m && llvm::is_contained(lent, static_cast<int64_t>(i))) {
+      end = llvm::alignTo(end, 8);
+      out.offsets.push_back(end);
+      end += m.isDynamicDim(0) ? 16 : 8;
+      out.align = std::max<int64_t>(out.align, 8);
+      continue;
+    }
     if (bytes == 0)
       return false;
     end = llvm::alignTo(end, bytes);
@@ -1459,6 +1471,42 @@ bool boxLayout(mlir::TypeRange leaves, BoxLayout &out) {
   }
   out.size = llvm::alignTo(end, out.align);
   return true;
+}
+
+// Stores the leaf `v` of a boxed object at `at`: a buffer, which only a
+// lent field holds, as its first element's address and a slice's length.
+void storeBoxLeaf(OpBuilder &b, Location loc, Value v, Value at) {
+  auto m = mlir::dyn_cast<mlir::MemRefType>(v.getType());
+  if (!m) {
+    make<mlir::LLVM::StoreOp>(b, loc, v, at);
+    return;
+  }
+  auto i64 = b.getI64Type();
+  make<mlir::LLVM::StoreOp>(
+      b, loc,
+      make<mlir::arith::IndexCastOp>(b, loc, i64, firstAddress(b, loc, v)), at);
+  if (m.isDynamicDim(0))
+    make<mlir::LLVM::StoreOp>(
+        b, loc,
+        make<mlir::arith::IndexCastOp>(b, loc, i64,
+                                       make<mlir::memref::DimOp>(b, loc, v, 0)),
+        bytesAfter(b, loc, at, 8));
+}
+
+// The leaf of type `t` storeBoxLeaf stored at `at`.
+Value loadBoxLeaf(OpBuilder &b, Location loc, Type t, Value at) {
+  auto m = mlir::dyn_cast<mlir::MemRefType>(t);
+  if (!m)
+    return make<mlir::LLVM::LoadOp>(b, loc, t, at);
+  auto i64 = b.getI64Type();
+  auto ptr = mlir::LLVM::LLVMPointerType::get(b.getContext());
+  Value p = make<mlir::LLVM::LoadOp>(b, loc, ptr, at);
+  Value n = m.isDynamicDim(0)
+                ? Value(make<mlir::LLVM::LoadOp>(b, loc, i64,
+                                                 bytesAfter(b, loc, at, 8)))
+                : Value(make<mlir::LLVM::ConstantOp>(
+                      b, loc, i64, b.getI64IntegerAttr(m.getDimSize(0))));
+  return sliceFromPtr(b, loc, m, p, n);
 }
 
 // The descriptor `sym`, declared if this module has not yet: `holds` may
@@ -1820,8 +1868,11 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
       }
     }
     llvm::SmallVector<Type> leaves(object.getTypes());
+    llvm::ArrayRef<int64_t> lent;
+    if (auto l = op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.lent_leaves"))
+      lent = l.asArrayRef();
     BoxLayout layout;
-    if (!boxLayout(leaves, layout))
+    if (!boxLayout(leaves, layout, lent))
       return op.emitError()
              << "a box over a concept holds integers, floats, bools and "
                 "records of them for now";
@@ -1836,6 +1887,15 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
       rw.replaceOp(op, llvm::SmallVector<Value>(words, zero));
       return mlir::success();
     }
+    // A view too large for the line on every target is given a block from
+    // the heap by its `widen` (ADR 0105, views as boxes), so one here fit
+    // IRGen's line and not this target's, which no target makes smaller.
+    if (outline && !block && op.getDescriptor().contains("$view_"))
+      return op.emitError()
+             << "internal compiler error: this view takes " << size
+             << " bytes, more than the " << room
+             << " a 'view e' box's line holds inline, and was not given a "
+                "block (ADR 0105, views as boxes)";
     if (outline && !block)
       return op.emitError()
              << "this object takes " << size << " bytes, more than the " << room
@@ -1880,7 +1940,7 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
       base = make<mlir::LLVM::IntToPtrOp>(rw, loc, ptr, block);
     }
     for (auto [v, off] : llvm::zip_equal(object, offsets))
-      make<mlir::LLVM::StoreOp>(rw, loc, v, bytesAfter(rw, loc, base, off));
+      storeBoxLeaf(rw, loc, v, bytesAfter(rw, loc, base, off));
     llvm::SmallVector<Value> out;
     for (int64_t w = 0; w < words; ++w)
       out.push_back(make<mlir::LLVM::LoadOp>(rw, loc, i64,
@@ -1917,8 +1977,11 @@ struct BoxGiveLowering : mlir::OpConversionPattern<BoxGiveOp> {
     if (op.getLease() != kHeapLease && op.getLease() != kWordsLease)
       return op.emitError() << "a box is made through the heap for now";
     llvm::SmallVector<Type> leaves(adaptor.getObject().getTypes());
+    llvm::ArrayRef<int64_t> lent;
+    if (auto l = op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.lent_leaves"))
+      lent = l.asArrayRef();
     BoxLayout layout;
-    if (!boxLayout(leaves, layout))
+    if (!boxLayout(leaves, layout, lent))
       return op.emitError()
              << "a box over a concept holds integers, floats, bools and "
                 "records of them for now";
@@ -1993,6 +2056,15 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
     if (mlir::failed(
             getTypeConverter()->convertTypes(op.getResultTypes(), results)))
       return mlir::failure();
+    // A receiver taken `inout`, a view's `step` (ADR 0105, views as
+    // boxes): the entry walks the object in place in the line, and the
+    // box's words after the call are the last results.
+    bool inout = op->hasAttr("pia.inout");
+    if (inout) {
+      if (static_cast<int64_t>(results.size()) < words)
+        return mlir::failure();
+      results.resize(results.size() - words);
+    }
     if (results.size() > 1 ||
         (results.size() == 1 && !boxFieldBytes(results.front())))
       return op.emitError() << "a call through a box returns one integer, "
@@ -2001,6 +2073,18 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
     for (int64_t w = 0; w < words; ++w)
       make<mlir::LLVM::StoreOp>(rw, loc, args[w],
                                 bytesAfter(rw, loc, slot, w * 8));
+    // The results: the call's own, then the line's words read back.
+    auto finish = [&](mlir::ValueRange own) {
+      llvm::SmallVector<Value> out(own.begin(), own.end());
+      if (inout)
+        for (int64_t w = 0; w < words; ++w)
+          out.push_back(make<mlir::LLVM::LoadOp>(
+              rw, loc, rw.getI64Type(), bytesAfter(rw, loc, slot, w * 8)));
+      if (out.empty())
+        rw.eraseOp(op);
+      else
+        rw.replaceOp(op, out);
+    };
     // A call whose type the verifier proved (`holds_t`, ADR 0046's
     // 2026-11-30 amendment) is to that type's entry by name: the box's
     // descriptor is not read.
@@ -2010,7 +2094,7 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
         operands.push_back(a);
       auto call = make<mlir::func::CallOp>(rw, loc, direct.getValue(), results,
                                            operands);
-      rw.replaceOp(op, call.getResults());
+      finish(call.getResults());
       return mlir::success();
     }
     Value desc = make<mlir::LLVM::LoadOp>(rw, loc, ptr, slot);
@@ -2036,9 +2120,9 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
     auto fnType = mlir::LLVM::LLVMFunctionType::get(result, params);
     auto call = make<mlir::LLVM::CallOp>(rw, loc, fnType, operands);
     if (results.empty())
-      rw.eraseOp(op);
+      finish({});
     else
-      rw.replaceOp(op, call.getResult());
+      finish(call.getResult());
     return mlir::success();
   }
 };
@@ -3800,7 +3884,7 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       // The descriptor's drop entry is now this one (defineBoxDescriptors).
       g->setAttr("pia.box_drop", b.getStringAttr(kBoxNoDrop));
     }
-    for (auto [k, name] : entries) {
+    for (const auto &[k, name] : entries) {
       auto thunk = module.lookupSymbol<mlir::func::FuncOp>(name);
       if (!thunk)
         return g.emitError() << "the box's thunk '" << name << "' is missing";
@@ -3816,10 +3900,22 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       llvm::SmallVector<Type> inputs{ptr};
       for (Type a : ft.getInputs().drop_front(n))
         inputs.push_back(a);
+      // A thunk whose receiver is `inout`, a view's `step`, gives the
+      // object's fields back after its own results: the entry stores them
+      // where it loaded them, in the box's line (ADR 0105, views as
+      // boxes).
+      bool inout = thunk->hasAttr("pia.box_inout");
+      llvm::ArrayRef<Type> own = ft.getResults();
+      if (inout) {
+        if (own.size() < n)
+          return g.emitError() << "the box's thunk '" << name
+                               << "' does not give the object's fields back";
+        own = own.drop_back(n);
+      }
       b.setInsertionPointToEnd(module.getBody());
       auto entry =
           make<mlir::func::FuncOp>(b, loc, (g.getSymName() + "$" + k).str(),
-                                   b.getFunctionType(inputs, ft.getResults()));
+                                   b.getFunctionType(inputs, own));
       entry.setPrivate();
       mlir::Block *body = entry.addEntryBlock();
       b.setInsertionPointToStart(body);
@@ -3828,7 +3924,7 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
           outline ? Value(make<mlir::LLVM::LoadOp>(b, loc, ptr, at)) : at;
       llvm::SmallVector<Value> callArgs;
       for (unsigned i = 0; i < n; ++i)
-        callArgs.push_back(make<mlir::LLVM::LoadOp>(
+        callArgs.push_back(loadBoxLeaf(
             b, loc, mlir::cast<mlir::TypeAttr>(leaves[i]).getValue(),
             bytesAfter(b, loc, base, offsets[i])));
       for (unsigned i = 1; i < body->getNumArguments(); ++i)
@@ -3836,7 +3932,14 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       auto call = make<mlir::func::CallOp>(b, loc, thunk, callArgs);
       if (outline && k == "drop")
         giveBack(b, loc, bytesAfter(b, loc, at, -kBoxObject), base);
-      make<mlir::func::ReturnOp>(b, loc, call.getResults());
+      mlir::ValueRange back = call.getResults();
+      if (inout) {
+        mlir::ValueRange fields = back.take_back(n);
+        for (unsigned i = 0; i < n; ++i)
+          storeBoxLeaf(b, loc, fields[i], bytesAfter(b, loc, base, offsets[i]));
+        back = back.drop_back(n);
+      }
+      make<mlir::func::ReturnOp>(b, loc, back);
     }
   }
   return mlir::success();

@@ -1,10 +1,12 @@
 #ifndef PIA_IRGEN_BOXES_H
 #define PIA_IRGEN_BOXES_H
 
+#include <cstdint>
 #include <map>
+#include <set>
 #include <string>
-#include <vector>
 #include <string_view>
+#include <vector>
 
 #include "syntax/Diagnostics.h"
 #include "syntax/Syntax.h"
@@ -53,10 +55,24 @@ bool isConceptBox(const std::string &name);
 // `box`. `source` is the program's text, for the requirements' contracts.
 // `widened`, when given, is each concept's widened types in this module,
 // found by a first pass, for their pack functions and thunks.
+// What the first run found of the widened types of each `view e` box,
+// by its key `view_<e>` (ADR 0105, views as boxes): those too large for a
+// box's line on every target, each with where it is first widened, which
+// live out of line, in a block from the heap; and those that hold a
+// container by loan, whose box is lent from what the view is.
+struct ViewFacts {
+  std::map<std::string, std::map<std::string, syntax::SourceLoc>> spills;
+  std::map<std::string, std::set<std::string>> lent;
+};
+
+// The bytes a box's line holds inline on every target: a 64-byte line,
+// less its descriptor's address and its lease's two words.
+constexpr int64_t kViewInlineBytes = 40;
+
 void expandErasedBoxes(
     syntax::Node &program, std::string_view source, syntax::Diagnostics &diags,
     const std::map<std::string, std::vector<std::string>> *widened = nullptr,
-    int words = 8);
+    int words = 8, const ViewFacts *facts = nullptr);
 
 // What a generated function's body is, when it is a box's own op: a
 // `pia.box_pack` (pack), a `pia.box_call` (call), a `pia.box_holds`

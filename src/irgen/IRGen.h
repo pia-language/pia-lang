@@ -76,6 +76,20 @@ struct Options {
   };
   StaticFootprints *collect = nullptr;
   const StaticFootprints *footprints = nullptr;
+  // A program with `view e` boxes (ADR 0105, views as boxes) is also run
+  // twice: the first run records each type `widen` boxes as a view, with
+  // its box, `box_view_<e>`, the bytes it takes in a box's line (-1 when
+  // it cannot be held there), and where it is first widened. A view too
+  // large for the line spills to the heap, and its `widen` returns a
+  // result, which only the second run knows.
+  struct ViewWiden {
+    std::string box, type;
+    int64_t bytes = -1;
+    // It holds a container by loan, `src : borrowed c`.
+    bool lent = false;
+    syntax::SourceLoc at;
+  };
+  std::vector<ViewWiden> *viewWidens = nullptr;
 };
 
 mlir::OwningOpRef<mlir::ModuleOp> generate(const syntax::Node &program,
