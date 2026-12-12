@@ -3941,18 +3941,30 @@ let insert (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (ka : t
   else
     (laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot;
      keyed_none m.t.kl.slot m.t.bl.slot m.t.il.slot x;
-     (* p is already x's empty slot unless the table must grow (#1028). *)
-     let got : result usize Pia.Mem.Alloc.oom = if (m.len + 1) * 4 <= m.buckets * 3 then Ok p else room m x (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) in
-     let q = got? in
-     match land m q x y (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
-     | Ok -> Ok ({ at = q; found = true }, true)
-     | Err e ->
-       (* The slab is full: move to one twice the size, and try again. *)
-       if m.t.sb.sp.n > 4194304 then Err e
-       else
-         (match relodge m x y (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
-          | Ok q2 -> Ok ({ at = q2; found = true }, true)
-          | Err e2 -> Err e2))
+     (* p is already x's empty slot unless the table must grow (#1028).
+        Each branch lands x itself, as the hash map's insert does (#1352). *)
+     if (m.len + 1) * 4 <= m.buckets * 3 then
+       (let q = p in
+       match land m q x y (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
+       | Ok -> Ok ({ at = q; found = true }, true)
+       | Err e ->
+         (* The slab is full: move to one twice the size, and try again. *)
+         if m.t.sb.sp.n > 4194304 then Err e
+         else
+           (match relodge m x y (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
+            | Ok q2 -> Ok ({ at = q2; found = true }, true)
+            | Err e2 -> Err e2))
+     else
+       (let q = room m x (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot)? in
+       match land m q x y (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
+       | Ok -> Ok ({ at = q; found = true }, true)
+       | Err e ->
+         (* The slab is full: move to one twice the size, and try again. *)
+         if m.t.sb.sp.n > 4194304 then Err e
+         else
+           (match relodge m x y (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) with
+            | Ok q2 -> Ok ({ at = q2; found = true }, true)
+            | Err e2 -> Err e2)))
 
 (* The empty slot q is where x goes, and a put there cannot fail. *)
 let spec vacant (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type) (va : type) (wa : type) (ua : type) (ca : type) (r : region) (m : flat_sparse_hash_map k v ka va wa ua ca r) (q : usize) (x : k) : bool =
