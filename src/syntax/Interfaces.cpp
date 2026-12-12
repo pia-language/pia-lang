@@ -840,7 +840,11 @@ qualifiedImports(const ImportNames &names, const std::vector<Token> &tokens) {
     if (t.kind != K::Ident)
       continue;
     const Token *prev = i ? neighbour(i, -1) : nullptr;
-    if (prev && (prev->kind == K::Dot || prev->kind == K::QDot))
+    // A field, `m.keys`, follows its dot at once; the dot that ends a
+    // quantifier's binders, `forall (z : k). f z`, is followed by a space,
+    // and the name after it is an ordinary one.
+    if (prev && (prev->kind == K::Dot || prev->kind == K::QDot) &&
+        prev->loc.offset + prev->text.size() == t.loc.offset)
       continue;
     const Token *next = neighbour(i, 1);
     std::string name(t.text);

@@ -769,6 +769,14 @@ interface BtreeMaps = sig
     requires valid m && at_key m e.at x
     ensures valid m && m.len = old m.len && at_key m e.at x && holds_value m x y
     ensures forall (z : k). holds m z = holds (old m) z
+  (** `e.value <- y` in a walk `for e in m`: writes y as the value of the entry at the walk's cursor c, in place. No key moves, so the walk's cursor and its measure stay as they were. *)
+  let put_item : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (@keeps m : inout mutable btree_map k v ka va ua za ba r) -> (c : usize) -> (y : v) -> unit
+    requires valid m && cursor m c && c < len m.kp.keys.slot
+    ensures valid m && m.len = old m.len
+    ensures m.kp.keys.slot = old m.kp.keys.slot && m.zp.cnt.slot = old m.zp.cnt.slot && m.bp.llive.slot = old m.bp.llive.slot
+    ensures holds_value m m.kp.keys.slot.[c] y
+    ensures forall (z : k). holds m z = holds (old m) z
+    ensures forall (t : usize). cursor (old m) t ==> cursor m t && left m t = left (old m) t
   (** An ordered set as a B+ tree: btree_map's pools, with one byte per slot in place of a value. C++: std::set. *)
   let btree_set = let (k : type) (ka : type) (ua : type) (za : type) (ba : type) (r : region) => type { kalloc : ka; ualloc : ua; zalloc : za; balloc : ba; kp : kpart k r; vals : Pia.Mem.Pool.lease bool r; up : upart r; zp : zpart r; bp : bpart r; st : Pia.Mem.Pool.lease usize r; len : usize }
   (** The set's leases are its allocators', live, and apart, and its allocators are ready. *)
@@ -3693,6 +3701,18 @@ let put_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia
 
 
 
+
+(* `e.value <- y` in a walk `for e in m` (or over `m.[lo .. hi]`): writes
+   y as the value of the entry at the walk's cursor c, in place. No key
+   moves and no slot changes, so the walk's cursor, its measure and every
+   loan stay as they were (ADR 0105, section 2). *)
+let put_item (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (@keeps m : inout mutable btree_map k v ka va ua za ba r) (c : usize) (y : v) : unit
+  with valid, shaped, holds, holds_value
+= let x = m.kp.keys.slot.[c] in
+  Pia.Mem.Btree.has_at m.kp.keys.slot m.zp.cnt.slot m.bp.llive.slot c x;
+  let vals : mutable = m.vals.slot in
+  vals.[c] <- y;
+  Pia.Mem.BtreeInsert.maps_at m.kp.keys.slot vals m.zp.cnt.slot m.bp.llive.slot c x y
 
 (* An ordered set as a B+ tree: btree_map's pools, with one byte per slot
    in place of a value. C++: std::set. *)

@@ -1,0 +1,45 @@
+(* A concept may include several others (ADR 0034). Parentheses end an
+   included concept's arguments, `include (Same t)`, so another `include`
+   can follow it; without them the arguments run to the next `let`.
+   `Key` includes `Same` and `Weighed` and adds one requirement, and u8
+   meets it through all three functions, each law proved at u8.
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+(* CHECK: proved: the law 'reflexive' of Same<u8> holds
+// CHECK: proved: the law 'light' of Weighed<u8> holds
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+  let lemma reflexive (a : t) ensures same a a
+end
+
+let meta Weighed (t : type) : concept = sig
+  let weigh : (a : t) -> u8
+  let lemma light (a : t) ensures weigh a <= 8
+end
+
+let meta Key (t : type) : concept = sig
+  include (Same t)
+  include (Weighed t)
+  let spot : (a : t) -> u8
+end
+
+let same (a : u8) (b : u8) : bool
+  ensures result <==> a = b
+= (a = b)
+
+let weigh (a : u8) : u8
+  ensures result = 1
+= 1
+
+let spot (a : u8) : u8 = a
+
+(* Generic code may use what every included concept promises. *)
+let place (t : type where Key t) (a : t) : u8 =
+  if same a a then spot a +| weigh a else 0
+
+let placed (a : u8) : u8 = place a

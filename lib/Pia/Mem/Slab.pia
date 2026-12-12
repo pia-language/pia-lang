@@ -256,6 +256,8 @@ interface Slabs = sig
     requires (if p.n <= 8388608 then p.n * 64 <= len p.mem && len p.lst = p.n * 8 else false)
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.heap = Pia.Mem.Blocks.Blocks.none
+    costs calls <= 0
+    costs iterations <= 7
 end
 
 
@@ -701,6 +703,7 @@ let reset (t : type) (r : region) (p : inout mutable slab t r) : unit
 = for c in 0 .. 7
     invariant len p.tops = 7 && len p.cnt = 7
     invariant forall (d in 0 .. c). p.tops.[d] = 0 && p.cnt.[d] = 0
+    invariant spent iterations <= c && spent calls = 0
   do p.tops.[c] <- 0; p.cnt.[c] <- 0 done;
   p.used <- 0;
   p.idle <- 0;
