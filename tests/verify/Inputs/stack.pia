@@ -1,0 +1,29 @@
+(* A toy container for container_calls.pia: a stack that counts its
+   entries. An importer calls its functions without the module's name,
+   since the first argument is one of its stacks. *)
+module Toy.Stack : Stacks
+
+interface Stacks = sig
+  let stack = type { n : u8 }
+  let full = type | Full
+  let height : (s : stack) -> u8
+    ensures result = s.n
+  let push : (s : inout mutable stack) -> result unit full
+    ensures (match result with
+             | Ok -> s.n = old s.n + 1
+             | Err _ -> s.n = 255 && s.n = old s.n)
+end
+
+let stack = type { n : u8 }
+let full = type | Full
+
+let height (s : stack) : u8
+  ensures result = s.n
+= s.n
+
+let push (s : inout mutable stack) : result unit full
+  ensures (match result with
+           | Ok -> s.n = old s.n + 1
+           | Err _ -> s.n = 255 && s.n = old s.n)
+= if s.n = 255 then Err Full
+  else (s <- { n = s.n + 1 }; Ok ())

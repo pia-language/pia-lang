@@ -1,0 +1,44 @@
+(* An unqualified call `f x ...` that no function in scope can take falls
+   back to `M.f`, where M is the module that defines the record type of
+   `x`, as walks, `m.[k]`, `drop` and `~>` find theirs. Toy.Stack is
+   imported by its interface only, which names none of its functions
+   unqualified. A local function that takes the argument wins; one that
+   takes another type does not stop the fallback; and a name the module
+   does not export is an error that says so (Inputs/container_calls_bad).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/stack.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: not piac --verify --no-lint --iface-path=%t %S/Inputs/container_calls_bad.pia 2>&1 | FileCheck --check-prefix=BAD %s
+*)
+import Toy.Stack.Stacks
+
+(* This `push` takes a u8, not a stack, so `push s` below is
+   Toy.Stack.push, and `?` passes its error on. *)
+let push (x : u8) : u8 = x
+
+let twice (s : inout mutable Toy.Stack.stack) : result unit Toy.Stack.full
+  ensures (match result with
+           | Ok -> s.n = old s.n + 2
+           | Err _ -> true)
+= push s ?;
+  push s ?;
+  Ok ()
+
+(* Through an `if`, the call still writes `s` back. *)
+let maybe (s : inout mutable Toy.Stack.stack) (c : bool) : unit
+  requires s.n < 200
+  ensures s.n = (if c then old s.n + 1 else old s.n)
+= if c then (let _ = push s in ())
+
+(* A local `height` that takes a stack wins over Toy.Stack.height. *)
+let height (s : Toy.Stack.stack) : u8 = 7
+
+let seven (s : Toy.Stack.stack) : u8
+  ensures result = 7
+= height s
+
+(*
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+// BAD: container_calls_bad.pia:5:38: error: 'peek' is not a function, and Toy.Stack, which defines the type of its first argument, does not export one
+*)

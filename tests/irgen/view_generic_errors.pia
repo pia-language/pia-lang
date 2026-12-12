@@ -1,0 +1,28 @@
+(* A view parameter generic over its stage's closure must say the stage
+   is a function, `where Function f t bool` (ADR 0105, section 5), or the
+   walk or consumer it expands to has nothing to call.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Range.Views
+
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+let spec cursor (b : bag) (lo : usize) (hi : usize) (c : usize) : bool = lo <= c && c <= hi && hi <= b.n
+let begin (b : bag) (lo : usize) (hi : usize) : usize requires lo <= hi && hi <= b.n ensures cursor b lo hi result = lo
+let more (b : bag) (lo : usize) (hi : usize) (c : usize) : bool requires cursor b lo hi c ensures result <==> c < hi = c < hi
+let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8 requires cursor b lo hi c && c < hi ensures result = b.xs.[c] = b.xs.[c]
+let advance (b : bag) (lo : usize) (hi : usize) (c : usize) : usize requires cursor b lo hi c && c < hi ensures cursor b lo hi result && result = c + 1 = c + 1
+let spec left (b : bag) (lo : usize) (hi : usize) (c : usize) : usize requires cursor b lo hi c = hi - c
+let count (b : bag) (lo : usize) (hi : usize) : usize requires lo <= hi && hi <= b.n = hi - lo
+
+(* CHECK: view_generic_errors.pia:[[@LINE+4]]:3: error: this view's filter stage has the type 'f', which is not known to be a function, so the walk cannot call it; constrain it, as in '(f : type where Function f u8 bool)'
+*)
+let unconstrained (f : type) (v : Pia.Range.filter_view (Pia.Range.range_view bag usize) f) : usize
+= let n : mutable usize = 0 in
+  for x in v do n <- n +| 1 done;
+  n
+
+(* CHECK: view_generic_errors.pia:[[@LINE+3]]:5: error: this view's map stage has the type 'g', which is not known to be a function, so the walk cannot call it; constrain it, as in '(g : type where Function g u8 r)'
+*)
+let unconstrained_count (g : type) (v : Pia.Range.map_view (Pia.Range.range_view bag usize) g) : usize
+= v |> count

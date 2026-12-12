@@ -12,3 +12,9 @@ let begin (b : bag) (lo : usize) (hi : usize) : usize requires lo <= hi && hi <=
 let escapes (b : bag) : usize
 = let v = b.[0 .. 8] in
   v.hi
+
+(* So is a result written `: borrowed(m) view`, the view its body builds.
+// CHECK: range_view_import_errors.pia:[[@LINE+3]]:3: error: a key range used as a value, rather than walked where it is written, is a Pia.Range.range_view: import Pia.Range.Views (ADR 0105, section 5)
+*)
+let window (b : bag) : borrowed(b) view
+= b.[2 .. 6]
