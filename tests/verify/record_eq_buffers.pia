@@ -1,0 +1,35 @@
+(* `=` on records in a contract, with no `eq_` of their own, compares
+   them field by field (ADR 0064); a fixed array or slice field compares
+   by its length and every element, as `=` on two buffers does there
+   (#1325), so a short string's bytes, or a lease's slot, take part.
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let small = type { bytes : [u8; 4]; n : u8 }
+
+let held = type { s : [u8]; i : u32 }
+
+let text = type | Short of small | Long of held
+
+(* Every byte and the length agree: the same value. *)
+let alike (a : small) (b : small) : bool
+  ensures result ==> a = b
+= a.n = b.n && a.bytes.[0] = b.bytes.[0] && a.bytes.[1] = b.bytes.[1]
+  && a.bytes.[2] = b.bytes.[2] && a.bytes.[3] = b.bytes.[3]
+
+(* Different constructors, or lengths, are different values. *)
+let apart (a : text) (b : text) : bool
+  ensures result ==> a <> b
+= match a with
+  | Short x -> (match b with | Long _ -> true | Short y -> x.n <> y.n)
+  | Long _ -> false
+
+(* Two held texts with the same bytes at the same block are equal. *)
+let same_held (a : held) (b : held) : bool
+  ensures result ==> a = b
+= len a.s = 0 && len b.s = 0 && a.i = b.i
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)

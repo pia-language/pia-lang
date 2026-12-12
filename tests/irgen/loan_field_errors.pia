@@ -1,0 +1,103 @@
+(* What a record that holds a loan refuses (ADR 0105, step 3; ADR 0103):
+   while a view is used later, its lender cannot be assigned, passed
+   `inout` or moved; the lent value cannot be moved out of the view,
+   assigned, written in place, passed `inout`, built from a value with no
+   name, or taken out by a pattern; and a function that returns a view
+   says what it is lent from.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let bag = type { n : usize; xs : [u8] } @linear
+let view = let (c : type) => type { src : borrowed c; lo : usize }
+
+let eat (b : moved bag) : usize = let { n; xs = _ } = b in n
+let bump (b : inout mutable bag) : unit = b.n <- 1
+let mk (b : bag) : borrowed(b) view bag = { src = b; lo = 0 }
+
+(* CHECK: loan_field_errors.pia:[[@LINE+6]]:3: error: 'b' is lent to 'v', so it cannot be assigned here; 'v' is used later, at [[@LINE+7]]:11, and a borrow lasts until its last use
+*)
+let assign_lender (xs : [u8]) (ys : [u8]) : usize
+= let b : mutable bag = { n = 0; xs = xs } in
+  let v = mk b in
+  let prior = b in
+  b <- { n = 1; xs = ys };
+  let k = v.lo in
+  eat b + eat prior + k
+
+(* CHECK: loan_field_errors.pia:[[@LINE+5]]:8: error: 'b' is lent to 'v', so it cannot be passed to 'bump', whose 'b' is not '@keeps' and so may move what it lent, here; 'v' is used later, at [[@LINE+6]]:11
+*)
+let inout_lender (xs : [u8]) : usize
+= let b : mutable bag = { n = 0; xs = xs } in
+  let v = mk b in
+  bump b;
+  let k = v.lo in
+  eat b + k
+
+(* CHECK: loan_field_errors.pia:[[@LINE+5]]:15: error: 'b' is lent to 'v', so it cannot be moved to 'eat' here; 'v' is used later, at [[@LINE+6]]:7
+*)
+let move_lender (xs : [u8]) : usize
+= let b : bag = { n = 0; xs = xs } in
+  let v = mk b in
+  let e = eat b in
+  e + v.lo
+
+(* CHECK: loan_field_errors.pia:[[@LINE+3]]:23: error: 'v.src' holds a loan of a value its record does not own, so it cannot be moved to 'b' of 'eat' (ADR 0105); pass it to a 'borrowed' parameter, or move the lender itself once the record's last use is past
+*)
+let move_src (b : bag) : usize
+= let v = mk b in eat v.src
+
+(* CHECK: loan_field_errors.pia:[[@LINE+3]]:38: error: 'v.src' holds a read-only loan of a value its record does not own, so it cannot be assigned (ADR 0105); write the lender itself once the record's last use is past
+*)
+let assign_src (b : bag) (o : bag) : usize
+= let v : mutable view bag = mk b in v.src <- o; v.lo
+
+(* CHECK: loan_field_errors.pia:[[@LINE+5]]:3: error: 'v.src' holds a read-only loan of a value its record does not own, so its elements cannot be written (ADR 0105)
+*)
+let write_src (b : bag) : usize
+  requires len b.xs > 0
+= let v : mutable view bag = mk b in
+  v.src.xs.[0] <- 1;
+  v.lo
+
+(* CHECK: loan_field_errors.pia:[[@LINE+3]]:43: error: 'v.src' holds a read-only loan of a value its record does not own, so it cannot be passed to 'b' of 'bump', which may write it (ADR 0105)
+*)
+let inout_src (b : bag) : usize
+= let v : mutable view bag = mk b in bump v.src; v.lo
+
+(* CHECK: loan_field_errors.pia:[[@LINE+3]]:40: error: 's' is part of a value this function only borrows, so it cannot be moved to 'eat'; take the value as 'moved' to own its parts
+*)
+let named_src (b : bag) : usize
+= let v = mk b in let s = v.src in eat s
+
+(* CHECK: loan_field_errors.pia:[[@LINE+4]]:9: error: this moves 'v.src' out, but the field holds a loan of a value its record does not own (ADR 0105); read it, or pass it to a 'borrowed' parameter, instead
+*)
+let match_src (b : bag) : usize
+= let v = mk b in
+  match v.src with
+  | { n; xs } -> n + len xs
+
+(* CHECK: loan_field_errors.pia:[[@LINE+2]]:38: error: 'no_lender' returns a value borrowed from 'b'; say so in its result type, as in ': borrowed(b) view<bag>'
+*)
+let no_lender (b : bag) : view bag = { src = b; lo = 0 }
+
+(* CHECK: loan_field_errors.pia:[[@LINE+3]]:30: error: the field 'src' of view<bag> holds a loan, so it is given a named value to borrow, such as a local, a parameter or a field of one; bind this value first
+*)
+let temp_src (xs : [u8]) : usize
+= let v : view bag = { src = { n = 0; xs = xs }; lo = 0 } in v.lo
+
+(* CHECK: loan_field_errors.pia:[[@LINE+3]]:25: error: the field 'src' of view<bag> holds a loan of a value it does not own, so a pattern cannot take it out; leave it with '_' and read it through the record, as in 'v.src'
+*)
+let pattern (b : bag) : usize
+= let v = mk b in let { src; lo } = v in lo
+
+(* A name for a lent value with a drop is a loan too, so moving it would
+   drop what the lender still owns.
+   CHECK: loan_field_errors.pia:[[@LINE+8]]:11: error: 's' is part of a value this function only borrows, so it cannot be moved to 'eat_res'; take the value as 'moved' to own its parts
+*)
+let res = type { xs : [u8]; k : usize }
+let drop (x : moved res) : unit = match x with | { xs; k } -> ()
+let eat_res (x : moved res) : unit = drop x
+let named (b : res) : unit
+= let v : view res = { src = b; lo = 0 } in
+  let s = v.src in
+  eat_res s

@@ -1,0 +1,83 @@
+(* Records that hold a loan (ADR 0105, step 3; ADR 0103): a field marked
+   `borrowed` holds a shared, read-only loan of a value its record does
+   not own, here a @linear container with a buffer. A record literal
+   borrows the value it is given, so the record is lent from it; a
+   function that returns one says so with `borrowed(b)`. The field makes
+   its record neither linear nor gives it a drop, so a view is copied
+   and dropped freely, and a read through it is the lender's value.
+// RUN: piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let bag = type { n : usize; xs : [u8] } @linear
+
+let view = let (c : type) => type { src : borrowed c; lo : usize; hi : usize }
+
+let size (b : bag) : usize = b.n
+
+(* A view built in a function that says its result is lent from `b`.
+   Its caller knows what the contract says of the view's field. *)
+let mk (b : bag) (lo : usize) (hi : usize) : borrowed(b) view bag
+  ensures result.src.n = b.n && len result.src.xs = len b.xs
+  ensures result.lo = lo && result.hi = hi
+= { src = b; lo = lo; hi = hi }
+
+(* Within a function, the field is the lender's value itself. *)
+let direct (b : bag) : usize
+  ensures result = b.n
+= let v : view bag = { src = b; lo = 0; hi = 1 } in v.src.n
+
+(* An element read through the view is the lender's element. *)
+let first (b : bag) : u8
+  requires len b.xs > 0
+  ensures result = b.xs.[0]
+= let v : view bag = { src = b; lo = 0; hi = 0 } in v.src.xs.[0]
+
+(* Through a call: the lent value passed on to a borrowed parameter. *)
+let called (b : bag) : usize
+  ensures result = b.n
+= let v = mk b 0 1 in size v.src
+
+(* A copy of a view borrows from the same lender. *)
+let copies (b : bag) : usize
+  ensures result = b.n
+= let v = mk b 0 1 in
+  let w = v in
+  if v.src.n = w.src.n then w.src.n else 0
+
+(* A view of a view's lent value is lent from the first view's lender. *)
+let nested (b : bag) : borrowed(b) view bag
+  ensures result.src.n = b.n
+= let v = mk b 0 1 in { src = v.src; lo = 1; hi = 2 }
+
+(* A name for the lent value is a loan too. *)
+let named (b : bag) : usize
+  ensures result = b.n
+= let v = mk b 0 1 in
+  let s = v.src in
+  size s
+
+(* A generic function over the view, proved once. *)
+let width (c : type) (v : view c) : usize
+  requires v.lo <= v.hi
+  ensures result = v.hi - v.lo
+= v.hi - v.lo
+
+let widths (b : bag) : usize
+  ensures result = 2
+= let v = mk b 1 3 in width v
+
+(* A local lender is consumed once the view's last use is past. *)
+let eat (b : moved bag) : usize = let { n; xs = _ } = b in n
+
+let owner (xs : [u8]) : usize
+  ensures result = len xs
+= let b : bag = { n = len xs; xs = xs } in
+  let v = mk b 0 0 in
+  let k = v.src.n in
+  let e = eat b in
+  if k = e then k else 0
+
+(*
+// CHECK-NOT: failed
+// CHECK: 15 proved, 0 failed, 0 skipped
+*)
