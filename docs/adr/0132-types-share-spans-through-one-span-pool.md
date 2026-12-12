@@ -1,4 +1,4 @@
-# 132. Types share spans through one span pool, proved once as its own theory
+# 132. Types share spans through one span pool, proved once as its own theory, and each task has its own heap per type
 
 Date: 2026-12-12
 
@@ -17,7 +17,7 @@ The comparison ([design note](https://claude.ai/artifact/1zZNmDcycJxBPxRmKyK982)
 
 A model where idle spans go back to one pool that every type takes from keeps the locality and the per-type books, and brings the 258 MiB down to 158 MiB when 2% of the first type survives, or 209 MiB at 10%. Dean chose it on a decision card (2026-12-12): "Shared span pool (Spans theory)".
 
-How tasks share a type's default heap (a heap per task with frees sent home, one locked heap per type, or today's rule) is a separate decision card, still open; section 7 says what this ADR needs from either answer.
+Under four threads each freeing their own 64-byte objects, a pair costs 4.9 ns with TCMalloc's per-CPU caches, 5.8 ns with a heap per thread per type, and 55 ns with one heap per type behind a lock. With two threads making and two freeing, a heap per thread that sends frees home in arrays of 64 costs 38 ns a pair, against 16.9 for TCMalloc, 23 for glibc and 155 for the locked heap. Dean chose on a second card (2026-12-12): "Heap per task, frees sent home" (section 7).
 
 ### Prior art
 
@@ -63,15 +63,23 @@ A heap takes fresh tier-0 spans 32 at a time, so a type's new objects share page
 
 A heap's `close` gives its runs back to the pool, which releases them past its budget. The pool itself is dropped at exit after every state that holds a heap (ADR 0120, section 5), and unmaps its memory. A run lent to a heap still open at exit is the heap's leak and keeps the memory mapped, as a tier with a live block does today.
 
-### 7. Tasks
+### 7. Each task has its own heap per type, and frees go home
 
-The pool is shared by every heap in the process, so it must be safe from many tasks whatever the open card decides about the heaps above it. It takes a lock (ADR 0052's atomics) around lending and taking back runs, which happens once a run, and the lock's protocol is proved under RC11 with the rest of the pool. If Dean chooses a heap per task, each task's heaps take runs from this pool; if one locked heap per type, the heap's lock is above the pool's. Either way nothing in sections 1 to 6 changes.
+Dean (2026-12-12, on a decision card): a heap per task per type, with blocks freed on another task sent back to the task that lent them. This replaces [ADR 0120](0120-one-default-heap-per-type-in-module-state.md) section 8's rule that a type's default heap belongs to one task at a time, and is the per-task caches step [ADR 0100](0100-freeing-allocators.md) left for later.
+
+- **A task-local static.** `typed.default t` and `objects.cache t` become task-local: one instance per task per type, made when the task first takes from it, as the default heap is made today on its first take. Its owner is the pair (type, task), so a lease records the heap that lent it. A task's own make and free touch nothing shared, and its proofs see only its own heap, as today.
+- **Frees from another task go home in batches.** A lease given back on a task that does not own it goes into that task's outbox for the owner, an array of 64 leases. A full array is pushed onto the owner's inbox with one compare-and-swap, and the owner takes the inbox and gives each lease back to its books when it next takes. Neither side walks memory the other wrote: the array holds the leases, and giving one back writes only the owner's masks. Measured in the model, the array is what took a cross-task pair from 93 ns to 38.
+- **Leases may cross tasks.** A lease of a default heap is `sendable`: moving it to another task, by a channel, a slot or migration at a suspension (ADR 0119), moves the right to give it back, and the only way to give it back there is the outbox. A heap itself stays unsendable.
+- **Proved under RC11.** The inbox is a single-consumer stack (many tasks push, its owner takes all); its protocol is proved with ADR 0052's atomics and the `Wake`-style theory ADR 0119 uses for its queues. The `Blocks` books stay the owner's alone: a lease in an outbox or inbox is still live in its owner's books, given back only when the owner takes the inbox, so `hold` and every per-type fact keep their statements. A lease's owner names its task, so the outbox can tell its own leases from others' by a compare.
+- **A task that ends** gives its runs back to the pool once every lease it lent has come home; until then its heaps stay, held by the pool, and the last lease home ends them. Leases still in outboxes are flushed when their task suspends or ends, so none waits on a task that stopped allocating.
+- **The span pool takes a lock** (section 1) around lending and taking back runs, once a run, proved under RC11 with the rest of the pool.
+- `make_in` and request-scoped allocators are unchanged; a heap a program makes with `Heap.make` stays its maker's, not sendable, with its runs from the pool.
 
 ### 8. Checklist
 
 - **Strongest guarantee by default.** Every default heap and every heap a program makes uses the pool; nothing opts in. The only trusted fact stays `mmap`'s in `Pia.Sys.Pages`. Every block is proved to go back to the heap that lent it and every run to the pool.
 - **No version numbers in plans.** Built in a later release unless Dean pulls it in; #1375's fix (tiers that grow) is the part 0.2.0 needs, and it can ship first on the per-heap reservation by growing its tiers (step 1), so the default is not hollow meanwhile.
-- **Deferred steps.** Compaction of survivors (section 3) is out of scope and leaves nothing weaker than its name: the heap frees, and memory moves between types. Per-task heaps wait on the open card (section 7); until it is answered, today's rule stands (concurrent tasks that box one type use `make_in`).
+- **Deferred steps.** Compaction of survivors (section 3) is out of scope and leaves nothing weaker than its name: the heap frees, and memory moves between types. Until step 4 lands, today's rule stands: concurrent tasks that box one type use `make_in`.
 - **No workarounds in public APIs.** No API changes: containers still take their allocator once, at construction, and boxes have none. `Heap.make` loses no parameter but stops mapping memory of its own.
 - **Benchmarks.** The comparison's harness becomes `bench/micro/heaps`: the phase shift, locality, churn and thread cases, in Pia, C++ on glibc and C++ on TCMalloc, each freeing everything it makes, with build times on [build-times.md](../build-times.md).
 
@@ -80,8 +88,9 @@ The pool is shared by every heap in the process, so it must be safe from many ta
 1. **Tiers that grow** (#1375): a tier maps another chunk when its spans run out, before the pool exists, so a type's default heap is no longer capped at 2 MiB of small blocks. Test: a run that holds a million boxes of a 64-byte type.
 2. **`Pia.Mem.Spans` and its theory**: the pool, run leases, `Spans` refining `Blocks` with its Lean model, the lock, `trim`, and a run test that lends and takes back runs from four tasks.
 3. **Heaps on the pool**: slabs over run directories, the warm span per class, `close` giving runs back, `Heap.make` without a reservation; ADR 0120 section 4a's reclaim moved to the pool. Tests: the phase shift ends below 1.3 times the live bytes at 2% survivors, a program with 200 boxed types reserves one pool.
-4. **`bench/micro/heaps`** against glibc and TCMalloc, with build times.
-5. **Docs**: `docs/library.md` row for `Pia.Mem.Spans`, the memory page's section on heaps, and the `pia-language` skill's note on default heaps.
+4. **A heap per task per type** (section 7): task-local statics, owners naming the task, sendable leases, outboxes and inboxes proved under RC11, heaps that end when their last lease comes home. Tests: a `spread` where one task boxes and another drops, run under TSan where the host has it, and a task that ends with leases still out.
+5. **`bench/micro/heaps`** against glibc and TCMalloc, with build times, including the four-thread cases.
+6. **Docs**: `docs/library.md` row for `Pia.Mem.Spans`, the memory page's section on heaps, and the `pia-language` skill's note on default heaps.
 
 ## Consequences
 
