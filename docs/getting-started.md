@@ -203,6 +203,7 @@ The call is checked against the interface's contract, never against the body of 
 | `piac --emit=bc -o f.bc f.pia` | ThinLTO bitcode with its summary, for a C or C++ link with `-flto=thin` that inlines Pia functions into their C callers ([codegen](codegen.md#stages)) |
 | `piac --emit=interface -o dir f.pia` | write the module's interface artifacts to `dir` |
 | `piac --verify --iface-path=dir f.pia` | prove a program that imports interfaces found in `dir` |
+| `piac --verify --iface-path=dir --iface-dep-path=deep f.pia` | the same, where `deep` holds the interfaces the imported modules import: an imported generic's definition is checked with its own module's imports, which the program itself cannot name (`pia_library` passes them so) |
 | `piac --emit=mlir f.pia` | print the program in Pia's MLIR dialects |
 | `piac --verify --emit=mlir f.pia` | both, with each proved op marked `pia.proved` |
 | `piac --dump-smt f.pia` | print each SMT query sent to Z3 |
