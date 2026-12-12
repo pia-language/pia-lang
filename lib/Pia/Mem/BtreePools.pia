@@ -2221,17 +2221,21 @@ let c_fill (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (
   ensures forall (e in 0 .. len g.v). e / 64 = j || g.v.[e] = old (g.v.[e])
   ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
 = tag_dir g.dir g.held bk.tg T;
-  let gr : result unit Pia.Mem.Alloc.oom =
-    if j = g.held then c_grow g m bk T
-    else (moves_none (blocks m) (blocks m) bk.tg bk.tg T T; Ok ()) in
-  match gr with
-  | Err e -> Err e
-  | Ok () ->
-    Pia.Mem.Cells.shape g;
-    if c_has g j then
-      Ok ()
-    else
-      c_install g m bk T j (old (blocks m)) (old bk.tg)
+  (* Each branch installs on its own: after an `if` whose one branch grew
+     g, a write would go through buffers the `if` chose, which no goal can
+     follow (#1352). *)
+  if j = g.held then
+    (match c_grow g m bk T with
+     | Err e -> Err e
+     | Ok () ->
+       Pia.Mem.Cells.shape g;
+       if c_has g j then Ok ()
+       else c_install g m bk T j (old (blocks m)) (old bk.tg))
+  else
+    (moves_none (blocks m) (blocks m) bk.tg bk.tg T T;
+     Pia.Mem.Cells.shape g;
+     if c_has g j then Ok ()
+     else c_install g m bk T j (old (blocks m)) (old bk.tg))
 
 (* Gives segment j of g back to m if it is held and present. *)
 let c_clear (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable Pia.Mem.Cells.cells t r) (m : inout mutable a) (bk : inout mutable tags) (T : u8) (j : usize) : unit
@@ -2378,17 +2382,21 @@ let r_fill (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (
   ensures forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
   ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
 = tag_dir g.dir g.held bk.tg T;
-  let gr : result unit Pia.Mem.Alloc.oom =
-    if j = g.held then r_grow g m bk T
-    else (moves_none (blocks m) (blocks m) bk.tg bk.tg T T; Ok ()) in
-  match gr with
-  | Err e -> Err e
-  | Ok () ->
-    Pia.Mem.Rows.shape g;
-    if r_has g j then
-      Ok ()
-    else
-      r_install g m bk T j (old (blocks m)) (old bk.tg)
+  (* Each branch installs on its own: after an `if` whose one branch grew
+     g, a write would go through buffers the `if` chose, which no goal can
+     follow (#1352). *)
+  if j = g.held then
+    (match r_grow g m bk T with
+     | Err e -> Err e
+     | Ok () ->
+       Pia.Mem.Rows.shape g;
+       if r_has g j then Ok ()
+       else r_install g m bk T j (old (blocks m)) (old bk.tg))
+  else
+    (moves_none (blocks m) (blocks m) bk.tg bk.tg T T;
+     Pia.Mem.Rows.shape g;
+     if r_has g j then Ok ()
+     else r_install g m bk T j (old (blocks m)) (old bk.tg))
 
 (* Gives segment j of g back to m if it is held and present. *)
 let r_clear (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (m : inout mutable a) (bk : inout mutable tags) (T : u8) (j : usize) : unit
@@ -3636,7 +3644,7 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
     let c : usize = if j = lf.held then 0 else lf.segn.slot.[j] in
     set_l lf.segn j c;
     assert (forall (i in 0 .. j). lf.segn.slot.[i] = 64);
-    (if j = lf.held then lf.held <- j + 1 else ());
+    lf.held <- (if j = lf.held then j + 1 else lf.held);
     if c <> 0 then (
       nl_same (old lf.llive.v) lf.llive.v (j * 64) 64;
       cnt_upd (old lf.segn) (old lf.held) (old lf.low) (old lf.llive.v) lf.segn lf.held lf.low lf.llive.v j;
@@ -3791,7 +3799,7 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
     let c : usize = if j = nd.held then 0 else nd.segn.slot.[j] in
     set_l nd.segn j c;
     assert (forall (i in 0 .. j). nd.segn.slot.[i] = 64);
-    (if j = nd.held then nd.held <- j + 1 else ());
+    nd.held <- (if j = nd.held then j + 1 else nd.held);
     if c <> 0 then (
       nl_same (old nd.ilive.v) nd.ilive.v (j * 64) 64;
       cnt_upd (old nd.segn) (old nd.held) (old nd.low) (old nd.ilive.v) nd.segn nd.held nd.low nd.ilive.v j;
