@@ -6112,8 +6112,7 @@ class Gen {
             return fail(*a.at, "'" + a.bind +
                                    "' is bound 'inout', which writes the "
                                    "payload back into '" +
-                                   refRoot->name + "', and '" +
-                                   refRoot->name +
+                                   refRoot->name + "', and '" + refRoot->name +
                                    "' is not mutable; take it 'inout "
                                    "mutable', or declare it 'let " +
                                    refRoot->name + " : mutable T = ...'");
@@ -6371,7 +6370,8 @@ class Gen {
         auto let = syntax::makeNode(NodeKind::LetIn, it->at, it->name);
         madeLets_.insert(let.get());
         if (isRef(*it) && root)
-          refLets_[let.get()] = {root, full(*it), it->mode, n.kids[0].get(), ""};
+          refLets_[let.get()] = {root, full(*it), it->mode, n.kids[0].get(),
+                                 ""};
         let->add(syntax::makeNode(NodeKind::Params, it->at));
         if (it->type) {
           auto ret = syntax::makeNode(NodeKind::RetAnnot, it->at);
@@ -15720,6 +15720,25 @@ class Gen {
     return unit();
   }
 
+  // What `v`, assigned to `b`, borrows. An `inout` binder's write back
+  // puts back what it took from `b`, so it borrows nothing from `b`
+  // itself or its parts for that.
+  std::vector<BindingPtr> lendersBack(const BindingPtr &b, const Node &v) {
+    std::vector<BindingPtr> l = lendersOf(v);
+    if (!writingBack_)
+      return l;
+    llvm::erase_if(l, [&](const BindingPtr &x) {
+      if (x == b)
+        return true;
+      for (auto it = parts_.lower_bound({b.get(), ""});
+           it != parts_.end() && it->first.first == b.get(); ++it)
+        if (it->second == x)
+          return true;
+      return false;
+    });
+    return l;
+  }
+
   R genAssign(const Node &n) {
     // An `inout` binder's write back into its source, at the end of its
     // loan, which is what the loan was for.
@@ -15792,7 +15811,7 @@ class Gen {
         Gen &g;
         BindingPtr b;
         const Node &v;
-        ~AddLenders() { addLenders(b->lenders, g.lendersOf(v)); }
+        ~AddLenders() { addLenders(b->lenders, g.lendersBack(b, v)); }
       } addAfter{*this, b, valueNode};
       if (!i)
         return fail(place, typeName(rt) + " has no field '" + place.text + "'");
@@ -15897,7 +15916,7 @@ class Gen {
       // the next iteration's call reuses, and the local outlives it.
       b->value = contract_ || ghost_ ? c->value : ownArrays(loc(n), c->value);
       debugName(b->value, b->name, b->type);
-      addLenders(b->lenders, lendersOf(valueNode));
+      addLenders(b->lenders, lendersBack(b, valueNode));
       moved_.erase(b);  // a moved local holds a value again
       for (auto it = parts_.lower_bound({b.get(), ""});
            it != parts_.end() && it->first.first == b.get(); ++it)
