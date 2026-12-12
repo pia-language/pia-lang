@@ -1,0 +1,20 @@
+(* A key range used as a value, not walked where it is written, is a
+   Pia.Range view (ADR 0105, section 5): without Pia.Range imported, it is
+   an error that says what to import.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+let spec cursor (b : bag) (lo : usize) (hi : usize) (c : usize) : bool = lo <= c && c <= hi && hi <= b.n
+let begin (b : bag) (lo : usize) (hi : usize) : usize requires lo <= hi && hi <= b.n ensures cursor b lo hi result = lo
+
+(* CHECK: range_view_import_errors.pia:[[@LINE+3]]:11: error: a key range used as a value, rather than walked where it is written, is a Pia.Range.range_view: import Pia.Range.Views (ADR 0105, section 5)
+*)
+let escapes (b : bag) : usize
+= let v = b.[0 .. 8] in
+  v.hi
+
+(* So is a result written `: borrowed(m) view`, the view its body builds.
+// CHECK: range_view_import_errors.pia:[[@LINE+3]]:3: error: a key range used as a value, rather than walked where it is written, is a Pia.Range.range_view: import Pia.Range.Views (ADR 0105, section 5)
+*)
+let window (b : bag) : borrowed(b) view
+= b.[2 .. 6]

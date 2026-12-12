@@ -1,0 +1,52 @@
+(* Pia.Range: views that escape (ADR 0105, section 5, amended
+   2026-12-11). A pipeline walked where it is written,
+   `for x in m.[lo .. hi] |> filter p`, is one loop with no view value. A
+   pipeline used as a value instead, bound by `let` and walked later,
+   returned, stored in a record or passed to a function, is a record whose
+   type names its state and each adaptor over it:
+
+     m.[10 .. 30] |> filter p |> map g
+       : map_view (filter_view (range_view c k) <p's type>) <g's type>
+
+   IRGen builds the record where the pipeline is written and expands it
+   back into the same loop where it is walked, `for x in v` or
+   `v |> count`, so both ways give one loop and one contract.
+
+   `range_view` holds its container by loan (a field marked `borrowed`):
+   the view is lent from the container, which cannot be written while the
+   view is used. Each adaptor holds the view it adapts and its function,
+   a lambda's closure, whose type is the lambda's own (ADR 0044), so the
+   expanded loop calls it with no indirect call; `take n` and `drop n`
+   hold their count, and `enumerate` nothing. Their state while walking,
+   a count or whether to go on, lives in the loop, not the view. *)
+module Pia.Range : Views
+
+interface Views = sig
+  (** A closed key range of a container, `m.[lo .. hi]`, held by loan. *)
+  let range_view = let (c : type) (k : type) => type { src : borrowed c; lo : k; hi : k }
+  (** `v |> filter pred`: the entries of `inner` that `pred` keeps. *)
+  let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
+  (** `v |> map func`: `func` of each entry of `inner`. *)
+  let map_view = let (v : type) (g : type) => type { inner : v; func : g }
+let take_view = let (v : type) => type { inner : v; n : usize }
+let drop_view = let (v : type) => type { inner : v; n : usize }
+let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+let enumerate_view = let (v : type) => type { inner : v }
+  (** `v |> take n`: the first `n` entries of `inner`. *)
+  let take_view = let (v : type) => type { inner : v; n : usize }
+  (** `v |> drop n`: the entries of `inner` after its first `n`. *)
+  let drop_view = let (v : type) => type { inner : v; n : usize }
+  (** `v |> take_while pred`: the entries of `inner` before the first that
+      `pred` rejects. *)
+  let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+  (** `v |> enumerate`: each entry of `inner` with its position, `(i, e)`. *)
+  let enumerate_view = let (v : type) => type { inner : v }
+end
+
+let range_view = let (c : type) (k : type) => type { src : borrowed c; lo : k; hi : k }
+let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
+let map_view = let (v : type) (g : type) => type { inner : v; func : g }
+let take_view = let (v : type) => type { inner : v; n : usize }
+let drop_view = let (v : type) => type { inner : v; n : usize }
+let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+let enumerate_view = let (v : type) => type { inner : v }

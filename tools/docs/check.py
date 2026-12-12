@@ -32,7 +32,8 @@ records in docs/adr/: an ADR records a design, it does not teach a user.
 6. Every literate page, docs/**/*.pia.md with ```pia blocks, is built:
    it is the `src` of a pia_object or pia_library target in some
    BUILD.bazel, so `bazel build //...` proves it, or it proves itself with
-   a `$ piac --verify <page>` console block on a page tests/docs runs. A
+   a `$ piac --verify [flags] <page>` console block on a page tests/docs
+   runs. A
    language change that breaks a literate page then fails CI, and a new
    literate page cannot be added without a build.
 
@@ -275,7 +276,11 @@ def main():
                 if re.search(r"^```pia\b", read(p), re.M)]
     for p in literate:
         name = p[len("docs/"):]
-        self_proved = (f"$ piac --verify {os.path.basename(p)}" in read(p)
+        # `$ piac --verify [flags] page.pia.md`, flags such as the
+        # --iface-path of the interfaces it imports.
+        proves = re.compile(r"^\$ piac --verify( \S+)* " +
+                            re.escape(os.path.basename(p)) + r"$", re.M)
+        self_proved = (proves.search(read(p)) is not None
                        and f'"//docs:{name}"' in build)
         if name not in srcs and not self_proved:
             problems.append(f"{p}: a literate page that nothing builds; make it the src of a pia_object or pia_library (as examples/streams/BUILD.bazel does), or prove it whole with a `$ piac --verify {os.path.basename(p)}` block and add it to tests/docs/BUILD.bazel")

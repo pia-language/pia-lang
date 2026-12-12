@@ -1,0 +1,110 @@
+(* Views of a B+ tree map that escape (ADR 0105, section 5): a key range
+   with a filter, bound by `let`, is a Pia.Range view that borrows the
+   map, and walking or counting it later is the walk written in place; so
+   is a filtered view a function returns, `: borrowed(m) view`. take and
+   enumerate keep their state in the walk's loop (range_adaptors.pia).
+   Only this file's goals are proved: the map's instance is proved by
+   btree_map_edges.pia.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Btree.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeSplit.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeGrow.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeRebalance.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeInner.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeErase.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeWalk.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/BtreeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeMap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --verify --iface-path=%t --verify-only=%s %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeRebalance.Rebalances
+import Pia.Mem.BtreeInner.Inners
+import Pia.Mem.BtreeErase.Erases
+import Pia.Mem.BtreeWalk.Walks
+import Pia.Mem.BtreeRange.Ranges
+import Pia.Mem.BtreeMap.BtreeMaps
+import Pia.Range.Views
+
+let map16 = let (r : region) => Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)
+
+(* The view's count is the map's own count over the range. *)
+let counted (r : region) (m : map16 r) : usize
+  requires Pia.Mem.BtreeMap.valid m
+  ensures result = Pia.Mem.BtreeMap.inside m 10 30
+= let v = m.[10 .. 30] in
+  v |> count
+
+(* A filtered view, bound once, then walked and counted: each entry the
+   walk gives passed the filter, and the count is count_where's. *)
+let filtered (r : region) (m : map16 r) : usize
+  requires Pia.Mem.BtreeMap.valid m
+= let v = m.[10 .. 30] |> filter (let (e) => e.value > 2) in
+  let n : mutable usize = 0 in
+  for e in v invariant n <= 65536 do
+    assert e.value > 2;
+    n <- (if n < 65536 then n + 1 else n)
+  done;
+  v |> count
+
+(* A function returns a filtered view, written `: borrowed(m) view`: its
+   type, which names the lambda's closure, is the one its body builds.
+   Its caller walks it, each entry having passed the filter, and counts
+   it with count_where. *)
+let hot (r : region) (m : map16 r) : borrowed(m) view
+  requires Pia.Mem.BtreeMap.valid m
+  ensures result.inner.lo = 10 && result.inner.hi = 30
+= m.[10 .. 30] |> filter (let (e) => e.value > 2)
+
+let hot_count (r : region) (m : map16 r) : usize
+  requires Pia.Mem.BtreeMap.valid m
+= let n : mutable usize = 0 in
+  for e in hot m invariant n <= 65536 do
+    assert e.value > 2;
+    n <- (if n < 65536 then n + 1 else n)
+  done;
+  hot m |> count
+
+(* A count past `take 2` is at most 2, and the walk stops after the
+   second entry; enumerate's index stays below the walk's measure. *)
+let two (r : region) (m : map16 r) : int{0..2}
+  requires Pia.Mem.BtreeMap.valid m
+= m.[10 .. 30] |> take 2 |> count
+
+let numbered (r : region) (m : map16 r) : usize
+  requires Pia.Mem.BtreeMap.valid m
+= let last : mutable usize = 0 in
+  for (i, e) in m.[0 .. 99] |> enumerate do
+    last <- i
+  done;
+  last
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
