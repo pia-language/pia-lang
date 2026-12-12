@@ -7,9 +7,12 @@ lit_tests(
     srcs = glob(["*.pia"]),
     tools = ["//tools/piac"],
     # target_theory.pia proves the built-in theory piac compiles in.
-    # range_views.pia imports Pia.Range's views.
+    # range_views.pia imports Pia.Range's views, and range_adaptors.pia
+    # Pia.Core.Option for `first`.
     data = [
         "//lib/Pia:Range.pia",
+        "//lib/Pia/Core:Option.pia",
+        "//lib/Pia/Core:Order.pia",
         "//src/irgen:Target.pia",
     ],
 )
