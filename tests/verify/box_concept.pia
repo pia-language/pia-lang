@@ -158,4 +158,9 @@ let refill (b : inout mutable box Shape) (x : box Shape) : unit
 // CHECK: box_concept.pia:127:3: failed: the precondition of 'area(box_Shape)' holds
 // CHECK: 'twice<box_Shape>' is an instance of the generic proof of 'twice' [generic]
 // CHECK: 96 proved, 2 failed, 0 skipped
+
+   Every goal is at a line of this file, the generated box's at the first
+   `box Shape` (#1377).
+// RUN: not piac --verify --no-lint %s | FileCheck --check-prefix=LINES %s
+// LINES-NOT: box_concept.pia:{{(1[7-9][0-9]|[2-9][0-9][0-9])}}:
 *)
