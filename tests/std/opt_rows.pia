@@ -17,7 +17,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 122 proved, 0 failed, 0 skipped
+// CHECK: 127 proved, 0 failed, 0 skipped
 *)
 
 (* A read needs the rows; a write keeps the books whether or not they are
