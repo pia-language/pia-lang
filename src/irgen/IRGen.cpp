@@ -1086,7 +1086,12 @@ class Gen {
         out.insert(n.kids[2]->text);
     }
     if (fn->kind == NodeKind::Name) {
-      const std::string &callee = fn->text;
+      // A call that falls back to the module of its first argument's type
+      // threads what that module's function does.
+      std::string callee = fn->text;
+      if (fn == n.kids[0].get())
+        if (std::string q = containerCallee(n); !q.empty())
+          callee = q;
       auto it = byCallee.find(callee);
       if (it == byCallee.end())
         it = byCallee.emplace(callee, threadedArgs(callee)).first;
@@ -7711,6 +7716,102 @@ class Gen {
     return false;
   }
 
+  // The record type of a call's first argument, `x` or `old x`, read from
+  // its binding without generating it. Null for any other argument.
+  RecordType firstRecord(const Node &call) {
+    if (call.kids.size() < 2)
+      return {};
+    const Node *a = call.kids[1].get();
+    if (a->kind == NodeKind::Apply && a->kids.size() == 2 &&
+        a->kids[0]->kind == NodeKind::Name && a->kids[0]->flags.empty() &&
+        a->kids[0]->text == "old")
+      a = a->kids[1].get();
+    if (a->kind != NodeKind::Name || !a->flags.empty())
+      return {};
+    BindingPtr b = lookup(a->text);
+    return b ? mlir::dyn_cast_or_null<RecordType>(b->type) : RecordType();
+  }
+
+  // Whether some function of `set` may take a `t` first. One whose first
+  // parameter is another record or a number cannot; any other, a generic
+  // one whose parameter `t` fits, or one this cannot tell, may.
+  bool mayTakeFirst(llvm::ArrayRef<sema::FuncSig *> set, RecordType t) {
+    for (sema::FuncSig *f : set) {
+      if (!f->isGeneric()) {
+        if (f->params.empty())
+          continue;
+        Type p = f->params[0].type;
+        if (p == t || !mlir::isa_and_nonnull<RecordType, IntType>(p))
+          return true;
+        continue;
+      }
+      if (!f->item)
+        return true;
+      std::vector<const Node *> ps = valueParamsOf(*f);
+      if (ps.empty())
+        continue;
+      if (ps[0]->kids.empty() || ps[0]->kids[0]->kind != NodeKind::Annot ||
+          ps[0]->kids[0]->kids.size() < 2)
+        return true;
+      // unify lets a record of another name through, for coercion to
+      // check, so the written type's name is compared here.
+      const Node &w = *ps[0]->kids[0]->kids[1];
+      const Node *head =
+          w.kind == NodeKind::TypeApp && !w.kids.empty() ? w.kids[0].get() : &w;
+      if (head->kind != NodeKind::TypeName && head->kind != NodeKind::Name)
+        return true;
+      const sema::Generic *g = types_.generic(head->text);
+      if (llvm::is_contained(f->typeParams, head->text) ||
+          (g && g->value->flags == "alias") ||
+          shortName(head->text) == shortName(t.getName()))
+        return true;
+    }
+    return false;
+  }
+
+  // `btree_map` for `Pia.Mem.BtreeMap.btree_map<u16, u8>`.
+  static llvm::StringRef shortName(llvm::StringRef name) {
+    name = name.take_until([](char c) { return c == '<'; });
+    return name.substr(name.rfind('.') + 1);
+  }
+
+  // The function an unqualified call `f x ...` falls back to when no `f`
+  // in scope may take `x`: `M.f`, where M is the module that defines the
+  // record type of `x`, if its interface exports `f`. Walks, `m.[k]`,
+  // `drop`, `~>` and `splice` find their functions the same way. A local
+  // or imported `f` that takes `x` wins, so the fallback gives meaning only
+  // to calls that were errors. Empty when there is none.
+  std::string containerCallee(const Node &n) {
+    const Node &f = *n.kids[0];
+    if (f.kind != NodeKind::Name || !f.flags.empty() ||
+        f.text.find('.') != std::string::npos || lookup(f.text))
+      return "";
+    RecordType rt = firstRecord(n);
+    std::string from = rt ? moduleOf(rt) : "";
+    if (from.empty())
+      return "";
+    std::string q = from + "." + f.text;
+    auto hof = findHof(q);
+    if (overloadSet(q).empty() && hof == hofs_.end())
+      return "";
+    std::vector<sema::FuncSig *> here = overloadSet(f.text);
+    if (auto h = findHof(f.text); h != hofs_.end())
+      for (sema::FuncSig &sig : h->second)
+        here.push_back(&sig);
+    if (mayTakeFirst(here, rt))
+      return "";
+    return q;
+  }
+
+  // `f x ...` as `q x ...`, for containerCallee.
+  R genQualifiedCall(const Node &n, const std::string &q, Type expected) {
+    syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+    c->add(syntax::makeNode(NodeKind::Name, n.kids[0]->loc, q));
+    for (size_t i = 1; i < n.kids.size(); ++i)
+      c->add(syntax::clone(*n.kids[i]));
+    return genApply(*keep(std::move(c)), expected);
+  }
+
   R genApply(const Node &n, Type expected) {
     if (n.flags == "drop") return genDrop(n);
     if (n.flags == "region") return genRegion(n, expected);
@@ -7844,6 +7945,12 @@ class Gen {
         for (const NodePtr &k : n.kids) call->add(syntax::clone(*k));
         return genApply(*keep(std::move(call)), expected);
       }
+    // `f x` where no `f` here takes `x`, but the module of `x`'s record
+    // type exports one, calls that module's `f`.
+    if (!local && !targs && fn.flags.empty() &&
+        (!overloadSet(fn.text).empty() || findHof(fn.text) != hofs_.end()))
+      if (std::string q = containerCallee(n); !q.empty())
+        return genQualifiedCall(n, q, expected);
     // A call of a `@collective` function in a spread body (ADR 0086).
     if (!local && fn.flags != "prelude" && &n != inCollective_ &&
         collectiveSig(fn.text))
@@ -8093,6 +8200,15 @@ class Gen {
                            ", as in 'costs " + c + " <= ...'");
       }
     }
+    if (!local && !targs && fn.flags.empty())
+      if (std::string q = containerCallee(n); !q.empty())
+        return genQualifiedCall(n, q, expected);
+    if (RecordType rt = firstRecord(n);
+        rt && !local && fn.text.find('.') == std::string::npos)
+      if (std::string from = moduleOf(rt); !from.empty())
+        return fail(fn, "'" + fn.text + "' is not a function, and " + from +
+                            ", which defines the type of its first "
+                            "argument, does not export one");
     return fail(fn, "'" + fn.text + "' is not a function");
   }
 
