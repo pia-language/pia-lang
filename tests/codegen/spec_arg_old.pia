@@ -1,0 +1,24 @@
+(* A spec parameter's argument is specification (ADR 0058), so codegen
+   erases everything that computes it, a call of a code function included.
+   Kept, `h (old x)` would leave the `old` it reads in code, which cannot
+   lower it (#1353).
+// RUN: piac --emit=core %s 2>&1 | FileCheck %s
+// RUN: piac --emit=obj -o %t.o %s
+*)
+
+(*
+// CHECK-LABEL: func.func @f
+// CHECK-NOT: call @h
+// CHECK-NOT: old
+// CHECK: call @g
+// CHECK: return
+*)
+let h (b : usize) : usize = b / 2
+
+let g (x : inout mutable usize) (spec w : usize) : unit
+  requires x < 100
+= x <- x + 1
+
+let f (x : inout mutable usize) : unit
+  requires x < 50
+= g x (h (old x))
