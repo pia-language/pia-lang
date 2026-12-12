@@ -1,0 +1,54 @@
+# The builders' public keys (ADR 0115, decision 8), compiled into piac by
+# //security/builders, the only keys whose signed verdicts it accepts.
+# Add one by committing its `pia-cert keygen` public file here as
+# <name>.pub; its secret goes only to the builders (a GitHub secret passed
+# to CI's BuildBuddy actions), never into this repository.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# Each key file as a C++ string, one per line.
+[genrule(
+    name = name,
+    srcs = srcs,
+    outs = [name + ".inc"],
+    cmd = "for f in $(SRCS); do " +
+          "printf 'R\"PIAKEY(' >> $@; cat $$f >> $@; printf ')PIAKEY\",\\n' >> $@; " +
+          "done; touch $@",
+) for name, srcs in [
+    ("Keys", glob(
+        ["*.pub"],
+        allow_empty = True,
+    )),
+    ("TestKeys", ["test/test-builder.pub"]),
+]]
+
+cc_library(
+    name = "builders",
+    srcs = [
+        "Builders.cpp",
+        "Keys.inc",
+    ],
+    hdrs = ["Builders.h"],
+    local_defines = ['PIA_BUILDER_KEYS=\\"security/builders/Keys.inc\\"'],
+    visibility = ["//visibility:public"],
+    deps = ["//src/sign"],
+)
+
+# Only the test key, whose secret is test/test-builder.secret: linked into
+# //tools/piac:piac_test_builders, never into a released binary.
+cc_library(
+    name = "test",
+    testonly = True,
+    srcs = [
+        "Builders.cpp",
+        "TestKeys.inc",
+    ],
+    hdrs = ["Builders.h"],
+    local_defines = ['PIA_BUILDER_KEYS=\\"security/builders/TestKeys.inc\\"'],
+    visibility = ["//visibility:public"],
+    deps = ["//src/sign"],
+)
+
+exports_files([
+    "test/test-builder.pub",
+    "test/test-builder.secret",
+])
