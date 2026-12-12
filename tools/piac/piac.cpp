@@ -260,7 +260,8 @@ int usage() {
          "[--allow-unproved=<function>|<file:line[:col]>]... "
          "[--report=<file>] [--bitcode=<out.bc>] <file.pia>\n"
          "       Every mode but --emit=interface takes "
-         "[--iface-path=<dir>]... [--embed-path=<dir>]... "
+         "[--iface-path=<dir>]... [--iface-dep-path=<dir>]... "
+         "[--embed-path=<dir>]... "
          "[--embed=<logical>=<path>]... [--advisories=<dir>]...\n";
   return 2;
 }
@@ -1827,6 +1828,9 @@ int main(int argc, char **argv) {
   std::string reportPath; // --report: where to write the goal report too
   std::vector<std::string> allowUnproved;
   std::vector<std::string> ifacePaths;
+  // Where the interfaces imported modules import are found, for their
+  // definitions only (#1383): Bazel's transitive interfaces.
+  std::vector<std::string> ifaceDepPaths;
   pia::syntax::EmbedOptions embedOptions;
   bool contracts = false, verify = false, dumpSmt = false;
   bool literate = false, showComments = false;
@@ -1930,6 +1934,7 @@ int main(int argc, char **argv) {
       {"--emit=goals", setMode("--emit=goals")},
       {"--lean-receipt=", append(leanReceipts)},
       {"--iface-path=", append(ifacePaths)},
+      {"--iface-dep-path=", append(ifaceDepPaths)},
       {"--report=", text(reportPath)},
 #ifndef PIA_NO_MLIR
       {"--bitcode=", text(cg.bitcode)},
@@ -2252,7 +2257,8 @@ int main(int argc, char **argv) {
       pia::syntax::NodePtr copy = pia::syntax::clone(*tree);
       pia::syntax::Diagnostics ignored; // resolving the program reports them
       std::vector<pia::syntax::InterfaceArtifact> copyImports;
-      pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports);
+      pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports,
+                                  ifaceDepPaths);
       if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
       if (!ignored.hasErrors())
@@ -2317,7 +2323,8 @@ int main(int argc, char **argv) {
     }
     if (!diags.hasErrors() && !contracts && mode != "--dump-ast" &&
         mode != "--check" && !emitInterface)
-      pia::syntax::resolveImports(*tree, ifacePaths, diags, &imported);
+      pia::syntax::resolveImports(*tree, ifacePaths, diags, &imported,
+                                  ifaceDepPaths);
 #ifndef PIA_NO_MLIR
     for (const pia::syntax::InterfaceArtifact &a : provided)
       cg.providedWitnesses.push_back(
@@ -2642,7 +2649,8 @@ int main(int argc, char **argv) {
         pia::syntax::NodePtr t2 =
             pia::syntax::parseProgram(combined, d2, false);
         if (!d2.hasErrors())
-          pia::syntax::resolveImports(*t2, ifacePaths, d2, nullptr);
+          pia::syntax::resolveImports(*t2, ifacePaths, d2, nullptr,
+                                      ifaceDepPaths);
         if (!d2.hasErrors())
           pia::meta::expand(*t2, d2, meta);
         if (!d2.hasErrors())

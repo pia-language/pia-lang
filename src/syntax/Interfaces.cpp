@@ -1187,6 +1187,25 @@ std::string inheritedClauses(const std::vector<Token> &tokens,
   return out;
 }
 
+// `@imports "M.I" "N.J trusting"`: the interfaces `program` imports, which
+// its exported definitions name things through. An importer loads them
+// for those definitions alone (#1383). Empty when it imports none.
+std::string importsLine(const Node &program) {
+  std::set<std::string> theories;
+  for (const NodePtr &item : program.kids)
+    if (item->kind == N::Theory)
+      theories.insert(item->text);
+  std::string out;
+  for (const NodePtr &item : program.kids) {
+    if (item->kind != N::Import || theories.count(item->text) ||
+        item->text.find('.') == std::string::npos)
+      continue;
+    out += " \"" + item->text + (item->flags == "trusting" ? " trusting" : "") +
+           "\"";
+  }
+  return out.empty() ? out : "@imports" + out + "\n";
+}
+
 } // namespace
 
 std::vector<InterfaceArtifact>
@@ -1508,6 +1527,14 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     a.text = "module " + header->text +
              (init ? initHeaderText(init->graph()) : std::string()) + "\n" +
              canonical(tokens, first, embedReplacements);
+    // The interfaces the module imports, so that an importer checks the
+    // definitions below with the names they were written with, whatever it
+    // imports itself (#1383).
+    if (std::string line = importsLine(program); !line.empty()) {
+      if (!a.text.empty() && a.text.back() != '\n')
+        a.text += '\n';
+      a.text += line;
+    }
     // Generic functions and concepts are exported with their definitions,
     // which importers instantiate and run (ADR 0039): the inline surface.
     std::set<std::string> listed, inlined;
@@ -1725,7 +1752,7 @@ std::string InterfaceArtifact::identity() const {
     size_t next = text.find('\n', line);
     next = next == std::string::npos ? text.size() : next + 1;
     std::string_view l(text.data() + line, next - line);
-    if (l.substr(0, 8) != "@source ")
+    if (l.substr(0, 8) != "@source " && l.substr(0, 9) != "@imports ")
       out += l;
     line = next;
   }
@@ -1750,12 +1777,12 @@ std::string importedDefinitionText(const std::string &qualified) {
 }
 
 void resolveImports(Node &program, const std::vector<std::string> &paths,
-                    Diagnostics &diags,
-                    std::vector<InterfaceArtifact> *loaded) {
+                    Diagnostics &diags, std::vector<InterfaceArtifact> *loaded,
+                    const std::vector<std::string> &depPaths) {
   std::set<std::string> theories;
   for (const NodePtr &item : program.kids)
-    if (item->kind == N::Theory) theories.insert(item->text);
-  Imported imp;
+    if (item->kind == N::Theory)
+      theories.insert(item->text);
   std::set<std::string> seen;
   std::set<std::string> imported;  // `M.f : <shape of its type>`
   std::vector<NodePtr> out;
@@ -1765,39 +1792,58 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
   std::set<const Node *> own;
   std::set<std::string> binders;
   bindersIn(program, binders);
-  for (NodePtr &item : program.kids) {
-    if (item->kind != N::Import || theories.count(item->text)) {
-      own.insert(item.get());
-      out.push_back(std::move(item));
-      continue;
-    }
-    any = true;
-    const std::string &path = item->text;
-    SourceLoc at = item->loc;
+  // What this file's own items see: its imports, as `as` and `{ }` say.
+  Imported visible;
+  // The interfaces its imported modules import (`@imports`), which their
+  // definitions name things through and this file's items do not (#1383).
+  Imported hid;
+  std::set<std::string> hidden;
+  struct Wanted {
+    std::string path;
+    bool trusting;
+    SourceLoc at;
+  };
+  std::vector<Wanted> wanted;
+  // Loads the interface `path`, imported at `at`: `item` is this file's
+  // import, or null for an interface an imported module imports.
+  auto load = [&](const std::string &path, SourceLoc at, bool trustingImport,
+                  const Node *item) {
+    Imported &imp = item ? visible : hid;
     size_t dot = path.rfind('.');
     if (dot == std::string::npos) {
       diags.error(at, "'import " + path + "' names no interface: an import "
                       "names one interface of a module, as in 'import " +
                       path + ".I'");
-      continue;
+      return;
     }
-    if (!seen.insert(path).second) {
+    if (!item) {
+      // Loaded already, as an import of this file or of another module.
+      if (seen.count(path) || !hidden.insert(path).second)
+        return;
+    } else if (!seen.insert(path).second) {
       diags.error(at, "'" + path + "' is already imported");
-      continue;
+      return;
     }
     std::string module = path.substr(0, dot), name = path.substr(dot + 1);
     std::string file = path + ".piai", found;
     std::optional<std::string> text;
-    for (const std::string &dir : paths) {
+    std::vector<std::string> dirs = paths;
+    if (!item)
+      dirs.insert(dirs.end(), depPaths.begin(), depPaths.end());
+    for (const std::string &dir : dirs) {
       found = dir.empty() ? file : dir + "/" + file;
-      if ((text = readFile(found))) break;
+      if ((text = readFile(found)))
+        break;
     }
     if (!text) {
-      diags.error(at, "no interface artifact '" + file +
-                      "' on the interface path; make it with 'piac "
-                      "--emit=interface' and pass its directory with "
-                      "--iface-path");
-      continue;
+      // A module's own imports need not be on this file's path: its
+      // definitions are then checked with what this file imports.
+      if (item)
+        diags.error(at, "no interface artifact '" + file +
+                            "' on the interface path; make it with 'piac "
+                            "--emit=interface' and pass its directory with "
+                            "--iface-path");
+      return;
     }
     Diagnostics parsed;
     NodePtr artifact = parseProgram(*text, parsed);
@@ -1811,14 +1857,14 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       std::string why = parsed.hasErrors() ? ": " + parsed.errors()[0].message
                                            : "";
       diags.error(at, "'" + found + "' is not an interface artifact" + why);
-      continue;
+      return;
     }
-    if (loaded)
+    if (loaded && item)
       loaded->push_back({module, name, *text});
     if (header->text != module || iface->text != name) {
       diags.error(at, "'" + found + "' holds '" + header->text + "." +
                       iface->text + "', not '" + path + "'");
-      continue;
+      return;
     }
     std::string where = "'" + path + "'";
     // An exported theory is a member too, so a contract that names its
@@ -1838,7 +1884,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       if (k->kind == N::SigType ||
           (k->kind == N::SigVal && (k->flags == "meta" || k->flags == "spec")))
         typesAndConcepts.insert(k->text);
-      if (inlinedSig(*k)) inlined.insert(k->text);
+      if (inlinedSig(*k))
+        inlined.insert(k->text);
     }
     std::set<std::string> exportedTheories;
     for (const NodePtr &k : iface->kids)
@@ -1879,7 +1926,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       if (k->kind == N::SigType) {
         std::string qualified = module + "." + k->text;
         // Two interfaces of one module may show the same type.
-        if (!imp.types.insert(qualified).second) continue;
+        if (!imp.types.insert(qualified).second)
+          continue;
         collectCtors(*k, module, imp.ctors);
         out.push_back(importedType(*k, module, members, at));
         continue;
@@ -1906,9 +1954,11 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       }
       std::string qualified = module + "." + k->text;
       // Two interfaces of one module may list the same function.
-      if (!imported.insert(qualified + " : " + sig).second) continue;
+      if (!imported.insert(qualified + " : " + sig).second)
+        continue;
       NodePtr fn = importedFunction(*k, module, members, at, where, diags);
-      if (!fn) continue;
+      if (!fn)
+        continue;
       imp.items.insert(qualified);
       out.push_back(std::move(fn));
     }
@@ -1933,7 +1983,8 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
     Positions positions; // from an `@source` item, for the next definition
     for (size_t i = 2; i < artifact->kids.size(); ++i) {
       const Node &def = *artifact->kids[i];
-      if (def.kind == N::Comment) continue;
+      if (def.kind == N::Comment)
+        continue;
       if (def.kind == N::FileAttr && def.text == "comptime") {
         if (def.kids.empty() || def.kids[0]->kind != N::LetItem) {
           diags.error(at, "'" + found +
@@ -1950,6 +2001,21 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         qualify(*copy, module, comptimeNames, params, params);
         relocate(*copy, at);
         compiledHere.push_back(std::move(copy));
+        continue;
+      }
+      // The interfaces the module imports, loaded after this file's own
+      // imports for its definitions (#1383).
+      if (def.kind == N::FileAttr && def.text == "imports") {
+        for (const NodePtr &s : def.kids) {
+          std::string dep = unquote(s->text);
+          const std::string mark = " trusting";
+          bool trusts =
+              dep.size() > mark.size() &&
+              dep.compare(dep.size() - mark.size(), mark.size(), mark) == 0;
+          if (trusts)
+            dep.resize(dep.size() - mark.size());
+          wanted.push_back({dep, trusts, at});
+        }
         continue;
       }
       if (def.kind == N::FileAttr && def.text == "source") {
@@ -1977,7 +2043,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         }
         // A trusted theory's axioms are facts no model proved, so the
         // importer says it trusts them (ADR 0088, section 2).
-        bool trusting = item->flags == "trusting";
+        bool trusting = trustingImport;
         if (!modelled && !trusting) {
           std::string list;
           for (const std::string &x : axioms)
@@ -2033,12 +2099,14 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       NodePtr copy = clone(def);
       copy->text = module + "." + def.text;
       copy->flags += copy->flags.empty() ? "from:" + module : " from:" + module;
-      if (!imported.insert(copy->text + " = " + shape(*copy)).second) continue;
+      if (!imported.insert(copy->text + " = " + shape(*copy)).second)
+        continue;
       // Parameters keep their names; no binding shadows a member, since
       // Pia has no shadowing.
       std::set<std::string> params;
       for (const NodePtr &p : copy->kids[0]->kids)
-        if (p->kind == N::Param) params.insert(p->text);
+        if (p->kind == N::Param)
+          params.insert(p->text);
       qualify(*copy, module, typesAndConcepts, params, params,
               exportedTheories);
       if (metaprogramItem(*copy) && !metaCalls.empty())
@@ -2047,8 +2115,11 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       out.push_back(std::move(copy));
     }
     imp.modules.insert(module);
+    if (!item)
+      return;
     for (const NodePtr &k : item->kids) {
-      if (k->kind != N::Name) continue;
+      if (k->kind != N::Name)
+        continue;
       if (k->flags == "as") {
         if (binders.count(k->text) || imp.aliases.count(k->text) ||
             imp.unqualified.count(k->text))
@@ -2078,14 +2149,35 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       else
         imp.unqualified[k->text] = qualified;
     }
+  };
+  for (NodePtr &item : program.kids) {
+    if (item->kind != N::Import || theories.count(item->text)) {
+      own.insert(item.get());
+      out.push_back(std::move(item));
+      continue;
+    }
+    any = true;
+    load(item->text, item->loc, item->flags == "trusting", item.get());
+  }
+  // Each is loaded once, after this file's own imports, so one that is
+  // also this file's is in its scope.
+  for (size_t i = 0; i < wanted.size(); ++i) {
+    Wanted w = wanted[i];
+    load(w.path, w.at, w.trusting, nullptr);
   }
   program.kids = std::move(out);
+  // An imported definition names what its own module imports.
+  Imported all = visible;
+  all.modules.insert(hid.modules.begin(), hid.modules.end());
+  all.items.insert(hid.items.begin(), hid.items.end());
+  all.types.insert(hid.types.begin(), hid.types.end());
+  all.ctors.insert(hid.ctors.begin(), hid.ctors.end());
   if (any)
     for (NodePtr &item : program.kids) {
       if (own.count(item.get()))
-        rewrite(*item, imp, diags);
+        rewrite(*item, visible, diags);
       else
-        resolveDotted(*item, imp);
+        resolveDotted(*item, all);
     }
 }
 
