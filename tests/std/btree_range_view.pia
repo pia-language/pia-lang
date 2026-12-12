@@ -136,6 +136,22 @@ let numbered (r : region) (m : map16 r) : usize
   done;
   last
 
+(* The range's model, what makes the map a Pia.Range Walk: span is the
+   map's count of the range, a walk's first entry is the range's first,
+   and after moves the low bound past it, so the range from there is the
+   rest. *)
+let first (r : region) (m : map16 r) : Pia.Mem.Map.entry u16 u8
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.span m 10 30 > 0
+  ensures result = Pia.Mem.BtreeMap.entry m 10 30 0
+= let c = Pia.Mem.BtreeMap.begin m 10 30 in
+  Pia.Mem.BtreeMap.item m 10 30 c
+
+let rest (r : region) (m : map16 r) : u16
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.span m 10 30 > 1
+  ensures Pia.Mem.BtreeMap.span m result 30 + 1 = Pia.Mem.BtreeMap.inside m 10 30
+  ensures Pia.Mem.BtreeMap.entry m result 30 0 = Pia.Mem.BtreeMap.entry m 10 30 1
+= Pia.Mem.BtreeMap.after m 10 30
+
 (*
 // CHECK-NOT: failed
 // CHECK: proved, 0 failed, 0 skipped
