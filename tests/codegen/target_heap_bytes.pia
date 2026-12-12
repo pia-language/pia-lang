@@ -1,0 +1,21 @@
+(* `piac --heap-bytes` (#1375): a build sets the address space each default
+   heap reserves, the target model's `heap_bytes`, which code reads as a
+   value. A model so changed is proved to meet the axioms in that build,
+   and a value outside them is refused.
+// RUN: piac --emit=core --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s | FileCheck %s --check-prefix=DEFAULT
+// RUN: piac --emit=core --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 --heap-bytes=268435456 %s | FileCheck %s --check-prefix=SMALL
+// RUN: piac --verify --heap-bytes=1073741824 %s | FileCheck %s --check-prefix=PROVED
+// RUN: not piac --verify --heap-bytes=1000 %s 2>&1 | FileCheck %s --check-prefix=REFUSED
+*)
+
+let reserve (x : u8) : usize = Target.heap_bytes
+
+(*
+// DEFAULT-LABEL: func.func @reserve
+// DEFAULT: constant 34359738368
+// SMALL-LABEL: func.func @reserve
+// SMALL: constant 268435456
+// PROVED: proved: the model '{{[a-z0-9_]+}}' meets the axiom 'Target.heap_range'
+// PROVED: proved, 0 failed
+// REFUSED: --heap-bytes
+*)
