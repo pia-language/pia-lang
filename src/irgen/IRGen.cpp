@@ -2112,6 +2112,12 @@ class Gen {
         !prepareStatics(sig, entryInstances))
       return;
     const Node &item = *sig.item;
+    if (sig.viewResult && sig.resultLender.empty() && !sig.lentFromRegion) {
+      fail(*item.kids[1], "a view is lent from its container, so its result "
+                          "says from which parameter, as in ': borrowed(m) "
+                          "view'");
+      return;
+    }
     // A generic function from another module's interface sees that
     // module's functions, as its own body did there (ADR 0039).
     AdlScope adl(adlModule_, fromModule(item));
@@ -3089,6 +3095,8 @@ class Gen {
     if (!result) {
       result = body->type;
       sig.result = result;
+      if (!settleViewResult(sig, bodyNode))
+        return;
       fn.setType(b_.getFunctionType(argTypes, resultTypes(result)));
     }
     if (isSpec && isUnit(result)) {
@@ -8587,10 +8595,17 @@ class Gen {
                          plural(sig.params.size(), "argument") + ", given " +
                          std::to_string(args.size()) +
                          "; partial application is not supported yet");
-    // `: u8 -> u8`: the closure the body makes, inferred first.
-    if (!sig.result && sig.arrowResult)
-      if (auto it = sigs_.find(sig.name); it != sigs_.end() && &it->second == &sig)
-        inferResult(it->second, *sig.item);
+    // `: u8 -> u8`: the closure the body makes, inferred first; and so
+    // `: borrowed(m) view`, the view the body builds.
+    if (!sig.result && (sig.arrowResult || sig.viewResult))
+      if (auto it = sigs_.find(sig.name);
+          it != sigs_.end() && &it->second == &sig) {
+        if (sig.viewResult && !hasBody(*sig.item))
+          return fail(n, viewResultUnseen(sig.source()));
+        if (inferResult(it->second, *sig.item) &&
+            !settleViewResult(it->second, *sig.item->kids[3]))
+          return std::nullopt;
+      }
     if (!sig.result)
       return fail(n, "'" + sig.name + "' is used before its return type is "
                      "known; annotate it, as in 'let " + sig.name +
@@ -9319,7 +9334,11 @@ class Gen {
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     if (!sig.result && !inferResult(sig, lam)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[caps ? "apply" : symbol].push_back(symbol);
+    // Listed once: a lambda lifted again after a generic's definition
+    // check, which keeps no functions, is the same overload.
+    std::vector<std::string> &set = overloads_[caps ? "apply" : symbol];
+    if (!llvm::is_contained(set, symbol))
+      set.push_back(symbol);
     pendingInstances_.push_back(symbol);
     return symbol;
   }
@@ -9400,12 +9419,47 @@ class Gen {
     costs_ = std::move(savedCosts);
     tmp.erase();
     if (!r || isUnit(r->type)) {
-      fail(at, "cannot tell what this lambda returns; give its result "
-               "type, as in 'let (x : i32) : i32 => x * x'");
+      if (sig.viewResult)
+        fail(at, "cannot tell which view '" + sig.source() +
+                     "' returns: its body must build one, a key range "
+                     "'m.[lo .. hi]' or filter and map stages over one");
+      else
+        fail(at, "cannot tell what this lambda returns; give its result "
+                 "type, as in 'let (x : i32) : i32 => x * x'");
       return false;
     }
     sig.result = r->type;
     return true;
+  }
+
+  // `: borrowed(m) view` (ADR 0105, section 5): the result is the view the
+  // body built, which is also the part of it the caller holds by loan.
+  bool settleViewResult(sema::FuncSig &sig, const Node &at) {
+    if (!sig.viewResult)
+      return true;
+    if (viewKind(sig.result) < 0) {
+      fail(at, "'" + sig.source() + "' returns a view, but its body gives " +
+                   typeName(sig.result) +
+                   "; a view is a key range 'm.[lo .. hi]', or filter and "
+                   "map stages over one or over a view");
+      return false;
+    }
+    sig.lentType = sig.result;
+    return true;
+  }
+
+  // Whether `item` is defined here, not read from an interface.
+  static bool hasBody(const Node &item) {
+    return item.flags.find("import from:") == std::string::npos &&
+           item.kids.size() > 3 && item.kids[3]->kind != NodeKind::None;
+  }
+
+  static std::string viewResultUnseen(const std::string &name) {
+    return "'" + name +
+           "' returns a view, whose type comes from its body, "
+           "and an importer does not see the body; export a function that "
+           "walks or consumes the view, or one that returns a "
+           "Pia.Range.range_view, instead";
   }
 
   // --- captures (ADR 0044, section 6) ---------------------------------
@@ -12925,6 +12979,15 @@ class Gen {
                      unmet + "'" + r.text + "' is not an @embed binding");
         continue;
       }
+      // `: borrowed(m) view` is the type the body builds, which an
+      // importer, seeing no body, cannot form (ADR 0105, section 5).
+      if (llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+            auto f = sigs_.find(s);
+            return f != sigs_.end() && f->second.viewResult;
+          })) {
+        diags_.error(r.loc, viewResultUnseen(r.text));
+        continue;
+      }
       if (std::optional<std::string> name = privateType(type, shown))
         diags_.error(r.loc, "'" + r.text + "' is exported, but its type "
                                 "names '" + *name + "', which no interface "
@@ -14481,6 +14544,11 @@ class Gen {
       if (!inst.result && !retAnnotOf(generic) &&
           llvm::StringRef(generic.name).starts_with("lambda@") &&
           !inferResult(inst, *generic.item))
+        return nullptr;
+      // So does one whose result is `: borrowed(m) view`.
+      if (!inst.result && inst.viewResult &&
+          (!inferResult(inst, *generic.item) ||
+           !settleViewResult(inst, *generic.item)))
         return nullptr;
       if (!inst.result && !retAnnotOf(generic)) {
         fail(*generic.item, "a generic function needs its return type for "
@@ -19675,6 +19743,60 @@ class Gen {
     return t;
   }
 
+  // Whether `v` is a call of a function that returns a view, such as one
+  // whose result is written `: borrowed(m) view`.
+  bool returnsView(const Node &v) {
+    if (v.kind != NodeKind::Apply || v.kids.empty())
+      return false;
+    const Node &head = *v.kids[0];
+    if (head.kind != NodeKind::Name || !head.flags.empty() || lookup(head.text))
+      return false;
+    std::vector<sema::FuncSig *> set = overloadSet(head.text);
+    return !set.empty() && llvm::all_of(set, [&](const sema::FuncSig *s) {
+      return s->viewResult || viewKind(s->result) >= 0;
+    });
+  }
+
+  // `f v` that returns a view, walked or consumed with `stages` after it:
+  // the call bound to a hidden local first, so the view is a value that
+  // expandView can take apart, then `replace` of the pipeline over it.
+  syntax::NodePtr
+  bindViewCall(const Node &call, const std::vector<Stage> &stages,
+               llvm::function_ref<syntax::NodePtr(syntax::NodePtr)> replace,
+               syntax::SourceLoc at) {
+    std::string x = "#viewc" + std::to_string(walkCount_++);
+    std::vector<std::pair<std::string, syntax::NodePtr>> lets;
+    lets.emplace_back(x, syntax::clone(call));
+    syntax::NodePtr source = syntax::makeNode(NodeKind::Name, at, x);
+    for (const Stage &st : stages)
+      source = stageNode(st.keep, syntax::clone(*st.fn), std::move(source), at);
+    return wrapLets(lets, replace(std::move(source)), at);
+  }
+
+  // Each stage of a view of type `t` holds a closure, applied through its
+  // `apply`. A view parameter generic over a stage's type must say it is
+  // one, or the expanded walk has nothing to call.
+  bool viewStagesCallable(const Node &at, Type t) {
+    for (int kind = viewKind(t); kind > 0; kind = viewKind(t)) {
+      const sema::Instance *in = types_.instanceOf(t);
+      Type f = in->args[1];
+      if (!applyFor(f, 1)) {
+        Type elem = viewElement(in->args[0]);
+        std::string name = typeName(f);
+        fail(at, std::string("this view's ") + (kind == 1 ? "filter" : "map") +
+                     " stage has the type '" + name +
+                     "', which is not known to be a function, so the walk "
+                     "cannot call it; constrain it, as in '(" +
+                     name + " : type where Function " + name + " " +
+                     (elem ? typeName(elem) : std::string("t")) +
+                     (kind == 1 ? " bool" : " r") + ")'");
+        return false;
+      }
+      t = in->args[0];
+    }
+    return true;
+  }
+
   // A consumer of a pipeline over a key range: `count v`, `every q v`,
   // `any q v` or `extend s v`, as written or as `v |> count`. Nothing,
   // with no error, when n is not one, so the call is resolved as any
@@ -19718,10 +19840,24 @@ class Gen {
       v = next;
     }
     std::reverse(stages.begin(), stages.end());
+    // A view returned by a call is bound first, then consumed as a value.
+    if (returnsView(*v)) {
+      auto consume = [&](syntax::NodePtr source) {
+        syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+        c->add(syntax::clone(*head));
+        if (q)
+          c->add(syntax::clone(*q));
+        c->add(std::move(source));
+        return c;
+      };
+      return genExpr(*keep(bindViewCall(*v, stages, consume, n.loc)), expected);
+    }
     // A view value is consumed as the pipeline it was built from; its
     // stages' closures are captured by the predicate made below.
     if (std::optional<Type> vt = viewValue(*v)) {
       syntax::SourceLoc at = n.loc;
+      if (!viewStagesCallable(n, *vt))
+        return R(std::nullopt);
       Expanded e = expandView(*v, *vt, at);
       for (const Stage &st : stages)
         e.source =
@@ -19855,10 +19991,21 @@ class Gen {
       src = next;
     }
     std::reverse(stages.begin(), stages.end());
+    // A view returned by a call is bound first, then walked as a value.
+    if (returnsView(*src)) {
+      auto walk = [&](syntax::NodePtr source) {
+        syntax::NodePtr loop = syntax::clone(n);
+        loop->kids[1] = std::move(source);
+        return loop;
+      };
+      return genExpr(*keep(bindViewCall(*src, stages, walk, n.loc)), Type());
+    }
     // A view value walks as the pipeline it was built from: its stages
     // over its container's key range, then the stages written here.
     if (std::optional<Type> vt = viewValue(*src)) {
       syntax::SourceLoc at = n.loc;
+      if (!viewStagesCallable(n, *vt))
+        return std::nullopt;
       Expanded e = expandView(*src, *vt, at);
       for (const Stage &st : stages)
         e.source =
