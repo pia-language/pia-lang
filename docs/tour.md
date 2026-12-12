@@ -476,6 +476,8 @@ let through (b : bag) : usize
   size w.src
 ```
 
+A key range, or a pipeline over one, may itself be such a view. Walked or counted where it is written, `for x in m.[lo .. hi] |> filter p` is one loop with no view value. Used as a value instead, bound by `let` and walked later, returned, passed to a function or stored in a record, it is a record of `Pia.Range` (import `Pia.Range.Views`) whose type names each layer: `m.[10 .. 30] |> filter p` is a `filter_view (range_view c k) f`, where `range_view` holds `m` by loan in `src`, with `lo` and `hi`, and `f` is the lambda's own closure type. So `m` cannot be written while the view is used. Where the view is walked, `for x in v`, or consumed, `v |> filter q |> count`, piac takes its type apart again into the pipeline over `v.src.[v.lo .. v.hi]` and builds the same loop as if it were written there, calling each closure directly, so it proves the same facts. A lambda stage's untyped parameter takes the entries' type, and one that reads a local lists it as a capture, `filter (let [lim] (y : u8) => y > lim)`, since the closure outlives the line. A function that returns a range view says what it borrows, `: borrowed(b) Pia.Range.range_view bag usize`, and one that takes a filtered view is generic over its predicate, `(f : type where Function f u8 bool) (v : Pia.Range.filter_view (Pia.Range.range_view bag usize) f)`, proved once through `Function` ([ADR 0105](adr/0105-ranges-walks-and-set-operators.md), section 5; `tests/verify/range_views.pia`, `tests/std/btree_range_view.pia`, `tests/irgen/range_view_errors.pia`).
+
 ## Records
 
 Types are values in Pia, so a record type is bound with `let` like anything else. Records are values too: they can be built, passed, returned and copied.

@@ -7,7 +7,11 @@ lit_tests(
     srcs = glob(["*.pia"]),
     tools = ["//tools/piac"],
     # target_theory.pia proves the built-in theory piac compiles in.
-    data = ["//src/irgen:Target.pia"],
+    # range_views.pia imports Pia.Range's views.
+    data = [
+        "//lib/Pia:Range.pia",
+        "//src/irgen:Target.pia",
+    ],
 )
 
 # What //tools/pia-solve:goal_files_test encodes to goal files and decides.
