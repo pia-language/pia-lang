@@ -1304,6 +1304,7 @@ static mlir::Type buildType(const std::string &name, const Node &value,
   llvm::SmallVector<mlir::StringAttr> names;
   llvm::SmallVector<mlir::Type> fieldTypes;
   llvm::SmallVector<unsigned> spec; // spec fields (ADR 0058)
+  llvm::SmallVector<unsigned> lent; // fields that hold a loan (ADR 0105)
   std::vector<std::pair<std::string, const Node *>> refined;
   for (const syntax::NodePtr &f : body.kids) {
     // `p : real where 0.0 <= p && p <= 1.0`: the predicate holds of every
@@ -1324,8 +1325,30 @@ static mlir::Type buildType(const std::string &name, const Node &value,
       t = where ? types.resolve(ftype) : types.resolveAnnot(annot);
     }
     if (!t) return {};
-    if (!f->kids[0]->kids[0]->text.empty()) {
-      diags.error(f->loc, "a field cannot have modifiers");
+    // `src : borrowed c`: the field holds a shared, read-only loan of a
+    // value its record does not own (ADR 0105, step 3). It is the only
+    // modifier a field takes.
+    const std::string &mods = f->kids[0]->kids[0]->text;
+    bool lentField = mods == "borrowed";
+    if (!mods.empty() && !lentField) {
+      diags.error(f->loc, mods.rfind("borrowed", 0) == 0
+                              ? "a field holds a loan only as 'borrowed', "
+                                "read-only, with no lender named, as in "
+                                "'src : borrowed c'; '" +
+                                    mods + "' is not supported"
+                              : "a field cannot have modifiers other than "
+                                "'borrowed', as in 'src : borrowed c'");
+      return {};
+    }
+    if (lentField && f->flags == "spec") {
+      diags.error(f->loc, "a spec field cannot hold a loan");
+      return {};
+    }
+    if (lentField && (mlir::isa<mlir::FunctionType, ArrayType, AtomicType>(t) ||
+                      ftype.kind == NodeKind::ArrowType)) {
+      diags.error(f->loc, "a field holds a loan of a value, such as a record "
+                          "or a container, not of " +
+                              typeName(t));
       return {};
     }
     if (types.isUnit(t)) {
@@ -1345,6 +1368,8 @@ static mlir::Type buildType(const std::string &name, const Node &value,
       }
     if (f->flags == "spec")
       spec.push_back(names.size());
+    if (lentField)
+      lent.push_back(names.size());
     names.push_back(mlir::StringAttr::get(ctx, f->text));
     fieldTypes.push_back(t);
   }
@@ -1372,7 +1397,7 @@ static mlir::Type buildType(const std::string &name, const Node &value,
   // its uses say nothing more.
   if (fp)
     licenseRecord(name, *fp, names, fieldTypes, types, diags);
-  return RecordType::get(ctx, name, names, fieldTypes, spec);
+  return RecordType::get(ctx, name, names, fieldTypes, spec, lent);
 }
 
 const Node *TypeResolver::checkTypeConstraints(const std::string &instance,
@@ -2141,8 +2166,38 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     sig.arrowResult = true;
   } else if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
       ret.kids[0]->kind == NodeKind::Annot) {
-    sig.result = types.resolveAnnot(*ret.kids[0]);
-    if (!sig.result) ok = false;
+    // `: borrowed(m) view`: a Pia.Range view whose type, which names its
+    // stages' closures, is the one the body builds, inferred by IRGen as
+    // an arrow result is (ADR 0105, section 5).
+    const Node *inner = ret.kids[0].get();
+    while (inner->kind == NodeKind::Annot && inner->kids.size() > 1 &&
+           inner->kids[1]->kind == NodeKind::Annot)
+      inner = inner->kids[1].get();
+    const Node &written = *inner->kids[1];
+    // `view e` names the entries' type too (ADR 0105, views as boxes):
+    // within a module it is still the view the body builds.
+    const Node *entry = nullptr;
+    const Node *head = &written;
+    if (written.kind == NodeKind::TypeApp && written.kids.size() == 2) {
+      head = written.kids[0].get();
+      entry = written.kids[1].get();
+    }
+    bool view = head->kind == NodeKind::TypeName && head->text == "view" &&
+                head->kids.empty() && !types.named("view") &&
+                !types.generic("view");
+    if (view) {
+      sig.result = mlir::Type();
+      sig.viewResult = true;
+      if (entry) {
+        sig.viewEntry = types.resolve(*entry);
+        if (!sig.viewEntry)
+          ok = false;
+      }
+    } else {
+      sig.result = types.resolveAnnot(*ret.kids[0]);
+    }
+    if (!sig.result && !view)
+      ok = false;
     // A local cell lives in its function's frame, so it cannot outlive the
     // call (ADR 0052).
     if (mlir::isa_and_nonnull<AtomicType>(sig.result)) {
@@ -2157,7 +2212,7 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     sig.lentFromRegion = false;
     if (const Node *l = findLender(*ret.kids[0]); l && l->flags == "region") {
       const Node &lent = *findLentAnnot(*ret.kids[0]);
-      sig.lentType = types.resolveAnnot(lent);
+      sig.lentType = view ? mlir::Type() : types.resolveAnnot(lent);
       sig.lentModifiers = lent.kids[0]->text;
       sig.lentFromRegion = true;
     } else if (const Node *l = findLender(*ret.kids[0])) {
@@ -2176,7 +2231,7 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       } else {
         sig.resultLender = l->text;
         const Node &lent = *findLentAnnot(*ret.kids[0]);
-        sig.lentType = types.resolveAnnot(lent);
+        sig.lentType = view ? mlir::Type() : types.resolveAnnot(lent);
         sig.lentModifiers = lent.kids[0]->text;
       }
     }

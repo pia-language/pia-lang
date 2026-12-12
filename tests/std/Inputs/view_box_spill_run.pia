@@ -1,0 +1,73 @@
+(* view_box_spill.pia's views, run (ADR 0105, views as boxes): `wide`
+   is too large for a box's line, so `widen` puts it in a block from the
+   heap and returns a result; the box owns the block, and its drop, at
+   the end of each consumer, gives it back. `upto` fits the line and is
+   boxed in it, in the same box type. `main` exits 0 when every count and
+   walk gives what the laws say; view_box_spill.pia checks the block is
+   given back. *)
+import Pia.Range.Laws
+import Pia.Mem.Alloc.Allocators
+
+let pad = type { a : u64; b : u64; c : u64; d : u64 }
+let wide = type { at : usize; hi : usize; p : pad; q : pad; r : pad }
+let spec rest_len (x : wide) : usize = if x.at < x.hi then x.hi - x.at else 0
+let spec rest_at (x : wide) (i : usize) : usize = if i < rest_len x then x.at + i else 0
+let spec left (x : wide) : usize = rest_len x
+let more (x : wide) : bool ensures result = (rest_len x > 0) = x.at < x.hi
+let item (x : wide) : usize requires more x ensures result = rest_at x 0 = x.at
+let step (x : inout mutable wide) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= x.at <- x.at + 1
+
+let upto = type { at : usize; hi : usize }
+let spec rest_len (x : upto) : usize = if x.at < x.hi then x.hi - x.at else 0
+let spec rest_at (x : upto) (i : usize) : usize = if i < rest_len x then x.at + i else 0
+let spec left (x : upto) : usize = rest_len x
+let more (x : upto) : bool ensures result = (rest_len x > 0) = x.at < x.hi
+let item (x : upto) : usize requires more x ensures result = rest_at x 0 = x.at
+let step (x : inout mutable upto) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= x.at <- x.at + 1
+
+let counted (v : moved view usize) : usize
+  ensures result = old (rest_len v)
+= v |> count
+
+let has_seven (v : moved view usize) : bool
+= let f : mutable = false in
+  for x in v do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+let small (v : moved view usize) : bool
+  ensures result = (forall (i in 0 .. old (rest_len v)). old (rest_at v i) < 100)
+= v |> every (let (x : usize) => x < 100)
+
+let p0 : pad = { a = 0; b = 0; c = 0; d = 0 }
+
+let checks (lo : usize) : result i32 Pia.Mem.Alloc.oom =
+  let w : wide = { at = lo; hi = 10; p = p0; q = p0; r = p0 } in
+  let u : upto = { at = 5; hi = 9 } in
+  let far : wide = { at = 8; hi = 200; p = p0; q = p0; r = p0 } in
+  let bw = widen w? in
+  let a = counted bw in
+  let b = counted (widen u) in
+  let cw = widen w? in
+  let c = has_seven cw in
+  let dw = widen w? in
+  let d = small dw in
+  let ew = widen far? in
+  let e = small ew in
+  let fw = widen far? in
+  let f = has_seven fw in
+  Ok (if a = 7 && b = 4 && c && d && e = false && f = false then 0 else 1)
+
+let main () : i32 =
+  match checks 3 with
+  | Ok r -> r
+  | Err _ -> 2

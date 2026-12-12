@@ -1,0 +1,24 @@
+(* A module whose interface exports a record that holds a loan (ADR 0105,
+   step 3): `window c` borrows a `bag`, and `open_window` builds one. *)
+module Mem.Views : Views
+
+interface Views = sig
+  let bag = type { n : usize; xs : [u8] } @linear
+  let window = let (c : type) => type { src : borrowed c; lo : usize; hi : usize }
+  let size : (b : bag) -> usize
+    ensures result = b.n
+  let open_window : (b : bag) -> (lo : usize) -> (hi : usize) -> borrowed(b) window bag
+    ensures result.src.n = b.n && len result.src.xs = len b.xs
+    ensures result.lo = lo && result.hi = hi
+  let close_bag : (b : moved bag) -> usize
+    ensures result = b.n
+end
+
+let bag = type { n : usize; xs : [u8] } @linear
+let window = let (c : type) => type { src : borrowed c; lo : usize; hi : usize }
+
+let size (b : bag) : usize = b.n
+
+let open_window (b : bag) (lo : usize) (hi : usize) : borrowed(b) window bag = { src = b; lo = lo; hi = hi }
+
+let close_bag (b : moved bag) : usize = let { n; xs = _ } = b in n

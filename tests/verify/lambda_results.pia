@@ -73,5 +73,6 @@ let owner (x : u8) : u8
 // CHECK: lambda_results.pia:55:3: proved: the postcondition holds [presburger]
 // CHECK: lambda_results.pia:9:1: proved: 'find[lambda@lambda_results.pia:24:12]' is an instance of the generic proof of 'find#proof' [generic]
 // CHECK: lambda_results.pia:9:1: proved: 'find[lambda@lambda_results.pia:28:12]' is an instance of the generic proof of 'find#proof' [generic]
-// CHECK: 15 proved, 0 failed, 0 skipped
+// CHECK: lambda_results.pia:42:1: proved: 'compose[lambda@lambda_results.pia:47:20, lambda@lambda_results.pia:47:50]' is an instance of the generic proof of 'compose#proof' [generic]
+// CHECK: 16 proved, 0 failed, 0 skipped
 *)

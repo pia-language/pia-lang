@@ -24,6 +24,7 @@ cc_library(
         ":triggers",
         "//src/dialect",
         "//src/sema",
+        "//src/sign",
         "//src/transforms",
         "//tools/pia-solve:signature",
         "@llvm-project//llvm:Support",

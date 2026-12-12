@@ -55,6 +55,10 @@
 //                                   location file:line[:col]; repeatable
 //   piac --proof-cache=DIR ...      skip goals proved before, keyed by the
 //                                   hash of each query
+//   piac --proofs=DIR ...           take each goal a builder-signed
+//                                   verdict in DIR proves (ADR 0115)
+//   piac --goals=DIR --proofs=DIR   and, by the module's signed manifest
+//                                   in DIR, do not even encode those goals
 //   piac --slice ...                first try each goal with only the
 //                                   assumptions it shares symbols with
 //                                   (by default, only in a function with
@@ -98,6 +102,9 @@
 //   piac --costly-clauses=N ...     likewise for a goal for which Z3 made
 //                                   N clauses or more (ADR 0113); 0 off
 //   piac --target=<triple> --cpu=<name> -O<n>   code generation options
+//   piac --heap-bytes=N ...         address space each default heap
+//                                   reserves, the model's heap_bytes
+//                                   (#1375; 256 MiB to 512 GiB)
 //   piac -g ...                     DWARF debug info: a line for each
 //                                   instruction (#658, docs/codegen.md)
 //   piac --version                  print piac's version, the Pia ABI
@@ -106,7 +113,9 @@
 //                                   with this piac (ADR 0115)
 //   piac --emit=goals -o DIR f.pia  --verify, but write each SMT goal to
 //                                   DIR as a goal file named by its SHA-256
-//                                   instead of solving it (ADR 0115)
+//                                   instead of solving it (ADR 0115), and
+//                                   the module's manifest, sealed with
+//                                   --signer=ID's key from PIA_BUILDER_KEY
 //   piac --solve -o DIR GOALS...    decide goal files as pia-solve does,
 //                                   writing a .verdict for each to DIR
 //   piac --solve --show GOALS...    print each goal file's text, unpacked
@@ -191,6 +200,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
 #include "pia-solve/Signature.h"
+#include "security/builders/Builders.h"
 #include "sema/State.h"
 #include "verify/GoalFile.h"
 #include "verify/Verifier.h"
@@ -218,7 +228,8 @@ int usage() {
          "[--jobs=<n>]\n"
          "             "
          "[--verify-only=<function>|<file.pia>|<file:line[:col]>]...\n"
-         "             [--proof-cache=<dir>] [--slice | --no-slice] "
+         "             [--proof-cache=<dir>] [--proofs=<dir> [--goals=<dir>]] "
+         "[--slice | --no-slice] "
          "[--no-int-blast] [--no-presburger] [--presburger-check] "
          "[--verify-stats] [--stats=<file>] [--trust-report [--why]] "
          "[--check-vacuity]\n"
@@ -234,8 +245,8 @@ int usage() {
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
-         "       piac --emit=goals -o <dir> <file.pia>, with --verify's "
-         "options\n"
+         "       piac --emit=goals [--signer=<key id>] -o <dir> <file.pia>, "
+         "with --verify's options\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
          "<file.goal | dir>...\n"
@@ -250,9 +261,11 @@ int usage() {
          "[--target=<triple>] [--cpu=<name>] [-O<n>] [-g] [--lower=on|off]\n"
          "             [--optimise-from=proved|trusted] "
          "[--allow-unproved=<function>|<file:line[:col]>]... "
-         "[--report=<file>] [--bitcode=<out.bc>] <file.pia>\n"
+         "[--report=<file>] [--bitcode=<out.bc>] [--heap-bytes=<n>] "
+         "<file.pia>\n"
          "       Every mode but --emit=interface takes "
-         "[--iface-path=<dir>]... [--embed-path=<dir>]... "
+         "[--iface-path=<dir>]... [--iface-dep-path=<dir>]... "
+         "[--embed-path=<dir>]... "
          "[--embed=<logical>=<path>]... [--advisories=<dir>]...\n";
   return 2;
 }
@@ -751,7 +764,8 @@ void printStats(const pia::verify::Stats &st) {
             << " generic=" << st.genericGoals << " instances=" << st.instances
             << " intblast=" << st.intBlasted << " presburger=" << st.presburger
             << " clauses=" << st.clauses << " cached_cost=" << st.cachedCost
-            << " cached_clauses=" << st.cachedClauses << "\n";
+            << " cached_clauses=" << st.cachedClauses
+            << " signed=" << st.signedVerdicts << "\n";
   // Theories (ADR 0036): each axiom's triggers. Their own prefix keeps the
   // line above the only `verify-stats:` line.
   // --check-vacuity's extra queries, on a line of their own.
@@ -1177,6 +1191,8 @@ proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
     engines.push_back("int-blast");
   if (stats.cached > 0)
     engines.push_back("proof-cache");
+  if (stats.signedVerdicts > 0)
+    engines.emplace_back("signed-verdict");
   if (generic)
     engines.push_back("generic");
   if (lean)
@@ -1558,6 +1574,18 @@ int printVersion(int argc, char **argv) {
 // written, and a rewrite that would apply fails the run; suggestions do
 // not, since only a person can tell whether one applies. Other `--` flags,
 // such as --iface-path, are passed to the proof.
+// The SHA-256 of this piac's own bytes, which a manifest records (ADR
+// 0115, decision 8), or empty if it cannot be read.
+std::string selfHash(const char *argv0) {
+  static int marker;
+  std::string self = llvm::sys::fs::getMainExecutable(argv0, &marker);
+  auto buf = llvm::MemoryBuffer::getFile(self, /*IsText=*/false,
+                                         /*RequiresNullTerminator=*/false);
+  if (!buf)
+    return "";
+  return pia::verify::solve::sha256((*buf)->getBuffer());
+}
+
 int migrateMain(int argc, char **argv) {
   std::string from;
   bool check = false;
@@ -1804,6 +1832,9 @@ int main(int argc, char **argv) {
   std::string reportPath; // --report: where to write the goal report too
   std::vector<std::string> allowUnproved;
   std::vector<std::string> ifacePaths;
+  // Where the interfaces imported modules import are found, for their
+  // definitions only (#1383): Bazel's transitive interfaces.
+  std::vector<std::string> ifaceDepPaths;
   pia::syntax::EmbedOptions embedOptions;
   bool contracts = false, verify = false, dumpSmt = false;
   bool literate = false, showComments = false;
@@ -1830,6 +1861,13 @@ int main(int argc, char **argv) {
   std::vector<pia::testmode::RunCase> runCases;
   std::vector<std::string> leanReceipts;
   std::string proofCache;
+  std::string proofsDir;
+  // `--goals=<dir>`: the manifests `--emit=goals` wrote (ADR 0115).
+  std::string manifestsDir;
+  // `--emit=goals --signer=<key id>`: the builder key that seals the
+  // manifest, read from the environment (solve::builderKey).
+  std::string signer;
+  std::optional<pia::sign::SecretKey> manifestKey;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -1848,6 +1886,10 @@ int main(int argc, char **argv) {
   pia::codegen::Options cg;
   bool namedTarget = false, namedCpu = false;
 #endif
+  // Values the build gives the target's model of `Target` in place of its
+  // own (#1375): `--heap-bytes` sets how much address space each default
+  // heap reserves. The model is then proved against the axioms here.
+  std::map<std::string, int64_t> targetValues;
   // Each flag's effect, on one line, keyed by the flag or, for a flag that
   // takes a value, by its prefix up to '=' (#728). A setter gets the value
   // after '=' and returns false when it is not one the flag takes.
@@ -1900,6 +1942,7 @@ int main(int argc, char **argv) {
       {"--emit=goals", setMode("--emit=goals")},
       {"--lean-receipt=", append(leanReceipts)},
       {"--iface-path=", append(ifacePaths)},
+      {"--iface-dep-path=", append(ifaceDepPaths)},
       {"--report=", text(reportPath)},
 #ifndef PIA_NO_MLIR
       {"--bitcode=", text(cg.bitcode)},
@@ -1949,6 +1992,9 @@ int main(int argc, char **argv) {
       // Read by loadAdvisories, which sees every argument.
       {"--advisories=", [](llvm::StringRef v) { return !v.empty(); }},
       {"--proof-cache=", text(proofCache)},
+      {"--proofs=", text(proofsDir)},
+      {"--goals=", text(manifestsDir)},
+      {"--signer=", text(signer)},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -1989,6 +2035,14 @@ int main(int argc, char **argv) {
       {"--costly-clauses=",
        [&](llvm::StringRef v) {
          return parseNumber(v, 0, LLONG_MAX, costlyClauses);
+       }},
+      {"--heap-bytes=",
+       [&](llvm::StringRef v) {
+         uint64_t n = 0;
+         if (!parseNumber(v, 268435456, 549755813888ULL, n))
+           return false;
+         targetValues["heap_bytes"] = static_cast<int64_t>(n);
+         return true;
        }},
       {"--solver-cost", act([&] { verify = solverCost = true; })},
       {"--goal-times", act([&] { verify = goalTimes = true; })},
@@ -2070,6 +2124,9 @@ int main(int argc, char **argv) {
       return usage();
     goalsDir = output;
     output.clear();
+    if (!signer.empty() &&
+        !(manifestKey = pia::verify::solve::builderKey("piac", signer)))
+      return 2;
     mode = "--verify";
     verify = true;
   }
@@ -2216,7 +2273,8 @@ int main(int argc, char **argv) {
       pia::syntax::NodePtr copy = pia::syntax::clone(*tree);
       pia::syntax::Diagnostics ignored; // resolving the program reports them
       std::vector<pia::syntax::InterfaceArtifact> copyImports;
-      pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports);
+      pia::syntax::resolveImports(*copy, ifacePaths, ignored, &copyImports,
+                                  ifaceDepPaths);
       if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
       if (!ignored.hasErrors())
@@ -2281,7 +2339,8 @@ int main(int argc, char **argv) {
     }
     if (!diags.hasErrors() && !contracts && mode != "--dump-ast" &&
         mode != "--check" && !emitInterface)
-      pia::syntax::resolveImports(*tree, ifacePaths, diags, &imported);
+      pia::syntax::resolveImports(*tree, ifacePaths, diags, &imported,
+                                  ifaceDepPaths);
 #ifndef PIA_NO_MLIR
     for (const pia::syntax::InterfaceArtifact &a : provided)
       cg.providedWitnesses.push_back(
@@ -2317,8 +2376,8 @@ int main(int argc, char **argv) {
 #ifndef PIA_NO_MLIR
       // A metaprogram may size what it writes by the target, as a tile
       // of `target_value "vector_bits" / 32` lanes (ADR 0087).
-      meta.target = [&cg](const std::string &name) {
-        return pia::irgen::targetModelValue(cg.triple, name);
+      meta.target = [&cg, &targetValues](const std::string &name) {
+        return pia::irgen::targetModelValue(cg.triple, name, targetValues);
       };
 #endif
 #ifndef PIA_NO_MLIR
@@ -2422,6 +2481,7 @@ int main(int argc, char **argv) {
       pia::irgen::Options irgenOptions;
       irgenOptions.source = source;
       irgenOptions.triple = cg.triple;
+      irgenOptions.targetValues = targetValues;
       irgenOptions.embeds = embedOptions;
       irgenOptions.resolvedEmbeds = &cg.embeds;
       irgenOptions.debugNames = cg.debugInfo;
@@ -2483,6 +2543,8 @@ int main(int argc, char **argv) {
                       : slice < 0 ? pia::verify::Options::Slice::Off
                                   : pia::verify::Options::Slice::Auto;
       options.cacheDir = proofCache;
+      options.proofsDir = proofsDir;
+      options.trustedKeys = pia::builders::trusted();
       // A proof by a revoked piac or solver is refused by pia-cert later,
       // so say so now. A cache entry is keyed by the solver's version, so
       // with a revoked solver every entry this run could read came from
@@ -2503,6 +2565,13 @@ int main(int argc, char **argv) {
                   << pia::verify::solverVersion() << "\n";
         options.cacheDir.clear();
       }
+      if (!proofsDir.empty() &&
+          !pia::cert::revoking(toolchain(true), advisories).empty()) {
+        std::cerr << "piac: warning: --proofs is not used, since an "
+                     "advisory revokes z3 "
+                  << pia::verify::solverVersion() << "\n";
+        options.proofsDir.clear();
+      }
       // Goal files are what is cached, by their names (ADR 0115), so the
       // proof cache is not read: a goal it held would have no file.
       if (!goalsDir.empty()) {
@@ -2512,7 +2581,13 @@ int main(int argc, char **argv) {
         }
         options.goalsDir = goalsDir;
         options.cacheDir.clear();
+        options.manifestKey = manifestKey ? &*manifestKey : nullptr;
       }
+      options.manifestsDir = manifestsDir;
+      // A manifest names the piac that wrote it, and is read only by that
+      // piac (ADR 0115, decision 8, C1).
+      if (!goalsDir.empty() || !manifestsDir.empty())
+        options.compilerHash = selfHash(argv[0]);
       options.intBlast = intBlast;
       options.presburger = presburger;
       options.presburgerCheck = presburgerCheck;
@@ -2591,7 +2666,8 @@ int main(int argc, char **argv) {
         pia::syntax::NodePtr t2 =
             pia::syntax::parseProgram(combined, d2, false);
         if (!d2.hasErrors())
-          pia::syntax::resolveImports(*t2, ifacePaths, d2, nullptr);
+          pia::syntax::resolveImports(*t2, ifacePaths, d2, nullptr,
+                                      ifaceDepPaths);
         if (!d2.hasErrors())
           pia::meta::expand(*t2, d2, meta);
         if (!d2.hasErrors())

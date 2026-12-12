@@ -71,6 +71,15 @@ filegroup(
         "//lib/Pia/Mem:btree_insert",
         "//lib/Pia/Mem:btree_map",
         "//lib/Pia/Mem:btree_pools",
+        "//lib/Pia/Mem:btree_nodes",
+        "//lib/Pia/Mem:btree_node_grow",
+        "//lib/Pia/Mem:btree_node_insert",
+        "//lib/Pia/Mem:btree_node_pair",
+        "//lib/Pia/Mem:btree_node_rebalance",
+        "//lib/Pia/Mem:btree_node_inner",
+        "//lib/Pia/Mem:btree_node_erase",
+        "//lib/Pia/Mem:btree_node_walk",
+        "//lib/Pia/Mem:btree_node_range",
         "//lib/Pia/Mem:btree_rebalance",
         "//lib/Pia/Mem:btree_split",
         "//lib/Pia/Mem:btree_walk",
@@ -79,6 +88,8 @@ filegroup(
         "//lib/Pia/Mem:hash_map",
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:never",
+        "//lib/Pia/Mem:opt_rows",
         "//lib/Pia/Mem:capacity",
         "//lib/Pia/Mem:cells",
         "//lib/Pia/Mem:node_hash",
@@ -117,6 +128,7 @@ filegroup(
         "//lib/Pia:linalg",
         "//lib/Pia:math",
         "//lib/Pia:par",
+        "//lib/Pia:range",
         "//lib/Pia:scalar",
         "//lib/Pia:wrap",
         "//lib/Pia/Math:cost",
@@ -138,6 +150,9 @@ lit_tests(
     data = [
         "Inputs/hof_overloads.pia",
         "Inputs/ratio_errors.pia",
+        "Inputs/view_box_run.pia",
+        "Inputs/view_box_spill_run.pia",
+        "Inputs/view_box_lent_run.pia",
         "Inputs/time_errors.pia",
         "Inputs/time_overflow.pia",
         "Inputs/simd_kernels.pia",
@@ -183,6 +198,7 @@ lit_tests(
         "//lib/Pia/Core/Algo:SetSymmetric.pia",
         "//lib/Pia/Core/Algo:SetUnion.pia",
         "//lib/Pia:Fn.pia",
+        "//lib/Pia:Range.pia",
         "//lib/Pia:Linalg.pia",
         "//lib/Pia:Scalar.pia",
         "//lib/Pia:Wrap.pia",
@@ -224,6 +240,15 @@ lit_tests(
         "//lib/Pia/Mem:BtreeRange.pia",
         "//lib/Pia/Mem:Capacity.pia",
         "//lib/Pia/Mem:BtreePools.pia",
+        "//lib/Pia/Mem:BtreeNodes.pia",
+        "//lib/Pia/Mem:BtreeNodeGrow.pia",
+        "//lib/Pia/Mem:BtreeNodeInsert.pia",
+        "//lib/Pia/Mem:BtreeNodePair.pia",
+        "//lib/Pia/Mem:BtreeNodeRebalance.pia",
+        "//lib/Pia/Mem:BtreeNodeInner.pia",
+        "//lib/Pia/Mem:BtreeNodeErase.pia",
+        "//lib/Pia/Mem:BtreeNodeWalk.pia",
+        "//lib/Pia/Mem:BtreeNodeRange.pia",
         "//lib/Pia/Mem:Cells.pia",
         "//lib/Pia/Mem:HashMap.pia",
         "//lib/Pia/Mem:Heap.pia",
@@ -243,6 +268,8 @@ lit_tests(
         "//lib/Pia/Mem:RbErase.pia",
         "//lib/Pia/Mem:Nodes.pia",
         "//lib/Pia/Mem:Rows.pia",
+        "//lib/Pia/Mem:OptRows.pia",
+        "//lib/Pia/Mem:Never.pia",
         "//lib/Pia/Mem:Segments.pia",
         "//lib/Pia/Mem:Release.pia",
         "//lib/Pia/Mem:Slab.pia",
@@ -269,7 +296,11 @@ lit_tests(
     # callee, which halved them (21 s and 17 s alone). gif_lzw.pia,
     # inflate.pia, json_write.pia, safetensors.pia and tokenizer.pia left
     # when they began reading their modules' goal reports (#507).
+    # btree_map_edges.pia proves every BtreeMap instance through the
+    # segmented node stores since #1217: 3,510 goals, 384 s at --jobs=3 on
+    # Linux (195 s before), past 300 s on the macOS runner (#1386).
     sizes = {
+        "btree_map_edges.pia": "large",
         "json_derive_array.pia": "large",
         "json_derive_variant.pia": "large",
         "json_shape_derive.pia": "large",
@@ -320,6 +351,67 @@ sh_test(
     srcs = ["order_run_test.sh"],
     args = ["$(rootpath :order_run)"],
     data = [":order_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_run.pia, `view e` boxes walked and counted (ADR 0105,
+# views as boxes): through the descriptor, with `step` walking each view
+# in place in its box's line, and by name where the walk sees the
+# `widen`.
+pia_binary(
+    name = "view_box_run",
+    src = "Inputs/view_box_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:range"],
+)
+
+sh_test(
+    name = "view_box_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_run)"],
+    data = [":view_box_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_spill_run.pia, `view e` boxes of a view too large for
+# the line, spilled to a block from the heap that each box's drop gives
+# back (ADR 0105, views as boxes), with one that fits beside them.
+pia_binary(
+    name = "view_box_spill_run",
+    src = "Inputs/view_box_spill_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:range",
+        "//lib/Pia/Mem:alloc",
+    ],
+)
+
+sh_test(
+    name = "view_box_spill_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_spill_run)"],
+    data = [":view_box_spill_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_lent_run.pia, `view e` boxes of views that hold a
+# container by loan, the container's buffer held by address (ADR 0105,
+# views as boxes), one of them spilled to the heap.
+pia_binary(
+    name = "view_box_lent_run",
+    src = "Inputs/view_box_lent_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:range",
+        "//lib/Pia/Mem:alloc",
+    ],
+)
+
+sh_test(
+    name = "view_box_lent_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_lent_run)"],
+    data = [":view_box_lent_run"],
     target_compatible_with = PIA_TARGETS,
 )
 
@@ -1010,6 +1102,30 @@ sh_test(
 )
 
 pia_binary(
+    name = "box_many_run",
+    src = "Inputs/box_many_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:box",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+sh_test(
+    name = "box_many_run_test",
+    srcs = ["box_many_run_test.sh"],
+    args = ["$(rootpath :box_many_run)"],
+    data = [":box_many_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
     name = "vec_run",
     src = "Inputs/vec_run.pia",
     target_compatible_with = PIA_TARGETS,
@@ -1332,6 +1448,7 @@ pia_library(
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:heap",
@@ -1367,6 +1484,7 @@ pia_library(
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:heap",
@@ -1397,6 +1515,7 @@ pia_binary(
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:heap",
@@ -1459,6 +1578,7 @@ pia_binary(
         "//lib/Pia/Core:hash",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:heap",
@@ -1495,6 +1615,74 @@ pia_binary(
         "//lib/Pia/Mem:btree_inner",
         "//lib/Pia/Mem:btree_insert",
         "//lib/Pia/Mem:btree_map",
+        "//lib/Pia/Mem:btree_node_erase",
+        "//lib/Pia/Mem:btree_node_grow",
+        "//lib/Pia/Mem:btree_node_inner",
+        "//lib/Pia/Mem:btree_node_insert",
+        "//lib/Pia/Mem:btree_node_pair",
+        "//lib/Pia/Mem:btree_node_range",
+        "//lib/Pia/Mem:btree_node_rebalance",
+        "//lib/Pia/Mem:btree_node_walk",
+        "//lib/Pia/Mem:btree_nodes",
+        "//lib/Pia/Mem:btree_pools",
+        "//lib/Pia/Mem:cells",
+        "//lib/Pia/Mem:never",
+        "//lib/Pia/Mem:opt_rows",
+        "//lib/Pia/Mem:rows",
+        "//lib/Pia/Mem:btree_rebalance",
+        "//lib/Pia/Mem:btree_split",
+        "//lib/Pia/Mem:btree_walk",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+        "//lib/Pia/Mem:btree_range",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia:exec",
+    ],
+)
+
+sh_test(
+    name = "btree_map_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :btree_map_run)"],
+    data = [":btree_map_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# ADR 0120 section 7: a B+ tree map and set made with `empty` on their
+# element types' default heaps.
+pia_binary(
+    name = "btree_default_run",
+    src = "Inputs/btree_default_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:btree",
+        "//lib/Pia/Mem:btree_erase",
+        "//lib/Pia/Mem:btree_grow",
+        "//lib/Pia/Mem:btree_inner",
+        "//lib/Pia/Mem:btree_insert",
+        "//lib/Pia/Mem:btree_map",
+        "//lib/Pia/Mem:btree_node_erase",
+        "//lib/Pia/Mem:btree_node_grow",
+        "//lib/Pia/Mem:btree_node_inner",
+        "//lib/Pia/Mem:btree_node_insert",
+        "//lib/Pia/Mem:btree_node_pair",
+        "//lib/Pia/Mem:btree_node_range",
+        "//lib/Pia/Mem:btree_node_rebalance",
+        "//lib/Pia/Mem:btree_node_walk",
+        "//lib/Pia/Mem:btree_nodes",
+        "//lib/Pia/Mem:btree_pools",
+        "//lib/Pia/Mem:cells",
+        "//lib/Pia/Mem:never",
+        "//lib/Pia/Mem:opt_rows",
+        "//lib/Pia/Mem:rows",
         "//lib/Pia/Mem:btree_rebalance",
         "//lib/Pia/Mem:btree_split",
         "//lib/Pia/Mem:btree_walk",
@@ -1510,10 +1698,10 @@ pia_binary(
 )
 
 sh_test(
-    name = "btree_map_run_test",
+    name = "btree_default_run_test",
     srcs = ["map_run_test.sh"],
-    args = ["$(rootpath :btree_map_run)"],
-    data = [":btree_map_run"],
+    args = ["$(rootpath :btree_default_run)"],
+    data = [":btree_default_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

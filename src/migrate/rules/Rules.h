@@ -58,6 +58,9 @@ Rule boxTakesTypeHeap();
 Rule eqWeight();
 
 Rule hashMapImportsCost();
+// ADR 0062 (#711): Pia.Mem.SparseHash states its costs with
+// Pia.Math.Cost, so its importers import Pia.Math.Cost.Scan.
+Rule sparseMapImportsCost();
 
 } // namespace pia::migrate
 

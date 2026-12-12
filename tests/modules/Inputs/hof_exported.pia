@@ -1,0 +1,25 @@
+(* Higher-order functions an interface exports, for
+   exported_hof_proof.pia: `bogus`'s contract does not hold for every
+   function argument, `keep` holds for all of them, and `quiet`, which no
+   interface lists, holds only at the instances this module makes. *)
+module Demo.Hof : Hofs
+interface Hofs = sig
+  let lemma bogus : (k : type) -> (keys : [k]) -> (p : k -> bool) -> unit
+    ensures false
+  let keep : (k : type) -> (x : k) -> (p : k -> bool) -> bool
+    ensures result = p x
+end
+
+let lemma bogus (k : type) (keys : [k]) (p : k -> bool) : unit
+= ()
+
+let keep (k : type) (x : k) (p : k -> bool) : bool
+= p x
+
+let quiet (f : u8 -> u8) (x : u8) : u8
+  ensures result <= 100u8
+= f x
+
+let use (x : u8) : u8
+  ensures result <= 100u8
+= quiet (let (y : u8) => y / 3u8) x

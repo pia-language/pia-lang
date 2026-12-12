@@ -949,10 +949,13 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   // allocators, become opaque values (#1006): the same answers, without
   // Z3 deciding which of them are equal before it can give a model. A
   // query with a strategy of its own is left as its strategy expects, and
-  // one with theory axioms or assumptions as its unsat core and fallback
-  // read it again.
+  // one with assumptions as its fallback reads it again. Theory axioms do
+  // not stop it: the unsat core that names the ones a proof used comes
+  // from the query read again (`tracked`), and a concept's laws, which a
+  // client of a generic container gets with every goal, quantify over its
+  // keys, never over the opaque arrays.
   std::optional<z3::solver> remade;
-  if (job.strategy.empty() && q.axioms.empty() && q.assumes.empty())
+  if (job.strategy.empty() && q.assumes.empty())
     if (std::optional<z3::expr_vector> opaque =
             opaqueArrays(ctx, parsed.assertions())) {
       remade.emplace(ctx);

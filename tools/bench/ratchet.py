@@ -23,6 +23,15 @@ whose tier is `gate`:
 * **new**: a gated metric the baseline does not have yet for a name it
   does have, such as the clause count when ADR 0113 added it, or one whose
   baseline is zero, takes main's value, so it gates from then on.
+* **adopted**: a proof corpus file the baseline lacks altogether, such as a
+  library module that landed after the baseline was taken, joins it with
+  every number main measured for it. Left out, the gate only ever reports
+  it as new, and proof_bench.py's shards weigh it at a second (#1315).
+* **reweighed**: a proof file whose parallel wall time main measured at
+  more than 25% off the baseline's takes main's wall and phase times.
+  They are trend metrics, never gated; proof_bench.py --shard balances the
+  shards on them, and baseline times from another host left one shard with
+  half again the others' work (#1315).
 * Anything else, including noise within the threshold, leaves the baseline
   as it is: the ratchet never drifts up on its own.
 
@@ -69,9 +78,14 @@ def plan(now, base, gates, accepts, confirm=None):
         if r.get("tier", rule.get("tier")) != "gate":
             continue
         if b is None:
-            if (r["suite"], r["name"]) in names:
-                news.append({"id": ident, "base": 0, "now": r["value"],
-                             "change_pct": 0.0})
+            row = {"id": ident, "base": 0, "now": r["value"], "change_pct": 0.0}
+            if (r["suite"], r["name"]) not in names:
+                # A proof corpus file the baseline lacks altogether: main()
+                # adopts it whole (adopt), so it gates from now on.
+                if r["suite"] != "proof":
+                    continue
+                row["adopted"] = True
+            news.append(row)
             continue
         if not b["value"]:
             # A zero baseline is a name that proved nothing when it was
@@ -140,10 +154,45 @@ def reshuffled(now, base, gates, downs, rises):
     return held
 
 
+# The proof timings proof_bench.py --shard balances on, and how far main's
+# may drift from the baseline's before they are taken.
+SHARD_TIMES = ("wall_ms_n", "wall_ms_1", "encode_ms_n", "solve_ms_n")
+REWEIGH = 0.25
+
+
+def adopt(data, paths, names):
+    """Copies every number the proof reports at `paths` measured for each of
+    `names` into the baseline `data`, so a corpus file the baseline lacked
+    gates from now on, and takes main's timings for any file whose wall time
+    drifted more than REWEIGH, so the shards stay balanced. Returns (the
+    names added, the names reweighed)."""
+    measured = {}
+    for path in paths:
+        with open(path) as f:
+            measured.update(json.load(f).get("files", {}))
+    added, reweighed = [], []
+    files = data.setdefault("files", {})
+    for name in sorted(names):
+        if name in files or name not in measured:
+            continue
+        files[name] = {m: v for m, v in measured[name].items() if m in rec.PROOF_METRICS}
+        added.append(name)
+    for name, row in sorted(files.items()):
+        now = measured.get(name, {})
+        if name in added or not now.get("wall_ms_n"):
+            continue
+        was = row.get("wall_ms_n") or 0
+        if was and abs(now["wall_ms_n"] - was) <= REWEIGH * was:
+            continue
+        row.update({m: now[m] for m in SHARD_TIMES if m in now})
+        reweighed.append(name)
+    return added, reweighed
+
+
 def set_value(data, suite, name, metric, value):
     """Writes one value into a baseline file's structure, in its own shape."""
     if suite == "proof":
-        data["files"][name][metric] = value
+        data["files"].setdefault(name, {})[metric] = value
     elif suite == "codegen":
         problem, program = name.split("/", 1)
         entry = data["problems"][problem]
@@ -188,6 +237,16 @@ def pr_body(report):
         rows = report.get(key, [])
         if rows:
             lines += ["## %s (%d): %s" % (title, len(rows), note), ""] + table(rows) + [""]
+    adopted = report.get("adopted", [])
+    if adopted:
+        lines += ["## Adopted (%d): proof corpus files the baseline lacked, with every "
+                  "number main measured, so they gate from now on (#1315)" % len(adopted), ""]
+        lines += ["- `%s`" % n for n in adopted] + [""]
+    reweighed = report.get("reweighed", [])
+    if reweighed:
+        lines += ["## Reweighed (%d): proof files whose wall times moved more than "
+                  "%d%%, taken from main so the shards stay balanced; trend metrics, "
+                  "not gated (#1315)" % (len(reweighed), REWEIGH * 100), ""]
     lines += ["no-migration: baseline numbers only", "",
               "Opened by CI's `baseline ratchet` job."]
     return "\n".join(lines)
@@ -229,7 +288,7 @@ def main():
         else:
             print("ratchet: no confirming run at %s" % path)
     report = {"down": [], "up": [], "unaccepted": [], "held": [], "new": [],
-              "unconfirmed": [], "files": []}
+              "unconfirmed": [], "adopted": [], "reweighed": [], "files": []}
     for suite, paths in (("proof", args.proof), ("codegen", args.codegen),
                          ("compiler", args.compiler), ("micro", args.micro)):
         if not paths:
@@ -242,6 +301,11 @@ def main():
                  if suite in confirms else None)
         downs, ups, unaccepted, held, news, unconfirmed = plan(
             now, base, gates, accepts, other)
+        adopted, reweighed = [], []
+        if suite == "proof":
+            adopted, reweighed = adopt(
+                data, paths, {rec.split_id(r["id"])[1] for r in news if r.get("adopted")})
+            news = [r for r in news if not r.get("adopted")]
         for row in downs + ups + news:
             s, name, metric = rec.split_id(row["id"])
             set_value(data, s, name, metric, row["now"])
@@ -251,7 +315,9 @@ def main():
         report["held"] += held
         report["new"] += news
         report["unconfirmed"] += unconfirmed
-        if (downs or ups or news) and args.write:
+        report["adopted"] += adopted
+        report["reweighed"] += reweighed
+        if (downs or ups or news or adopted or reweighed) and args.write:
             with open(path, "w") as f:
                 json.dump(data, f, indent=2, sort_keys=True)
                 f.write("\n")
@@ -265,10 +331,14 @@ def main():
             print("ratchet: %s %s %s -> %s %+.1f%%%s"
                   % (kind, r["id"], gate.human(r["base"]), gate.human(r["now"]),
                      r["change_pct"], why))
+    for name in report["adopted"]:
+        print("ratchet: adopted proof/%s" % name)
     print("ratchet: %d down, %d up (accepted), %d unaccepted regressions, "
-          "%d drops held as a reshuffle, %d new, %d unconfirmed%s"
+          "%d drops held as a reshuffle, %d new, %d unconfirmed, %d adopted, "
+          "%d reweighed%s"
           % (len(report["down"]), len(report["up"]), len(report["unaccepted"]),
              len(report["held"]), len(report["new"]), len(report["unconfirmed"]),
+             len(report["adopted"]), len(report["reweighed"]),
              "; wrote " + ", ".join(report["files"]) if report["files"] else ""))
 
     if args.out:
@@ -288,6 +358,12 @@ def main():
             if not rows:
                 continue
             lines += ["**%s**" % title, ""] + table(rows) + [""]
+        if report["adopted"]:
+            lines += ["**Corpus files adopted into the baseline**", ""]
+            lines += ["- `%s`" % n for n in report["adopted"]] + [""]
+        if report["reweighed"]:
+            lines += ["%d proof files took main's wall times, which balance the "
+                      "shards." % len(report["reweighed"]), ""]
         if len(lines) == 2:
             lines.append("Nothing moved past its ratchet.")
         with open(args.summary, "a") as f:

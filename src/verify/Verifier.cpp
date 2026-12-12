@@ -4833,6 +4833,24 @@ public:
     // A statement `if` guards what its branches do; an `if` that yields a
     // value is an expression, whose calls are terms on every path.
     unsigned statement = ifOp.getNumResults() == 0 ? 1 : 0;
+    // An `if` in a contract whose branches are code, since one calls a
+    // function or compares at a type parameter, is read only under the
+    // guards of the `==>`, `&&` and `||` it is the right operand of, as a
+    // guarded call is (contractGuard). So its branches' goals, such as an
+    // index's bounds, and their facts hold only there (#1346).
+    Value guard = ifOp->hasAttr("pia.in_contract") && !spec_.contains(ifOp)
+                      ? contractGuard(ifOp.getOperation())
+                      : Value();
+    struct PopGuard {
+      std::vector<Value> &pc;
+      bool held;
+      ~PopGuard() {
+        if (held)
+          pc.pop_back();
+      }
+    } popGuard{pc_, bool(guard)};
+    if (guard)
+      pc_.push_back(guard);
     statementGuards_ += statement;
     bool arms = probes_ && isTagTest(ifOp.getCondition());
     pc_.push_back(c);
@@ -5910,9 +5928,25 @@ public:
                 (callee && callee->hasAttr(PiaDialect::getSpecAttrName()));
     // A call in a contract is needed only under its guard, so its
     // precondition is a goal, and its postconditions facts, only there.
-    Value guard = spec_.contains(call.getOperation())
-                      ? contractGuard(call.getOperation())
-                      : Value();
+    // That holds for a call IRGen made for a contract even when it is not
+    // specification, such as a call to an ordinary function with a
+    // precondition: `ok m p && more m p` reads `more m p` only where
+    // `ok m p` holds (#1367).
+    // A spec function's body has its own guards (specBodyGuard, #973).
+    auto encloser = call->getParentOfType<mlir::func::FuncOp>();
+    bool inSpecBody =
+        encloser && encloser->hasAttr(PiaDialect::getSpecAttrName());
+    bool inContract = spec_.contains(call.getOperation()) ||
+                      (call->hasAttr("pia.in_contract") && !inSpecBody);
+    Value guard = inContract ? contractGuard(call.getOperation()) : Value();
+    // A call that is code rather than specification, such as `n % d` once
+    // it is lowered to a call, has its facts assumed where its
+    // precondition holds rather than under the guard: the callee's
+    // contract says as much, and it keeps the facts as strong as they were
+    // before the guard, where the precondition was assumed everywhere
+    // (#1367). The precondition must be known to stand in for the guard.
+    bool byPre = guard && !spec_.contains(call.getOperation());
+    Value preHolds;
     Demand pre;
     if (hasBody) {
       mlir::Block &entry = callee.getBody().front();
@@ -5937,7 +5971,12 @@ public:
         // A precondition the verifier cannot encode is an unknown bool:
         // the goal fails, and assuming it later assumes nothing.
         Value p = demand(r.getPredicate(), pre);
-        if (!p) p = declare(boolType(), "", false);
+        if (!p) {
+          p = declare(boolType(), "", false);
+          byPre = false;
+        } else if (byPre) {
+          preHolds = preHolds ? andOf(preHolds, p) : p;
+        }
         if (guard) p = implies(guard, p);
         goal(ObligationKind::requires_, call,
              "the precondition of '" + shownCallee(call.getCallee()) +
@@ -5946,6 +5985,9 @@ public:
         if (done_) return false;
       }
     }
+    // Facts hold under the guard, or for a call that is code, where its
+    // precondition does (byPre), which a call without one always does.
+    Value factGuard = !hasBody ? guard : byPre ? preHolds : guard;
     // Without a measure, recursion on a recursive value is structural
     // (ADR 0047, section 3): the call terminates when its first argument
     // of a recursive type is a component of the parameter, of smaller
@@ -6053,6 +6095,15 @@ public:
       Value app = abstractCall(callee, args);
       Value r = env_.lookup(call.getResult(0));
       if (app && r) assume(eq(r, app));
+      // A slice is its fresh contents and length, each the function's.
+      if (Value len = abstractLen(callee, args)) {
+        Value res = call.getResult(0);
+        Value arr = arrays_.lookup(res), held = lengths_.lookup(res);
+        if (app && arr && app.getType() == arr.getType())
+          assume(eq(arr, app));
+        if (held)
+          assume(eq(held, len));
+      }
     }
     // A spec function's result is its definition applied to the arguments,
     // and so is a pure function's, so a call in code and one in a contract
@@ -6084,7 +6135,7 @@ public:
       llvm::SmallVector<Value> results;
       for (Value r : call.getResults())
         results.push_back(env_.lookup(r));
-      bindPureCall(callee, pre, results, guard);
+      bindPureCall(callee, pre, results, factGuard);
     }
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value actual = call.getOperand(i), root = rootOf(actual);
@@ -6183,7 +6234,7 @@ public:
     bool assumed = false;
     callee.walk([&](contract::EnsuresOp e) {
       if (Value p = demand(e.getPredicate(), post)) {
-        labelPremise(assume(guard ? implies(guard, p) : p),
+        labelPremise(assume(factGuard ? implies(factGuard, p) : p),
                      "contract " + callee.getSymName().str());
         assumed = true;
       }
@@ -6596,6 +6647,22 @@ public:
     return app;
   }
 
+  // The length of `f a`'s slice for an abstract `f` with a slice result,
+  // or null for any other: like its contents, a function of the arguments.
+  Value abstractLen(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args) {
+    Value fun = abstractLens_.lookup(callee.getOperation());
+    if (!fun)
+      return Value();
+    for (Value a : args)
+      if (!a)
+        return Value();
+    Value app = args.empty() ? fun
+                             : create<mlir::smt::ApplyFuncOp>(
+                                   bvType(), fun, mlir::ValueRange(args));
+    define(inRange(app, indexRange()));
+    return app;
+  }
+
   // The model of `callee`'s theory that this `@target` function is
   // compiled for, or "" outside one. A model's witness copy of a lemma or
   // spec function (ADR 0036) stands in that model too: the contracts of
@@ -6666,6 +6733,22 @@ public:
         funs.back().getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
       }
       if (ok && !funs.empty()) specFuns_[f.getOperation()] = std::move(funs);
+      // An abstract function's slice result is its contents and its
+      // length, each a function of the arguments, so two calls with the
+      // same arguments return the same slice (#1368).
+      if (ok && isAbstract(f) && f.getNumResults() == 1 &&
+          mlir::isa<SliceType>(f.getFunctionType().getResult(0)) &&
+          !holdsSlices(f.getFunctionType().getResult(0))) {
+        Type ft = domain.empty()
+                      ? bvType()
+                      : mlir::smt::SMTFuncType::get(ctx_, domain, bvType());
+        std::string name =
+            theoryOf(f).empty() ? specSymbol(f, 0) : smtSymbol(f.getSymName());
+        Value lenFun = create<mlir::smt::DeclareFunOp>(
+            ft, b_.getStringAttr(name + "!len"));
+        lenFun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
+        abstractLens_[f.getOperation()] = lenFun;
+      }
     }
   }
 
@@ -7083,6 +7166,114 @@ public:
   }
   llvm::DenseMap<Value, Value> walkFaced_; // walkFacedView's results
 
+  // A call with effects that `demand` meets, such as one in a callee's
+  // precondition at its call site: a fresh value that meets the callee's
+  // postcondition where its precondition holds, as stepping the call in
+  // the caller's own contract gives it. Without it the value was any
+  // value at all, so `requires ok x && more x` could not meet a callee's
+  // `requires ok x && more x` (#1390). Two such calls are not known
+  // equal; only the contract says what each is.
+  Value effectCall(mlir::func::CallOp call, unsigned k, Demand &d) {
+    mlir::func::FuncOp callee = calleeOf(call);
+    if (!callee || callee.isExternal() || callee.getBody().empty() ||
+        call->hasAttr("pia.unsafe") || quantifierDepth_ > 0 ||
+        k >= call.getNumResults() ||
+        llvm::is_contained(ensuresStack_, callee.getOperation()))
+      return Value();
+    mlir::Block &entry = callee.getBody().front();
+    if (entry.getNumArguments() != call.getNumOperands())
+      return Value();
+    unsigned before = unknowns_;
+    Demand post;
+    post.before = d.before;
+    for (unsigned i = 0; i < call.getNumOperands(); ++i) {
+      Value actual = call.getOperand(i);
+      // Only calls that read: one that writes an argument keeps the call
+      // an unknown. A buffer it reads is its contents and length here, as
+      // for a pure call (demandSpecCall); `old` of one is left unknown.
+      Value formal = entry.getArgument(i);
+      if (callWrites(call, i))
+        return Value();
+      if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
+        if (actual.getDefiningOp<contract::OldOp>())
+          return Value();
+        auto [arr, len] = bufferArg(actual, d);
+        if (!arr || !len)
+          return Value();
+        post.arrays[formal] = arr;
+        post.lengths[formal] = len;
+        if (auto at = bytesAt(actual, d.views); at.first)
+          post.alias[formal] = at;
+        if (holdsSlices(actual.getType())) {
+          Value root = rootOf(actual);
+          Value lens = d.inner.lookup(root);
+          if (!lens)
+            lens = innerLengths_.lookup(root);
+          if (!lens)
+            return Value();
+          if (actual != root) {
+            Value off = d.views.lookup(actual);
+            if (!off)
+              off = views_.lookup(actual);
+            lens = viewArray(lens, off, len);
+          }
+          post.inner[formal] = lens;
+        }
+        continue;
+      }
+      Value t = demand(actual, d);
+      if (!t)
+        return Value();
+      post.values[formal] = t;
+    }
+    post.oldArrays = post.arrays;
+    post.oldInner = post.inner;
+    llvm::SmallVector<Value> results;
+    for (Type t : callee.getFunctionType().getResults()) {
+      std::optional<Value> h = havoc(t);
+      if (!h)
+        return Value();
+      results.push_back(*h);
+    }
+    Value facts = boolConst(true);
+    callee.walk([&](mlir::func::ReturnOp ret) {
+      for (unsigned j = 0; j < ret.getNumOperands() && j < results.size();
+           ++j) {
+        auto prev = post.values.find(ret.getOperand(j));
+        if (prev != post.values.end()) {
+          if (prev->second)
+            facts = andOf(facts, eq(results[j], prev->second));
+          continue;
+        }
+        post.values[ret.getOperand(j)] = results[j];
+      }
+    });
+    ensuresStack_.push_back(callee.getOperation());
+    Value pre = boolConst(true);
+    bool ok = true;
+    for (auto r : entry.getOps<contract::RequiresOp>()) {
+      Value p = demand(r.getPredicate(), post);
+      if (!p)
+        ok = false;
+      else
+        pre = andOf(pre, p);
+    }
+    callee.walk([&](contract::EnsuresOp e) {
+      Value p = demand(e.getPredicate(), post);
+      if (!p)
+        ok = false;
+      else
+        facts = andOf(facts, p);
+    });
+    ensuresStack_.pop_back();
+    if (!ok || unknowns_ != before) {
+      unknowns_ = before;
+      return Value();
+    }
+    assume(implies(pre, facts));
+    return results[k];
+  }
+
   Value demandSpecCall(mlir::func::CallOp call, unsigned k, Demand &d) {
     mlir::func::FuncOp callee = calleeOf(call);
     if (!callee || callee.isExternal())
@@ -7336,6 +7527,14 @@ public:
         }
       }
       result = abstractCall(calleeOf(call), args);
+      // A slice result is a buffer: its contents and its length, which
+      // later reads and `len` find, with a placeholder value (#1368).
+      if (Value len = abstractLen(calleeOf(call), args);
+          len && result && mlir::isa<mlir::smt::ArrayType>(result.getType())) {
+        d.arrays[v] = result;
+        d.lengths[v] = len;
+        result = bv(0);
+      }
     } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
                call &&
                (result = inlineFacedView(
@@ -7372,6 +7571,10 @@ public:
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
         if (steppedOldCall(call, v, d))
           result = env_.lookup(v);
+    if (!result)
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+        result = effectCall(call,
+                            mlir::cast<mlir::OpResult>(v).getResultNumber(), d);
     if (!result) {
       // A call or an op the verifier does not model: any value of its type,
       // or, inside a quantifier, of its type at each value of the bound
@@ -7882,6 +8085,8 @@ public:
   // result, the definitions being unfolded, and definitions made inside a
   // quantifier, which it takes as hypotheses.
   llvm::DenseMap<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // The length function of each abstract function with a slice result.
+  llvm::DenseMap<Operation *, Value> abstractLens_;
   // How many of pc_'s guards come from something other than an `if` that
   // yields a value: a statement `if`, a loop or an iteration.
   unsigned statementGuards_ = 0;
@@ -8431,10 +8636,13 @@ std::string displayValue(const Encoder::Decl &d, const std::string &value) {
 // verdict, and what the report adds from the query that answered, such
 // as the counterexample's source names and a hint.
 void solveJob(const Job &job, const solve::Options &options, Outcome &out,
-              solve::Stats &stats, bool staged) {
+              solve::Stats &stats, bool staged,
+              const solve::Verdict *given = nullptr) {
   solve::Verdict v;
   solve::Goal goal = goalOf(job);
-  if (staged)
+  if (given)
+    v = *given;
+  else if (staged)
     solve::solveStaged(goal, options, v, stats);
   else
     solve::solve(goal, options, v, stats);
@@ -8703,6 +8911,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
   solve::Options solving = solveOptions(options);
   std::vector<solve::Stats> js(jobs.size());
   std::atomic<size_t> next{0};
+  std::atomic<unsigned> signedVerdicts{0};
   auto worker = [&] {
     for (size_t k; (k = next.fetch_add(1)) < order.size();) {
       size_t i = order[k];
@@ -8711,6 +8920,21 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
       if (!options.goalsDir.empty()) {
         writeGoalFile(jobs[i], solving, options.goalsDir, out);
         continue;
+      }
+      // A signed verdict for exactly this goal file proves it (ADR 0115).
+      // Only a proof is taken: a failed goal is solved here, so its
+      // counterexample and hints come from this piac.
+      if (!options.proofsDir.empty()) {
+        std::string file =
+            solve::packGoal(solve::writeGoal(goalOf(jobs[i]), solving));
+        std::optional<solve::Verdict> v =
+            solve::trustedVerdict(options.proofsDir, solve::sha256(file),
+                                  solving.signature, options.trustedKeys);
+        if (v && v->proved) {
+          solveJob(jobs[i], solving, out, js[i], /*staged=*/true, &*v);
+          ++signedVerdicts;
+          continue;
+        }
       }
       solveJob(jobs[i], solving, out, js[i], /*staged=*/true);
       // A failed goal's cost is every query it took to find that it fails,
@@ -8728,6 +8952,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
   for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
   worker();
   for (std::thread &t : pool) t.join();
+  st.signedVerdicts += signedVerdicts;
   for (const solve::Stats &j : js) {
     st.solved += j.solved;
     st.cached += j.cached;
@@ -9868,10 +10093,110 @@ static void markRecursiveGroups(mlir::ModuleOp module) {
   }
 }
 
+// The SHA-256 of the module as the verifier is given it, locations
+// included: a manifest's name (ADR 0115, decision 8, C1). It covers the
+// source and every interface and constant the front end read, as far as
+// they reach the goals.
+std::string moduleHash(mlir::ModuleOp module) {
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  module->print(os, mlir::OpPrintingFlags()
+                        .enableDebugInfo(/*enable=*/true, /*prettyForm=*/false)
+                        .printGenericOpForm());
+  return solve::sha256(text);
+}
+
+// Everything besides the module that decides which goals are listed and
+// what each goal file holds, so that a manifest is read only by a run that
+// lists the same goals as the run that wrote it.
+std::string manifestOptions(const Options &options,
+                            const solve::Options &solving) {
+  return solve::optionsText(solving) + "probe-arms " +
+         std::to_string(options.probeArms) + "\nnarrow-trust " +
+         std::to_string(options.narrowTrust) + "\npresburger " +
+         std::to_string(options.presburger) + "\n";
+}
+
+// A goal's key in its module's manifest. Its function, index and width
+// name it; its kind, place and claim make a mismatch impossible to miss.
+std::string manifestKey(mlir::func::FuncOp fn, size_t goal, unsigned width,
+                        const Outcome &out) {
+  return fn.getSymName().str() + "\t" + std::to_string(goal) + "\t" +
+         std::to_string(width) + "\t" +
+         contract::stringifyObligationKind(out.kind).str() + "\t" + out.where +
+         "\t" + out.claim;
+}
+
+// Writes `text` to `path` through a unique file renamed into place.
+bool writeAtomically(const std::string &path, llvm::StringRef text) {
+  llvm::SmallString<256> tmp;
+  int fd;
+  if (llvm::sys::fs::createUniqueFile(path + ".%%%%%%%%.tmp", fd, tmp))
+    return false;
+  {
+    llvm::raw_fd_ostream os(fd, /*shouldClose=*/true);
+    os << text;
+  }
+  if (!llvm::sys::fs::rename(tmp, path))
+    return true;
+  llvm::sys::fs::remove(tmp);
+  return false;
+}
+
+// The module's manifest in `options.manifestsDir`, if it may be trusted:
+// sealed by a builder key piac trusts, written by this piac for this
+// solver with these options (ADR 0115, decision 8).
+std::optional<solve::Manifest> trustedManifest(const std::string &name,
+                                               const Options &options,
+                                               const solve::Options &solving) {
+  if (options.manifestsDir.empty() || options.proofsDir.empty() ||
+      options.trustedKeys.empty() || options.compilerHash.empty() ||
+      options.checkVacuity || options.narrowTrust)
+    return std::nullopt;
+  llvm::SmallString<256> path(options.manifestsDir);
+  llvm::sys::path::append(path, name + ".manifest");
+  auto buf = llvm::MemoryBuffer::getFile(path, /*IsText=*/false,
+                                         /*RequiresNullTerminator=*/false);
+  if (!buf)
+    return std::nullopt;
+  llvm::StringRef bytes = (*buf)->getBuffer();
+  std::optional<std::string_view> text = sign::unseal(
+      solve::kManifestKind, std::string_view(bytes.data(), bytes.size()),
+      options.trustedKeys);
+  if (!text)
+    return std::nullopt;
+  std::optional<solve::Manifest> m =
+      solve::readManifest(llvm::StringRef(text->data(), text->size()));
+  if (!m || m->compiler != options.compilerHash ||
+      m->solver != solving.signature ||
+      m->options != manifestOptions(options, solving))
+    return std::nullopt;
+  return m;
+}
+
 std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                                   const Options &options, Stats *stats) {
   auto start = std::chrono::steady_clock::now();
   Stats st;
+  // ADR 0115, decision 8: the manifest this run writes or reads, named by
+  // the module it lists.
+  const solve::Options solvingOptions = solveOptions(options);
+  bool writeManifest =
+      !options.goalsDir.empty() && !options.compilerHash.empty();
+  std::string manifestName;
+  if (writeManifest || !options.manifestsDir.empty())
+    manifestName = moduleHash(module);
+  std::optional<solve::Manifest> given =
+      trustedManifest(manifestName, options, solvingOptions);
+  solve::Manifest written;
+  // The goals written to the manifest, by their outcomes, whose goal files
+  // are named once they are written (writeGoalFile).
+  std::vector<std::pair<size_t, std::string>> manifestGoals;
+  if (writeManifest) {
+    written.compiler = options.compilerHash;
+    written.solver = solvingOptions.signature;
+    written.options = manifestOptions(options, solvingOptions);
+  }
   module.getContext()->loadDialect<mlir::smt::SMTDialect>();
   // The encoding has no records: each record value becomes its fields.
   (void)transforms::scalarizeRecords(module);
@@ -9926,6 +10251,26 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   // they were listed, does what the encoding used to do inline: the
   // outcomes' axioms and premises, --dump-smt and the vacuity list. So
   // the output is the same whatever the number of threads.
+  // The proof of a goal that the trusted manifest names and a trusted
+  // verdict proves, if there is one. A goal the manifest does not list,
+  // or lists with a fallback query but no fallback axioms, is encoded.
+  auto signedProof = [&](mlir::func::FuncOp fn, size_t goal, unsigned width,
+                         const Outcome &out) -> std::optional<solve::Verdict> {
+    if (!given)
+      return std::nullopt;
+    auto e = given->goals.find(manifestKey(fn, goal, width, out));
+    if (e == given->goals.end())
+      return std::nullopt;
+    std::optional<solve::Verdict> v =
+        solve::trustedVerdict(options.proofsDir, e->second.goal,
+                              solvingOptions.signature, options.trustedKeys);
+    if (!v || !v->proved || (v->fallback && !e->second.fallbackAxioms))
+      return std::nullopt;
+    return v;
+  };
+  // What the manifest records of each encoded goal: what the report reads
+  // from its queries. Its goal file is named once it is written.
+  std::map<size_t, solve::Manifest::Entry> manifestEntries;
   auto encodePending = [&]() {
     if (pending.empty())
       return;
@@ -9943,6 +10288,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       out.premises = job.query.assumes;
       for (const std::string &c : job.query.contracts)
         out.premises.push_back("contract " + c);
+      if (writeManifest) {
+        solve::Manifest::Entry &e = manifestEntries[job.outcome];
+        e.axioms = out.axioms;
+        e.premises = out.premises;
+        if (job.fallback)
+          e.fallbackAxioms = job.fallback->axioms;
+      }
       if (options.dumpSmt && job.witness)
         llvm::errs() << "; " << out.where << ": " << out.claim
                      << " (in the model '" << job.witnessModel << "')\n"
@@ -10191,6 +10543,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
             unchecked.insert(g.getValue().str());
           it->second = false;
         }
+    // The proofs this module's interfaces export, which importers take as
+    // proved without seeing whether they held (#1338).
+    std::set<std::string> exported;
+    for (size_t k = 0; k < firstPass; ++k)
+      if (auto g =
+              fnOrder[k]->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+        if (fnOrder[k]->hasAttr("pia.exported_proof"))
+          exported.insert(g.getValue().str());
     // A specialisation at a proof's stand-ins of a function proved once,
     // `pia.proved_by`, is not proved again: the proof holds only if that
     // one does, to a fixpoint along the chain of calls.
@@ -10212,10 +10572,29 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         llvm::StringRef name = g.getValue(), on = by.getValue();
         name.consume_back("#proof");
         on.consume_back("#proof");
-        st.notParametric.push_back(
-            {formatLoc(fnOrder[k].getLoc()), name.str(),
-             "its proof relies on the one of '" + on.str() +
-                 "', which did not hold"});
+        std::string why = "its proof relies on the one of '" + on.str() +
+                          "', which did not hold";
+        if (!exported.count(g.getValue().str())) {
+          st.notParametric.push_back(
+              {formatLoc(fnOrder[k].getLoc()), name.str(), why});
+          continue;
+        }
+        // An exported generic is not proved at importers' instances: its
+        // proof failing is a failure here (#1338).
+        Outcome out;
+        out.kind = contract::ObligationKind::ensures;
+        out.where = formatLoc(fnOrder[k].getLoc());
+        out.function = fnOrder[k].getSymName().str();
+        out.claim = "the exported '" + name.str() +
+                    "' is proved for every "
+                    "argument: " +
+                    why;
+        out.generic = true;
+        out.status = Status::Failed;
+        out.method = "generic";
+        ++st.goals;
+        opOf.push_back(fnOrder[k].getOperation());
+        outcomes.push_back(std::move(out));
       }
     }
     for (auto &[g, ok] : held)
@@ -10235,8 +10614,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       bool drop = false;
       if (auto f = module.lookupSymbol<mlir::func::FuncOp>(outcomes[i].function))
         if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+          // An exported proof's goals stay, failures and all: importers
+          // take it as proved and do not prove their instances (#1338).
           drop = g.getValue().ends_with("#proof") &&
-                 !provedOnce.count(g.getValue().str());
+                 !provedOnce.count(g.getValue().str()) &&
+                 !exported.count(g.getValue().str());
       llvm::StringRef name = outcomes[i].function;
       name.consume_front("definition of ");
       name.consume_back("#proof");
@@ -10251,6 +10633,19 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       }
       if (drop)
         continue;
+      if (outcomes[i].status != Status::Proved && outcomes[i].hint.empty() &&
+          !name.contains('['))
+        if (auto f =
+                module.lookupSymbol<mlir::func::FuncOp>(outcomes[i].function))
+          if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+            if (g.getValue().ends_with("#proof") &&
+                exported.count(g.getValue().str()))
+              outcomes[i].hint =
+                  "'" + name.str() +
+                  "' is exported, so its contract must hold "
+                  "for any function argument: importers do not prove their "
+                  "instances; strengthen the parameter's contract, or keep "
+                  "the function out of the interface";
       movedTo[i] = keptOutcomes.size();
       keptOutcomes.push_back(std::move(outcomes[i]));
       keptOps.push_back(opOf[i]);
@@ -10406,6 +10801,26 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         ++st.intervals;
         out.status = Status::Proved;
         out.method = "intervals";
+      } else if (std::optional<solve::Verdict> v =
+                     signedProof(fn, i, width, out)) {
+        // Proved by a builder-signed verdict for the goal file the signed
+        // manifest names: neither encoded nor solved (ADR 0115).
+        ++st.signedVerdicts;
+        out.status = Status::Proved;
+        out.method = v->method;
+        out.cost = v->cost;
+        out.clauses = v->clauses;
+        out.axiomsUsed = std::move(v->axiomsUsed);
+        const solve::Manifest::Entry &e =
+            given->goals.at(manifestKey(fn, i, width, out));
+        out.axioms = e.axioms;
+        out.premises = e.premises;
+        if (v->fallback) {
+          out.fallback = true;
+          out.axioms = *e.fallbackAxioms;
+        }
+        if (fn->hasAttr(PiaDialect::getSpecAttrName()))
+          specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
       } else {
         // The goal's queries are encoded later, with the other goals',
         // on --jobs threads (encodePending). Only what needs this walk's
@@ -10435,6 +10850,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         job.strategy = strategyOf(fn);
         jobs.push_back(std::move(job));
         pending.push_back(p);
+        if (writeManifest)
+          manifestGoals.emplace_back(outcomes.size(),
+                                     manifestKey(fn, i, width, out));
         if (fn->hasAttr(PiaDialect::getSpecAttrName()))
           specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
       }
@@ -10456,6 +10874,26 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   encodePending();
   st.threads = std::max(threads, solveAll(jobs, outcomes, options, st));
   askGuarded();
+  if (writeManifest) {
+    for (auto &[o, key] : manifestGoals) {
+      auto e = manifestEntries.find(o);
+      if (e == manifestEntries.end() || outcomes[o].goalFile.empty())
+        continue;
+      e->second.goal = outcomes[o].goalFile;
+      written.goals.emplace(key, std::move(e->second));
+    }
+    std::string text = solve::writeManifest(written);
+    if (options.manifestKey) {
+      std::optional<std::string> sealed =
+          sign::seal(solve::kManifestKind, text, *options.manifestKey);
+      text = sealed ? std::move(*sealed) : std::string();
+    }
+    llvm::SmallString<256> path(options.goalsDir);
+    llvm::sys::path::append(path, manifestName + ".manifest");
+    if (text.empty() || !writeAtomically(std::string(path), text))
+      llvm::errs() << "piac: the manifest " << path
+                   << " could not be written\n";
+  }
   // Batches are solved as goals are encoded, so encoding is the time
   // spent outside solveAll, which counts its own (#1198).
   st.encodeMs = std::max(0.0, msSince(start) - st.solveMs);
