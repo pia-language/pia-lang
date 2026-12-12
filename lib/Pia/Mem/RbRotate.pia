@@ -186,6 +186,8 @@ interface Rotations = sig
   let spec revalue : (k : type) -> (v : type) -> (o : Pia.Mem.RbTree.node k v) -> (y : v) -> Pia.Mem.RbTree.node k v
   (** Write node w, stored as e, at i, an id in use: in the segments and the view. *)
   let put2 : (k : type) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (i : u32) -> (e : Pia.Mem.RbTree.cell k v) -> (spec w : Pia.Mem.RbTree.node k v) -> unit
+  (** When m is a node (not 0), point its parent link at o; no other node changes. *)
+  let reup_at : (k : type) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (m : u32) -> (o : u32) -> unit
   let lemma mk_recol : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (p : u32) -> (u : u32) -> (g : u32) -> unit
   (** Recolour p and u black and g red, raising g's black height. *)
   let recolour : (k : type) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (p : u32) -> (u : u32) -> (g : u32) -> unit
@@ -1510,6 +1512,22 @@ let put2 (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tr
 = Pia.Mem.Segments.put t.g i e;
   t.view.[i] <- w
 
+(* When m is a node (not 0), point its parent link at o. A call of its
+   own, so that the writes after it go through the store it returns, not
+   one an `if` chose (#1352). *)
+let reup_at (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (m : u32) (o : u32) : unit
+  requires Pia.Mem.RbTree.coupled t
+  requires m = 0 || m < t.top
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top
+  ensures t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
+  ensures m <> 0 ==> t.view.[m] = reup (old (t.view.[m])) o
+  ensures forall (j : u32). (j <> m || m = 0) ==> t.view.[j] = old (t.view.[j])
+= if m <> 0 then
+    (Pia.Mem.RbTree.is_at t m;
+     let cm = Pia.Mem.Segments.get t.g m in
+     put2 t m { key = cm.key; val = cm.val; left = cm.left; right = cm.right; up = o; red = cm.red } (reup t.view.[m] o))
+  else ()
+
 let lemma mk_recol (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (p : u32) (u : u32) (g : u32) : unit
   requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b
   requires p < a.top && u < a.top && g < a.top && a.top = b.top && b.root = a.root
@@ -1585,11 +1603,7 @@ let rotate (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : in
   let cl = Pia.Mem.Segments.get t.g c in
   put2 t c { key = cl.key; val = cl.val; left = (if d then cl.left else o); right = (if d then o else cl.right); up = co.up; red = cc } (risen t.view.[c] t.view.[o] o d cc hc);
   put2 t o { key = co.key; val = co.val; left = (if d then m else co.left); right = (if d then co.right else m); up = c; red = cr } (downed t.view.[o] (old (t.view.[c])) c d m cr hr);
-  (if m <> 0 then
-     (Pia.Mem.RbTree.is_at t m;
-      let cm = Pia.Mem.Segments.get t.g m in
-      put2 t m { key = cm.key; val = cm.val; left = cm.left; right = cm.right; up = o; red = cm.red } (reup t.view.[m] o))
-   else ());
+  reup_at t m o;
   (if q <> 0 then
      (Pia.Mem.RbTree.is_at t q;
       let cq = Pia.Mem.Segments.get t.g q in
