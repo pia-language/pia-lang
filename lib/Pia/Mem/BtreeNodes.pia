@@ -246,7 +246,7 @@ let ck (t : type) (r : region) (g : borrowed Pia.Mem.Cells.cells t r) (n : usize
    stay. *)
 let wk (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (n : usize) (i : usize) (x : t) : unit
 = row_seg n i;
-  Pia.Mem.Rows.put g (n * 8 + i) x
+  Pia.Mem.Rows.put_at g n i x
 
 (* Reads element i of node n's value row; the rows must be there. *)
 let rv (t : type) (r : region) (g : borrowed Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) : t
@@ -257,7 +257,7 @@ let rv (t : type) (r : region) (g : borrowed Pia.Mem.OptRows.orows t r) (n : usi
    there; the books and every other element stay. *)
 let wv (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) (x : t) : unit
 = row_seg n i;
-  Pia.Mem.OptRows.put g (n * 8 + i) x
+  Pia.Mem.OptRows.put_at g n i x
 
 (* Copies element j of node m's value row to element i of node n's, in
    the rows when they are there; the books and every other element
@@ -265,7 +265,7 @@ let wv (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (n 
 let cv (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r) (n : usize) (i : usize) (m : usize) (j : usize) : unit
 = row_seg n i;
   row_seg m j;
-  Pia.Mem.OptRows.copy g (n * 8 + i) (m * 8 + j)
+  Pia.Mem.OptRows.copy_at g n i m j
 
 (* C++: std::upper_bound over the f - b sorted elements of node n's row
    from b.

@@ -5,7 +5,8 @@
      the view, a spec field of 2^32 elements either way: the rows' own
      view when they are there (`coupled`), ghost when they are not.
    - The operations are Pia.Mem.Rows' with the same contracts on `v`:
-     `get` (rows there), `put`, `shift_up_row`, `shift_down_row`. When
+     `get` and `at` (rows there), `put`, `put_at`, `copy`, `copy_at`,
+     `shift_up_row`, `shift_down_row`. When
      there are no rows they write only the view, so a kernel proved over
      `v` holds for both. `present` is true of every segment then.
    - `same_books` and `owned` are Rows' when the rows are there; with
@@ -76,6 +77,20 @@ interface OptRowStore = sig
     ensures forall (j : usize). present o j = old (present o j)
     ensures o.v.[d] = old (o.v.[s])
     ensures forall (i in 0 .. len o.v). i = d || o.v.[i] = old (o.v.[i])
+  (** Writes element i of row l, by row (Pia.Mem.Rows.put_at), in the rows when they are there. *)
+  let put_at : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (l : usize) -> (i : usize) -> (x : t) -> unit
+    requires coupled o && present o (l / 64) && l < 536870912 && i < 8
+    ensures coupled o && same_books (old o) o
+    ensures forall (j : usize). present o j = old (present o j)
+    ensures o.v.[l * 8 + i] = x
+    ensures forall (e in 0 .. len o.v). e = l * 8 + i || o.v.[e] = old (o.v.[e])
+  (** Copies element j of row m to element i of row l, by row, in the rows when they are there and in the view. *)
+  let copy_at : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (l : usize) -> (i : usize) -> (m : usize) -> (j : usize) -> unit
+    requires coupled o && present o (l / 64) && present o (m / 64) && l < 536870912 && i < 8 && m < 536870912 && j < 8
+    ensures coupled o && same_books (old o) o
+    ensures forall (h : usize). present o h = old (present o h)
+    ensures o.v.[l * 8 + i] = old (o.v.[m * 8 + j])
+    ensures forall (e in 0 .. len o.v). e = l * 8 + i || o.v.[e] = old (o.v.[e])
   (** A shift up of a row's elements p .. n by one, from index form to offset form. *)
   let lemma m2p : (t : type) -> (a : [t]) -> (a0 : [t]) -> (b : usize) -> (p : usize) -> (n : usize) -> unit
     requires b + 8 <= len a && len a = len a0 && p <= n && n < 8
@@ -216,6 +231,33 @@ let copy (t : type) (r : region) (o : inout mutable orows t r) (d : usize) (s : 
   | None ->
     o <- { g = None; v = o.v };
     o.v.[d] <- o.v.[s]
+
+(* Writes element i of row l, by row, in the rows when they are there. *)
+let put_at (t : type) (r : region) (o : inout mutable orows t r) (l : usize) (i : usize) (x : t) : unit
+= let { g = w; _ } = o in
+  match w with
+  | Some g ->
+    let gm : mutable Pia.Mem.Rows.rows t r = g in
+    Pia.Mem.Rows.put_at gm l i x;
+    o <- { g = Some gm; v = o.v };
+    o.v.[l * 8 + i] <- x
+  | None ->
+    o <- { g = None; v = o.v };
+    o.v.[l * 8 + i] <- x
+
+(* Copies element j of row m to element i of row l, by row, in the rows when they are there and in the view. *)
+let copy_at (t : type) (r : region) (o : inout mutable orows t r) (l : usize) (i : usize) (m : usize) (j : usize) : unit
+= let { g = w; _ } = o in
+  match w with
+  | Some g ->
+    let gm : mutable Pia.Mem.Rows.rows t r = g in
+    let x = Pia.Mem.Rows.at gm m j in
+    Pia.Mem.Rows.put_at gm l i x;
+    o <- { g = Some gm; v = o.v };
+    o.v.[l * 8 + i] <- x
+  | None ->
+    o <- { g = None; v = o.v };
+    o.v.[l * 8 + i] <- o.v.[m * 8 + j]
 
 (* A shift up of a row's elements p .. n by one, from index form to offset form. *)
 let lemma m2p (t : type) (a : [t]) (a0 : [t]) (b : usize) (p : usize) (n : usize) : unit
