@@ -128,6 +128,15 @@ As built, step 2, set operators over hash sets and maps (tests/std/hash_set_ops.
 - **Loans.** As for walks, the operands are not yet lent: a write to either in the body leaves the cursor's invariant unproved instead of being rejected at build time.
 - **Maps** (tests/std/hash_map_ops.pia) take the operators by key. Where both maps have a key, `a & b` and `a | b` give `b`'s value, and `a - b` and `a ^ b` the value of the one map that has it. `extend m (a | b) ?` inserts `b`'s entries first, so a key `m` lacks gets the value the walk gives, and a key `m` has keeps its own, as `extend m src ?` does.
 
+As built, step 3, records that hold a loan (tests/verify/loan_fields.pia, tests/irgen/loan_field_errors.pia, tests/modules/loan_fields.pia, tests/std/btree_loan_view.pia):
+
+- **The field.** `src : borrowed c` holds a shared, read-only loan of a value the record does not own, which may be `@linear` or have a drop, as a B+ tree map is. Only plain `borrowed` is accepted on a field: a writable loan, a named lender and a spec field that holds a loan are errors. The record type lists the field as lent, beside its spec fields, and an interface keeps the word.
+- **Building one borrows.** A literal `{ src = m; ... }` borrows `m`, a local, a parameter, a field of one or what another loan reads, rather than moving it, and the record is lent from `m` by ADR 0103's rule: while the record is used later, `m` cannot be assigned, moved, or passed `out`, `inout` (unless `@keeps`) or `mutable`. A function that returns one says `: borrowed(m) range_view t`, checked as any borrowed result.
+- **No ownership.** A lent field makes its record neither linear nor gives it a drop, so a view is copied and dropped freely; a copy borrows from the same lenders, and a view built from another's field borrows from that view's lenders.
+- **Reads.** `v.src` reads the lender: it may be read and passed to borrowed parameters, generic ones such as `Pia.Mem.BtreeMap.count v.src v.lo v.hi` included, and `let s = v.src` names a loan. Moving it out, assigning it or its buffers' elements, passing it `out`, `inout` or `mutable`, and taking it out with a pattern are errors that name the field as a loan.
+- **What the verifier knows.** The record is scalarized as usual, so within a function its field is the lender's own value: `v.src.n = m.n` and the elements of `v.src.xs` are `m.xs`'s with no contract. Through a call, the caller knows what the callee's `ensures` says of `result.src`, field by field (`len result.src.xs = len m.xs` and each element); a record holding buffers has no whole-value equality a contract could state more briefly. Since the lender cannot change while the record is live, those facts last as long as the record does.
+- `range_view` itself, and views returned from `Pia.Range`'s adaptors, build on this next.
+
 ## Consequences
 
 - Ranges, walks and set algebra reuse ADR 0103's loan rule, so no view or walk outlives a write that moves entries.

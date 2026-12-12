@@ -457,6 +457,25 @@ let two (m : [u8]) : u8 =
 
 A loan follows a value wherever it goes. A payload that `match` binds is lent from what its variant was, so `match find m x with Some w -> ...` keeps `m` lent while `w` is live, just as binding the option with `let` first does. A view of a buffer that a record holds from a region may be lent from the record itself, as `find (m : borrowed t r) : borrowed(m) mutable option [v]` is, so a call that may move the record's buffers ends it. An interface lists such a result, and a `@keeps` parameter, exactly as the definition does (`tests/verify/borrow_match_lease.pia`, `tests/irgen/borrow_match_errors.pia`, `tests/verify/borrow_interface.pia`). Matching a value the function only borrows binds its payload as a loan too, even a `@linear` one: an arm reads it and consumes nothing, since the caller still owns it, a view of it is lent from the matched value and may be returned, and moving it out is an error (`tests/verify/borrow_match_linear.pia`, `tests/irgen/borrow_match_linear_errors.pia`). A caller of a function that returns a view knows what its `ensures` says of each element, `result.[k]`, of the view it got (`tests/verify/call_slice_result.pia`).
 
+A record may hold a loan itself: a field marked `borrowed` holds a shared, read-only view of a value the record does not own, even a `@linear` one such as a B+ tree map. A literal `{ src = b; ... }` borrows `b` rather than moving it, so the record is lent from `b`, and a function that returns one says so with `borrowed(b)`. The field makes its record neither linear nor gives it a drop, so a view is copied and dropped freely, and a copy borrows from the same lender. `v.src` reads the lender's value: it may be read and passed to borrowed parameters, but moving it, assigning it, writing through it or passing it `inout` is an error. Within a function the field is the lender itself, so `v.src.n = b.n` needs no contract; through a call, the caller knows what the callee's `ensures` says, and since the lender cannot change while the view is used, that stays true ([ADR 0105](adr/0105-ranges-walks-and-set-operators.md), step 3; `tests/verify/loan_fields.pia`, `tests/irgen/loan_field_errors.pia`, `tests/modules/loan_fields.pia`):
+
+```ocaml
+let bag = type { n : usize; xs : [u8] } @linear
+let view = let (c : type) => type { src : borrowed c; lo : usize; hi : usize }
+
+let window (b : bag) (lo : usize) (hi : usize) : borrowed(b) view bag
+  ensures result.src.n = b.n && result.lo = lo && result.hi = hi
+= { src = b; lo = lo; hi = hi }
+
+let size (b : bag) : usize = b.n
+
+let through (b : bag) : usize
+  ensures result = b.n
+= let v = window b 0 1 in
+  let w = v in
+  size w.src
+```
+
 ## Records
 
 Types are values in Pia, so a record type is bound with `let` like anything else. Records are values too: they can be built, passed, returned and copied.

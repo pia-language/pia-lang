@@ -1,0 +1,21 @@
+(* A field holds a loan only as `borrowed`, read-only, with no lender
+   named (ADR 0105, step 3): other modifiers, a writable loan, and a loan
+   in a spec field are refused where the type is declared.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let bag = type { n : usize; xs : [u8] } @linear
+
+(* CHECK: loan_field_decl_errors.pia:[[@LINE+2]]:21: error: a field holds a loan only as 'borrowed', read-only, with no lender named, as in 'src : borrowed c'; 'borrowed mutable' is not supported
+*)
+let writer = type { src : borrowed mutable bag; lo : usize }
+
+(* CHECK: loan_field_decl_errors.pia:[[@LINE+2]]:20: error: a field cannot have modifiers other than 'borrowed', as in 'src : borrowed c'
+*)
+let mover = type { src : moved bag; lo : usize }
+
+(* CHECK: loan_field_decl_errors.pia:[[@LINE+2]]:25: error: a spec field cannot hold a loan
+*)
+let ghost = type { spec src : borrowed bag; lo : usize }
+
+let f (x : usize) : usize = x
