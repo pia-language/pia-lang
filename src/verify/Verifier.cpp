@@ -7188,16 +7188,46 @@ public:
     post.before = d.before;
     for (unsigned i = 0; i < call.getNumOperands(); ++i) {
       Value actual = call.getOperand(i);
-      // Only calls that read values: a buffer argument or one the callee
-      // writes keeps the call an unknown.
-      if (callWrites(call, i) ||
-          mlir::isa<ArrayType, SliceType>(actual.getType()))
+      // Only calls that read: one that writes an argument keeps the call
+      // an unknown. A buffer it reads is its contents and length here, as
+      // for a pure call (demandSpecCall); `old` of one is left unknown.
+      Value formal = entry.getArgument(i);
+      if (callWrites(call, i))
         return Value();
+      if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
+        if (actual.getDefiningOp<contract::OldOp>())
+          return Value();
+        auto [arr, len] = bufferArg(actual, d);
+        if (!arr || !len)
+          return Value();
+        post.arrays[formal] = arr;
+        post.lengths[formal] = len;
+        if (auto at = bytesAt(actual, d.views); at.first)
+          post.alias[formal] = at;
+        if (holdsSlices(actual.getType())) {
+          Value root = rootOf(actual);
+          Value lens = d.inner.lookup(root);
+          if (!lens)
+            lens = innerLengths_.lookup(root);
+          if (!lens)
+            return Value();
+          if (actual != root) {
+            Value off = d.views.lookup(actual);
+            if (!off)
+              off = views_.lookup(actual);
+            lens = viewArray(lens, off, len);
+          }
+          post.inner[formal] = lens;
+        }
+        continue;
+      }
       Value t = demand(actual, d);
       if (!t)
         return Value();
-      post.values[entry.getArgument(i)] = t;
+      post.values[formal] = t;
     }
+    post.oldArrays = post.arrays;
+    post.oldInner = post.inner;
     llvm::SmallVector<Value> results;
     for (Type t : callee.getFunctionType().getResults()) {
       std::optional<Value> h = havoc(t);
