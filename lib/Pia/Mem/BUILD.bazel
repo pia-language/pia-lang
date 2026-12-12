@@ -567,6 +567,26 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
 )
 
+# The flat map and set made on their types' default heaps (ADR 0120,
+# step 10), beside Map so that Map's importers need not import the heap.
+pia_library(
+    name = "flat",
+    src = "Flat.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":map",
+        ":pool",
+        ":release",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
 # The unordered maps and sets, flat_hash_map and flat_hash_set, and the
 # linear-probing kernels under them, on freeing allocators (their
 # instances on the default heap): tests/std/hash_map.pia checks its

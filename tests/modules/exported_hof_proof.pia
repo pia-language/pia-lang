@@ -1,0 +1,25 @@
+(* An exported generic's proof is trusted by its importers, which do not
+   prove their instances of it again (ADR 0039). A higher-order function
+   whose proof over any function argument fails is proved at each
+   instance only when no interface exports it; an exported one fails in
+   its own module, or an importer could prove `1 = 2` from it (#1338).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: not piac --verify %S/Inputs/hof_exported.pia | FileCheck --check-prefix=DEF %s
+// RUN: piac --emit=interface -o %t %S/Inputs/hof_exported.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Hof.Hofs
+
+let pick (x : u8) : bool
+  ensures result = (x > 3u8)
+= Demo.Hof.keep x (let (y : u8) => y > 3u8)
+
+(*
+// DEF: failed: the postcondition holds
+// DEF: hint: 'bogus' is exported, so its contract must hold for any function argument
+// DEF: not proved generically: 'quiet' is proved at each instance
+// DEF: 1 failed
+// CHECK: is an instance of the generic proof of 'Demo.Hof.keep#proof'
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)

@@ -50,7 +50,8 @@ std::string measure(const char *argv0) {
 int usage() {
   std::cerr << "usage: pia-solve --signature\n"
                "       pia-solve --version\n"
-               "       pia-solve [--jobs=<n>] [--solver-timeout=<ms>] -o <dir> "
+               "       pia-solve [--jobs=<n>] [--solver-timeout=<ms>] "
+               "[--signer=<key id>] -o <dir> "
                "<file.goal | dir>...\n"
                "       pia-solve --show <file.goal>...\n";
   return 2;
