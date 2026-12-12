@@ -1112,6 +1112,9 @@ class Gen {
       if (fn == n.kids[0].get())
         if (std::string q = containerCallee(n); !q.empty())
           callee = q;
+      if (fn == n.kids[0].get() && !overloadSet(fn->text).empty())
+        if (std::string q = requirementCallee(n); !q.empty())
+          callee = q;
       auto it = byCallee.find(callee);
       if (it == byCallee.end())
         it = byCallee.emplace(callee, threadedArgs(callee)).first;
@@ -2846,6 +2849,11 @@ class Gen {
     // box's type, and the box_dispatch lint names where it cannot.
     if (sig.item && hasFlag(*sig.item, "box_direct"))
       fn->setAttr("pia.box_direct", b_.getUnitAttr());
+    // A box's thunk whose receiver is `inout` (a view's `step`): its entry
+    // writes the object back into the box's line (ADR 0105, views as
+    // boxes).
+    if (sig.item && hasFlag(*sig.item, "box_inout"))
+      fn->setAttr("pia.box_inout", b_.getUnitAttr());
     // The lints its return type's `@allow` turns off, for the lints that
     // run after IRGen (box_dispatch).
     if (sig.item && sig.item->kids.size() > 1 &&
@@ -7850,6 +7858,59 @@ class Gen {
     return q;
   }
 
+  // The function a qualified call `M.f x ...` from another module's
+  // generic code means when no `M.f` may take `x`: `R.f`, or `f` here,
+  // where R is the module that defines x's record type and meets the
+  // concept requirement `f` names. An import qualifies a generic's call of
+  // a requirement by its own module when that module also defines an `f`,
+  // as Pia.Range's `rest_len` for each adaptor; the instance's own is in
+  // the instance type's module (ADR 0105, views as boxes). Empty when
+  // there is none.
+  std::string requirementCallee(const Node &n) {
+    const Node &f = *n.kids[0];
+    if (f.kind != NodeKind::Name || !f.flags.empty() || lookup(f.text))
+      return "";
+    size_t dot = f.text.rfind('.');
+    if (dot == std::string::npos)
+      return "";
+    // The first argument's record type: of a name, `old` of one, or a
+    // field of one, `x.inner`, read without generating it.
+    std::function<RecordType(const Node &)> recordOf =
+        [&](const Node &a) -> RecordType {
+      if (a.kind == NodeKind::Apply && a.kids.size() == 2 &&
+          a.kids[0]->kind == NodeKind::Name && a.kids[0]->flags.empty() &&
+          a.kids[0]->text == "old")
+        return recordOf(*a.kids[1]);
+      if (a.kind == NodeKind::Name && a.flags.empty()) {
+        BindingPtr b = lookup(a.text);
+        return b ? mlir::dyn_cast_or_null<RecordType>(b->type) : RecordType();
+      }
+      if (a.kind == NodeKind::Field && a.kids.size() == 1)
+        if (RecordType base = recordOf(*a.kids[0]))
+          for (auto [name, t] :
+               llvm::zip(base.getFieldNames(), base.getFieldTypes()))
+            if (name == a.text)
+              return mlir::dyn_cast<RecordType>(t);
+      return {};
+    };
+    if (n.kids.size() < 2)
+      return "";
+    RecordType rt = recordOf(*n.kids[1]);
+    if (!rt)
+      return "";
+    std::string from = moduleOf(rt);
+    if (from == f.text.substr(0, dot))
+      return "";
+    std::string q = from.empty() ? f.text.substr(dot + 1)
+                                 : from + "." + f.text.substr(dot + 1);
+    if (mayTakeFirst(overloadSet(f.text), rt))
+      return "";
+    std::vector<sema::FuncSig *> there = overloadSet(q);
+    if (there.empty() || !mayTakeFirst(there, rt))
+      return "";
+    return q;
+  }
+
   // `f x ...` as `q x ...`, for containerCallee.
   R genQualifiedCall(const Node &n, const std::string &q, Type expected) {
     syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
@@ -7997,6 +8058,9 @@ class Gen {
     if (!local && !targs && fn.flags.empty() &&
         (!overloadSet(fn.text).empty() || findHof(fn.text) != hofs_.end()))
       if (std::string q = containerCallee(n); !q.empty())
+        return genQualifiedCall(n, q, expected);
+    if (!local && !targs && fn.flags.empty() && !overloadSet(fn.text).empty())
+      if (std::string q = requirementCallee(n); !q.empty())
         return genQualifiedCall(n, q, expected);
     // A call of a `@collective` function in a spread body (ADR 0086).
     if (!local && fn.flags != "prelude" && &n != inCollective_ &&
@@ -9222,6 +9286,16 @@ class Gen {
           return fail(n, "a value of " + typeName(t->second) + " borrows, "
                              "and cannot be boxed as a concept: the box "
                              "could outlive its lender (ADR 0046)");
+        // A view that holds its container by loan, `src : borrowed c`:
+        // in a box the field would be the lender's address, which the box
+        // layout does not store yet, and the box's words would hide the
+        // loan (ADR 0105, views as boxes).
+        if (holdsLentField(t->second))
+          return fail(n, "a view of " + typeName(t->second) +
+                             " holds its container by loan, and cannot be "
+                             "boxed as 'view e' yet: a box would store the "
+                             "lender's address, which its layout does not "
+                             "do yet (ADR 0105, views as boxes)");
       }
     Choice choice;
     std::optional<std::string> why =
@@ -9620,6 +9694,16 @@ class Gen {
                    "; a view is a key range 'm.[lo .. hi]', or filter and "
                    "map stages over one or over a view");
       return false;
+    }
+    // `view e` names the entries' type, which the body's view must give.
+    if (sig.viewEntry) {
+      Type e = viewElement(sig.result);
+      if (e && e != sig.viewEntry) {
+        fail(at, "'" + sig.source() + "' returns a view of " +
+                     typeName(sig.viewEntry) + ", but its body's view gives " +
+                     typeName(e));
+        return false;
+      }
     }
     sig.lentType = sig.result;
     return true;
@@ -12667,10 +12751,10 @@ class Gen {
   // true when it bound a type parameter.
   bool deduceFromConstraint(const sema::FuncSig &generic, const Node &c,
                             std::map<std::string, Type> &bound, int depth) {
-    auto concept_ = concepts_.find(c.kids[0]->text);
-    if (concept_ == concepts_.end())
+    auto found = concepts_.find(c.kids[0]->text);
+    if (found == concepts_.end())
       return false;
-    const Node &item = *concept_->second;
+    const Node &item = *found->second;
     std::vector<std::string> cparams;
     for (const syntax::NodePtr &k : item.kids[0]->kids)
       if (sema::isTypeParam(*k))
@@ -17659,6 +17743,14 @@ class Gen {
     llvm::SmallVector<Type> results;
     if (!isUnit(sig.result))
       results.push_back(sig.result);
+    // A call whose receiver is `inout`, a view's `step` (ADR 0105, views
+    // as boxes), also gives the box back, walked in place.
+    std::vector<size_t> inout;
+    if (box.kind == BoxOp::Call)
+      for (size_t i : threaded(sig)) {
+        inout.push_back(i);
+        results.push_back(sig.params[i].type);
+      }
     llvm::SmallVector<Value> args(entry->getArguments().begin(),
                                   entry->getArguments().end());
     mlir::Operation *op;
@@ -17717,8 +17809,15 @@ class Gen {
               .getOperation();
       if (!box.direct.empty())
         op->setAttr("pia.direct", b_.getStringAttr(box.direct));
+      if (!inout.empty()) {
+        op->setAttr("pia.inout", b_.getUnitAttr());
+        unsigned first = isUnit(sig.result) ? 0 : 1;
+        for (size_t k = 0; k < inout.size(); ++k)
+          if (BindingPtr b = lookup(sig.params[inout[k]].name))
+            b->value = op->getResult(first + k);
+      }
     }
-    if (results.empty())
+    if (results.empty() || isUnit(sig.result))
       return unit();
     return TV{op->getResult(0), sig.result};
   }
@@ -18583,6 +18682,20 @@ class Gen {
 
   // Whether a value of type `t` holds a field that borrows from a region,
   // as `vec<u8>` holds `buf`. Each such field's type then may borrow.
+  // Whether a value of `t` holds a field lent from a container, `src :
+  // borrowed c` (ADR 0105, step 3), at any depth.
+  static bool holdsLentField(Type t, unsigned depth = 0) {
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt || depth > 8)
+      return false;
+    if (!rt.getLentFields().empty())
+      return true;
+    for (Type ft : rt.getFieldTypes())
+      if (holdsLentField(ft, depth + 1))
+        return true;
+    return false;
+  }
+
   bool holdsRegionField(Type t, unsigned depth = 0) {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     if (!rt || depth > 8) return false;
@@ -20717,6 +20830,28 @@ class Gen {
       c->add(std::move(e.source));
       return genExpr(*keep(wrapLets(e.lets, std::move(c), at)), expected);
     }
+    // A `view e` box is consumed by Pia.Range's consumers, proved once
+    // over View (ADR 0105, views as boxes).
+    if (v->kind == NodeKind::Name && v->flags.empty() &&
+        (isCount || isEvery || isAny))
+      if (BindingPtr vb = lookup(v->text)) {
+        auto rt = mlir::dyn_cast<RecordType>(vb->type);
+        if (rt && rt.getName().starts_with("box_view_") &&
+            isConceptBox(rt.getName().str())) {
+          if (!stages.empty())
+            return R(fail(n, "a 'view e' box is consumed as it is; put its "
+                             "stages on the view before boxing it"));
+          syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+          c->add(syntax::makeNode(NodeKind::Name, n.loc,
+                                  isCount   ? "Pia.Range.count_view"
+                                  : isEvery ? "Pia.Range.every_view"
+                                            : "Pia.Range.any_view"));
+          if (q)
+            c->add(syntax::clone(*q));
+          c->add(syntax::clone(*v));
+          return genExpr(*keep(std::move(c)), expected);
+        }
+      }
     bool isRange = v->kind == NodeKind::Index && v->kids.size() == 2 &&
                    v->kids[1]->kind == NodeKind::Range &&
                    v->kids[0]->kind == NodeKind::Name &&
@@ -20842,6 +20977,80 @@ class Gen {
     return R(genApply(*keep(std::move(c)), expected));
   }
 
+  // `for x in v` over a `view e` box (ADR 0105, views as boxes): a
+  // `while` over a copy of the box that calls `more`, `item` and `step`
+  // through it, measured by `left`. What the body may assume comes from
+  // View's laws, so nothing about the type inside is needed.
+  R genBoxWalk(const Node &n, const Node &src, const BindingPtr &b) {
+    const Node &pattern = *n.kids[0];
+    const Node &annots = *n.kids[3];
+    if (pattern.kind != NodeKind::PVar)
+      return fail(pattern, "a walk of a 'view e' box binds its entry to a "
+                           "name, as in 'for x in v'");
+    syntax::SourceLoc at = n.loc;
+    std::string cursor = "#walk" + std::to_string(walkCount_++);
+    auto name = [&](const std::string &text) {
+      return syntax::makeNode(NodeKind::Name, at, text);
+    };
+    auto call = [&](const char *f) {
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+      c->add(name(f));
+      c->add(name(cursor));
+      return c;
+    };
+    syntax::NodePtr loopAnnots = syntax::makeNode(NodeKind::LoopAnnots, at);
+    for (const syntax::NodePtr &a : annots.kids) {
+      if (a->kind != NodeKind::Invariant)
+        return fail(*a, "a walk ends when its view does, so it takes "
+                        "invariants only");
+      loopAnnots->add(syntax::clone(*a));
+    }
+    // The copy holds the type the box held: where the walk sees the
+    // `widen`, each call is to that type's entry by name.
+    std::string start = cursor + "s";
+    {
+      auto rt = mlir::cast<RecordType>(b->type);
+      std::string same = "erased_" + rt.getName().drop_front(4).str() + "_same";
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+      c->add(name(same));
+      c->add(name(cursor));
+      c->add(name(start));
+      syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
+      inv->add(std::move(c));
+      loopAnnots->add(std::move(inv));
+    }
+    {
+      syntax::NodePtr dec = syntax::makeNode(NodeKind::Decreases, at);
+      dec->add(call("left"));
+      loopAnnots->add(std::move(dec));
+    }
+    // let x = item c in (body; step c)
+    syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+    seq->add(syntax::clone(*n.kids[4]));
+    seq->add(call("step"));
+    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+    madeLets_.insert(let.get());
+    let->add(syntax::makeNode(NodeKind::Params, at));
+    let->add(syntax::makeNode(NodeKind::None, at));
+    let->add(syntax::makeNode(NodeKind::Contracts, at));
+    let->add(call("item"));
+    let->add(std::move(seq));
+    syntax::NodePtr loop = syntax::makeNode(NodeKind::While, at);
+    loop->add(call("more"));
+    loop->add(std::move(loopAnnots));
+    loop->add(std::move(let));
+    const Node &whileNode = *keep(std::move(loop));
+    R v = genExpr(src, b->type);
+    if (!v)
+      return v;
+    pushScope();
+    bind(start, v->value, v->type, false);
+    bind(cursor, v->value, v->type, true);
+    R w = genExpr(whileNode, Type());
+    popScope();
+    return w;
+  }
+
   R genWalk(const Node &n) {
     const Node &pattern = *n.kids[0];
     const Node *src = n.kids[1].get();
@@ -20946,6 +21155,13 @@ class Gen {
       return fail(*src, "a for loop walks a range 'lo..hi' or an Iterable "
                         "container, not " +
                             typeName(b->type));
+    if (rt.getName().starts_with("box_view_") &&
+        isConceptBox(rt.getName().str())) {
+      if (range || other || !stages.empty())
+        return fail(n, "a 'view e' box is walked as it is, as in 'for x in "
+                       "v'; walk its stages over the view before boxing it");
+      return genBoxWalk(n, *src, b);
+    }
     if (other) {
       BindingPtr ob = lookup(other->text);
       if (!ob)
@@ -25292,6 +25508,29 @@ generateWithTypeTheories(const syntax::Node &program, std::string_view filename,
   return nullptr;
 }
 
+// A type's instance name, `Pia.Range.take_view<upto>`, as source,
+// `(Pia.Range.take_view upto)`.
+static std::string instanceSource(llvm::StringRef name) {
+  size_t open = name.find('<');
+  if (open == llvm::StringRef::npos || !name.ends_with(">"))
+    return name.str();
+  std::string out = "(" + name.take_front(open).str();
+  llvm::StringRef args = name.drop_front(open + 1).drop_back(1);
+  int depth = 0;
+  size_t start = 0;
+  for (size_t i = 0; i <= args.size(); ++i) {
+    if (i < args.size() && args[i] == '<')
+      ++depth;
+    if (i < args.size() && args[i] == '>')
+      --depth;
+    if (i == args.size() || (args[i] == ',' && depth == 0)) {
+      out += " " + instanceSource(args.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  return out + ")";
+}
+
 mlir::OwningOpRef<mlir::ModuleOp>
 generateInherited(const syntax::Node &programIn, std::string_view filename,
                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
@@ -25368,6 +25607,15 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
       }
       if (!rt || !rt.getName().starts_with("box_")) continue;
       std::string t = name.drop_front(open).drop_back(1).str();
+      // `view e` boxes views of any type, an adaptor's instance among
+      // them, written back as source (ADR 0105, views as boxes).
+      if (rt.getName().starts_with("box_view_")) {
+        auto &ts = widened[rt.getName().drop_front(4).str()];
+        std::string text = instanceSource(t);
+        if (!llvm::is_contained(ts, text))
+          ts.push_back(text);
+        continue;
+      }
       if (t.find_first_of("<>, ") != std::string::npos) {
         diags.error(programIn.loc,
                     "a box over a concept holds named types for now, and '" +
@@ -25381,6 +25629,9 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
     }
   }
   std::map<std::string, std::vector<std::string>> byConcept;
+  for (const auto &[key, ts] : widened)
+    if (llvm::StringRef(key).starts_with("view_"))
+      byConcept[key] = ts;
   for (const syntax::NodePtr &item : programIn.kids)
     if (syntax::isConceptItem(*item)) {
       std::string m;

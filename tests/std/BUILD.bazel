@@ -139,6 +139,7 @@ lit_tests(
     data = [
         "Inputs/hof_overloads.pia",
         "Inputs/ratio_errors.pia",
+        "Inputs/view_box_run.pia",
         "Inputs/time_errors.pia",
         "Inputs/time_overflow.pia",
         "Inputs/simd_kernels.pia",
@@ -322,6 +323,25 @@ sh_test(
     srcs = ["order_run_test.sh"],
     args = ["$(rootpath :order_run)"],
     data = [":order_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_run.pia, `view e` boxes walked and counted (ADR 0105,
+# views as boxes): through the descriptor, with `step` walking each view
+# in place in its box's line, and by name where the walk sees the
+# `widen`.
+pia_binary(
+    name = "view_box_run",
+    src = "Inputs/view_box_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:range"],
+)
+
+sh_test(
+    name = "view_box_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_run)"],
+    data = [":view_box_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

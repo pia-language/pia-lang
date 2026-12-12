@@ -1827,6 +1827,15 @@ struct BoxPackLowering : mlir::OpConversionPattern<BoxPackOp> {
       rw.replaceOp(op, llvm::SmallVector<Value>(words, zero));
       return mlir::success();
     }
+    // A view owns nothing and its box has no allocator (ADR 0105, views
+    // as boxes): one too large for the line is an error, not a hidden
+    // allocation.
+    if (outline && !block && op.getDescriptor().contains("$view_"))
+      return op.emitError()
+             << "this view takes " << size << " bytes, more than the " << room
+             << " a 'view e' box's cache line holds inline; capture less in "
+                "its stages (boxing a view with an allocator you name, "
+                "'box_in', is not built yet; ADR 0105, views as boxes)";
     if (outline && !block)
       return op.emitError()
              << "this object takes " << size << " bytes, more than the " << room
@@ -1984,6 +1993,15 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
     if (mlir::failed(
             getTypeConverter()->convertTypes(op.getResultTypes(), results)))
       return mlir::failure();
+    // A receiver taken `inout`, a view's `step` (ADR 0105, views as
+    // boxes): the entry walks the object in place in the line, and the
+    // box's words after the call are the last results.
+    bool inout = op->hasAttr("pia.inout");
+    if (inout) {
+      if (static_cast<int64_t>(results.size()) < words)
+        return mlir::failure();
+      results.resize(results.size() - words);
+    }
     if (results.size() > 1 ||
         (results.size() == 1 && !boxFieldBytes(results.front())))
       return op.emitError() << "a call through a box returns one integer, "
@@ -1992,6 +2010,18 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
     for (int64_t w = 0; w < words; ++w)
       make<mlir::LLVM::StoreOp>(rw, loc, args[w],
                                 bytesAfter(rw, loc, slot, w * 8));
+    // The results: the call's own, then the line's words read back.
+    auto finish = [&](mlir::ValueRange own) {
+      llvm::SmallVector<Value> out(own.begin(), own.end());
+      if (inout)
+        for (int64_t w = 0; w < words; ++w)
+          out.push_back(make<mlir::LLVM::LoadOp>(
+              rw, loc, rw.getI64Type(), bytesAfter(rw, loc, slot, w * 8)));
+      if (out.empty())
+        rw.eraseOp(op);
+      else
+        rw.replaceOp(op, out);
+    };
     // A call whose type the verifier proved (`holds_t`, ADR 0046's
     // 2026-11-30 amendment) is to that type's entry by name: the box's
     // descriptor is not read.
@@ -2001,7 +2031,7 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
         operands.push_back(a);
       auto call = make<mlir::func::CallOp>(rw, loc, direct.getValue(), results,
                                            operands);
-      rw.replaceOp(op, call.getResults());
+      finish(call.getResults());
       return mlir::success();
     }
     Value desc = make<mlir::LLVM::LoadOp>(rw, loc, ptr, slot);
@@ -2027,9 +2057,9 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
     auto fnType = mlir::LLVM::LLVMFunctionType::get(result, params);
     auto call = make<mlir::LLVM::CallOp>(rw, loc, fnType, operands);
     if (results.empty())
-      rw.eraseOp(op);
+      finish({});
     else
-      rw.replaceOp(op, call.getResult());
+      finish(call.getResult());
     return mlir::success();
   }
 };
@@ -3804,10 +3834,22 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       llvm::SmallVector<Type> inputs{ptr};
       for (Type a : ft.getInputs().drop_front(n))
         inputs.push_back(a);
+      // A thunk whose receiver is `inout`, a view's `step`, gives the
+      // object's fields back after its own results: the entry stores them
+      // where it loaded them, in the box's line (ADR 0105, views as
+      // boxes).
+      bool inout = thunk->hasAttr("pia.box_inout");
+      llvm::ArrayRef<Type> own = ft.getResults();
+      if (inout) {
+        if (own.size() < n)
+          return g.emitError() << "the box's thunk '" << name
+                               << "' does not give the object's fields back";
+        own = own.drop_back(n);
+      }
       b.setInsertionPointToEnd(module.getBody());
       auto entry =
           make<mlir::func::FuncOp>(b, loc, (g.getSymName() + "$" + k).str(),
-                                   b.getFunctionType(inputs, ft.getResults()));
+                                   b.getFunctionType(inputs, own));
       entry.setPrivate();
       mlir::Block *body = entry.addEntryBlock();
       b.setInsertionPointToStart(body);
@@ -3824,7 +3866,15 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       auto call = make<mlir::func::CallOp>(b, loc, thunk, callArgs);
       if (outline && k == "drop")
         giveBack(b, loc, bytesAfter(b, loc, at, -kBoxObject), base);
-      make<mlir::func::ReturnOp>(b, loc, call.getResults());
+      mlir::ValueRange back = call.getResults();
+      if (inout) {
+        mlir::ValueRange fields = back.take_back(n);
+        for (unsigned i = 0; i < n; ++i)
+          make<mlir::LLVM::StoreOp>(b, loc, fields[i],
+                                    bytesAfter(b, loc, base, offsets[i]));
+        back = back.drop_back(n);
+      }
+      make<mlir::func::ReturnOp>(b, loc, back);
     }
   }
   return mlir::success();

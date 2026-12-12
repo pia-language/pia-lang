@@ -1,0 +1,30 @@
+(* A view too large for its box's line (ADR 0105, views as boxes): a
+   view owns nothing, so its box has no allocator, and a view whose state
+   does not fit the line inline is an error that names its size, not a
+   hidden allocation. `wide` is 112 bytes, more than the line holds on
+   either target.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: not piac --emit=llvm --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Range.Laws
+
+let pad = type { a : u64; b : u64; c : u64; d : u64 }
+let wide = type { at : usize; hi : usize; p : pad; q : pad; r : pad }
+let spec rest_len (x : wide) : usize = if x.at < x.hi then x.hi - x.at else 0
+let spec rest_at (x : wide) (i : usize) : usize = if i < rest_len x then x.at + i else 0
+let spec left (x : wide) : usize = rest_len x
+let more (x : wide) : bool ensures result = (rest_len x > 0) = x.at < x.hi
+let item (x : wide) : usize requires more x ensures result = rest_at x 0 = x.at
+let step (x : inout mutable wide) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= x.at <- x.at + 1
+
+let counted (v : view usize) : usize ensures result = rest_len v = v |> count
+
+let boxed (x : wide) : usize = counted (widen x)
+
+(*
+// CHECK: error: this view takes 112 bytes, more than the {{[0-9]+}} a 'view e' box's cache line holds inline; capture less in its stages (boxing a view with an allocator you name, 'box_in', is not built yet; ADR 0105, views as boxes)
+*)

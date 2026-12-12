@@ -164,7 +164,9 @@ let enumerate_view = let (v : type) => type { inner : v }
    `rest_len x` is `len (rest x)` and `rest_at x i` is `(rest x).[i]`.
    Pia has no sequence type; a spec function returning a slice is not
    one either, since each call of a requirement that returns a slice is
-   a fresh one, so two calls of `rest x` need not agree. *)
+   a fresh one, so two calls of `rest x` need not agree. The model and
+   the measure are `let spec` requirements: contracts call them, and a
+   box over View, `view e`, knows them as its theory's, with no entry. *)
 let meta View (v : type) (e : type) : concept = sig
   let more : (x : v) -> bool
   let item : (x : v) -> e
@@ -173,9 +175,9 @@ let meta View (v : type) (e : type) : concept = sig
     requires more x
     ensures rest_len x = old (rest_len x) - 1
     ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
-  let left : (x : v) -> usize
-  let rest_len : (x : v) -> usize
-  let rest_at : (x : v) -> (i : usize) -> e
+  let spec left : (x : v) -> usize
+  let spec rest_len : (x : v) -> usize
+  let spec rest_at : (x : v) -> (i : usize) -> e
   let lemma more_rest (x : v) ensures more x = (rest_len x > 0)
   let lemma item_head (x : v) requires more x ensures item x = rest_at x 0
   let lemma left_rest (x : v) ensures left x = rest_len x
