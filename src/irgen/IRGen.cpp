@@ -15727,6 +15727,12 @@ class Gen {
       writingBack_ = true;
       R r = genAssign(n);
       writingBack_ = false;
+      // The binder goes back where it came from, which still owns it: its
+      // use here, `Some x` for a payload, consumes nothing.
+      const Node *back = n.kids[1].get();
+      if (back->kind == NodeKind::Apply)
+        back = back->kids.back().get();
+      unconsume(*back);
       return r;
     }
     const Node &place = *n.kids[0];

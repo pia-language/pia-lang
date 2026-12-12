@@ -1,0 +1,26 @@
+(* An `inout` payload binder writes the matched value's payload in place
+   (ADR 0112, section 2): `main` bumps a field and writes an element of the
+   payload's buffer through `bump`, and through a binder of its own on a
+   local. The exit status is the verdict: 0 when both writes are seen. *)
+
+let maybe = let (t : type) => type | Nothing | Just of t
+
+let cell = type { n : u32; buf : [u32] }
+
+let holder = type { b : maybe cell; a : u32 }
+
+let bump (h : inout mutable holder) (x : int{0..99}) : unit
+= match h.b with
+  | Just (inout c) -> (c.n <- x + 1; if len c.buf > 1 then c.buf.[1] <- x else ())
+  | Nothing -> ()
+
+let main () : i32 =
+  let xs : mutable [u32; 4] = [0; 0; 0; 0] in
+  let h : mutable holder = { b = Just { n = 0; buf = xs }; a = 0 } in
+  bump h 7;
+  (match h.b with
+   | Just (inout c) -> c.n <- c.n +| 10
+   | Nothing -> ());
+  let n = (match h.b with | Just (borrowed c) -> c.n | Nothing -> 0) in
+  let e = (match h.b with | Just (borrowed c) -> (if len c.buf > 1 then c.buf.[1] else 0) | Nothing -> 0) in
+  if n = 18 && e = 7 then 0 else 1
