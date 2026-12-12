@@ -1021,6 +1021,10 @@ class Gen {
         continue;
       }
       if (n.kind == NodeKind::LetIn && n.kids.size() > 3) {
+        // A desugared ref binder that writes back rebinds its source.
+        if (auto r = refLets_.find(&n);
+            r != refLets_.end() && r->second.mode == "inout")
+          out.insert(r->second.source->name);
         const Node &v = *n.kids[3];
         if (v.kind == NodeKind::Index && !v.kids.empty() &&
             v.kids[0]->kind == NodeKind::Name)
@@ -1029,6 +1033,22 @@ class Gen {
                  mk && mk->first->kind == NodeKind::Name)
           inner[n.text] = mk->first->text;
         continue;
+      }
+      // An `inout` binder in a pattern, `let { inout a; _ } = p` or
+      // `Some (inout x)`, writes back into the value it takes apart, so
+      // it rebinds that value's root (ADR 0112, section 2).
+      if (n.kind == NodeKind::Match && n.kids.size() > 1 &&
+          llvm::any_of(llvm::drop_begin(n.kids), [](const syntax::NodePtr &a) {
+            return !a->kids.empty() &&
+                   firstNode(*a->kids[0], [](const Node &k) {
+                     return k.kind == NodeKind::PVar && k.flags == "inout";
+                   }) != nullptr;
+          })) {
+        const Node *r = n.kids[0].get();
+        while (r->kind == NodeKind::Field && !r->kids.empty())
+          r = r->kids[0].get();
+        if (r->kind == NodeKind::Name && r->flags.empty())
+          out.insert(r->text);
       }
       // `let e, inserted = insert m k v ? in`: e is element 0's binder.
       if (n.kind == NodeKind::Match && n.flags == "let" && n.kids.size() > 1 &&
@@ -5975,9 +5995,12 @@ class Gen {
       // A record or tuple pattern on the payload, `Ok (e, found)`, which
       // takes apart the payload bound to `bind` (ADR 0112).
       const Node *payloadPattern = nullptr;
-      // "borrowed" when `Some (borrowed x)` binds the payload as a ref to
-      // the matched value in place.
+      // "borrowed" or "inout" when `Some (borrowed x)` or `Some (inout x)`
+      // binds the payload as a ref to the matched value in place.
       std::string mode;
+      // The constructor as written, which an `inout` binder's write back
+      // applies to its final value.
+      std::string ctorName;
     };
     std::vector<ArmInfo> arms;
     std::set<std::string> covered;
@@ -6049,12 +6072,11 @@ class Gen {
             arms.push_back(a);
             continue;
           }
-          if (sub.kind == NodeKind::PVar && sub.flags == "inout")
-            return fail(sub, "an 'inout' binder on a payload is not "
-                             "supported yet; bind it by value, 'moved' or "
-                             "'borrowed'");
-          if (sub.kind == NodeKind::PVar && sub.flags == "borrowed")
-            a.mode = "borrowed";
+          if (sub.kind == NodeKind::PVar &&
+              (sub.flags == "borrowed" || sub.flags == "inout")) {
+            a.mode = sub.flags;
+            a.ctorName = pat.text;
+          }
           if (!only && (sub.kind != NodeKind::PVar ||
                         types_.isCtorName(sub.text)))
             return fail(sub, "only a name, '_' or a variant's only "
@@ -6075,9 +6097,11 @@ class Gen {
       }
       arms.push_back(a);
     }
-    // A `borrowed` payload binder (ADR 0112, section 2) refers to the
-    // payload in place: a loan of the matched value, which must be a named
-    // value or a field of one, and which the match then leaves whole.
+    // A `borrowed` or `inout` payload binder (ADR 0112, section 2) refers
+    // to the payload in place: a loan of the matched value, which must be a
+    // named value or a field of one, and which the match then leaves
+    // whole. An `inout` one writes back as `place <- Ctor x` at its last
+    // use, so the arm keeps the tag, and needs a place it may assign.
     std::vector<std::string> refBase;
     BindingPtr refRoot;
     {
@@ -6091,18 +6115,39 @@ class Gen {
       }
       if (refs && !contract_ && !ghost_) {
         refRoot = placeOf(*n.kids[0], refBase);
-        for (const ArmInfo &a : arms)
-          if (!a.mode.empty() && !refRoot)
-            return fail(*a.at, "'" + a.bind +
-                                   "' is bound 'borrowed', a ref to the "
+        for (const ArmInfo &a : arms) {
+          if (a.mode.empty())
+            continue;
+          if (!refRoot)
+            return fail(*a.at, "'" + a.bind + "' is bound '" + a.mode +
+                                   "', a ref to the "
                                    "matched value's payload in place, but "
                                    "that value is a temporary; bind it with "
                                    "'let' first, or bind '" +
                                    a.bind + "' by value");
+          if (a.mode != "inout")
+            continue;
+          if (refBase.size() > 1)
+            return fail(*a.at, "'" + a.bind +
+                                   "' is bound 'inout', which writes the "
+                                   "payload back into the matched value, "
+                                   "and only a named value or one field of "
+                                   "one can be assigned; bind the record "
+                                   "that holds it with 'let { inout ...; _ "
+                                   "}' first");
+          if (!refRoot->isMutable)
+            return fail(*a.at, "'" + a.bind +
+                                   "' is bound 'inout', which writes the "
+                                   "payload back into '" +
+                                   refRoot->name + "', and '" + refRoot->name +
+                                   "' is not mutable; take it 'inout "
+                                   "mutable', or declare it 'let " +
+                                   refRoot->name + " : mutable T = ...'");
+        }
         if (moves)
           return fail(n, "a 'match' that both refers to a payload and "
                          "moves one out is not supported yet; bind every "
-                         "payload 'borrowed', or none");
+                         "payload 'borrowed' or 'inout', or none");
         unconsume(*n.kids[0]);
       }
     }
@@ -6170,7 +6215,8 @@ class Gen {
         }
         body = letIn(a.bind, a.at->loc, std::move(value), std::move(body));
         if (!a.mode.empty() && refRoot)
-          refLets_[body.get()] = {refRoot, refBase, a.mode, n.kids[0].get()};
+          refLets_[body.get()] = {refRoot, refBase, a.mode, n.kids[0].get(),
+                                  a.ctorName};
       }
       if (!a.as.empty())
         body = letIn(a.as, a.asAt, hiddenName(), std::move(body));
@@ -6351,7 +6397,8 @@ class Gen {
         auto let = syntax::makeNode(NodeKind::LetIn, it->at, it->name);
         madeLets_.insert(let.get());
         if (isRef(*it) && root)
-          refLets_[let.get()] = {root, full(*it), it->mode, n.kids[0].get()};
+          refLets_[let.get()] = {root, full(*it), it->mode, n.kids[0].get(),
+                                 ""};
         let->add(syntax::makeNode(NodeKind::Params, it->at));
         if (it->type) {
           auto ret = syntax::makeNode(NodeKind::RetAnnot, it->at);
@@ -15824,6 +15871,25 @@ class Gen {
     return unit();
   }
 
+  // What `v`, assigned to `b`, borrows. An `inout` binder's write back
+  // puts back what it took from `b`, so it borrows nothing from `b`
+  // itself or its parts for that.
+  std::vector<BindingPtr> lendersBack(const BindingPtr &b, const Node &v) {
+    std::vector<BindingPtr> l = lendersOf(v);
+    if (!writingBack_)
+      return l;
+    llvm::erase_if(l, [&](const BindingPtr &x) {
+      if (x == b)
+        return true;
+      for (auto it = parts_.lower_bound({b.get(), ""});
+           it != parts_.end() && it->first.first == b.get(); ++it)
+        if (it->second == x)
+          return true;
+      return false;
+    });
+    return l;
+  }
+
   R genAssign(const Node &n) {
     // An `inout` binder's write back into its source, at the end of its
     // loan, which is what the loan was for.
@@ -15831,6 +15897,12 @@ class Gen {
       writingBack_ = true;
       R r = genAssign(n);
       writingBack_ = false;
+      // The binder goes back where it came from, which still owns it: its
+      // use here, `Some x` for a payload, consumes nothing.
+      const Node *back = n.kids[1].get();
+      if (back->kind == NodeKind::Apply)
+        back = back->kids.back().get();
+      unconsume(*back);
       return r;
     }
     const Node &place = *n.kids[0];
@@ -15895,7 +15967,7 @@ class Gen {
         Gen &g;
         BindingPtr b;
         const Node &v;
-        ~AddLenders() { addLenders(b->lenders, g.lendersOf(v)); }
+        ~AddLenders() { addLenders(b->lenders, g.lendersBack(b, v)); }
       } addAfter{*this, b, valueNode};
       if (!i)
         return fail(place, typeName(rt) + " has no field '" + place.text + "'");
@@ -16000,7 +16072,7 @@ class Gen {
       // the next iteration's call reuses, and the local outlives it.
       b->value = contract_ || ghost_ ? c->value : ownArrays(loc(n), c->value);
       debugName(b->value, b->name, b->type);
-      addLenders(b->lenders, lendersOf(valueNode));
+      addLenders(b->lenders, lendersBack(b, valueNode));
       moved_.erase(b);  // a moved local holds a value again
       for (auto it = parts_.lower_bound({b.get(), ""});
            it != parts_.end() && it->first.first == b.get(); ++it)
@@ -18857,6 +18929,11 @@ class Gen {
         return false;
       }
       work.insert(work.end(), x->lenders.begin(), x->lenders.end());
+      // A part of a value a ref binder refers into, `h.b` for
+      // `Some (inout c)`, has no value of its own: the value it is part
+      // of stands for it.
+      if (!x->value || !x->type)
+        continue;
       // A loan that is one of the lender's own buffers, as `let vs = m.vals`
       // is, wrote that buffer and no other: the verifier sees the write
       // in the lender already.
@@ -18883,7 +18960,9 @@ class Gen {
   // caller's loans from the parameter view those buffers (ADR 0103). Its
   // elements may still be written in place.
   bool keepsStorage(const Node &place, Type t, const std::string &how) {
-    if (contract_ || ghost_ || !t || !holdsSlice(t))
+    // An `inout` binder's write back puts back what it took: the binder
+    // is `@keeps` when its source is, so nothing replaced a buffer.
+    if (contract_ || ghost_ || writingBack_ || !t || !holdsSlice(t))
       return true;
     BindingPtr r = rootOf(place);
     if (!r || !r->keeps)
@@ -23651,8 +23730,20 @@ class Gen {
       b->lenders = std::move(ls);
       if (ref.mode == "inout") {
         b->isMutable = true;
+        // A ref into a `@keeps` value is `@keeps` too: nothing written
+        // through it may replace a buffer, so its write back puts back the
+        // storage it took (ADR 0103).
+        b->keeps = ref.source->keeps;
+        // Its buffers may be written where its source's may.
+        b->writable = writableValue(*ref.source);
         syntax::NodePtr place = syntax::clone(*ref.place);
-        if (!ref.path.empty()) {
+        syntax::NodePtr value = syntax::makeNode(NodeKind::Name, n.loc, n.text);
+        if (!ref.ctor.empty()) {
+          auto app = syntax::makeNode(NodeKind::Apply, n.loc);
+          app->add(syntax::makeNode(NodeKind::Name, n.loc, ref.ctor));
+          app->add(std::move(value));
+          value = std::move(app);
+        } else if (!ref.path.empty()) {
           auto f = syntax::makeNode(NodeKind::Field, n.loc, ref.path[0]);
           f->add(std::move(place));
           place = std::move(f);
@@ -23660,7 +23751,7 @@ class Gen {
         auto a = syntax::makeNode(NodeKind::Assign, n.loc);
         a->flags = "writeback";
         a->add(std::move(place));
-        a->add(syntax::makeNode(NodeKind::Name, n.loc, n.text));
+        a->add(std::move(value));
         writeBack = keep(std::move(a));
       }
     }
@@ -23835,6 +23926,9 @@ class Gen {
     std::vector<std::string> path;
     std::string mode;            // "borrowed" or "inout"
     const Node *place = nullptr; // the source as written
+    // A variant's payload, `Some (inout x)`: the constructor the write
+    // back applies, `place <- Some x`, rather than a field of `place`.
+    std::string ctor;
   };
   std::map<const Node *, RefLet> refLets_;
   // The assignments that write an `inout` binder back into its source.
