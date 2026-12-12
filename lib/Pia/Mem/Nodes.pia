@@ -405,6 +405,18 @@ interface NodeStore = sig
     ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+  (** Room for one more segment below len g.kd.slot: widens when held has reached it. *)
+  let room : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result unit Pia.Mem.Alloc.oom
+    requires ok g
+    ensures ok g && g.held = old g.held && g.bits = old g.bits
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
+    ensures forall (j : usize). roomy g j = old (roomy g j)
+    ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
+    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
   (** One more segment below held, a hole; or OutOfMemory when the ids would pass 2^32 or the directories cannot double. *)
   let bump : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (s : usize) -> unit
     requires ok g && s = g.held && g.held < len g.kd.slot && (g.held + 1) << g.bits <= 4294967296
@@ -1324,16 +1336,6 @@ let bump (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va
    reached it. A call of its own, so that grow writes through the
    directories the call returns, not ones an `if` chose (#1352). *)
 let room (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : result unit Pia.Mem.Alloc.oom
-  requires ok g
-  ensures ok g && g.held = old g.held && g.bits = old g.bits
-  ensures forall (w : usize). used g w = old (used g w)
-  ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-  ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
-  ensures forall (j : usize). roomy g j = old (roomy g j)
-  ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-  ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-  ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-  ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
   with lent_k, lent_v, lent_i
 = shapes g;
   if g.held = len g.kd.slot then widen g else Ok ()
