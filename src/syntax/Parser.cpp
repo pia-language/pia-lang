@@ -260,7 +260,9 @@ class Parser {
           n->add(item());
         // `@source "file" "positions"`, only in an interface artifact, says
         // where the definition after it was written (#928).
-        if (n->text == "source")
+        // `@imports "M.I" ...` lists the interfaces its module imports
+        // (#1383).
+        if (n->text == "source" || n->text == "imports")
           while (at(K::String)) {
             n->add(makeNode(N::StringLit, loc(), std::string(tok().text)));
             take();
@@ -1051,7 +1053,10 @@ class Parser {
       bool meta = !isConcept && accept(K::Meta);
       // `let spec f : ...` lists a spec function, which is exported with
       // its definition, since importers reason with its body (ADR 0039).
-      bool spec = !isConcept && !meta && accept(K::Spec);
+      // In a concept it is a requirement only contracts call, a model
+      // function such as a view's `rest_len`: a box over the concept knows
+      // it as its theory's and gives it no entry (ADR 0105, section 5).
+      bool spec = !meta && accept(K::Spec);
       // `let lemma f : ...` lists a lemma, which is proved once in its
       // module, and which importers call as a fact: its precondition a
       // goal, its postcondition assumed (#305).

@@ -34,7 +34,8 @@ struct InterfaceArtifact {
 
   // The text that is the interface, which its hash and witness name: the
   // text without its `@source` lines, since where a definition was written
-  // is not part of what it means (#928).
+  // is not part of what it means (#928), nor its `@imports` line, which
+  // only says where the names its definitions use come from (#1383).
   std::string identity() const;
 
   // `Image.Png.Codec.piai`
@@ -74,10 +75,13 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved);
 // program to name them. An `import T` of a theory the program declares is
 // left for the theories (ADR 0036).
 // `loaded`, if given, gets each artifact imported, for its witness symbol
-// (docs/abi.md).
+// (docs/abi.md). An imported module's own imports, which its artifact's
+// `@imports` line lists, come in for its definitions alone, from `paths`
+// or `depPaths` (#1383): the program cannot name them.
 void resolveImports(Node &program, const std::vector<std::string> &paths,
                     Diagnostics &diags,
-                    std::vector<InterfaceArtifact> *loaded = nullptr);
+                    std::vector<InterfaceArtifact> *loaded = nullptr,
+                    const std::vector<std::string> &depPaths = {});
 
 // The text of a definition an import brought in with its body, a generic
 // function, spec function or concept, by its qualified name `M.f`, as its
