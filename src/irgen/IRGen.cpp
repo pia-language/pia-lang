@@ -19496,6 +19496,7 @@ class Gen {
         if (s->params.size() != arity || s->params[0].type != rt || !s->result)
           continue;
         std::vector<Type> out;
+        out.reserve(s->params.size() + 1);
         for (const sema::Param &q : s->params)
           out.push_back(q.type);
         out.push_back(s->result);
@@ -19518,6 +19519,7 @@ class Gen {
       if (!types_.unify(*vps[0]->kids[0], rt, s->typeParams, bound))
         continue;
       std::vector<Type> out;
+      out.reserve(vps.size() + 1);
       size_t errors = diags_.count();
       for (const Node *q : vps)
         out.push_back(resolveUnder(*q->kids[0], bound));
