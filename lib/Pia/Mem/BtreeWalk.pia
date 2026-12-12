@@ -1704,8 +1704,11 @@ let lemma one_in_where (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt :
   decreases n
 = if n = c + 1 then (
     assert (less keys.[c] keys.[c] = false);
-    assert (n - 1 = c))
-  else one_in_where keys cnt llive c hi p (n - 1)
+    assert (n - 1 = c);
+    assert (count_in_where keys cnt llive keys.[c] hi p n = count_in_where keys cnt llive keys.[c] hi p c + 1))
+  else (
+    one_in_where keys cnt llive c hi p (n - 1);
+    assert (count_in_where keys cnt llive keys.[c] hi p (n - 1) <= count_in_where keys cnt llive keys.[c] hi p n))
 
 
 (* `one_in_where` over entries, keys with their values. *)
