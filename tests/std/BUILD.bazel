@@ -1153,6 +1153,36 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# ADR 0120 step 10: the flat map and set made with `Pia.Mem.Flat.empty`
+# on their element types' default heaps.
+pia_binary(
+    name = "default_flat_run",
+    src = "Inputs/default_flat_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:flat",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+sh_test(
+    name = "default_flat_run_test",
+    srcs = ["map_run_test.sh"],
+    args = ["$(rootpath :default_flat_run)"],
+    data = [":default_flat_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Issue #1030: a flat hash map past the heap's largest size class, whose
 # tables over 128 MiB the heap maps on their own.
 pia_binary(
