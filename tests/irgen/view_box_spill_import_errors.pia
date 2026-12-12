@@ -9,6 +9,7 @@ import Pia.Range.Laws
 
 let pad = type { a : u64; b : u64; c : u64; d : u64 }
 let wide = type { at : usize; hi : usize; p : pad; q : pad; r : pad }
+let spec ok (x : wide) : bool = true
 let spec rest_len (x : wide) : usize = if x.at < x.hi then x.hi - x.at else 0
 let spec rest_at (x : wide) (i : usize) : usize = if i < rest_len x then x.at + i else 0
 let spec left (x : wide) : usize = rest_len x
@@ -20,7 +21,7 @@ let step (x : inout mutable wide) : unit
   ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
 = x.at <- x.at + 1
 
-let counted (v : moved view usize) : usize = v |> count
+let counted (v : moved view usize) : usize requires ok v = v |> count
 
 (* CHECK: view_box_spill_import_errors.pia:[[@LINE+2]]:41: error: a view of wide is too large for a 'view usize' box's line, so boxing it takes a block from the heap and can fail: import Pia.Mem.Alloc, whose 'oom' its 'widen' returns (ADR 0105, views as boxes)
 *)

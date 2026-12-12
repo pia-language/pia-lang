@@ -17,6 +17,9 @@ import Pia.Range.Laws
 
 let shelf = type { xs : [u8] }
 
+(* Any shelf may be walked. *)
+let spec ok (s : shelf) : bool = true
+
 let spec span (s : shelf) (lo : usize) (hi : usize) : usize =
   if lo <= hi && hi <= len s.xs then hi - lo else 0
 let spec entry (s : shelf) (lo : usize) (hi : usize) (i : usize) : u8 =
@@ -86,15 +89,15 @@ let all_big (s : shelf) (lo : usize) (hi : usize) : bool
 
 (*
 // CHECK-NOT: failed
-// CHECK: range_laws.pia:55:3: proved: the assertion holds
-// CHECK: range_laws.pia:50:3: proved: the postcondition holds
-// CHECK: range_laws.pia:66:3: proved: the assertion holds
-// CHECK: range_laws.pia:61:3: proved: the postcondition holds
-// CHECK: range_laws.pia:72:3: proved: the postcondition holds
-// CHECK: range_laws.pia:82:3: proved: the postcondition holds
+// CHECK: range_laws.pia:58:3: proved: the assertion holds
+// CHECK: range_laws.pia:53:3: proved: the postcondition holds
+// CHECK: range_laws.pia:69:3: proved: the assertion holds
+// CHECK: range_laws.pia:64:3: proved: the postcondition holds
+// CHECK: range_laws.pia:75:3: proved: the postcondition holds
+// CHECK: range_laws.pia:85:3: proved: the postcondition holds
 // CHECK: proved: the law 'begun' of Pia.Range.Walk<shelf, usize, usize, u8> holds
 // CHECK: proved: 'Pia.Range.step#6<shelf, usize, usize, u8>' is an instance of the generic proof of 'Pia.Range.step#6' [generic]
 // CHECK: proved: the law 'more_rest' of Pia.Range.View<Pia.Range.range_view<shelf, usize>, u8> holds
 // CHECK: proved: the law 'more_rest' of Pia.Range.View<Pia.Range.filter_view<Pia.Range.range_view<shelf, usize>, above>, u8> holds
-// CHECK: 177 proved, 0 failed, 0 skipped
+// CHECK: 227 proved, 0 failed, 0 skipped
 *)

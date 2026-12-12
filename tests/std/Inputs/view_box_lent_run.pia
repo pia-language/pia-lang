@@ -9,6 +9,7 @@ import Pia.Range.Laws
 import Pia.Mem.Alloc.Allocators
 
 let shelf = type { xs : [u8] }
+let spec ok (s : shelf) : bool = true
 
 let spec span (s : shelf) (lo : usize) (hi : usize) : usize =
   if lo <= hi && hi <= len s.xs then hi - lo else 0
@@ -31,10 +32,12 @@ let after (s : shelf) (lo : usize) (hi : usize) : usize
 
 
 let counted (v : moved view u8) : usize
+  requires ok v
   ensures result = old (rest_len v)
 = v |> count
 
 let has_seven (v : moved view u8) : bool
+  requires ok v
 = let f : mutable = false in
   for x in v do
     if x = 7 then f <- true else ()
