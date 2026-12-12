@@ -12667,10 +12667,10 @@ class Gen {
   // true when it bound a type parameter.
   bool deduceFromConstraint(const sema::FuncSig &generic, const Node &c,
                             std::map<std::string, Type> &bound, int depth) {
-    auto concept_ = concepts_.find(c.kids[0]->text);
-    if (concept_ == concepts_.end())
+    auto found = concepts_.find(c.kids[0]->text);
+    if (found == concepts_.end())
       return false;
-    const Node &item = *concept_->second;
+    const Node &item = *found->second;
     std::vector<std::string> cparams;
     for (const syntax::NodePtr &k : item.kids[0]->kids)
       if (sema::isTypeParam(*k))
