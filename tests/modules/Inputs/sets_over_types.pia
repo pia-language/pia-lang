@@ -1,0 +1,20 @@
+(* A library theory over types (#1404) with a model: its interface exports
+   the theory with its parameter, and the model stays here, sealed. *)
+module Lib.Sets : Sets
+
+interface Sets = sig
+  let theory S
+end
+
+let theory S = let (t : type) => sig
+  let sort set
+  let spec mem : (s : set) -> (x : t) -> bool
+  let spec ins : (s : set) -> (x : t) -> set
+  let axiom ins_mem (s : set) (x : t) ensures mem (ins s x) x
+end
+
+let model flag : S = struct
+  let sort set = bool
+  let spec mem (s : set) (x : t) : bool = s
+  let spec ins (s : set) (x : t) : set = true
+end

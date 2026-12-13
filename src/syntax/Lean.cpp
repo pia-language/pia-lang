@@ -672,6 +672,13 @@ private:
                       "`: its sorts, functions and axioms. -/\nstructure " +
                       ident(theory.text) + " where\n";
     for (const NodePtr &k : theory.kids) {
+      if (k->kind == N::Params) {
+        fail(item.loc, "a theory over types has no Lean model yet (#1404): "
+                       "give it a model in Pia, 'let model " +
+                           item.text + " : " + theory.text +
+                           " = struct ... end'");
+        return std::string();
+      }
       if (k->kind == N::SortItem) {
         if (!k->kids.empty())
           fail(k->loc, "a sort abbreviation in a theory modelled in Lean has "
