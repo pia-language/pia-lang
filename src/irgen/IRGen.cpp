@@ -2191,6 +2191,7 @@ class Gen {
     if (!sig.typeArgs.empty()) types_.pushTypeScope(sig.typeArgs);
     adapted_ = sig.adapted;
     adapterFor_ = sig.adapterFor;
+    llvm::SaveAndRestore<bool> instance(inInstance_, !sig.typeArgs.empty());
 
     llvm::SmallVector<Type> argTypes;
     for (const sema::Param &p : sig.params) argTypes.push_back(p.type);
@@ -7247,7 +7248,10 @@ class Gen {
     // linear at an instance, so it may be tested too. Its stand-in is a
     // record with no fields, and so is one an importer makes of it again.
     auto rt = mlir::dyn_cast<RecordType>(elem);
-    bool param = standIns_.contains(elem) ||
+    // At an instance of such a generic the element may be any type: a
+    // copied one's slot state is ghost state its generic's contracts keep,
+    // and one that owns slices keeps it on its first leaf (#1141).
+    bool param = standIns_.contains(elem) || inInstance_ ||
                  (rt && rt.getFieldNames().empty() &&
                   !llvm::StringRef(rt.getName()).contains('.'));
     if (!param && !hasSlotState(elem))
@@ -13994,13 +13998,36 @@ class Gen {
   // elements were copied, and an instance whose stores move elements is
   // proved on its own (dischargedByGeneric, #1333).
   void unmarkStandInSlots(mlir::func::FuncOp f) {
-    bool tests = false;
-    f.walk([&](MovedOp) { tests = true; });
-    if (tests)
-      return;
+    // The element types whose slots it tests, itself or through a spec
+    // function it calls, as a map's `valid` does (#1141). Stores of the
+    // other stand-ins, a map's values, stay copies.
+    llvm::DenseSet<Type> tested;
+    llvm::DenseSet<mlir::Operation *> seen;
+    std::function<void(mlir::func::FuncOp)> collect =
+        [&](mlir::func::FuncOp g) {
+          if (!g || !seen.insert(g).second)
+            return;
+          g.walk([&](mlir::Operation *op) {
+            if (auto m = mlir::dyn_cast<MovedOp>(op)) {
+              Type t = m.getBuffer().getType();
+              if (auto sl = mlir::dyn_cast<SliceType>(t))
+                tested.insert(sl.getElementType());
+              else if (auto a = mlir::dyn_cast<ArrayType>(t))
+                tested.insert(a.getElementType());
+              return;
+            }
+            if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+              if (auto callee = module_.lookupSymbol<mlir::func::FuncOp>(
+                      call.getCallee()))
+                if (callee->hasAttr("pia.spec"))
+                  collect(callee);
+          });
+        };
+    collect(f);
     llvm::SmallVector<StoreOp> gone;
     f.walk([&](StoreOp s) {
-      if (!standIns_.contains(s.getValue().getType()))
+      Type t = s.getValue().getType();
+      if (!standIns_.contains(t) || tested.contains(t))
         return;
       // The store that marks a move puts back the value read, so without
       // its mark it says nothing.
@@ -25265,6 +25292,8 @@ class Gen {
   // Generating one of the launch's functions, a module's init or its drop
   // at exit, which moves each state out of its global (#1210).
   bool launchItem_ = false;
+  // Generating an instance of a generic, whose type arguments are known.
+  bool inInstance_ = false;
   unsigned loopDepth_ = 0;
   // How many quantifiers enclose the expression being generated.
   unsigned quantifierDepth_ = 0;

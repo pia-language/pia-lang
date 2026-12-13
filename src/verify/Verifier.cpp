@@ -1970,6 +1970,10 @@ public:
       return declare(sort, "", false);
     if (outFresh_.contains(root))
       return emptyLengths();
+    // A cast of bytes holds nothing live: every element comes out moved
+    // out of its slot, as its slices come out empty (#1141).
+    if (root.getDefiningOp<ViewOp>())
+      return emptyLengths();
     if (Value v = heldEntry_.lookup(root))
       return v;
     auto arg = mlir::dyn_cast<mlir::BlockArgument>(root);
@@ -1999,20 +2003,79 @@ public:
     return calleeInner(actual);
   }
 
+  // Whether the callee's contracts or body test `moved` of anything,
+  // themselves or through a spec function they call (a map's `valid`).
+  // Cached: it is asked at every call that returns a buffer.
+  bool testsAnySlot(mlir::func::FuncOp callee) {
+    Operation *key = callee.getOperation();
+    if (auto it = anySlot_.find(key); it != anySlot_.end())
+      return it->second;
+    // Inserted before the walk, so a recursive call sees what is known.
+    anySlot_[key] = false;
+    if (callee.isExternal())
+      return false;
+    bool found = false;
+    callee.walk([&](Operation *op) {
+      if (mlir::isa<MovedOp>(op)) {
+        found = true;
+        return mlir::WalkResult::interrupt();
+      }
+      auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+      if (!call)
+        return mlir::WalkResult::advance();
+      auto g = mlir::dyn_cast_or_null<mlir::func::FuncOp>(
+          mlir::SymbolTable::lookupNearestSymbolFrom(call,
+                                                     call.getCalleeAttr()));
+      if (g && g->hasAttr("pia.spec") && testsAnySlot(g)) {
+        found = true;
+        return mlir::WalkResult::interrupt();
+      }
+      return mlir::WalkResult::advance();
+    });
+    anySlot_[key] = found;
+    return found;
+  }
+
   // Whether the callee's contracts or body test `moved` of parameter `i`.
   bool testsMoved(mlir::func::FuncOp callee, unsigned i) {
-    auto inserted = movedParams_.try_emplace(callee.getOperation());
-    llvm::SmallVector<bool> &tests = inserted.first->second;
-    if (inserted.second) {
-      tests.assign(callee.getNumArguments(), false);
+    Operation *key = callee.getOperation();
+    if (!movedParams_.count(key)) {
+      llvm::SmallVector<bool> tests(callee.getNumArguments(), false);
+      // Inserted before the walk, so a recursive call sees what is known.
+      movedParams_[key] = tests;
+      // rootBuf, not rootOf: a view in the callee is no face of this
+      // function's.
+      auto param = [&](Value buffer) -> int {
+        auto a = mlir::dyn_cast<mlir::BlockArgument>(rootBuf(buffer));
+        if (!a || a.getOwner() != &callee.getBody().front())
+          return -1;
+        return a.getArgNumber();
+      };
       if (!callee.isExternal())
-        callee.walk([&](MovedOp m) {
-          if (auto a =
-                  mlir::dyn_cast<mlir::BlockArgument>(rootOf(m.getBuffer()));
-              a && a.getOwner() == &callee.getBody().front())
-            tests[a.getArgNumber()] = true;
+        callee.walk([&](Operation *op) {
+          if (auto m = mlir::dyn_cast<MovedOp>(op)) {
+            if (int a = param(m.getBuffer()); a >= 0)
+              tests[a] = true;
+            return;
+          }
+          // A spec function it passes the buffer to may test it, as a
+          // map's `vacant` does through `vacant_at` (#1141).
+          auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+          if (!call)
+            return;
+          auto g = mlir::dyn_cast_or_null<mlir::func::FuncOp>(
+              mlir::SymbolTable::lookupNearestSymbolFrom(call,
+                                                         call.getCalleeAttr()));
+          if (!g || g.isExternal() || !g->hasAttr("pia.spec"))
+            return;
+          for (auto [j, operand] : llvm::enumerate(call.getOperands()))
+            if (mlir::isa<ArrayType, SliceType>(operand.getType()))
+              if (int a = param(operand); a >= 0 && testsMoved(g, j))
+                tests[a] = true;
         });
+      movedParams_[key] = tests;
     }
+    const llvm::SmallVector<bool> &tests = movedParams_[key];
     return i < tests.size() && tests[i];
   }
 
@@ -3153,7 +3216,12 @@ public:
       // A buffer put in a value is the array of its handle.
       if (auto mk = mlir::dyn_cast<RecMakeOp>(op))
         for (Value operand : mk.getPayload())
-          for (Value arr : {arrays_.lookup(operand), innerLengths_.lookup(operand)})
+          for (Value arr :
+               {arrays_.lookup(operand),
+                // Slot states alone (no slices held) stay out of the
+                // handle: they are ghost here, and have no handle sort.
+                holdsSlices(operand.getType()) ? innerLengths_.lookup(operand)
+                                               : Value()})
             if (arr) {
               std::string so = bufSort(arr.getType());
               Value h = recApply(so + ".of", {arr},
@@ -4495,7 +4563,11 @@ public:
       Value root = rootOf(m.getBuffer());
       Value at = elementIndex(m.getBuffer(), in[1], views);
       Value held = inner ? inner->lookup(root) : Value();
-      if (!held && &arrays == &arrays_)
+      // The function's own buffer: its state is made when first asked
+      // for, inside a quantifier of a contract too (#1141).
+      if (!held && (&arrays == &arrays_ ||
+                    (root.getParentRegion() &&
+                     fn_->isAncestor(root.getParentRegion()->getParentOp()))))
         held = heldOf(root);
       if (!held)
         held = innerLengths_.lookup(root);
@@ -4618,6 +4690,12 @@ public:
                        bv(0)),
                     in[1], bv(0));
         lengths[v.getResult()] = got;
+        // A cast holds nothing live: every element comes out moved out of
+        // its slot (#1141). A face is of integers or floats, which are
+        // copied, so its slot states are ghost state, and a new cast may
+        // start them afresh.
+        if (&arrays == &arrays_)
+          innerLengths_[key] = emptyLengths();
         out.push_back(bv(0)); // a placeholder: buffers are not terms
         return true;
       }
@@ -4633,6 +4711,10 @@ public:
       // A cast to a buffer of leases fills it: every element's slice is
       // empty, so it owns nothing (ADR 0116, step 1).
       if (holdsSlices(v.getType()) && v->hasAttr("pia.fill"))
+        innerLengths_[v.getResult()] = emptyLengths();
+      // A cast holds nothing live: its slots start moved out (#1141).
+      else if (&arrays == &arrays_ &&
+               (v->hasAttr("pia.fill") || v->hasAttr("pia.align")))
         innerLengths_[v.getResult()] = emptyLengths();
       out.push_back(bv(0));  // a placeholder: buffers are not terms
       return true;
@@ -6242,6 +6324,11 @@ public:
             post.lengths[formal] = lengths_.lookup(actual);
             if (Value lens = innerLengths_.lookup(actual))
               post.inner[formal] = lens;
+            else if (!holdsSlices(actual.getType()) && testsAnySlot(callee))
+              // Its slot states are fresh, as its contents are, and the
+              // callee's postconditions say what they are: a fresh
+              // lease's slots moved out (#1141).
+              post.inner[formal] = heldOf(actual);
             // Known, so the callee's body is not encoded for it: `result`
             // is the call's array, not what the body built. Buffers are
             // not terms, so the term is a placeholder.
@@ -6470,6 +6557,13 @@ public:
           if (!lens)
             return false;
           flat.push_back(lens);
+        } else if (testsMoved(callee, a.getArgNumber())) {
+          // A buffer whose slots it tests: their states too, so a call
+          // after a slot is moved out of is another application.
+          Value held = args.inner.lookup(a);
+          if (!held)
+            return false;
+          flat.push_back(held);
         }
         continue;
       }
@@ -6505,14 +6599,16 @@ public:
       OpBuilder::InsertionGuard guard(b_);
       b_.setInsertionPointToStart(solverBlock_);
       llvm::SmallVector<Type> domain;
-      for (Type t : callee.getFunctionType().getInputs()) {
+      for (auto [i, t] :
+           llvm::enumerate(callee.getFunctionType().getInputs())) {
         Type sort = sortOf(t);
         if (!sort)
           return false;
         domain.push_back(sort);
         if (mlir::isa<ArrayType, SliceType>(t))
           domain.push_back(bvType());
-        if (holdsSlices(t))
+        if (holdsSlices(t) ||
+            (mlir::isa<ArrayType, SliceType>(t) && testsMoved(callee, i)))
           domain.push_back(mlir::smt::ArrayType::get(ctx_, bvType(), bvType()));
       }
       llvm::SmallVector<Value> funs;
@@ -6740,12 +6836,13 @@ public:
         if (!here || here != m) continue;
       llvm::SmallVector<Type> domain;
       bool ok = true;
-      for (Type t : f.getFunctionType().getInputs()) {
+      for (auto [i, t] : llvm::enumerate(f.getFunctionType().getInputs())) {
         Type sort = sortOf(t);
         if (!sort) ok = false;
         domain.push_back(sort);
         if (mlir::isa<ArrayType, SliceType>(t)) domain.push_back(bvType());
-        if (holdsSlices(t))
+        if (holdsSlices(t) ||
+            (mlir::isa<ArrayType, SliceType>(t) && testsMoved(f, i)))
           domain.push_back(mlir::smt::ArrayType::get(ctx_, bvType(), bvType()));
       }
       llvm::SmallVector<Value> funs;
@@ -7345,13 +7442,25 @@ public:
             if (!lens)
               return Value();
             args.inner[formal] = lens;
+          } else if (testsMoved(callee, i)) {
+            if (Value held = d.oldInner ? d.oldInner->lookup(o.getValue())
+                                        : entryInner_.lookup(o.getValue()))
+              args.inner[formal] = held;
           }
           continue;
         }
         Value root = rootOf(actual);
-        if (holdsSlices(actual.getType())) {
+        // A buffer of slices passes its elements' lengths; one whose slots
+        // the spec function tests, which are full (#1141).
+        bool slots = !holdsSlices(actual.getType()) && testsMoved(callee, i);
+        if (holdsSlices(actual.getType()) || slots) {
           Value lens = d.inner.lookup(root);
           if (!lens) lens = innerLengths_.lookup(root);
+          // The function's own buffer, as it is now: the state is made
+          // when first asked for.
+          if (!lens && slots && !d.oldArrays &&
+              fn_->isAncestor(root.getParentRegion()->getParentOp()))
+            lens = heldOf(root);
           if (!lens) return Value();
           if (actual != root) {
             Value off = d.views.lookup(actual);
@@ -8084,6 +8193,7 @@ public:
   llvm::DenseSet<Value> outFresh_;
   // Per callee, the parameters a `moved` test reads.
   llvm::DenseMap<Operation *, llvm::SmallVector<bool>> movedParams_;
+  llvm::DenseMap<Operation *, bool> anySlot_;
   llvm::DenseMap<Value, std::pair<Value, Value>> parent_;
   llvm::DenseMap<Value, llvm::SmallVector<Value>> children_;
   llvm::DenseMap<Value, Value> views_;  // a slice's offset in its root buffer

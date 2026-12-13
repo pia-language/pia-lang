@@ -1,0 +1,44 @@
+(* A cast of bytes holds nothing live: every element of the view comes out
+   moved out of its slot, at a @linear type, a generic one, and integers
+   alike (#1141). So an allocator that casts its bytes, as
+   Pia.Mem.Heap.typed does, promises its fresh slots are empty, and a
+   container can fill them with elements moved in. At a copied type the
+   slot states are ghost state: `refill<u32>` still needs the slot moved
+   out, which a buffer nobody said anything about does not give.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let tok = type { n : u8 } @linear
+
+let eat (x : moved tok) : unit = match x with | { n } -> ()
+
+let refill (t : type) (xs : inout mutable [t]) (x : moved t) : unit
+  requires len xs > 0 && moved xs.[0]
+  ensures moved xs.[0] = false
+= xs.[0] <- x
+
+let fresh (t : type) (b : inout mutable [u8]) (x : moved t) : unit
+  requires len b = 64
+= let w : mutable [t] = cast b in
+  if len w > 0 then refill w x else ()
+
+let fresh_tok (b : inout mutable [u8]) (x : moved tok) : unit
+  requires len b = 64
+= let w : mutable [tok] = cast b in
+  assert (len w > 0 ==> moved w.[0]);
+  if len w > 0 then refill w x else eat x
+
+let fresh_u32 (b : inout mutable [u8]) : unit
+  requires len b = 64
+= fresh b 7u32
+
+let live_u32 (xs : inout mutable [u32]) : unit
+  requires len xs > 0
+= refill xs 7u32
+
+(*
+// CHECK: fresh_slots_moved.pia:28:3: proved: the assertion holds
+// CHECK: fresh_slots_moved.pia:37:3: failed: the precondition of 'refill<u32>' holds
+// CHECK: fresh_slots_moved.pia:23:21: proved: the precondition of 'refill<u32>' holds
+// CHECK: 1 failed
+*)
