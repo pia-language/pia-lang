@@ -298,21 +298,28 @@ let reparent (r : region) (ht : borrowed Pia.Mem.Cells.cells usize r) (kids : bo
   let x1 : usize = Pia.Mem.BtreeNodes.rk kids c 5 in
   let x2 : usize = Pia.Mem.BtreeNodes.rk kids c 6 in
   let x3 : usize = Pia.Mem.BtreeNodes.rk kids c 7 in
+  let pu : u32 = p in
+  (* d's parent goes in each branch: a write after the if would go through
+     the parent cells it chose (#1352). *)
   (if hc = 1 then (
      Pia.Mem.Cells.put lpar x0 du;
      Pia.Mem.Cells.put lpar x1 du;
      Pia.Mem.Cells.put lpar x2 du;
-     Pia.Mem.Cells.put lpar x3 du)
+     Pia.Mem.Cells.put lpar x3 du;
+     Pia.Mem.Cells.put ipar d pu;
+     Pia.Mem.BtreeGrow.moved4_by kids.v ht.v ipar.v lpar.v c d;
+     Pia.Mem.BtreeGrow.pars_by kids.v (old ipar.v) ipar.v c d;
+     Pia.Mem.BtreeGrow.lpars_by kids.v (old lpar.v) lpar.v c d)
    else (
      Pia.Mem.Cells.put ipar x0 du;
      Pia.Mem.Cells.put ipar x1 du;
      Pia.Mem.Cells.put ipar x2 du;
-     Pia.Mem.Cells.put ipar x3 du));
-  let pu : u32 = p in
-  Pia.Mem.Cells.put ipar d pu;
-  Pia.Mem.BtreeGrow.moved4_by kids.v ht.v ipar.v lpar.v c d;
-  Pia.Mem.BtreeGrow.pars_by kids.v (old ipar.v) ipar.v c d;
-  Pia.Mem.BtreeGrow.lpars_by kids.v (old lpar.v) lpar.v c d
+     Pia.Mem.Cells.put ipar x3 du;
+     Pia.Mem.Cells.put ipar d pu;
+     Pia.Mem.BtreeGrow.moved4_by kids.v ht.v ipar.v lpar.v c d;
+     Pia.Mem.BtreeGrow.pars_by kids.v (old ipar.v) ipar.v c d;
+     Pia.Mem.BtreeGrow.lpars_by kids.v (old lpar.v) lpar.v c d))
+
 
 (* d takes c's height and upper bound, and s for its lower bound; c's
    upper bound becomes s. Only c and d change; d's live flag is the

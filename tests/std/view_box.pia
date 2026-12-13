@@ -28,6 +28,7 @@
 import Pia.Range.Laws
 
 let upto = type { at : usize; hi : usize }
+let spec ok (x : upto) : bool = true
 let spec rest_len (x : upto) : usize = if x.at < x.hi then x.hi - x.at else 0
 let spec rest_at (x : upto) (i : usize) : usize = if i < rest_len x then x.at + i else 0
 let spec left (x : upto) : usize = rest_len x
@@ -40,11 +41,12 @@ let step (x : inout mutable upto) : unit
 = x.at <- x.at + 1
 
 let counted (v : view usize) : usize
+  requires ok v
   ensures result = rest_len v
 = v |> count
 
 let both (xs : [view usize]) : usize
-  requires len xs = 2
+  requires len xs = 2 && ok xs.[0] && ok xs.[1]
   requires rest_len xs.[0] <= 1000 && rest_len xs.[1] <= 1000
   ensures result = rest_len xs.[0] + rest_len xs.[1]
 = counted xs.[0] + counted xs.[1]
@@ -60,6 +62,7 @@ let mixed (lo : usize) (hi : usize) : usize
   both xs
 
 let has_seven (v : view usize) : bool
+  requires ok v
 = let f : mutable = false in
   for x in v do
     if x = 7 then f <- true else ()
@@ -76,20 +79,21 @@ let local_walk (lo : usize) (hi : usize) : bool
   f
 
 let wrong (v : view usize) : usize
+  requires ok v
   ensures result = rest_len v + 1
 = Pia.Range.count_view v
 
 (*
-// CHECK: view_box.pia:43:3: proved: the postcondition holds
-// CHECK: view_box.pia:49:3: proved: the postcondition holds
-// CHECK: view_box.pia:54:3: proved: the postcondition holds
-// CHECK: view_box.pia:64:3: proved: the precondition of 'item(box_view_usize)' holds
-// CHECK: view_box.pia:64:3: proved: the measure decreases
-// CHECK: view_box.pia:73:3: proved: the precondition of 'more(box_view_usize)#2' holds
-// CHECK: view_box.pia:79:3: failed: the postcondition holds
+// CHECK: view_box.pia:45:3: proved: the postcondition holds
+// CHECK: view_box.pia:51:3: proved: the postcondition holds
+// CHECK: view_box.pia:56:3: proved: the postcondition holds
+// CHECK: view_box.pia:67:3: proved: the precondition of 'item(box_view_usize)' holds
+// CHECK: view_box.pia:67:3: proved: the measure decreases
+// CHECK: view_box.pia:76:3: proved: the precondition of 'more(box_view_usize)#2' holds
+// CHECK: view_box.pia:83:3: failed: the postcondition holds
 // CHECK: proved: the law 'more_rest' of Pia.Range.View<box_view_usize, usize> holds
 // CHECK: proved: 'Pia.Range.count_view<box_view_usize, usize>' is an instance of the generic proof of 'Pia.Range.count_view'
-// CHECK: 101 proved, 1 failed, 0 skipped
+// CHECK: 130 proved, 1 failed, 0 skipped
 
 // IR-LABEL: define internal i1 @has_seven(
 // IR: call i1 @"more(box_view_usize)"(

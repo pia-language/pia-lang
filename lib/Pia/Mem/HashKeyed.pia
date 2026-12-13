@@ -230,7 +230,8 @@ let place_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
   ensures valid m
   ensures (match result with
            | Ok -> m.len = old m.len + 1 && len m.keys.slot = old (len m.keys.slot) && m.tags.slot.[q] <> 0 && matches m.keys.slot.[q] w && m.vals.slot.[q] = y
-           | Err _ -> m.len = old m.len && m.keys.slot = old m.keys.slot && m.tags.slot = old m.tags.slot)
+           | Err _ -> m.len = old m.len && m.keys.slot = old m.keys.slot && m.tags.slot = old m.tags.slot
+                      && (forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z))
   ensures (match result with
            | Ok -> forall (z : k). stored m.keys.slot m.tags.slot z = (stored (old m.keys.slot) (old m.tags.slot) z || same m.keys.slot.[q] z)
            | Err _ -> true)
@@ -297,10 +298,17 @@ let insert_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k 
   if m.tags.slot.[p] <> 0 then (found_at m.keys.slot m.tags.slot p w; Ok ({ at = p; found = true }, false))
   else
     (found_none m.keys.slot m.tags.slot w;
-     (* p is already w's empty slot unless the table must grow. *)
-     let got : result usize Pia.Mem.Alloc.oom = if (m.len + 1) * 4 <= m.buckets * 3 then Ok p else room_by m w in
-     let q = got? in
-     place_made m w y q?;
-     found_at m.keys.slot m.tags.slot q w;
-     Ok ({ at = q; found = true }, true))
+     (* p is already w's empty slot unless the table must grow. Each
+        branch places the key itself: after an `if` whose other branch grew
+        the table, the write would go through buffers the `if` chose, which
+        no goal can follow (#1352). *)
+     if (m.len + 1) * 4 <= m.buckets * 3 then
+       (place_made m w y p?;
+        found_at m.keys.slot m.tags.slot p w;
+        Ok ({ at = p; found = true }, true))
+     else
+       (let q = room_by m w? in
+        place_made m w y q?;
+        found_at m.keys.slot m.tags.slot q w;
+        Ok ({ at = q; found = true }, true)))
 
