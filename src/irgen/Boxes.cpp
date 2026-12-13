@@ -1383,24 +1383,25 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     const std::string fq =
         "(f : type where Function f " + entry + " bool) (q : f) ";
     append(src, "let ", theory, "_count ", bx,
-           " : usize\n  ensures result = old (rest_len b)\n"
+           " : usize\n  requires ok b\n  ensures result = old (rest_len b)\n"
            "= let y : mutable = b in\n  let n : mutable usize = 0 in\n"
-           "  while more y\n    invariant n + rest_len y = old (rest_len b)\n"
+           "  while more y\n    invariant ok y\n"
+           "    invariant n + rest_len y = old (rest_len b)\n"
            "    decreases left y\n  do\n    step y;\n    n <- n + 1\n"
            "  done;\n  n\n\n");
     for (const char *what : {"every", "any"}) {
       const bool every = std::string(what) == "every";
-      const std::string acc = every ? "ok" : "found";
+      const std::string acc = every ? "all" : "found";
       const std::string all = every ? "forall" : "exists";
       append(src, "let ", theory, "_", what, " ", fq, bx,
-             " : bool\n  ensures result = (", all,
+             " : bool\n  requires ok b\n  ensures result = (", all,
              " (i in 0 .. old (rest_len b)). q (old (rest_at b i)))\n"
              "= let y : mutable = b in\n  let ",
              acc, " : mutable = ", every ? "true" : "false",
              " in\n  let k : mutable usize = 0 in\n  while ",
-             every ? "ok" : "found = false",
+             every ? "all" : "found = false",
              " && more y\n"
-             "    invariant k <= old (rest_len b) && rest_len y = old "
+             "    invariant ok y && k <= old (rest_len b) && rest_len y = old "
              "(rest_len b) - k\n"
              "    invariant forall (i in 0 .. rest_len y). rest_at y i = old "
              "(rest_at b (i + k))\n    invariant ",

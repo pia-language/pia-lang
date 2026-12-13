@@ -28,6 +28,7 @@ import Pia.Mem.Alloc.Allocators
 
 let pad = type { a : u64; b : u64; c : u64; d : u64 }
 let wide = type { at : usize; hi : usize; p : pad; q : pad; r : pad }
+let spec ok (x : wide) : bool = true
 let spec rest_len (x : wide) : usize = if x.at < x.hi then x.hi - x.at else 0
 let spec rest_at (x : wide) (i : usize) : usize = if i < rest_len x then x.at + i else 0
 let spec left (x : wide) : usize = rest_len x
@@ -40,6 +41,7 @@ let step (x : inout mutable wide) : unit
 = x.at <- x.at + 1
 
 let counted (v : moved view usize) : usize
+  requires ok v
   ensures result = old (rest_len v)
 = v |> count
 
@@ -49,6 +51,7 @@ let boxed (x : wide) : result usize Pia.Mem.Alloc.oom
   Ok (counted b)
 
 let has_seven (v : moved view usize) : bool
+  requires ok v
 = let f : mutable = false in
   for x in v do
     if x = 7 then f <- true else ()
@@ -56,14 +59,15 @@ let has_seven (v : moved view usize) : bool
   f
 
 let wrong (v : moved view usize) : usize
+  requires ok v
   ensures result = old (rest_len v) + 1
 = v |> count
 
 (*
-// CHECK: view_box_spill.pia:43:3: proved: the postcondition holds
-// CHECK: view_box_spill.pia:47:3: proved: the postcondition holds
-// CHECK: view_box_spill.pia:53:3: proved: the measure decreases
-// CHECK: view_box_spill.pia:59:3: failed: the postcondition holds
+// CHECK: view_box_spill.pia:45:3: proved: the postcondition holds
+// CHECK: view_box_spill.pia:49:3: proved: the postcondition holds
+// CHECK: view_box_spill.pia:56:3: proved: the measure decreases
+// CHECK: view_box_spill.pia:63:3: failed: the postcondition holds
 // CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
 
 // The block: taken from the heap's lease by `widen`, laid out in it by
