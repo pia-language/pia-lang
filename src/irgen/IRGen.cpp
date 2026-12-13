@@ -13420,6 +13420,31 @@ class Gen {
         }
         continue;
       }
+      // A monomorphic higher-order function has no code of its own, only
+      // its callers' specialisations (ADR 0044), so it is exported with
+      // its definition too, and proved once in its module (#1411).
+      if (!isGenericSig(type))
+        if (auto h = hofs_.find(r.text); h != hofs_.end()) {
+          bool found = false;
+          for (const sema::FuncSig &f : h->second)
+            if (!found && !f.isGeneric() && sameSignature(r, *f.item)) {
+              found = true;
+              exportedGenerics_.insert(f.name + "#proof");
+            }
+          if (!found)
+            diags_.error(r.loc, unmet + "no function '" + r.text +
+                                    "' with exactly this signature; a "
+                                    "function that takes a function is "
+                                    "exported with its definition, so its "
+                                    "interface entry repeats its parameters "
+                                    "and result");
+          if (std::optional<std::string> name = privateType(type, shown))
+            diags_.error(r.loc, "'" + r.text + "' is exported, but its type "
+                                    "names '" + *name + "', which no "
+                                    "interface of '" + header.text +
+                                    "' lists");
+          continue;
+        }
       // A generic function is exported with its definition, which
       // importers instantiate, so the interface repeats its signature and
       // contract exactly.
@@ -13490,12 +13515,34 @@ class Gen {
         continue;
       }
       // `: borrowed(m) view` is the type the body builds, which an
-      // importer, seeing no body, cannot form (ADR 0105, section 5).
-      if (llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+      // importer, seeing no body, cannot form (ADR 0105, section 5),
+      // unless the entry is `@inline`, which exports the body too.
+      if (!syntax::sigInline(r) &&
+          llvm::any_of(overloads_[r.text], [&](const std::string &s) {
             auto f = sigs_.find(s);
             return f != sigs_.end() && f->second.viewResult;
           })) {
         diags_.error(r.loc, viewResultUnseen(r.text));
+        continue;
+      }
+      // `@inline`: the definition is exported with the interface, and an
+      // importer expands the view it returns from it, so there is no type
+      // to meet and no link symbol (ADR 0105, views as boxes).
+      if (syntax::sigInline(r)) {
+        bool views = llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+          auto f = sigs_.find(s);
+          return f != sigs_.end() && f->second.viewResult;
+        });
+        if (!views)
+          diags_.error(r.loc, unmet + "'" + r.text +
+                                  "' is @inline, which exports a function "
+                                  "returning a view with its definition; "
+                                  "its result is not written "
+                                  "': borrowed(m) view'");
+        else if (!r.kids[2]->kids.empty())
+          diags_.error(r.loc, unmet + "'" + r.text +
+                                  "' is @inline, so its importers see its "
+                                  "definition's contract; write none here");
         continue;
       }
       if (std::optional<std::string> name = privateType(type, shown))

@@ -1012,7 +1012,9 @@ const Node *viewIn(const Node &type) {
 // The `view e` an interface's `let f : (b : bag) -> borrowed(b) view e`
 // returns, or null.
 const Node *sigResultView(const Node &sig) {
-  if (sig.kind != NodeKind::SigVal || sig.kids.empty())
+  // `@inline` exports the definition instead, whose view importers expand.
+  if (sig.kind != NodeKind::SigVal || sig.kids.empty() ||
+      syntax::sigInline(sig))
     return nullptr;
   // Its Annot: Modifiers, the type, a default.
   const Node &annot = *sig.kids[0];
