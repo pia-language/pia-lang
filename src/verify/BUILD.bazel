@@ -55,6 +55,7 @@ cc_library(
         "GoalFile.h",
         "Opaque.h",
         "Solve.h",
+        "Workers.h",
     ],
     copts = PIA_MLIR_COPTS,
     strip_include_prefix = "/src",
