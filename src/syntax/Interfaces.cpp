@@ -475,11 +475,29 @@ bool specItem(const Node &item) {
   return item.kind == N::LetItem && hasWord(item.flags, "spec");
 }
 
+// Whether a sig entry takes a function by value, `(p : u8 -> bool)`: a
+// higher-order function, which has no code of its own, only the
+// specialisations its callers make (ADR 0044), so importers need its
+// definition (#1411). One taken `borrowed` is a reference, with one
+// instance for every argument (ADR 0071).
+bool hofSig(const Node &val) {
+  if (val.kids.empty() || val.kids[0]->kids.size() < 2)
+    return false;
+  for (const Node *cur = val.kids[0]->kids[1].get(); cur->kind == N::ArrowType;
+       cur = cur->kids[1].get()) {
+    const Node &d = *cur->kids[0];
+    if (d.kids.size() > 1 && d.kids[1]->kind == N::ArrowType &&
+        !hasWord(d.kids[0]->text, "borrowed"))
+      return true;
+  }
+  return false;
+}
+
 // Whether a sig entry is exported with its definition: a concept, a spec
-// function or a generic function (ADR 0039).
+// function, or a generic or higher-order function (ADR 0039).
 bool inlinedSig(const Node &k) {
   return k.kind == N::SigVal &&
-         (k.flags == "meta" || k.flags == "spec" || genericSig(k));
+         (k.flags == "meta" || k.flags == "spec" || genericSig(k) || hofSig(k));
 }
 
 // A metaprogram, concepts included, is exported with its definition,
@@ -544,8 +562,22 @@ bool staticItem(const Node &item) {
              std::string::npos;
 }
 
+// Whether an item takes a function by value, as hofSig.
+bool hofItem(const Node &item) {
+  if (item.kind != N::LetItem || item.kids.empty())
+    return false;
+  for (const NodePtr &p : item.kids[0]->kids)
+    if (p->kind == N::Param && !p->kids.empty() &&
+        p->kids[0]->kind == N::Annot && p->kids[0]->kids.size() > 1 &&
+        p->kids[0]->kids[1]->kind == N::ArrowType &&
+        !hasWord(p->kids[0]->kids[0]->text, "borrowed"))
+      return true;
+  return false;
+}
+
 bool inlinedItem(const Node &item) {
-  return genericItem(item) || metaprogramItem(item) || specItem(item);
+  return genericItem(item) || metaprogramItem(item) || specItem(item) ||
+         hofItem(item);
 }
 
 // The names an item uses, as names and as types.

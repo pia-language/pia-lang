@@ -13420,6 +13420,43 @@ class Gen {
         }
         continue;
       }
+      // A monomorphic higher-order function has no code of its own, only
+      // its callers' specialisations (ADR 0044), so it is exported with
+      // its definition too, and proved once in its module (#1411).
+      bool takesFunction = false;
+      for (const Node *a = &type; a->kind == NodeKind::ArrowType;
+           a = a->kids[1].get()) {
+        const Node &d = *a->kids[0];
+        takesFunction =
+            takesFunction ||
+            (d.kids.size() > 1 && d.kids[1]->kind == NodeKind::ArrowType &&
+             !sema::hasModifier(d.kids[0]->text, "borrowed"));
+      }
+      if (takesFunction && !isGenericSig(type))
+        if (auto h = hofs_.find(r.text); h != hofs_.end()) {
+          bool found = false;
+          for (const sema::FuncSig &f : h->second)
+            if (!found && !f.isGeneric() && sameSignature(r, *f.item)) {
+              found = true;
+              exportedGenerics_.insert(f.name + "#proof");
+            }
+          if (!found)
+            diags_.error(r.loc, unmet + "no function '" + r.text +
+                                    "' with exactly this signature; a "
+                                    "function that takes a function is "
+                                    "exported with its definition, so its "
+                                    "interface entry repeats its parameters "
+                                    "and result");
+          if (std::optional<std::string> name = privateType(type, shown))
+            diags_.error(r.loc, "'" + r.text +
+                                    "' is exported, but its type "
+                                    "names '" +
+                                    *name +
+                                    "', which no "
+                                    "interface of '" +
+                                    header.text + "' lists");
+          continue;
+        }
       // A generic function is exported with its definition, which
       // importers instantiate, so the interface repeats its signature and
       // contract exactly.
