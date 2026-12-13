@@ -15,7 +15,7 @@
 // CHECK-DAG: proved: the precondition of 'bit_ceil(u16)' holds
 // CHECK-DAG: proved: the precondition of 'bit_ceil(u32)' holds
 // CHECK-DAG: proved: the precondition of 'bit_ceil({{u64|usize}})' holds
-// CHECK: 164 proved, 0 failed, 0 skipped
+// CHECK: 148 proved, 0 failed, 0 skipped
 *)
 
 (* Six functions at each of four widths, and the endianness.

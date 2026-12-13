@@ -1,0 +1,27 @@
+(* A concept's postcondition that names `result` more than once is about
+   one call of the instance: its check calls the instance once and binds
+   `result` to that call's value (#1394). Here `next` is not a pure
+   function (its loop has no measure), so two calls of it would be two
+   unrelated values, and neither clause would follow.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let meta Next (c : type) : concept = sig
+  let next : (x : c) -> c
+    ensures result > x || result = x
+    ensures forall (i in 0 .. 1). result >= x
+end
+
+let next (x : u8) : u8
+  ensures result >= x
+= let y : mutable u8 = x in
+  while false invariant y = x do y <- y done;
+  y
+
+let use (c : type where Next c) (x : c) : c = next x
+
+let go (x : u8) : u8 = use x
+(*
+// CHECK: concept_result_once.pia:10:5: proved: the postcondition holds
+// CHECK: concept_result_once.pia:11:5: proved: the postcondition holds
+// CHECK: 5 proved, 0 failed, 1 skipped
+*)
