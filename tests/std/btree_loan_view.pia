@@ -73,9 +73,6 @@ import Pia.Mem.BtreeNodeErase.BtreeNodeErases
 import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
 import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
 import Pia.Mem.Never.Nevers
-(* BtreeMap's fold is re-checked in this file's scope (#1383), so the
-   Monoid's names must be in it. *)
-import Pia.Exec.Fork
 import Pia.Mem.BtreeMap.BtreeMaps
 
 let range_view = let (c : type) => type { src : borrowed c; lo : u16; hi : u16 }

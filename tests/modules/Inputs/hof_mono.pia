@@ -1,0 +1,17 @@
+(* Exports `count_if`, a monomorphic function that takes a function by
+   value, so it has no code of its own and is exported with its
+   definition (#1411). tests/modules/hof_monomorphic.pia imports it.
+*)
+module Picks : Ops
+
+interface Ops = sig
+  let count_if : (xs : [u8]) -> (p : u8 -> bool) -> usize ensures result <= len xs
+end
+
+let count_if (xs : [u8]) (p : u8 -> bool) : usize
+  ensures result <= len xs
+= let n : mutable usize = 0 in
+  for i in 0 .. len xs invariant n <= i do
+    if p xs.[i] then n <- n + 1 else ()
+  done;
+  n
