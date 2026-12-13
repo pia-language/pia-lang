@@ -16366,6 +16366,16 @@ class Gen {
     auto idx = genIndexValue(*index.kids[1]);
     if (!idx) return std::nullopt;
     Type ft = rt.getFieldTypes()[*i];
+    // A linear element's slices are what it owns, and a moved-out slot
+    // owns nothing: only a whole element, stored where one was moved out,
+    // fills them, after the old ones were given back (#1415).
+    if ((isLinear(rt) || hasDrop(rt)) && !rt.isSpecField(*i) &&
+        !rt.isLentField(*i) && (mlir::isa<SliceType>(ft) || ownsSlices(ft)))
+      return fail(place,
+                  "'." + place.text + "' holds slices that " + typeName(rt) +
+                      " owns, being @linear or having a 'drop', so it is "
+                      "not written in place: move the element out, change "
+                      "it, and store it back whole");
     // A spec field's new value is specification (ADR 0058).
     bool specValue = rt.isSpecField(*i) && !contract_ && !ghost_;
     if (specValue)
