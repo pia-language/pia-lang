@@ -69,6 +69,12 @@ struct TheoryInfo {
   // Imported theories whose exporter proved a model (ADR 0088): their
   // axioms are not trusted here either.
   std::set<std::string> importModelled;
+  // A theory over types (#1404), `let theory T = let (k : type) => sig ...
+  // end`: each of its spec functions, axioms and lemmas -> T, and T -> its
+  // axioms. Every member is generic in T's parameters, so an instance of
+  // one, `T.f<u32>`, brings T's axioms at the same arguments with it.
+  std::map<std::string, std::string> genericMemberOf;
+  std::map<std::string, std::vector<std::string>> genericAxioms;
 };
 void flattenTheories(syntax::Node &program, syntax::Diagnostics &diags,
                      TheoryInfo *info = nullptr);
