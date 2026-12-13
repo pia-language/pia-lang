@@ -6161,7 +6161,30 @@ public:
       }
       if (auto v = havoc(r.getType())) env_[r] = *v;
     }
-    // A theory's abstract function is uninterpreted.
+    // A theory's abstract function is uninterpreted; a record result is
+    // one function per field (#1393).
+    if (isAbstract(callee) && call.getNumResults() > 1) {
+      llvm::SmallVector<Value> args;
+      for (Value a : call.getOperands()) {
+        if (holdsSlices(a.getType())) {
+          args.push_back(Value());
+        } else if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+          args.push_back(calleeArray(a));
+          args.push_back(lengths_.lookup(a));
+        } else {
+          args.push_back(term(a));
+        }
+      }
+      for (unsigned k = 0; k < call.getNumResults(); ++k) {
+        // A field that is a buffer stays the fresh buffer it is.
+        if (mlir::isa<ArrayType, SliceType>(call.getResult(k).getType()))
+          continue;
+        Value r = env_.lookup(call.getResult(k));
+        Value app = abstractCall(callee, args, k);
+        if (app && r && app.getType() == r.getType())
+          assume(eq(r, app));
+      }
+    }
     if (isAbstract(callee) && call.getNumResults() == 1) {
       llvm::SmallVector<Value> args;
       for (Value a : call.getOperands()) {
@@ -6716,15 +6739,21 @@ public:
   std::map<std::string, Value> unitValues_;
 
   // `f a` for an abstract `f`: the uninterpreted function applied, with
-  // its result type's range, and nothing else.
-  Value abstractCall(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args) {
+  // its result type's range, and nothing else. A record result is
+  // scalarized into one result per field, each its own function of the
+  // arguments, so two calls with the same arguments return the same
+  // record (#1393).
+  Value abstractCall(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args,
+                     unsigned k = 0) {
     auto it = specFuns_.find(callee.getOperation());
-    if (it == specFuns_.end() || callee.getNumResults() != 1) return Value();
+    if (it == specFuns_.end() || k >= callee.getNumResults() ||
+        k >= it->second.size())
+      return Value();
     for (Value a : args)
       if (!a) return Value();
     noteTheoryUse(callee);
-    Type rt = callee.getFunctionType().getResult(0);
-    Value fun = it->second[0];
+    Type rt = callee.getFunctionType().getResult(k);
+    Value fun = it->second[k];
     Value app = args.empty() ? fun
                              : create<mlir::smt::ApplyFuncOp>(
                                    sortOf(rt), fun, mlir::ValueRange(args));
@@ -6736,7 +6765,7 @@ public:
       std::string member = name.substr(theoryOf(callee).size());
       if (auto def = module_.lookupSymbol<mlir::func::FuncOp>(m + member)) {
         Demand none;
-        if (Value v = specCall(def, 0, none))
+        if (Value v = specCall(def, k, none))
           define(eq(app, v));
       }
     }
@@ -7635,7 +7664,10 @@ public:
           args.push_back(demand(a, d));
         }
       }
-      result = abstractCall(calleeOf(call), args);
+      unsigned k = mlir::cast<mlir::OpResult>(v).getResultNumber();
+      if (call.getNumResults() == 1 ||
+          !mlir::isa<ArrayType, SliceType>(v.getType()))
+        result = abstractCall(calleeOf(call), args, k);
       // A slice result is a buffer: its contents and its length, which
       // later reads and `len` find, with a placeholder value (#1368).
       if (Value len = abstractLen(calleeOf(call), args);

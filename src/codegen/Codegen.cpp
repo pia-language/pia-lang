@@ -2416,11 +2416,16 @@ struct AbortLowering : mlir::OpConversionPattern<AbortOp> {
     Location loc = op.getLoc();
     llvm::SmallVector<Value> results;
     for (Type t : op.getResultTypes()) {
-      auto i = mlir::dyn_cast_or_null<mlir::IntegerType>(
-          getTypeConverter()->convertType(t));
-      if (!i) return mlir::failure();
-      results.push_back(make<mlir::arith::ConstantOp>(
-          rw, loc, i, rw.getIntegerAttr(i, 0)));
+      Type c = getTypeConverter()->convertType(t);
+      if (auto i = mlir::dyn_cast_or_null<mlir::IntegerType>(c)) {
+        results.push_back(
+            make<mlir::arith::ConstantOp>(rw, loc, i, rw.getIntegerAttr(i, 0)));
+        continue;
+      }
+      // A record never made: zeros of its layout, before the trap.
+      if (!c || !mlir::LLVM::isCompatibleType(c))
+        return mlir::failure();
+      results.push_back(make<mlir::LLVM::ZeroOp>(rw, loc, c));
     }
     make<mlir::LLVM::Trap>(rw, loc);
     rw.replaceOp(op, results);

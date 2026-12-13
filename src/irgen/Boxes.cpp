@@ -887,7 +887,8 @@ std::string erasedSource(const std::string &cname, const Node &concept,
 // type is expected. `inType` is whether `n` is in a type.
 void rewriteTypes(Node &n, bool inType, const std::set<std::string> &unsized,
                   const std::map<std::string, const Node *> &cs,
-                  std::set<std::string> &used, syntax::Diagnostics &diags,
+                  std::map<std::string, syntax::SourceLoc> &used,
+                  syntax::Diagnostics &diags,
                   const std::set<std::string> &sharedBox) {
   // `S.box_in C a r`, a box over a concept made in a shared allocator.
   if (n.kind == NodeKind::TypeApp && n.kids.size() > 1 &&
@@ -895,7 +896,7 @@ void rewriteTypes(Node &n, bool inType, const std::set<std::string> &unsized,
       sharedBox.count(n.kids[0]->text) &&
       n.kids[1]->kind == NodeKind::TypeName && cs.count(n.kids[1]->text)) {
     std::string c = n.kids[1]->text;
-    used.insert(c);
+    used.emplace(c, n.loc);
     n.kids[0]->text = "box_in_" + mangle(c);
     n.kids.erase(n.kids.begin() + 1);
     for (NodePtr &k : n.kids)
@@ -907,7 +908,7 @@ void rewriteTypes(Node &n, bool inType, const std::set<std::string> &unsized,
       n.kids.size() > 1 && n.kids[1]->kind == NodeKind::TypeName &&
       cs.count(n.kids[1]->text)) {
     std::string c = n.kids[1]->text;
-    used.insert(c);
+    used.emplace(c, n.loc);
     n.kind = NodeKind::TypeName;
     n.text = "box_" + mangle(c);
     n.kids.clear();
@@ -1382,24 +1383,25 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     const std::string fq =
         "(f : type where Function f " + entry + " bool) (q : f) ";
     append(src, "let ", theory, "_count ", bx,
-           " : usize\n  ensures result = old (rest_len b)\n"
+           " : usize\n  requires ok b\n  ensures result = old (rest_len b)\n"
            "= let y : mutable = b in\n  let n : mutable usize = 0 in\n"
-           "  while more y\n    invariant n + rest_len y = old (rest_len b)\n"
+           "  while more y\n    invariant ok y\n"
+           "    invariant n + rest_len y = old (rest_len b)\n"
            "    decreases left y\n  do\n    step y;\n    n <- n + 1\n"
            "  done;\n  n\n\n");
     for (const char *what : {"every", "any"}) {
       const bool every = std::string(what) == "every";
-      const std::string acc = every ? "ok" : "found";
+      const std::string acc = every ? "all" : "found";
       const std::string all = every ? "forall" : "exists";
       append(src, "let ", theory, "_", what, " ", fq, bx,
-             " : bool\n  ensures result = (", all,
+             " : bool\n  requires ok b\n  ensures result = (", all,
              " (i in 0 .. old (rest_len b)). q (old (rest_at b i)))\n"
              "= let y : mutable = b in\n  let ",
              acc, " : mutable = ", every ? "true" : "false",
              " in\n  let k : mutable usize = 0 in\n  while ",
-             every ? "ok" : "found = false",
+             every ? "all" : "found = false",
              " && more y\n"
-             "    invariant k <= old (rest_len b) && rest_len y = old "
+             "    invariant ok y && k <= old (rest_len b) && rest_len y = old "
              "(rest_len b) - k\n"
              "    invariant forall (i in 0 .. rest_len y). rest_at y i = old "
              "(rest_at b (i + k))\n    invariant ",
@@ -1837,7 +1839,8 @@ void expandErasedBoxes(
     const ViewFacts *facts) {
   std::set<std::string> unsized = unsizedTypes(program);
   std::map<std::string, const Node *> cs = concepts(program);
-  std::set<std::string> used;
+  // Each concept boxed, at its first `box C` in the program.
+  std::map<std::string, syntax::SourceLoc> used;
   SharedNames shared = sharedNames(program);
   // Shared's `box_in`, by its full name, which an import's alias stands
   // for here.
@@ -1862,7 +1865,7 @@ void expandErasedBoxes(
   // Once, in the first pass: the second sees the same program.
   if (!widened && !used.empty()) {
     std::set<std::string> boxes;
-    for (const std::string &c : used)
+    for (const auto &[c, at] : used)
       boxes.insert("box_" + mangle(c));
     checkStates(program, boxes, diags);
     if (diags.hasErrors())
@@ -1880,7 +1883,7 @@ void expandErasedBoxes(
     std::set<std::string> shown;
     for (const NodePtr &k : item->kids)
       if (k->kind == NodeKind::SigVal || k->kind == NodeKind::SigType)
-        for (const std::string &u : used)
+        for (const auto &[u, at] : used)
           if (mentionsName(*k, "box_" + mangle(u)))
             shown.insert("box_" + mangle(u));
     for (const NodePtr &k : item->kids)
@@ -1925,7 +1928,7 @@ void expandErasedBoxes(
         if (k->kind != NodeKind::FileAttr)
           program.kids.push_back(std::move(k));
   }
-  for (const std::string &c : used) {
+  for (const auto &[c, at] : used) {
     std::map<std::string, std::string> whyNot;
     std::map<std::string, BoxOp> ops;
     std::set<std::string> directs;
@@ -2030,6 +2033,9 @@ void expandErasedBoxes(
               "': " + w->second + " (ADR 0046, section 4)";
           k->flags += k->flags.empty() ? "box_uncallable" : " box_uncallable";
         }
+      // Its goals and errors are at the first `box C` the program writes,
+      // not at lines of the generated source past the program's end.
+      relocate(*k, at);
       program.kids.push_back(std::move(k));
     }
   }
