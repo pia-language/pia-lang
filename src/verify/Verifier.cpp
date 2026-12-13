@@ -2003,15 +2003,36 @@ public:
     return calleeInner(actual);
   }
 
-  // Whether the callee's contracts or body test `moved` of anything.
-  static bool testsAnySlot(mlir::func::FuncOp callee) {
+  // Whether the callee's contracts or body test `moved` of anything,
+  // themselves or through a spec function they call (a map's `valid`).
+  // Cached: it is asked at every call that returns a buffer.
+  bool testsAnySlot(mlir::func::FuncOp callee) {
+    Operation *key = callee.getOperation();
+    if (auto it = anySlot_.find(key); it != anySlot_.end())
+      return it->second;
+    // Inserted before the walk, so a recursive call sees what is known.
+    anySlot_[key] = false;
     if (callee.isExternal())
       return false;
     bool found = false;
-    callee.walk([&](MovedOp) {
-      found = true;
-      return mlir::WalkResult::interrupt();
+    callee.walk([&](Operation *op) {
+      if (mlir::isa<MovedOp>(op)) {
+        found = true;
+        return mlir::WalkResult::interrupt();
+      }
+      auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+      if (!call)
+        return mlir::WalkResult::advance();
+      auto g = mlir::dyn_cast_or_null<mlir::func::FuncOp>(
+          mlir::SymbolTable::lookupNearestSymbolFrom(call,
+                                                     call.getCalleeAttr()));
+      if (g && g->hasAttr("pia.spec") && testsAnySlot(g)) {
+        found = true;
+        return mlir::WalkResult::interrupt();
+      }
+      return mlir::WalkResult::advance();
     });
+    anySlot_[key] = found;
     return found;
   }
 
@@ -8135,6 +8156,7 @@ public:
   llvm::DenseSet<Value> outFresh_;
   // Per callee, the parameters a `moved` test reads.
   llvm::DenseMap<Operation *, llvm::SmallVector<bool>> movedParams_;
+  llvm::DenseMap<Operation *, bool> anySlot_;
   llvm::DenseMap<Value, std::pair<Value, Value>> parent_;
   llvm::DenseMap<Value, llvm::SmallVector<Value>> children_;
   llvm::DenseMap<Value, Value> views_;  // a slice's offset in its root buffer
