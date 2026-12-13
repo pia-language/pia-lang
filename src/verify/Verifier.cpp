@@ -36,6 +36,7 @@
 #include "verify/Solve.h"
 #include "verify/Strategy.h"
 #include "verify/Triggers.h"
+#include "verify/Workers.h"
 #include "z3++.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -8986,12 +8987,7 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
     for (size_t k; (k = next.fetch_add(1)) < pending.size();)
       encode(pending[k]);
   };
-  std::vector<std::thread> pool;
-  for (unsigned t = 1; t < threads; ++t)
-    pool.emplace_back(worker);
-  worker();
-  for (std::thread &t : pool)
-    t.join();
+  runWorkers(threads, worker);
 }
 
 // Frees the text of a job's queries, which solving does not read: it
@@ -9095,10 +9091,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
                    .count();
     }
   };
-  std::vector<std::thread> pool;
-  for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
-  worker();
-  for (std::thread &t : pool) t.join();
+  runWorkers(threads, worker);
   st.signedVerdicts += signedVerdicts;
   for (const solve::Stats &j : js) {
     st.solved += j.solved;
@@ -9351,12 +9344,7 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
     for (size_t k; (k = next.fetch_add(1)) < probes.size();)
       probe(probes[k], results[k]);
   };
-  std::vector<std::thread> pool;
-  for (unsigned t = 1; t < threads; ++t)
-    pool.emplace_back(worker);
-  worker();
-  for (std::thread &t : pool)
-    t.join();
+  runWorkers(threads, worker);
   llvm::DenseMap<Operation *, llvm::SmallVector<int64_t, 2>> dead;
   for (size_t k = 0; k < probes.size(); ++k) {
     const Result &res = results[k];
@@ -9404,12 +9392,7 @@ void onThreads(mlir::ModuleOp module, const Options &options, size_t n,
     for (size_t k; (k = next.fetch_add(1)) < n;)
       work(k);
   };
-  std::vector<std::thread> pool;
-  for (unsigned t = 1; t < threads; ++t)
-    pool.emplace_back(worker);
-  worker();
-  for (std::thread &t : pool)
-    t.join();
+  runWorkers(threads, worker);
 }
 
 // Solves the access probes (#807, verify/Accesses.h): for each pair of
@@ -9799,12 +9782,8 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
       for (size_t k; (k = next.fetch_add(1)) < work.size();)
         narrow(*work[k], results[k]);
     };
-    std::vector<std::thread> pool;
-    for (unsigned t = 1; t < std::min<size_t>(threads, work.size()); ++t)
-      pool.emplace_back(worker);
-    worker();
-    for (std::thread &t : pool)
-      t.join();
+    runWorkers(static_cast<unsigned>(std::min<size_t>(threads, work.size())),
+               worker);
     std::vector<const Proof *> more;
     for (size_t k = 0; k < work.size(); ++k) {
       Result &res = results[k];
