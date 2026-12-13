@@ -13439,10 +13439,13 @@ class Gen {
                                     "interface entry repeats its parameters "
                                     "and result");
           if (std::optional<std::string> name = privateType(type, shown))
-            diags_.error(r.loc, "'" + r.text + "' is exported, but its type "
-                                    "names '" + *name + "', which no "
-                                    "interface of '" + header.text +
-                                    "' lists");
+            diags_.error(r.loc, "'" + r.text +
+                                    "' is exported, but its type "
+                                    "names '" +
+                                    *name +
+                                    "', which no "
+                                    "interface of '" +
+                                    header.text + "' lists");
           continue;
         }
       // A generic function is exported with its definition, which
@@ -13529,10 +13532,11 @@ class Gen {
       // importer expands the view it returns from it, so there is no type
       // to meet and no link symbol (ADR 0105, views as boxes).
       if (syntax::sigInline(r)) {
-        bool views = llvm::any_of(overloads_[r.text], [&](const std::string &s) {
-          auto f = sigs_.find(s);
-          return f != sigs_.end() && f->second.viewResult;
-        });
+        bool views =
+            llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+              auto f = sigs_.find(s);
+              return f != sigs_.end() && f->second.viewResult;
+            });
         if (!views)
           diags_.error(r.loc, unmet + "'" + r.text +
                                   "' is @inline, which exports a function "
