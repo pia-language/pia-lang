@@ -2186,7 +2186,7 @@ public:
 
   // Registers goal number `counter_`. In the listing walk it records the
   // goal; in a query it asserts the negation at the target and assumes
-  // the goal everywhere before it.
+  // the goal everywhere before it, and nothing after.
   void goal(ObligationKind kind, Operation *op, std::string claim, Value term,
             bool byIntervals,
             std::vector<std::pair<std::string, Value>> witnesses = {},
@@ -2198,6 +2198,11 @@ public:
         assume(assumeAs_ ? assumeAs_ : term);
       return;
     }
+    // Once the target is asked, the query is built: a later goal of the
+    // same op, such as the next operand's, must not be assumed, or a goal
+    // that fails would prove the one asked before it (#1352).
+    if (done_)
+      return;
     int index = counter_++;
     // A probe's `false` is what is asked, never what holds.
     bool probe = probeArm >= 0;
