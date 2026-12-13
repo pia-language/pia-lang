@@ -429,7 +429,9 @@ class Gen {
     // its constraints promise (ADR 0034, "Definition check").
     for (const syntax::NodePtr &item : program.kids)
       if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
-        if (sigs_.at(it->second).isGeneric()) checkDefinition(it->second);
+        if (sigs_.at(it->second).isGeneric() &&
+            mayBeSelected(sigs_.at(it->second)))
+          checkDefinition(it->second);
     for (auto &[req, key, symbol] : genericInterfaceChecks_)
       checkGenericInterface(*req, key, sigs_.at(symbol));
     if (diags_.hasErrors()) return nullptr;
@@ -13890,6 +13892,35 @@ class Gen {
   }
 
   // --- the definition check (ADR 0034) --------------------------------
+
+  // Whether `piac --verify-only` may select a goal of `generic`'s proof or
+  // of one of its instances. An imported generic is proved by its own
+  // module, and its check here only lets its instances be discharged by
+  // that proof; an instance's goals are at its ops, which are where the
+  // generic was written, in its module's file. So the check, which for a
+  // library such as the B+ tree map is most of a partial run (#1423), is
+  // needed only when a selection names another file than this one, or
+  // the generic.
+  bool mayBeSelected(const sema::FuncSig &generic) const {
+    if (options_.verifyOnly.empty() || !generic.item ||
+        fromModule(*generic.item).empty() ||
+        !syntax::sourceOrigin(generic.item->loc.origin))
+      return true;
+    llvm::StringRef here = llvm::sys::path::filename(file_.getValue());
+    llvm::StringRef name(generic.name);
+    for (llvm::StringRef spec : options_.verifyOnly) {
+      bool file = spec.ends_with(".pia") || spec.ends_with(".pia.md");
+      if (file || spec.contains(':')) {
+        llvm::StringRef path = file ? spec : spec.split(':').first;
+        if (llvm::sys::path::filename(path) != here)
+          return true;
+        continue;
+      }
+      if (name.starts_with(spec) || spec.starts_with(name))
+        return true;
+    }
+    return false;
+  }
 
   // Generates the body of `symbol`, a generic, once with each type
   // parameter standing for an unknown type: a record named after it with
