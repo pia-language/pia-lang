@@ -13427,10 +13427,10 @@ class Gen {
       for (const Node *a = &type; a->kind == NodeKind::ArrowType;
            a = a->kids[1].get()) {
         const Node &d = *a->kids[0];
-        takesFunction = takesFunction ||
-                        (d.kids.size() > 1 &&
-                         d.kids[1]->kind == NodeKind::ArrowType &&
-                         !sema::hasModifier(d.kids[0]->text, "borrowed"));
+        takesFunction =
+            takesFunction ||
+            (d.kids.size() > 1 && d.kids[1]->kind == NodeKind::ArrowType &&
+             !sema::hasModifier(d.kids[0]->text, "borrowed"));
       }
       if (takesFunction && !isGenericSig(type))
         if (auto h = hofs_.find(r.text); h != hofs_.end()) {
