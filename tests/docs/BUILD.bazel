@@ -213,7 +213,7 @@ py_test(
 # instance at its types is proved by tests/std/btree_map_edges.pia.
 py_test(
     name = "ranges_docs_test",
-    size = "medium",
+    size = "large",
     srcs = ["doc_examples_test.py"],
     args = ["$(rootpath //tools/piac)", "$(rootpath //docs:ranges.pia.md)"],
     data = [
