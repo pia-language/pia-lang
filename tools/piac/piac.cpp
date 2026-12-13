@@ -115,7 +115,9 @@
 //                                   DIR as a goal file named by its SHA-256
 //                                   instead of solving it (ADR 0115), and
 //                                   the module's manifest, sealed with
-//                                   --signer=ID's key from PIA_BUILDER_KEY
+//                                   --signer=ID's key from PIA_BUILDER_KEY;
+//                                   --as-obj lists the goals --emit=obj
+//                                   would, for a build that compiles it
 //   piac --solve -o DIR GOALS...    decide goal files as pia-solve does,
 //                                   writing a .verdict for each to DIR
 //   piac --solve --show GOALS...    print each goal file's text, unpacked
@@ -245,7 +247,8 @@ int usage() {
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
-         "       piac --emit=goals [--signer=<key id>] -o <dir> <file.pia>, "
+         "       piac --emit=goals [--signer=<key id>] [--as-obj] -o <dir> "
+         "<file.pia>, "
          "with --verify's options\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
@@ -1868,6 +1871,10 @@ int main(int argc, char **argv) {
   // manifest, read from the environment (solve::builderKey).
   std::string signer;
   std::optional<pia::sign::SecretKey> manifestKey;
+  // `--emit=goals --as-obj`: list and encode the goals as `--emit=obj`
+  // with the same flags would, so the build that compiles the module can
+  // read the manifest (ADR 0115).
+  bool asObject = false;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -1995,6 +2002,7 @@ int main(int argc, char **argv) {
       {"--proofs=", text(proofsDir)},
       {"--goals=", text(manifestsDir)},
       {"--signer=", text(signer)},
+      {"--as-obj", act([&] { asObject = true; })},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -2130,6 +2138,8 @@ int main(int argc, char **argv) {
     mode = "--verify";
     verify = true;
   }
+  if (asObject && goalsDir.empty())
+    return usage();
   if (verify && mode.empty()) mode = "--verify";
   if (verify && mode != "--verify" && mode != "--emit=mlir") return usage();
   if (mode.empty() || file.empty()) return usage();
@@ -2595,10 +2605,10 @@ int main(int argc, char **argv) {
       options.checkVacuity = checkVacuity;
       // A build that optimises drops the match arms and error handlers a
       // proof shows cannot run (#685), so it asks which those are.
-      options.probeArms = codegen && cg.optLevel > 0;
+      options.probeArms = (codegen || asObject) && cg.optLevel > 0;
       // A goal that never used the trusted item its function's queries
       // were given keeps its facts (#758): asked only where facts are read.
-      options.narrowTrust = codegen || trustReport;
+      options.narrowTrust = codegen || asObject || trustReport;
       options.leanProofs =
           checkLean(lean, receipts, pia::irgen::isTrustedFile(*tree));
       // Which axioms each proof used is only reported by these, and kept

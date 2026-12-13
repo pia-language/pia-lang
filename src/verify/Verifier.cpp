@@ -10378,8 +10378,7 @@ std::optional<solve::Manifest> trustedManifest(const std::string &name,
                                                const Options &options,
                                                const solve::Options &solving) {
   if (options.manifestsDir.empty() || options.proofsDir.empty() ||
-      options.trustedKeys.empty() || options.compilerHash.empty() ||
-      options.checkVacuity || options.narrowTrust)
+      options.trustedKeys.empty() || options.compilerHash.empty())
     return std::nullopt;
   llvm::SmallString<256> path(options.manifestsDir);
   llvm::sys::path::append(path, name + ".manifest");
@@ -11049,6 +11048,10 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         }
         if (fn->hasAttr(PiaDialect::getSpecAttrName()))
           specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
+        // The vacuity check and trust narrowing build the queries they
+        // ask themselves, for the few goals that rest on a trusted item.
+        if (options.checkVacuity || options.narrowTrust)
+          proofs.push_back({outcomes.size(), fn, i, width, nullptr});
       } else {
         // The goal's queries are encoded later, with the other goals',
         // on --jobs threads (encodePending). Only what needs this walk's
@@ -11152,10 +11155,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       outcomes[i].hint = h.getValue().str();
   }
   if (options.checkVacuity) checkVacuity(module, proofs, outcomes, opOf, options, st);
-  probeArms(module, probes, options, st);
+  // `--emit=goals` writes goals, not code: the build that compiles the
+  // module asks the probes (ADR 0115).
+  if (options.goalsDir.empty())
+    probeArms(module, probes, options, st);
   module->removeAttr(kProbeArms);
   // The same builds ask which accesses never meet (#807).
-  if (options.probeArms)
+  if (options.probeArms && options.goalsDir.empty())
     probeAccesses(module, options, st);
   // Per op: whether every goal it raises holds, and how.
   // The strongest engine an op's goals needed: intervals, then Presburger,

@@ -11,6 +11,7 @@ solve=$3
 cert=$4
 secret=$5        # security/builders/test/test-builder.secret
 file=$6
+compiled=$7      # a file that proves, for --emit=obj
 work=${TEST_TMPDIR:-$(mktemp -d)}
 fail() {
   echo "FAIL: $*"
@@ -104,4 +105,25 @@ done
 # piac trusts only the builders' keys, so it ignores the test key's seals.
 run plain "$plain_piac" "$work/signed"
 [ "$(stat "$work/plain.out" signed)" = 0 ] || fail "piac trusted the test key"
+
+# --emit=goals --as-obj lists the goals as --emit=obj does (probe arms,
+# narrowed trust), so an object build reads its manifest and solves nothing.
+PIA_BUILDER_KEY=$(cat "$secret") "$piac" --emit=goals --as-obj --signer="$id" \
+  --verify-stats -o "$work/obj-goals" "$compiled" >/dev/null 2>&1 ||
+  fail "piac --emit=goals --as-obj failed"
+grep -q '^probe-arms 1$' "$work"/obj-goals/*.manifest &&
+  grep -q '^narrow-trust 1$' "$work"/obj-goals/*.manifest ||
+  fail "the --as-obj manifest does not list goals as --emit=obj does"
+PIA_BUILDER_KEY=$(cat "$secret") "$solve" --signer="$id" -o "$work/obj-signed" \
+  "$work/obj-goals" || fail "signing pia-solve exited $?"
+"$piac" --emit=obj -o "$work/compiled.o" --verify-stats \
+  --goals="$work/obj-goals" --proofs="$work/obj-signed" "$compiled" \
+  >"$work/obj.out" 2>&1 || fail "piac --emit=obj --goals failed"
+[ -s "$work/compiled.o" ] || fail "no object"
+[ "$(stat "$work/obj.out" solved)" = 0 ] ||
+  fail "the object build solved $(stat "$work/obj.out" solved) queries"
+[ "$(stat "$work/obj.out" signed)" -gt 0 ] || fail "no signed proofs taken"
+if "$piac" --as-obj --verify "$file" >/dev/null 2>&1; then
+  fail "--as-obj without --emit=goals was accepted"
+fi
 echo "ok: $proved of $goals goals from signed verdicts"

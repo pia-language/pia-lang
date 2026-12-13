@@ -21,6 +21,7 @@ lit_tests(
 # What //tools/pia-solve:goal_files_test encodes to goal files and decides.
 exports_files(
     [
+        "arena.pia",
         "bits.pia",
         "loops.pia",
         "soft_failure.pia",

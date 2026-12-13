@@ -120,11 +120,13 @@ sh_test(
         "$(rootpath //tools/pia-cert)",
         "$(rootpath //security/builders:test/test-builder.secret)",
         "$(rootpath //tests/verify:loops.pia)",
+        "$(rootpath //tests/verify:arena.pia)",
     ],
     data = [
         ":pia-solve",
         "//security/builders:test/test-builder.pub",
         "//security/builders:test/test-builder.secret",
+        "//tests/verify:arena.pia",
         "//tests/verify:loops.pia",
         "//tools/pia-cert",
         "//tools/piac",
