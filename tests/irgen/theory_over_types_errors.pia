@@ -1,8 +1,8 @@
 (* A theory's parameters are types (#1404), and a theory over types has
    no Lean model yet.
-// RUN: not piac --verify %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
 // RUN: printf 'let theory Bad = let (n : u8) => sig\n  let sort s\nend\n' > %t.pia
-// RUN: not piac --verify %t.pia 2>&1 | FileCheck --check-prefix=PARAM %s
+// RUN: not piac --emit=mlir --no-lint %t.pia 2>&1 | FileCheck --check-prefix=PARAM %s
 *)
 let theory Pair = let (t : type) => sig
   let sort p
