@@ -9730,9 +9730,9 @@ class Gen {
   static std::string viewResultUnseen(const std::string &name) {
     return "'" + name +
            "' returns a view, whose type comes from its body, "
-           "and an importer does not see the body; export a function that "
-           "walks or consumes the view, or one that returns a "
-           "Pia.Range.range_view, instead";
+           "and an importer does not see the body; name its entries' type, "
+           "as in 'view u8', to export it as a box, or export a function "
+           "that walks or consumes the view";
   }
 
   // --- captures (ADR 0044, section 6) ---------------------------------
@@ -20652,7 +20652,12 @@ class Gen {
       return false;
     std::vector<sema::FuncSig *> set = overloadSet(head.text);
     return !set.empty() && llvm::all_of(set, [&](const sema::FuncSig *s) {
-      return s->viewResult || viewKind(s->result) >= 0;
+      if (s->viewResult || viewKind(s->result) >= 0)
+        return true;
+      // A `view e` box, as a function an interface shows returns one.
+      auto rt = mlir::dyn_cast_or_null<RecordType>(s->result);
+      return rt && rt.getName().starts_with("box_view_") &&
+             isConceptBox(rt.getName().str());
     });
   }
 

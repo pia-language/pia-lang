@@ -1331,17 +1331,16 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         t = t->kids[1].get();
       while (t->kind == N::Annot && t->kids.size() > 1)
         t = t->kids[1].get();
-      // `view e` too: within its module it is the view the body builds.
-      if (t->kind == N::TypeApp && t->kids.size() == 2 &&
-          t->kids[0]->kind == N::TypeName)
-        t = t->kids[0].get();
+      // `view e`, naming its entries' type, is exported as a box over
+      // Pia.Range's View at e (ADR 0105, views as boxes), which an
+      // importer can form.
       if (t->kind == N::TypeName && t->text == "view" && t->kids.empty())
         diags.error(k->loc, "'" + k->text +
                                 "' returns a view, whose type comes from its "
                                 "body, and an importer does not see the "
-                                "body; export a function that walks or "
-                                "consumes the view, or one that returns a "
-                                "Pia.Range.range_view, instead");
+                                "body; name its entries' type, as in "
+                                "'view u8', to export it as a box, or export "
+                                "a function that walks or consumes the view");
     }
     // An exported function whose contract may rest on a trusted item is
     // marked `@trusted`, after its type, so an importer optimises from its
