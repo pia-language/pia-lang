@@ -556,13 +556,6 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // piac --emit=lean writes its statement. Nothing of the model is in
     // Pia, so a failed goal has no model to find a counterexample in.
     bool generic = !t.paramNames.empty();
-    if (generic && model->flags == "lean") {
-      diags.error(model->loc, "a theory over types has no Lean model yet "
-                              "(#1404): give it a model in Pia, 'let model " +
-                                  model->text + " : " + t.name +
-                                  " = struct ... end'");
-      continue;
-    }
     if (model->flags == "lean") {
       syntax::SourceLoc at = model->loc;
       auto lemma = syntax::makeNode(NodeKind::LetItem, at, model->text);
