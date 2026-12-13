@@ -429,7 +429,8 @@ class Gen {
     // its constraints promise (ADR 0034, "Definition check").
     for (const syntax::NodePtr &item : program.kids)
       if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
-        if (sigs_.at(it->second).isGeneric()) checkDefinition(it->second);
+        if (sigs_.at(it->second).isGeneric() && !isTheoryFact(*item))
+          checkDefinition(it->second);
     for (auto &[req, key, symbol] : genericInterfaceChecks_)
       checkGenericInterface(*req, key, sigs_.at(symbol));
     if (diags_.hasErrors()) return nullptr;
@@ -2453,7 +2454,18 @@ class Gen {
       // An imported theory's are `M.T.x` (ADR 0088), so the theory is
       // everything before the member's name.
       std::string theory = llvm::StringRef(sig.name).rsplit('.').first.str();
-      fn->setAttr("pia.theory", b_.getStringAttr(theory));
+      // An instance of a theory over types' member, `T.f<u32>` (#1404),
+      // belongs to T's instance `T<u32>`, beside its axioms at u32.
+      std::string args;
+      if (auto g = theoryInfo_.genericMemberOf.find(genericNameOf(sig));
+          g != theoryInfo_.genericMemberOf.end()) {
+        theory = g->second;
+        args = sig.name.substr(genericNameOf(sig).size());
+        // Its axioms hold at every argument, so a generic's proof over
+        // stand-ins may use them, not only its concepts' theories.
+        fn->setAttr("pia.theory_over_types", b_.getUnitAttr());
+      }
+      fn->setAttr("pia.theory", b_.getStringAttr(theory + args));
       if (auto m = theoryInfo_.modelled.find(theory);
           m != theoryInfo_.modelled.end())
         fn->setAttr("pia.modelled", b_.getStringAttr(m->second));
@@ -2470,7 +2482,7 @@ class Gen {
     }
     // A model's items, and the lemmas that check it, see its definitions;
     // nothing else does (sealing).
-    if (auto m = theoryInfo_.modelOf.find(sig.name);
+    if (auto m = theoryInfo_.modelOf.find(itemNameOf(sig));
         m != theoryInfo_.modelOf.end())
       fn->setAttr("pia.model", b_.getStringAttr(m->second));
     // An `@target(m)` function's proofs see m's values (ADR 0049).
@@ -2480,7 +2492,7 @@ class Gen {
     if (auto w = theoryInfo_.witnesses.find(sig.name);
         w != theoryInfo_.witnesses.end())
       fn->setAttr("pia.witness_of", b_.getStringAttr(w->second));
-    if (auto o = theoryInfo_.obligations.find(sig.name);
+    if (auto o = theoryInfo_.obligations.find(itemNameOf(sig));
         o != theoryInfo_.obligations.end())
       fn->setAttr("pia.obligation",
                   b_.getStringAttr("the model '" + o->second.first +
@@ -2489,13 +2501,13 @@ class Gen {
     // The model check's proof that a sort's type has a value (ADR 0102,
     // section 1): a witness's postcondition, or, with no witness, a lemma
     // whose hypotheses the verifier shows satisfiable (`pia.carrier`).
-    if (auto c = theoryInfo_.carriers.find(sig.name);
+    if (auto c = theoryInfo_.carriers.find(itemNameOf(sig));
         c != theoryInfo_.carriers.end()) {
       fn->setAttr("pia.obligation",
                   b_.getStringAttr("the model '" + c->second.first +
                                    "' gives the sort '" + c->second.second +
                                    "' a type with a value"));
-      if (!theoryInfo_.named.count(sig.name))
+      if (!theoryInfo_.named.count(itemNameOf(sig)))
         fn->setAttr("pia.carrier", b_.getUnitAttr());
       else
         fn->setAttr("pia.case_failure",
@@ -14334,7 +14346,8 @@ class Gen {
           !f->hasAttr(PiaDialect::getAxiomAttrName()))
         f->setAttr("pia.generic_imported", b_.getUnitAttr());
       // An axiom belongs to its concept's theory, named in full.
-      if (f->hasAttr(PiaDialect::getAxiomAttrName())) {
+      if (f->hasAttr(PiaDialect::getAxiomAttrName()) &&
+          !f->hasAttr("pia.theory_over_types")) {
         llvm::StringRef n = f.getSymName();
         // `Pia.Core.Order.Ord<t>.less.contract`, `...Ord<t>.irreflexive.law`.
         llvm::StringRef theory = n.rsplit('.').first.rsplit('.').first;
@@ -15040,6 +15053,30 @@ class Gen {
     return out;
   }
 
+  // A theory's abstract function or axiom, which has nothing to prove: a
+  // theory over types' (#1404) is generic, but needs no definition check.
+  static bool isTheoryFact(const Node &item) {
+    return hasFlag(item, "theory") &&
+           (hasFlag(item, "abstract") || hasFlag(item, "axiom"));
+  }
+
+  // The generic an instance `f<u32>` was made from, `f`; a function that
+  // is no instance is its own.
+  static std::string genericNameOf(const sema::FuncSig &sig) {
+    if (sig.typeArgs.empty())
+      return sig.name;
+    return sig.name.substr(0, sig.name.find('<'));
+  }
+
+  // The item `sig` was made from: an instance's generic, or the generic a
+  // definition check proves (`definition of f`).
+  static std::string itemNameOf(const sema::FuncSig &sig) {
+    std::string name = genericNameOf(sig);
+    llvm::StringRef rest(name);
+    rest.consume_front("definition of ");
+    return rest.str();
+  }
+
   // The instance of a generic function for `bound`, made and queued on
   // first use. Null after an error.
   sema::FuncSig *genericInstance(const sema::FuncSig &generic,
@@ -15089,6 +15126,18 @@ class Gen {
       }
       it = sigs_.emplace(key, std::move(inst)).first;
       pendingInstances_.push_back(key);
+      // A member of a theory over types (#1404) brings its theory's axioms
+      // at the same arguments, so the verifier has them wherever the
+      // member is used, at an instance or at a generic's stand-ins.
+      if (auto g = theoryInfo_.genericMemberOf.find(generic.name);
+          g != theoryInfo_.genericMemberOf.end())
+        if (auto a = theoryInfo_.genericAxioms.find(g->second);
+            a != theoryInfo_.genericAxioms.end())
+          for (const std::string &axiom : a->second)
+            if (auto s = sigs_.find(axiom); s != sigs_.end())
+              if (!genericInstance(s->second, bound))
+                return nullptr;
+      it = sigs_.find(key);
     }
     return &it->second;
   }

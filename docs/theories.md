@@ -896,6 +896,40 @@ let lemma at_most (l : [u8]) (k : int{0..320}) (b : int{1..15}) : unit
 
 `count_step` takes `k1` beside `k`, rather than `k + 1`, because a trigger cannot hold arithmetic, and both are `int{0..320}`, the type the callers pass, since a conversion in the call would hide the term from the trigger. A buffer of buffers cannot be an axiom's parameter: the solver would need each element's length too. A query whose axioms quantify over buffers runs without Z3's model-based quantifier instantiation, which searches arrays for a long time before giving up, so a false goal fails at once, as "the solver gave up", with no counterexample ([theory_buffers.pia](../tests/verify/theory_buffers.pia)).
 
+## Theories over types
+
+A theory can take types, `let theory S = let (t : type) => sig ... end`, the way a generic type does (#1404). Every sort of `S` is then a generic type, `S.set t`, and every spec function, axiom and lemma takes `t` first. Inside the theory its members are written plainly, `set` and `mem s x`, and mean `S.set t` and `S.mem<t> s x`. A client generic in `t` is proved once, over a stand-in for `t`, from the axioms at that stand-in, and its instances are discharged by that proof; a client at `u16` proves from the axioms at `u16`. A constant names its instance, `S.empty<u16>`.
+
+```ocaml
+let theory S = let (t : type) => sig
+  let sort set
+  let spec mem : (s : set) -> (x : t) -> bool
+  let spec ins : (s : set) -> (x : t) -> set
+  let axiom ins_mem (s : set) (x : t) ensures mem (ins s x) x
+  let axiom ins_keeps (s : set) (x : t) (y : t)
+    requires mem s y
+    ensures mem (ins s x) y
+end
+
+let model flag : S = struct
+  let sort set = bool
+  let spec mem (s : set) (x : t) : bool = s
+  let spec ins (s : set) (x : t) : set = true
+end
+
+let lemma keeps_both (t : type) (s : S.set t) (x : t) (y : t) : unit
+  ensures S.mem (S.ins (S.ins s x) y) x && S.mem (S.ins (S.ins s x) y) y
+= ()
+
+let bag = let (t : type) => type { spec abs : S.set t; n : u32 }
+
+let put (t : type) (b : bag t) (x : t) : bag t
+  ensures S.mem result.abs x
+= { abs = S.ins b.abs x; n = b.n }
+```
+
+The model is generic in the same parameters, so the model check is proved once for every `t`. A parameter may carry a concept, `(k : type where Eq k)`, which every member then requires. A record can hold a sort of its own type parameter as a spec-only field, as `bag` does, which is how a container states its contents through a theory. An interface exports a theory over types like any other, `let theory S`, and its artifact keeps the parameters ([tests/modules/theory_over_types.pia](../tests/modules/theory_over_types.pia)). Not yet: a Lean model of a theory over types, and the model copies that find a counterexample to a false goal, so a false goal that needs one runs to the solver's timeout rather than failing at once ([theory_over_types.pia](../tests/verify/theory_over_types.pia), [theory_over_types_errors.pia](../tests/verify/theory_over_types_errors.pia)).
+
 ## Theories across modules
 
 A library exports a theory by listing it in an interface, `let theory T` ([ADR 0088](adr/0088-theories-cross-module-boundaries.md)). The interface artifact carries the theory's declaration, its sorts, abstract functions and axioms, but not its model, which stays sealed in the library. The declaration is part of the interface's hash, so a changed axiom makes importers prove again. `piac --emit=interface` records the theory's status beside it: `@modelled` when the module has a model that proves every axiom, or `@trusted` when it has none.

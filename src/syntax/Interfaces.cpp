@@ -2069,12 +2069,18 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         copy->text = qualified;
         copy->flags = std::string("imported ") +
                       (modelled ? "proved" : "trusted") +
-                      (trusting ? " trusting" : "");
+                      (trusting ? " trusting" : "") +
+                      (hasWord(def.flags, "generic") ? " generic" : "");
         // Its own members are qualified by the theory itself, when it is
-        // flattened; the module's types and spec functions, here.
+        // flattened; the module's types and spec functions, here. So are
+        // the parameters of a theory over types (#1404).
         std::set<std::string> own;
-        for (const NodePtr &m : def.kids)
+        for (const NodePtr &m : def.kids) {
           own.insert(m->text);
+          if (m->kind == N::Params)
+            for (const NodePtr &p : m->kids)
+              own.insert(p->text);
+        }
         std::set<std::string> outer;
         for (const std::string &x : typesAndConcepts)
           if (!own.count(x))

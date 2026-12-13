@@ -1546,8 +1546,13 @@ mlir::Type TypeResolver::instantiate(const std::string &name,
   values_ = std::move(values);
   syntax::SourceLoc savedAt = formedAt_;
   formedAt_ = at;
+  // A sort of a theory over types (#1404), `let T.s = let (k : type) =>
+  // type #sort`: one uninterpreted sort per list of arguments.
+  const Node &body = *g->value->kids[0];
+  bool sort = body.kind == NodeKind::TypeName && body.text == "#sort";
   mlir::Type t =
-      buildType(key, *g->value, *this, diags_, /*instance=*/true, rec);
+      sort ? SortType::get(context(), key)
+           : buildType(key, *g->value, *this, diags_, /*instance=*/true, rec);
   formedAt_ = savedAt;
   values_ = std::move(savedValues);
   typeScopes_.swap(saved);
@@ -1561,7 +1566,7 @@ mlir::Type TypeResolver::instantiate(const std::string &name,
   }
   instances_[key] = t;
   // An alias such as `let id = let (t : type) => type t` makes no new type.
-  if (auto r = mlir::dyn_cast<RecordType>(t); r && r.getName() == key)
+  if (auto r = mlir::dyn_cast<RecordType>(t); (r && r.getName() == key) || sort)
     instanceOf_.try_emplace(
         t, Instance{name, std::vector<mlir::Type>(args.begin(), args.end())});
   if (g->value->kids.size() > 3 && onTypeTheory_)
