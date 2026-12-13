@@ -1,0 +1,17 @@
+(* A @linear element's slices are what it owns, and a slot moved out of
+   owns nothing: a field holding slices is written only by storing the
+   whole element where one was moved out, never in place (#1415). Other
+   fields are written in place.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let al = type { b : [u8]; n : u32 } @linear
+
+let count (s : inout mutable [al]) (j : usize) : unit
+  requires j < len s
+= s.[j].n <- 3
+
+(* CHECK: linear_slice_field_errors.pia:[[@LINE+4]]:3: error: '.b' holds slices that al owns, being @linear or having a 'drop', so it is not written in place: move the element out, change it, and store it back whole
+*)
+let poke (s : inout mutable [al]) (j : usize) (w : [u8]) : unit
+  requires j < len s
+= s.[j].b <- w

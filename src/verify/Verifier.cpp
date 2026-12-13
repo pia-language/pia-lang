@@ -2339,6 +2339,35 @@ public:
            (store->hasAttr("pia.moved_out") || store->hasAttr("pia.fills"));
   }
 
+  // The state, before this fill, of the slot a slice store of a whole
+  // element fills, as the element's first store keeps it: the store of
+  // the same element into the same slot, next to it in the block.
+  Value slotBeforeFill(StoreOp slice, Value at) {
+    auto sibling = [&](Operation &o) {
+      auto s = mlir::dyn_cast<StoreOp>(&o);
+      return s && s != slice && movesOwner(s) && !boundsShared(s) &&
+                     s->hasAttr("pia.fills") &&
+                     s.getIndex() == slice.getIndex() &&
+                     s->getLoc() == slice->getLoc()
+                 ? s
+                 : StoreOp();
+    };
+    for (Operation *o = slice->getPrevNode(); o; o = o->getPrevNode()) {
+      if (StoreOp s = sibling(*o))
+        return heldBeforeFill_.lookup(s.getOperation());
+      if (!mlir::isa<StoreOp>(o) || o->getLoc() != slice->getLoc())
+        break;
+    }
+    for (Operation *o = slice->getNextNode(); o; o = o->getNextNode()) {
+      if (StoreOp s = sibling(*o))
+        return create<mlir::smt::ArraySelectOp>(heldOf(rootOf(s.getBuffer())),
+                                                at);
+      if (!mlir::isa<StoreOp>(o) || o->getLoc() != slice->getLoc())
+        break;
+    }
+    return Value();
+  }
+
   // A bounds goal, or only its assumption on an op whose bound is shared.
   void boundsGoal(Operation *op, std::string claim, Value term,
                   bool byIntervals,
@@ -2901,7 +2930,10 @@ public:
       else if (arrays_.count(root)) havocArray(root);
       // A buffer of slices copies its elements' lengths with their
       // contents (ADR 0048), or, if they are not known, has any.
-      if (Value inner = innerLengths_.lookup(root)) {
+      if (src && !holdsSlices(copy.getDst().getType())) {
+        // Elements that own no slices bring their slots' states (#1141).
+        innerLengths_[root] = heldOf(rootOf(copy.getSrc()));
+      } else if (Value inner = innerLengths_.lookup(root)) {
         Value from = innerLengths_.lookup(rootOf(copy.getSrc()));
         innerLengths_[root] =
             src && from ? from : declare(inner.getType(), "", false);
@@ -2930,6 +2962,8 @@ public:
         Value held = heldOf(root);
         Value cell = create<mlir::smt::ArraySelectOp>(held, at);
         bool fills = store->hasAttr("pia.fills");
+        if (fills)
+          heldBeforeFill_[op] = cell;
         goal(ObligationKind::emptyslot, op,
              fills ? "the slot it fills was moved out of"
                    : "the element is in its slot",
@@ -2954,10 +2988,20 @@ public:
         Value inner = innerLengths_.lookup(root);
         // A box stored into a buffer goes where no box is: the element
         // written over must own nothing (ADR 0048, section 6).
-        if (inner && store->hasAttr("pia.fills"))
+        if (inner && store->hasAttr("pia.fills")) {
+          // A slot that was moved out of owns nothing: moving an element
+          // out empties its slices, and only a whole element, which
+          // must go where one was moved out, fills them again. So where
+          // the element's first store keeps its slot's state, that state
+          // says this slice is empty (#1141).
+          if (Value before = slotBeforeFill(store, at))
+            assume(implies(
+                eq(before, bv(0)),
+                eq(create<mlir::smt::ArraySelectOp>(inner, at), bv(0))));
           goal(ObligationKind::emptyslot, op,
                "the element written over owns nothing",
                eq(create<mlir::smt::ArraySelectOp>(inner, at), bv(0)), false);
+        }
         if (sv && slen && inner) {
           setArray(root, create<mlir::smt::ArrayStoreOp>(arr.getType(), arr, at, sv));
           innerLengths_[root] = create<mlir::smt::ArrayStoreOp>(
@@ -5192,11 +5236,20 @@ public:
 
   // The tracked buffers that the ops inside `loop` store to or pass to a
   // call that may write them.
-  llvm::SmallVector<Value> writtenBuffers(Operation *loop) {
+  // The buffers a loop writes. With `heldOnly`, a buffer whose only
+  // stores move linear elements out of their slots goes there instead:
+  // such a store is of the value read, so only its slots' states change.
+  llvm::SmallVector<Value>
+  writtenBuffers(Operation *loop, llvm::DenseSet<Value> *heldOnly = nullptr) {
     llvm::SetVector<Value> out;
+    llvm::SetVector<Value> movedOut;
     loop->walk([&](Operation *op) {
-      if (auto st = mlir::dyn_cast<StoreOp>(op))
-        out.insert(rootOf(st.getBuffer()));
+      if (auto st = mlir::dyn_cast<StoreOp>(op)) {
+        if (heldOnly && movesOwner(st) && st->hasAttr("pia.moved_out"))
+          movedOut.insert(rootOf(st.getBuffer()));
+        else
+          out.insert(rootOf(st.getBuffer()));
+      }
       if (auto cp = mlir::dyn_cast<CopyOp>(op))
         out.insert(rootOf(cp.getDst()));
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
@@ -5221,11 +5274,20 @@ public:
     llvm::SmallVector<Value> tracked;
     for (Value b : out)
       if (arrays_.count(b)) tracked.push_back(b);
+    for (Value b : movedOut)
+      if (!out.contains(b) && arrays_.count(b))
+        heldOnly->insert(b);
     return tracked;
   }
 
-  void havocBuffers(llvm::ArrayRef<Value> buffers) {
+  void havocBuffers(llvm::ArrayRef<Value> buffers,
+                    const llvm::DenseSet<Value> &heldOnly = {}) {
     for (Value b : buffers) havocArray(b);
+    // Their contents stay; which slots are full is any.
+    for (Value b : heldOnly) {
+      Value held = heldOf(b);
+      innerLengths_[b] = declare(held.getType(), "", false);
+    }
   }
 
   // A predicate that cannot be encoded is an unknown bool, so a goal on it
@@ -5503,6 +5565,10 @@ public:
           // of it is the same term on entry as before the loop (#965).
           if (Value l = innerLengths_.lookup(src))
             d.inner[arg] = l;
+          else if (!holdsSlices(arg.getType()) && arrays_.count(src))
+            // Its slots' states, so an invariant that tests them speaks
+            // of the value carried, after the loop too (#1141).
+            d.inner[arg] = heldOf(src);
           continue;
         }
         if (v)
@@ -5532,7 +5598,8 @@ public:
     // the loop (ADR 0060): no other iteration writes them.
     if (forOp->hasAttr("pia.spread"))
       spreadBefore_ = beforeArrays;
-    auto written = writtenBuffers(forOp);
+    llvm::DenseSet<Value> heldOnly;
+    auto written = writtenBuffers(forOp, &heldOnly);
     Value i = declare(bvType(), "", false);
     Value iteration = andOf(declare(boolType(), "", false),
                             andOf(cmp(P::sle, lb, i), cmp(P::slt, i, ub)));
@@ -5548,7 +5615,7 @@ public:
     for (Value arg : forOp.getRegionIterArgs())
       if (isBuffer(arg))
         freshBuffer(arg);
-    havocBuffers(written);
+    havocBuffers(written, heldOnly);
     // Recognize unit-step additive float reductions under `@fp(reassoc)`
     // (ADR 0038, step 4): an f32/f64 iter_arg initialized to 0.0 whose only
     // runtime use in the body is `s + term` (or `s - term`) yielded back.
@@ -5638,7 +5705,7 @@ public:
     // After the loop: `i` has passed `ub` by less than one step, or the
     // loop never ran.
     arrays_ = beforeArrays;
-    havocBuffers(written);
+    havocBuffers(written, heldOnly);
     if (forOp->hasAttr("pia.spread"))
       keepUnowned(body, lb, ub, beforeArrays);
     llvm::SmallVector<Value> results;
@@ -5725,6 +5792,10 @@ public:
             d.lengths[arg] = l;
           if (Value l = innerLengths_.lookup(src))
             d.inner[arg] = l;
+          else if (!holdsSlices(arg.getType()) && arrays_.count(src))
+            // Its slots' states, so an invariant that tests them speaks
+            // of the value carried, after the loop too (#1141).
+            d.inner[arg] = heldOf(src);
           continue;
         }
         if (v)
@@ -5744,6 +5815,8 @@ public:
         lengths_[to] = l;
       if (Value l = innerLengths_.lookup(from))
         innerLengths_[to] = l;
+      else if (!holdsSlices(to.getType()) && arrays_.count(from))
+        innerLengths_[to] = heldOf(from);
     };
 
     for (auto inv : invariants) {
@@ -5760,7 +5833,8 @@ public:
     // One arbitrary iteration: the condition from any state where the
     // invariant holds, then the body when the condition is true.
     auto beforeArrays = arrays_;
-    auto written = writtenBuffers(w);
+    llvm::DenseSet<Value> heldOnly;
+    auto written = writtenBuffers(w, &heldOnly);
     pc_.push_back(declare(boolType(), "", false));
     ++statementGuards_;
     for (Value arg : before.getArguments())
@@ -5768,7 +5842,7 @@ public:
     for (Value arg : before.getArguments())
       if (isBuffer(arg))
         freshBuffer(arg);
-    havocBuffers(written);
+    havocBuffers(written, heldOnly);
     llvm::SmallVector<Value> passed;
     bool ok = walkBlock(before, &passed);
     if (ok) {
@@ -5823,7 +5897,7 @@ public:
     // After the loop: the invariant holds and the condition is false, for
     // some final state.
     arrays_ = beforeArrays;
-    havocBuffers(written);
+    havocBuffers(written, heldOnly);
     llvm::SmallVector<Value> finals;
     for (Value arg : before.getArguments()) {
       if (isBuffer(arg))
@@ -8194,6 +8268,9 @@ public:
   // Per callee, the parameters a `moved` test reads.
   llvm::DenseMap<Operation *, llvm::SmallVector<bool>> movedParams_;
   llvm::DenseMap<Operation *, bool> anySlot_;
+  // The slot's state just before a whole element's first store filled
+  // it, for the same element's slice stores (#1141).
+  llvm::DenseMap<Operation *, Value> heldBeforeFill_;
   llvm::DenseMap<Value, std::pair<Value, Value>> parent_;
   llvm::DenseMap<Value, llvm::SmallVector<Value>> children_;
   llvm::DenseMap<Value, Value> views_;  // a slice's offset in its root buffer
@@ -10049,14 +10126,39 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   // own nothing where it is stored, by their lengths, which a stand-in
   // has none of: an instance with more such stores than its proof is
   // proved on its own; one the proof already had, as a box, it proved.
-  auto slotMoves = [](mlir::func::FuncOp f, bool slices) {
+  // A slice store of a whole element whose first store keeps the slot's
+  // state is proved to own nothing from that state (#1141), which the
+  // proof's stand-in checked: only the others count.
+  auto keptBySibling = [](StoreOp slice) {
+    auto sibling = [&](Operation *o) {
+      auto s = mlir::dyn_cast<StoreOp>(o);
+      return s && !mlir::isa<SliceType>(s.getValue().getType()) &&
+             s->hasAttr("pia.fills") &&
+             !s->hasAttr(PiaDialect::getBoundsSharedAttrName()) &&
+             s.getIndex() == slice.getIndex() && s->getLoc() == slice->getLoc();
+    };
+    for (Operation *o = slice->getPrevNode();
+         o && mlir::isa<StoreOp>(o) && o->getLoc() == slice->getLoc();
+         o = o->getPrevNode())
+      if (sibling(o))
+        return true;
+    for (Operation *o = slice->getNextNode();
+         o && mlir::isa<StoreOp>(o) && o->getLoc() == slice->getLoc();
+         o = o->getNextNode())
+      if (sibling(o))
+        return true;
+    return false;
+  };
+  auto slotMoves = [&](mlir::func::FuncOp f, bool slices) {
     unsigned n = 0;
     f.walk([&](StoreOp s) {
+      // Only an element's first store keeps its slot's state, and has
+      // the goal; its other fields' stores share it.
       if (!mlir::isa<SliceType>(s.getValue().getType()))
-        n +=
-            !slices && (s->hasAttr("pia.moved_out") || s->hasAttr("pia.fills"));
+        n += !slices && !s->hasAttr(PiaDialect::getBoundsSharedAttrName()) &&
+             (s->hasAttr("pia.moved_out") || s->hasAttr("pia.fills"));
       else
-        n += slices && s->hasAttr("pia.fills");
+        n += slices && s->hasAttr("pia.fills") && !keptBySibling(s);
     });
     return n;
   };
