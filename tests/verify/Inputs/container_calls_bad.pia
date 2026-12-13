@@ -1,0 +1,5 @@
+(* container_calls.pia's error: Toy.Stack defines the stack but exports
+   no `peek`, so the call names nothing. *)
+import Toy.Stack.Stacks
+
+let top (s : Toy.Stack.stack) : u8 = peek s

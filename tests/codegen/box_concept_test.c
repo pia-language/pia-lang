@@ -5,7 +5,8 @@
 // the boxed type's descriptor, words 1 and 2 the lease (0 for a box made
 // by widen, which has none), and the object starts at word 3 in its C
 // layout: square's side is its low byte, and rect's w and h its two low
-// bytes. A slice of boxes is a buffer of lines, one box per line. `peek` and `side_of` take a square out of a box, and find that a
+// bytes. A slice of boxes is a buffer of lines, one box per line, and so
+// is a local array of them (`local_pair`). `peek` and `side_of` take a square out of a box, and find that a
 // rectangle's box holds no square. `kind` asks which type a box holds.
 
 #include <stdint.h>
@@ -26,6 +27,8 @@ uint8_t peek(line *xs, uint64_t xs_len, uint64_t i, uint8_t *s_side,
              uint64_t s_len);
 uint8_t side_of(line *xs, uint64_t xs_len, uint64_t i);
 uint8_t kind(line *xs, uint64_t xs_len, uint64_t i);
+uint32_t local_pair(uint8_t *sq_side, uint64_t sq_len, uint8_t *rc_w,
+                    uint64_t rc_len, uint8_t *rc_h);
 
 int main(void) {
   uint8_t sq_side[1] = {0};
@@ -71,6 +74,14 @@ int main(void) {
   if (kind(w, 2, 0) != 1 ||
       kind(w, 2, 1) != 2) {
     fprintf(stderr, "kind: expected 1 and 2\n");
+    ++failures;
+  }
+  // The same two boxes in a local array, `[box Shape; 2]`, on the stack
+  // (#1372).
+  sq_side[0] = rc_w[0] = rc_h[0] = 0;
+  sum = local_pair(sq_side, 1, rc_w, 1, rc_h);
+  if (sum != 19) {
+    fprintf(stderr, "local_pair: expected 19, got %u\n", sum);
     ++failures;
   }
   return failures ? 1 : 0;

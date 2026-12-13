@@ -1,0 +1,113 @@
+(* `view e` (ADR 0105, views as boxes): a box over Pia.Range's `View v e`
+   at the entry type e, so a view of any type that meets View travels as
+   one value, `widen v`, and is walked and counted through the box with
+   contracts from View's laws alone. `upto`, the numbers from `at` up to
+   `hi`, meets View here, and `take_view upto` meets it by Pia.Range's
+   adaptor law. A box is one cache line: the descriptor's address, then
+   the view's state inline. A view owns nothing, so it has no drop and no
+   allocator, and it is always full.
+
+   - `counted` takes any view of usize and counts it, `count_view`
+     proved once over View: its result is `rest_len v`, the box's model,
+     which `widen` makes the value's.
+   - `both` counts a slice of two views; `mixed` fills it with an `upto`
+     and a `take_view upto`, two types, and knows each count exactly.
+   - `has_seven` walks a box with `for`: a `while` through the box that
+     calls `more`, `item` and `step`, measured by `left`.
+   - `local_walk` boxes a view and walks it where it sees the `widen`:
+     the walk's invariant keeps the type the box holds, so the verifier
+     proves it and each call is to that type's entry by name, `#2`, with
+     no indirect call; `has_seven`'s calls go through the descriptor.
+     Inputs/view_box_run.pia compiles them (and runs, as
+     `view_box_run_test`).
+   - `wrong` claims one more than the laws give, and fails.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: not piac --verify --no-lint --solver-timeout=2000 --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=llvm -O0 --no-lint --iface-path=%t %S/Inputs/view_box_run.pia | FileCheck --check-prefix=IR %s
+*)
+import Pia.Range.Laws
+
+let upto = type { at : usize; hi : usize }
+let spec ok (x : upto) : bool = true
+let spec rest_len (x : upto) : usize = if x.at < x.hi then x.hi - x.at else 0
+let spec rest_at (x : upto) (i : usize) : usize = if i < rest_len x then x.at + i else 0
+let spec left (x : upto) : usize = rest_len x
+let more (x : upto) : bool ensures result = (rest_len x > 0) = x.at < x.hi
+let item (x : upto) : usize requires more x ensures result = rest_at x 0 = x.at
+let step (x : inout mutable upto) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= x.at <- x.at + 1
+
+let counted (v : view usize) : usize
+  requires ok v
+  ensures result = rest_len v
+= v |> count
+
+let both (xs : [view usize]) : usize
+  requires len xs = 2 && ok xs.[0] && ok xs.[1]
+  requires rest_len xs.[0] <= 1000 && rest_len xs.[1] <= 1000
+  ensures result = rest_len xs.[0] + rest_len xs.[1]
+= counted xs.[0] + counted xs.[1]
+
+let mixed (lo : usize) (hi : usize) : usize
+  requires lo <= hi && hi <= 1000
+  ensures result = (hi - lo) + (if 2 < hi - lo then 2 else hi - lo)
+= let u : upto = { at = lo; hi = hi } in
+  let t : Pia.Range.take_view upto = { inner = u; n = 2 } in
+  let a : view usize = widen u in
+  let b : view usize = widen t in
+  let xs : [view usize; 2] = [a; b] in
+  both xs
+
+let has_seven (v : view usize) : bool
+  requires ok v
+= let f : mutable = false in
+  for x in v do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+let local_walk (lo : usize) (hi : usize) : bool
+= let u : upto = { at = lo; hi = hi } in
+  let b : view usize = widen u in
+  let f : mutable = false in
+  for x in b do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+let wrong (v : view usize) : usize
+  requires ok v
+  ensures result = rest_len v + 1
+= Pia.Range.count_view v
+
+(*
+// CHECK: view_box.pia:45:3: proved: the postcondition holds
+// CHECK: view_box.pia:51:3: proved: the postcondition holds
+// CHECK: view_box.pia:56:3: proved: the postcondition holds
+// CHECK: view_box.pia:67:3: proved: the precondition of 'item(box_view_usize)' holds
+// CHECK: view_box.pia:67:3: proved: the measure decreases
+// CHECK: view_box.pia:76:3: proved: the precondition of 'more(box_view_usize)#2' holds
+// CHECK: view_box.pia:83:3: failed: the postcondition holds
+// CHECK: proved: the law 'more_rest' of Pia.Range.View<box_view_usize, usize> holds
+// CHECK: proved: 'Pia.Range.count_view<box_view_usize, usize>' is an instance of the generic proof of 'Pia.Range.count_view'
+// CHECK: 130 proved, 1 failed, 0 skipped
+
+// IR-LABEL: define internal i1 @has_seven(
+// IR: call i1 @"more(box_view_usize)"(
+// IR-LABEL: define internal i1 @local_walk(
+// IR-NOT: call {{.*}} %{{[0-9]+}}(ptr
+// IR: call i1 @"more(box_view_usize)#2"(
+// IR-NOT: call {{.*}} %{{[0-9]+}}(ptr
+// IR: call i64 @"item(box_view_usize)#2"(
+// IR-NOT: call {{.*}} %{{[0-9]+}}(ptr
+// IR: @"step(box_view_usize)#2"(
+// IR-NOT: call {{.*}} %{{[0-9]+}}(ptr
+// IR: ret i1
+// IR-LABEL: define internal i1 @erased_view_usize_call_more(
+// IR: call i1 %{{[0-9]+}}(ptr
+// IR-LABEL: define internal i1 @erased_view_usize_direct_more_upto(
+// IR: call i1 @"pia$t$upto$view_usize$0"(ptr
+*)

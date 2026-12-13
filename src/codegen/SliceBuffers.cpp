@@ -37,6 +37,20 @@ SliceType heldSlice(Type t) {
   return {};
 }
 
+// How many buffers a slice `e` is once split: one, unless it holds
+// slices itself, as a slice of records with a slice field does (#1325),
+// when it is its elements' parts' addresses and their lengths.
+unsigned partsOf(Type e) {
+  auto s = mlir::dyn_cast<SliceType>(e);
+  if (!s || !mlir::isa<SliceType>(s.getElementType()))
+    return 1;
+  return partsOf(s.getElementType()) + 1;
+}
+
+// The buffers a buffer of slices `t` becomes: the address of each part of
+// its elements, then their lengths, which the parts share.
+unsigned splitCount(Type t) { return partsOf(heldSlice(t)) + 1; }
+
 // A buffer of the same shape as `t` whose elements are indices: the
 // addresses, or the lengths, of `t`'s elements.
 Type indexBuffer(Type t) {
@@ -54,8 +68,8 @@ public:
         -> std::optional<mlir::LogicalResult> {
       if (!heldSlice(t))
         return std::nullopt;
-      out.push_back(indexBuffer(t));
-      out.push_back(indexBuffer(t));
+      for (unsigned i = 0; i < splitCount(t); ++i)
+        out.push_back(indexBuffer(t));
       return mlir::success();
     };
     addConversion([split](SliceType t, llvm::SmallVectorImpl<Type> &out) {
@@ -78,10 +92,27 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
     mlir::ValueRange buffers = adaptor.getBuffer();
     Value index = adaptor.getIndex().front();
     Type indexType = rw.getIndexType();
-    Value addr = make<LoadOp>(rw, op.getLoc(), indexType, buffers[0], index);
-    Value len = make<LoadOp>(rw, op.getLoc(), indexType, buffers[1], index);
-    rw.replaceOp(op, make<AtAddressOp>(rw, op.getLoc(), op.getType(), addr, len)
-                         .getResult());
+    unsigned parts = buffers.size() - 1;
+    llvm::SmallVector<Value> addrs;
+    for (unsigned j = 0; j < parts; ++j)
+      addrs.push_back(
+          make<LoadOp>(rw, op.getLoc(), indexType, buffers[j], index));
+    Value len = make<LoadOp>(rw, op.getLoc(), indexType, buffers[parts], index);
+    if (parts == 1) {
+      rw.replaceOp(op, make<AtAddressOp>(rw, op.getLoc(), op.getType(),
+                                         addrs.front(), len)
+                           .getResult());
+      return mlir::success();
+    }
+    // An element that is a buffer of slices itself: each of its parts at
+    // its own address, all of the element's length.
+    Type part = SliceType::get(rw.getContext(), indexType);
+    llvm::SmallVector<Value> views;
+    for (Value addr : addrs)
+      views.push_back(make<AtAddressOp>(rw, op.getLoc(), part, addr, len));
+    llvm::SmallVector<llvm::SmallVector<Value>> results;
+    results.push_back(std::move(views));
+    rw.replaceOpWithMultiple(op, std::move(results));
     return mlir::success();
   }
 };
@@ -97,12 +128,18 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
       return mlir::failure();
     mlir::ValueRange buffers = adaptor.getBuffer();
     Value index = adaptor.getIndex().front();
-    Value slice = adaptor.getValue().front();
+    mlir::ValueRange value = adaptor.getValue();
     Type indexType = rw.getIndexType();
-    Value addr = make<AddressOp>(rw, op.getLoc(), indexType, slice);
-    Value len = make<LenOp>(rw, op.getLoc(), indexType, slice);
-    make<StoreOp>(rw, op.getLoc(), addr, buffers[0], index);
-    make<StoreOp>(rw, op.getLoc(), len, buffers[1], index);
+    unsigned parts = buffers.size() - 1;
+    if (value.size() != parts)
+      return mlir::failure();
+    llvm::SmallVector<Value> addrs;
+    for (unsigned j = 0; j < parts; ++j)
+      addrs.push_back(make<AddressOp>(rw, op.getLoc(), indexType, value[j]));
+    Value len = make<LenOp>(rw, op.getLoc(), indexType, value.front());
+    for (unsigned j = 0; j < parts; ++j)
+      make<StoreOp>(rw, op.getLoc(), addrs[j], buffers[j], index);
+    make<StoreOp>(rw, op.getLoc(), len, buffers[parts], index);
     rw.eraseOp(op);
     return mlir::success();
   }
@@ -119,11 +156,16 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
     if (!heldSlice(op.getType()))
       return mlir::failure();
     Type t = indexBuffer(op.getType());
+    unsigned n = splitCount(op.getType());
     llvm::SmallVector<Value> parts;
-    for (const char *part : {"$a", "$l"})
+    for (unsigned j = 0; j < n; ++j) {
+      std::string part = j + 1 == n ? "$l"
+                         : n == 2   ? "$a"
+                                    : "$a" + std::to_string(j);
       parts.push_back(make<StateOp>(
           rw, op.getLoc(), t, rw.getStringAttr(op.getSymbol() + part),
           rw.getArrayAttr({rw.getI64IntegerAttr(0)})));
+    }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
     results.push_back(std::move(parts));
     rw.replaceOpWithMultiple(op, std::move(results));
@@ -145,7 +187,7 @@ struct LenLowering : mlir::OpConversionPattern<LenOp> {
   }
 };
 
-// A view of a buffer of slices is the same view of both buffers.
+// A view of a buffer of slices is the same view of each of its buffers.
 struct SliceLowering : mlir::OpConversionPattern<SliceOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
@@ -173,8 +215,9 @@ struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
     if (!heldSlice(op.getType()))
       return mlir::failure();
     Type t = SliceType::get(rw.getContext(), rw.getIndexType());
-    llvm::SmallVector<Value> both{make<EmptyOp>(rw, op.getLoc(), t),
-                                  make<EmptyOp>(rw, op.getLoc(), t)};
+    llvm::SmallVector<Value> both;
+    for (unsigned j = 0; j < splitCount(op.getType()); ++j)
+      both.push_back(make<EmptyOp>(rw, op.getLoc(), t));
     llvm::SmallVector<llvm::SmallVector<Value>> results;
     results.push_back(std::move(both));
     rw.replaceOpWithMultiple(op, std::move(results));
@@ -193,8 +236,9 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
     if (!heldSlice(op.getType()))
       return mlir::failure();
     Type t = indexBuffer(op.getType());
-    llvm::SmallVector<Value> both{make<RegionOp>(rw, op.getLoc(), t),
-                                  make<RegionOp>(rw, op.getLoc(), t)};
+    llvm::SmallVector<Value> both;
+    for (unsigned j = 0; j < splitCount(op.getType()); ++j)
+      both.push_back(make<RegionOp>(rw, op.getLoc(), t));
     llvm::SmallVector<llvm::SmallVector<Value>> results;
     results.push_back(std::move(both));
     rw.replaceOpWithMultiple(op, std::move(results));
@@ -211,9 +255,9 @@ struct CopyLowering : mlir::OpConversionPattern<CopyOp> {
     if (!heldSlice(op.getSrc().getType()))
       return mlir::failure();
     auto src = adaptor.getSrc(), dst = adaptor.getDst();
-    if (src.size() != 2 || dst.size() != 2)
+    if (src.size() != dst.size())
       return mlir::failure();
-    for (unsigned i = 0; i < 2; ++i)
+    for (unsigned i = 0; i < src.size(); ++i)
       make<CopyOp>(rw, op.getLoc(), src[i], dst[i]);
     rw.eraseOp(op);
     return mlir::success();
@@ -230,8 +274,9 @@ struct ErasedLowering : mlir::OpConversionPattern<ErasedOp> {
     if (!heldSlice(op.getType()))
       return mlir::failure();
     Type t = indexBuffer(op.getType());
-    llvm::SmallVector<Value> both{make<ErasedOp>(rw, op.getLoc(), t),
-                                  make<ErasedOp>(rw, op.getLoc(), t)};
+    llvm::SmallVector<Value> both;
+    for (unsigned j = 0; j < splitCount(op.getType()); ++j)
+      both.push_back(make<ErasedOp>(rw, op.getLoc(), t));
     llvm::SmallVector<llvm::SmallVector<Value>> results;
     results.push_back(std::move(both));
     rw.replaceOpWithMultiple(op, std::move(results));
@@ -261,11 +306,17 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     addrs->setAttrs(op->getAttrs());
     addrs->setAttr("pia.fill", rw.getIntegerAttr(i64, 0));
     Value n = make<LenOp>(rw, op.getLoc(), rw.getIndexType(), addrs);
-    auto lens = make<ViewOp>(rw, op.getLoc(), t, addr, n);
-    lens->setAttr("pia.offset", rw.getIntegerAttr(i64, offset + 8));
-    lens->setAttr("pia.fill", rw.getIntegerAttr(i64, 0));
+    llvm::SmallVector<Value> views{addrs.getResult()};
+    // Elements that are buffers of slices themselves (#1325) have one
+    // address per part, each the next 8 bytes per element on.
+    for (unsigned j = 1; j < splitCount(op.getType()); ++j) {
+      auto next = make<ViewOp>(rw, op.getLoc(), t, addr, n);
+      next->setAttr("pia.offset", rw.getIntegerAttr(i64, offset + 8 * j));
+      next->setAttr("pia.fill", rw.getIntegerAttr(i64, 0));
+      views.push_back(next);
+    }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
-    results.push_back({addrs.getResult(), lens.getResult()});
+    results.push_back(std::move(views));
     rw.replaceOpWithMultiple(op, std::move(results));
     return mlir::success();
   }
@@ -359,7 +410,7 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
     unsigned next = 0;
     for (const Param &p : ps) {
       first.push_back(next);
-      next += heldSlice(p.type) ? 2 : 1;
+      next += heldSlice(p.type) ? splitCount(p.type) : 1;
     }
     if (next == ps.size())
       continue;
@@ -377,8 +428,10 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
       // The lengths share the addresses' length, or what that shares.
       if (mlir::isa<SliceType>(p.type) && !list.get(lengthOf))
         list.set(lengthOf, mlir::IntegerAttr::get(i64, first[i]));
-      attrs.push_back(list.getDictionary(ctx));
-      f.getArgument(first[i] + 1).setLoc(p.loc);
+      for (unsigned j = 1; j < splitCount(p.type); ++j) {
+        attrs.push_back(list.getDictionary(ctx));
+        f.getArgument(first[i] + j).setLoc(p.loc);
+      }
     }
     f.setAllArgAttrs(attrs);
   }

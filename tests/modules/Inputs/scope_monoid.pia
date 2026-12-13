@@ -1,0 +1,10 @@
+(* A concept that tests/modules/exporter_scope.pia does not import, but
+   Inputs/scope_fold.pia does. *)
+module Demo.Monoid : Monoids
+interface Monoids = sig
+  let meta Mon : concept
+end
+let meta Mon (t : type) : concept = sig
+  let empty : t
+  let combine : (a : t) -> (b : t) -> t
+end

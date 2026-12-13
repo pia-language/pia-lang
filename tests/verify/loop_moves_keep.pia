@@ -1,0 +1,35 @@
+(* A loop that moves linear elements out of their slots changes only
+   which slots are full: each move stores the value it read, so the
+   buffer's contents stay what they were, and facts about them hold after
+   the loop without an invariant that restates them (#1141).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let al = type { n : u32 } @linear
+let eat (x : moved al) : unit = match x with | { n } -> ()
+
+(* Every element out, and what they held is still known.
+// CHECK: loop_moves_keep.pia:[[@LINE+5]]:3: proved: the postcondition holds
+// CHECK: loop_moves_keep.pia:[[@LINE+5]]:3: proved: the postcondition holds
+*)
+let drain (s : inout mutable [al]) : unit
+  requires (forall (j in 0 .. len s). moved s.[j] = false) && (forall (j in 0 .. len s). s.[j].n < 100)
+  ensures forall (j in 0 .. len s). moved s.[j]
+  ensures forall (j in 0 .. len s). s.[j].n < 100
+= for i in 0 .. len s
+    invariant forall (j in 0 .. len s). (moved s.[j]) = (j < i)
+  do eat s.[i] done
+
+(* A loop that also stores a whole element writes the contents: they are
+   then known only through the invariant.
+// CHECK: loop_moves_keep.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let swap_in (s : inout mutable [al]) : unit
+  requires (forall (j in 0 .. len s). moved s.[j] = false) && (forall (j in 0 .. len s). s.[j].n < 100)
+  ensures forall (j in 0 .. len s). s.[j].n < 100
+= for i in 0 .. len s
+    invariant forall (j in 0 .. len s). moved s.[j] = false
+  do (eat s.[i]; s.[i] <- { n = 200 }) done
+
+(* CHECK: 1 failed
+*)

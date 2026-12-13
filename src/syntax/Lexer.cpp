@@ -468,11 +468,11 @@ private:
       return true;
     // `@test item` marks an item for test mode (ADR 0093), and `@comptime
     // item` in an interface artifact one that compile-time calls compile
-    // (ADR 0097), as `@source` there places the definition after it (#928).
-    // Other attributes at column 1 continue the item above, as
-    // `@allow(...)` may.
-    if (kind == TokenKind::Attr &&
-        (text == "@test" || text == "@comptime" || text == "@source"))
+    // (ADR 0097), as `@source` there places the definition after it (#928)
+    // and `@imports` lists its module's imports (#1383). Other attributes
+    // at column 1 continue the item above, as `@allow(...)` may.
+    if (kind == TokenKind::Attr && (text == "@test" || text == "@comptime" ||
+                                    text == "@source" || text == "@imports"))
       return true;
     if (!cells_)
       return false;

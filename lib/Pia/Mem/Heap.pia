@@ -127,6 +127,7 @@ interface Heaps = sig
     requires ready g
     ensures ready g && owner g = old (owner g)
     ensures (match result with | Ok b -> b.owner = owner g && len b.slot = n | Err _ -> true)
+    ensures (match result with | Ok b -> forall (j in 0 .. len b.slot). moved b.slot.[j] | Err _ -> true)
     ensures (match result with
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks g)) b.i = false && blocks g = Pia.Mem.Blocks.Blocks.take (old (blocks g)) b.i
              | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g) c = Pia.Mem.Blocks.Blocks.live (old (blocks g)) c)
@@ -191,6 +192,7 @@ interface Heaps = sig
     requires ready m
     ensures ready m && owner m = old (owner m)
     ensures (match result with | Ok b -> b.owner = owner m && len b.slot = n | Err _ -> true)
+    ensures (match result with | Ok b -> forall (j in 0 .. len b.slot). moved b.slot.[j] | Err _ -> true)
     ensures (match result with
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
              | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
@@ -985,12 +987,32 @@ let typed.default (t : type) : mutable made t program
 = Unmade { k = 0 }
 
 (* A default heap of owner home, for a permit; the permit back when the
-   pages could not be mapped. *)
+   pages could not be mapped.
+
+   A type's default heap reserves the target's `Target.heap_bytes` of
+   address space (#1375), which a build sets with `piac --heap-bytes`:
+   32 GiB on the 64-bit targets, 256 MiB at the least. The mapping is
+   MAP_NORESERVE and a slab takes its spans in order, so only the spans a
+   tier has used, and the books' pages for them, are ever committed: a
+   tier grows as it is used. `tiers` splits it; where the system refuses
+   that much address space (a strict overcommit policy, a ulimit -v), the
+   heap asks for half, down to 256 MiB. Reserving nothing per type is
+   ADR 0132's span pool (step 3). *)
 let start (p : moved permit) : result (heap program) permit
+= start_at p Target.heap_bytes
+
+(* Tier 0 takes a sixteenth of h, at most the 2^21 spans a block number
+   can name (1 GiB of blocks up to 512 B), tier 1 an eighth, tier 2 a
+   quarter and tier 3 a half: at 32 GiB, 1 GiB, 4 GiB, 8 GiB and 16 GiB. *)
+let rec start_at (p : moved permit) (h : usize) : result (heap program) permit
+  requires p.k <= 1 && h >= 268435456 && h <= 549755813888
+  ensures (match result with | Ok g -> ok g && g.id = home - p.k && g.heap = Pia.Mem.Blocks.Blocks.none | Err q -> q.k = p.k)
+  decreases h
 = let sp : mutable Pia.Sys.Pages.space program = { maps = 0 } in
-  match build sp (home - p.k) 4096 1024 256 16 with
-  | Ok h -> (match p with | { k } -> Ok h)
-  | Err _ -> Err p
+  let n0 : usize = if h / 8192 > 2097152 then 2097152 else h / 8192 in
+  match build sp (home - p.k) n0 (h / 262144) (h / 8388608) (h / 268435456) with
+  | Ok g -> (match p with | { k } -> Ok g)
+  | Err _ -> if h / 2 >= 268435456 then start_at p (h / 2) else Err p
 
 (* A container's handle on t's default heap, the Pia.Mem.Pool.Freeing
    instance a container made without naming an allocator holds (ADR 0120,

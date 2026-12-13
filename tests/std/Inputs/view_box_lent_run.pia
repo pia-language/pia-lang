@@ -1,0 +1,75 @@
+(* view_box_lent.pia's views, run (ADR 0105, views as boxes): a
+   `range_view` over `shelf` holds its container by loan, and its box
+   holds the shelf's buffer by address, with its length, which each entry
+   reads the shelf back from. `deep` is too large for the line and spills
+   to a block from the heap, lent all the same; so this module's boxes may
+   own a block, and its consumers take them `moved`. `main` exits 0 when
+   every count and walk gives what the laws say. *)
+import Pia.Range.Laws
+import Pia.Mem.Alloc.Allocators
+
+let shelf = type { xs : [u8] }
+let spec ok (s : shelf) : bool = true
+
+let spec span (s : shelf) (lo : usize) (hi : usize) : usize =
+  if lo <= hi && hi <= len s.xs then hi - lo else 0
+let spec entry (s : shelf) (lo : usize) (hi : usize) (i : usize) : u8 =
+  if i < span s lo hi then s.xs.[lo + i] else 0
+let spec cursor (s : shelf) (lo : usize) (hi : usize) (c : usize) : bool = c = lo
+let begin (s : shelf) (lo : usize) (hi : usize) : usize ensures cursor s lo hi result = lo
+let more (s : shelf) (lo : usize) (hi : usize) (c : usize) : bool
+  ensures cursor s lo hi c ==> result = (span s lo hi > 0)
+= c < hi && hi <= len s.xs && lo <= c
+let item (s : shelf) (lo : usize) (hi : usize) (c : usize) : u8
+  requires cursor s lo hi c && c < hi && hi <= len s.xs
+  ensures result = entry s lo hi 0
+= s.xs.[c]
+let after (s : shelf) (lo : usize) (hi : usize) : usize
+  requires span s lo hi > 0
+  ensures span s result hi = span s lo hi - 1
+  ensures forall (i in 0 .. span s result hi). entry s result hi i = entry s lo hi (i + 1)
+= lo + 1
+
+
+let counted (v : moved view u8) : usize
+  requires ok v
+  ensures result = old (rest_len v)
+= v |> count
+
+let has_seven (v : moved view u8) : bool
+  requires ok v
+= let f : mutable = false in
+  for x in v do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+let boxed (s : shelf) (lo : usize) (hi : usize) : usize
+  ensures result = span s lo hi
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = lo; hi = hi } in
+  counted (widen r)
+
+let walked (s : shelf) (lo : usize) (hi : usize) : bool
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = lo; hi = hi } in
+  let b : view u8 = widen r in
+  has_seven b
+
+let deep (s : shelf) (lo : usize) (hi : usize) : result bool Pia.Mem.Alloc.oom
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = lo; hi = hi } in
+  let t : Pia.Range.take_view (Pia.Range.range_view shelf usize) = { inner = r; n = 5 } in
+  let d : Pia.Range.drop_view (Pia.Range.take_view (Pia.Range.range_view shelf usize)) = { inner = t; n = 1 } in
+  let b = widen d? in
+  let f : mutable = false in
+  for x in b do
+    if x = 7 then f <- true else ()
+  done;
+  Ok f
+
+let main () : i32 =
+  let xs : [u8; 6] = [1; 7; 3; 4; 5; 6] in
+  let s : shelf = { xs = xs } in
+  let deeply = match deep s 0 6 with | Ok f -> f | Err _ -> false in
+  let past = match deep s 2 6 with | Ok f -> f | Err _ -> true in
+  if boxed s 1 4 = 3 && boxed s 0 6 = 6 && walked s 0 6 && walked s 2 6 = false &&
+     deeply && past = false
+  then 0 else 1

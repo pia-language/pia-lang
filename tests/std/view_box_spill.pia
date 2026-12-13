@@ -1,0 +1,89 @@
+(* A view too large for a box's line (ADR 0105, views as boxes; Dean,
+   2026-12-12: "spill to the default heap"). `wide` takes 112 bytes, more
+   than the line holds inline on any target, so `widen` puts it in a
+   block from the heap, which can fail: it returns a result, and `?`
+   passes the `OutOfMemory` on. A box that may own a block has a drop,
+   which gives the block back, so it is not copied: its consumers take it
+   `moved`. `upto` fits the line and is boxed in it, in the same type.
+
+   - `counted` counts a box it is given, through the box's own consumer,
+     which walks it and drops it: its result is the box's model on
+     entry, `old (rest_len v)`, which `widen` made the value's.
+   - `boxed` widens a `wide`, with `?`, and knows the count exactly.
+   - `has_seven` walks a box with `for`, which moves it into the walk
+     and drops it at the end; a box it only borrows cannot be walked.
+   - `wrong` claims one more than the laws give, and fails.
+
+   Inputs/view_box_spill_run.pia runs them (`view_box_spill_run_test`),
+   and its IR shows the block taken and given back.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: not piac --verify --no-lint --solver-timeout=2000 --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=llvm -O0 --no-lint --iface-path=%t %S/Inputs/view_box_spill_run.pia > %t/spill.ll
+// RUN: FileCheck --check-prefix=IR %s < %t/spill.ll
+// RUN: FileCheck --check-prefix=TAKE %s < %t/spill.ll
+*)
+import Pia.Range.Laws
+import Pia.Mem.Alloc.Allocators
+
+let pad = type { a : u64; b : u64; c : u64; d : u64 }
+let wide = type { at : usize; hi : usize; p : pad; q : pad; r : pad }
+let spec ok (x : wide) : bool = true
+let spec rest_len (x : wide) : usize = if x.at < x.hi then x.hi - x.at else 0
+let spec rest_at (x : wide) (i : usize) : usize = if i < rest_len x then x.at + i else 0
+let spec left (x : wide) : usize = rest_len x
+let more (x : wide) : bool ensures result = (rest_len x > 0) = x.at < x.hi
+let item (x : wide) : usize requires more x ensures result = rest_at x 0 = x.at
+let step (x : inout mutable wide) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= x.at <- x.at + 1
+
+let counted (v : moved view usize) : usize
+  requires ok v
+  ensures result = old (rest_len v)
+= v |> count
+
+let boxed (x : wide) : result usize Pia.Mem.Alloc.oom
+  ensures (match result with | Ok n -> n = rest_len x | Err _ -> true)
+= let b = widen x? in
+  Ok (counted b)
+
+let has_seven (v : moved view usize) : bool
+  requires ok v
+= let f : mutable = false in
+  for x in v do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+let wrong (v : moved view usize) : usize
+  requires ok v
+  ensures result = old (rest_len v) + 1
+= v |> count
+
+(*
+// CHECK: view_box_spill.pia:45:3: proved: the postcondition holds
+// CHECK: view_box_spill.pia:49:3: proved: the postcondition holds
+// CHECK: view_box_spill.pia:56:3: proved: the measure decreases
+// CHECK: view_box_spill.pia:63:3: failed: the postcondition holds
+// CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
+
+// The block: taken from the heap's lease by `widen`, laid out in it by
+// the pack, and given back by the descriptor's drop entry, which each
+// consumer reaches through the box's drop.
+// IR: @"pia$t$upto$view_usize" = linkonce_odr constant {{.*}} ptr @"pia$box$nodrop"
+// IR: @"pia$t$wide$view_usize" = linkonce_odr constant { i64, i64, ptr, ptr, ptr, ptr } { i64 112, i64 8, ptr @"pia$t$wide$view_usize$drop"
+// IR-LABEL: define internal i1 @has_seven(
+// IR: call void @drop(
+// IR-LABEL: define internal i64 @erased_view_usize_count(
+// IR: call void @drop(
+// IR-LABEL: define internal i64 @erased_view_usize_give_wide(
+// IR: call ptr @"pia$l$heap$give"(ptr null, i64 112, i64 8)
+// IR-LABEL: define internal void @"pia$t$wide$view_usize$drop"(
+// IR: call void %{{[0-9]+}}(ptr %{{[0-9]+}}, ptr %{{[0-9]+}})
+// TAKE: @"pia$l$heap" = linkonce_odr constant { ptr, ptr } { ptr @"pia$l$heap$give", ptr @"pia$l$heap$take" }
+// TAKE-LABEL: define linkonce_odr void @"pia$l$heap$take"(
+// TAKE: call void @free(
+*)

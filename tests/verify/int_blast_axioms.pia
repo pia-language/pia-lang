@@ -1,0 +1,31 @@
+(* Int-blasting a goal whose only quantifiers are its theory's axioms
+   (#1402). A container that keeps a `u32` count beside a theory's `int`
+   size proves `size (put a) = int (n + 1)` after an insert. The
+   bit-blaster cannot relate `int (n + 1)` to `int n + 1` at 68 bits, so
+   the goal timed out; int-blasting it with the axiom proves it at once.
+// RUN: piac --verify --verify-stats %s 2>&1 | FileCheck %s
+// CHECK: verify-stats: {{.*}} intblast=2
+*)
+@trusted
+let theory Counted = sig
+  let sort s
+  let spec size : (m : s) -> int
+  let spec put : (m : s) -> s
+  let axiom put_size (m : s) ensures size (put m) = size m + 1
+end
+
+(* The count converted after the step.
+// CHECK: int_blast_axioms.pia:[[@LINE+4]]:{{[0-9]+}}: proved: the postcondition holds [smt]
+*)
+let lemma put_count (a : Counted.s) (n : u32) : unit
+  requires Counted.size a = int n && n < 4294967295
+  ensures Counted.size (Counted.put a) = int (n + 1)
+= ()
+
+(* Two steps, as two inserts in a row.
+// CHECK: int_blast_axioms.pia:[[@LINE+4]]:{{[0-9]+}}: proved: the postcondition holds [smt]
+*)
+let lemma put_twice (a : Counted.s) (n : u32) : unit
+  requires Counted.size a = int n && n < 4294967294
+  ensures Counted.size (Counted.put (Counted.put a)) = int (n + 2)
+= ()

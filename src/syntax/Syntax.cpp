@@ -134,6 +134,16 @@ void renameBindersApart(Node &root, const std::string &tag) {
   });
 }
 
+bool sigInline(const Node &sig) {
+  if (sig.kind != NodeKind::SigVal || sig.kids.size() < 2 ||
+      sig.kids[1]->kind != NodeKind::Attrs)
+    return false;
+  for (const NodePtr &a : sig.kids[1]->kids)
+    if (a->kind == NodeKind::Attribute && a->text == "inline")
+      return true;
+  return false;
+}
+
 bool isConceptItem(const Node &item) {
   if (item.kind != NodeKind::LetItem || item.kids.size() < 4 ||
       item.flags.find("meta") == std::string::npos)

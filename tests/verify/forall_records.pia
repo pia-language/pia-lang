@@ -1,0 +1,40 @@
+(* A quantifier over a record binds each of its fields (#1336), as a
+   record parameter does, so a forall over records proves what holds of
+   every one and refutes what does not, variants and fixed-array fields
+   included.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let small = type { bytes : [u8; 4]; n : u8 }
+
+let text = type | Short of small | Long of u64
+
+let spec big (z : small) : bool = z.n > 3
+
+let spec short (t : text) : bool = match t with | Short _ -> true | Long _ -> false
+
+let same (x : u8) : unit
+  ensures forall (z : small). big z ==> big z
+  ensures forall (t : text). short t || short t = false
+  ensures forall (a : [u8; 4]). a.[0] <= a.[0]
+= ()
+
+let kept (xs : inout mutable [small]) : unit
+  requires len xs > 0
+  ensures forall (z : small). xs.[0].n = z.n ==> (old xs).[0].n = z.n
+= ()
+
+let some (x : u8) : unit
+  ensures exists (z : small). big z
+= ()
+
+(* CHECK: forall_records.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let wrong (x : u8) : unit
+  ensures forall (z : small). big z
+= ()
+
+(*
+// CHECK-NOT: failed
+// CHECK: 1 failed
+*)

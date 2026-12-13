@@ -1,0 +1,28 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# Pia.Text: owned text (ADR 0114). Each module is proved and compiled on
+# its own, and importers build against its interface artifacts.
+
+package(default_visibility = ["//visibility:public"])
+
+# Its tests read the source, to prove it and to write its interfaces.
+exports_files(["String.pia"])
+
+# Pia.Text.string, 32 bytes, inline up to 30 or a lease on a buffer, with
+# Release, Eq, Hash, and Keyed and Make by a borrowed [u8]:
+# tests/std/text_string.pia checks its goals and uses it through generic
+# code, and tests/std/keyed.pia searches and makes keys by a slice.
+pia_library(
+    name = "string",
+    src = "String.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:capacity",
+        "//lib/Pia/Mem:pool",
+    ],
+)

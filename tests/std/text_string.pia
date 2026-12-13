@@ -1,0 +1,61 @@
+(* Pia.Text.string (ADR 0114, section 1): owned text, 30 bytes inline or a
+   lease on a buffer of whole cache lines. It meets Eq and Hash by content
+   and Release, so generic code over those concepts, as a hash map's, takes
+   it and gives back what it holds.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Capacity.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Text/String.pia
+// RUN: FileCheck --check-prefix=LIB %s < %S/../../lib/Pia/Text/string.goals
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+
+(* The module's own goals.
+// LIB-NOT: failed
+// LIB: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+
+(* Every goal is proved, the concepts' laws at string among them.
+// CHECK: proved: the law 'agrees' of Pia.Core.Hash.Hash<Pia.Text.String.string> holds
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Capacity.Capacities
+import Pia.Text.String.Strings as S
+
+(* Generic code over Eq and Hash, as a hash map probes: compare by hash,
+   then by content. *)
+let same_hash (t : type where Pia.Core.Hash.Hash t) (a : t) (b : t) : bool
+= hash a = hash b && same a b
+
+(* Generic code over Release and Freeing, as a container drops an element. *)
+let drop_one (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (t : type where Pia.Mem.Release.Release t r) (m : inout mutable a) (x : moved t) : unit
+  requires ready m && (holding x ==> (holder x = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) (held_at x)))
+  ensures ready m && owner m = old (owner m)
+= match release x with
+  | None -> ()
+  | Some l -> give m l
+
+(* A string of w's bytes, read back, compared and hashed, then dropped as a
+   container drops an element: nothing leaks, inline or held. *)
+let twice (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout mutable a) (w : [u8]) : result bool Pia.Mem.Alloc.oom
+  requires ready m && len w <= 4096
+  ensures ready m
+= let x = S.copy m w? in
+  let v = S.view x in
+  let k = len v = len w in
+  let h = same_hash x x in
+  drop_one m x;
+  Ok (k && h)

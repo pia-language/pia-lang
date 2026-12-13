@@ -1,0 +1,31 @@
+(* A contract never runs, so it spends nothing: an `if` inside a loop
+   invariant's `forall` in a function with a cost clause leaves the
+   counter alone. Carried through that `if`, the counter was rebound to a
+   value of the quantifier's region and read outside it, and the IR did
+   not verify (#1348).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let f (n : usize) : unit
+  costs iterations <= n
+= for k in 0 .. n
+    invariant spent iterations <= k &&
+              (forall (j in 0 .. n). (if j < k then j < n else true))
+  do () done
+
+(* The same `if` straight in the invariant, and in the bound. *)
+let g (n : usize) : unit
+  costs iterations <= (if n < 10 then n else n)
+= for k in 0 .. n
+    invariant (if k < 1 then spent iterations = 0 else spent iterations <= k)
+  do () done
+
+(* Expected report, in order.
+// CHECK: cost_contract_branches.pia:12:5: proved: the loop invariant holds on entry [smt]
+// CHECK: cost_contract_branches.pia:12:5: proved: the loop invariant holds after each iteration [smt]
+// CHECK: cost_contract_branches.pia:10:3: proved: the cost on iterations is within its bound [presburger]
+// CHECK: cost_contract_branches.pia:20:5: proved: the loop invariant holds on entry [presburger]
+// CHECK: cost_contract_branches.pia:20:5: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: cost_contract_branches.pia:18:3: proved: the cost on iterations is within its bound [presburger]
+// CHECK: 6 proved, 0 failed, 0 skipped
+*)

@@ -1,0 +1,23 @@
+(* A concept law whose hypotheses leave a parameter out, z in `requires
+   p x w ensures q x z`, is triggered by its hypotheses and its
+   conclusion together, so generic code over the concept can use it
+   (#1324). Before, no pattern covered every variable and the law was
+   silently never a fact.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+(* CHECK: proved: the postcondition holds [generic]
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+
+let meta K (k : type) (b : type) : concept = sig
+  let p : (x : k) -> (w : b) -> bool
+  let q : (x : k) -> (z : k) -> bool
+  let lemma l1 (x : k) (z : k) (w : b) requires p x w ensures q x z
+end
+
+let m1 (k : type) (b : type where K k b) (x : k) (z : k) (w : b) : bool
+  requires p x w
+  ensures q x z
+= true

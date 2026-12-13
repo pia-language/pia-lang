@@ -154,6 +154,17 @@ interface NodeStore = sig
     ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+  (** Puts segment s on the open stack when m, its mask before a slot was freed, was 0; the model does not change. *)
+  let reopen : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (s : usize) -> (m : u64) -> unit
+    requires ok g && s < g.held
+    ensures ok g && g.held = old g.held && g.bits = old g.bits && g.nholes = old g.nholes
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures forall (j : usize). roomy g j = old (roomy g j)
+    ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
+    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
   (** Puts hole s on the holes stack, unless the stack is full. *)
   let push_hole : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (s : usize) -> unit
     requires ok g && s < g.held
@@ -395,6 +406,18 @@ interface NodeStore = sig
     ensures roomy g s
   (** Moves the store to directories and stacks twice as long, giving the old ones back; or OutOfMemory with nothing changed. *)
   let widen : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result unit Pia.Mem.Alloc.oom
+    requires ok g
+    ensures ok g && g.held = old g.held && g.bits = old g.bits
+    ensures forall (w : usize). used g w = old (used g w)
+    ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
+    ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
+    ensures forall (j : usize). roomy g j = old (roomy g j)
+    ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
+    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+  (** Room for one more segment below len g.kd.slot: widens when held has reached it. *)
+  let room : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> result unit Pia.Mem.Alloc.oom
     requires ok g
     ensures ok g && g.held = old g.held && g.bits = old g.bits
     ensures forall (w : usize). used g w = old (used g w)
@@ -1118,6 +1141,13 @@ let lemma empty_at (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing k
   with empty_seg
 = ()
 
+(* Puts segment s on the open stack when m, its mask before a slot was
+   freed, was 0. A call of its own, so that remove writes through the
+   store the call returns, not one an `if` chose (#1352). *)
+let reopen (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (s : usize) (m : u64) : unit
+  with lent_k, lent_v, lent_i
+= if m = 0 then push_open g s else ()
+
 (* Frees id w. When that frees its segment's last slot, the segment goes
    back to the allocators and becomes a hole. *)
 let remove (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) (w : usize) : unit
@@ -1125,7 +1155,7 @@ let remove (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (
 = let s = seg_of g w in
   let m = seg_mask g s in
   free_slot g w;
-  (if m = 0 then push_open g s else ());
+  reopen g s m;
   let n = seg_mask g s in
   if n = full_mask g.bits && seg_live g s then
     (empty_at g s;
@@ -1320,6 +1350,14 @@ let bump (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va
   shapes g;
   model_bumped (old g) g
 
+(* Room for one more segment below len g.kd.slot: widens when held has
+   reached it. A call of its own, so that grow writes through the
+   directories the call returns, not ones an `if` chose (#1352). *)
+let room (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : result unit Pia.Mem.Alloc.oom
+  with lent_k, lent_v, lent_i
+= shapes g;
+  if g.held = len g.kd.slot then widen g else Ok ()
+
 (* Adds a segment with every slot free and returns its number; or
    OutOfMemory with the model unchanged. *)
 let grow (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : result usize Pia.Mem.Alloc.oom
@@ -1327,7 +1365,7 @@ let grow (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va
 = shapes g;
   if (g.held + 1) << g.bits > 4294967296 then Err Pia.Mem.Alloc.OutOfMemory
   else
-    (match (if g.held = len g.kd.slot then widen g else Ok ()) with
+    (match room g with
      | Err e -> Err e
      | Ok () ->
        shapes g;

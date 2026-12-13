@@ -27,10 +27,3 @@ let gives (h : borrowed holder) : u32 =
   match h.b with
   | Just (borrowed t) -> spend t
   | Nothing -> 0
-
-(* CHECK: borrow_payload_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: an 'inout' binder on a payload is not supported yet; bind it by value, 'moved' or 'borrowed'
-*)
-let writes (h : inout mutable holder) : u32 =
-  match h.b with
-  | Just (inout t) -> t.n
-  | Nothing -> 0

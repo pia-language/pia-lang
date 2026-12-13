@@ -1,0 +1,60 @@
+(* view_box.pia's views, run (ADR 0105, views as boxes): `counted` and
+   `has_seven` walk boxes they are given, through the descriptor, with
+   `step` walking each view in place in its box's line; `local_walk`
+   sees the `widen`, so its calls are to `upto`'s entries by name. `main`
+   exits 0 when every count and walk gives what the laws say. *)
+import Pia.Range.Laws
+
+let upto = type { at : usize; hi : usize }
+let spec ok (x : upto) : bool = true
+let spec rest_len (x : upto) : usize = if x.at < x.hi then x.hi - x.at else 0
+let spec rest_at (x : upto) (i : usize) : usize = if i < rest_len x then x.at + i else 0
+let spec left (x : upto) : usize = rest_len x
+let more (x : upto) : bool ensures result = (rest_len x > 0) = x.at < x.hi
+let item (x : upto) : usize requires more x ensures result = rest_at x 0 = x.at
+let step (x : inout mutable upto) : unit
+  requires more x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= x.at <- x.at + 1
+
+let counted (v : view usize) : usize
+  requires ok v
+  ensures result = rest_len v
+= v |> count
+
+let has_seven (v : view usize) : bool
+  requires ok v
+= let f : mutable = false in
+  for x in v do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+let local_walk (lo : usize) (hi : usize) : bool
+= let u : upto = { at = lo; hi = hi } in
+  let b : view usize = widen u in
+  let f : mutable = false in
+  for x in b do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+(* An upto and a take over one, two types boxed and counted. *)
+let two_counts (lo : usize) (hi : usize) : usize
+  requires lo <= hi && hi <= 1000
+  ensures result = (hi - lo) + (if 2 < hi - lo then 2 else hi - lo)
+= let u : upto = { at = lo; hi = hi } in
+  let t : Pia.Range.take_view upto = { inner = u; n = 2 } in
+  counted (widen u) + counted (widen t)
+
+let main () : i32 =
+  let a = two_counts 3 10 in
+  let b = two_counts 4 5 in
+  let w : upto = { at = 5; hi = 9 } in
+  let t : Pia.Range.take_view upto = { inner = w; n = 2 } in
+  let c = has_seven (widen w) in
+  let d = has_seven (widen t) in
+  let e = local_walk 8 20 in
+  let f = local_walk 0 8 in
+  if a = 9 && b = 2 && c && d = false && e = false && f then 0 else 1

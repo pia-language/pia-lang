@@ -6,7 +6,10 @@
    bytes one past an aligned address, which gives an empty view.
    `leases` lays a buffer of leases over bytes C filled with junk (ADR
    0116, step 1): every element comes out empty, and a lease stored in
-   one is read back through it.
+   one is read back through it. `shorts` lays short strings, records with
+   a fixed-array field (#1325), over junk: every row comes out zeroed.
+   `nests` lays leases of words, records with a slice, over junk, and
+   stores and reads back a word through one of them (#1325).
 *)
 module ForeignSlices : Runs
 
@@ -15,6 +18,8 @@ interface Runs @abi(c) = sig
   let words : (n : int{0..262144}) -> u64
   let skewed : (n : int{8..262144}) -> u64
   let leases : (n : int{1..4096}) -> u64
+  let shorts : (n : int{1..4096}) -> u64
+  let nests : (n : int{1..4096}) -> u64
 end
 
 (* Where the bytes are borrowed from. *)
@@ -79,5 +84,57 @@ let leases (n : int{1..4096}) : u64
           (d.[n - 1].slot.[5] <- 42;
            empty * 1000 + d.[n - 1].slot.[5])
         else empty * 1000)
+     else 999999998)
+  else 999999999
+
+let small = type { bytes : [u8; 30]; len : int{0..30} }
+
+(* n short strings over junk: the count of empty ones, n, times 1000,
+   plus 42 + 30 from one stored and read back. *)
+let shorts (n : int{1..4096}) : u64
+= let sp : mutable space = { taken = 0 } in
+  let b : mutable = test_take sp (n * 31) in
+  if len b = n * 31 then
+    (let d : mutable [small] = cast b in
+     if len d = n then
+       (let empty : mutable u64 = 0 in
+        for j in 0 .. n invariant empty <= j do
+          if d.[j].len = 0 && d.[j].bytes.[0] = 0 && d.[j].bytes.[29] = 0 then empty <- empty + 1 else ()
+        done;
+        let a : mutable [u8; 30] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 42] in
+        d.[n - 1] <- { bytes = a; len = 30 };
+        empty * 1000 + d.[n - 1].bytes.[29] + d.[n - 1].len)
+     else 999999998)
+  else 999999999
+
+let word = type { s : [u8]; k : u32 }
+
+(* n leases of words over junk: the count of empty ones, n, times 1000,
+   plus 7 * 10 + 9 read back through a word stored in the last one. *)
+let nests (n : int{1..4096}) : u64
+= let sp : mutable space = { taken = 0 } in
+  let b : mutable = test_take sp (n * 44) in
+  if len b = n * 44 then
+    (let d : mutable [lease word] = cast b in
+     if len d = n then
+       (let empty : mutable u64 = 0 in
+        for j in 0 .. n invariant empty <= j do
+          if len d.[j].slot = 0 && d.[j].i = 0 then empty <- empty + 1 else ()
+        done;
+        let wb : mutable = test_take sp 40 in
+        if len wb = 40 then
+          (let ws : mutable [word] = cast wb in
+           if len ws = 2 then
+             (let c : mutable = test_take sp 8 in
+              if len c = 8 then
+                (c.[3] <- 7;
+                 ws.[1] <- { s = c; k = 9 };
+                 d.[n - 1] <- { slot = ws; i = 5; owner = 0 };
+                 if len d.[n - 1].slot = 2 && len d.[n - 1].slot.[1].s = 8 then
+                   empty * 1000 + d.[n - 1].slot.[1].s.[3] * 10 + d.[n - 1].slot.[1].k
+                 else 999999995)
+              else 999999996)
+           else 999999997)
+        else 999999994)
      else 999999998)
   else 999999999

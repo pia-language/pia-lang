@@ -1,0 +1,26 @@
+(* An imported generic's definition is checked with the names of its own
+   module's imports, not this file's (#1383). Demo.Fold's generics call
+   Demo.Monoid's requirements, `empty` and `combine`, by their bare names,
+   and Demo.Fold exports an `empty` of its own. This file imports Demo.Fold
+   but not Demo.Monoid, so it finds the concept through Demo.Fold's
+   artifact, which lists its imports (`@imports`), and still cannot name
+   Demo.Monoid itself.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/scope_monoid.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/scope_fold.pia
+// RUN: FileCheck --check-prefix=ART %s < %t/Demo.Fold.Folds.piai
+// RUN: piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+// RUN: not piac --verify --iface-path=%t %S/Inputs/scope_unimported.pia 2>&1 | FileCheck --check-prefix=OWN %s
+*)
+import Demo.Fold.Folds
+
+let keep (x : u8) : u8 = Demo.Fold.empty x
+
+(*
+// ART: {{^}}end
+// ART-NEXT: {{^}}@imports "Demo.Monoid.Monoids"
+// CHECK-NOT: not proved generically
+// CHECK-NOT: error
+// CHECK: 0 failed, 0 skipped
+// OWN: error: unknown name 'Demo'
+*)
