@@ -6817,7 +6817,10 @@ class Gen {
       create<AbortOp>(l, mlir::TypeRange{});
       return unit();
     }
-    if (!mlir::isa<IntType>(expected) && !isBool(expected))
+    // A record, such as a map's entry from a box's stub, is a value of
+    // its type all the same; codegen fills it with zeros before the trap.
+    if (!mlir::isa<IntType>(expected) && !isBool(expected) &&
+        !mlir::isa<RecordType>(expected))
       return fail(n, "'abort' where a " + typeName(expected) +
                          " is expected is not supported yet");
     auto op = create<AbortOp>(l, mlir::TypeRange{expected});
@@ -12619,13 +12622,21 @@ class Gen {
   // `want`. They must be the same, except that `moved` and a plain copy are
   // one for a type that is copied: nothing @linear, no drop, no slice. So a
   // container whose insert moves its keys, for keys that own bytes, still
-  // meets a concept that copies them at u32, and the other way round.
+  // meets a concept that copies them at u32, and the other way round. A
+  // plain copy of a value that owns nothing also meets `borrowed`.
   bool modesMeet(const std::string &have, const std::string &want, Type t) {
     if (have == want)
       return true;
     bool movedOrCopied =
         (have.empty() && want == "moved") || (have == "moved" && want.empty());
-    return movedOrCopied && !isLinear(t) && !hasDrop(t) && !holdsSlices(t);
+    if (movedOrCopied)
+      return !isLinear(t) && !hasDrop(t) && !holdsSlices(t);
+    // A requirement that only borrows, as Pia.Range's Walk borrows its
+    // container, is met by a function that takes a plain copy of a value
+    // that owns nothing: the copy changes nothing the caller holds.
+    if (have.empty() && want == "borrowed")
+      return !isLinear(t) && !hasDrop(t);
+    return false;
   }
 
   // Why no function meets the requirement `r`, a `let name : type`
@@ -18826,7 +18837,13 @@ class Gen {
     if (!rt || depth > 8) return false;
     std::string base = rt.getName().split('<').first.str();
     bool any = false;
+    unsigned i = 0;
     for (auto [f, ft] : llvm::zip(rt.getFieldNames(), rt.getFieldTypes())) {
+      // A field that holds a loan, `src : borrowed c`, is the lender's
+      // address, and what holds it is lent from the lender already: what
+      // the lender borrows is the lender's to keep alive (ADR 0105).
+      if (rt.isLentField(i++))
+        continue;
       if (regionInfo_.lentFields.count(base + "." + f.str())) {
         lentTypes_.insert(ft.getAsOpaquePointer());
         any = true;
@@ -21162,6 +21179,12 @@ class Gen {
       c->add(name(start));
       syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
       inv->add(std::move(c));
+      loopAnnots->add(std::move(inv));
+    }
+    {
+      // The walk needs the view walkable, and each step keeps it so.
+      syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
+      inv->add(call("ok"));
       loopAnnots->add(std::move(inv));
     }
     {

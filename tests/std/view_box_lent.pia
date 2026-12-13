@@ -22,6 +22,7 @@
 import Pia.Range.Laws
 
 let shelf = type { xs : [u8] }
+let spec ok (s : shelf) : bool = true
 
 let spec span (s : shelf) (lo : usize) (hi : usize) : usize =
   if lo <= hi && hi <= len s.xs then hi - lo else 0
@@ -44,6 +45,7 @@ let after (s : shelf) (lo : usize) (hi : usize) : usize
 
 
 let counted (v : view u8) : usize
+  requires ok v
   ensures result = rest_len v
 = v |> count
 
@@ -62,13 +64,14 @@ let walked (s : shelf) : bool
   f
 
 let wrong (v : view u8) : usize
+  requires ok v
   ensures result = rest_len v + 1
 = v |> count
 
 (*
-// CHECK: view_box_lent.pia:47:3: proved: the postcondition holds
-// CHECK: view_box_lent.pia:51:3: proved: the postcondition holds
-// CHECK: view_box_lent.pia:65:3: failed: the postcondition holds
+// CHECK: view_box_lent.pia:49:3: proved: the postcondition holds
+// CHECK: view_box_lent.pia:53:3: proved: the postcondition holds
+// CHECK: view_box_lent.pia:68:3: failed: the postcondition holds
 // CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
 
 // The descriptor of the range view's box, 32 bytes: the shelf's buffer's

@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -374,6 +375,12 @@ constexpr unsigned long long kAbstractRlimit = 500000;
 // counterexamples).
 constexpr unsigned long long kIntBlastRlimit = 5000000;
 
+// The budget of the int-blasting attempt in `solve` for a goal whose only
+// quantifiers are theory axioms (#1402). The goal it is for takes 4k there;
+// a goal it does not prove spends this before the bit-blaster, and its
+// axioms' quantifiers can keep int-blasting searching, so it is kept small.
+constexpr unsigned long long kAxiomIntBlastRlimit = 1000000;
+
 // The budget of the attempt in `solve` without array extensionality
 // (#1135). The frames it is for, a spec of a record holding buffers of
 // slices kept across calls, take 0.25M to 2.7M there in Pia.Mem.Nodes and
@@ -594,6 +601,44 @@ bool canIntBlast(const std::string &script) {
                    script.find("Real") == std::string::npos))
     return true;
   return multipliesVariables(script);
+}
+
+// `script` without its top-level assertions named for one of `axioms`,
+// the theory axioms a goal is given (ADR 0036), or "" when nothing else
+// is left out, so that what remains can be asked whether it could be
+// int-blasted (#1402).
+std::string withoutAxioms(const std::string &script,
+                          const std::vector<std::string> &axioms) {
+  if (axioms.empty())
+    return "";
+  static const std::string assertOpen = "(assert ";
+  std::string out;
+  bool dropped = false;
+  size_t from = 0;
+  for (size_t at = script.find(assertOpen); at != std::string::npos;
+       at = script.find(assertOpen, at + 1)) {
+    size_t end = sexprEnd(script, at);
+    std::string_view form(script.data() + at, end - at);
+    bool isAxiom = false;
+    for (const std::string &name : axioms)
+      if (form.find(":named |" + name + "|)") != std::string_view::npos ||
+          form.find(":named " + name + ")") != std::string_view::npos) {
+        isAxiom = true;
+        break;
+      }
+    if (!isAxiom) {
+      at = end - 1;
+      continue;
+    }
+    out.append(script, from, at - from);
+    from = end;
+    at = end - 1;
+    dropped = true;
+  }
+  if (!dropped)
+    return "";
+  out.append(script, from, std::string::npos);
+  return out;
 }
 
 // `script` with each shift left by a literal amount written as the product
@@ -1172,6 +1217,61 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
       }
     } catch (const z3::exception &) {
     }
+  // A goal whose only quantifiers are its theory's axioms, and which
+  // converts a machine integer to `int` as a theory's `int` spec meets a
+  // counter, is next int-blasted with the axioms. The bit-blaster cannot
+  // relate `int (n + 1)` to `int n + 1` at 68 bits however small the
+  // query: `size (put a) = int (n + 1)` from an axiom `size (put m) =
+  // size m + 1` timed out while int-blasting proves it at once (#1402).
+  // Only such goals: a query with quantifiers of its own, or with
+  // assumptions, stays with the bit-blaster, as canIntBlast says, and the
+  // attempt has a small budget, since the axioms' quantifiers can keep it
+  // searching. Which axioms the proof used is not tracked here; it lists
+  // all of them, which a report reads as at most what it used.
+  if (last != &witness && options.intBlast && job.strategy.empty() &&
+      !q.axioms.empty() && q.assumes.empty() && first == &full &&
+      job.script->find("Real") == std::string::npos)
+    if (std::string rest = withoutAxioms(*job.script, q.axioms);
+        !rest.empty() && rest.find("(bv2int ") != std::string::npos &&
+        canIntBlast(rest))
+      try {
+        z3::context ictx;
+        z3::solver blast = z3::tactic(ictx, "smt").mk_solver();
+        z3::params ip(ictx);
+        ip.set("timeout", options.timeoutMs);
+        ip.set("rlimit",
+               static_cast<unsigned>(
+                   options.rlimit ? std::min<unsigned long long>(
+                                        options.rlimit, kAxiomIntBlastRlimit)
+                                  : kAxiomIntBlastRlimit));
+        ip.set("smt.bv.solver", 2u);
+        if (q.quantifiesBuffers) {
+          ip.set("auto_config", false);
+          ip.set("smt.mbqi", false);
+        }
+        blast.set(ip);
+        blast.from_string(shiftsAsProducts(*job.script).c_str());
+        SolverCost before = solverCost(blast);
+        z3::check_result r = blast.check();
+        SolverCost spent = charge(solverCost(blast) - before);
+        if (r == z3::unsat) {
+          js.intBlasted = true;
+          out.proved = true;
+          out.method = "smt";
+          report(spent);
+          if (!q.genericProof) {
+            std::set<std::string> all(q.axioms.begin(), q.axioms.end());
+            out.axiomsUsed.assign(all.begin(), all.end());
+          }
+          if (!key.empty() && options.cacheWrites && options.trackAxioms) {
+            SolverCost total = spentSoFar();
+            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+                       /*presburger=*/false, &total);
+          }
+          return;
+        }
+      } catch (const z3::exception &) {
+      }
   // A goal over buffers of slices is next tried without array
   // extensionality, the axiom that two arrays with the same elements are
   // equal. Frames carried across calls, such as a spec of a record that
