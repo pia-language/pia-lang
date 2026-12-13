@@ -13531,12 +13531,35 @@ class Gen {
         continue;
       }
       // `: borrowed(m) view` is the type the body builds, which an
-      // importer, seeing no body, cannot form (ADR 0105, section 5).
-      if (llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+      // importer, seeing no body, cannot form (ADR 0105, section 5),
+      // unless the entry is `@inline`, which exports the body too.
+      if (!syntax::sigInline(r) &&
+          llvm::any_of(overloads_[r.text], [&](const std::string &s) {
             auto f = sigs_.find(s);
             return f != sigs_.end() && f->second.viewResult;
           })) {
         diags_.error(r.loc, viewResultUnseen(r.text));
+        continue;
+      }
+      // `@inline`: the definition is exported with the interface, and an
+      // importer expands the view it returns from it, so there is no type
+      // to meet and no link symbol (ADR 0105, views as boxes).
+      if (syntax::sigInline(r)) {
+        bool views =
+            llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+              auto f = sigs_.find(s);
+              return f != sigs_.end() && f->second.viewResult;
+            });
+        if (!views)
+          diags_.error(r.loc, unmet + "'" + r.text +
+                                  "' is @inline, which exports a function "
+                                  "returning a view with its definition; "
+                                  "its result is not written "
+                                  "': borrowed(m) view'");
+        else if (!r.kids[2]->kids.empty())
+          diags_.error(r.loc, unmet + "'" + r.text +
+                                  "' is @inline, so its importers see its "
+                                  "definition's contract; write none here");
         continue;
       }
       if (std::optional<std::string> name = privateType(type, shown))

@@ -494,10 +494,11 @@ bool hofSig(const Node &val) {
 }
 
 // Whether a sig entry is exported with its definition: a concept, a spec
-// function, or a generic or higher-order function (ADR 0039).
+// function, a generic or higher-order function (ADR 0039), or one marked
+// `@inline`.
 bool inlinedSig(const Node &k) {
-  return k.kind == N::SigVal &&
-         (k.flags == "meta" || k.flags == "spec" || genericSig(k) || hofSig(k));
+  return k.kind == N::SigVal && (k.flags == "meta" || k.flags == "spec" ||
+                                 genericSig(k) || hofSig(k) || sigInline(k));
 }
 
 // A metaprogram, concepts included, is exported with its definition,
@@ -562,6 +563,22 @@ bool staticItem(const Node &item) {
              std::string::npos;
 }
 
+// A function whose result is a view, `: borrowed(m) view`, is exported
+// with its definition when its interface entry says `@inline`, so
+// importers expand the view it returns (ADR 0105, views as boxes).
+bool viewResultItem(const Node &item) {
+  if (item.kind != N::LetItem || item.kids.size() < 2 ||
+      item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty())
+    return false;
+  bool found = false;
+  preorder(*item.kids[1]->kids[0], [&](const Node &n) {
+    if (n.kind == N::TypeName && n.text == "view" && n.kids.empty())
+      found = true;
+    return !found;
+  });
+  return found;
+}
+
 // Whether an item takes a function by value, as hofSig.
 bool hofItem(const Node &item) {
   if (item.kind != N::LetItem || item.kids.empty())
@@ -577,7 +594,7 @@ bool hofItem(const Node &item) {
 
 bool inlinedItem(const Node &item) {
   return genericItem(item) || metaprogramItem(item) || specItem(item) ||
-         hofItem(item);
+         viewResultItem(item) || hofItem(item);
 }
 
 // The names an item uses, as names and as types.
@@ -1363,6 +1380,21 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         t = t->kids[1].get();
       while (t->kind == N::Annot && t->kids.size() > 1)
         t = t->kids[1].get();
+      // `@inline` exports the definition, whose view importers expand; it
+      // is for nothing else.
+      if (sigInline(*k)) {
+        const Node *head = t;
+        if (head->kind == N::TypeApp && head->kids.size() == 2)
+          head = head->kids[0].get();
+        if (head->kind != N::TypeName || head->text != "view" ||
+            !head->kids.empty())
+          diags.error(k->loc, "'" + k->text +
+                                  "' is @inline, which exports a function "
+                                  "returning a view with its definition; its "
+                                  "result is not written ': borrowed(m) "
+                                  "view'");
+        continue;
+      }
       // `view e`, naming its entries' type, is exported as a box over
       // Pia.Range's View at e (ADR 0105, views as boxes), which an
       // importer can form.
