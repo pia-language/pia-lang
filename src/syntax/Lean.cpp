@@ -688,13 +688,22 @@ private:
                       "one 'Eq' parameter and no other concept yet (#1405)");
           continue;
         }
-        binders += " (same : " + t + " → " + t + " → Bool)";
+        binders += " (same : ";
+        binders += t;
+        binders += " → ";
+        binders += t;
+        binders += " → Bool)";
         args += " same";
         fields_["same"] = "same";
-        laws += "(∀ a : " + t + ", same a a = true) →\n    (∀ a b : " + t +
-                ", same a b = true → same b a = true) →\n    (∀ a b c : " + t +
-                ", same a b = true → same b c = true → same a c = true) →"
-                "\n    ";
+        for (const char *law :
+             {"(∀ a : T, same a a = true) →\n    ",
+              "(∀ a b : T, same a b = true → same b a = true) →\n    ",
+              "(∀ a b c : T, same a b = true → same b c = true → same a c = "
+              "true) →\n    "}) {
+          std::string l = law;
+          l.replace(l.find('T'), 1, t);
+          laws += l;
+        }
       }
     std::string out = "/-- The Pia theory `" + theory.text +
                       "`: its sorts, functions and axioms. -/\nstructure " +
