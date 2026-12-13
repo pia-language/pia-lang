@@ -996,6 +996,136 @@ void rewriteViews(Node &n, bool inResult, bool haveConcept,
                  diags);
 }
 
+// The `view e` a function's written result type spells, as in
+// `borrowed(m) view u8`, or null: one naming no entry type is not boxed.
+const Node *viewIn(const Node &type) {
+  if (type.kind == NodeKind::TypeApp && type.kids.size() == 2 &&
+      type.kids[0]->kind == NodeKind::TypeName &&
+      type.kids[0]->text == "view" && type.kids[0]->kids.empty())
+    return &type;
+  for (const NodePtr &k : type.kids)
+    if (const Node *v = viewIn(*k))
+      return v;
+  return nullptr;
+}
+
+// The `view e` an interface's `let f : (b : bag) -> borrowed(b) view e`
+// returns, or null.
+const Node *sigResultView(const Node &sig) {
+  // `@inline` exports the definition instead, whose view importers expand.
+  if (sig.kind != NodeKind::SigVal || sig.kids.empty() ||
+      syntax::sigInline(sig))
+    return nullptr;
+  // Its Annot: Modifiers, the type, a default.
+  const Node &annot = *sig.kids[0];
+  const Node *arrow = annot.kids.size() > 1 ? annot.kids[1].get() : nullptr;
+  if (arrow && arrow->kind != NodeKind::ArrowType)
+    return nullptr;
+  // The result of the last arrow: `(b : bag) -> (n : usize) -> ...`.
+  while (arrow && arrow->kids.size() >= 2 &&
+         arrow->kids[1]->kind == NodeKind::ArrowType)
+    arrow = arrow->kids[1].get();
+  if (!arrow || arrow->kids.size() < 2)
+    return nullptr;
+  return viewIn(*arrow->kids[1]);
+}
+
+// Whether an interface of `program` exports a function returning
+// `view e`.
+// An imported function's result, `borrowed(m) view e`, or null.
+const Node *importedResultView(const Node &item) {
+  if (item.kind != NodeKind::LetItem ||
+      item.flags.find("import from:") == std::string::npos ||
+      item.kids.size() < 2 || item.kids[1]->kind != NodeKind::RetAnnot ||
+      item.kids[1]->kids.empty())
+    return nullptr;
+  return viewIn(*item.kids[1]->kids[0]);
+}
+
+// Whether an interface of `program` exports a function returning
+// `view e`, or `program` imports one.
+bool exportsView(const Node &program) {
+  for (const NodePtr &item : program.kids) {
+    if (importedResultView(*item))
+      return true;
+    if (item->kind == NodeKind::Interface)
+      for (const NodePtr &k : item->kids)
+        if (sigResultView(*k))
+          return true;
+  }
+  return false;
+}
+
+// A function an interface shows returning `borrowed(m) view e` returns a
+// real box (ADR 0105, views as boxes): an importer sees no body, so it
+// cannot form the type of the view the body builds, but it can form the
+// box. The interface's result and the definition's become `box_view_<e>`
+// and the definition's body is widened into it; the module's own callers
+// get the box too. Records each boxed entry in `views`.
+void boxExportedViews(Node &program, bool haveConcept,
+                      std::map<std::string, std::string> &views,
+                      std::map<std::string, syntax::SourceLoc> &firstAt,
+                      syntax::Diagnostics &diags) {
+  auto box = [&](Node &v) -> bool {
+    std::string why;
+    std::string entry = typeText(*v.kids[1], &why);
+    if (!why.empty())
+      return false;
+    if (!haveConcept) {
+      diags.error(v.loc, "'view " + entry +
+                             "' is a box over Pia.Range's View concept: "
+                             "import Pia.Range.Laws (ADR 0105, views as "
+                             "boxes)");
+      return false;
+    }
+    const std::string id = identOf(entry);
+    views[id] = entry;
+    firstAt.emplace(id, v.loc);
+    v.kind = NodeKind::TypeName;
+    v.text = "box_view_" + id;
+    v.kids.clear();
+    return true;
+  };
+  std::set<std::string> boxed;
+  for (NodePtr &item : program.kids) {
+    // An imported one returns the box its module made.
+    if (const Node *v = importedResultView(*item)) {
+      box(const_cast<Node &>(*v));
+      continue;
+    }
+    if (item->kind != NodeKind::Interface)
+      continue;
+    for (NodePtr &k : item->kids)
+      if (const Node *v = sigResultView(*k); v && box(const_cast<Node &>(*v)))
+        boxed.insert(k->text);
+  }
+  if (boxed.empty())
+    return;
+  for (NodePtr &item : program.kids) {
+    if (item->kind != NodeKind::LetItem || !boxed.count(item->text) ||
+        item->flags.find("import from:") != std::string::npos ||
+        item->kids.size() < 4 || item->kids[1]->kind != NodeKind::RetAnnot ||
+        item->kids[1]->kids.empty())
+      continue;
+    const Node *v = viewIn(*item->kids[1]->kids[0]);
+    if (!v || !box(const_cast<Node &>(*v)))
+      continue;
+    NodePtr &body = item->kids[3];
+    if (body->kind == NodeKind::None)
+      continue;
+    auto call = std::make_unique<Node>();
+    call->kind = NodeKind::Apply;
+    call->loc = body->loc;
+    auto fn = std::make_unique<Node>();
+    fn->kind = NodeKind::Name;
+    fn->text = "widen";
+    fn->loc = body->loc;
+    call->kids.push_back(std::move(fn));
+    call->kids.push_back(std::move(body));
+    body = std::move(call);
+  }
+}
+
 // Whether `n` writes `view e` anywhere but a function's result.
 bool writesView(const Node &n, bool inResult) {
   if (!inResult && n.kind == NodeKind::TypeApp && n.kids.size() == 2 &&
@@ -1383,24 +1513,25 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     const std::string fq =
         "(f : type where Function f " + entry + " bool) (q : f) ";
     append(src, "let ", theory, "_count ", bx,
-           " : usize\n  ensures result = old (rest_len b)\n"
+           " : usize\n  requires ok b\n  ensures result = old (rest_len b)\n"
            "= let y : mutable = b in\n  let n : mutable usize = 0 in\n"
-           "  while more y\n    invariant n + rest_len y = old (rest_len b)\n"
+           "  while more y\n    invariant ok y\n"
+           "    invariant n + rest_len y = old (rest_len b)\n"
            "    decreases left y\n  do\n    step y;\n    n <- n + 1\n"
            "  done;\n  n\n\n");
     for (const char *what : {"every", "any"}) {
       const bool every = std::string(what) == "every";
-      const std::string acc = every ? "ok" : "found";
+      const std::string acc = every ? "all" : "found";
       const std::string all = every ? "forall" : "exists";
       append(src, "let ", theory, "_", what, " ", fq, bx,
-             " : bool\n  ensures result = (", all,
+             " : bool\n  requires ok b\n  ensures result = (", all,
              " (i in 0 .. old (rest_len b)). q (old (rest_at b i)))\n"
              "= let y : mutable = b in\n  let ",
              acc, " : mutable = ", every ? "true" : "false",
              " in\n  let k : mutable usize = 0 in\n  while ",
-             every ? "ok" : "found = false",
+             every ? "all" : "found = false",
              " && more y\n"
-             "    invariant k <= old (rest_len b) && rest_len y = old "
+             "    invariant ok y && k <= old (rest_len b) && rest_len y = old "
              "(rest_len b) - k\n"
              "    invariant forall (i in 0 .. rest_len y). rest_at y i = old "
              "(rest_at b (i + k))\n    invariant ",
@@ -1710,7 +1841,8 @@ bool isConceptBox(const std::string &name) {
 
 bool hasErasedBoxes(const Node &program) {
   return !unsizedTypes(program).empty() ||
-         (!ownView(program) && writesView(program, false));
+         (!ownView(program) &&
+          (writesView(program, false) || exportsView(program)));
 }
 
 std::string boxUncallable(const Node &item) {
@@ -1850,6 +1982,9 @@ void expandErasedBoxes(
   // boxes), by the name e is spelled by.
   std::map<std::string, std::string> views;
   std::map<std::string, syntax::SourceLoc> viewAt;
+  if (!ownView(program))
+    boxExportedViews(program, cs.count(kViewConcept) != 0, views, viewAt,
+                     diags);
   if (!ownView(program))
     for (NodePtr &item : program.kids)
       if (!syntax::isConceptItem(*item))

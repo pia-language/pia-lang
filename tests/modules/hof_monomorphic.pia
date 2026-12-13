@@ -1,0 +1,23 @@
+(* A monomorphic function that takes a function by value is exported
+   (#1411). It has no code of its own, only its callers'
+   specialisations (ADR 0044), so the interface carries its definition,
+   as it does a generic's. Its module proves it once, and the importer's
+   specialisation at a lambda is an instance of that proof.
+// RUN: piac --emit=interface -o %t %S/Inputs/hof_mono.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Picks.Ops.piai
+// RUN: piac --verify --no-lint %S/Inputs/hof_mono.pia | FileCheck --check-prefix=LIB %s
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Picks.Ops
+
+let big (xs : [u8]) : usize
+  ensures result <= len xs
+= Picks.count_if xs (let (y) => y > 3)
+
+(*
+// IFACE: let count_if (xs : [u8]) (p : u8 -> bool) : usize
+// LIB: proved: the postcondition holds
+// LIB: 0 failed
+// CHECK: is an instance of the generic proof of 'Picks.count_if#proof'
+// CHECK: 0 failed
+*)
