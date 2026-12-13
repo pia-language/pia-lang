@@ -102,6 +102,8 @@ interface Snips = sig
   let lemma uniq_sub : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> unit
   (** What a snip gives: the tree, sound but for the deficit it leaves, y pushed, every other entry kept. *)
   let lemma snip_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
+  (** When c is a node (not 0), it takes parent p, black, and w's range; no other node changes. *)
+  let take_over : (k : type) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (c : u32) -> (p : u32) -> (spec w : Pia.Mem.RbTree.node k v) -> unit
   (** Cut y, which has at most one child c, out of the tree: c (or nil) takes its place in p's slot s (or the root); y is dead and links hy. *)
   let cut : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (y : u32) -> (c : u32) -> (p : u32) -> (s : bool) -> (hy : u32) -> unit
 end
@@ -677,6 +679,22 @@ let lemma snip_ok (k : type where Pia.Core.Order.Ord k) (v : type) (a : Pia.Mem.
 
 (* ---- Writing a snip. ---- *)
 
+(* When c is a node (not 0), it takes parent p, black, and w's range. A
+   call of its own, so that the writes after it go through the store it
+   returns, not one an `if` chose (#1352). *)
+let take_over (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (c : u32) (p : u32) (spec w : Pia.Mem.RbTree.node k v) : unit
+  requires Pia.Mem.RbTree.coupled t
+  requires c = 0 || c < t.top
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top
+  ensures t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
+  ensures c <> 0 ==> t.view.[c] = takeover (old (t.view.[c])) w p
+  ensures forall (j : u32). (j <> c || c = 0) ==> t.view.[j] = old (t.view.[j])
+= if c <> 0 then
+    (Pia.Mem.RbTree.is_at t c;
+     let cc = Pia.Mem.Segments.get t.g c in
+     Pia.Mem.RbRotate.put2 t c { key = cc.key; val = cc.val; left = cc.left; right = cc.right; up = p; red = false } (takeover t.view.[c] w p))
+  else ()
+
 (* Cut y, which has at most one child c, out of the tree: c (or nil) takes
    its place in p's slot s (or the root); y is dead and links hy. *)
 let cut (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (y : u32) (c : u32) (p : u32) (s : bool) (hy : u32) : unit
@@ -691,11 +709,7 @@ let cut (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout
   Pia.Mem.RbTree.is_at t y;
   let cy = Pia.Mem.Segments.get t.g y in
   Pia.Mem.RbRotate.put2 t y { key = cy.key; val = cy.val; left = hy; right = cy.right; up = cy.up; red = cy.red } (gone t.view.[y] hy);
-  (if c <> 0 then
-     (Pia.Mem.RbTree.is_at t c;
-      let cc = Pia.Mem.Segments.get t.g c in
-      Pia.Mem.RbRotate.put2 t c { key = cc.key; val = cc.val; left = cc.left; right = cc.right; up = p; red = false } (takeover t.view.[c] (old (t.view.[y])) p))
-   else ());
+  take_over t c p (old (t.view.[y]));
   (if p <> 0 then
      (Pia.Mem.RbTree.is_at t p;
       let cp = Pia.Mem.Segments.get t.g p in
