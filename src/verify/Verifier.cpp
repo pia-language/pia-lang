@@ -11119,7 +11119,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           sign::seal(solve::kManifestKind, text, *options.manifestKey);
       text = sealed ? std::move(*sealed) : std::string();
     }
-    llvm::SmallString<256> path(options.goalsDir);
+    // Beside the goal files, or in `manifestsDir`, so that a directory of
+    // goal files, which a solving action is keyed by, is the same when only
+    // the compiler changed (ADR 0115).
+    llvm::SmallString<256> path(
+        options.manifestsDir.empty() ? options.goalsDir : options.manifestsDir);
     llvm::sys::path::append(path, manifestName + ".manifest");
     if (text.empty() || !writeAtomically(std::string(path), text))
       llvm::errs() << "piac: the manifest " << path

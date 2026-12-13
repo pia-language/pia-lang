@@ -247,7 +247,9 @@ int usage() {
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
-         "       piac --emit=goals [--signer=<key id>] [--as-obj] -o <dir> "
+         "       piac --emit=goals [--signer=<key id>] [--as-obj] "
+         "[--goals=<dir>] "
+         "-o <dir> "
          "<file.pia>, "
          "with --verify's options\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
@@ -2591,6 +2593,13 @@ int main(int argc, char **argv) {
         }
         options.goalsDir = goalsDir;
         options.cacheDir.clear();
+        if (!manifestsDir.empty())
+          if (std::error_code ec =
+                  llvm::sys::fs::create_directories(manifestsDir)) {
+            std::cerr << "piac: " << manifestsDir << ": " << ec.message()
+                      << "\n";
+            return 2;
+          }
         options.manifestKey = manifestKey ? &*manifestKey : nullptr;
       }
       options.manifestsDir = manifestsDir;

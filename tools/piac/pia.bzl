@@ -123,6 +123,56 @@ def _dep_interfaces(ctx, imported):
     every = depset(transitive = [dep[PiaInfo].all_interfaces for dep in ctx.attr.deps])
     return [d for d in every.to_list() if d.path not in direct]
 
+def _signed_proofs(ctx, piac, common, inputs, src):
+    """With //tools/piac:builder_key set, the actions that prove the module
+    before PiaCompile does (ADR 0115, decision 8): PiaEncode writes its goal
+    files and its manifest, signed, and PiaSolve decides the goal files and
+    signs the verdicts. PiaSolve's key is the goal files and pia-solve, so a
+    compiler change that leaves the goals byte-identical finds its verdicts
+    in the cache. Returns PiaCompile's extra arguments and inputs."""
+    key = ctx.attr._builder_key[BuildSettingInfo].value
+    if not key:
+        return struct(args = [], inputs = [])
+    goal_files = ctx.actions.declare_directory(ctx.label.name + ".goal_files")
+    manifests = ctx.actions.declare_directory(ctx.label.name + ".manifests")
+    ctx.actions.run(
+        executable = piac,
+        arguments = [
+            "--emit=goals",
+            "--as-obj",
+            "--signer=" + key,
+            "--goals=" + manifests.path,
+            "-o",
+            goal_files.path,
+        ] + common + [src.path],
+        inputs = inputs,
+        outputs = [goal_files, manifests],
+        mnemonic = "PiaEncode",
+        resource_set = _piac_resources,
+        progress_message = "Encoding the goals of %s" % src.short_path,
+    )
+    verdicts = ctx.actions.declare_directory(ctx.label.name + ".verdicts")
+    ctx.actions.run(
+        executable = ctx.executable._pia_solve,
+        arguments = [
+            "--signer=" + key,
+            "--jobs=%d" % PIAC_JOBS,
+            "--solver-timeout=%d" % ctx.attr.solver_timeout_ms,
+            "-o",
+            verdicts.path,
+            goal_files.path,
+        ],
+        inputs = [goal_files],
+        outputs = [verdicts],
+        mnemonic = "PiaSolve",
+        resource_set = _piac_resources,
+        progress_message = "Solving the goals of %s" % src.short_path,
+    )
+    return struct(
+        args = ["--goals=" + manifests.path, "--proofs=" + verdicts.path],
+        inputs = [manifests, verdicts],
+    )
+
 def _pia_library_impl(ctx):
     src = ctx.file.src
     piac = ctx.executable._piac
@@ -171,24 +221,29 @@ def _pia_library_impl(ctx):
     # goals reads it (the `report` output group) instead of proving the
     # module a second time.
     goals = ctx.actions.declare_file(ctx.label.name + ".goals")
-    args = ["--emit=obj", "-o", obj.path, "--bitcode=" + bc.path, "--report=" + goals.path] + _target_args(ctx)
-    args += _debug_args(ctx)
-    args += _heap_args(ctx)
-    args += ["--iface-path=" + d.path for d in imported]
-    args += ["--iface-dep-path=" + d.path for d in deeper]
-    args += embed_args
-    args += ["--allow-unproved=" + spec for spec in ctx.attr.allow_unproved]
-    args += ["--lean-receipt=" + f.path for f in ctx.files.lean_receipts]
-    args += [
+    # What the compile and, with a builder key, the encode step are given
+    # alike, so that they list the same goals.
+    common = _target_args(ctx)
+    common += _debug_args(ctx)
+    common += _heap_args(ctx)
+    common += ["--iface-path=" + d.path for d in imported]
+    common += ["--iface-dep-path=" + d.path for d in deeper]
+    common += embed_args
+    common += ["--allow-unproved=" + spec for spec in ctx.attr.allow_unproved]
+    common += ["--lean-receipt=" + f.path for f in ctx.files.lean_receipts]
+    common += [
         "--solver-rlimit=%d" % ctx.attr.solver_rlimit,
         "--solver-timeout=%d" % ctx.attr.solver_timeout_ms,
         "--jobs=%d" % PIAC_JOBS,
-        src.path,
     ]
+    inputs = [src] + imported + deeper + embed_files + ctx.files.lean_receipts
+    proofs = _signed_proofs(ctx, piac, common, inputs, src)
+    args = ["--emit=obj", "-o", obj.path, "--bitcode=" + bc.path, "--report=" + goals.path]
+    args += common + proofs.args + [src.path]
     ctx.actions.run(
         executable = piac,
         arguments = args,
-        inputs = [src] + imported + deeper + embed_files + ctx.files.lean_receipts,
+        inputs = inputs + proofs.inputs,
         outputs = [obj, bc, goals],
         mnemonic = "PiaCompile",
         resource_set = _piac_resources,
@@ -269,6 +324,12 @@ prove the module's lemmas and models given `by lean` (ADR 0061).
         "_linux": attr.label(default = "@platforms//os:linux"),
         "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
         "_heap_bytes": attr.label(default = "//tools/piac:heap_bytes"),
+        "_builder_key": attr.label(default = "//tools/piac:builder_key"),
+        "_pia_solve": attr.label(
+            default = "//tools/pia-solve",
+            executable = True,
+            cfg = "exec",
+        ),
         "_piac": attr.label(
             default = "//tools/piac",
             executable = True,

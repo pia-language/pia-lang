@@ -493,6 +493,34 @@ jobs:
             echo "No BUILDBUDDY_API_KEY secret; building on the runner."
           fi
 
+      # Builder-signed proofs (ADR 0115, decision 8; tools/piac/BUILD.bazel,
+      # builder_key): each module is encoded, solved and compiled in its own
+      # actions, and solving is cached by the goals' bytes, so a compiler
+      # change re-solves only the goals it changed. The secret key reaches
+      # the remote actions in a BuildBuddy secret header, which is in no
+      # action's key. Forks get no secrets and keep the one-action proof, as
+      # does a key whose public half is not in security/builders.
+      - name: Sign proofs with the builder key
+        env:
+          PIA_BUILDER_KEY: ${{ secrets.PIA_BUILDER_KEY }}
+        run: |
+          if [ -z "$PIA_BUILDER_KEY" ] || ! grep -q 'config=rbe' user.bazelrc 2>/dev/null; then
+            echo "No builder key or no remote execution; each module is proved in one action."
+            exit 0
+          fi
+          id=$(printf '%s\n' "$PIA_BUILDER_KEY" | sed -n 's/^id //p')
+          if [ -z "$id" ] || ! grep -qx "id $id" security/builders/*.pub 2>/dev/null; then
+            echo "::warning::The builder key $id has no public key in security/builders; proving in one action."
+            exit 0
+          fi
+          secret=$(printf 'PIA_BUILDER_KEY=%s' "$PIA_BUILDER_KEY" | base64 -w0)
+          echo "::add-mask::$secret"
+          {
+            echo "common --//tools/piac:builder_key=$id"
+            echo "common --remote_exec_header=x-buildbuddy-platform.secret-env-overrides-base64=$secret"
+          } >> user.bazelrc
+          echo "Proofs signed by builder key $id."
+
       - name: Build
         id: build
         timeout-minutes: 300

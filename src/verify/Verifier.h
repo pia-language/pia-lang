@@ -121,8 +121,8 @@ struct Options {
   std::string proofsDir;
   std::vector<sign::PublicKey> trustedKeys;
   // With `goalsDir`, a manifest (solve::Manifest) is written beside the
-  // goal files, recording `compilerHash`, the SHA-256 of this piac, and
-  // sealed with `manifestKey` when there is one.
+  // goal files (or in `manifestsDir`, when set), recording `compilerHash`, the
+  // SHA-256 of this piac, and sealed with `manifestKey` when there is one.
   std::string compilerHash;
   const sign::SecretKey *manifestKey = nullptr;
   // `piac --goals=<dir> --proofs=<dir>`: the module's manifest in this
