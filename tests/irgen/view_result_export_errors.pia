@@ -2,20 +2,22 @@
    body builds, whose type names its stages' closures (ADR 0105, section
    5). An importer sees no body, so it could not form that type: such a
    function cannot be exported, neither in the artifact nor in the
-   module's own build, written `view` or, naming its entries' type,
-   `view e` (ADR 0105, views as boxes).
+   module's own build. Written `view e`, naming its entries' type, it is
+   exported as a real box over Pia.Range's View at e (ADR 0105, views as
+   boxes; tests/std/view_export.pia), which needs the concept:
+   `warm` here imports only Pia.Range.Views.
 // RUN: mkdir -p %t/lib %t/out && piac --emit=interface -o %t/lib %S/../../lib/Pia/Range.pia
 // RUN: not piac --emit=interface --iface-path=%t/lib -o %t/out %s 2>&1 | FileCheck %s
-// RUN: not piac --emit=mlir --no-lint --iface-path=%t/lib %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t/lib %s 2>&1 | FileCheck --check-prefix=BOX %s
 *)
 module Bags : Hot
 
 interface Hot = sig
   let bag : type
-(* CHECK: view_result_export_errors.pia:[[@LINE+2]]:3: error: 'hot' returns a view, whose type comes from its body, and an importer does not see the body; export a function that walks or consumes the view, or one that returns a Pia.Range.range_view, instead
+(* CHECK: view_result_export_errors.pia:[[@LINE+2]]:3: error: 'hot' returns a view, whose type comes from its body, and an importer does not see the body; name its entries' type, as in 'view u8', to export it as a box, or export a function that walks or consumes the view
 *)
   let hot : (b : bag) -> borrowed(b) view
-(* CHECK: view_result_export_errors.pia:[[@LINE+2]]:3: error: 'warm' returns a view, whose type comes from its body, and an importer does not see the body; export a function that walks or consumes the view, or one that returns a Pia.Range.range_view, instead
+(* BOX: view_result_export_errors.pia:[[@LINE+2]]:39: error: 'view u8' is a box over Pia.Range's View concept: import Pia.Range.Laws (ADR 0105, views as boxes)
 *)
   let warm : (b : bag) -> borrowed(b) view u8
 end

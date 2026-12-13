@@ -1,0 +1,33 @@
+(* A function an interface shows returning `borrowed(s) view u8` returns
+   a real box (ADR 0105, views as boxes): the interface reads as written,
+   and the importer forms the same box from Pia.Range's View, which both
+   modules import. The importer counts and walks it by Pia.Range's
+   consumers, proved once over View, from `rows`'s `ensures ok result`
+   alone; the box is lent from the shelf, as the result's `borrowed(s)`
+   says.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/shelf_rows.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Shelves.Rows.piai
+// RUN: piac --verify --no-lint --iface-path=%t %S/Inputs/shelf_rows.pia | FileCheck --check-prefix=LIB %s
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Shelves.Rows
+import Pia.Range.Laws
+
+let first4 (s : Shelves.shelf) : usize
+= Shelves.rows s 0 4 |> count
+
+let sevens (s : Shelves.shelf) : bool
+= let f : mutable = false in
+  for x in Shelves.rows s 0 (len s.xs) do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+(*
+// IFACE: let rows : (s : shelf) -> (lo : usize) -> (hi : usize) -> borrowed(s) view u8 ensures ok result
+// LIB-NOT: failed
+// LIB: 0 failed
+// CHECK-NOT: failed
+// CHECK: 0 failed
+*)

@@ -1,0 +1,43 @@
+(* Exports `rows`, whose result is `borrowed(s) view u8`: a real box over
+   Pia.Range's View at u8 (ADR 0105, views as boxes), since an importer
+   sees no body and so cannot form the range view's own type. Within the
+   module `own` gets the box too. tests/std/view_export.pia imports it.
+*)
+module Shelves : Rows
+
+interface Rows = sig
+  let shelf = type { xs : [u8] }
+  let rows : (s : shelf) -> (lo : usize) -> (hi : usize) -> borrowed(s) view u8
+    ensures ok result
+end
+
+import Pia.Range.Laws
+
+let shelf = type { xs : [u8] }
+let spec ok (s : shelf) : bool = true
+
+let spec span (s : shelf) (lo : usize) (hi : usize) : usize =
+  if lo <= hi && hi <= len s.xs then hi - lo else 0
+let spec entry (s : shelf) (lo : usize) (hi : usize) (i : usize) : u8 =
+  if i < span s lo hi then s.xs.[lo + i] else 0
+let spec cursor (s : shelf) (lo : usize) (hi : usize) (c : usize) : bool = c = lo
+let begin (s : shelf) (lo : usize) (hi : usize) : usize ensures cursor s lo hi result = lo
+let more (s : shelf) (lo : usize) (hi : usize) (c : usize) : bool
+  ensures cursor s lo hi c ==> result = (span s lo hi > 0)
+= c < hi && hi <= len s.xs && lo <= c
+let item (s : shelf) (lo : usize) (hi : usize) (c : usize) : u8
+  requires cursor s lo hi c && c < hi && hi <= len s.xs
+  ensures result = entry s lo hi 0
+= s.xs.[c]
+let after (s : shelf) (lo : usize) (hi : usize) : usize
+  requires span s lo hi > 0
+  ensures span s result hi = span s lo hi - 1
+  ensures forall (i in 0 .. span s result hi). entry s result hi i = entry s lo hi (i + 1)
+= lo + 1
+
+let rows (s : shelf) (lo : usize) (hi : usize) : borrowed(s) view u8
+  ensures ok result && rest_len result = span s lo hi
+= let r : Pia.Range.range_view shelf usize = { src = s; lo = lo; hi = hi } in r
+
+let own (s : shelf) : usize
+= rows s 0 (len s.xs) |> count
