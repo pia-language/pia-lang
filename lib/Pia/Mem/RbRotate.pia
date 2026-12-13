@@ -188,6 +188,8 @@ interface Rotations = sig
   let put2 : (k : type) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (i : u32) -> (e : Pia.Mem.RbTree.cell k v) -> (spec w : Pia.Mem.RbTree.node k v) -> unit
   (** When m is a node (not 0), point its parent link at o; no other node changes. *)
   let reup_at : (k : type) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (m : u32) -> (o : u32) -> unit
+  (** When b holds, put2 t i e w; otherwise nothing changes. *)
+  let put2_when : (k : type) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (b : bool) -> (i : u32) -> (e : Pia.Mem.RbTree.cell k v) -> (spec w : Pia.Mem.RbTree.node k v) -> unit
   let lemma mk_recol : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (p : u32) -> (u : u32) -> (g : u32) -> unit
   (** Recolour p and u black and g red, raising g's black height. *)
   let recolour : (k : type) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (p : u32) -> (u : u32) -> (g : u32) -> unit
@@ -1527,6 +1529,18 @@ let reup_at (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree
      let cm = Pia.Mem.Segments.get t.g m in
      put2 t m { key = cm.key; val = cm.val; left = cm.left; right = cm.right; up = o; red = cm.red } (reup t.view.[m] o))
   else ()
+
+(* When b holds, write cell e and node w at i; otherwise change nothing.
+   A call of its own, so that the writes after it go through the store it
+   returns, not one an `if` chose (#1352). *)
+let put2_when (k : type) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (b : bool) (i : u32) (e : Pia.Mem.RbTree.cell k v) (spec w : Pia.Mem.RbTree.node k v) : unit
+  requires Pia.Mem.RbTree.coupled t
+  requires b ==> i < t.top && Pia.Mem.RbTree.fits e w
+  ensures Pia.Mem.RbTree.coupled t && t.top = old t.top
+  ensures t.root = old t.root && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits && t.len = old t.len
+  ensures b ==> t.view.[i] = w
+  ensures forall (j : u32). (j <> i || b = false) ==> t.view.[j] = old (t.view.[j])
+= if b then put2 t i e w else ()
 
 let lemma mk_recol (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (p : u32) (u : u32) (g : u32) : unit
   requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b

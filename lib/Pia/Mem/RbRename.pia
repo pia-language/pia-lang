@@ -1088,11 +1088,9 @@ let ren_finish (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t 
   Pia.Mem.RbTree.is_at t cz.left;
   let cl = Pia.Mem.Segments.get t.g cz.left in
   Pia.Mem.RbRotate.put2 t cz.left { key = cl.key; val = cl.val; left = cl.left; right = cl.right; up = y; red = cl.red } (relab w1.[cz.left] true false yk y true);
-  (if cz.right <> 0 then
-     (Pia.Mem.RbTree.is_at t cz.right;
-      let cr = Pia.Mem.Segments.get t.g cz.right in
-      Pia.Mem.RbRotate.put2 t cz.right { key = cr.key; val = cr.val; left = cr.left; right = cr.right; up = y; red = cr.red } (relab w1.[cz.right] false true yk y true))
-   else ());
+  Pia.Mem.RbTree.is_at t cz.right;
+  let cr = Pia.Mem.Segments.get t.g cz.right in
+  Pia.Mem.RbRotate.put2_when t (cz.right <> 0) cz.right { key = cr.key; val = cr.val; left = cr.left; right = cr.right; up = y; red = cr.red } (relab w1.[cz.right] false true yk y true);
   (if cz.up <> 0 then
      (Pia.Mem.RbTree.is_at t cz.up;
       let cq = Pia.Mem.Segments.get t.g cz.up in

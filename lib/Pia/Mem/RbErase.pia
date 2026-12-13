@@ -57,6 +57,8 @@ interface Erases = sig
   let erase_one : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (z : u32) -> (h : u32) -> unit
   (** Erase z, which has two children: its successor y takes its place, keeping y's entry; z is pushed on the free list. *)
   let erase_two : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (z : u32) -> (h : u32) -> unit
+  (** Erase z, a live node, with erase_one or erase_two as its children say. *)
+  let erase_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (t : inout mutable Pia.Mem.RbTree.tree k v r) -> (z : u32) -> (h : u32) -> unit
   (** An erase's count: one fewer, and there was one to take. *)
   let lemma cnt_er_upto : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (z : u32) -> (m : u32) -> unit
   let lemma cnt_er : (k : type) -> (v : type) -> (a : Pia.Mem.RbTree.shape k v) -> (b : Pia.Mem.RbTree.shape k v) -> (z : u32) -> unit
@@ -304,6 +306,22 @@ let erase_two (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t :
   Pia.Mem.RbSnip.pushed_sd<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = w2; top = t.top; root = r2 } { view = t.view; top = t.top; root = t.root } z;
   uniq_entries<k, v> { view = w2; top = t.top; root = r2 } { view = t.view; top = t.top; root = t.root }
 
+(* Erase z with erase_one or erase_two as its children say. A call of its
+   own, so that the writes after it go through the store it returns, not
+   one an `if` chose (#1352). *)
+let erase_at (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : inout mutable Pia.Mem.RbTree.tree k v r) (z : u32) (h : u32) : unit
+  requires Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
+  requires z < t.top
+  requires (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).live
+  ensures Pia.Mem.RbTree.coupled t && Pia.Mem.RbTree.ok<k, v> { view = t.view; top = t.top; root = t.root } && Pia.Mem.RbLink.uniq<k, v> { view = t.view; top = t.top; root = t.root }
+  ensures t.top = old t.top && t.len = old t.len && t.low = old t.low && t.g.held = old t.g.held && t.g.bits = old t.g.bits
+  ensures Pia.Mem.RbSnip.pushed<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z && (Pia.Mem.RbTree.nd<k, v> { view = t.view; top = t.top; root = t.root } z).left = h
+  ensures Pia.Mem.RbRename.erased<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z
+= Pia.Mem.RbTree.is_at t z;
+  Pia.Mem.RbTree.nd_is<k, v> { view = t.view; top = t.top; root = t.root } z;
+  let cz = Pia.Mem.Segments.get t.g z in
+  if cz.left = 0 || cz.right = 0 then erase_one t z h else erase_two t z h
+
 (* An erase's count: one fewer, and there was one to take. *)
 let lemma cnt_er_upto (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (z : u32) (m : u32) : unit
   requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b && Pia.Mem.RbRename.erased a b z && m <= a.top
@@ -547,7 +565,7 @@ let trim_one (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : 
   Pia.Mem.RbInsert.lv_uniq<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = B; root = t.root };
   Pia.Mem.RbInsert.low_at<k, v> { view = t.view; top = t.top; root = t.root } bb h t.low;
   let hb : u32 = B >> bb in
-  (if t.low + 1 >= hb then t.low <- hb - 1 else ());
+  t.low <- (if t.low + 1 >= hb then hb - 1 else t.low);
   low_cut<k, v> { view = t.view; top = t.top; root = t.root } { view = t.view; top = B; root = t.root } bb h (old t.low) t.low;
   Pia.Mem.RbInsert.mk_low<k, v> { view = t.view; top = B; root = t.root } bb (h - 1) t.low;
   Pia.Mem.RbInsert.one_shl bb;
@@ -635,7 +653,7 @@ let erase (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (t : ino
      let h0 = (Pia.Mem.Segments.get t.g S).left in
      assert (h0 = Pia.Mem.RbLink.head<k, v> { view = t.view; top = t.top; root = t.root } bb s32);
      let cz = Pia.Mem.Segments.get t.g z in
-     (if cz.left = 0 || cz.right = 0 then erase_one t z h0 else erase_two t z h0);
+     erase_at t z h0;
      er_post<k, v> { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z x;
      len_er<k, v> (old t.len) { view = old (t.view); top = old t.top; root = old t.root } { view = t.view; top = t.top; root = t.root } z;
      let spec w1 : [Pia.Mem.RbTree.node k v; 4294967296] = Pia.Mem.RbRename.snap t.view in
