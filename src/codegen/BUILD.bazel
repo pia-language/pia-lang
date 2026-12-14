@@ -21,6 +21,7 @@ cc_library(
         "Raise.cpp",
         "SliceBuffers.cpp",
         "SlimSlices.cpp",
+        "TailReturns.cpp",
         "Vectorize.cpp",
     ],
     hdrs = [
@@ -37,6 +38,7 @@ cc_library(
         "Raise.h",
         "SliceBuffers.h",
         "SlimSlices.h",
+        "TailReturns.h",
         "Vectorize.h",
     ],
     copts = PIA_MLIR_COPTS,
