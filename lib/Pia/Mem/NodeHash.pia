@@ -512,7 +512,7 @@ let lemma slot_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type
    pair of the table ks0, ids0, tags0 in it. The new table's pairs are
    among the old ones. *)
 let retable (k : type where Pia.Core.Hash.Hash k) (ks : borrowed inout mutable [k]) (ids : borrowed inout mutable [u32]) (tags : borrowed inout mutable [u8]) (m : usize) (ks0 : [k]) (ids0 : [u32]) (tags0 : [u8]) : unit
-= Pia.Mem.HashMap.refill ks ids tags m ks0 ids0 tags0
+= Pia.Mem.HashMap.refill_copied ks ids tags m ks0 ids0 tags0
 
 (* The table's shape, over its buffers and the store: lengths, placement
    and unique keys, n full slots, every pair linked. Opaque, so a map's
@@ -559,7 +559,7 @@ let place_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type wher
   let h = hash x in
   let t0 : u64 = (h >> 57) + 128 in
   let tg : u8 = t0 in
-  Pia.Mem.HashMap.fill ks ids tags m q x i tg;
+  Pia.Mem.HashMap.fill_copied ks ids tags m q x i tg;
   assert (forall (y2 : k) (w2 : u32). Pia.Mem.HashMap.live ks ids tags (len ks) y2 w2 ==> (Pia.Mem.Nodes.used g w2 && Pia.Mem.Nodes.key g w2 = y2));
   linked_close ks ids tags g;
   assert (ids.[q] = i && same ks.[q] x && tags.[q] <> 0);
@@ -573,7 +573,7 @@ let unplace (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pi
   Pia.Mem.HashMap.live_slot ks ids tags p;
   link_of ks ids tags g ks.[p] d;
   alone ks ids tags g p;
-  Pia.Mem.HashMap.vacate ks ids tags m p;
+  Pia.Mem.HashMap.vacate_copied ks ids tags m p;
   Pia.Mem.HashMap.live_holes (old ks) (old ids) (old tags) p;
   fewer_linked (old ks) (old ids) (old tags) ks ids tags g;
   linked_open ks ids tags g;
