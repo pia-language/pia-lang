@@ -1,7 +1,7 @@
 (* A theory over types modelled in Lean (#1405): the structure takes the
    theory's parameters, and `same` for its `Eq` parameter, and the model
-   is the statement that it has a value for every type and every
-   equivalence on it. Maps.lean gives an association list. The client is
+   is the statement that it has a value for every inhabited type (every
+   SMT sort is) and every equivalence on it. Maps.lean gives an association list. The client is
    proved once over stand-ins, from the axioms and Eq's laws.
 // RUN: piac --emit=lean %s | FileCheck %s --check-prefix=LEAN
 // RUN: piac --verify --trust-report --lean-receipt=%S/maps_proof.receipt %s | FileCheck %s
@@ -33,7 +33,7 @@ let lemma holds (k : type where Eq k) (v : type) (m : Keys.map k v) (x : k)
 // LEAN: structure Keys (k : Type) (same : k → k → Bool) (v : Type) where
 // LEAN-NEXT: map : Type
 // LEAN: @[reducible] def lists : Prop :=
-// LEAN-NEXT: ∀ (k : Type) (same : k → k → Bool) (v : Type),
+// LEAN-NEXT: ∀ (k : Type) (same : k → k → Bool) (v : Type) [Inhabited k] [Inhabited v],
 // LEAN-NEXT: (∀ a : k, same a a = true) →
 // LEAN: Nonempty (Keys k same v)
 

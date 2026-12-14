@@ -5,7 +5,7 @@ namespace Maps
 /-- An association list, newest first: a key is held when some entry's key
 is the same as it. -/
 theorem lists : maps.lists := by
-  intro k same v _ _ _
+  intro k same v _ _ _ _ _
   exact ⟨{ map := List (k × v),
            empty := [],
            has := fun m z => m.any (fun p => same p.1 z),

@@ -671,13 +671,19 @@ private:
     // A theory over types (#1404) is a structure over its parameters, and
     // over `same` for a parameter that is `Eq`: the model gives a value for
     // every type, and every equivalence `same` on it.
-    std::string binders, args, laws;
+    std::string binders, args, laws, inhabited;
     if (!theory.kids.empty() && theory.kids[0]->kind == N::Params)
       for (const NodePtr &p : theory.kids[0]->kids) {
         std::string t = ident(p->text);
         sorts_[p->text] = t;
         binders += " (" + t + " : Type)";
         args += " " + t;
+        // Every SMT sort has a value, so the model need only exist for
+        // types that do: a spec function into a parameter, such as a map's
+        // `get`, has no value at an empty type.
+        inhabited += " [Inhabited ";
+        inhabited += t;
+        inhabited += "]";
         const Node &annot = *p->kids[0];
         if (annot.kids.size() < 3 || annot.kids[2]->kind == N::None)
           continue;
@@ -769,7 +775,8 @@ private:
     return out + "\n/-- The Pia model `" + item.text + "` of `" + theory.text +
            "`, proved by `" + item.kids[1]->text + "`. -/\n@[reducible] def " +
            ident(item.text) + " : Prop :=\n  " +
-           (binders.empty() ? "" : "∀" + binders + ",\n    " + laws) +
+           (binders.empty() ? std::string()
+                            : "∀" + binders + inhabited + ",\n    " + laws) +
            "Nonempty " +
            (args.empty() ? ident(theory.text)
                          : "(" + ident(theory.text) + args + ")") +
