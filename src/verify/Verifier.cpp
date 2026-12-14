@@ -10038,6 +10038,10 @@ void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
 // one only when it returns (ADR 0043, "Termination").
 static bool returns(mlir::ModuleOp module, mlir::func::FuncOp f, int depth = 4) {
   if (!f) return false;
+  // A function imported from another module's interface returns: its
+  // module proved it does, as every caller of it here assumes (#1141).
+  if (f->hasAttr(PiaDialect::getImportAttrName()) && !f->hasAttr("pia.extern"))
+    return true;
   if (f.isExternal())
     return f->hasAttr(PiaDialect::getSpecAttrName()) ||
            f->hasAttr(PiaDialect::getAbstractAttrName());
