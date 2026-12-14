@@ -12,7 +12,7 @@ The vocabulary types, concepts and algorithms that everything else is built from
 
 | Module | What it gives |
 | --- | --- |
-| [`Pia.Core.Order`](../lib/Pia/Core/Order.pia) | The concepts `Eq` and `Ord` with their laws, and the `weight` every `Eq` type states, which bounds the calls and iterations of its `same` (and of `Hash`'s `hash`) so containers over it have proved cost bounds ([ADR 0062](adr/0062-cost-bounds-in-contracts.md#amendment-2026-12-10-key-weights)), and `min`, `max`, `clamp`, `swap`, `exchange` and `lexicographical_compare` over them: C++'s `<compare>` and `<concepts>` |
+| [`Pia.Core.Order`](../lib/Pia/Core/Order.pia) | The concepts `Eq` and `Ord` with their laws, and the `weight` every `Eq` type states, which bounds the calls and iterations of its `same` and `Ord`'s `less` (and of `Hash`'s `hash`) so containers over it have proved cost bounds ([ADR 0062](adr/0062-cost-bounds-in-contracts.md#amendment-2026-12-10-key-weights)), and `min`, `max`, `clamp`, `swap`, `exchange` and `lexicographical_compare` over them: C++'s `<compare>` and `<concepts>` |
 | [`Pia.Core.Option`](../lib/Pia/Core/Option.pia) | `option t`, `None` or `Some` of a `t`, and the functions over it: C++'s `<optional>` |
 | [`Pia.Core.Result`](../lib/Pia/Core/Result.pia) | What C++23's `std::expected` has on top of the language's own `result t e` |
 | [`Pia.Core.Int`](../lib/Pia/Core/Int.pia) | `gcd`, `midpoint`, `abs`, `div` and saturating arithmetic for `u8` to `i64`, with C++'s undefined cases ruled out by preconditions |

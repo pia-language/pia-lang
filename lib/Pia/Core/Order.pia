@@ -40,6 +40,8 @@ interface Ops = sig
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : u8) -> (b : u8) -> bool
     ensures result <==> a < b
+    costs calls <= 0
+    costs iterations <= 0
   (** C++: std::min. a when the two are equal. *)
   let min : (a : u8) -> (b : u8) -> u8
     ensures b < a ==> result = b
@@ -77,6 +79,8 @@ interface Ops = sig
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : u16) -> (b : u16) -> bool
     ensures result <==> a < b
+    costs calls <= 0
+    costs iterations <= 0
   (** C++: std::min. a when the two are equal. *)
   let min : (a : u16) -> (b : u16) -> u16
     ensures b < a ==> result = b
@@ -114,6 +118,8 @@ interface Ops = sig
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : u32) -> (b : u32) -> bool
     ensures result <==> a < b
+    costs calls <= 0
+    costs iterations <= 0
   (** C++: std::min. a when the two are equal. *)
   let min : (a : u32) -> (b : u32) -> u32
     ensures b < a ==> result = b
@@ -151,6 +157,8 @@ interface Ops = sig
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : u64) -> (b : u64) -> bool
     ensures result <==> a < b
+    costs calls <= 0
+    costs iterations <= 0
   (** C++: std::min. a when the two are equal. *)
   let min : (a : u64) -> (b : u64) -> u64
     ensures b < a ==> result = b
@@ -188,6 +196,8 @@ interface Ops = sig
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : i8) -> (b : i8) -> bool
     ensures result <==> a < b
+    costs calls <= 0
+    costs iterations <= 0
   (** C++: std::min. a when the two are equal. *)
   let min : (a : i8) -> (b : i8) -> i8
     ensures b < a ==> result = b
@@ -225,6 +235,8 @@ interface Ops = sig
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : i16) -> (b : i16) -> bool
     ensures result <==> a < b
+    costs calls <= 0
+    costs iterations <= 0
   (** C++: std::min. a when the two are equal. *)
   let min : (a : i16) -> (b : i16) -> i16
     ensures b < a ==> result = b
@@ -262,6 +274,8 @@ interface Ops = sig
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : i32) -> (b : i32) -> bool
     ensures result <==> a < b
+    costs calls <= 0
+    costs iterations <= 0
   (** C++: std::min. a when the two are equal. *)
   let min : (a : i32) -> (b : i32) -> i32
     ensures b < a ==> result = b
@@ -299,6 +313,8 @@ interface Ops = sig
   (** Ord: the order of integers, a strict weak order. *)
   let less : (a : i64) -> (b : i64) -> bool
     ensures result <==> a < b
+    costs calls <= 0
+    costs iterations <= 0
   (** C++: std::min. a when the two are equal. *)
   let min : (a : i64) -> (b : i64) -> i64
     ensures b < a ==> result = b
@@ -336,6 +352,8 @@ interface Ops = sig
   (** Ord: false before true. *)
   let less : (a : bool) -> (b : bool) -> bool
     ensures result <==> a = false && b
+    costs calls <= 0
+    costs iterations <= 0
   (** C++: std::strong_ordering, also in Compare, for compare's
       generic form. *)
   let ordering = type | Less | Equal | Greater
@@ -423,6 +441,8 @@ let meta Ord (t : type) : concept = sig
   include Eq t
   let less : (a : t) -> (b : t) -> bool
     ensures result ==> less b a = false
+    costs calls <= weight b
+    costs iterations <= weight b
   let lemma irreflexive (a : t) ensures less a a = false
   let lemma less_transitive (a : t) (b : t) (c : t)
     requires less a b && less b c

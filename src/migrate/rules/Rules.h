@@ -65,6 +65,8 @@ Rule sparseMapImportsCost();
 // its importers import Pia.Math.Cost.Scan.
 Rule nodesImportsCost();
 
+Rule ordLessCost();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H
