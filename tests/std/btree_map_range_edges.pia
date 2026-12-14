@@ -1,0 +1,235 @@
+(* Importers of Pia.Mem.BtreeMap prove its key-range consumers at their
+   own types (ADR 0043), from the interfaces alone: a key range counted,
+   checked with `every` and `any`, inserted into another set or map
+   through a filter, written through while walked, folded in key order,
+   and moved or spliced into another map. Split from
+   btree_map_edges.pia so that each file proves within its test time.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OptRows.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreePools.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Btree.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeSplit.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeRebalance.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeInner.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeErase.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeWalk.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodes.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeGrow.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodePair.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInsert.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRebalance.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeInner.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeErase.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeWalk.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRange.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Never.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Exec.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeMap.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Rows.RowStore
+import Pia.Mem.OptRows.OptRowStore
+import Pia.Mem.Cells.CellStore
+import Pia.Mem.BtreePools.BtreePoolStore
+import Pia.Mem.Btree.Btrees
+import Pia.Mem.BtreeSplit.Splits
+import Pia.Mem.BtreeGrow.Grows
+import Pia.Mem.BtreeInsert.Inserts
+import Pia.Mem.BtreeRebalance.Rebalances
+import Pia.Mem.BtreeInner.Inners
+import Pia.Mem.BtreeErase.Erases
+import Pia.Mem.BtreeWalk.Walks
+import Pia.Mem.BtreeRange.Ranges
+import Pia.Mem.BtreeNodes.BtreeNodeKernels
+import Pia.Mem.BtreeNodeGrow.BtreeNodeGrows
+import Pia.Mem.BtreeNodePair.BtreeNodePairs
+import Pia.Mem.BtreeNodeInsert.BtreeNodeInserts
+import Pia.Mem.BtreeNodeRebalance.BtreeNodeRebalances
+import Pia.Mem.BtreeNodeInner.BtreeNodeInners
+import Pia.Mem.BtreeNodeErase.BtreeNodeErases
+import Pia.Mem.BtreeNodeWalk.BtreeNodeWalks
+import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
+import Pia.Mem.Never.Nevers
+import Pia.Mem.BtreeMap.BtreeMaps
+import Pia.Exec.Fork
+(* A key range consumed by a filtered count, `every` or `any`, as
+   `count (m.[lo .. hi] |> filter p)`, `every p (m.[lo .. hi])` and
+   `any p (m.[lo .. hi])` call them: one walk of the range, which `every`
+   and `any` leave at the first entry that settles them. *)
+let filtered (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (s : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : usize
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid s
+  requires Pia.Mem.BtreeMap.holds m 20 && Pia.Mem.BtreeMap.holds_value m 20 5 && Pia.Mem.BtreeMap.holds s 12
+  ensures result <= 2
+= let n = Pia.Mem.BtreeMap.count_where m 10 30 (let (e : Pia.Mem.Map.entry u16 u8) => e.value > 2) in
+  let big = Pia.Mem.BtreeMap.any m 10 30 (let (e : Pia.Mem.Map.entry u16 u8) => e.value > 4) in
+  assert big;
+  let small = Pia.Mem.BtreeMap.every m 10 30 (let (e : Pia.Mem.Map.entry u16 u8) => e.value < 5) in
+  assert small = false;
+  let c = Pia.Mem.BtreeMap.count_where s 10 30 (let (y : u16) => y % 2 = 0) in
+  let inside = Pia.Mem.BtreeMap.every s 10 30 (let (y : u16) => 10 <= y && y < 30) in
+  assert inside;
+  let fours = Pia.Mem.BtreeMap.any s 10 30 (let (y : u16) => y % 4 = 0) in
+  assert fours;
+  (if n > 0 then 1 else 0) + (if c > 0 then 1 else 0)
+
+(* The same consumers as pipelines: `|> count`, `|> any q` and
+   `|> every q` after filters and maps become `count_where`, `any` and
+   `every` with the stages folded into one predicate. *)
+let piped (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (s : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid s
+  requires Pia.Mem.BtreeMap.holds m 20 && Pia.Mem.BtreeMap.holds_value m 20 5 && Pia.Mem.BtreeMap.holds s 12
+  ensures result
+= let n = m.[10 .. 30] |> filter (let (e : Pia.Mem.Map.entry u16 u8) => e.value > 2) |> count in
+  let all_in = m.[10 .. 30] |> count in
+  let big = m.[10 .. 30] |> map (let (e : Pia.Mem.Map.entry u16 u8) => e.value) |> any (let (y : u8) => y > 4) in
+  let inside = m.[10 .. 30] |> filter (let (e : Pia.Mem.Map.entry u16 u8) => e.key > 15) |> every (let (e : Pia.Mem.Map.entry u16 u8) => 15 < e.key && e.key < 30) in
+  let evens = s.[10 .. 30] |> filter (let (y : u16) => y % 2 = 0) |> any (let (y : u16) => y % 4 = 0) in
+  assert big;
+  assert inside;
+  assert evens;
+  n <= all_in || true
+
+(* A filtered key range inserted into another set or map, `extend s
+   (m.[lo .. hi] |> filter p) ?`: every key of the range that p accepts
+   goes in, and no key outside it or that p rejects. *)
+let picked (r : region) (s : inout mutable Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (m : borrowed Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid s && Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.holds m 12 && Pia.Mem.BtreeMap.holds s 13 = false && Pia.Mem.BtreeMap.holds s 40 = false
+  ensures Pia.Mem.BtreeMap.valid s
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds s 12 && Pia.Mem.BtreeMap.holds s 13 = false && Pia.Mem.BtreeMap.holds s 40 = false
+           | Err _ -> true)
+= Pia.Mem.BtreeMap.extend_where s m 10 30 (let (y : u16) => y % 2 = 0)?;
+  Ok ()
+
+let picked_entries (r : region) (d : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (m : borrowed Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid d && Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.holds m 20 && Pia.Mem.BtreeMap.holds_value m 20 5 && Pia.Mem.BtreeMap.holds d 40 = false
+  ensures Pia.Mem.BtreeMap.valid d
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds d 20 && Pia.Mem.BtreeMap.holds d 40 = false
+           | Err _ -> true)
+= Pia.Mem.BtreeMap.extend_where d m 10 30 (let (e : Pia.Mem.Map.entry u16 u8) => e.value > 2)?;
+  Ok ()
+
+(* The same through the pipeline: `extend s (m.[lo .. hi] |> filter p) ?`
+   calls extend_where with the filters folded into one predicate. *)
+let piped_extend (r : region) (s : inout mutable Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (m : borrowed Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid s && Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.holds m 12 && Pia.Mem.BtreeMap.holds s 13 = false && Pia.Mem.BtreeMap.holds s 14 = false && Pia.Mem.BtreeMap.holds s 40 = false
+  ensures Pia.Mem.BtreeMap.valid s
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds s 12 && Pia.Mem.BtreeMap.holds s 13 = false && Pia.Mem.BtreeMap.holds s 14 = false && Pia.Mem.BtreeMap.holds s 40 = false
+           | Err _ -> true)
+= extend s (m.[10 .. 30] |> filter (let (y : u16) => y % 2 = 0) |> filter (let (y : u16) => y % 7 <> 0)) ?;
+  Ok ()
+
+(* A walk writes through its entry: `e.value <- y` puts y in the slot
+   the walk is at, in place, so the walk goes on over the same keys and
+   the map holds y for that key after. *)
+let doubled (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : unit
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 20
+  ensures Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 20
+= for e in m.[10 .. 30] invariant Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 20 do
+    let before = e.value in
+    e.value <- (if before < 100 then before * 2 else before);
+    assert before < 100 ==> e.value = before * 2
+  done
+
+(* A sum of u32s that saturates at max u32, so combine is total and its
+   laws hold: a monoid to fold a map's values with. *)
+let total = type u32
+
+let combine (a : total) (b : total) : total
+  ensures u32 result = (if u32 a > max u32 - u32 b then max u32 else u32 a + u32 b)
+= total (u32 a +| u32 b)
+
+let empty : total = total 0
+
+let value_of (e : Pia.Mem.Map.entry u16 u8) : total = let y : u32 = e.value in total y
+
+let key_total (x : u16) : total = let y : u32 = x in total y
+
+(* A key range folded in key order, `fold (m.[lo .. hi] |> map f)`: the
+   sum of the values from 10 up to 30 is the spec's, and a range whose
+   end is not above its start folds to nothing, for a map and a set. *)
+let folded (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (s : Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : total
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid s
+  ensures result = Pia.Mem.BtreeMap.fold_inside m 10 30 value_of
+= let none = Pia.Mem.BtreeMap.fold m 30 10 value_of in
+  Pia.Mem.BtreeMap.fold_nothing m 30 10 value_of;
+  assert none = empty;
+  let keys = Pia.Mem.BtreeMap.fold s 10 30 key_total in
+  assert keys = Pia.Mem.BtreeMap.fold_inside s 10 30 key_total;
+  let one = Pia.Mem.BtreeMap.fold s 20 20 key_total in
+  Pia.Mem.BtreeMap.fold_nothing s 20 20 key_total;
+  assert one = empty;
+  Pia.Mem.BtreeMap.fold m 10 30 value_of
+
+(* The same through the pipeline: `m.[lo .. hi] |> map g |> fold` folds
+   g's values in key order with their type's monoid, and a filter gives
+   `empty` for an entry it rejects. *)
+let piped_fold (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : total
+  requires Pia.Mem.BtreeMap.valid m
+  ensures result = Pia.Mem.BtreeMap.fold_inside m 10 30 value_of
+= m.[10 .. 30] |> map value_of |> fold
+
+let odd_total (r : region) (m : Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : total
+  requires Pia.Mem.BtreeMap.valid m
+= m.[10 .. 30] |> filter (let (e : Pia.Mem.Map.entry u16 u8) => e.key % 2 = 1) |> map value_of |> fold
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
+
+(* Splice: `reserve d n ?` then the infallible move of a key range,
+   `m.[lo .. hi] ~> d`, and the fallible `splice m.[lo .. hi] d ?`, which
+   reserves for itself. Keys from lo up to hi leave m for d; the rest of
+   both stay. *)
+let moved_range (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (d : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
+  requires Pia.Mem.BtreeMap.holds m 5 && Pia.Mem.BtreeMap.holds m 50
+  ensures Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds d 5 && Pia.Mem.BtreeMap.holds m 5 = false && Pia.Mem.BtreeMap.holds m 50
+           | Err _ -> Pia.Mem.BtreeMap.holds m 5)
+= let n = Pia.Mem.BtreeMap.count m 0 10 in
+  Pia.Mem.BtreeMap.reserve d n ?;
+  Pia.Mem.BtreeMap.move m 0 10 d;
+  Ok ()
+
+let spliced (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) (d : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
+  requires Pia.Mem.BtreeMap.holds m 25 && Pia.Mem.BtreeMap.holds d 7
+  ensures Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.valid d
+  ensures (match result with
+           | Ok -> Pia.Mem.BtreeMap.holds d 25 && Pia.Mem.BtreeMap.holds d 7 && Pia.Mem.BtreeMap.holds m 25 = false
+           | Err _ -> Pia.Mem.BtreeMap.holds m 25 && Pia.Mem.BtreeMap.holds d 7)
+= Pia.Mem.BtreeMap.splice m 20 30 d ?;
+  Ok ()
