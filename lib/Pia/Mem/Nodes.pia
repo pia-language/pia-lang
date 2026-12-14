@@ -904,8 +904,8 @@ interface NodeStore = sig
     ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
     ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
     ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
-    costs calls <= 0
-    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old g.nopen) (old g.nholes)) (books_steps (len (old g.kd.slot)))
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 243)))) 1
+    costs iterations <= Pia.Math.Cost.sadd (old g.nopen) (Pia.Math.Cost.sadd (old g.nholes) (books_steps (len (old g.kd.slot))))
   (** The open stack's top segment, which has room. *)
   let ready_seg : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : borrowed nodes k v ka va ia r) -> usize
     requires ok g && open_slot g

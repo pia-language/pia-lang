@@ -1381,6 +1381,7 @@ pia_library(
     src = "Inputs/nodes_run.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        "//lib/Pia/Math:cost",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:heap",

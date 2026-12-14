@@ -13,6 +13,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Nodes.NodeStore as N
+import Pia.Math.Cost.Scan
 
 interface Run @abi(c) = sig
   (** 0 when every step worked, 1 when the heaps or store could not be made, 2 when a store failed, 3 when an entry read back wrong. *)
