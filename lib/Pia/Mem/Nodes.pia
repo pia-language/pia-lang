@@ -933,6 +933,7 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures (match result with | Ok (a, b) -> len a.slot = s && len b.slot = s && lent_k g a.i a.owner && lent_i g b.i b.owner | Err _ -> true)
+    ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
     costs calls <= 57
     costs iterations <= 0
   (** lend_table, with s tags out of the value allocator, for a set. *)
@@ -943,6 +944,7 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures (match result with | Ok (a, b, c) -> len a.slot = s && len b.slot = s && len c.slot = s && lent_k g a.i a.owner && lent_i g b.i b.owner && lent_v g c.i c.owner | Err _ -> true)
+    ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
     costs calls <= 90
     costs iterations <= 0
   (** Gives back a table lend_table lent. *)
@@ -952,6 +954,7 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
+    ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
     costs calls <= 18
     costs iterations <= 0
   let return_table3 : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (a : moved (Pia.Mem.Pool.lease k r)) -> (b : moved (Pia.Mem.Pool.lease u32 r)) -> (c : moved (Pia.Mem.Pool.lease v r)) -> unit
@@ -960,6 +963,7 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
+    ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
     costs calls <= 27
     costs iterations <= 0
   (** Holds a lent table as the store's table, when it holds none. *)
@@ -987,6 +991,7 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh && g.kx = a && ao = owner g.kalloc && g.ih && g.ix = b && bo = owner g.ialloc && g.vh = old g.vh && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
+    ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
     costs calls <= 18
     costs iterations <= 0
   let swap_table3 : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (a : u32) -> (ao : int) -> (b : u32) -> (bo : int) -> (c : u32) -> (co : int) -> (ko : moved (Pia.Mem.Pool.lease k r)) -> (io : moved (Pia.Mem.Pool.lease u32 r)) -> (vo : moved (Pia.Mem.Pool.lease v r)) -> unit
@@ -996,6 +1001,7 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh && g.kx = a && ao = owner g.kalloc && g.ih && g.ix = b && bo = owner g.ialloc && g.vh && g.vx = c && co = owner g.valloc && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
+    ensures g.nopen = old g.nopen && g.nholes = old g.nholes && len g.kd.slot = len (old g.kd.slot)
     costs calls <= 27
     costs iterations <= 0
   (** Stops holding the table and gives it back. *)
