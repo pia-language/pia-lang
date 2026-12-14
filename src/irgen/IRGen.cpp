@@ -14755,7 +14755,8 @@ class Gen {
     for (const syntax::NodePtr &c : req.kids[2]->kids) {
       // A cost bound is no fact about the result: calls read it from the
       // requirement itself, so the axiom leaves it out.
-      if (c->kind == NodeKind::Costs) continue;
+      if (c->kind == NodeKind::Costs)
+        continue;
       NodePtr copy = syntax::clone(*c);
       renameNames(*copy, {}, c->kind == NodeKind::Ensures ? call.get() : nullptr);
       contracts->add(std::move(copy));
