@@ -1281,7 +1281,10 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   // has fewer facts, so unsat is still a proof; anything else is decided
   // by the full query below, which also gives every counterexample. In a
   // context of its own, as the attempts above, with a budget of its own.
-  if (last != &witness && first == &full && nestsArrays(full.assertions()))
+  // A sliced goal is tried too: the slice keeps the extensionality axiom,
+  // so a fact the goal does not need, such as a cost counter's value,
+  // made the slice drop a declaration and the frame time out (#1416).
+  if (last != &witness && nestsArrays(full.assertions()))
     try {
       z3::context ectx;
       z3::solver weak = solverFor(ectx, job.strategy);

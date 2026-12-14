@@ -920,8 +920,10 @@ public:
       }
       for (size_t i = 0; i < axioms.size(); ++i) {
         if (sent[i]) continue;
+        // A theory over types' axioms (#1404) hold at every argument.
         if (fn_ && fn_->hasAttr("pia.generic_proof") &&
             axioms[i]->hasAttr("pia.generic_proof") &&
+            !axioms[i]->hasAttr("pia.theory_over_types") &&
             !allowed.count(theoryOf(axioms[i])))
           continue;
         bool fire = false;
@@ -9213,6 +9215,28 @@ bool selects(const std::string &spec, const std::string &where,
   return name == s || name.starts_with(spec + "(");
 }
 
+namespace {
+
+// Whether any of `specs` may select a goal of `fn`: one at the function or
+// at any op in it, where buildQuery places them.
+bool selectsAny(const std::vector<std::string> &specs, mlir::func::FuncOp fn) {
+  std::string name = fn.getSymName().str();
+  for (const std::string &spec : specs)
+    if (selects(spec, formatLoc(fn.getLoc()), name))
+      return true;
+  return fn
+      .walk([&](Operation *op) {
+        std::string where = formatLoc(op->getLoc());
+        for (const std::string &spec : specs)
+          if (selects(spec, where, name))
+            return mlir::WalkResult::interrupt();
+        return mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+} // namespace
+
 bool isContractGoal(contract::ObligationKind kind) {
   using K = contract::ObligationKind;
   switch (kind) {
@@ -10444,6 +10468,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   std::vector<Outcome> outcomes;
   std::vector<Operation *> opOf;  // the op that raised each outcome
   llvm::DenseSet<Operation *> partial;  // ops with an unselected goal
+  // Functions --verify-only cannot select a goal of, so their goals were
+  // never built (#1423).
+  llvm::DenseSet<Operation *> unbuilt;
   std::vector<Job> jobs;
   // The SMT goals, for the vacuity check: outcome, function, goal, width.
   struct Proof {
@@ -10767,8 +10794,12 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     // fail either: a proof that relies on it is checked against its
     // contract, as a call of an unselected function is (#1216).
     std::set<std::string> unchecked;
-    for (Operation *op : partial)
-      if (auto f = op->getParentOfType<mlir::func::FuncOp>())
+    std::vector<Operation *> leftOut(partial.begin(), partial.end());
+    leftOut.insert(leftOut.end(), unbuilt.begin(), unbuilt.end());
+    for (Operation *op : leftOut)
+      if (auto f = mlir::isa<mlir::func::FuncOp>(op)
+                       ? mlir::cast<mlir::func::FuncOp>(op)
+                       : op->getParentOfType<mlir::func::FuncOp>())
         if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof")) {
           auto [it, fresh] = held.try_emplace(g.getValue().str(), false);
           if (fresh || it->second)
@@ -10990,6 +11021,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         outcomes.push_back(std::move(out));
         continue;
       }
+    // A goal's place is its op's, in this function, so a function none of
+    // whose ops --verify-only selects has no goal it would keep: building
+    // its queries only to drop them cost most of a partial run (#1423).
+    if (!options.only.empty() && !selectsAny(options.only, fn)) {
+      unbuilt.insert(fn.getOperation());
+      ++st.unselected;
+      continue;
+    }
     unsigned width = encodingWidth(module, fn, &symbols);
     std::vector<Goal> goals;
     buildQuery(module, scan, fn, width, -1, goals);

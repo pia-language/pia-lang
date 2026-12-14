@@ -340,6 +340,23 @@ class Parser {
           diags_.error(a->loc, "a theory takes only @solver, not @" + a->text);
     }
     expect(K::Eq, "'='");
+    // `let theory Assoc = let (k : type where Eq k) (v : type) => sig ...
+    // end`: a theory over types (#1404). Its parameters lead the theory's
+    // kids, and the theory pass makes every member generic in them.
+    NodePtr typeParams;
+    if (at(K::Let) && kind(1) == K::LParen) {
+      take();
+      typeParams = params();
+      for (const NodePtr &p : typeParams->kids)
+        if (p->kind != N::Param || p->kids.empty() ||
+            p->kids[0]->kids.size() < 2 ||
+            p->kids[0]->kids[1]->kind != N::TypeKind)
+          diags_.error(p->loc, "a theory's parameters are types, as in "
+                               "'(k : type)'");
+      expect(K::FatArrow, "'=>' after the theory's parameters");
+      if (!at(K::Sig))
+        fail("expected 'sig' after the theory's parameters");
+    }
     // `let theory Conn = machine ...`: a metaprogram builds it (step 5).
     // Its attributes stay beside the call, for the theory it builds.
     if (!at(K::Sig)) {
@@ -349,6 +366,10 @@ class Parser {
       return n;
     }
     expect(K::Sig, "'sig'");
+    if (typeParams) {
+      n->flags = "generic";
+      n->add(std::move(typeParams));
+    }
     skipSeps();
     while (!at(K::End)) {
       if (NodePtr sp = memberSplice()) {

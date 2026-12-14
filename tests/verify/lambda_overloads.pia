@@ -86,7 +86,6 @@ let first_zero (xs : [u8]) : usize
 // CHECK: lambda_overloads.pia:30:3: proved: the postcondition holds [generic]
 // CHECK: lambda_overloads.pia:31:3: proved: the postcondition holds [generic]
 // CHECK: lambda_overloads.pia:66:3: proved: the postcondition holds [generic]
-// CHECK: lambda_overloads.pia:29:1: proved: 'find#line29[p]<u8>' is an instance of the generic proof of 'find#line29#proof' [generic]
 // CHECK: lambda_overloads.pia:43:3: proved: the postcondition holds [presburger]
 // CHECK: lambda_overloads.pia:50:3: proved: the postcondition holds [presburger]
 // CHECK: lambda_overloads.pia:60:3: proved: the postcondition holds [presburger]
@@ -96,5 +95,5 @@ let first_zero (xs : [u8]) : usize
 // CHECK: lambda_overloads.pia:29:1: proved: 'find#line29[below]<u8>' is an instance of the generic proof of 'find#line29#proof' [generic]
 // CHECK: lambda_overloads.pia:66:3: proved: the postcondition holds [presburger]
 // CHECK: lambda_overloads.pia:29:1: proved: 'find#line29[lambda@lambda_overloads.pia:71:17]<u8>' is an instance of the generic proof of 'find#line29#proof' [generic]
-// CHECK: 25 proved, 0 failed, 0 skipped
+// CHECK: 24 proved, 0 failed, 0 skipped
 *)

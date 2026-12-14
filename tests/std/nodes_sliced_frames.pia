@@ -1,0 +1,21 @@
+(* A sliced goal over buffers of slices is tried without array
+   extensionality too (#1416). Nodes' frames, `forall c o. old (lent_k g c
+   o) ==> lent_k g c o` across calls, prove only there (#1135). An
+   iterations bound on pick put its counter's facts in those goals, so
+   piac sliced them, and a sliced goal skipped that attempt: the frames
+   timed out after minutes. `--slice` slices every goal the same way.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --verify --no-lint --slice --solver-timeout=20000 --iface-path=%t --verify-only=pick %S/../../lib/Pia/Mem/Nodes.pia | FileCheck %s
+*)
+
+(* Every goal of pick is proved.
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

@@ -39,7 +39,10 @@
    `count_view`, `every_view` and `any_view` are proved once over View:
    `count_view x = rest_len x`. They are what a box of a View will call;
    a pipeline written in place is still the inlined loop. `enumerate_view`
-   holds no index, so it is not a View yet. *)
+   holds no index, so it is not a View yet. `zip_view` pairs two views'
+   entries, `(e, f)`, stepping both, as long as the shorter:
+
+     zip v w          rest = pairs of rest v, rest w  min of the lengths *)
 module Pia.Range : Views, Laws
 
 interface Views = sig
@@ -58,6 +61,10 @@ interface Views = sig
   let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
   (** `v |> enumerate`: each entry of `inner` with its position, `(i, e)`. *)
   let enumerate_view = let (v : type) => type { inner : v }
+let zip_view = let (v : type) (w : type) => type { inner : v; other : w }
+  (** `v |> zip w`: each entry of `inner` paired with `other`'s, `(e, f)`,
+      until either ends. *)
+  let zip_view = let (v : type) (w : type) => type { inner : v; other : w }
 end
 
 interface Laws = sig
@@ -68,6 +75,7 @@ interface Laws = sig
   let take_view = let (v : type) => type { inner : v; n : usize }
   let drop_view = let (v : type) => type { inner : v; n : usize }
   let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+  let zip_view = let (v : type) (w : type) => type { inner : v; other : w }
   (** `View v e`: a view of entries e that is its own cursor, with its model `rest`. *)
   let meta View : concept
   (** `Walk c k u e`: c walked over a key range by the walk protocol, with the range's model. *)
@@ -144,6 +152,14 @@ interface Laws = sig
   let lemma stepped : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (a : v) -> (y0 : v) -> (y1 : v) -> unit
   let step : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : inout mutable filter_view v f) -> unit
   (** Consumers proved once over any View: `count_view x = rest_len x`, `every_view q x` and `any_view q x` over rest x. *)
+  let spec rest_len : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : zip_view v w) -> usize
+  let spec rest_at : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : zip_view v w) -> (i : usize) -> (e, f)
+  let spec left : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : zip_view v w) -> usize
+  let spec ok : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : zip_view v w) -> bool
+  let more : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : zip_view v w) -> bool
+  let item : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : zip_view v w) -> (e, f)
+  let step : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : inout mutable zip_view v w) -> unit
+
   let count_view : (v : type) -> (e : type where View v e) -> (x : v) -> usize
   let every_view : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (q : f) -> (x : v) -> bool
   let any_view : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (q : f) -> (x : v) -> bool
@@ -531,6 +547,32 @@ let step (v : type) (e : type where View v e) (f : type where Function f e bool)
   step y;
   stepped p a y0 y;
   x.inner <- y
+
+(* zip v w: rest = the pairs of rest v and rest w, as long as the shorter.
+   Both views step together. *)
+let spec rest_len (v : type) (e : type where View v e) (w : type) (f : type where View w f) (x : zip_view v w) : usize =
+  if rest_len x.inner < rest_len x.other then rest_len x.inner else rest_len x.other
+let spec rest_at (v : type) (e : type where View v e) (w : type) (f : type where View w f) (x : zip_view v w) (i : usize) : (e, f) =
+  (rest_at x.inner i, rest_at x.other i)
+let spec left (v : type) (e : type where View v e) (w : type) (f : type where View w f) (x : zip_view v w) : usize =
+  if rest_len x.inner < rest_len x.other then rest_len x.inner else rest_len x.other
+let spec ok (v : type) (e : type where View v e) (w : type) (f : type where View w f) (x : zip_view v w) : bool =
+  ok x.inner && ok x.other
+let more (v : type) (e : type where View v e) (w : type) (f : type where View w f) (x : zip_view v w) : bool
+  requires ok x
+  ensures result = (rest_len x > 0)
+= more x.inner && more x.other
+let item (v : type) (e : type where View v e) (w : type) (f : type where View w f) (x : zip_view v w) : (e, f)
+  requires ok x && more x
+  ensures result = rest_at x 0
+= (item x.inner, item x.other)
+let step (v : type) (e : type where View v e) (w : type) (f : type where View w f) (x : inout mutable zip_view v w) : unit
+  requires ok x && more x
+  ensures ok x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (i in 0 .. rest_len x). rest_at x i = old (rest_at x (i + 1))
+= step x.inner;
+  step x.other
 
 (* --- Consumers, proved once over any View. --- *)
 

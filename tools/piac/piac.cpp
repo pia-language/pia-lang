@@ -2488,6 +2488,7 @@ int main(int argc, char **argv) {
       irgenOptions.moduleState = &moduleState;
       if (test.enabled)
         irgenOptions.entryPoints = pia::testmode::callers(runCases);
+      irgenOptions.verifyOnly = verifyOnly;
       std::vector<pia::syntax::Diagnostic> explanations;
       auto sameFile = [&](const std::string &a, const std::string &b) {
         auto base = [](const std::string &p) {

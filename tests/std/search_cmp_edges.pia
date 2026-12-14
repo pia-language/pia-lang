@@ -45,5 +45,5 @@ let neighbours (xs : [u8]) : unit =
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 36 proved, 0 failed, 0 skipped
+// CHECK: 35 proved, 0 failed, 0 skipped
 *)

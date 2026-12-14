@@ -96,7 +96,7 @@ let all_big (s : shelf) (lo : usize) (hi : usize) : bool
 // CHECK: range_laws.pia:75:3: proved: the postcondition holds
 // CHECK: range_laws.pia:85:3: proved: the postcondition holds
 // CHECK: proved: the law 'begun' of Pia.Range.Walk<shelf, usize, usize, u8> holds
-// CHECK: proved: 'Pia.Range.step#6<shelf, usize, usize, u8>' is an instance of the generic proof of 'Pia.Range.step#6' [generic]
+// CHECK: proved: 'Pia.Range.step#{{[0-9]+}}<shelf, usize, usize, u8>' is an instance of the generic proof of 'Pia.Range.step#{{[0-9]+}}' [generic]
 // CHECK: proved: the law 'more_rest' of Pia.Range.View<Pia.Range.range_view<shelf, usize>, u8> holds
 // CHECK: proved: the law 'more_rest' of Pia.Range.View<Pia.Range.filter_view<Pia.Range.range_view<shelf, usize>, above>, u8> holds
 // CHECK: 225 proved, 0 failed, 0 skipped

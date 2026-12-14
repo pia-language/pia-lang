@@ -23,6 +23,10 @@ struct Theory {
   const char *kind = "theory";  // or "model", for messages
   std::set<std::string> sorts, abstracts;  // a theory's
   std::vector<NodePtr> axioms;  // qualified copies, for the model check
+  // A theory over types (#1404): its parameters, `(k : type) (v : type)`,
+  // which every member takes first, and their names.
+  NodePtr typeParams;
+  std::vector<std::string> paramNames;
 };
 
 std::string shadowMessage(const std::string &name, const std::string &what) {
@@ -298,6 +302,68 @@ void substitute(Node &n, const Theory &t, const std::string &model) {
   for (NodePtr &k : n.kids) substitute(*k, t, model);
 }
 
+// `(k : type)` as the parameter of a generic type item, `let s = let (k :
+// type) => type ...`.
+NodePtr lambdaParam(const Node &param) {
+  auto lp = syntax::makeNode(NodeKind::LParam, param.loc);
+  lp->add(syntax::makeNode(NodeKind::PVar, param.loc, param.text));
+  lp->add(syntax::clone(*param.kids[0]));
+  return lp;
+}
+
+// A member of a theory over types (#1404) as generic in the theory's
+// parameters: a sort becomes a generic type, `let T.s = let (k : type) =>
+// type #sort`, and a function takes the parameters first.
+void makeGeneric(Node &m, const Theory &t) {
+  if (m.kind != NodeKind::LetItem || m.kids.size() < 4)
+    return;
+  if (m.kids[3]->kind == NodeKind::TypeValue) {
+    auto lambda = syntax::makeNode(NodeKind::Lambda, m.loc);
+    for (const NodePtr &p : t.typeParams->kids)
+      lambda->add(lambdaParam(*p));
+    lambda->add(std::move(m.kids[3]));
+    m.kids[3] = std::move(lambda);
+    return;
+  }
+  // A generic function names its result, so an axiom or lemma says
+  // `: unit`.
+  if (m.kids[1]->kind == NodeKind::None &&
+      (hasFlag(m, "axiom") || hasFlag(m, "lemma")))
+    m.kids[1] = unitResult(m.loc);
+  Node &params = *m.kids[0];
+  std::vector<NodePtr> kids;
+  for (const NodePtr &p : t.typeParams->kids)
+    kids.push_back(syntax::clone(*p));
+  for (NodePtr &p : params.kids)
+    kids.push_back(std::move(p));
+  params.kids = std::move(kids);
+}
+
+// Inside a theory over types, each of its sorts and functions applied to
+// the theory's parameters: `T.s` as `T.s k`, and `T.f` as `T.f<k>`, which
+// names the instance even where no argument says what k is, as for a
+// constant such as `empty`.
+void applyParams(NodePtr &n, const std::set<std::string> &types,
+                 const std::set<std::string> &fns,
+                 const std::vector<std::string> &params, bool applied = false) {
+  bool head = n->kind == NodeKind::TypeApp || n->kind == NodeKind::Instantiate;
+  for (size_t i = 0; i < n->kids.size(); ++i)
+    applyParams(n->kids[i], types, fns, params, head && i == 0);
+  if (applied)
+    return;
+  bool type = n->kind == NodeKind::TypeName && types.count(n->text);
+  bool fn = n->kind == NodeKind::Name && n->flags.empty() && fns.count(n->text);
+  if (!type && !fn)
+    return;
+  syntax::SourceLoc at = n->loc;
+  auto app =
+      syntax::makeNode(type ? NodeKind::TypeApp : NodeKind::Instantiate, at);
+  app->add(std::move(n));
+  for (const std::string &p : params)
+    app->add(syntax::makeNode(NodeKind::TypeName, at, p));
+  n = std::move(app);
+}
+
 }  // namespace
 
 void flattenTheories(Node &program, syntax::Diagnostics &diags,
@@ -319,6 +385,8 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       Theory t;
       t.name = item->text;
       for (const NodePtr &m : item->kids) {
+        if (m->kind == NodeKind::Params)
+          continue;
         if (!t.members.insert(m->text).second)
           diags.error(m->loc, "'" + m->text + "' is already declared in the "
                               "theory '" + t.name + "'");
@@ -430,6 +498,20 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       continue;
     }
     Theory &t = theories.at(item->text);
+    // A theory over types (#1404): every member takes its parameters, and
+    // names the others applied to them.
+    std::set<std::string> genericTypes, genericFns;
+    if (hasFlag(*item, "generic") && !item->kids.empty() &&
+        item->kids[0]->kind == NodeKind::Params) {
+      t.typeParams = std::move(item->kids[0]);
+      item->kids.erase(item->kids.begin());
+      for (const NodePtr &p : t.typeParams->kids)
+        t.paramNames.push_back(p->text);
+      for (const NodePtr &m : item->kids)
+        (m->kind == NodeKind::SortItem ? genericTypes : genericFns)
+            .insert(t.name + "." + m->text);
+    }
+    bool generic = !t.paramNames.empty();
     for (NodePtr &m : item->kids) {
       if (m->kind == NodeKind::SortItem) {
         // Only a new sort is the model's to choose; an abbreviation is
@@ -449,6 +531,15 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       qualify(*m, t, diags);
       m->text = t.name + "." + m->text;
       m->flags += m->flags.empty() ? "theory" : " theory";
+      if (generic) {
+        makeGeneric(*m, t);
+        applyParams(m, genericTypes, genericFns, t.paramNames);
+        if (info && genericFns.count(m->text)) {
+          info->genericMemberOf[m->text] = t.name;
+          if (hasFlag(*m, "axiom"))
+            info->genericAxioms[t.name].push_back(m->text);
+        }
+      }
       if (hasFlag(*m, "axiom")) t.axioms.push_back(syntax::clone(*m));
       out.push_back(std::move(m));
     }
@@ -464,6 +555,14 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // `m` stands for: its receipt is checked like any Lean lemma's, and
     // piac --emit=lean writes its statement. Nothing of the model is in
     // Pia, so a failed goal has no model to find a counterexample in.
+    bool generic = !t.paramNames.empty();
+    if (generic && model->flags == "lean") {
+      diags.error(model->loc, "a theory over types has no Lean model yet "
+                              "(#1404): give it a model in Pia, 'let model " +
+                                  model->text + " : " + t.name +
+                                  " = struct ... end'");
+      continue;
+    }
     if (model->flags == "lean") {
       syntax::SourceLoc at = model->loc;
       auto lemma = syntax::makeNode(NodeKind::LetItem, at, model->text);
@@ -491,6 +590,12 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     scope.kind = "model";
     for (size_t i = 1; i < model->kids.size(); ++i)
       scope.members.insert(model->kids[i]->text);
+    // A model of a theory over types is generic in the same parameters.
+    std::set<std::string> modelTypes, modelFns;
+    if (generic)
+      for (size_t i = 1; i < model->kids.size(); ++i)
+        (model->kids[i]->kind == NodeKind::SortItem ? modelTypes : modelFns)
+            .insert(model->text + "." + model->kids[i]->text);
     std::set<std::string> defined;
     // The model's sorts, each with its `@witness(e)` if it names one, for
     // the obligation that its type has a value (ADR 0102, section 1).
@@ -544,6 +649,10 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       qualify(*m, scope, diags);
       m->text = model->text + "." + m->text;
       m->flags += m->flags.empty() ? "model" : " model";
+      if (generic) {
+        makeGeneric(*m, t);
+        applyParams(m, modelTypes, modelFns, t.paramNames);
+      }
       if (info) info->modelOf[m->text] = model->text;
       out.push_back(std::move(m));
     }
@@ -616,6 +725,10 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
         item->add(std::move(contracts));
         item->add(syntax::makeNode(NodeKind::Unit, c.loc));
       }
+      if (generic) {
+        makeGeneric(*item, t);
+        applyParams(item, modelTypes, modelFns, t.paramNames);
+      }
       if (info) {
         info->carriers[name] = {model->text, c.sort};
         info->modelOf[name] = model->text;
@@ -647,6 +760,10 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
   // model does not define, such as a theory lemma, gets no copy.
   for (const auto &[theoryName, modelName] : info->modelled) {
     const Theory &t = theories.at(theoryName);
+    // A theory over types gets no copies yet (#1404): its clients are
+    // generic, and a copy would be a second generic proof to report.
+    if (!t.paramNames.empty())
+      continue;
     std::string prefix = t.name + ".";
     std::map<std::string, Node *> users;
     std::function<bool(const Node &)> mentions = [&](const Node &n) {

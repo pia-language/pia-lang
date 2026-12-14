@@ -17,7 +17,7 @@ piac --verify-only=edges.pia:41 edges.pia         # the goals on one line
 piac --verify-only=streams.pia.md streams.pia.md  # one file (module)
 ```
 
-A function's name selects all its overloads; `'sqrt(f64)'`, quoted for the shell, selects one. A generic function's name selects its proof over its type parameters, which is checked once. Earlier goals are still *assumed*, as in a full run, so a selected goal is proved exactly as it would be in the whole file. Unselected goals are left out of the report. A selective run never generates code: always finish with a full `--verify` (or a build) before you call the work done.
+A function's name selects all its overloads; `'sqrt(f64)'`, quoted for the shell, selects one. A generic function's name selects its proof over its type parameters, which is checked once. Earlier goals are still *assumed*, as in a full run, so a selected goal is proved exactly as it would be in the whole file. Unselected goals are left out of the report, and their queries are never built, nor are the definition checks of imported generics no selection reaches, so selecting your own functions in a file that imports a big library skips most of the library's cost. A selective run never generates code: always finish with a full `--verify` (or a build) before you call the work done.
 
 <!-- example: two.pia -->
 ```ocaml
@@ -67,7 +67,7 @@ verify-stats: goals=243 unselected=0 intervals=21 skipped=0 solved=222 cached=0 
 
 | Field | Meaning |
 | --- | --- |
-| `goals`, `unselected` | goals in the file, and those `--verify-only` left out |
+| `goals`, `unselected` | goals in the file, and those `--verify-only` left out (a function it selects nothing in counts once, since its goals are never built) |
 | `intervals` | settled by range analysis, without Z3 |
 | `solved`, `cached` | sent to Z3, and answered by the proof cache |
 | `sliced`, `unsliced` | queries slicing made smaller, and slices solved again in full |

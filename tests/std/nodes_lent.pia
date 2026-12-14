@@ -7,6 +7,7 @@
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Nodes.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
@@ -14,6 +15,7 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Nodes.NodeStore as N
+import Pia.Math.Cost.Scan
 
 (* A keys block held across a second lend.
 // CHECK-NOT: failed

@@ -90,6 +90,7 @@ SKILLS = [
     "//skills:pia-porting/SKILL.md",
     "//skills:pia-proof-debugging/SKILL.md",
     "//skills:pia-repl/SKILL.md",
+    "//skills:pia-theories/SKILL.md",
     "//skills:piac-build/SKILL.md",
     "//skills:piac-verify/SKILL.md",
 ]
