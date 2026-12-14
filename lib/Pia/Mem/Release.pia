@@ -11,6 +11,13 @@
    - Every integer, float and `bool` holds nothing: `release` is `None`,
      so a container of them pays nothing.
 
+   - `Clone t r`: `clone x l` makes a value the same as x (Eq's `same`)
+     that holds the lease l, if x needs one: `needs x` bytes, 0 for a
+     value that holds nothing. The container takes l from its own
+     allocator, as it gives `release`'s back to it, so cloning a map's
+     strings puts each copy in the new map's byte allocator. Every integer
+     and `bool` needs nothing and clones as itself.
+
    An element holds at most one lease, enough for `Pia.Text.string`; a
    type holding several has no instance yet, so it cannot be put in a
    container, rather than leak there. *)
@@ -25,6 +32,8 @@ import Pia.Mem.Pool.Pools
 interface Releases = sig
   (** An element that a container gives back when it erases or frees it: `release x` ends x and hands back the byte lease it held, if any, for the container to give to the allocator it came from. `holding x` says whether x holds one, and `holder x` and `held_at x` name its allocator and block. *)
   let meta Release : concept
+  (** A value whose copy is made, not implicit: `clone x l` gives one the same as x (Eq's `same`), holding the lease l of `needs x` bytes that the container took from its allocator, or none when `needs x` is 0. What a container's `copy` needs of an owned key. *)
+  let meta Clone : concept
   (** A `u8` holds nothing. *)
   let spec holding : (x : u8) -> bool
   let spec holder : (x : u8) -> int
@@ -117,6 +126,60 @@ interface Releases = sig
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
     costs iterations <= 0
+  (** A `u8` needs no block and clones as itself. *)
+  let needs : (x : u8) -> usize
+    ensures result = 0
+  let clone : (r : region) -> (x : u8) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> u8
+    requires (match l with | None -> true | Some blk -> false)
+    ensures result = x
+  (** A `u16` needs no block and clones as itself. *)
+  let needs : (x : u16) -> usize
+    ensures result = 0
+  let clone : (r : region) -> (x : u16) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> u16
+    requires (match l with | None -> true | Some blk -> false)
+    ensures result = x
+  (** A `u32` needs no block and clones as itself. *)
+  let needs : (x : u32) -> usize
+    ensures result = 0
+  let clone : (r : region) -> (x : u32) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> u32
+    requires (match l with | None -> true | Some blk -> false)
+    ensures result = x
+  (** A `u64` needs no block and clones as itself. *)
+  let needs : (x : u64) -> usize
+    ensures result = 0
+  let clone : (r : region) -> (x : u64) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> u64
+    requires (match l with | None -> true | Some blk -> false)
+    ensures result = x
+  (** A `i8` needs no block and clones as itself. *)
+  let needs : (x : i8) -> usize
+    ensures result = 0
+  let clone : (r : region) -> (x : i8) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> i8
+    requires (match l with | None -> true | Some blk -> false)
+    ensures result = x
+  (** A `i16` needs no block and clones as itself. *)
+  let needs : (x : i16) -> usize
+    ensures result = 0
+  let clone : (r : region) -> (x : i16) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> i16
+    requires (match l with | None -> true | Some blk -> false)
+    ensures result = x
+  (** A `i32` needs no block and clones as itself. *)
+  let needs : (x : i32) -> usize
+    ensures result = 0
+  let clone : (r : region) -> (x : i32) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> i32
+    requires (match l with | None -> true | Some blk -> false)
+    ensures result = x
+  (** A `i64` needs no block and clones as itself. *)
+  let needs : (x : i64) -> usize
+    ensures result = 0
+  let clone : (r : region) -> (x : i64) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> i64
+    requires (match l with | None -> true | Some blk -> false)
+    ensures result = x
+  (** A `bool` needs no block and clones as itself. *)
+  let needs : (x : bool) -> usize
+    ensures result = 0
+  let clone : (r : region) -> (x : bool) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> bool
+    requires (match l with | None -> true | Some blk -> false)
+    ensures result = x
 end
 
 (* The lease, not the allocator, crosses the call: an instance generic
@@ -131,6 +194,25 @@ let meta Release (t : type) (r : region) : concept = sig
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= weight x
     costs iterations <= weight x
+end
+
+(* As for Release, the lease crosses the call, not the allocator: the
+   container asks how many bytes a clone needs, takes them from its own
+   allocator, and hands the lease in. So a call of clone borrows nothing
+   from the container that held x, and an element type needs one
+   instance, whatever the allocator. *)
+let meta Clone (t : type) (r : region) : concept = sig
+  include (Pia.Core.Order.Eq t)
+  let holding : (x : t) -> bool
+  let holder : (x : t) -> int
+  let held_at : (x : t) -> u32
+  let needs : (x : t) -> usize
+  let clone : (x : t) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> t
+    requires (match l with | None -> needs x = 0 | Some blk -> needs x > 0 && len blk.slot = needs x)
+    ensures same x result
+    ensures (match l with
+             | None -> holding result = false
+             | Some blk -> holding result && holder result = blk.owner && held_at result = blk.i)
 end
 
 let spec holding (x : u8) : bool = false
@@ -200,3 +282,64 @@ let spec holder (x : f64) : int = 0
 let spec held_at (x : f64) : u32 = 0
 let release (r : region) (x : moved f64) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
+
+(* A lease no clone of a value that needs none is handed: its clone's
+   precondition rules the call out, and this consumes it on that path. *)
+let rec unclaimed (r : region) (b : moved Pia.Mem.Pool.lease u8 r) : unit
+  requires false
+  decreases 0
+= unclaimed b
+
+let needs (x : u8) : usize = 0
+let clone (r : region) (x : u8) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : u8
+= match l with
+  | None -> x
+  | Some b -> (unclaimed b; x)
+
+let needs (x : u16) : usize = 0
+let clone (r : region) (x : u16) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : u16
+= match l with
+  | None -> x
+  | Some b -> (unclaimed b; x)
+
+let needs (x : u32) : usize = 0
+let clone (r : region) (x : u32) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : u32
+= match l with
+  | None -> x
+  | Some b -> (unclaimed b; x)
+
+let needs (x : u64) : usize = 0
+let clone (r : region) (x : u64) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : u64
+= match l with
+  | None -> x
+  | Some b -> (unclaimed b; x)
+
+let needs (x : i8) : usize = 0
+let clone (r : region) (x : i8) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : i8
+= match l with
+  | None -> x
+  | Some b -> (unclaimed b; x)
+
+let needs (x : i16) : usize = 0
+let clone (r : region) (x : i16) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : i16
+= match l with
+  | None -> x
+  | Some b -> (unclaimed b; x)
+
+let needs (x : i32) : usize = 0
+let clone (r : region) (x : i32) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : i32
+= match l with
+  | None -> x
+  | Some b -> (unclaimed b; x)
+
+let needs (x : i64) : usize = 0
+let clone (r : region) (x : i64) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : i64
+= match l with
+  | None -> x
+  | Some b -> (unclaimed b; x)
+
+let needs (x : bool) : usize = 0
+let clone (r : region) (x : bool) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : bool
+= match l with
+  | None -> x
+  | Some b -> (unclaimed b; x)

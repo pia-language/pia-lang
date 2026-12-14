@@ -1,0 +1,12 @@
+(* A record's invariant holds of an imported function's result (#1425), as
+   of a function's in its own module (ADR 0074): `p.a <= p.b` makes
+   `p.b - p.a` safe though `mk` ensures nothing of `b`.
+// RUN: piac --emit=interface -o %t %S/Inputs/pair_invariant.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// CHECK: '-' does not overflow u32
+// CHECK: 1 proved, 0 failed, 0 skipped
+*)
+import T.Pairs.Pairs
+
+let gap (x : u32) : u32
+= let p = T.Pairs.mk x in p.b - p.a

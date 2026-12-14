@@ -3893,6 +3893,22 @@ class Gen {
       if (!p) return;
       create<contract::EnsuresOp>(loc(*c), p->value);
     }
+    // Its module proved the result's and each handed-back parameter's
+    // record invariants (ADR 0074), as genFunction's `refine` says of a
+    // function defined here; an importer's callers assume them too.
+    {
+      size_t k = 0;
+      if (sig.result && !isUnit(sig.result) &&
+          !refine(rets[k++], sig.result, true)) {
+        popScope();
+        return;
+      }
+      for (size_t i : threaded(sig))
+        if (!refine(rets[k++], sig.params[i].type, true)) {
+          popScope();
+          return;
+        }
+    }
     popScope();
     create<mlir::func::ReturnOp>(loc(item), rets);
   }
@@ -13102,6 +13118,14 @@ class Gen {
       rename[names[i]] = mine;
       Node *p = params->add(syntax::makeNode(NodeKind::Param, at, mine));
       p->flags = cur->kids[0]->flags;  // its regions (ADR 0042)
+      // A requirement's parameter whose type names a concept's region,
+      // as `(l : moved option (lease u8 r))`, has no region flag of its
+      // own, so it would get a region of its own; it has the function's,
+      // which the result may hold, as the function's own result does.
+      if (regionsOfFlags(p->flags).empty() && !found.params[i].regions.empty())
+        p->flags =
+            (llvm::StringRef(p->flags).starts_with("keeps") ? "keeps;" : "") +
+            ("regions:" + llvm::join(found.params[i].regions, ","));
       Node *annot = p->add(syntax::makeNode(NodeKind::Annot, at));
       annot->add(syntax::clone(*cur->kids[0]->kids[0]));
       annot->add(syntax::clone(*cur->kids[0]->kids[1]));
