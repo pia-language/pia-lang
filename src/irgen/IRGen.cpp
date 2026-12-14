@@ -2241,7 +2241,10 @@ class Gen {
     // instance of that proof (ADR 0044, step 6).
     if (auto p = provedBy_.find(llvm::StringRef(sig.name).split('<').first.str());
         p != provedBy_.end()) {
-      bool concrete = true;
+      // A function argument that is another proof's stand-in for its own
+      // function parameter makes it part of that proof too, even with no
+      // type arguments (#1434).
+      bool concrete = !llvm::StringRef(sig.name).contains("type#standin#");
       for (auto &[n, t] : sig.typeArgs) concrete &= !standIns_.contains(t);
       if (concrete && !checking_)
         fn->setAttr("pia.instance_of", b_.getStringAttr(p->second));
@@ -3889,6 +3892,22 @@ class Gen {
       R p = genPredicate(*c->kids[0]);
       if (!p) return;
       create<contract::EnsuresOp>(loc(*c), p->value);
+    }
+    // Its module proved the result's and each handed-back parameter's
+    // record invariants (ADR 0074), as genFunction's `refine` says of a
+    // function defined here; an importer's callers assume them too.
+    {
+      size_t k = 0;
+      if (sig.result && !isUnit(sig.result) &&
+          !refine(rets[k++], sig.result, true)) {
+        popScope();
+        return;
+      }
+      for (size_t i : threaded(sig))
+        if (!refine(rets[k++], sig.params[i].type, true)) {
+          popScope();
+          return;
+        }
     }
     popScope();
     create<mlir::func::ReturnOp>(loc(item), rets);
@@ -10159,7 +10178,8 @@ class Gen {
   // The higher-order functions, each after those its body names, and
   // otherwise in the order they are written. A name is matched by its last
   // component too, since a body from an interface names its module's
-  // functions unqualified; matching too much only reorders.
+  // functions unqualified, and by its name without an overload's line;
+  // matching too much only reorders.
   std::vector<sema::FuncSig *> hofsCalleesFirst() {
     std::vector<sema::FuncSig *> all;
     for (auto &[name, list] : hofs_)
@@ -10168,7 +10188,13 @@ class Gen {
                      [](const sema::FuncSig *a, const sema::FuncSig *b) {
                        return a->item->loc.offset < b->item->loc.offset;
                      });
-    auto last = [](llvm::StringRef n) { return n.rsplit('.').second.empty() ? n : n.rsplit('.').second; };
+    // An overload's name carries its line, `put_range#line80`, which the
+    // body's `put_range` does not (#1434).
+    auto last = [](llvm::StringRef n) {
+      llvm::StringRef tail =
+          n.rsplit('.').second.empty() ? n : n.rsplit('.').second;
+      return tail.split('#').first;
+    };
     std::map<std::string, std::vector<sema::FuncSig *>> byLast;
     for (sema::FuncSig *h : all) byLast[last(h->name).str()].push_back(h);
     std::vector<sema::FuncSig *> out;
@@ -13092,6 +13118,14 @@ class Gen {
       rename[names[i]] = mine;
       Node *p = params->add(syntax::makeNode(NodeKind::Param, at, mine));
       p->flags = cur->kids[0]->flags;  // its regions (ADR 0042)
+      // A requirement's parameter whose type names a concept's region,
+      // as `(l : moved option (lease u8 r))`, has no region flag of its
+      // own, so it would get a region of its own; it has the function's,
+      // which the result may hold, as the function's own result does.
+      if (regionsOfFlags(p->flags).empty() && !found.params[i].regions.empty())
+        p->flags =
+            (llvm::StringRef(p->flags).starts_with("keeps") ? "keeps;" : "") +
+            ("regions:" + llvm::join(found.params[i].regions, ","));
       Node *annot = p->add(syntax::makeNode(NodeKind::Annot, at));
       annot->add(syntax::clone(*cur->kids[0]->kids[0]));
       annot->add(syntax::clone(*cur->kids[0]->kids[1]));
@@ -14719,6 +14753,10 @@ class Gen {
     ret->add(syntax::makeNode(NodeKind::Attrs, at));
     auto contracts = syntax::makeNode(NodeKind::Contracts, at);
     for (const syntax::NodePtr &c : req.kids[2]->kids) {
+      // A cost bound is no fact about the result: calls read it from the
+      // requirement itself, so the axiom leaves it out.
+      if (c->kind == NodeKind::Costs)
+        continue;
       NodePtr copy = syntax::clone(*c);
       renameNames(*copy, {}, c->kind == NodeKind::Ensures ? call.get() : nullptr);
       contracts->add(std::move(copy));

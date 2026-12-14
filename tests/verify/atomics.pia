@@ -83,8 +83,6 @@ let give_back (c : borrowed atomic slots) : slots
 // CHECK: atomics.pia:69:63: proved: '-' does not overflow u8 [generic]
 // CHECK: atomics.pia:69:63: proved: '-' does not overflow u8 [generic]
 // CHECK: atomics.pia:69:35: proved: the measure of 'update_from[type#standin#update_from#f#type]' decreases [generic]
-// CHECK: atomics.pia:69:63: proved: '-' does not overflow u8 [generic]
-// CHECK: atomics.pia:69:35: proved: the measure of 'update_from[type#standin#atomic_update#f#type]' decreases [generic]
 // CHECK: atomics.pia:12:3: failed: the postcondition holds
 // CHECK: atomics.pia:32:3: proved: the postcondition holds [presburger]
 // CHECK: atomics.pia:37:42: proved: the value fits in int{0..64} [presburger]

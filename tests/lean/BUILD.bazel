@@ -53,11 +53,20 @@ pia_lean_proof(
     proofs = "Reals.lean",
 )
 
+# maps_proof proves maps.pia's theory over types (#1405) has a model at
+# every type: an association list.
+pia_lean_proof(
+    name = "maps_proof",
+    src = "maps.pia",
+    proofs = "Maps.lean",
+)
+
 lit_tests(
     name = "lean_tests",
     srcs = glob(["*.pia"]),
     data = [
         ":bytes_proof",
+        ":maps_proof",
         ":native_proof",
         ":reals_proof",
         ":slices_proof",

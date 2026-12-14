@@ -18,7 +18,8 @@ from it (ADR 0099).
 It reads GitHub's REST API through `gh api` and needs nothing else, so a
 session can tell in seconds why a push went red without opening the logs.
 The merge gate is `bazel test (Linux x86_64)` and `proof benchmark (Linux)`
-(CLAUDE.md); the macOS jobs are reported here, but are not the gate.
+(CLAUDE.md). Pull requests have no macOS jobs: macOS is tested on main after
+commits land, and `python3 tools/ci/checks.py main` reports those runs.
 """
 
 import json

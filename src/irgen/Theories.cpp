@@ -327,9 +327,17 @@ void makeGeneric(Node &m, const Theory &t) {
   }
   // A generic function names its result, so an axiom or lemma says
   // `: unit`.
-  if (m.kids[1]->kind == NodeKind::None &&
-      (hasFlag(m, "axiom") || hasFlag(m, "lemma")))
-    m.kids[1] = unitResult(m.loc);
+  if (hasFlag(m, "axiom") || hasFlag(m, "lemma")) {
+    Node &ret = *m.kids[1];
+    if (ret.kind == NodeKind::None) {
+      m.kids[1] = unitResult(m.loc);
+    } else if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+               ret.kids[0]->kind == NodeKind::None) {
+      // `@trigger(...)` with no type: the attributes stay.
+      NodePtr unit = unitResult(m.loc);
+      ret.kids[0] = std::move(unit->kids[0]);
+    }
+  }
   Node &params = *m.kids[0];
   std::vector<NodePtr> kids;
   for (const NodePtr &p : t.typeParams->kids)
@@ -556,13 +564,6 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // piac --emit=lean writes its statement. Nothing of the model is in
     // Pia, so a failed goal has no model to find a counterexample in.
     bool generic = !t.paramNames.empty();
-    if (generic && model->flags == "lean") {
-      diags.error(model->loc, "a theory over types has no Lean model yet "
-                              "(#1404): give it a model in Pia, 'let model " +
-                                  model->text + " : " + t.name +
-                                  " = struct ... end'");
-      continue;
-    }
     if (model->flags == "lean") {
       syntax::SourceLoc at = model->loc;
       auto lemma = syntax::makeNode(NodeKind::LetItem, at, model->text);

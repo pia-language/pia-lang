@@ -1,0 +1,32 @@
+load("//tools/lean:lean.bzl", "pia_lean_proof")
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# Pia.Theory: theories proved once, in isolation, that library code
+# refines and user code reasons through (ADR 0129). Each theory's model is
+# checked here, so nothing it states is trusted.
+
+package(default_visibility = ["//visibility:public"])
+
+# Its tests read the source, to prove it and to write its interfaces.
+exports_files([
+    "Assoc.pia",
+])
+
+# What an associative container holds, the theory Assoc over its key and
+# value types (#1405), modelled in Lean: assoc_proof checks
+# AssocProofs.lean against `piac --emit=lean` of Assoc.pia.
+pia_lean_proof(
+    name = "assoc_proof",
+    src = "Assoc.pia",
+    proofs = "AssocProofs.lean",
+    deps = ["//lib/Pia/Core:order"],
+)
+
+pia_library(
+    name = "assoc",
+    src = "Assoc.pia",
+    lean_receipts = [":assoc_proof"],
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Core:order"],
+)
