@@ -37,4 +37,6 @@ let lemma two_keys (m : Pia.Theory.Assoc.Assoc.map u32 i64) : unit
   ensures Pia.Theory.Assoc.Assoc.size (Pia.Theory.Assoc.Assoc.put (Pia.Theory.Assoc.Assoc.put (Pia.Theory.Assoc.Assoc.empty<k = u32, v = i64>) 1 10) 2 20) = 2
 = ()
 
-(* CHECK: 13 proved, 0 failed, 0 skipped *)
+(*
+// CHECK: 13 proved, 0 failed, 0 skipped
+*)
