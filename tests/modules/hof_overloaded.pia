@@ -1,0 +1,24 @@
+(* An importer trusts an exported higher-order function's proof when the
+   function is overloaded and calls another overloaded one with its
+   function parameter (#1434). Overloads are named by line (`keep#line13`),
+   which once hid `keep2`'s call of `keep` from the callee-first order of
+   proofs, and a call at the parameter's stand-in with no type arguments
+   was not marked part of `keep`'s proof: so every lambda an importer
+   passed re-proved the whole body (BtreeMap.extend_where, 117 s in
+   btree_map_edges).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/hof_overloaded.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Over.I
+
+let pick (o : Demo.Over.one) : bool
+  ensures result = (o.v > 3u8)
+= Demo.Over.keep2 o (let (y : u8) => y > 3u8)
+
+(*
+// CHECK-NOT: Inputs/hof_overloaded.pia:{{[0-9]+}}:3: proved: the postcondition holds
+// CHECK: is an instance of the generic proof of 'Demo.Over.keep2#line{{[0-9]+}}#proof'
+// CHECK: is an instance of the generic proof of 'Demo.Over.keep#line{{[0-9]+}}#proof'
+// CHECK: 3 proved, 0 failed, 0 skipped
+*)

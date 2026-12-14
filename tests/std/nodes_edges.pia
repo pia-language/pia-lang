@@ -8,6 +8,7 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Nodes.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
@@ -18,6 +19,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Nodes.NodeStore as N
+import Pia.Math.Cost.Scan
 
 (* An entry stored, read, rewritten and removed; an entry already there keeps its key and value. *)
 let cycle (r : region) (g : inout mutable N.nodes u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) r) (w0 : usize) : result bool Pia.Mem.Alloc.oom
@@ -46,5 +48,5 @@ let life (r : region) (a : moved Pia.Mem.Heap.typed u32 r) (b : moved Pia.Mem.He
     t
 
 (* CHECK-NOT: failed
-// CHECK: 260 proved, 0 failed, 0 skipped
+// CHECK: 280 proved, 0 failed, 0 skipped
 *)

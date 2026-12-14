@@ -134,6 +134,7 @@ filegroup(
         "//lib/Pia/Math:cost",
         "//lib/Pia/Math:log",
         "//lib/Pia/Test:gen",
+        "//lib/Pia/Theory:assoc",
     ],
     output_group = "report",
     target_compatible_with = PIA_TARGETS,
@@ -175,6 +176,7 @@ lit_tests(
         "//lib/Pia:Par.pia",
         "//lib/Pia:Exec.pia",
         "//lib/Pia/Test:Gen.pia",
+        "//lib/Pia/Theory:Assoc.pia",
         "//lib/Pia/Core:Result.pia",
         "//lib/Pia/Core:Utf8.pia",
         "//lib/Pia/Float:Attention.pia",
@@ -298,11 +300,14 @@ lit_tests(
     # callee, which halved them (21 s and 17 s alone). gif_lzw.pia,
     # inflate.pia, json_write.pia, safetensors.pia and tokenizer.pia left
     # when they began reading their modules' goal reports (#507).
-    # btree_map_edges.pia proves every BtreeMap instance through the
-    # segmented node stores since #1217: 3,510 goals, 384 s at --jobs=3 on
-    # Linux (195 s before), past 300 s on the macOS runner (#1386).
+    # The B+ tree map importers prove every BtreeMap instance through the
+    # segmented node stores (#1217). On the 3-core macOS runner, beside
+    # other tests, they took several times their Linux times (#1386,
+    # #1433), so the edges are split in two and each is large.
     sizes = {
         "btree_map_edges.pia": "large",
+        "btree_map_range_edges.pia": "large",
+        "btree_map_values.pia": "large",
         "json_derive_array.pia": "large",
         "json_derive_variant.pia": "large",
         "json_shape_derive.pia": "large",
@@ -1381,6 +1386,7 @@ pia_library(
     src = "Inputs/nodes_run.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        "//lib/Pia/Math:cost",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:heap",

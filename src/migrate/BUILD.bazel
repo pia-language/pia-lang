@@ -19,6 +19,7 @@ cc_library(
         "rules/RecordPatternRest.cpp",
         "rules/SliceLocalsMutable.cpp",
         "rules/SparseMapImportsCost.cpp",
+        "rules/NodesImportsCost.cpp",
         "rules/SparseTakesNoSlab.cpp",
         "rules/VecTakesFreeing.cpp",
         "rules/MapTakesFreeing.cpp",

@@ -68,6 +68,8 @@ def main():
     p.add_argument("--mathlib", default="")
     # A mathlib_repository: its `lib/<package>` directories and its `rev`.
     p.add_argument("--mathlib-root", default="")
+    # Interface directories of the modules the source imports.
+    p.add_argument("--iface-path", action="append", default=[])
     a = p.parse_args()
     if a.mathlib_root:
         lib = os.path.join(a.mathlib_root, "lib")
@@ -81,8 +83,9 @@ def main():
         env = dict(os.environ, LEAN_PATH=os.pathsep.join(
             [work] + [os.path.abspath(d) for d in a.lean_path]))
         statements = os.path.join(work, "Statements.lean")
-        run([os.path.abspath(a.piac), "--emit=lean", "-o", statements,
-             os.path.abspath(a.src)], work, env, "piac --emit=lean")
+        run([os.path.abspath(a.piac), "--emit=lean", "-o", statements] +
+            ["--iface-path=" + os.path.abspath(d) for d in a.iface_path] +
+            [os.path.abspath(a.src)], work, env, "piac --emit=lean")
         with open(statements) as f:
             text = f.read()
         lemmas = re.findall(r"^-- pia-lean-statement (\S+) (\S+) ([0-9a-f]{64})$",
