@@ -21133,6 +21133,51 @@ class Gen {
     return genExpr(*keep(std::move(let)), expected);
   }
 
+  // `v |> fold` over a pipeline that zips: a walk of it through View
+  // that combines each entry into a hidden local, from `empty`, with the
+  // entries' Monoid (Pia.Exec, ADR 0106). The result's type must be
+  // known, as `let t : total = ...` gives it, and is the entries' type.
+  R foldByWalk(const Node &n, const Node &pipeline, Type expected) {
+    if (!expected)
+      return fail(n, "the result of 'fold' must have a known type, as in "
+                     "'let t : total = v |> fold'");
+    syntax::SourceLoc at = n.loc;
+    std::string r = "#fold" + std::to_string(walkCount_++);
+    std::string x = r + "x";
+    auto name = [&](const std::string &t) {
+      return syntax::makeNode(NodeKind::Name, at, t);
+    };
+    syntax::NodePtr add = syntax::makeNode(NodeKind::Apply, at);
+    add->add(name("combine"));
+    add->add(name(r));
+    add->add(name(x));
+    syntax::NodePtr body = syntax::makeNode(NodeKind::Assign, at);
+    body->add(name(r));
+    body->add(std::move(add));
+    syntax::NodePtr loop = syntax::makeNode(NodeKind::For, at);
+    loop->add(syntax::makeNode(NodeKind::PVar, at, x));
+    loop->add(syntax::clone(pipeline));
+    loop->add(syntax::makeNode(NodeKind::None, at));
+    loop->add(syntax::makeNode(NodeKind::LoopAnnots, at));
+    loop->add(std::move(body));
+    syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+    seq->add(std::move(loop));
+    seq->add(name(r));
+    syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, at);
+    annot->add(syntax::makeNode(NodeKind::Modifiers, at, "mutable"));
+    annot->add(syntax::makeNode(NodeKind::TypeName, at,
+                                typeAlias(expected, "fold@" + placeOf(n))));
+    annot->add(syntax::makeNode(NodeKind::None, at));
+    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, r);
+    madeLets_.insert(let.get());
+    let->add(syntax::makeNode(NodeKind::Params, at));
+    let->add(retAnnotNode(std::move(annot), at));
+    let->add(syntax::makeNode(NodeKind::Contracts, at));
+    let->add(name("empty"));
+    let->add(std::move(seq));
+    return genExpr(*keep(std::move(let)), expected);
+  }
+
   // The type of the entries a walk of `pipeline` gives its body: the walk
   // generated once, on its own in a function thrown away after, with a
   // body that only names the entry.
@@ -21234,8 +21279,7 @@ class Gen {
                          "range through filters only, and a zip pairs two "
                          "views; walk it and insert each pair"));
       if (isFold)
-        return R(fail(n, "'fold' does not take a zip yet; walk it, or "
-                         "consume it with count, every, any or first"));
+        return foldByWalk(n, *full, expected);
       if (overloadSet("Pia.Range.count_view").empty())
         return R(fail(*full, "a zip is consumed through Pia.Range's View "
                              "concept: import Pia.Range.Laws (ADR 0105, "

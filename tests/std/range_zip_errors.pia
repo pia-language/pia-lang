@@ -1,6 +1,5 @@
 (* What `zip` refuses (ADR 0105, step 3): a partner that is not a view,
-   and consumers other than count, every and any, which do not take a
-   zip yet, and a measure on a walk of one, which ends when the shorter
+   a fold whose result type is not known, and a measure on a walk of one, which ends when the shorter
    view does.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
 // RUN: not piac --emit=mlir --iface-path=%t %s 2>&1 | FileCheck %s
@@ -19,7 +18,7 @@ let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8
 let scalar (a : bag) (x : u8) : usize
 = a.[0 .. 8] |> zip x |> count
 
-(* CHECK: range_zip_errors.pia:[[@LINE+3]]:40: error: 'fold' does not take a zip yet; walk it, or consume it with count, every, any or first
+(* CHECK: range_zip_errors.pia:[[@LINE+3]]:40: error: the result of 'fold' must have a known type, as in 'let t : total = v |> fold'
 *)
 let folded (a : bag) (b : bag) : bool
 = let s = a.[0 .. 8] |> zip b.[0 .. 4] |> fold in true
