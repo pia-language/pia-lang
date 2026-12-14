@@ -1,0 +1,40 @@
+(* A function an interface shows `@inline` returning `borrowed(b) view`
+   is exported with its definition (ADR 0105, views as boxes; Dean's
+   card: real box by default, opt-in `@inline`). The importer infers the
+   view's type from the body, as the exporter's own callers do, and gets
+   every layer: `Bags.hot b |> count` is the bag's `count_where` at the
+   filter's lambda, and a walk of `Bags.hot b` knows each entry passed
+   the filter. An `@inline` entry states no contract of its own: the
+   importer sees the definition's (view_inline_errors.pia).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/hot_bag.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Bags.Hot.piai
+// RUN: piac --verify --no-lint --iface-path=%t %S/Inputs/hot_bag.pia | FileCheck --check-prefix=LIB %s
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Bags.Hot
+import Pia.Range.Views
+
+let big (b : Bags.bag) : usize
+  requires b.n = 8
+  ensures result <= 8
+= Bags.hot b |> count
+
+let walked (b : Bags.bag) : u32
+  requires b.n = 8
+= let s : mutable u32 = 0 in
+  for y in Bags.hot b do
+    assert y > 3;
+    let z : u32 = y in s <- s +| z
+  done;
+  s
+
+(*
+// IFACE: let hot : (b : bag) -> borrowed(b) view @inline
+// IFACE: let hot (b : bag) : borrowed(b) view
+// LIB-NOT: failed
+// LIB: 0 failed
+// CHECK: proved: the assertion holds
+// CHECK-NOT: failed
+// CHECK: 0 failed
+*)

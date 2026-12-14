@@ -429,7 +429,8 @@ class Gen {
     // its constraints promise (ADR 0034, "Definition check").
     for (const syntax::NodePtr &item : program.kids)
       if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
-        if (sigs_.at(it->second).isGeneric()) checkDefinition(it->second);
+        if (sigs_.at(it->second).isGeneric() && !isTheoryFact(*item))
+          checkDefinition(it->second);
     for (auto &[req, key, symbol] : genericInterfaceChecks_)
       checkGenericInterface(*req, key, sigs_.at(symbol));
     if (diags_.hasErrors()) return nullptr;
@@ -2191,6 +2192,7 @@ class Gen {
     if (!sig.typeArgs.empty()) types_.pushTypeScope(sig.typeArgs);
     adapted_ = sig.adapted;
     adapterFor_ = sig.adapterFor;
+    llvm::SaveAndRestore<bool> instance(inInstance_, !sig.typeArgs.empty());
 
     llvm::SmallVector<Type> argTypes;
     for (const sema::Param &p : sig.params) argTypes.push_back(p.type);
@@ -2453,7 +2455,18 @@ class Gen {
       // An imported theory's are `M.T.x` (ADR 0088), so the theory is
       // everything before the member's name.
       std::string theory = llvm::StringRef(sig.name).rsplit('.').first.str();
-      fn->setAttr("pia.theory", b_.getStringAttr(theory));
+      // An instance of a theory over types' member, `T.f<u32>` (#1404),
+      // belongs to T's instance `T<u32>`, beside its axioms at u32.
+      std::string args;
+      if (auto g = theoryInfo_.genericMemberOf.find(genericNameOf(sig));
+          g != theoryInfo_.genericMemberOf.end()) {
+        theory = g->second;
+        args = sig.name.substr(genericNameOf(sig).size());
+        // Its axioms hold at every argument, so a generic's proof over
+        // stand-ins may use them, not only its concepts' theories.
+        fn->setAttr("pia.theory_over_types", b_.getUnitAttr());
+      }
+      fn->setAttr("pia.theory", b_.getStringAttr(theory + args));
       if (auto m = theoryInfo_.modelled.find(theory);
           m != theoryInfo_.modelled.end())
         fn->setAttr("pia.modelled", b_.getStringAttr(m->second));
@@ -2470,7 +2483,7 @@ class Gen {
     }
     // A model's items, and the lemmas that check it, see its definitions;
     // nothing else does (sealing).
-    if (auto m = theoryInfo_.modelOf.find(sig.name);
+    if (auto m = theoryInfo_.modelOf.find(itemNameOf(sig));
         m != theoryInfo_.modelOf.end())
       fn->setAttr("pia.model", b_.getStringAttr(m->second));
     // An `@target(m)` function's proofs see m's values (ADR 0049).
@@ -2480,7 +2493,7 @@ class Gen {
     if (auto w = theoryInfo_.witnesses.find(sig.name);
         w != theoryInfo_.witnesses.end())
       fn->setAttr("pia.witness_of", b_.getStringAttr(w->second));
-    if (auto o = theoryInfo_.obligations.find(sig.name);
+    if (auto o = theoryInfo_.obligations.find(itemNameOf(sig));
         o != theoryInfo_.obligations.end())
       fn->setAttr("pia.obligation",
                   b_.getStringAttr("the model '" + o->second.first +
@@ -2489,13 +2502,13 @@ class Gen {
     // The model check's proof that a sort's type has a value (ADR 0102,
     // section 1): a witness's postcondition, or, with no witness, a lemma
     // whose hypotheses the verifier shows satisfiable (`pia.carrier`).
-    if (auto c = theoryInfo_.carriers.find(sig.name);
+    if (auto c = theoryInfo_.carriers.find(itemNameOf(sig));
         c != theoryInfo_.carriers.end()) {
       fn->setAttr("pia.obligation",
                   b_.getStringAttr("the model '" + c->second.first +
                                    "' gives the sort '" + c->second.second +
                                    "' a type with a value"));
-      if (!theoryInfo_.named.count(sig.name))
+      if (!theoryInfo_.named.count(itemNameOf(sig)))
         fn->setAttr("pia.carrier", b_.getUnitAttr());
       else
         fn->setAttr("pia.case_failure",
@@ -7247,7 +7260,10 @@ class Gen {
     // linear at an instance, so it may be tested too. Its stand-in is a
     // record with no fields, and so is one an importer makes of it again.
     auto rt = mlir::dyn_cast<RecordType>(elem);
-    bool param = standIns_.contains(elem) ||
+    // At an instance of such a generic the element may be any type: a
+    // copied one's slot state is ghost state its generic's contracts keep,
+    // and one that owns slices keeps it on its first leaf (#1141).
+    bool param = standIns_.contains(elem) || inInstance_ ||
                  (rt && rt.getFieldNames().empty() &&
                   !llvm::StringRef(rt.getName()).contains('.'));
     if (!param && !hasSlotState(elem))
@@ -9730,9 +9746,9 @@ class Gen {
   static std::string viewResultUnseen(const std::string &name) {
     return "'" + name +
            "' returns a view, whose type comes from its body, "
-           "and an importer does not see the body; export a function that "
-           "walks or consumes the view, or one that returns a "
-           "Pia.Range.range_view, instead";
+           "and an importer does not see the body; name its entries' type, "
+           "as in 'view u8', to export it as a box, or export a function "
+           "that walks or consumes the view";
   }
 
   // --- captures (ADR 0044, section 6) ---------------------------------
@@ -13420,6 +13436,43 @@ class Gen {
         }
         continue;
       }
+      // A monomorphic higher-order function has no code of its own, only
+      // its callers' specialisations (ADR 0044), so it is exported with
+      // its definition too, and proved once in its module (#1411).
+      bool takesFunction = false;
+      for (const Node *a = &type; a->kind == NodeKind::ArrowType;
+           a = a->kids[1].get()) {
+        const Node &d = *a->kids[0];
+        takesFunction =
+            takesFunction ||
+            (d.kids.size() > 1 && d.kids[1]->kind == NodeKind::ArrowType &&
+             !sema::hasModifier(d.kids[0]->text, "borrowed"));
+      }
+      if (takesFunction && !isGenericSig(type))
+        if (auto h = hofs_.find(r.text); h != hofs_.end()) {
+          bool found = false;
+          for (const sema::FuncSig &f : h->second)
+            if (!found && !f.isGeneric() && sameSignature(r, *f.item)) {
+              found = true;
+              exportedGenerics_.insert(f.name + "#proof");
+            }
+          if (!found)
+            diags_.error(r.loc, unmet + "no function '" + r.text +
+                                    "' with exactly this signature; a "
+                                    "function that takes a function is "
+                                    "exported with its definition, so its "
+                                    "interface entry repeats its parameters "
+                                    "and result");
+          if (std::optional<std::string> name = privateType(type, shown))
+            diags_.error(r.loc, "'" + r.text +
+                                    "' is exported, but its type "
+                                    "names '" +
+                                    *name +
+                                    "', which no "
+                                    "interface of '" +
+                                    header.text + "' lists");
+          continue;
+        }
       // A generic function is exported with its definition, which
       // importers instantiate, so the interface repeats its signature and
       // contract exactly.
@@ -13490,12 +13543,35 @@ class Gen {
         continue;
       }
       // `: borrowed(m) view` is the type the body builds, which an
-      // importer, seeing no body, cannot form (ADR 0105, section 5).
-      if (llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+      // importer, seeing no body, cannot form (ADR 0105, section 5),
+      // unless the entry is `@inline`, which exports the body too.
+      if (!syntax::sigInline(r) &&
+          llvm::any_of(overloads_[r.text], [&](const std::string &s) {
             auto f = sigs_.find(s);
             return f != sigs_.end() && f->second.viewResult;
           })) {
         diags_.error(r.loc, viewResultUnseen(r.text));
+        continue;
+      }
+      // `@inline`: the definition is exported with the interface, and an
+      // importer expands the view it returns from it, so there is no type
+      // to meet and no link symbol (ADR 0105, views as boxes).
+      if (syntax::sigInline(r)) {
+        bool views =
+            llvm::any_of(overloads_[r.text], [&](const std::string &s) {
+              auto f = sigs_.find(s);
+              return f != sigs_.end() && f->second.viewResult;
+            });
+        if (!views)
+          diags_.error(r.loc, unmet + "'" + r.text +
+                                  "' is @inline, which exports a function "
+                                  "returning a view with its definition; "
+                                  "its result is not written "
+                                  "': borrowed(m) view'");
+        else if (!r.kids[2]->kids.empty())
+          diags_.error(r.loc, unmet + "'" + r.text +
+                                  "' is @inline, so its importers see its "
+                                  "definition's contract; write none here");
         continue;
       }
       if (std::optional<std::string> name = privateType(type, shown))
@@ -13957,13 +14033,36 @@ class Gen {
   // elements were copied, and an instance whose stores move elements is
   // proved on its own (dischargedByGeneric, #1333).
   void unmarkStandInSlots(mlir::func::FuncOp f) {
-    bool tests = false;
-    f.walk([&](MovedOp) { tests = true; });
-    if (tests)
-      return;
+    // The element types whose slots it tests, itself or through a spec
+    // function it calls, as a map's `valid` does (#1141). Stores of the
+    // other stand-ins, a map's values, stay copies.
+    llvm::DenseSet<Type> tested;
+    llvm::DenseSet<mlir::Operation *> seen;
+    std::function<void(mlir::func::FuncOp)> collect =
+        [&](mlir::func::FuncOp g) {
+          if (!g || !seen.insert(g).second)
+            return;
+          g.walk([&](mlir::Operation *op) {
+            if (auto m = mlir::dyn_cast<MovedOp>(op)) {
+              Type t = m.getBuffer().getType();
+              if (auto sl = mlir::dyn_cast<SliceType>(t))
+                tested.insert(sl.getElementType());
+              else if (auto a = mlir::dyn_cast<ArrayType>(t))
+                tested.insert(a.getElementType());
+              return;
+            }
+            if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+              if (auto callee = module_.lookupSymbol<mlir::func::FuncOp>(
+                      call.getCallee()))
+                if (callee->hasAttr("pia.spec"))
+                  collect(callee);
+          });
+        };
+    collect(f);
     llvm::SmallVector<StoreOp> gone;
     f.walk([&](StoreOp s) {
-      if (!standIns_.contains(s.getValue().getType()))
+      Type t = s.getValue().getType();
+      if (!standIns_.contains(t) || tested.contains(t))
         return;
       // The store that marks a move puts back the value read, so without
       // its mark it says nothing.
@@ -14358,7 +14457,8 @@ class Gen {
           !f->hasAttr(PiaDialect::getAxiomAttrName()))
         f->setAttr("pia.generic_imported", b_.getUnitAttr());
       // An axiom belongs to its concept's theory, named in full.
-      if (f->hasAttr(PiaDialect::getAxiomAttrName())) {
+      if (f->hasAttr(PiaDialect::getAxiomAttrName()) &&
+          !f->hasAttr("pia.theory_over_types")) {
         llvm::StringRef n = f.getSymName();
         // `Pia.Core.Order.Ord<t>.less.contract`, `...Ord<t>.irreflexive.law`.
         llvm::StringRef theory = n.rsplit('.').first.rsplit('.').first;
@@ -15064,6 +15164,30 @@ class Gen {
     return out;
   }
 
+  // A theory's abstract function or axiom, which has nothing to prove: a
+  // theory over types' (#1404) is generic, but needs no definition check.
+  static bool isTheoryFact(const Node &item) {
+    return hasFlag(item, "theory") &&
+           (hasFlag(item, "abstract") || hasFlag(item, "axiom"));
+  }
+
+  // The generic an instance `f<u32>` was made from, `f`; a function that
+  // is no instance is its own.
+  static std::string genericNameOf(const sema::FuncSig &sig) {
+    if (sig.typeArgs.empty())
+      return sig.name;
+    return sig.name.substr(0, sig.name.find('<'));
+  }
+
+  // The item `sig` was made from: an instance's generic, or the generic a
+  // definition check proves (`definition of f`).
+  static std::string itemNameOf(const sema::FuncSig &sig) {
+    std::string name = genericNameOf(sig);
+    llvm::StringRef rest(name);
+    rest.consume_front("definition of ");
+    return rest.str();
+  }
+
   // The instance of a generic function for `bound`, made and queued on
   // first use. Null after an error.
   sema::FuncSig *genericInstance(const sema::FuncSig &generic,
@@ -15113,6 +15237,18 @@ class Gen {
       }
       it = sigs_.emplace(key, std::move(inst)).first;
       pendingInstances_.push_back(key);
+      // A member of a theory over types (#1404) brings its theory's axioms
+      // at the same arguments, so the verifier has them wherever the
+      // member is used, at an instance or at a generic's stand-ins.
+      if (auto g = theoryInfo_.genericMemberOf.find(generic.name);
+          g != theoryInfo_.genericMemberOf.end())
+        if (auto a = theoryInfo_.genericAxioms.find(g->second);
+            a != theoryInfo_.genericAxioms.end())
+          for (const std::string &axiom : a->second)
+            if (auto s = sigs_.find(axiom); s != sigs_.end())
+              if (!genericInstance(s->second, bound))
+                return nullptr;
+      it = sigs_.find(key);
     }
     return &it->second;
   }
@@ -16279,6 +16415,16 @@ class Gen {
     auto idx = genIndexValue(*index.kids[1]);
     if (!idx) return std::nullopt;
     Type ft = rt.getFieldTypes()[*i];
+    // A linear element's slices are what it owns, and a moved-out slot
+    // owns nothing: only a whole element, stored where one was moved out,
+    // fills them, after the old ones were given back (#1415).
+    if ((isLinear(rt) || hasDrop(rt)) && !rt.isSpecField(*i) &&
+        !rt.isLentField(*i) && (mlir::isa<SliceType>(ft) || ownsSlices(ft)))
+      return fail(place,
+                  "'." + place.text + "' holds slices that " + typeName(rt) +
+                      " owns, being @linear or having a 'drop', so it is "
+                      "not written in place: move the element out, change "
+                      "it, and store it back whole");
     // A spec field's new value is specification (ADR 0058).
     bool specValue = rt.isSpecField(*i) && !contract_ && !ghost_;
     if (specValue)
@@ -20652,7 +20798,12 @@ class Gen {
       return false;
     std::vector<sema::FuncSig *> set = overloadSet(head.text);
     return !set.empty() && llvm::all_of(set, [&](const sema::FuncSig *s) {
-      return s->viewResult || viewKind(s->result) >= 0;
+      if (s->viewResult || viewKind(s->result) >= 0)
+        return true;
+      // A `view e` box, as a function an interface shows returns one.
+      auto rt = mlir::dyn_cast_or_null<RecordType>(s->result);
+      return rt && rt.getName().starts_with("box_view_") &&
+             isConceptBox(rt.getName().str());
     });
   }
 
@@ -25223,6 +25374,8 @@ class Gen {
   // Generating one of the launch's functions, a module's init or its drop
   // at exit, which moves each state out of its global (#1210).
   bool launchItem_ = false;
+  // Generating an instance of a generic, whose type arguments are known.
+  bool inInstance_ = false;
   unsigned loopDepth_ = 0;
   // How many quantifiers enclose the expression being generated.
   unsigned quantifierDepth_ = 0;

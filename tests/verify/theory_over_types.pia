@@ -1,0 +1,78 @@
+(* A theory over types (#1404): `let theory S = let (t : type) => sig ...
+   end` makes every sort and function of S generic in t. A generic client
+   is proved once, over a stand-in for t, from S's axioms at the
+   stand-in; its instances are discharged by that proof. A concrete
+   client sees S's axioms at its own arguments. The model is generic too,
+   so the model check is proved once for every t.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let meta Eq (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let same (a : u16) (b : u16) : bool = a = b
+
+let theory S = let (t : type where Eq t) => sig
+  let sort set
+  let spec empty : set
+  let spec mem : (s : set) -> (x : t) -> bool
+  let spec ins : (s : set) -> (x : t) -> set
+  let axiom empty_mem (x : t) ensures mem empty x = false
+  let axiom ins_mem (s : set) (x : t) ensures mem (ins s x) x
+  let axiom ins_keeps (s : set) (x : t) (y : t)
+    requires mem s y
+    ensures mem (ins s x) y
+  (* Proved once, from the axioms, for every t. *)
+  let lemma ins_twice (s : set) (x : t) (y : t) : unit
+    ensures mem (ins (ins s x) y) x
+  = ()
+end
+
+(* A set is whether anything was added: crude, but it meets the axioms. *)
+let model flag : S = struct
+  let sort set = bool
+  let spec empty : set = false
+  let spec mem (s : set) (x : t) : bool = s
+  let spec ins (s : set) (x : t) : set = true
+end
+
+(* Proved once, over a stand-in for t. *)
+let lemma keeps_both (t : type where Eq t) (s : S.set t) (x : t) (y : t)
+                     : unit
+  ensures S.mem (S.ins (S.ins s x) y) x && S.mem (S.ins (S.ins s x) y) y
+= ()
+
+(* The axioms say nothing of what an unknown set holds: no proof, and a
+   counterexample over the stand-ins. *)
+let lemma holds_any (t : type where Eq t) (s : S.set t) (x : t) : unit
+  ensures S.mem s x
+= ()
+
+(* A record holds a set of its own type parameter as a spec-only field. *)
+let bag = let (t : type where Eq t) => type { spec abs : S.set t; n : u32 }
+
+let put (t : type where Eq t) (b : bag t) (x : t) : bag t
+  ensures S.mem result.abs x
+= { abs = S.ins b.abs x; n = b.n }
+
+(* An instance of `put`, discharged by its generic proof. *)
+let put7 (b : bag u16) : bag u16 ensures S.mem result.abs 7 = put b 7
+
+(* A constant names its instance, `S.empty<u16>`. *)
+let lemma nothing (x : u16) : unit ensures S.mem S.empty<u16> x = false = ()
+
+(* Expected report: the theory's lemma, the generic clients and the model
+   check are each proved once, and `put<u16>` by `put`'s proof.
+// CHECK: theory_over_types.pia:27:5: proved: the postcondition holds [generic]
+// CHECK: theory_over_types.pia:42:3: proved: the postcondition holds [generic]
+// CHECK: theory_over_types.pia:48:3: failed: the postcondition holds [generic]
+// CHECK-NEXT: counterexample: s = S.set<t>!val!{{[0-9]+}}, x = generic.t!val!{{[0-9]+}}
+// CHECK: theory_over_types.pia:55:3: proved: the postcondition holds [generic]
+// CHECK: theory_over_types.pia:20:31: proved: the model 'flag' meets the axiom 'S.empty_mem' [generic]
+// CHECK: theory_over_types.pia:21:39: proved: the model 'flag' meets the axiom 'S.ins_mem' [generic]
+// CHECK: theory_over_types.pia:24:5: proved: the model 'flag' meets the axiom 'S.ins_keeps' [generic]
+// CHECK: theory_over_types.pia:59:34: proved: the postcondition holds
+// CHECK: theory_over_types.pia:62:36: proved: the postcondition holds
+// CHECK: theory_over_types.pia:54:1: proved: 'put<u16>' is an instance of the generic proof of 'put' [generic]
+// CHECK: 9 proved, 1 failed, 0 skipped
+*)

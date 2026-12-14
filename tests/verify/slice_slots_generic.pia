@@ -1,0 +1,31 @@
+(* A generic that moves elements between slots, stating their slot
+   states, is proved once with a stand-in, and that proof serves an
+   instance at an element that owns slices too: a slot moved out of owns
+   nothing, so the slices a whole element brings in are owned by it alone
+   (#1141).
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let spec empty_at (t : type) (xs : [t]) (i : usize) : bool
+  requires i < len xs
+= moved xs.[i]
+
+let shift (t : type) (xs : inout mutable [t]) (ys : inout mutable [t]) (i : usize) : unit
+  requires i < len xs && i < len ys && empty_at xs i = false && empty_at ys i
+  ensures len xs = old (len xs) && len ys = old (len ys)
+  ensures empty_at xs i && empty_at ys i = false
+= let x = xs.[i] in
+  ys.[i] <- x
+
+let al = type { n : u32; b : [u8] } @linear
+
+(* The old elements' slices are given back before a whole one is stored:
+   at al the generic proof's slot states say so.
+// CHECK-NOT: failed
+// CHECK: slice_slots_generic.pia:13:1: proved: 'shift<al>' is an instance of the generic proof of 'shift'
+// CHECK: 0 failed, 0 skipped
+*)
+let shift_al (xs : inout mutable [al]) (ys : inout mutable [al]) (i : usize) : unit
+  requires i < len xs && i < len ys && empty_at xs i = false && empty_at ys i
+  ensures empty_at xs i && empty_at ys i = false
+= shift xs ys i

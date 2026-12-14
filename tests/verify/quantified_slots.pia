@@ -1,0 +1,25 @@
+(* `moved` under a quantifier in a contract reads the slot states as they
+   are, made when first asked for: a precondition that every slot is
+   moved out says so to the body, as a fresh table's keys need (#1401).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let tok = type { n : u8 } @linear
+
+let keep (ks : inout mutable [tok]) : unit
+  requires forall (j in 0 .. len ks). moved ks.[j]
+= assert (forall (j in 0 .. len ks). moved ks.[j])
+
+let spare (k : type) (ks : borrowed inout mutable [k]) (tags : borrowed inout mutable [u8]) : unit
+  requires len tags = len ks && (forall (j in 0 .. len ks). moved ks.[j])
+= for i in 0 .. len tags
+    invariant len tags = old (len tags)
+  do tags.[i] <- 0
+  done;
+  assert (forall (j in 0 .. len ks). moved ks.[j])
+
+(*
+// CHECK-DAG: quantified_slots.pia:11:3: proved: the assertion holds
+// CHECK-DAG: quantified_slots.pia:19:3: proved: the assertion holds
+// CHECK: 0 failed
+*)

@@ -226,6 +226,11 @@ void renameBindersApart(Node &root, const std::string &tag);
 // `let meta C (t : type) : concept = sig ... end`.
 bool isConceptItem(const Node &item);
 
+// Whether an interface's `let f : ... @inline` asks for its definition to
+// be exported, so importers expand the view it returns (ADR 0105, views
+// as boxes).
+bool sigInline(const Node &sig);
+
 // Whether a top-level `let meta` is a type-level metaprogram (ADR 0035):
 // its parameters are all types and it returns a type or a bool, as in
 // `let meta widen (t : type) : type = ...`. Such metaprograms outlive

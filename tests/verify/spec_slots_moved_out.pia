@@ -1,0 +1,40 @@
+(* A spec function that tests slots is a different application once a
+   slot is moved out, opaque or not: `allin` cannot be kept after `eat`
+   moves slot 0 out, though the buffer's contents are the same (#1403).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let tok = type { n : u8 } @linear
+
+let spec allin (ks : [tok]) : bool
+= forall (j in 0 .. len ks). moved ks.[j] = false
+
+let spec allin' (ks : [tok]) : bool @opaque
+= forall (j in 0 .. len ks). moved ks.[j] = false
+
+let eat (x : moved tok) : unit = match x with | { n } -> ()
+
+let bad (ks : inout mutable [tok]) : unit
+  requires len ks > 0 && allin ks
+  ensures allin ks
+= eat ks.[0]
+
+let bad' (ks : inout mutable [tok]) : unit
+  requires len ks > 0 && allin' ks
+  ensures allin' ks
+= with allin' in assert (moved ks.[0] = false);
+  eat ks.[0]
+
+let good (ks : inout mutable [tok]) (x : moved tok) : unit
+  requires len ks > 0 && allin ks
+  ensures allin ks
+= let y = ks.[0] in
+  ks.[0] <- x;
+  eat y
+
+(*
+// CHECK-DAG: spec_slots_moved_out.pia:19:3: failed: the postcondition holds
+// CHECK-DAG: spec_slots_moved_out.pia:24:3: failed: the postcondition holds
+// CHECK-DAG: spec_slots_moved_out.pia:30:3: proved: the postcondition holds
+// CHECK: 2 failed
+*)

@@ -475,11 +475,30 @@ bool specItem(const Node &item) {
   return item.kind == N::LetItem && hasWord(item.flags, "spec");
 }
 
+// Whether a sig entry takes a function by value, `(p : u8 -> bool)`: a
+// higher-order function, which has no code of its own, only the
+// specialisations its callers make (ADR 0044), so importers need its
+// definition (#1411). One taken `borrowed` is a reference, with one
+// instance for every argument (ADR 0071).
+bool hofSig(const Node &val) {
+  if (val.kids.empty() || val.kids[0]->kids.size() < 2)
+    return false;
+  for (const Node *cur = val.kids[0]->kids[1].get(); cur->kind == N::ArrowType;
+       cur = cur->kids[1].get()) {
+    const Node &d = *cur->kids[0];
+    if (d.kids.size() > 1 && d.kids[1]->kind == N::ArrowType &&
+        !hasWord(d.kids[0]->text, "borrowed"))
+      return true;
+  }
+  return false;
+}
+
 // Whether a sig entry is exported with its definition: a concept, a spec
-// function or a generic function (ADR 0039).
+// function, a generic or higher-order function (ADR 0039), or one marked
+// `@inline`.
 bool inlinedSig(const Node &k) {
-  return k.kind == N::SigVal &&
-         (k.flags == "meta" || k.flags == "spec" || genericSig(k));
+  return k.kind == N::SigVal && (k.flags == "meta" || k.flags == "spec" ||
+                                 genericSig(k) || hofSig(k) || sigInline(k));
 }
 
 // A metaprogram, concepts included, is exported with its definition,
@@ -544,8 +563,38 @@ bool staticItem(const Node &item) {
              std::string::npos;
 }
 
+// A function whose result is a view, `: borrowed(m) view`, is exported
+// with its definition when its interface entry says `@inline`, so
+// importers expand the view it returns (ADR 0105, views as boxes).
+bool viewResultItem(const Node &item) {
+  if (item.kind != N::LetItem || item.kids.size() < 2 ||
+      item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty())
+    return false;
+  bool found = false;
+  preorder(*item.kids[1]->kids[0], [&](const Node &n) {
+    if (n.kind == N::TypeName && n.text == "view" && n.kids.empty())
+      found = true;
+    return !found;
+  });
+  return found;
+}
+
+// Whether an item takes a function by value, as hofSig.
+bool hofItem(const Node &item) {
+  if (item.kind != N::LetItem || item.kids.empty())
+    return false;
+  for (const NodePtr &p : item.kids[0]->kids)
+    if (p->kind == N::Param && !p->kids.empty() &&
+        p->kids[0]->kind == N::Annot && p->kids[0]->kids.size() > 1 &&
+        p->kids[0]->kids[1]->kind == N::ArrowType &&
+        !hasWord(p->kids[0]->kids[0]->text, "borrowed"))
+      return true;
+  return false;
+}
+
 bool inlinedItem(const Node &item) {
-  return genericItem(item) || metaprogramItem(item) || specItem(item);
+  return genericItem(item) || metaprogramItem(item) || specItem(item) ||
+         viewResultItem(item) || hofItem(item);
 }
 
 // The names an item uses, as names and as types.
@@ -1331,17 +1380,31 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         t = t->kids[1].get();
       while (t->kind == N::Annot && t->kids.size() > 1)
         t = t->kids[1].get();
-      // `view e` too: within its module it is the view the body builds.
-      if (t->kind == N::TypeApp && t->kids.size() == 2 &&
-          t->kids[0]->kind == N::TypeName)
-        t = t->kids[0].get();
+      // `@inline` exports the definition, whose view importers expand; it
+      // is for nothing else.
+      if (sigInline(*k)) {
+        const Node *head = t;
+        if (head->kind == N::TypeApp && head->kids.size() == 2)
+          head = head->kids[0].get();
+        if (head->kind != N::TypeName || head->text != "view" ||
+            !head->kids.empty())
+          diags.error(k->loc, "'" + k->text +
+                                  "' is @inline, which exports a function "
+                                  "returning a view with its definition; its "
+                                  "result is not written ': borrowed(m) "
+                                  "view'");
+        continue;
+      }
+      // `view e`, naming its entries' type, is exported as a box over
+      // Pia.Range's View at e (ADR 0105, views as boxes), which an
+      // importer can form.
       if (t->kind == N::TypeName && t->text == "view" && t->kids.empty())
         diags.error(k->loc, "'" + k->text +
                                 "' returns a view, whose type comes from its "
                                 "body, and an importer does not see the "
-                                "body; export a function that walks or "
-                                "consumes the view, or one that returns a "
-                                "Pia.Range.range_view, instead");
+                                "body; name its entries' type, as in "
+                                "'view u8', to export it as a box, or export "
+                                "a function that walks or consumes the view");
     }
     // An exported function whose contract may rest on a trusted item is
     // marked `@trusted`, after its type, so an importer optimises from its
@@ -2069,12 +2132,18 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         copy->text = qualified;
         copy->flags = std::string("imported ") +
                       (modelled ? "proved" : "trusted") +
-                      (trusting ? " trusting" : "");
+                      (trusting ? " trusting" : "") +
+                      (hasWord(def.flags, "generic") ? " generic" : "");
         // Its own members are qualified by the theory itself, when it is
-        // flattened; the module's types and spec functions, here.
+        // flattened; the module's types and spec functions, here. So are
+        // the parameters of a theory over types (#1404).
         std::set<std::string> own;
-        for (const NodePtr &m : def.kids)
+        for (const NodePtr &m : def.kids) {
           own.insert(m->text);
+          if (m->kind == N::Params)
+            for (const NodePtr &p : m->kids)
+              own.insert(p->text);
+        }
         std::set<std::string> outer;
         for (const std::string &x : typesAndConcepts)
           if (!own.count(x))

@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "sign/Sign.h"
+#include "verify/Workers.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Compression.h"
 #include "llvm/Support/FileSystem.h"
@@ -629,12 +630,7 @@ int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
   unsigned threads =
       jobs ? jobs : std::max(1u, std::thread::hardware_concurrency());
   threads = std::max<size_t>(1, std::min<size_t>(threads, files.size()));
-  std::vector<std::thread> pool;
-  for (unsigned t = 1; t < threads; ++t)
-    pool.emplace_back(worker);
-  worker();
-  for (std::thread &t : pool)
-    t.join();
+  runWorkers(threads, worker);
   int result = 0;
   for (size_t i = 0; i < files.size(); ++i) {
     if (!messages[i].empty())
