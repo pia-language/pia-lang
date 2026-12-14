@@ -1,0 +1,35 @@
+(* ord-less-cost (ADR 0062, key weights, #711): Ord's `less` states
+   `costs calls <= weight b`, as Eq's `same` does, so an interface's
+   `less` at a concrete type states the bound too. The rule reads the
+   text alone, so this file needs no interfaces.
+// RUN: mkdir -p %t && cp %s %t/old.pia
+// RUN: not piac migrate --check %t/old.pia | FileCheck %s
+// RUN: piac migrate %t/old.pia
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t/old.pia
+// RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: piac migrate --from=0.1.0+1443 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+// CHECK: {{.*}}:26:3: [ord-less-cost] Ord's 'less' states 'costs calls <= weight b'
+// MIGRATED:      let less : (a : height) -> (b : height) -> bool
+// MIGRATED-NEXT:   ensures result <==> a.mm < b.mm
+// MIGRATED-NEXT:   costs calls <= weight b
+// MIGRATED-NEXT:   costs iterations <= weight b
+// MIGRATED-NEXT: end
+// NONE-NOT: ord-less-cost
+*)
+module Heights : Measures
+
+interface Measures = sig
+  let height = type { mm : u32 }
+  let weight : (a : height) -> usize
+  let same : (a : height) -> (b : height) -> bool
+    costs calls <= 0
+  let less : (a : height) -> (b : height) -> bool
+    ensures result <==> a.mm < b.mm
+end
+
+let height = type { mm : u32 }
+let weight (a : height) : usize = 0
+let same (a : height) (b : height) : bool = a.mm = b.mm
+let less (a : height) (b : height) : bool
+  ensures result <==> a.mm < b.mm
+= a.mm < b.mm
