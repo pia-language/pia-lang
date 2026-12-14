@@ -23,6 +23,7 @@ exports_files(
     [
         "arena.pia",
         "bits.pia",
+        "generic_calls.pia",
         "loops.pia",
         "soft_failure.pia",
         "theory_closure.pia",

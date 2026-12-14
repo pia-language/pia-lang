@@ -10781,8 +10781,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       auto f = module.lookupSymbol<mlir::func::FuncOp>(o.function);
       if (!f)
         continue;
+      // With --emit=goals nothing is solved here: a goal written to a goal
+      // file counts as held, so the goal files are those an object build
+      // solves, not every instance's too. If the proof fails after all,
+      // piac --proofs encodes and solves the instances itself.
+      bool encoded = !options.goalsDir.empty() && o.status == Status::Skipped &&
+                     !o.goalFile.empty();
       if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
-        if (o.status != Status::Proved)
+        if (o.status != Status::Proved && !encoded)
           held[g.getValue().str()] = false;
     }
     // A proof that --verify-only left goals of is not held, but it did not

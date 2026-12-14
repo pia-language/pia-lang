@@ -12,6 +12,7 @@ cert=$4
 secret=$5        # security/builders/test/test-builder.secret
 file=$6
 compiled=$7      # a file that proves, for --emit=obj
+generic=$8       # one whose generics are proved once, not per instance
 work=${TEST_TMPDIR:-$(mktemp -d)}
 fail() {
   echo "FAIL: $*"
@@ -107,22 +108,33 @@ run plain "$plain_piac" "$work/signed"
 [ "$(stat "$work/plain.out" signed)" = 0 ] || fail "piac trusted the test key"
 
 # --emit=goals --as-obj lists the goals as --emit=obj does (probe arms,
-# narrowed trust), so an object build reads its manifest and solves nothing.
-PIA_BUILDER_KEY=$(cat "$secret") "$piac" --emit=goals --as-obj --signer="$id" \
-  --verify-stats -o "$work/obj-goals" "$compiled" >/dev/null 2>&1 ||
-  fail "piac --emit=goals --as-obj failed"
-grep -q '^probe-arms 1$' "$work"/obj-goals/*.manifest &&
-  grep -q '^narrow-trust 1$' "$work"/obj-goals/*.manifest ||
-  fail "the --as-obj manifest does not list goals as --emit=obj does"
-PIA_BUILDER_KEY=$(cat "$secret") "$solve" --signer="$id" -o "$work/obj-signed" \
-  "$work/obj-goals" || fail "signing pia-solve exited $?"
-"$piac" --emit=obj -o "$work/compiled.o" --verify-stats \
-  --goals="$work/obj-goals" --proofs="$work/obj-signed" "$compiled" \
-  >"$work/obj.out" 2>&1 || fail "piac --emit=obj --goals failed"
-[ -s "$work/compiled.o" ] || fail "no object"
-[ "$(stat "$work/obj.out" solved)" = 0 ] ||
-  fail "the object build solved $(stat "$work/obj.out" solved) queries"
-[ "$(stat "$work/obj.out" signed)" -gt 0 ] || fail "no signed proofs taken"
+# narrowed trust, and a generic's goals once, not again at each instance),
+# so an object build reads its manifest and solves nothing.
+as_obj() { # $1: name, $2: file
+  PIA_BUILDER_KEY=$(cat "$secret") "$piac" --emit=goals --as-obj \
+    --signer="$id" --verify-stats -o "$work/$1-goals" "$2" >/dev/null 2>&1 ||
+    fail "$1: piac --emit=goals --as-obj failed"
+  grep -q '^probe-arms 1$' "$work/$1-goals"/*.manifest &&
+    grep -q '^narrow-trust 1$' "$work/$1-goals"/*.manifest ||
+    fail "$1: the --as-obj manifest does not list goals as --emit=obj does"
+  PIA_BUILDER_KEY=$(cat "$secret") "$solve" --signer="$id" \
+    -o "$work/$1-signed" "$work/$1-goals" ||
+    fail "$1: signing pia-solve exited $?"
+  "$piac" --emit=obj -o "$work/$1.o" --verify-stats \
+    --goals="$work/$1-goals" --proofs="$work/$1-signed" "$2" \
+    >"$work/$1.out" 2>&1 || fail "$1: piac --emit=obj --goals failed"
+  [ -s "$work/$1.o" ] || fail "$1: no object"
+  [ "$(stat "$work/$1.out" solved)" = 0 ] ||
+    fail "$1: the object build solved $(stat "$work/$1.out" solved) queries"
+  [ "$(stat "$work/$1.out" signed)" -gt 0 ] ||
+    fail "$1: no signed proofs taken"
+}
+as_obj compiled "$compiled"
+as_obj generic "$generic"
+# Every goal file is one the object build took: none is an instance's.
+[ "$(ls "$work/generic-goals" | grep -c '\.goal$')" -le \
+  "$(stat "$work/generic.out" signed)" ] ||
+  fail "generic: $(ls "$work/generic-goals" | grep -c '\.goal$') goal files for $(stat "$work/generic.out" signed) signed proofs"
 if "$piac" --as-obj --verify "$file" >/dev/null 2>&1; then
   fail "--as-obj without --emit=goals was accepted"
 fi
