@@ -31,6 +31,7 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Math`](../lib/Pia/Math.pia) | `sqrt` on `f32` and `f64`, proved correctly rounded over its bits and compiled to the hardware instruction by `@lower` ([ADR 0078](adr/0078-pia-lib-ops-with-proved-substitutions.md)) |
 | [`Pia.Time`](../lib/Pia/Time.pia) | C++'s `<chrono>` durations, as types a metaprogram makes over a ratio |
 | [`Pia.Test.Gen`](../lib/Pia/Test/Gen.pia) | Tests generated from a function's contract: boundary values, pairwise rows or covering arrays of strength 3 and 4, rows sampled from a seed, and a specification check and an oracle per case, run cases and examples, and a theory's axioms over its terms ([ADR 0056](adr/0056-tests-generated-from-contracts-and-theories.md), [meta](meta.md#tests-from-contracts)) |
+| [`Pia.Theory.Assoc`](../lib/Pia/Theory/Assoc.pia) | What an associative container holds, the theory `Assoc` over its key type (with `Pia.Core.Order`'s `Eq`) and value type ([ADR 0129](adr/0129-a-catalogue-of-reusable-theories.md), [#1405](https://github.com/pia-language/pia-lang/issues/1405)): a `map k v` with `empty`, `has`, `get`, `key` (the stored key for one that is the same), `size`, `put` and `del`, each axiom one read after one write with no quantifier over the map; modelled in Lean by lists of entries whose keys are never the same, so nothing is trusted. Maps state their contracts as its `put` and `del` ([theories over types](theories.md#theories-over-types)) |
 
 ### Numerics
 

@@ -1,5 +1,7 @@
 """pia_lean_proof: checks the Lean proofs of a Pia file's lemmas (ADR 0061)."""
 
+load("//tools/piac:pia.bzl", "PiaInfo")
+
 def _pia_lean_proof_impl(ctx):
     lean_files = ctx.attr._lean[DefaultInfo].files
     lean = [f for f in lean_files.to_list() if f.path.endswith("/bin/lean")]
@@ -9,6 +11,13 @@ def _pia_lean_proof_impl(ctx):
     args = []
     inputs = [ctx.file.src, ctx.file.proofs]
     transitive = [lean_files]
+
+    # The interfaces of the modules src imports, which piac reads to write
+    # its statements, as pia_library reads them to prove it.
+    imported = [dep[PiaInfo].interfaces for dep in ctx.attr.deps]
+    inputs += imported
+    for d in imported:
+        args += ["--iface-path", d.path]
     if ctx.attr.mathlib:
         oleans = ctx.attr.mathlib[DefaultInfo].files
         rev = [f for f in oleans.to_list() if f.basename == "rev"]
@@ -59,6 +68,10 @@ goal.
         "src": attr.label(allow_single_file = [".pia", ".pia.md"], mandatory = True),
         "proofs": attr.label(allow_single_file = [".lean"], mandatory = True),
         "mathlib": attr.label(doc = "@mathlib//:oleans, for proofs that import Mathlib."),
+        "deps": attr.label_list(
+            providers = [PiaInfo],
+            doc = "The pia_library modules src imports.",
+        ),
         "_piac": attr.label(default = "//tools/piac", executable = True, cfg = "exec"),
         "_lean_proof": attr.label(default = "//tools/lean:lean_proof", executable = True, cfg = "exec"),
         "_lean": attr.label(default = "//third_party/lean:lean", cfg = "exec"),
