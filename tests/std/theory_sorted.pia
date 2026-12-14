@@ -1,0 +1,17 @@
+(* Pia.Theory.Sorted (#1405): the theory of what an ordered associative
+   container holds is modelled in Lean, by lists of entries sorted by
+   less, so its model's receipt proves it and nothing is trusted. Its
+   interface exports the theory over its key and value types, modelled.
+// RUN: FileCheck %s < %S/../../lib/Pia/Theory/sorted.goals
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Theory/Sorted.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Theory.Sorted.Theory.piai
+*)
+
+(* CHECK-NOT: failed
+// CHECK: proved: the Lean theorem 'SortedProofs.lists' proves 'lists' [lean]
+// CHECK: 9 proved, 0 failed, 0 skipped
+// IFACE: module Pia.Theory.Sorted
+// IFACE: let theory Sorted @modelled
+// IFACE: let theory Sorted = let (k : type where Pia.Core.Order.Ord k) (v : type) => sig
+*)

@@ -59,6 +59,7 @@ pia_lean_proof(
     name = "maps_proof",
     src = "maps.pia",
     proofs = "Maps.lean",
+    deps = ["//lib/Pia/Core:order"],
 )
 
 lit_tests(
@@ -72,6 +73,7 @@ lit_tests(
         ":slices_proof",
         ":variants_proof",
         ":sums_proof",
+        "//lib/Pia/Core:Order.pia",
     ],
     tools = [
         "//tools/pia-cert",

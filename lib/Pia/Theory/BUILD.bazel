@@ -11,6 +11,7 @@ package(default_visibility = ["//visibility:public"])
 # Its tests read the source, to prove it and to write its interfaces.
 exports_files([
     "Assoc.pia",
+    "Sorted.pia",
 ])
 
 # What an associative container holds, the theory Assoc over its key and
@@ -27,6 +28,25 @@ pia_library(
     name = "assoc",
     src = "Assoc.pia",
     lean_receipts = [":assoc_proof"],
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Core:order"],
+)
+
+# What an ordered associative container holds, the theory Sorted over its
+# key and value types (#1405): Assoc's reads and writes under Ord's
+# equivalence, with ranks. sorted_proof checks SortedProofs.lean, a model
+# by sorted lists.
+pia_lean_proof(
+    name = "sorted_proof",
+    src = "Sorted.pia",
+    proofs = "SortedProofs.lean",
+    deps = ["//lib/Pia/Core:order"],
+)
+
+pia_library(
+    name = "sorted",
+    src = "Sorted.pia",
+    lean_receipts = [":sorted_proof"],
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Core:order"],
 )

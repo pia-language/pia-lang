@@ -1,0 +1,106 @@
+(* Pia.Theory.Sorted: what an ordered associative container holds, as a
+   theory over its key and value types (ADR 0129, #1405). Every ordered
+   map refines it, as every map refines Pia.Theory.Assoc: its contracts say
+   what it does to the abstract map, and its users prove from these axioms
+   alone, whatever the layout.
+
+   - Keys are compared with Ord's `less`, and two keys are one key when
+     neither is less than the other, as in C++'s ordered containers. That
+     equivalence may be coarser than Eq's `same`.
+   - `has`, `get`, `key`, `size`, `put` and `del` are Assoc's, under that
+     equivalence.
+   - `below m x` is the number of keys less than x, and `nth m i` is the
+     key with i keys below it, so the keys in order are `nth m 0` to
+     `nth m (size m - 1)`: a walk, a range or a successor is a run of
+     ranks.
+   - Each axiom says what one read gives after one write, with no
+     quantifier over the map's contents, so goals stay small.
+
+   The model is in Lean (SortedProofs.lean, ADR 0061): a map is a list of
+   entries sorted by `less`, for every type with a strict weak order.
+   Nothing is trusted. *)
+module Pia.Theory.Sorted : Theory
+
+import Pia.Core.Order.Ops
+
+interface Theory = sig
+  let theory Sorted
+end
+
+let theory Sorted = let (k : type where Pia.Core.Order.Ord k) (v : type) => sig
+  let sort map
+  let spec empty : map
+  let spec has : (m : map) -> (x : k) -> bool
+  let spec get : (m : map) -> (x : k) -> v
+  let spec key : (m : map) -> (x : k) -> k
+  let spec size : (m : map) -> int
+  let spec put : (m : map) -> (x : k) -> (y : v) -> map
+  let spec del : (m : map) -> (x : k) -> map
+  let spec below : (m : map) -> (x : k) -> int
+  let spec nth : (m : map) -> (i : int) -> k
+
+  \ The empty map has no key.
+  let axiom empty_has (x : k) ensures has empty x = false
+  let axiom empty_size ensures size empty = 0
+  let axiom size_low (m : map) ensures size m >= 0
+  \ Keys that are equivalent read the same.
+  let axiom class_has (m : map) (x : k) (z : k)
+    @trigger(has m x, has m z)
+    requires less x z = false && less z x = false
+    ensures has m x = has m z
+  let axiom class_get (m : map) (x : k) (z : k)
+    @trigger(get m x, get m z)
+    requires less x z = false && less z x = false
+    ensures get m x = get m z
+  let axiom class_key (m : map) (x : k) (z : k)
+    @trigger(key m x, key m z)
+    requires less x z = false && less z x = false && has m x
+    ensures key m x = key m z
+  let axiom class_below (m : map) (x : k) (z : k)
+    @trigger(below m x, below m z)
+    requires less x z = false && less z x = false
+    ensures below m x = below m z
+  \ A stored key is equivalent to the key it was looked up by.
+  let axiom key_equiv (m : map) (x : k)
+    requires has m x
+    ensures less (key m x) x = false && less x (key m x) = false
+  \ put sets one key and leaves every other key as it was.
+  let axiom put_has (m : map) (x : k) (y : v) (z : k)
+    ensures has (put m x y) z = ((less x z = false && less z x = false) || has m z)
+  let axiom put_get (m : map) (x : k) (y : v) (z : k)
+    ensures get (put m x y) z =
+            (if less x z = false && less z x = false then y else get m z)
+  let axiom put_key (m : map) (x : k) (y : v) (z : k)
+    ensures key (put m x y) z =
+            (if less x z = false && less z x = false
+             then (if has m x then key m x else x) else key m z)
+  let axiom put_size (m : map) (x : k) (y : v)
+    ensures size (put m x y) = (if has m x then size m else size m + 1)
+  let axiom put_below (m : map) (x : k) (y : v) (z : k)
+    ensures below (put m x y) z =
+            (if less x z && has m x = false then below m z + 1 else below m z)
+  \ del removes one key and leaves every other key as it was.
+  let axiom del_has (m : map) (x : k) (z : k)
+    ensures has (del m x) z = ((less x z || less z x) && has m z)
+  let axiom del_get (m : map) (x : k) (z : k)
+    requires less x z || less z x
+    ensures get (del m x) z = get m z && key (del m x) z = key m z
+  let axiom del_size (m : map) (x : k)
+    ensures size (del m x) = (if has m x then size m - 1 else size m)
+  let axiom del_below (m : map) (x : k) (z : k)
+    ensures below (del m x) z =
+            (if less x z && has m x then below m z - 1 else below m z)
+  \ Ranks: below counts keys less than x, and nth is the key of a rank.
+  let axiom below_low (m : map) (x : k) ensures below m x >= 0
+  let axiom below_high (m : map) (x : k)
+    ensures below m x + (if has m x then 1 else 0) <= size m
+  let axiom nth_rank (m : map) (i : int)
+    requires 0 <= i && i < size m
+    ensures has m (nth m i) && below m (nth m i) = i
+  let axiom nth_key (m : map) (x : k)
+    requires has m x
+    ensures nth m (below m x) = key m x
+end
+
+\ A map is a list of entries sorted by less.
+let model lists : Sorted = by lean SortedProofs.lists
