@@ -72,9 +72,15 @@ void find(const Rule &rule, const syntax::Node &, std::string_view source,
       lint.fixTitle = "Add the concept's cost bounds";
       std::string pad = m[1].str() + "  ";
       std::string b = m[3].str();
-      lint.edits.push_back({uint32_t(end), uint32_t(end),
-                            pad + "costs calls <= weight " + b + "\n" + pad +
-                                "costs iterations <= weight " + b + "\n"});
+      std::string text = pad;
+      text += "costs calls <= weight ";
+      text += b;
+      text += "\n";
+      text += pad;
+      text += "costs iterations <= weight ";
+      text += b;
+      text += "\n";
+      lint.edits.push_back({uint32_t(end), uint32_t(end), std::move(text)});
       out.push_back(std::move(lint));
     }
     at = end;
