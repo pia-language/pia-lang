@@ -203,7 +203,9 @@ struct TheoryCheck {
 
 struct Stats {
   unsigned goals = 0;        // selected goals
-  unsigned unselected = 0;   // goals --verify-only left out
+  // Goals --verify-only left out. A function none of whose goals it can
+  // select counts once: its goals are never built (#1423).
+  unsigned unselected = 0;
   unsigned intervals = 0;    // proved without the solver
   unsigned presburger = 0;   // proved by FPL, without Z3 (ADR 0020)
   unsigned skipped = 0;
