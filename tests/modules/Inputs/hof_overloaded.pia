@@ -1,0 +1,32 @@
+(* Exported overloaded higher-order functions, one calling the other with
+   its function parameter (#1434): see tests/modules/hof_overloaded.pia. *)
+module Demo.Over : I
+
+interface I = sig
+  let one = type { v : u8 }
+  let two = type { w : u8 }
+  let keep2 : (x : one) -> (p : (y : u8) -> bool) -> bool
+    ensures result = p x.v
+  let keep2 : (x : two) -> (p : (y : u8) -> bool) -> bool
+    ensures result = p x.w
+  let keep : (x : one) -> (p : (y : u8) -> bool) -> bool
+    ensures result = p x.v
+  let keep : (x : two) -> (p : (y : u8) -> bool) -> bool
+    ensures result = p x.w
+end
+
+let keep2 (x : one) (p : (y : u8) -> bool) : bool
+  ensures result = p x.v
+= keep x p
+
+let keep2 (x : two) (p : (y : u8) -> bool) : bool
+  ensures result = p x.w
+= keep x p
+
+let keep (x : one) (p : (y : u8) -> bool) : bool
+  ensures result = p x.v
+= p x.v
+
+let keep (x : two) (p : (y : u8) -> bool) : bool
+  ensures result = p x.w
+= p x.w

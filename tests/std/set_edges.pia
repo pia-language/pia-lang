@@ -59,5 +59,5 @@ let one_of (dst : borrowed inout mutable [u8]) (xs : [u8]) (ys : [u8]) : usize
 // CHECK-NOT: failed
 // CHECK-DAG: 'Pia.Core.Algo.Set.set_intersection[lambda@set_edges.pia:{{[0-9:]+}}]<u8>' is an instance of the generic proof of 'Pia.Core.Algo.Set.set_intersection#proof' [generic]
 // CHECK-DAG: 'Pia.Core.Algo.SetUnion.set_union[lambda@set_edges.pia:{{[0-9:]+}}]<u8>' is an instance of the generic proof of 'Pia.Core.Algo.SetUnion.set_union#proof' [generic]
-// CHECK: 91 proved, 0 failed, 0 skipped
+// CHECK: 82 proved, 0 failed, 0 skipped
 *)

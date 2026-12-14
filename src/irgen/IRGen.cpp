@@ -2241,7 +2241,10 @@ class Gen {
     // instance of that proof (ADR 0044, step 6).
     if (auto p = provedBy_.find(llvm::StringRef(sig.name).split('<').first.str());
         p != provedBy_.end()) {
-      bool concrete = true;
+      // A function argument that is another proof's stand-in for its own
+      // function parameter makes it part of that proof too, even with no
+      // type arguments (#1434).
+      bool concrete = !llvm::StringRef(sig.name).contains("type#standin#");
       for (auto &[n, t] : sig.typeArgs) concrete &= !standIns_.contains(t);
       if (concrete && !checking_)
         fn->setAttr("pia.instance_of", b_.getStringAttr(p->second));
@@ -10159,7 +10162,8 @@ class Gen {
   // The higher-order functions, each after those its body names, and
   // otherwise in the order they are written. A name is matched by its last
   // component too, since a body from an interface names its module's
-  // functions unqualified; matching too much only reorders.
+  // functions unqualified, and by its name without an overload's line;
+  // matching too much only reorders.
   std::vector<sema::FuncSig *> hofsCalleesFirst() {
     std::vector<sema::FuncSig *> all;
     for (auto &[name, list] : hofs_)
@@ -10168,7 +10172,13 @@ class Gen {
                      [](const sema::FuncSig *a, const sema::FuncSig *b) {
                        return a->item->loc.offset < b->item->loc.offset;
                      });
-    auto last = [](llvm::StringRef n) { return n.rsplit('.').second.empty() ? n : n.rsplit('.').second; };
+    // An overload's name carries its line, `put_range#line80`, which the
+    // body's `put_range` does not (#1434).
+    auto last = [](llvm::StringRef n) {
+      llvm::StringRef tail =
+          n.rsplit('.').second.empty() ? n : n.rsplit('.').second;
+      return tail.split('#').first;
+    };
     std::map<std::string, std::vector<sema::FuncSig *>> byLast;
     for (sema::FuncSig *h : all) byLast[last(h->name).str()].push_back(h);
     std::vector<sema::FuncSig *> out;
