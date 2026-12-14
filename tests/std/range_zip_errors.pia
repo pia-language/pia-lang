@@ -19,7 +19,7 @@ let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8
 let scalar (a : bag) (x : u8) : usize
 = a.[0 .. 8] |> zip x |> count
 
-(* CHECK: range_zip_errors.pia:[[@LINE+3]]:40: error: 'fold' does not take a zip yet; walk it, or consume it with count, every or any
+(* CHECK: range_zip_errors.pia:[[@LINE+3]]:40: error: 'fold' does not take a zip yet; walk it, or consume it with count, every, any or first
 *)
 let folded (a : bag) (b : bag) : bool
 = let s = a.[0 .. 8] |> zip b.[0 .. 4] |> fold in true
