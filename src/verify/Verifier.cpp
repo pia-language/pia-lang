@@ -920,8 +920,10 @@ public:
       }
       for (size_t i = 0; i < axioms.size(); ++i) {
         if (sent[i]) continue;
+        // A theory over types' axioms (#1404) hold at every argument.
         if (fn_ && fn_->hasAttr("pia.generic_proof") &&
             axioms[i]->hasAttr("pia.generic_proof") &&
+            !axioms[i]->hasAttr("pia.theory_over_types") &&
             !allowed.count(theoryOf(axioms[i])))
           continue;
         bool fire = false;

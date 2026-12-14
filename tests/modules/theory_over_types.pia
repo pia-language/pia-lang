@@ -1,0 +1,28 @@
+(* A theory over types crosses module boundaries (#1404): Lib.Sets exports
+   S, generic in t, and this module proves against it, generically and at
+   u8, from S's axioms at each argument.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/sets_over_types.pia
+// RUN: FileCheck --check-prefix=ART %s < %t/Lib.Sets.Sets.piai
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Lib.Sets.Sets as L
+
+(* Proved once, over a stand-in for t. *)
+let lemma again (t : type) (s : L.S.set t) (x : t) (y : t) : unit
+  ensures L.S.mem (L.S.ins (L.S.ins s y) x) x
+= ()
+
+(* At u8, with the axioms at u8. *)
+let lemma one (s : Lib.Sets.S.set u8) : unit
+  ensures L.S.mem (L.S.ins s 1) 1
+= ()
+
+(*
+// ART:      {{^}}let theory S = let (t : type) => sig{{$}}
+// ART-NEXT: {{^}}  let sort set{{$}}
+// ART-NOT:  model
+// CHECK: theory_over_types.pia:13:3: proved: the postcondition holds [generic]
+// CHECK: theory_over_types.pia:18:3: proved: the postcondition holds
+// CHECK: 2 proved, 0 failed, 0 skipped
+*)

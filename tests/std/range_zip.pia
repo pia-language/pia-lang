@@ -1,0 +1,93 @@
+(* `zip_view v w` (ADR 0105, step 3): each entry of `inner` paired with
+   `other`'s, `(e, f)`, stepping both, until either ends. It meets View
+   over any two Views, proved once in Pia.Range: its rest is the pairs of
+   both rests, as long as the shorter, so counting a zip of an 8-entry and
+   a 4-entry range gives 4, and its first entry is both firsts. A box of
+   one, `view (e, f)`, waits for tuple concept arguments.
+
+   `v |> zip w` builds one where it is written, and a walk or count,
+   every or any of a pipeline that zips goes through View's functions,
+   since two cursors step together; stages before and after the zip
+   work as on any view.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Range.Laws
+
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+let spec ok (b : bag) : bool = true
+let spec span (b : bag) (lo : usize) (hi : usize) : usize = if lo <= hi && hi <= b.n then hi - lo else 0
+let spec entry (b : bag) (lo : usize) (hi : usize) (i : usize) : u8 = if i < span b lo hi then b.xs.[lo + i] else 0
+let spec cursor (b : bag) (lo : usize) (hi : usize) (c : usize) : bool = c = lo
+let begin (b : bag) (lo : usize) (hi : usize) : usize ensures cursor b lo hi result = lo
+let more (b : bag) (lo : usize) (hi : usize) (c : usize) : bool
+  ensures cursor b lo hi c ==> result = (span b lo hi > 0)
+= c < hi && hi <= b.n && lo <= c
+let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8
+  requires cursor b lo hi c && c < hi && hi <= b.n
+  ensures result = entry b lo hi 0
+= b.xs.[c]
+let after (b : bag) (lo : usize) (hi : usize) : usize
+  requires span b lo hi > 0
+  ensures span b result hi = span b lo hi - 1
+  ensures forall (i in 0 .. span b result hi). entry b result hi i = entry b lo hi (i + 1)
+= lo + 1
+
+let pairs (a : bag) (b : bag) : usize
+  requires a.n = 8 && b.n = 4
+  ensures result = 4
+= let x : Pia.Range.range_view bag usize = { src = a; lo = 0; hi = 8 } in
+  let y : Pia.Range.range_view bag usize = { src = b; lo = 0; hi = 4 } in
+  let z : Pia.Range.zip_view (Pia.Range.range_view bag usize) (Pia.Range.range_view bag usize) = { inner = x; other = y } in
+  Pia.Range.count_view z
+
+let firsts (a : bag) (b : bag) : bool
+  requires a.n = 8 && b.n = 4
+= let x : Pia.Range.range_view bag usize = { src = a; lo = 0; hi = 8 } in
+  let y : Pia.Range.range_view bag usize = { src = b; lo = 2; hi = 4 } in
+  let z : Pia.Range.zip_view (Pia.Range.range_view bag usize) (Pia.Range.range_view bag usize) = { inner = x; other = y } in
+  if Pia.Range.more z then
+    (let (u, w) = Pia.Range.item z in
+     assert u = a.xs.[0] && w = b.xs.[2];
+     true)
+  else false
+
+let zipped (a : bag) (b : bag) : usize
+  requires a.n = 8 && b.n = 4
+  ensures result = 4
+= a.[0 .. 8] |> zip b.[0 .. 4] |> count
+
+let same (p : (u8, u8)) : bool = let (u, w) = p in u = w
+
+let any_same (a : bag) (b : bag) : bool
+  requires a.n = 8 && b.n = 4
+= a.[0 .. 8] |> zip b.[0 .. 4] |> any (let (p : (u8, u8)) => same p)
+
+let two (a : bag) (b : bag) : usize
+  requires a.n = 8 && b.n = 4
+  ensures result <= 2
+= a.[0 .. 8] |> zip b.[0 .. 4] |> take 2 |> count
+
+let small (x : u8) : bool = x < 10
+
+let kept (a : bag) (b : bag) : usize
+  requires a.n = 8 && b.n = 4
+  ensures result <= 4
+= a.[0 .. 8] |> filter (let (x : u8) => small x) |> zip b.[0 .. 4] |> count
+
+let walked (a : bag) (b : bag) : unit
+  requires a.n = 8 && b.n = 4
+= for (u, w) in a.[0 .. 8] |> zip b.[0 .. 4] do
+    assert u = u
+  done
+
+(*
+// CHECK-NOT: failed
+// CHECK-DAG: range_zip.pia:38:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:51:6: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:57:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:68:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:75:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:81:5: proved: the assertion holds
+// CHECK: proved, 0 failed, 0 skipped
+*)

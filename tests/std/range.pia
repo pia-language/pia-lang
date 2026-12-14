@@ -8,7 +8,7 @@
 // RUN: FileCheck --check-prefix=LAWS %s < %t/range/Pia.Range.Laws.piai
 *)
 
-(* CHECK: 391 proved, 0 failed, 0 skipped
+(* CHECK: 404 proved, 0 failed, 0 skipped
 // IFACE: module Pia.Range
 // IFACE: let range_view = let (c : type) (k : type) => type { src : borrowed c; lo : k; hi : k }
 // IFACE: let filter_view = let (v : type) (f : type) => type { inner : v; pred : f }
