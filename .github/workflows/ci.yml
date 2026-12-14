@@ -506,7 +506,14 @@ jobs:
       - name: Sign proofs with the builder key
         env:
           PIA_BUILDER_KEY: ${{ secrets.PIA_BUILDER_KEY }}
+          # Off until the split is a measured win (#1438): set the repository
+          # variable PIA_SIGNED_PROOFS to 1 to turn it on.
+          PIA_SIGNED_PROOFS: ${{ vars.PIA_SIGNED_PROOFS }}
         run: |
+          if [ "$PIA_SIGNED_PROOFS" != 1 ]; then
+            echo "Signed proofs are off (repository variable PIA_SIGNED_PROOFS); each module is proved in one action."
+            exit 0
+          fi
           if [ -z "$PIA_BUILDER_KEY" ] || ! grep -q 'config=rbe' user.bazelrc 2>/dev/null; then
             echo "No builder key or no remote execution; each module is proved in one action."
             exit 0
