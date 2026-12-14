@@ -20233,19 +20233,31 @@ class Gen {
   }
 
   // A pipeline stage of a walk's source, `filter p v`, `map g v`, `take n
-  // v`, `drop n v`, `take_while p v` or `enumerate v` (`v |> filter p` in
-  // the prelude): its kind and argument, or null for any other
-  // expression. `next` is set to the view it adapts. `#count n v` is a
+  // v`, `drop n v`, `take_while p v`, `enumerate v` or `zip w v` (`v |>
+  // filter p` in the prelude): its kind and argument, or null for any
+  // other expression. `next` is set to the view it adapts. `#count n v` is a
   // hidden stage a consumer adds: it counts the entries that reach it
   // into the local n.
-  enum class StageKind { Filter, Map, Take, Drop, TakeWhile, Enumerate, Count };
+  enum class StageKind {
+    Filter,
+    Map,
+    Take,
+    Drop,
+    TakeWhile,
+    Enumerate,
+    Zip,
+    Count
+  };
   struct Stage {
     StageKind kind;
-    const Node *fn; // the function, count or counter; null for enumerate
+    // The function, count, counter or zip's other view; null for
+    // enumerate.
+    const Node *fn;
     bool keep() const { return kind == StageKind::Filter; }
     // Whether the entry it gives is the entry it takes.
     bool passes() const {
-      return kind != StageKind::Map && kind != StageKind::Enumerate;
+      return kind != StageKind::Map && kind != StageKind::Enumerate &&
+             kind != StageKind::Zip;
     }
     // Whether it is one of filter and map, which fold into a predicate.
     bool folds() const {
@@ -20266,6 +20278,8 @@ class Gen {
       return "take_while";
     case StageKind::Enumerate:
       return "enumerate";
+    case StageKind::Zip:
+      return "zip";
     case StageKind::Count:
       return "#count";
     }
@@ -20306,6 +20320,7 @@ class Gen {
         {"take", StageKind::Take},
         {"drop", StageKind::Drop},
         {"take_while", StageKind::TakeWhile},
+        {"zip", StageKind::Zip},
         {"#count", StageKind::Count}};
     for (auto [name, kind] : kinds)
       if (f == name && (kind != StageKind::Count || head->text == name))
@@ -20387,15 +20402,15 @@ class Gen {
   // take, 4 a drop, 5 a take_while, 6 an enumerate, or -1. A stage's
   // kind is `stageOfView` of it.
   static constexpr const char *kViewTypes[] = {
-      "Pia.Range.range_view",    "Pia.Range.filter_view",
-      "Pia.Range.map_view",      "Pia.Range.take_view",
-      "Pia.Range.drop_view",     "Pia.Range.take_while_view",
-      "Pia.Range.enumerate_view"};
+      "Pia.Range.range_view",     "Pia.Range.filter_view",
+      "Pia.Range.map_view",       "Pia.Range.take_view",
+      "Pia.Range.drop_view",      "Pia.Range.take_while_view",
+      "Pia.Range.enumerate_view", "Pia.Range.zip_view"};
   static StageKind stageOfView(int kind) {
-    static const StageKind kinds[] = {StageKind::Filter,   StageKind::Filter,
-                                      StageKind::Map,      StageKind::Take,
-                                      StageKind::Drop,     StageKind::TakeWhile,
-                                      StageKind::Enumerate};
+    static const StageKind kinds[] = {
+        StageKind::Filter,    StageKind::Filter, StageKind::Map,
+        StageKind::Take,      StageKind::Drop,   StageKind::TakeWhile,
+        StageKind::Enumerate, StageKind::Zip};
     return kinds[kind];
   }
   // The field of a stage's view that holds its argument, or null.
@@ -20539,6 +20554,12 @@ class Gen {
       Type e = viewElement(in->args[0]);
       return e ? indexed(e, syntax::SourceLoc()) : Type();
     }
+    case 7: {
+      Type e = viewElement(in->args[0]), f = viewElement(in->args[1]);
+      return e && f ? types_.instantiate("__pia_tuple2", {e, f},
+                                         syntax::SourceLoc())
+                    : Type();
+    }
     case -1:
       return Type();
     default:
@@ -20601,6 +20622,26 @@ class Gen {
     if (!types_.generic(generic))
       return fail(n, "a pipeline used as a value is a Pia.Range view: "
                      "import Pia.Range.Views (ADR 0105, section 5)");
+    // `zip w` holds w, a view too.
+    if (st->kind == StageKind::Zip) {
+      R other = genExpr(*st->fn, Type());
+      if (!other)
+        return other;
+      if (viewKind(other->type) < 0)
+        return fail(*st->fn, "'zip' pairs a view with another view, such as "
+                             "'b.[lo .. hi]', and this is " +
+                                 typeName(other->type));
+      Type vt = types_.instantiate(generic, {inner->type, other->type}, at);
+      if (!vt)
+        return std::nullopt;
+      Value v = create<RecordOp>(loc(n), mlir::cast<RecordType>(vt),
+                                 mlir::ValueRange{inner->value, other->value});
+      Lenders l = lendersOf(*next);
+      addLenders(l, lendersOf(*st->fn));
+      if (!l.empty())
+        lent_[&n] = std::move(l);
+      return TV{v, vt};
+    }
     // `take n` and `drop n` hold their count, `enumerate` nothing.
     if (!callsArg(st->kind)) {
       llvm::SmallVector<Value> fields{inner->value};
@@ -21099,6 +21140,27 @@ class Gen {
       v = next;
     }
     std::reverse(stages.begin(), stages.end());
+    // A pipeline that zips is a view value, consumed by Pia.Range's
+    // consumers, proved once over View (ADR 0105, step 3).
+    if (pipelineZips(*full)) {
+      if (!isCount && !isEvery && !isAny)
+        return R(fail(n, "'" + what.str() +
+                             "' does not take a zip yet; walk it, or "
+                             "consume it with count, every or any"));
+      if (overloadSet("Pia.Range.count_view").empty())
+        return R(fail(*full, "a zip is consumed through Pia.Range's View "
+                             "concept: import Pia.Range.Laws (ADR 0105, "
+                             "step 3)"));
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+      c->add(syntax::makeNode(NodeKind::Name, n.loc,
+                              isCount   ? "Pia.Range.count_view"
+                              : isEvery ? "Pia.Range.every_view"
+                                        : "Pia.Range.any_view"));
+      if (q)
+        c->add(syntax::clone(*q));
+      c->add(syntax::clone(*full));
+      return genExpr(*keep(std::move(c)), expected);
+    }
     // A view returned by a call is bound first, then consumed as a value.
     if (returnsView(*v)) {
       auto consume = [&](syntax::NodePtr source) {
@@ -21380,6 +21442,106 @@ class Gen {
     return w;
   }
 
+  // Whether a view of type `t` pairs two views anywhere in its layers.
+  bool zipsIn(Type t) {
+    for (int kind = viewKind(t); kind > 0; kind = viewKind(t)) {
+      const sema::Instance *in = types_.instanceOf(mlir::cast<RecordType>(t));
+      if (stageOfView(kind) == StageKind::Zip)
+        return true;
+      t = in->args[0];
+    }
+    return false;
+  }
+  // Whether the pipeline `v` zips: a `zip w` stage, or a view value that
+  // holds one. Its walk has two cursors, so it is not inlined into one
+  // container's walk; it goes through View's functions instead.
+  bool pipelineZips(const Node &v) {
+    const Node *src = &v;
+    for (;;) {
+      const Node *next = nullptr;
+      std::optional<Stage> st = stageOf(*src, next);
+      if (!st)
+        break;
+      if (st->kind == StageKind::Zip)
+        return true;
+      src = next;
+    }
+    std::optional<Type> vt = viewValue(*src);
+    return vt && zipsIn(*vt);
+  }
+
+  // `for x in v` over a pipeline that zips (ADR 0105, step 3): the
+  // pipeline is built as a view value, and the loop calls Pia.Range's
+  // `more`, `item` and `step` on it, measured by `left`. Each is proved
+  // once over any View, so the body assumes only View's laws.
+  R genZipWalk(const Node &n) {
+    const Node &pattern = *n.kids[0];
+    const Node &src = *n.kids[1];
+    const Node &annots = *n.kids[3];
+    if (pattern.kind != NodeKind::PVar)
+      return fail(pattern, "a walk of a zip binds its pair to a name, as in "
+                           "'for p in a |> zip b', then 'let (x, y) = p'");
+    if (overloadSet("Pia.Range.more").empty())
+      return fail(src, "a zip is walked through Pia.Range's View concept: "
+                       "import Pia.Range.Laws (ADR 0105, step 3)");
+    syntax::SourceLoc at = n.loc;
+    std::string cursor = "#walk" + std::to_string(walkCount_++);
+    auto name = [&](const std::string &text) {
+      return syntax::makeNode(NodeKind::Name, at, text);
+    };
+    auto call = [&](const char *f) {
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+      c->add(name(f));
+      c->add(name(cursor));
+      return c;
+    };
+    syntax::NodePtr loopAnnots = syntax::makeNode(NodeKind::LoopAnnots, at);
+    for (const syntax::NodePtr &a : annots.kids) {
+      if (a->kind != NodeKind::Invariant)
+        return fail(*a, "a walk ends when its view does, so it takes "
+                        "invariants only");
+      loopAnnots->add(syntax::clone(*a));
+    }
+    {
+      // The walk needs the view walkable, and each step keeps it so.
+      syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
+      inv->add(call("Pia.Range.ok"));
+      loopAnnots->add(std::move(inv));
+    }
+    {
+      syntax::NodePtr dec = syntax::makeNode(NodeKind::Decreases, at);
+      dec->add(call("Pia.Range.left"));
+      loopAnnots->add(std::move(dec));
+    }
+    // let x = item c in (body; step c)
+    syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+    seq->add(syntax::clone(*n.kids[4]));
+    seq->add(call("Pia.Range.step"));
+    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+    madeLets_.insert(let.get());
+    let->add(syntax::makeNode(NodeKind::Params, at));
+    let->add(syntax::makeNode(NodeKind::None, at));
+    let->add(syntax::makeNode(NodeKind::Contracts, at));
+    let->add(call("Pia.Range.item"));
+    let->add(std::move(seq));
+    syntax::NodePtr loop = syntax::makeNode(NodeKind::While, at);
+    loop->add(call("Pia.Range.more"));
+    loop->add(std::move(loopAnnots));
+    loop->add(std::move(let));
+    const Node &whileNode = *keep(std::move(loop));
+    R v = genExpr(src, Type());
+    if (!v)
+      return v;
+    if (viewKind(v->type) < 0)
+      return fail(src, "a zip walks a view, and this is " + typeName(v->type));
+    pushScope();
+    // The walk's view is lent from what its layers are lent from.
+    bind(cursor, v->value, v->type, true)->lenders = lendersOf(src);
+    R w = genExpr(whileNode, Type());
+    popScope();
+    return w;
+  }
+
   R genWalk(const Node &n) {
     const Node &pattern = *n.kids[0];
     const Node *src = n.kids[1].get();
@@ -21400,6 +21562,8 @@ class Gen {
       src = next;
     }
     std::reverse(stages.begin(), stages.end());
+    if (pipelineZips(*n.kids[1]))
+      return genZipWalk(n);
     // A view returned by a call is bound first, then walked as a value.
     if (returnsView(*src)) {
       auto walk = [&](syntax::NodePtr source) {
@@ -21766,6 +21930,9 @@ class Gen {
         }
         case StageKind::Map:
           break;
+        case StageKind::Zip:
+          // genZipWalk walks a pipeline that zips; it never inlines.
+          llvm_unreachable("a zip is walked through View");
         }
         std::string y = cursor + "e" + std::to_string(i + 1);
         syntax::NodePtr m = syntax::makeNode(NodeKind::LetIn, at, y);

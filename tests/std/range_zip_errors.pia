@@ -1,0 +1,30 @@
+(* What `zip` refuses (ADR 0105, step 3): a partner that is not a view,
+   and consumers other than count, every and any, which do not take a
+   zip yet, and a measure on a walk of one, which ends when the shorter
+   view does.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: not piac --emit=mlir --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Range.Laws
+
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+let begin (b : bag) (lo : usize) (hi : usize) : usize = lo
+let more (b : bag) (lo : usize) (hi : usize) (c : usize) : bool = c < hi && hi <= b.n && lo <= c
+let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8
+  requires c < hi && hi <= b.n
+= b.xs.[c]
+
+(* CHECK: range_zip_errors.pia:[[@LINE+3]]:21: error: 'zip' pairs a view with another view, such as 'b.[lo .. hi]', and this is u8
+*)
+let scalar (a : bag) (x : u8) : usize
+= a.[0 .. 8] |> zip x |> count
+
+(* CHECK: range_zip_errors.pia:[[@LINE+3]]:40: error: 'fold' does not take a zip yet; walk it, or consume it with count, every or any
+*)
+let folded (a : bag) (b : bag) : bool
+= let s = a.[0 .. 8] |> zip b.[0 .. 4] |> fold in true
+
+(* CHECK: range_zip_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a walk ends when its view does, so it takes invariants only
+*)
+let measured (a : bag) (b : bag) : unit
+= for p in a.[0 .. 8] |> zip b.[0 .. 4] invariant true decreases 1 do () done
