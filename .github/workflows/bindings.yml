@@ -2,10 +2,18 @@
 # headers and fails if the checked-in file differs (ADR 0051, section 6), so
 # a header change on a runner image is a red build on that platform, not a
 # silent wrong constant. Plain Python and clang: about a minute, no Bazel.
+# Pull requests run it only when they touch the generator or the generated
+# files, so most take no macOS runner (macOS is tested after commits land,
+# ci.yml); every push to main runs it, which is where a runner image's new
+# headers show up.
 name: bindings
 
 on:
   pull_request:
+    paths:
+      - "tools/bindings/**"
+      - "lib/Pia/Sys/Gen/**"
+      - ".github/workflows/bindings.yml"
   push:
     branches: [main]
 
