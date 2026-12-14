@@ -688,8 +688,11 @@ private:
         if (annot.kids.size() < 3 || annot.kids[2]->kind == N::None)
           continue;
         const Node &c = *annot.kids[2];
+        // Pia.Core.Order's Eq states exactly these three laws.
         if (c.kind != N::Apply || c.kids.size() != 2 ||
-            c.kids[0]->text != "Eq" || fields_.count("same")) {
+            (c.kids[0]->text != "Eq" &&
+             c.kids[0]->text != "Pia.Core.Order.Eq") ||
+            fields_.count("same")) {
           fail(c.loc, "a theory over types modelled in Lean takes at most "
                       "one 'Eq' parameter and no other concept yet (#1405)");
           continue;

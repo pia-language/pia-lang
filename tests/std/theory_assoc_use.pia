@@ -1,0 +1,40 @@
+(* Pia.Theory.Assoc through its interface (#1405): a lemma over any key
+   type with Eq and any value type proves once from the axioms alone, and
+   one at u32 keys proves from the same axioms with Eq's laws for u32.
+   Each goal reads through a few writes, so each takes milliseconds.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Theory/Assoc.pia
+// RUN: piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Theory.Assoc.Theory
+
+(* A key put is there, with its value.
+// CHECK: theory_assoc_use.pia:[[@LINE+5]]:3: proved: the postcondition holds [generic]
+// CHECK: theory_assoc_use.pia:[[@LINE+5]]:3: proved: the postcondition holds [generic]
+*)
+let lemma put_then_get (k : type where Pia.Core.Order.Eq k) (v : type)
+    (m : Pia.Theory.Assoc.Assoc.map k v) (x : k) (y : v) : unit
+  ensures Pia.Theory.Assoc.Assoc.get (Pia.Theory.Assoc.Assoc.put m x y) x = y
+  ensures Pia.Theory.Assoc.Assoc.has (Pia.Theory.Assoc.Assoc.put m x y) x
+= ()
+
+(* Putting a key and deleting it never leaves the map larger.
+// CHECK: theory_assoc_use.pia:[[@LINE+4]]:3: proved: the postcondition holds [generic]
+*)
+let lemma put_del_size (k : type where Pia.Core.Order.Eq k) (v : type)
+    (m : Pia.Theory.Assoc.Assoc.map k v) (x : k) (y : v) : unit
+  ensures Pia.Theory.Assoc.Assoc.size (Pia.Theory.Assoc.Assoc.del (Pia.Theory.Assoc.Assoc.put m x y) x) <= Pia.Theory.Assoc.Assoc.size m
+= ()
+
+(* At u32 keys: a later put of another key leaves the first, and two keys
+   put into the empty map make a map of two.
+// CHECK: theory_assoc_use.pia:[[@LINE+4]]:3: proved: the postcondition holds [smt]
+// CHECK: theory_assoc_use.pia:[[@LINE+4]]:3: proved: the postcondition holds [smt]
+*)
+let lemma two_keys (m : Pia.Theory.Assoc.Assoc.map u32 i64) : unit
+  ensures Pia.Theory.Assoc.Assoc.get (Pia.Theory.Assoc.Assoc.put (Pia.Theory.Assoc.Assoc.put m 1 10) 2 20) 1 = 10
+  ensures Pia.Theory.Assoc.Assoc.size (Pia.Theory.Assoc.Assoc.put (Pia.Theory.Assoc.Assoc.put (Pia.Theory.Assoc.Assoc.empty<k = u32, v = i64>) 1 10) 2 20) = 2
+= ()
+
+(* CHECK: 13 proved, 0 failed, 0 skipped *)

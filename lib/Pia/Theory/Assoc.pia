@@ -1,0 +1,75 @@
+(* Pia.Theory.Assoc: what an associative container holds, as a theory
+   over its key and value types (ADR 0129, #1405). Every map, hashed or
+   ordered, refines it: its contracts say what it does to the abstract map,
+   and its users prove from these axioms alone, whatever the layout.
+
+   - The sort `map k v` is a finite map from keys to values. Keys are
+     compared with Eq's `same`, so two keys that are the same are one key.
+   - `has`, `get` and `size` read it; `key m x` is the key stored for x,
+     which may be another key the same as x.
+   - `put m x y` sets x to y, keeping a stored key the same as x; `del m
+     x` removes x. Each axiom says what one read gives after one write,
+     with no quantifier over the map's contents, so goals stay small.
+   - A read of an absent key gives an unspecified value of its type.
+
+   The model is in Lean (AssocProofs.lean, ADR 0061): a map is a list of
+   entries whose keys are never the same, for every type with an
+   equivalence. Nothing is trusted. *)
+module Pia.Theory.Assoc : Theory
+
+import Pia.Core.Order.Ops
+
+interface Theory = sig
+  let theory Assoc
+end
+
+let theory Assoc = let (k : type where Pia.Core.Order.Eq k) (v : type) => sig
+  let sort map
+  let spec empty : map
+  let spec has : (m : map) -> (x : k) -> bool
+  let spec get : (m : map) -> (x : k) -> v
+  let spec key : (m : map) -> (x : k) -> k
+  let spec size : (m : map) -> int
+  let spec put : (m : map) -> (x : k) -> (y : v) -> map
+  let spec del : (m : map) -> (x : k) -> map
+  \ The empty map has no key.
+  let axiom empty_has (x : k) ensures has empty x = false
+  let axiom empty_size ensures size empty = 0
+  let axiom size_low (m : map) ensures size m >= 0
+  \ Keys that are the same read the same.
+  let axiom class_has (m : map) (x : k) (z : k)
+    @trigger(has m x, has m z)
+    requires same x z
+    ensures has m x = has m z
+  let axiom class_get (m : map) (x : k) (z : k)
+    @trigger(get m x, get m z)
+    requires same x z
+    ensures get m x = get m z
+  let axiom class_key (m : map) (x : k) (z : k)
+    @trigger(key m x, key m z)
+    requires same x z && has m x
+    ensures key m x = key m z
+  \ A stored key is the same as the key it was looked up by.
+  let axiom key_same (m : map) (x : k) requires has m x ensures same (key m x) x
+  \ put sets one key and leaves every other key as it was.
+  let axiom put_has (m : map) (x : k) (y : v) (z : k)
+    ensures has (put m x y) z = (same x z || has m z)
+  let axiom put_get (m : map) (x : k) (y : v) (z : k)
+    ensures get (put m x y) z = (if same x z then y else get m z)
+  let axiom put_key (m : map) (x : k) (y : v) (z : k)
+    ensures key (put m x y) z =
+            (if same x z then (if has m x then key m x else x) else key m z)
+  let axiom put_size (m : map) (x : k) (y : v)
+    ensures size (put m x y) = (if has m x then size m else size m + 1)
+  \ del removes one key and leaves every other key as it was.
+  let axiom del_has (m : map) (x : k) (z : k)
+    ensures has (del m x) z = (same x z = false && has m z)
+  let axiom del_get (m : map) (x : k) (z : k)
+    requires same x z = false
+    ensures get (del m x) z = get m z && key (del m x) z = key m z
+  let axiom del_size (m : map) (x : k)
+    ensures size (del m x) = (if has m x then size m - 1 else size m)
+end
+
+\ A map is a list of entries whose keys are never the same.
+let model lists : Assoc = by lean AssocProofs.lists

@@ -327,9 +327,17 @@ void makeGeneric(Node &m, const Theory &t) {
   }
   // A generic function names its result, so an axiom or lemma says
   // `: unit`.
-  if (m.kids[1]->kind == NodeKind::None &&
-      (hasFlag(m, "axiom") || hasFlag(m, "lemma")))
-    m.kids[1] = unitResult(m.loc);
+  if (hasFlag(m, "axiom") || hasFlag(m, "lemma")) {
+    Node &ret = *m.kids[1];
+    if (ret.kind == NodeKind::None) {
+      m.kids[1] = unitResult(m.loc);
+    } else if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty() &&
+               ret.kids[0]->kind == NodeKind::None) {
+      // `@trigger(...)` with no type: the attributes stay.
+      NodePtr unit = unitResult(m.loc);
+      ret.kids[0] = std::move(unit->kids[0]);
+    }
+  }
   Node &params = *m.kids[0];
   std::vector<NodePtr> kids;
   for (const NodePtr &p : t.typeParams->kids)
