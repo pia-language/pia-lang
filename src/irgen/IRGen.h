@@ -53,6 +53,10 @@ struct Options {
   // Functions that get a C entry point under their own name, as `main`
   // does: the callers of `piac --test`'s run cases (ADR 0093).
   std::vector<std::string> entryPoints;
+  // `piac --verify-only`'s selections. An imported generic's definition
+  // check only lets its instances be proved by its module's proof, so it
+  // is skipped when no selection can reach the generic (#1423).
+  std::vector<std::string> verifyOnly;
   // The module's state (ADR 0120), from sema::moduleState: an entry
   // wrapper (flag `state_entry:`) binds each state it names to its global.
   const sema::ModuleState *moduleState = nullptr;

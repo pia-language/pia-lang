@@ -429,7 +429,9 @@ class Gen {
     // its constraints promise (ADR 0034, "Definition check").
     for (const syntax::NodePtr &item : program.kids)
       if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
-        if (sigs_.at(it->second).isGeneric()) checkDefinition(it->second);
+        if (sigs_.at(it->second).isGeneric() && !isTheoryFact(*item) &&
+            mayBeSelected(sigs_.at(it->second)))
+          checkDefinition(it->second);
     for (auto &[req, key, symbol] : genericInterfaceChecks_)
       checkGenericInterface(*req, key, sigs_.at(symbol));
     if (diags_.hasErrors()) return nullptr;
@@ -2454,7 +2456,18 @@ class Gen {
       // An imported theory's are `M.T.x` (ADR 0088), so the theory is
       // everything before the member's name.
       std::string theory = llvm::StringRef(sig.name).rsplit('.').first.str();
-      fn->setAttr("pia.theory", b_.getStringAttr(theory));
+      // An instance of a theory over types' member, `T.f<u32>` (#1404),
+      // belongs to T's instance `T<u32>`, beside its axioms at u32.
+      std::string args;
+      if (auto g = theoryInfo_.genericMemberOf.find(genericNameOf(sig));
+          g != theoryInfo_.genericMemberOf.end()) {
+        theory = g->second;
+        args = sig.name.substr(genericNameOf(sig).size());
+        // Its axioms hold at every argument, so a generic's proof over
+        // stand-ins may use them, not only its concepts' theories.
+        fn->setAttr("pia.theory_over_types", b_.getUnitAttr());
+      }
+      fn->setAttr("pia.theory", b_.getStringAttr(theory + args));
       if (auto m = theoryInfo_.modelled.find(theory);
           m != theoryInfo_.modelled.end())
         fn->setAttr("pia.modelled", b_.getStringAttr(m->second));
@@ -2471,7 +2484,7 @@ class Gen {
     }
     // A model's items, and the lemmas that check it, see its definitions;
     // nothing else does (sealing).
-    if (auto m = theoryInfo_.modelOf.find(sig.name);
+    if (auto m = theoryInfo_.modelOf.find(itemNameOf(sig));
         m != theoryInfo_.modelOf.end())
       fn->setAttr("pia.model", b_.getStringAttr(m->second));
     // An `@target(m)` function's proofs see m's values (ADR 0049).
@@ -2481,7 +2494,7 @@ class Gen {
     if (auto w = theoryInfo_.witnesses.find(sig.name);
         w != theoryInfo_.witnesses.end())
       fn->setAttr("pia.witness_of", b_.getStringAttr(w->second));
-    if (auto o = theoryInfo_.obligations.find(sig.name);
+    if (auto o = theoryInfo_.obligations.find(itemNameOf(sig));
         o != theoryInfo_.obligations.end())
       fn->setAttr("pia.obligation",
                   b_.getStringAttr("the model '" + o->second.first +
@@ -2490,13 +2503,13 @@ class Gen {
     // The model check's proof that a sort's type has a value (ADR 0102,
     // section 1): a witness's postcondition, or, with no witness, a lemma
     // whose hypotheses the verifier shows satisfiable (`pia.carrier`).
-    if (auto c = theoryInfo_.carriers.find(sig.name);
+    if (auto c = theoryInfo_.carriers.find(itemNameOf(sig));
         c != theoryInfo_.carriers.end()) {
       fn->setAttr("pia.obligation",
                   b_.getStringAttr("the model '" + c->second.first +
                                    "' gives the sort '" + c->second.second +
                                    "' a type with a value"));
-      if (!theoryInfo_.named.count(sig.name))
+      if (!theoryInfo_.named.count(itemNameOf(sig)))
         fn->setAttr("pia.carrier", b_.getUnitAttr());
       else
         fn->setAttr("pia.case_failure",
@@ -13891,6 +13904,35 @@ class Gen {
 
   // --- the definition check (ADR 0034) --------------------------------
 
+  // Whether `piac --verify-only` may select a goal of `generic`'s proof or
+  // of one of its instances. An imported generic is proved by its own
+  // module, and its check here only lets its instances be discharged by
+  // that proof; an instance's goals are at its ops, which are where the
+  // generic was written, in its module's file. So the check, which for a
+  // library such as the B+ tree map is most of a partial run (#1423), is
+  // needed only when a selection names another file than this one, or
+  // the generic.
+  bool mayBeSelected(const sema::FuncSig &generic) const {
+    if (options_.verifyOnly.empty() || !generic.item ||
+        fromModule(*generic.item).empty() ||
+        !syntax::sourceOrigin(generic.item->loc.origin))
+      return true;
+    llvm::StringRef here = llvm::sys::path::filename(file_.getValue());
+    llvm::StringRef name(generic.name);
+    for (llvm::StringRef spec : options_.verifyOnly) {
+      bool file = spec.ends_with(".pia") || spec.ends_with(".pia.md");
+      if (file || spec.contains(':')) {
+        llvm::StringRef path = file ? spec : spec.split(':').first;
+        if (llvm::sys::path::filename(path) != here)
+          return true;
+        continue;
+      }
+      if (name.starts_with(spec) || spec.starts_with(name))
+        return true;
+    }
+    return false;
+  }
+
   // Generates the body of `symbol`, a generic, once with each type
   // parameter standing for an unknown type: a record named after it with
   // no fields. A call with an argument of such a type resolves against the
@@ -14445,7 +14487,8 @@ class Gen {
           !f->hasAttr(PiaDialect::getAxiomAttrName()))
         f->setAttr("pia.generic_imported", b_.getUnitAttr());
       // An axiom belongs to its concept's theory, named in full.
-      if (f->hasAttr(PiaDialect::getAxiomAttrName())) {
+      if (f->hasAttr(PiaDialect::getAxiomAttrName()) &&
+          !f->hasAttr("pia.theory_over_types")) {
         llvm::StringRef n = f.getSymName();
         // `Pia.Core.Order.Ord<t>.less.contract`, `...Ord<t>.irreflexive.law`.
         llvm::StringRef theory = n.rsplit('.').first.rsplit('.').first;
@@ -15151,6 +15194,30 @@ class Gen {
     return out;
   }
 
+  // A theory's abstract function or axiom, which has nothing to prove: a
+  // theory over types' (#1404) is generic, but needs no definition check.
+  static bool isTheoryFact(const Node &item) {
+    return hasFlag(item, "theory") &&
+           (hasFlag(item, "abstract") || hasFlag(item, "axiom"));
+  }
+
+  // The generic an instance `f<u32>` was made from, `f`; a function that
+  // is no instance is its own.
+  static std::string genericNameOf(const sema::FuncSig &sig) {
+    if (sig.typeArgs.empty())
+      return sig.name;
+    return sig.name.substr(0, sig.name.find('<'));
+  }
+
+  // The item `sig` was made from: an instance's generic, or the generic a
+  // definition check proves (`definition of f`).
+  static std::string itemNameOf(const sema::FuncSig &sig) {
+    std::string name = genericNameOf(sig);
+    llvm::StringRef rest(name);
+    rest.consume_front("definition of ");
+    return rest.str();
+  }
+
   // The instance of a generic function for `bound`, made and queued on
   // first use. Null after an error.
   sema::FuncSig *genericInstance(const sema::FuncSig &generic,
@@ -15200,6 +15267,18 @@ class Gen {
       }
       it = sigs_.emplace(key, std::move(inst)).first;
       pendingInstances_.push_back(key);
+      // A member of a theory over types (#1404) brings its theory's axioms
+      // at the same arguments, so the verifier has them wherever the
+      // member is used, at an instance or at a generic's stand-ins.
+      if (auto g = theoryInfo_.genericMemberOf.find(generic.name);
+          g != theoryInfo_.genericMemberOf.end())
+        if (auto a = theoryInfo_.genericAxioms.find(g->second);
+            a != theoryInfo_.genericAxioms.end())
+          for (const std::string &axiom : a->second)
+            if (auto s = sigs_.find(axiom); s != sigs_.end())
+              if (!genericInstance(s->second, bound))
+                return nullptr;
+      it = sigs_.find(key);
     }
     return &it->second;
   }
@@ -16366,6 +16445,16 @@ class Gen {
     auto idx = genIndexValue(*index.kids[1]);
     if (!idx) return std::nullopt;
     Type ft = rt.getFieldTypes()[*i];
+    // A linear element's slices are what it owns, and a moved-out slot
+    // owns nothing: only a whole element, stored where one was moved out,
+    // fills them, after the old ones were given back (#1415).
+    if ((isLinear(rt) || hasDrop(rt)) && !rt.isSpecField(*i) &&
+        !rt.isLentField(*i) && (mlir::isa<SliceType>(ft) || ownsSlices(ft)))
+      return fail(place,
+                  "'." + place.text + "' holds slices that " + typeName(rt) +
+                      " owns, being @linear or having a 'drop', so it is "
+                      "not written in place: move the element out, change "
+                      "it, and store it back whole");
     // A spec field's new value is specification (ADR 0058).
     bool specValue = rt.isSpecField(*i) && !contract_ && !ghost_;
     if (specValue)
@@ -20174,19 +20263,31 @@ class Gen {
   }
 
   // A pipeline stage of a walk's source, `filter p v`, `map g v`, `take n
-  // v`, `drop n v`, `take_while p v` or `enumerate v` (`v |> filter p` in
-  // the prelude): its kind and argument, or null for any other
-  // expression. `next` is set to the view it adapts. `#count n v` is a
+  // v`, `drop n v`, `take_while p v`, `enumerate v` or `zip w v` (`v |>
+  // filter p` in the prelude): its kind and argument, or null for any
+  // other expression. `next` is set to the view it adapts. `#count n v` is a
   // hidden stage a consumer adds: it counts the entries that reach it
   // into the local n.
-  enum class StageKind { Filter, Map, Take, Drop, TakeWhile, Enumerate, Count };
+  enum class StageKind {
+    Filter,
+    Map,
+    Take,
+    Drop,
+    TakeWhile,
+    Enumerate,
+    Zip,
+    Count
+  };
   struct Stage {
     StageKind kind;
-    const Node *fn; // the function, count or counter; null for enumerate
+    // The function, count, counter or zip's other view; null for
+    // enumerate.
+    const Node *fn;
     bool keep() const { return kind == StageKind::Filter; }
     // Whether the entry it gives is the entry it takes.
     bool passes() const {
-      return kind != StageKind::Map && kind != StageKind::Enumerate;
+      return kind != StageKind::Map && kind != StageKind::Enumerate &&
+             kind != StageKind::Zip;
     }
     // Whether it is one of filter and map, which fold into a predicate.
     bool folds() const {
@@ -20207,6 +20308,8 @@ class Gen {
       return "take_while";
     case StageKind::Enumerate:
       return "enumerate";
+    case StageKind::Zip:
+      return "zip";
     case StageKind::Count:
       return "#count";
     }
@@ -20247,6 +20350,7 @@ class Gen {
         {"take", StageKind::Take},
         {"drop", StageKind::Drop},
         {"take_while", StageKind::TakeWhile},
+        {"zip", StageKind::Zip},
         {"#count", StageKind::Count}};
     for (auto [name, kind] : kinds)
       if (f == name && (kind != StageKind::Count || head->text == name))
@@ -20328,15 +20432,15 @@ class Gen {
   // take, 4 a drop, 5 a take_while, 6 an enumerate, or -1. A stage's
   // kind is `stageOfView` of it.
   static constexpr const char *kViewTypes[] = {
-      "Pia.Range.range_view",    "Pia.Range.filter_view",
-      "Pia.Range.map_view",      "Pia.Range.take_view",
-      "Pia.Range.drop_view",     "Pia.Range.take_while_view",
-      "Pia.Range.enumerate_view"};
+      "Pia.Range.range_view",     "Pia.Range.filter_view",
+      "Pia.Range.map_view",       "Pia.Range.take_view",
+      "Pia.Range.drop_view",      "Pia.Range.take_while_view",
+      "Pia.Range.enumerate_view", "Pia.Range.zip_view"};
   static StageKind stageOfView(int kind) {
-    static const StageKind kinds[] = {StageKind::Filter,   StageKind::Filter,
-                                      StageKind::Map,      StageKind::Take,
-                                      StageKind::Drop,     StageKind::TakeWhile,
-                                      StageKind::Enumerate};
+    static const StageKind kinds[] = {
+        StageKind::Filter,    StageKind::Filter, StageKind::Map,
+        StageKind::Take,      StageKind::Drop,   StageKind::TakeWhile,
+        StageKind::Enumerate, StageKind::Zip};
     return kinds[kind];
   }
   // The field of a stage's view that holds its argument, or null.
@@ -20480,6 +20584,12 @@ class Gen {
       Type e = viewElement(in->args[0]);
       return e ? indexed(e, syntax::SourceLoc()) : Type();
     }
+    case 7: {
+      Type e = viewElement(in->args[0]), f = viewElement(in->args[1]);
+      return e && f ? types_.instantiate("__pia_tuple2", {e, f},
+                                         syntax::SourceLoc())
+                    : Type();
+    }
     case -1:
       return Type();
     default:
@@ -20542,6 +20652,26 @@ class Gen {
     if (!types_.generic(generic))
       return fail(n, "a pipeline used as a value is a Pia.Range view: "
                      "import Pia.Range.Views (ADR 0105, section 5)");
+    // `zip w` holds w, a view too.
+    if (st->kind == StageKind::Zip) {
+      R other = genExpr(*st->fn, Type());
+      if (!other)
+        return other;
+      if (viewKind(other->type) < 0)
+        return fail(*st->fn, "'zip' pairs a view with another view, such as "
+                             "'b.[lo .. hi]', and this is " +
+                                 typeName(other->type));
+      Type vt = types_.instantiate(generic, {inner->type, other->type}, at);
+      if (!vt)
+        return std::nullopt;
+      Value v = create<RecordOp>(loc(n), mlir::cast<RecordType>(vt),
+                                 mlir::ValueRange{inner->value, other->value});
+      Lenders l = lendersOf(*next);
+      addLenders(l, lendersOf(*st->fn));
+      if (!l.empty())
+        lent_[&n] = std::move(l);
+      return TV{v, vt};
+    }
     // `take n` and `drop n` hold their count, `enumerate` nothing.
     if (!callsArg(st->kind)) {
       llvm::SmallVector<Value> fields{inner->value};
@@ -21040,6 +21170,27 @@ class Gen {
       v = next;
     }
     std::reverse(stages.begin(), stages.end());
+    // A pipeline that zips is a view value, consumed by Pia.Range's
+    // consumers, proved once over View (ADR 0105, step 3).
+    if (pipelineZips(*full)) {
+      if (!isCount && !isEvery && !isAny)
+        return R(fail(n, "'" + what.str() +
+                             "' does not take a zip yet; walk it, or "
+                             "consume it with count, every or any"));
+      if (overloadSet("Pia.Range.count_view").empty())
+        return R(fail(*full, "a zip is consumed through Pia.Range's View "
+                             "concept: import Pia.Range.Laws (ADR 0105, "
+                             "step 3)"));
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
+      c->add(syntax::makeNode(NodeKind::Name, n.loc,
+                              isCount   ? "Pia.Range.count_view"
+                              : isEvery ? "Pia.Range.every_view"
+                                        : "Pia.Range.any_view"));
+      if (q)
+        c->add(syntax::clone(*q));
+      c->add(syntax::clone(*full));
+      return genExpr(*keep(std::move(c)), expected);
+    }
     // A view returned by a call is bound first, then consumed as a value.
     if (returnsView(*v)) {
       auto consume = [&](syntax::NodePtr source) {
@@ -21321,6 +21472,106 @@ class Gen {
     return w;
   }
 
+  // Whether a view of type `t` pairs two views anywhere in its layers.
+  bool zipsIn(Type t) {
+    for (int kind = viewKind(t); kind > 0; kind = viewKind(t)) {
+      const sema::Instance *in = types_.instanceOf(mlir::cast<RecordType>(t));
+      if (stageOfView(kind) == StageKind::Zip)
+        return true;
+      t = in->args[0];
+    }
+    return false;
+  }
+  // Whether the pipeline `v` zips: a `zip w` stage, or a view value that
+  // holds one. Its walk has two cursors, so it is not inlined into one
+  // container's walk; it goes through View's functions instead.
+  bool pipelineZips(const Node &v) {
+    const Node *src = &v;
+    for (;;) {
+      const Node *next = nullptr;
+      std::optional<Stage> st = stageOf(*src, next);
+      if (!st)
+        break;
+      if (st->kind == StageKind::Zip)
+        return true;
+      src = next;
+    }
+    std::optional<Type> vt = viewValue(*src);
+    return vt && zipsIn(*vt);
+  }
+
+  // `for x in v` over a pipeline that zips (ADR 0105, step 3): the
+  // pipeline is built as a view value, and the loop calls Pia.Range's
+  // `more`, `item` and `step` on it, measured by `left`. Each is proved
+  // once over any View, so the body assumes only View's laws.
+  R genZipWalk(const Node &n) {
+    const Node &pattern = *n.kids[0];
+    const Node &src = *n.kids[1];
+    const Node &annots = *n.kids[3];
+    if (pattern.kind != NodeKind::PVar)
+      return fail(pattern, "a walk of a zip binds its pair to a name, as in "
+                           "'for p in a |> zip b', then 'let (x, y) = p'");
+    if (overloadSet("Pia.Range.more").empty())
+      return fail(src, "a zip is walked through Pia.Range's View concept: "
+                       "import Pia.Range.Laws (ADR 0105, step 3)");
+    syntax::SourceLoc at = n.loc;
+    std::string cursor = "#walk" + std::to_string(walkCount_++);
+    auto name = [&](const std::string &text) {
+      return syntax::makeNode(NodeKind::Name, at, text);
+    };
+    auto call = [&](const char *f) {
+      syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+      c->add(name(f));
+      c->add(name(cursor));
+      return c;
+    };
+    syntax::NodePtr loopAnnots = syntax::makeNode(NodeKind::LoopAnnots, at);
+    for (const syntax::NodePtr &a : annots.kids) {
+      if (a->kind != NodeKind::Invariant)
+        return fail(*a, "a walk ends when its view does, so it takes "
+                        "invariants only");
+      loopAnnots->add(syntax::clone(*a));
+    }
+    {
+      // The walk needs the view walkable, and each step keeps it so.
+      syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
+      inv->add(call("Pia.Range.ok"));
+      loopAnnots->add(std::move(inv));
+    }
+    {
+      syntax::NodePtr dec = syntax::makeNode(NodeKind::Decreases, at);
+      dec->add(call("Pia.Range.left"));
+      loopAnnots->add(std::move(dec));
+    }
+    // let x = item c in (body; step c)
+    syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+    seq->add(syntax::clone(*n.kids[4]));
+    seq->add(call("Pia.Range.step"));
+    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, pattern.text);
+    madeLets_.insert(let.get());
+    let->add(syntax::makeNode(NodeKind::Params, at));
+    let->add(syntax::makeNode(NodeKind::None, at));
+    let->add(syntax::makeNode(NodeKind::Contracts, at));
+    let->add(call("Pia.Range.item"));
+    let->add(std::move(seq));
+    syntax::NodePtr loop = syntax::makeNode(NodeKind::While, at);
+    loop->add(call("Pia.Range.more"));
+    loop->add(std::move(loopAnnots));
+    loop->add(std::move(let));
+    const Node &whileNode = *keep(std::move(loop));
+    R v = genExpr(src, Type());
+    if (!v)
+      return v;
+    if (viewKind(v->type) < 0)
+      return fail(src, "a zip walks a view, and this is " + typeName(v->type));
+    pushScope();
+    // The walk's view is lent from what its layers are lent from.
+    bind(cursor, v->value, v->type, true)->lenders = lendersOf(src);
+    R w = genExpr(whileNode, Type());
+    popScope();
+    return w;
+  }
+
   R genWalk(const Node &n) {
     const Node &pattern = *n.kids[0];
     const Node *src = n.kids[1].get();
@@ -21341,6 +21592,8 @@ class Gen {
       src = next;
     }
     std::reverse(stages.begin(), stages.end());
+    if (pipelineZips(*n.kids[1]))
+      return genZipWalk(n);
     // A view returned by a call is bound first, then walked as a value.
     if (returnsView(*src)) {
       auto walk = [&](syntax::NodePtr source) {
@@ -21707,6 +21960,9 @@ class Gen {
         }
         case StageKind::Map:
           break;
+        case StageKind::Zip:
+          // genZipWalk walks a pipeline that zips; it never inlines.
+          llvm_unreachable("a zip is walked through View");
         }
         std::string y = cursor + "e" + std::to_string(i + 1);
         syntax::NodePtr m = syntax::makeNode(NodeKind::LetIn, at, y);
