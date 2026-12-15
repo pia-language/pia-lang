@@ -907,6 +907,7 @@ interface BtreeMaps = sig
     ensures forall (z : k). holds (old m) z ==> holds m z
     ensures result ==> put_in m a b src op side c2
     ensures has_vals m = old (has_vals m)
+    ensures agree (old m) ==> agree m
   (** Inserts every entry of src, one side of set operation op over a and b, whose key the side wants and m lacks; false when an allocation failed, and then m holds what it did and some of those keys. *)
   let walk_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (a : borrowed btree_map k v ka va ua za ba r) -> (b : borrowed btree_map k v ka va ua za ba r) -> (src : borrowed btree_map k v ka va ua za ba r) -> (op : u8) -> (side : bool) -> (spec m00 : btree_map k v ka va ua za ba r) -> bool
     requires valid_core m && valid_core a && valid_core b && valid_core src && valid_core m00 && within m m00 a b op && has_vals src
@@ -917,6 +918,7 @@ interface BtreeMaps = sig
     ensures forall (z : k). holds (old m) z ==> holds m z
     ensures result ==> (forall (z : k). holds src z && want a b op side z ==> holds m z)
     ensures has_vals m = old (has_vals m)
+    ensures agree (old m) ==> agree m
   (** Inserts every entry of src whose key m lacks: the union. A key m has keeps its value. C++: std::map::insert of a range. *)
   let extend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (src : borrowed btree_map k v ka va ua za ba r) -> result unit Pia.Mem.Alloc.oom
     requires valid_core m && valid src
@@ -928,6 +930,7 @@ interface BtreeMaps = sig
              | Ok -> forall (z : k). holds m z = (holds (old m) z || holds src z)
              | Err _ -> true)
     ensures has_vals m = old (has_vals m)
+    ensures agree (old m) ==> agree m
   (** Inserts every entry of a set operation over maps, `extend m (a | b) ?` for op 2, numbered as for the walks (ADR 0105, section 4). b's entries go in first, so where both maps have a key that m lacks, it gets b's value, as values fold from left to right; a key m has keeps its value. *)
   let extend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (a : borrowed btree_map k v ka va ua za ba r) -> (b : borrowed btree_map k v ka va ua za ba r) -> (op : u8) -> result unit Pia.Mem.Alloc.oom
     requires valid_core m && valid a && valid b && op <= 3
@@ -942,6 +945,7 @@ interface BtreeMaps = sig
                    && (op = 3 ==> ((holds a z && holds b z = false) || (holds b z && holds a z = false)))))
              | Err _ -> true)
     ensures has_vals m = old (has_vals m)
+    ensures agree (old m) ==> agree m
   (** xs.[i] is the first entry of xs with its key: no entry before it has a key equivalent to it. *)
   let spec first_of : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (xs : [Pia.Mem.Map.entry k v]) -> (i : usize) -> bool
     requires i < len xs
@@ -3165,6 +3169,7 @@ let walk_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pi
   while c < 4294967296
     invariant valid_core m && within m m00 a b op && vkept m m00 && cursor src c
     invariant has_vals m = old (has_vals m)
+    invariant agree (old m) ==> agree m
     invariant forall (z : k). holds (old m) z ==> holds m z
     invariant fine ==> put_in m a b src op side c
     invariant fine = false ==> c = 4294967296
