@@ -88,20 +88,9 @@ let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : resu
   let gm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hg in
   Pia.Mem.HashMap.with_capacity<Pia.Text.String.string r, u64> km vm gm 1
 
-(* One sighting of the word b: its key is made only if it is new, and its
-   count is bumped through the spot insert_by gives, with no second search. *)
-let seen (r : region) (m : inout mutable counts r) (b : [u8]) : bool
-  requires Pia.Mem.HashMap.valid m
-  ensures Pia.Mem.HashMap.valid m
-= match Pia.Mem.HashKeyed.insert_by m b 1 with
-  | Err _ -> false
-  | Ok spot ->
-    let e, inserted = spot in
-    (if inserted then () else Pia.Mem.HashKeyed.put_at_by m b e (Pia.Mem.HashKeyed.read_by m b e.at +| 1));
-    true
-
 (* n sightings counted into m: a word's key is made on its first sighting
-   only, and each later one bumps its count in place. *)
+   only, and each later one bumps its count through the spot insert_by
+   gives, with no second search. *)
 let count_all (r : region) (m : inout mutable counts r) (n : int{8..10000000}) : bool
   requires Pia.Mem.HashMap.valid m
   ensures Pia.Mem.HashMap.valid m
@@ -111,7 +100,12 @@ let count_all (r : region) (m : inout mutable counts r) (n : int{8..10000000}) :
     invariant Pia.Mem.HashMap.valid m
   do
     let k = spell (word_of i n) w in
-    if seen m w.[0 .. k] then () else ok <- false
+    let b = w.[0 .. k] in
+    match Pia.Mem.HashKeyed.insert_by m b 1 with
+    | Err _ -> ok <- false
+    | Ok spot ->
+      let e, inserted = spot in
+      if inserted then () else Pia.Mem.HashKeyed.put_at_by m b e (Pia.Mem.HashKeyed.read_by m b e.at +| 1)
   done;
   ok
 
