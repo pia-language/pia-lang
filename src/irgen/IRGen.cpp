@@ -9079,6 +9079,11 @@ class Gen {
       BindingPtr b = a.kind == NodeKind::Name && a.flags.empty()
                          ? lookup(a.text)
                          : nullptr;
+      bool writes = sema::hasModifier(sig.lentModifiers, "out") ||
+                    sema::hasModifier(sig.lentModifiers, "inout") ||
+                    sema::hasModifier(sig.lentModifiers, "mutable");
+      if (b && !loanApart(b, a, sig.name, writes))
+        return std::nullopt;
       if (b)
         addLenders(lenders, {b});
       else if (lenders.empty())
@@ -19930,6 +19935,36 @@ class Gen {
                     "move a buffer its caller's loans view; write the " +
                     "buffer's elements instead (ADR 0103)");
     return false;
+  }
+
+  // A call's result borrowed from `b` views some part of it the caller
+  // cannot see, so two such loans may overlap. The verifier keeps what
+  // each loan knew when another is written, as for two slices from one
+  // allocator, so while a loan that may be written is live, `b` lends
+  // nothing else, and while another loan is live, it lends nothing that
+  // may be written (#1493).
+  bool loanApart(const BindingPtr &b, const Node &at, const std::string &callee,
+                 bool writes) {
+    if (contract_ || ghost_ || writingBack_ || b->arena || b->region)
+      return true;
+    for (const auto &scope : scopes_)
+      for (const auto &[name, x] : scope) {
+        if (x == b || name.find('#') != std::string::npos ||
+            (!writes && !x->writable) || !llvm::is_contained(x->lenders, b))
+          continue;
+        const Node *use = usedAfter(x, at);
+        if (!use)
+          continue;
+        fail(at, "'" + b->name + "' is lent to '" + x->name + "'" +
+                     (writes ? "," : ", which may write it,") +
+                     " so it cannot also lend the result of '" + callee + "'" +
+                     (writes ? ", which may be written," : "") +
+                     " here, since the two may overlap; " +
+                     stillUsed(x, at, use) +
+                     ", and a borrow lasts until its last use");
+        return false;
+      }
+    return true;
   }
 
   bool notLent(const BindingPtr &b, const Node &at, const std::string &how) {
