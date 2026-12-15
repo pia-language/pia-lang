@@ -45,7 +45,10 @@ if compgen -G "$debs/*.deb" > /dev/null; then
   rm -rf "$debs"
 fi
 
-# Only the Ubuntu archive's sources, in a directory of their own.
+# Only the Ubuntu archive's sources, in a directory of their own. GitHub's
+# runners name the archive through a mirror list
+# (mirror+file:/etc/apt/apt-mirrors.txt) rather than by host, so a source
+# signed with the Ubuntu archive's key counts too.
 work=$(mktemp -d)
 chmod 755 "$work"  # apt downloads as the _apt user
 trap '$sudo_ rm -rf "$work"' EXIT
@@ -53,7 +56,7 @@ mkdir -p "$work/sources.list.d" "$work/lists/partial" "$work/archives/partial"
 found=0
 for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
   [ -f "$f" ] || continue
-  if grep -Eq '^[^#]*(archive|security|ports)\.ubuntu\.com' "$f"; then
+  if grep -Eq '^[^#]*((archive|security|ports)\.ubuntu\.com|ubuntu-archive-keyring|apt-mirrors\.txt)' "$f"; then
     case $f in
       */sources.list) cp "$f" "$work/sources.list.d/ubuntu.list" ;;
       *) cp "$f" "$work/sources.list.d/" ;;
