@@ -342,6 +342,16 @@ interface BtreeNodeRebalances = sig
     requires forall (n in 0 .. len da). n = p || db.[n] = da.[n]
     requires forall (t in 0 .. len sa). (p * 8 <= t && t < p * 8 + 8) || (sb.[t] = sa.[t] && kidb.[t] = kida.[t])
     ensures Pia.Mem.Btree.inner_ok sb kidb db ht ipar ilo ilop ihi ihop ilive kb cb lpar llo llop hib hopb lvb
+  (** The keys after a merge: p holds p0's. Its own goal, so merged_lf's leaf facts stay out of the model's precondition (#1487). *)
+  let lemma merged_hold : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (pn : usize) -> (j : usize) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (d : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.leaves_fine p0
+    requires pn < 536870912 && p0.nd.ilive.v.[pn] && p0.nd.ht.v.[pn] = 1 && d = p0.nd.deg.v.[pn] && j + 1 < d
+    requires p0.nd.kids.v.[pn * 8 + j] = l && p0.nd.kids.v.[pn * 8 + j + 1] = m && l < 536870912 && m < 536870912
+    requires cl = p0.lf.cnt.v.[l] && cm = p0.lf.cnt.v.[m] && cl + cm <= 8
+    requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && pn < 536870912 && l < 536870912 && m < 536870912 && j + 1 < d && d <= 8 && cl + cm <= 8 && mrl p0 p pn j l m cl cm d && mrn p0 p pn j l m cl cm d
+    requires p.lf.llive.v.[m] = false && (forall (n in 0 .. 536870912). n = m || p.lf.llive.v.[n] = p0.lf.llive.v.[n])
+    requires p0.lf.llive.v.[l] && p0.lf.llive.v.[m] && l <> m && p0.lf.lhop.v.[l] = false && p0.lf.llop.v.[m] = false && p0.lf.lhi.v.[l] = p0.lf.llo.v.[m]
+    ensures forall (z : k). Pia.Mem.BtreeNodes.holds p z = Pia.Mem.BtreeNodes.holds p0 z
   (** The leaves after a merge: p's leaves are in order and hold p0's keys. *)
   let lemma merged_lf : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (pn : usize) -> (j : usize) -> (l : usize) -> (m : usize) -> (cl : usize) -> (cm : usize) -> (d : usize) -> unit
     requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.leaves_fine p0
@@ -660,12 +670,17 @@ let lemma im (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]) (da
   tail_div kida kidb p 0;
   Pia.Mem.BtreeRebalance.inner_m sa kida da sb kidb db ht ipar ilo ilop ihi ihop ilive ka ca kb cb lpar llo llop hia hopa lva hib hopb lvb p j l m
 
+(* The keys after a merge: p holds p0's. *)
+let lemma merged_hold (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (pn : usize) (j : usize) (l : usize) (m : usize) (cl : usize) (cm : usize) (d : usize) : unit
+= mrl_open p0 p pn j l m cl cm d;
+  mm p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.llive.v l m cl cm
+
 (* The leaves after a merge: p's leaves are in order and hold p0's keys. *)
 let lemma merged_lf (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (pn : usize) (j : usize) (l : usize) (m : usize) (cl : usize) (cm : usize) (d : usize) : unit
 = mrl_open p0 p pn j l m cl cm d;
   ml p0.lf.keys.v p0.lf.cnt.v p.lf.keys.v p.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p0.lf.lhi.v p0.lf.lhop.v p0.lf.llive.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l m cl cm;
   Pia.Mem.BtreeNodeInsert.leaves_kept p.lf.keys.v p.lf.cnt.v p0.lf.lpar.v p0.lf.llo.v p0.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v;
-  mm p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v p.lf.llive.v l m cl cm
+  merged_hold p0 p pn j l m cl cm d
 
 (* The internal nodes after a merge: p's internal nodes route. *)
 let lemma merged_nd (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p0 : Pia.Mem.BtreePools.pools k v r) (p : Pia.Mem.BtreePools.pools k v r) (pn : usize) (j : usize) (l : usize) (m : usize) (cl : usize) (cm : usize) (d : usize) : unit
