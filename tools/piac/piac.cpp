@@ -694,6 +694,11 @@ std::string obligations(size_t n) {
 // from the lint switches, before anything is compiled.
 bool gBoxDispatchLint = true;
 
+// The file being compiled, as its locations name it: the box_dispatch
+// lint names only calls in it, since a call in an imported generic's
+// instance is in code the program cannot mark or narrow (#1467).
+std::string gSourceFile;
+
 // The functions this module's interfaces export without `@trusted`, whose
 // contracts importers optimise from as proved (ADR 0098, section 5).
 std::set<std::string> gProvedExports;
@@ -735,7 +740,10 @@ bool chooseOverloads(mlir::ModuleOp module,
   if (mlir::failed(pia::verify::resolveOverloads(module, options, &dispatch)))
     return false;
   if (gBoxDispatchLint)
-    for (const pia::verify::Dispatch &d : dispatch)
+    for (const pia::verify::Dispatch &d : dispatch) {
+      if (!gSourceFile.empty() &&
+          !llvm::StringRef(d.where).starts_with(gSourceFile + ":"))
+        continue;
       std::cerr << d.where << ": warning: '" << d.function << "' calls '"
                 << d.callee
                 << "' through a box whose type is not proved here, so the "
@@ -745,6 +753,7 @@ bool chooseOverloads(mlir::ModuleOp module,
                    "when compiling, and mark the function "
                    "'@allow(box_dispatch)' where it must be polymorphic at "
                    "run time [box_dispatch]\n";
+    }
   return true;
 }
 
@@ -2155,6 +2164,7 @@ int main(int argc, char **argv) {
   }
 #endif
   if (pia::syntax::isLiterateFileName(file)) literate = true;
+  gSourceFile = file;
   if (showComments && mode != "--dump-ast" && mode != "--dump-expanded")
     return usage();
   if (literate && contracts) return usage();
