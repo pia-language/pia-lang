@@ -10318,14 +10318,17 @@ static void markUnreadParams(mlir::ModuleOp module) {
     llvm::DenseSet<Operation *> &in = slices[f.getOperation()];
     llvm::SmallVector<Operation *> work;
     auto add = [&](Operation *op) {
-      if (op && in.insert(op).second) work.push_back(op);
+      if (op && in.insert(op).second)
+        work.push_back(op);
     };
     f.walk([&](mlir::func::ReturnOp r) {
-      if (r->getParentOp() == f.getOperation()) add(r);
+      if (r->getParentOp() == f.getOperation())
+        add(r);
     });
     while (!work.empty()) {
       Operation *op = work.pop_back_val();
-      for (Value v : op->getOperands()) add(v.getDefiningOp());
+      for (Value v : op->getOperands())
+        add(v.getDefiningOp());
       if (Operation *up = op->getParentOp(); up && up != f.getOperation())
         add(up);
       for (mlir::Region &r : op->getRegions())
@@ -10334,9 +10337,11 @@ static void markUnreadParams(mlir::ModuleOp module) {
   }
   auto passedOn = [&](mlir::OpOperand &use) {
     auto call = mlir::dyn_cast<mlir::func::CallOp>(use.getOwner());
-    if (!call) return false;
+    if (!call)
+      return false;
     auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
-    if (!callee) return false;
+    if (!callee)
+      return false;
     auto it = unread.find(callee.getOperation());
     unsigned i = use.getOperandNumber();
     return it != unread.end() && i < it->second.size() && it->second[i];
@@ -10347,7 +10352,8 @@ static void markUnreadParams(mlir::ModuleOp module) {
       llvm::BitVector &bits = unread[f.getOperation()];
       for (mlir::BlockArgument a : f.getBody().front().getArguments()) {
         unsigned i = a.getArgNumber();
-        if (!bits[i]) continue;
+        if (!bits[i])
+          continue;
         const llvm::DenseSet<Operation *> &in = slices[f.getOperation()];
         for (mlir::OpOperand &use : a.getUses())
           if (in.contains(use.getOwner()) && !passedOn(use)) {
@@ -10365,7 +10371,8 @@ static void markUnreadParams(mlir::ModuleOp module) {
       continue;
     }
     llvm::SmallVector<bool> flags;
-    for (unsigned i = 0; i < bits.size(); ++i) flags.push_back(bits[i]);
+    for (unsigned i = 0; i < bits.size(); ++i)
+      flags.push_back(bits[i]);
     f->setAttr(kUnreadAttr,
                mlir::DenseBoolArrayAttr::get(module.getContext(), flags));
   }
