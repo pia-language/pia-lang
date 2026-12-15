@@ -2118,12 +2118,10 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
     // Several results are returned as one struct of them, as the entry's
     // function is lowered.
     Type result =
-        results.empty()
-            ? Type(mlir::LLVM::LLVMVoidType::get(rw.getContext()))
-        : results.size() == 1
-            ? results.front()
-            : Type(mlir::LLVM::LLVMStructType::getLiteral(rw.getContext(),
-                                                          results));
+        results.empty() ? Type(mlir::LLVM::LLVMVoidType::get(rw.getContext()))
+        : results.size() == 1 ? results.front()
+                              : Type(mlir::LLVM::LLVMStructType::getLiteral(
+                                    rw.getContext(), results));
     auto fnType = mlir::LLVM::LLVMFunctionType::get(result, params);
     auto call = make<mlir::LLVM::CallOp>(rw, loc, fnType, operands);
     if (results.empty()) {
@@ -3933,10 +3931,10 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
       // boxes).
       bool inout = thunk->hasAttr("pia.box_inout");
       if (inout && results < n)
-        return g.emitError() << "the box's thunk '" << name
-                             << "' does not give the object's fields back: "
-                             << "it gives " << results << " values for " << n
-                             << " fields";
+        return g.emitError()
+               << "the box's thunk '" << name
+               << "' does not give the object's fields back: " << "it gives "
+               << results << " values for " << n << " fields";
       // The first field among the results, and so the number of the
       // thunk's own.
       unsigned firstField = inout ? results - n : results;
