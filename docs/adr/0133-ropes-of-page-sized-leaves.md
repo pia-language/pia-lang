@@ -2,7 +2,7 @@
 
 Date: 2026-12-15
 
-Status: Proposed. Part of count-words ([#1141](https://github.com/pia-language/pia-lang/issues/1141), `release: 0.2.0`). This ADR is the concatenation tree that [ADR 0114](0114-owned-strings-and-maps-that-give-back-what-they-hold.md), section 1, defers to its own record. The design was reviewed first as a visual document: [Concatenation trees of strings](https://claude.ai/artifact/Q87Q1Ub5UnHTB6HwxZSETq). Dean chose the spine over a balanced tree on a decision card (2026-12-15).
+Status: Accepted (2026-12-15, Dean). Part of count-words ([#1141](https://github.com/pia-language/pia-lang/issues/1141), `release: 0.2.0`). This ADR is the concatenation tree that [ADR 0114](0114-owned-strings-and-maps-that-give-back-what-they-hold.md), section 1, defers to its own record. The design was reviewed first as a visual document: [Concatenation trees of strings](https://claude.ai/artifact/Q87Q1Ub5UnHTB6HwxZSETq). Dean chose the spine over a balanced tree on a decision card (2026-12-15).
 
 ## Context
 
