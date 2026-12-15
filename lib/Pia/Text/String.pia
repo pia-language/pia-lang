@@ -233,26 +233,45 @@ let place (dst : inout mutable [u8]) (k0 : usize) (w : [u8]) : unit
   ensures len dst = old (len dst)
   ensures forall (j in 0 .. k0). dst.[j] = old (dst.[j])
   ensures forall (j in 0 .. len w). dst.[k0 + j] = w.[j]
-= for i in 0 .. len w
-    invariant len dst = old (len dst)
-    invariant forall (j in 0 .. k0). dst.[j] = old (dst.[j])
-    invariant forall (j in 0 .. i). dst.[k0 + j] = w.[j]
-  do
-    dst.[k0 + i] <- w.[i]
-  done
+= (* Through a view, fill's loop indexes from 0, with no offset to add
+     in its invariant (#1486). *)
+  let v : mutable = dst.[k0 .. k0 + len w] in
+  fill v w
+
+(* append's arms, each as its own function. Each states, byte by byte,
+   that n + j is below the buffer's end: inside append's quantifier the
+   solver had to derive that from n + len w <= len at 68 bits, which cost
+   21M for one goal (#1486); here it is cheap, and append only reads it.
+
+   The Inline arm: w written after i's len bytes. *)
+let grow (i : inout mutable small) (w : [u8]) : unit
+  requires len w <= 30 - i.len
+  ensures i.len = old i.len + len w
+  ensures forall (j in 0 .. old i.len). i.bytes.[j] = old (i.bytes.[j])
+  ensures forall (j in 0 .. len w). old i.len + j < 30 && i.bytes.[old i.len + j] = w.[j]
+= place i.bytes i.len w;
+  i.len <- i.len + len w
+
+(* The Held arm of append: w written after h's n bytes. *)
+let extend (r : region) (h : inout mutable held r) (w : [u8]) : unit
+  requires len w <= len h.bytes.slot - h.n && len w <= 1099511627776 - h.n
+  ensures h.bytes.owner = old h.bytes.owner && h.bytes.i = old h.bytes.i
+  ensures len h.bytes.slot = old (len h.bytes.slot) && h.n = old h.n + len w
+  ensures forall (j in 0 .. old h.n). h.bytes.slot.[j] = old (h.bytes.slot.[j])
+  ensures forall (j in 0 .. len w). old h.n + j < len h.bytes.slot && h.bytes.slot.[old h.n + j] = w.[j]
+= place h.bytes.slot h.n w;
+  h.n <- h.n + len w
 
 let append (r : region) (s : inout mutable string r) (w : [u8]) : bool
 = match s with
   | Inline (inout i) -> (
     if len w <= 30 - i.len then (
-      place i.bytes i.len w;
-      i.len <- i.len + len w;
+      grow i w;
       true)
     else false)
   | Held (inout h) -> (
     if len w <= len h.bytes.slot - h.n && len w <= 1099511627776 - h.n then (
-      place h.bytes.slot h.n w;
-      h.n <- h.n + len w;
+      extend h w;
       true)
     else false)
 
