@@ -32,13 +32,13 @@ Leaves of a line, one per small append, cost more than the doubling buffer that 
 
 `Pia.Text.Rope.rope r` is `@linear` and holds:
 
-- **Leaves.** Each leaf is a held `Pia.Text.String.string r` of at least a page, so it carries the string's guarantees: valid UTF-8, a lease from the rope's byte heap, and `append` into spare room.
+- **Leaves.** Each leaf is a held `Pia.Text.String.string r` of at least the leaf minimum (below), so it carries the string's guarantees: valid UTF-8, a lease from the rope's byte heap, and `append` into spare room.
 - **The spine.** A `Pia.Mem.Vec` of the leaves, beside a `Pia.Mem.Vec` of their start offsets.
 - **One byte heap**, taken by move at construction (`empty a`) and given back by `free`, as every container takes its allocator (ADR 0100).
 
-`append t w ?` writes as much of `w` as fits into the last leaf's room, cut at a UTF-8 boundary. The rest starts one new leaf of `max (capacity_for rest) page` bytes. No byte already in the rope moves, so a slice lent from a leaf stays valid while the rope grows. A rope of n bytes has at most n / page + 1 leaves, plus one for each piece larger than a page.
+`append t w ?` writes as much of `w` as fits into the last leaf's room, cut at a UTF-8 boundary. The rest starts one new leaf of `max (capacity_for rest) leaf` bytes, where `leaf` is the rope's leaf minimum. No byte already in the rope moves, so a slice lent from a leaf stays valid while the rope grows. A rope of n bytes has at most n / leaf + 1 leaves, plus one for each piece larger than that.
 
-The page comes from `Pia.Target` (4 KiB on x86_64 Linux, 16 KiB on arm64 macOS), as the cache facts do. A plain `copy` into a `string` keeps `capacity_for n`. Only a rope's new leaves get the page minimum.
+The leaf minimum is its own tuned value, `Pia.Target.rope_leaf`, not the page size itself (Dean, 2026-12-15: it depends on whether huge pages are enabled). With Linux transparent huge pages (2 MiB) the heap's spans grow, but nothing in the study says a leaf should. `rope_leaf` defaults to the base page (`Pia.Target.page_size`: 4 KiB on x86_64 Linux, 16 KiB on arm64 macOS), and the pattern suite measures it on each target with huge pages on and off, as the cache facts are measured. A program that knows its pieces can name the minimum at construction, `empty_with a leaf`; it is a tuning, not a relaxation, since every contract holds for any minimum. A plain `copy` into a `string` keeps `capacity_for n`. Only a rope's new leaves get the minimum.
 
 ### 2. Importers see one sequence of bytes
 
@@ -46,7 +46,7 @@ The module exports two spec functions, `size t` and `byte t i` (`@opaque`: leaf 
 
 | Operation | Contract, in `size` and `byte` | Cost |
 | --- | --- | --- |
-| `empty a` | `size result = 0` | constant |
+| `empty a`, `empty_with a leaf` | `size result = 0`; the second names the leaf minimum | constant |
 | `append t w ?` | on `Ok`, `size` grows by `len w`, the old bytes are unchanged and the new ones are `w`; on `Err`, nothing changes | `len w`, plus the spine's amortised push |
 | `at t i` | `result = byte t i`, for `i < size t` | `bits leaves` (binary search) |
 | `leaves t` | a walk of the leaves as `str` slices, in order, covering `0 .. size t` | one step a leaf |
