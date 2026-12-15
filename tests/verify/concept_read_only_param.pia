@@ -1,0 +1,35 @@
+(* A concept's type parameter that its requirements only read lends
+   nothing to the concept's regions (#1454). `Make`'s `make` writes its
+   allocator `a` and only reads the key `b` it copies from, so a generic
+   constrained by `Make a b r` keeps `w : b` out of `r`: after `put s k`,
+   `s` does not borrow from `k`, and a slice of a local buffer can be
+   passed beside `s` again. Before, `b` took the concept's region, `s`
+   picked up `buf` as a lender, and the second call was rejected with
+   "may share storage".
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let meta Make (a : type) (b : type) (r : region) : concept = sig
+  let make : (m : inout mutable a) -> (w : b) -> u64
+end
+
+let bump = let (r : region) => type { mem : borrowed(r) mutable [u8]; used : usize }
+
+let make (r : region) (m : inout mutable bump r) (w : [u8]) : u64 = len w
+
+let store = let (a : type) (r : region) => type { alloc : a; n : u64 }
+
+let put (b : type) (r : region) (a : type where Make a b r) (s : inout mutable store a r) (w : b) : unit =
+  let x = make s.alloc w in
+  s.n <- x
+
+let twice (r : region) (s : inout mutable store (bump r) r) : unit =
+  let buf : mutable [u8; 16] = zeros in
+  let k = buf.[0 .. 1] in
+  put s k;
+  put s k
+
+(*
+// CHECK-NOT: error
+// CHECK: proved, 0 failed
+*)
