@@ -2104,10 +2104,10 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
                               p->text + "' is not 'inout' (ADR 0103)");
       ok = false;
     }
+    // `(w : borrowed(r) [u8])` says a read-only parameter's slices are in
+    // the region `r`, as a field's `borrowed(r)` does (#1469).
     if (const Node *l = findLender(annot); l && l->flags == "region") {
-      const std::string &mods = annot.kids[0]->text;
-      if (findLentAnnot(annot) != &annot ||
-          !(hasModifier(mods, "inout") || hasModifier(mods, "out"))) {
+      if (findLentAnnot(annot) != &annot) {
         diags.error(l->loc, "'borrowed(" + l->text + ")' on a parameter says "
                             "what the new value of an 'inout' or 'out' "
                             "parameter borrows; this one is just 'borrowed'");

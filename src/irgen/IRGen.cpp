@@ -3052,7 +3052,15 @@ class Gen {
                      "; '" + b->name +
                      "' may hold only loans from its "
                      "region '" +
-                     sig.params[i].regions[0] + "'");
+                     sig.params[i].regions[0] + "'" +
+                     // One in the region can say so (#1469).
+                     (l->selfLent ? "; if '" + l->name +
+                                        "' is in it, say so, "
+                                        "as in '(" +
+                                        l->name + " : borrowed(" +
+                                        sig.params[i].regions[0] + ") " +
+                                        typeName(l->type) + ")'"
+                                  : std::string()));
             return;
           }
           if (!l->region && l->name != sig.params[i].lender) {
@@ -3072,9 +3080,8 @@ class Gen {
         // static lends, such as a lease from a heap it holds, may leave.
         if (l->region && l->regionOf.empty() && l->name == "program")
           continue;
-        // A result read from a read-only parameter is not yet said to be
-        // borrowed from it, and callers do not track that loan (#1465):
-        // #1456 checks only what is stored in an `inout` parameter.
+        // A result read from a read-only parameter needs no `borrowed`:
+        // each caller lends it what that argument borrows (#1465).
         if (l->selfLent)
           continue;
         if (l->region && !l->regionOf.empty()) {
@@ -9042,6 +9049,27 @@ class Gen {
       if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
       addLenders(lenders, regionLenders(sig, sig.resultRegions, args));
     }
+    // A result that says no loan of its own holds what its read-only
+    // arguments with slices lend, as the callee may return them or views
+    // of them (#1465): a view passed through borrows what it borrowed,
+    // and a slice of a value that owns its slices borrows that value.
+    if (sig.resultLender.empty() && sig.resultRegions.empty() && !contract_ &&
+        !ghost_ && sig.result && holdsSlices(sig.result))
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        if (p.spec || p.isStatic || !p.regions.empty() ||
+            sema::hasModifier(p.modifiers, "inout") ||
+            sema::hasModifier(p.modifiers, "out") ||
+            sema::hasModifier(p.modifiers, "moved") || !holdsSlices(p.type))
+          continue;
+        addLenders(lenders, lendersOf(*args[i]));
+        if (ownsSlices(p.type) && args[i]->kind == NodeKind::Name &&
+            args[i]->flags.empty())
+          if (BindingPtr b = lookup(args[i]->text))
+            addLenders(lenders, {b});
+        if (!lenders.empty())
+          markSlicesLent(sig.result);
+      }
     if (!sig.resultLender.empty() && !contract_ && !ghost_) {
       if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
       size_t i = 0;
@@ -13955,7 +13983,14 @@ class Gen {
     while (!todo.empty()) {
       auto [a, b] = todo.back();
       todo.pop_back();
-      if (a->kind != b->kind || a->text != b->text || a->flags != b->flags)
+      // A lender a region pass has marked "region" is the same name, as
+      // written, as one it has not reached yet: a generic definition is
+      // kept as written for its instances (#1469).
+      auto flags = [](const Node &n) {
+        return n.flags == "region" ? llvm::StringRef()
+                                   : llvm::StringRef(n.flags);
+      };
+      if (a->kind != b->kind || a->text != b->text || flags(*a) != flags(*b))
         return false;
       std::vector<const Node *> x = code(*a), y = code(*b);
       if (x.size() != y.size())
@@ -19187,10 +19222,6 @@ class Gen {
             if (BindingPtr root = fieldRoot(*args[i]))
               llvm::erase_if(from,
                              [&](const BindingPtr &x) { return x == root; });
-          // A read-only parameter's own loan (#1456) is checked only where
-          // it is stored directly: a read-only slice cannot yet say it is
-          // in a region, so one built into a region's value is #1469.
-          llvm::erase_if(from, [](const BindingPtr &x) { return x->selfLent; });
           addLenders(out, from);
           break;
         }

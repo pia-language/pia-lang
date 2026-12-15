@@ -87,6 +87,7 @@ nav:
   - "Matching llama2.c's speed": llm-speed.md
   - Build times: build-times.md
   - A tour of Pia: tour.md
+  - "Ranges: a sensor log, walked and proved": ranges.pia.md
   - Feature index: features.md
   - The standard library today: library.md
   - Idiomatic Pia: idioms.md

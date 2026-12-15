@@ -1,0 +1,29 @@
+(* A read-only slice parameter built into a value of a region's type, and
+   passed where that region's values go, lends the region its caller's
+   buffer (#1469): a slice of the caller's local array would outlive its
+   frame. A parameter whose slices are in the region says so with
+   'borrowed(r)'.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let lease (r : region) = type { slot : borrowed(r) [u8] }
+let holder (r : region) = type { k : borrowed(r) [u8] }
+
+let give (r : region) (p : inout mutable holder r) (b : lease r) : unit =
+  p.k <- b.slot
+
+(* CHECK: param_region_lent_errors.pia:[[@LINE+3]]:3: error: 'pass' stores in 'h' a value borrowed from 'w', which may end before 'h' does; 'h' may hold only loans from its region 'r'; if 'w' is in it, say so, as in '(w : borrowed(r) [u8])'
+*)
+let pass (r : region) (h : inout mutable holder r) (w : [u8]) : unit =
+  give h { slot = w }
+
+(* Said, it is accepted, and a caller cannot pass its own frame's buffer.
+   CHECK-NOT: error: 'said'
+   CHECK: param_region_lent_errors.pia:[[@LINE+6]]:3: error: 'leak' stores in 'h' a value borrowed from 'buf', which ends with 'leak'; 'h' may hold only loans from its region 'r'
+*)
+let said (r : region) (h : inout mutable holder r) (w : borrowed(r) [u8]) : unit =
+  give h { slot = w }
+
+let leak (r : region) (h : inout mutable holder r) : unit =
+  let buf : mutable [u8; 4] = zeros in
+  said h buf.[0 .. 2]
