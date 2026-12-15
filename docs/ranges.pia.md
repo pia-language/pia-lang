@@ -1,8 +1,9 @@
 # Ranges: a sensor log, walked and proved
 
 A Pia key range is a window onto an ordered container, `log.[t0 .. t1]`.
-You can walk it, pipe it through adaptors, return it from a function, combine
-sets with `&`, `|`, `-` and `^`, and move it to another map. Each of these
+You can walk it, pipe it through adaptors, fold it, zip it with another,
+return it from a function, box it as a view of any type, combine sets with
+`&`, `|`, `-` and `^`, and move it to another map. Each of these
 is a loop that the verifier proves where it is written, so a filter's test
 holds of every entry that passes it, and a count is at most the size of the
 range. Nothing here allocates unless the code says so, and nothing that can
@@ -57,6 +58,8 @@ import Pia.Mem.BtreeNodeRange.BtreeNodeRanges
 import Pia.Mem.Never.Nevers
 import Pia.Mem.BtreeMap.BtreeMaps
 import Pia.Range.Views
+import Pia.Range.Laws
+import Pia.Exec.Fork
 ```
 
 A program that uses the library is proved against the library's
@@ -101,6 +104,7 @@ $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeRange.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Never.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeMap.pia
 $ piac --emit=interface -o . lib/Pia/Range.pia
+$ piac --emit=interface -o . lib/Pia/Exec.pia
 ```
 
 A B+ tree map takes the allocator of each of its pools as a type, so its
@@ -197,8 +201,29 @@ let first_alarm (r : region) (log : log_map r) (t0 : u16) (t1 : u16) : u16
   | None -> t1
 ```
 
-A fold over a range, with `fold` over an unordered view requiring a
-commutative monoid, is coming in a later release.
+`fold` combines the entries in key order with their type's monoid, from
+`Pia.Exec.Fork`. Here `total` is a sum of readings that saturates instead of
+wrapping, so `combine` is defined everywhere and its laws hold: piac checks
+that `total` meets `Monoid` before it folds with it. The result is the
+map's own spec of the fold, `fold_inside`, so a caller can reason about the
+sum without a loop invariant:
+
+```pia
+let total = type u32
+
+let combine (a : total) (b : total) : total
+  ensures u32 result = (if u32 a > max u32 - u32 b then max u32 else u32 a + u32 b)
+= total (u32 a +| u32 b)
+
+let empty : total = total 0
+
+let level (e : Pia.Mem.Map.entry u16 u8) : total = let y : u32 = e.value in total y
+
+let window_sum (r : region) (log : log_map r) (t0 : u16) (t1 : u16) : total
+  requires valid log
+  ensures result = Pia.Mem.BtreeMap.fold_inside log t0 t1 level
+= log.[t0 .. t1] |> map level |> fold
+```
 
 ## A view that escapes
 
@@ -224,6 +249,59 @@ let working_hours (r : region) (log : log_map r) : usize
   done;
   v |> count
 ```
+
+## Two windows side by side
+
+`zip` walks two views in step, pairing their entries, and stops when either
+one ends. Here it compares each minute of an hour with the same minute of
+the hour after, and counts the minutes where the reading rose. The log is
+lent to both windows at once, which is fine, since neither writes it:
+
+```pia
+let reading = Pia.Mem.Map.entry u16 u8
+
+let rises (r : region) (log : log_map r) (t0 : int{0..1300}) : usize
+  requires valid log
+= log.[t0 .. t0 + 60] |> zip log.[t0 + 60 .. t0 + 120]
+    |> filter (let (p) => let (a, b) = p in b.value > a.value)
+    |> count
+```
+
+A zip walks two cursors at once, so piac does not inline it into a single
+walk of one container. Its loop goes through the `View` concept's `more`,
+`item` and `step` instead, and its count is proved from the laws, which
+`Pia.Range` proves once for any two views: a zip has as many entries as the
+shorter of the two.
+
+## A view of any type
+
+A view's type names every stage that built it. A function that should take
+*any* view of some entries, whatever built it, takes a `view e`. This is a
+box over the `View` concept at the entries' type, `e`. `widen` puts a view
+in a box. Where the `widen` is in sight, every call through the box is a
+direct call, so the box costs nothing. Elsewhere each call through the box
+is one indirect call.
+
+A zip's entries are pairs, so a boxed zip is a `view (e, f)`. The box holds
+each window's map by address, with its bounds, so two windows fit in the
+box's cache line and boxing them allocates nothing. (A view too large for
+the line lives in a block from the heap instead, and then `widen v?` returns
+the allocator's error rather than hiding it.)
+
+```pia
+let counted (v : view (reading, reading)) : usize
+  requires ok v
+  ensures result = rest_len v
+= v |> count
+
+let hour_pairs (r : region) (log : log_map r) (t0 : int{0..1300}) : usize
+  requires valid log
+= let z = log.[t0 .. t0 + 60] |> zip log.[t0 + 60 .. t0 + 120] in
+  counted (widen z)
+```
+
+`counted` knows nothing about B+ trees. Its contract comes from `View`'s
+laws alone, and `rest_len` of the box is the rest of the zip inside it.
 
 ## Set operators
 
@@ -378,7 +456,7 @@ The page uses the map at `u16` keys and `u8` values, so piac makes an
 instance of the map's code at those types. That instance is proved by the
 library's own tests (`tests/std/btree_map_edges.pia`), and the B+ tree is
 costly to prove, so here `--verify-only` proves only this page's functions,
-in about twenty seconds:
+in under a minute:
 
 ```console
 $ piac --verify --iface-path=. --verify-only=ranges.pia.md ranges.pia.md

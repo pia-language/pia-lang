@@ -219,6 +219,7 @@ py_test(
     data = [
         "//docs:ranges.pia.md",
         "//lib/Pia:Range.pia",
+        "//lib/Pia:Exec.pia",
         "//lib/Pia/Core:Option.pia",
         "//lib/Pia/Core:Order.pia",
         "//lib/Pia/Mem:Alloc.pia",
