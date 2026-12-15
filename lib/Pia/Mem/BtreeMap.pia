@@ -1418,6 +1418,28 @@ interface BtreeMaps = sig
     ensures (match result with
              | Ok -> forall (z : k). holds d z = (holds (old d) z || (holds m z && less z lo = false && less z hi && (exists (y : v). holds_value m z y && p { key = z; value = y })))
              | Err _ -> true)
+    ensures agree (old d) ==> agree d
+  (** put_item's work on the slot; the view stays. *)
+  let put_item_slot : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (@keeps m : inout mutable btree_map k v ka va ua za ba r) -> (c : usize) -> (y : v) -> unit
+    requires valid m && cursor m c && c < 4294967296
+    ensures valid m && m.len = old m.len
+    ensures m.p.lf.keys.v = old m.p.lf.keys.v && m.p.lf.cnt.v = old m.p.lf.cnt.v && m.p.lf.llive.v = old m.p.lf.llive.v
+    ensures Pia.Mem.BtreeNodes.shaped m.p = old (Pia.Mem.BtreeNodes.shaped m.p)
+    ensures holds_value m m.p.lf.keys.v.[c] y
+    ensures forall (z : k). holds m z = holds (old m) z
+    ensures forall (t : usize). cursor (old m) t ==> cursor m t && left m t = left (old m) t
+    ensures forall (z : k) (w : v). Pia.Mem.Map.equiv m.p.lf.keys.v.[c] z = false ==> holds_value m z w = holds_value (old m) z w
+    ensures m.abs = old m.abs
+  (** put_view for a walk: x -> y in the view alone, keeping m's storage where it is. *)
+  let put_view_kept : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (@keeps m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> unit
+    requires valid_core m
+    ensures valid_core m && m.len = old m.len && m.abs = Pia.Theory.Sorted.Sorted.put (old m.abs) x y
+    ensures m.p.lf.keys.v = old m.p.lf.keys.v && m.p.lf.cnt.v = old m.p.lf.cnt.v && m.p.lf.llive.v = old m.p.lf.llive.v
+    ensures Pia.Mem.BtreeNodes.shaped m.p = old (Pia.Mem.BtreeNodes.shaped m.p)
+    ensures forall (z : k). holds m z = holds (old m) z
+    ensures forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w
+    ensures forall (t : usize). cursor (old m) t ==> cursor m t && left m t = left (old m) t
+    ensures valid (old m) ==> valid m
   (** `e.value <- y` in a walk `for e in m` (or over `m.[lo .. hi]`): writes y as the value of the entry at the walk's cursor c, in place. No key moves and no slot changes, so the walk's cursor, its measure and every loan stay as they were (ADR 0105, section 2). It writes the value row alone (leaf_set's steps), so every other part of m.p stays as it was. *)
   let put_item : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (@keeps m : inout mutable btree_map k v ka va ua za ba r) -> (c : usize) -> (y : v) -> unit
     requires valid m && cursor m c && c < 4294967296
@@ -1427,6 +1449,8 @@ interface BtreeMaps = sig
     ensures holds_value m m.p.lf.keys.v.[c] y
     ensures forall (z : k). holds m z = holds (old m) z
     ensures forall (t : usize). cursor (old m) t ==> cursor m t && left m t = left (old m) t
+    ensures view m = Pia.Theory.Sorted.Sorted.put (view (old m)) (old m).p.lf.keys.v.[c] y
+    ensures agree (old m) ==> agree m
   (** The set: a map at bool values with no value rows, whose value allocator never lends. *)
   let btree_set = let (k : type) (ka : type) (ua : type) (za : type) (ba : type) (r : region) => type { m : btree_map k bool ka (Pia.Mem.Never.never bool r) ua za ba r }
   (** The set's invariant: the map's valid_core, its keys' tree. *)
@@ -3914,6 +3938,7 @@ let extend_where (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type whe
   let fine : mutable bool = true in
   while fine && c < 4294967296 && less (key_of m c) hi
     invariant valid d
+    invariant agree (old d) ==> agree d
     invariant cursor m c
     invariant c < 4294967296 ==> less m.p.lf.keys.v.[c] lo = false
     invariant forall (z : k). holds (old d) z ==> holds d z
@@ -3934,8 +3959,8 @@ let extend_where (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type whe
   done;
   if fine then (put_range m d lo hi p c; Ok ()) else Err Pia.Mem.Alloc.OutOfMemory
 
-(* `e.value <- y` in a walk `for e in m` (or over `m.[lo .. hi]`): writes y as the value of the entry at the walk's cursor c, in place. No key moves and no slot changes, so the walk's cursor, its measure and every loan stay as they were (ADR 0105, section 2). It writes the value row alone (leaf_set's steps), so every other part of m.p stays as it was. *)
-let put_item (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (@keeps m : inout mutable btree_map k v ka va ua za ba r) (c : usize) (y : v) : unit
+(* put_item's work on the slot; the view stays. *)
+let put_item_slot (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (@keeps m : inout mutable btree_map k v ka va ua za ba r) (c : usize) (y : v) : unit
 = valid_open m;
   let l = c / 8 in
   let i = c % 8 in
@@ -3954,6 +3979,28 @@ let put_item (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
   Pia.Mem.BtreeNodeInsert.tree_kept (old m.p) m.p m.rt m.lfy;
   Pia.Mem.BtreeInsert.maps_at m.p.lf.keys.v m.p.lf.vals.v m.p.lf.cnt.v m.p.lf.llive.v c m.p.lf.keys.v.[c] y;
   valid_by m
+
+(* put_view for a walk: x -> y in the view alone, keeping m's storage where it is. *)
+let put_view_kept (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (@keeps m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) : unit
+  requires valid_core m
+  ensures valid_core m && m.len = old m.len && m.abs = Pia.Theory.Sorted.Sorted.put (old m.abs) x y
+  ensures m.p.lf.keys.v = old m.p.lf.keys.v && m.p.lf.cnt.v = old m.p.lf.cnt.v && m.p.lf.llive.v = old m.p.lf.llive.v
+  ensures Pia.Mem.BtreeNodes.shaped m.p = old (Pia.Mem.BtreeNodes.shaped m.p)
+  ensures forall (z : k). holds m z = holds (old m) z
+  ensures forall (z : k) (w : v). holds_value m z w = holds_value (old m) z w
+  ensures forall (t : usize). cursor (old m) t ==> cursor m t && left m t = left (old m) t
+  ensures valid (old m) ==> valid m
+= valid_open m;
+  m.abs <- Pia.Theory.Sorted.Sorted.put m.abs x y;
+  valid_by m
+
+(* `e.value <- y` in a walk `for e in m` (or over `m.[lo .. hi]`): writes y as the value of the entry at the walk's cursor c, in place. No key moves and no slot changes, so the walk's cursor, its measure and every loan stay as they were (ADR 0105, section 2). It writes the value row alone (leaf_set's steps), so every other part of m.p stays as it was. *)
+let put_item (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (@keeps m : inout mutable btree_map k v ka va ua za ba r) (c : usize) (y : v) : unit
+= put_item_slot m c y;
+  let x = key_of m c in
+  holds_at (old m) c x;
+  put_view_kept m x y;
+  agree_put m (old m) x y true false
 
 (* The set: a map at bool values with no value rows, whose value allocator never lends. *)
 let btree_set = let (k : type) (ka : type) (ua : type) (za : type) (ba : type) (r : region) => type { m : btree_map k bool ka (Pia.Mem.Never.never bool r) ua za ba r }
