@@ -19363,9 +19363,23 @@ class Gen {
           // 6): the buffer keeps an empty slot, so what the element holds
           // is lent only from the buffer's regions, not from the buffer
           // (#961). A borrow of it, `keepElement`, lends the buffer too.
-          if (movedOut_.count(&n))
+          // A buffer read from a lease, `let s = b.slot`, is lent from
+          // the lease too; the element taken out of it is not, only from
+          // the regions they share (#1488).
+          if (movedOut_.count(&n)) {
             elementRoots_[&n] = b;
-          else
+            Lenders regions;
+            for (const BindingPtr &x : l) {
+              if (x->region) {
+                addLenders(regions, {x});
+                continue;
+              }
+              for (const BindingPtr &y : x->lenders)
+                if (y->region)
+                  addLenders(regions, {y});
+            }
+            l = std::move(regions);
+          } else
             addLenders(l, {b});
           lent_[&n] = std::move(l);
           lentTypes_.insert(r.type.getAsOpaquePointer());
