@@ -27,7 +27,7 @@
 // CHECK: arith.cmpi slt
 
 // CHECK-LABEL: func.func @twice
-// CHECK: arith.minui
+// CHECK: llvm.intr.uadd.sat
 // CHECK: call @dec
 
 // LLVM: target triple = "arm64-apple-macosx14.0.0"

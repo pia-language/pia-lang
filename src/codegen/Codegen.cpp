@@ -765,6 +765,10 @@ struct ArithLowering : mlir::OpConversionPattern<OpTy> {
     auto res = mlir::cast<IntType>(op.getResult().getType());
     OverflowMode mode = op.getOverflow();
     Range ra = rangeOf(lt), rb = rangeOf(rt);
+    if (Value s = saturating(rw, loc, adaptor, lt, rt, res, mode)) {
+      rw.replaceOp(op, s);
+      return mlir::success();
+    }
     // The computation width holds both operands, the result type and,
     // unless the result was proved to fit, the exact result.
     Range span = join(join(ra, rb), rangeOf(res));
@@ -830,6 +834,33 @@ struct ArithLowering : mlir::OpConversionPattern<OpTy> {
                                   : mlir::arith::IntegerOverflowFlags::nuw));
     rw.replaceOp(op, finish(rw, loc, r, c, res, mode));
     return mlir::success();
+  }
+
+  // `a +| b` or `a -| b` into a machine integer type, from operands it
+  // holds, as LLVM's saturating intrinsic in that width. Computed exactly
+  // in a wider width and clamped, an i64 sum becomes an i128 add and
+  // umin, which x86 lowers to five instructions and LLVM never folds back
+  // (#1081); uadd.sat is add and sbb/or. Null when the shape doesn't fit.
+  static Value saturating(mlir::ConversionPatternRewriter &rw, Location loc,
+                          OpAdaptor adaptor, IntType lt, IntType rt,
+                          IntType res, OverflowMode mode) {
+    if (mode != OverflowMode::saturate ||
+        (kind != Arith::Add && kind != Arith::Sub) || !isFullWidth(res))
+      return {};
+    Range rr = rangeOf(res);
+    auto within = [&](const Range &r) {
+      return r.lo.sge(rr.lo) && r.hi.sle(rr.hi);
+    };
+    if (!within(rangeOf(lt)) || !within(rangeOf(rt)))
+      return {};
+    Repr out = reprOf(rr);
+    Value a = resize(rw, loc, adaptor.getLhs(), reprOf(lt).isSigned, out.width);
+    Value b = resize(rw, loc, adaptor.getRhs(), reprOf(rt).isSigned, out.width);
+    if (kind == Arith::Add)
+      return out.isSigned ? Value(make<mlir::LLVM::SAddSat>(rw, loc, a, b))
+                          : Value(make<mlir::LLVM::UAddSat>(rw, loc, a, b));
+    return out.isSigned ? Value(make<mlir::LLVM::SSubSat>(rw, loc, a, b))
+                        : Value(make<mlir::LLVM::USubSat>(rw, loc, a, b));
   }
 };
 
