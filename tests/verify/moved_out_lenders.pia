@@ -1,0 +1,36 @@
+(* An element that owns slices, moved out of a lease's buffer by a generic
+   and handed to its caller, is lent only from the regions the buffer
+   shares, not from the lease the buffer was read from: the generic and
+   its instance at an element that owns slices agree (#1488).
+   The caller at `text` cannot state a slot's moved state, so its call
+   of `swap` is the one goal that fails.
+// RUN: not piac --verify %s | FileCheck %s
+// CHECK: failed: the precondition of 'swap<text>' holds
+// CHECK: proved: 'swap<text>' is an instance of the generic proof of 'swap'
+// CHECK: proved: 'pop<text>' is an instance of the generic proof of 'pop'
+// CHECK: 12 proved, 1 failed, 0 skipped
+*)
+
+let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32 } @linear
+let text = let (r : region) => type { bytes : lease u8 r; n : usize } @linear
+
+let pop (t : type) (r : region) (b : inout mutable lease t r) (n : usize) : borrowed(r) t
+  requires n < len b.slot && (moved b.slot.[n]) = false
+  ensures len b.slot = old (len b.slot) && (moved b.slot.[n])
+= let s : mutable = b.slot in
+  s.[n]
+
+let put (t : type) (r : region) (b : inout mutable lease t r) (n : usize) (x : moved t) : unit
+  requires n < len b.slot && (moved b.slot.[n])
+= let s : mutable = b.slot in
+  s.[n] <- x
+
+let swap (t : type) (r : region) (b : inout mutable lease t r) (n : usize) : unit
+  requires n < len b.slot && (moved b.slot.[n]) = false
+= let x = pop b n in
+  put b n x
+
+(* At an element that owns slices. *)
+let first (r : region) (b : inout mutable lease (text r) r) : unit
+  requires len b.slot > 0
+= swap b 0

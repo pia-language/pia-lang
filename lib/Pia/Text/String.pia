@@ -74,6 +74,10 @@ interface Strings = sig
   (** One step of FNV-1a, opaque to importers. *)
   let spec mixed : (h : u64) -> (c : u8) -> u64
   (** A string of the bytes of w: inline when they fit, else in a buffer of `capacity_for (len w)` bytes from m. *)
+  (** An empty string held in l, a block its caller took, whose bytes are all room: a rope's leaf is one, taken at the leaf size so appends fill it in place. *)
+  let empty_in : (r : region) -> (l : moved Pia.Mem.Pool.lease u8 r) -> string r
+    ensures size result = 0 && holding result && holder result = l.owner && held_at result = l.i
+    ensures spare result = (if len l.slot <= 1099511627776 then len l.slot else 1099511627776)
   let copy : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u8 r) -> (m : inout mutable a) -> (w : [u8]) -> result (string r) Pia.Mem.Alloc.oom
     requires ready m && len w <= 1099511627776
     ensures ready m && owner m = old (owner m)
@@ -260,6 +264,9 @@ let fill (dst : inout mutable [u8]) (w : [u8]) : unit
   do
     dst.[i] <- w.[i]
   done
+
+let empty_in (r : region) (l : moved Pia.Mem.Pool.lease u8 r) : string r
+= Held { bytes = l; n = 0 }
 
 let copy (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout mutable a) (w : [u8]) : result (string r) Pia.Mem.Alloc.oom
 = if len w <= 30 then (

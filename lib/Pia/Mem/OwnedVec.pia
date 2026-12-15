@@ -1,0 +1,396 @@
+(* Pia.Mem.OwnedVec: `vec t a ga r`, a growable vector whose elements may
+   own memory, such as strings (#1141, ADR 0133, step 1). C++:
+   std::vector<std::string>, with the strings' allocator held by the
+   vector and every growth fallible.
+
+   Pia.Mem.Vec holds only elements that hold nothing, since it has no
+   allocator to give an element's block back to. This one takes a second
+   allocator by move, `galloc`, a freeing allocator of bytes, and keeps
+   every element's block a live block of it (`kept`), no two elements'
+   the same (`apart`):
+
+   - `with_capacity` takes both allocators by move, once; `empty` makes
+     one on the default heaps of t and of bytes.
+   - `push` moves an element in. The element must hold nothing or a live
+     block of `galloc` that no element holds (`takes v x`), which is what
+     a block from `take_bytes` is. A full vector grows to twice its
+     capacity plus one, moving its elements into the new buffer and giving
+     the old one back; if it cannot, the element's block goes back to
+     `galloc`.
+   - `pop` moves the last element out to the caller, who holds it as
+     `takes v` says: so `pop`, a change in place, and `push` again cannot
+     fail, as a rope appending to its last leaf does.
+   - `take_bytes` and `give_bytes` lend and take back a block of
+     `galloc`, for an element made in it, such as
+     `Pia.Text.String.empty_in`.
+   - `free` gives every element's block back to `galloc`, through
+     `Pia.Mem.Release.Release`, gives the buffer back, and ends both
+     allocators: nothing leaks.
+
+   Slots below `len` hold elements and the rest are moved out (`states`),
+   so an element is moved, never copied, and a store never writes over
+   one. *)
+module Pia.Mem.OwnedVec : OwnedVectors
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+
+interface OwnedVectors = sig
+  (** A vector of elements that may each hold a block of bytes from `galloc`: its allocator for the buffer, its byte allocator, the buffer, and how many elements it holds. *)
+  let vec = let (t : type) (a : type) (ga : type) (r : region) => type { alloc : a; galloc : ga; buf : Pia.Mem.Pool.lease t r; len : usize }
+  (** The slots below n hold elements and the rest are moved out. *)
+  let spec states : (t : type) -> (xs : [t]) -> (n : usize) -> bool
+  (** The first n elements' blocks are live blocks of g. *)
+  let spec kept : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g : ga) -> bool
+  (** No two of the first n elements hold the same block. *)
+  let spec apart : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (n : usize) -> bool
+  (** None of the first n elements holds block c. *)
+  let spec fresh : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (c : u32) -> bool
+  let spec valid : (t : type where Pia.Mem.Release.Release t r) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (v : vec t a ga r) -> bool
+  (** What an element that the vector may take holds: nothing, or a live block of g that no element holds. *)
+  let spec takes : (t : type where Pia.Mem.Release.Release t r) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (v : vec t a ga r) -> (x : t) -> bool
+  let lemma states_fresh : (t : type) -> (xs : [t]) -> unit
+    requires forall (j in 0 .. len xs). (moved xs.[j])
+    ensures states xs 0
+  let lemma none_held : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (g : ga) -> unit
+    ensures kept<t> xs 0 g && apart<t> xs 0
+  let lemma states_open : (t : type) -> (xs : [t]) -> (n : usize) -> unit
+    requires states xs n
+    ensures forall (j in 0 .. len xs). (j >= n) = (moved xs.[j])
+  let lemma states_close : (t : type) -> (xs : [t]) -> (n : usize) -> unit
+    requires forall (j in 0 .. len xs). (j >= n) = (moved xs.[j])
+    ensures states xs n
+  let lemma held_copied : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (ys : [t]) -> (n : usize) -> (g : ga) -> unit
+    requires kept<t> xs n g && apart<t> xs n && n <= len xs && n <= len ys
+    requires forall (j in 0 .. n). ys.[j] = xs.[j]
+    ensures kept<t> ys n g && apart<t> ys n
+  let lemma fresh_copied : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (ys : [t]) -> (n : usize) -> (h : bool) -> (c : u32) -> unit
+    requires (h ==> fresh<t> xs n c) && n <= len xs && n <= len ys
+    requires forall (j in 0 .. n). ys.[j] = xs.[j]
+    ensures h ==> fresh<t> ys n c
+  let lemma held_added : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g : ga) -> unit
+    requires kept<t> xs n g && apart<t> xs n && n < len xs
+    requires holding xs.[n] ==> holder xs.[n] = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at xs.[n]) && fresh<t> xs n (held_at xs.[n])
+    ensures kept<t> xs (n + 1) g && apart<t> xs (n + 1)
+  let lemma held_fewer : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g : ga) -> unit
+    requires kept<t> xs (n + 1) g && apart<t> xs (n + 1) && n < len xs
+    ensures kept<t> xs n g && apart<t> xs n
+    ensures holding xs.[n] ==> holder xs.[n] = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at xs.[n]) && fresh<t> xs n (held_at xs.[n])
+  let lemma kept_moved : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g0 : ga) -> (g : ga) -> (h : bool) -> (c : u32) -> unit
+    requires kept<t> xs n g0 && owner g = owner g0
+    requires h ==> fresh<t> xs n c
+    requires forall (d : u32). (h ==> d <> c) ==> Pia.Mem.Blocks.Blocks.live (blocks g) d = Pia.Mem.Blocks.Blocks.live (blocks g0) d
+    ensures kept<t> xs n g
+  let move_into : (t : type) -> (dst : inout mutable [t]) -> (src : inout mutable [t]) -> (n : usize) -> (x : moved t) -> unit
+    requires n <= len src && n < len dst
+    requires forall (j in 0 .. len dst). (moved dst.[j])
+    requires forall (j in 0 .. n). (moved src.[j]) = false
+    ensures len dst = old (len dst) && len src = old (len src)
+    ensures forall (j in 0 .. n). dst.[j] = old (src.[j])
+    ensures dst.[n] = x
+    ensures forall (j in 0 .. len dst). (j > n) = (moved dst.[j])
+    ensures forall (j in 0 .. len src). j < n || (moved src.[j]) = old (moved src.[j])
+    ensures forall (j in 0 .. n). (moved src.[j])
+  let give_back : (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (t : type where Pia.Mem.Release.Release t r) -> (@keeps g : inout mutable ga) -> (y : moved t) -> unit
+    requires ready g && (holding y ==> holder y = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at y))
+    ensures ready g && owner g = old (owner g)
+    ensures forall (d : u32). (holding y ==> d <> held_at y) ==> Pia.Mem.Blocks.Blocks.live (blocks g) d = Pia.Mem.Blocks.Blocks.live (old (blocks g)) d
+  let spec owns_from : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (j : usize) -> (n : usize) -> (g : ga) -> bool
+  let lemma owns_all : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g : ga) -> unit
+    requires kept<t> xs n g
+    ensures owns_from<t> xs 0 n g
+  let lemma owns_step : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (j : usize) -> (n : usize) -> (g0 : ga) -> (g : ga) -> unit
+    requires owns_from<t> xs j n g0 && apart<t> xs n && j < n && owner g = owner g0
+    requires forall (d : u32). (holding xs.[j] ==> d <> held_at xs.[j]) ==> Pia.Mem.Blocks.Blocks.live (blocks g) d = Pia.Mem.Blocks.Blocks.live (blocks g0) d
+    ensures owns_from<t> xs (j + 1) n g
+  let refuse : (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (t : type where Pia.Mem.Release.Release t r) -> (spec xs : [t]) -> (n : usize) -> (@keeps g : inout mutable ga) -> (x : moved t) -> unit
+    requires n <= len xs && ready g && kept<t> xs n g
+    requires holding x ==> holder x = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at x) && fresh<t> xs n (held_at x)
+    ensures ready g && owner g = old (owner g) && kept<t> xs n g
+  let drop_at : (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (t : type where Pia.Mem.Release.Release t r) -> (spec xs : [t]) -> (j : usize) -> (n : usize) -> (@keeps g : inout mutable ga) -> (y : moved t) -> unit
+    requires j < n && n <= len xs && y = xs.[j] && ready g && owns_from<t> xs j n g && apart<t> xs n
+    ensures ready g && owner g = old (owner g) && owns_from<t> xs (j + 1) n g
+  let take_in : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (spec xs : [t]) -> (spec k : usize) -> (g : inout mutable ga) -> (n : usize) -> result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+    requires ready g && kept<t> xs k g && k <= len xs
+    ensures ready g && owner g = old (owner g) && kept<t> xs k g
+    ensures (match result with
+             | Ok l -> len l.slot = n && l.owner = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) l.i && fresh<t> xs k l.i
+             | Err _ -> true)
+  let give_in : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (spec xs : [t]) -> (spec k : usize) -> (@keeps g : inout mutable ga) -> (l : moved Pia.Mem.Pool.lease u8 r) -> unit
+    requires ready g && kept<t> xs k g && k <= len xs
+    requires l.owner = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) l.i && fresh<t> xs k l.i
+    ensures ready g && owner g = old (owner g) && kept<t> xs k g
+  let lemma kept_added : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g : ga) -> unit
+    requires kept<t> xs n g && n < len xs
+    requires holding xs.[n] ==> holder xs.[n] = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at xs.[n])
+    ensures kept<t> xs (n + 1) g
+  let lemma apart_added : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (n : usize) -> unit
+    requires apart<t> xs n && n < len xs
+    requires holding xs.[n] ==> fresh<t> xs n (held_at xs.[n])
+    ensures apart<t> xs (n + 1)
+  let lemma fresh_unlive : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g : ga) -> (c : u32) -> unit
+    requires kept<t> xs n g && Pia.Mem.Blocks.Blocks.live (blocks g) c = false
+    ensures fresh<t> xs n c
+  let with_capacity : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : moved a) -> (g : moved ga) -> (n : usize) -> result (vec t a ga r) Pia.Mem.Alloc.oom
+    requires ready m && ready g
+    ensures (match result with | Ok v -> valid v && v.len = 0 && len v.buf.slot = n | Err _ -> true)
+  (** An empty vector on the default heaps of t and of bytes (ADR 0120, section 7); OutOfMemory when their pages cannot be mapped. *)
+  let empty : (t : type where Pia.Mem.Release.Release t program) -> result (vec t (Pia.Mem.Heap.global t) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok v -> valid v && v.len = 0 | Err _ -> true)
+  let push : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (v : inout mutable vec t a ga r) -> (x : moved t) -> result unit Pia.Mem.Alloc.oom
+    requires valid v && takes v x
+    ensures valid v
+    ensures (match result with
+             | Ok () -> v.len = old v.len + 1 && v.buf.slot.[old v.len] = x
+             | Err _ -> v.len = old v.len && old v.len = old (len v.buf.slot))
+    ensures forall (i in 0 .. old v.len). v.buf.slot.[i] = old (v.buf.slot.[i])
+    ensures old v.len < old (len v.buf.slot) ==> len v.buf.slot = old (len v.buf.slot)
+  let pop : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (v : inout mutable vec t a ga r) -> borrowed(r) t
+    requires valid v && v.len > 0
+    ensures valid v && v.len = old v.len - 1 && len v.buf.slot = old (len v.buf.slot) && takes v result
+    ensures result = old (v.buf.slot.[v.len - 1])
+    ensures forall (i in 0 .. v.len). v.buf.slot.[i] = old (v.buf.slot.[i])
+  (** A block of n bytes from the vector's byte allocator, for an element the vector will take: no element holds it. *)
+  let take_bytes : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (v : inout mutable vec t a ga r) -> (n : usize) -> result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+    requires valid v
+    ensures valid v && v.len = old v.len && len v.buf.slot = old (len v.buf.slot)
+    ensures forall (i in 0 .. v.len). v.buf.slot.[i] = old (v.buf.slot.[i])
+    ensures (match result with
+             | Ok l -> len l.slot = n && l.owner = owner v.galloc && Pia.Mem.Blocks.Blocks.live (blocks v.galloc) l.i && fresh<t> v.buf.slot v.len l.i
+             | Err _ -> true)
+  (** Gives back a block take_bytes lent, which no element holds. *)
+  let give_bytes : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (v : inout mutable vec t a ga r) -> (l : moved Pia.Mem.Pool.lease u8 r) -> unit
+    requires valid v && l.owner = owner v.galloc && Pia.Mem.Blocks.Blocks.live (blocks v.galloc) l.i && fresh<t> v.buf.slot v.len l.i
+    ensures valid v && v.len = old v.len && len v.buf.slot = old (len v.buf.slot)
+    ensures forall (i in 0 .. v.len). v.buf.slot.[i] = old (v.buf.slot.[i])
+  let free : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (v : moved vec t a ga r) -> unit
+    requires valid v
+end
+
+let vec = let (t : type) (a : type) (ga : type) (r : region) => type { alloc : a; galloc : ga; buf : Pia.Mem.Pool.lease t r; len : usize }
+
+let spec states (t : type) (xs : [t]) (n : usize) : bool @opaque
+= forall (j in 0 .. len xs). (j >= n) = (moved xs.[j])
+
+let spec kept (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g : ga) : bool @opaque
+= forall (j in 0 .. n). holding xs.[j] ==> holder xs.[j] = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at xs.[j])
+
+let spec apart (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) : bool @opaque
+= forall (i in 0 .. n) (j in 0 .. n). i = j || holding xs.[i] = false || holding xs.[j] = false || held_at xs.[i] <> held_at xs.[j]
+
+let spec fresh (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) (c : u32) : bool @opaque
+= forall (j in 0 .. n). holding xs.[j] = false || held_at xs.[j] <> c
+
+let spec valid (t : type where Pia.Mem.Release.Release t r) (a : type where Pia.Mem.Pool.Freeing a t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (v : vec t a ga r) : bool
+= ready v.alloc && v.buf.owner = owner v.alloc && Pia.Mem.Blocks.Blocks.live (blocks v.alloc) v.buf.i
+  && v.len <= len v.buf.slot && len v.buf.slot <= 16777215 && ready v.galloc
+  && states v.buf.slot v.len && kept<t> v.buf.slot v.len v.galloc && apart<t> v.buf.slot v.len
+
+let spec takes (t : type where Pia.Mem.Release.Release t r) (a : type where Pia.Mem.Pool.Freeing a t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (v : vec t a ga r) (x : t) : bool
+= holding x ==> holder x = owner v.galloc && Pia.Mem.Blocks.Blocks.live (blocks v.galloc) (held_at x) && fresh<t> v.buf.slot v.len (held_at x)
+
+(* A fresh buffer: every slot moved out, so none holds an element. *)
+let lemma states_fresh (t : type) (xs : [t]) : unit
+  with states
+= ()
+
+let lemma none_held (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (g : ga) : unit
+  with kept, apart
+= ()
+
+let with_capacity (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : moved a) (g : moved ga) (n : usize) : result (vec t a ga r) Pia.Mem.Alloc.oom
+= if n > 16777215 then (close m; close g; Err OutOfMemory)
+  else
+    (let mm : mutable a = m in
+     match take mm n with
+     | Err e -> (close mm; close g; Err e)
+     | Ok b -> (states_fresh b.slot; none_held<t> b.slot g; Ok { alloc = mm; galloc = g; buf = b; len = 0 }))
+
+
+(* What states says, slot by slot. *)
+let lemma states_open (t : type) (xs : [t]) (n : usize) : unit
+  with states
+= ()
+
+let lemma states_close (t : type) (xs : [t]) (n : usize) : unit
+  with states
+= ()
+
+(* Elements copied keep what they hold. *)
+let lemma held_copied (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (ys : [t]) (n : usize) (g : ga) : unit
+  with kept, apart
+= ()
+
+let lemma fresh_copied (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (ys : [t]) (n : usize) (h : bool) (c : u32) : unit
+  with fresh
+= ()
+
+(* One more element, holding nothing or a live block of g no other holds. *)
+let lemma kept_added (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g : ga) : unit
+  with kept
+= ()
+
+let lemma apart_added (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) : unit
+  with apart, fresh
+= ()
+
+let lemma held_added (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g : ga) : unit
+= kept_added<t> xs n g;
+  apart_added<t> xs n
+
+(* The last element off: the rest stay kept and apart, and the last
+   holds nothing or a live block of g no other holds. *)
+let lemma held_fewer (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g : ga) : unit
+  with kept, apart, fresh
+= ()
+
+(* g changed only at block c, which no element holds, if h: still kept. *)
+let lemma kept_moved (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g0 : ga) (g : ga) (h : bool) (c : u32) : unit
+  with kept, fresh
+= ()
+
+(* Moves src's first n elements into dst's first n slots, and x after them. *)
+let move_into (t : type) (dst : inout mutable [t]) (src : inout mutable [t]) (n : usize) (x : moved t) : unit
+= for i in 0 .. n
+    invariant len dst = old (len dst) && len src = old (len src)
+    invariant forall (j in 0 .. i). dst.[j] = old (src.[j])
+    invariant forall (j in 0 .. len dst). (j >= i) = (moved dst.[j])
+    invariant forall (j in 0 .. len src). j >= n || (j < i) = (moved src.[j])
+    invariant forall (j in i .. len src). src.[j] = old (src.[j]) && (moved src.[j]) = old (moved src.[j])
+  do dst.[i] <- src.[i] done;
+  dst.[n] <- x
+
+(* Gives what y holds back to g. *)
+let give_back (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (t : type where Pia.Mem.Release.Release t r) (@keeps g : inout mutable ga) (y : moved t) : unit
+= match release y with
+  | None -> ()
+  | Some l -> give g l
+
+
+let empty (t : type where Pia.Mem.Release.Release t program) : result (vec t (Pia.Mem.Heap.global t) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+= let m = Pia.Mem.Heap.share<t>? in
+  match Pia.Mem.Heap.share<u8> with
+  | Err e -> (Pia.Mem.Heap.close m; Err e)
+  | Ok g -> with_capacity<t> m g 0
+
+let push (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable vec t a ga r) (x : moved t) : result unit Pia.Mem.Alloc.oom
+= if v.len = len v.buf.slot then
+    (match v with
+     | { alloc = a0; galloc = g0; buf = b0; len = n } ->
+       let m : mutable a = a0 in
+       let g : mutable ga = g0 in
+       if n > 8388607 then
+         (refuse b0.slot n g x;
+          v <- { alloc = m; galloc = g; buf = b0; len = n };
+          Err OutOfMemory)
+       else
+         (match take m (2 * n + 1) with
+         | Err e ->
+           (refuse b0.slot n g x;
+            v <- { alloc = m; galloc = g; buf = b0; len = n };
+            Err e)
+         | Ok b1 ->
+           let nb : mutable Pia.Mem.Pool.lease t r = b1 in
+           let ob : mutable Pia.Mem.Pool.lease t r = b0 in
+           states_open ob.slot n;
+           move_into nb.slot ob.slot n x;
+           held_copied<t> (old v.buf.slot) nb.slot n g;
+           fresh_copied<t> (old v.buf.slot) nb.slot n (holding nb.slot.[n]) (held_at nb.slot.[n]);
+           held_added<t> nb.slot n g;
+           states_close nb.slot (n + 1);
+           give m ob;
+           v <- { alloc = m; galloc = g; buf = nb; len = n + 1 };
+           Ok ()))
+  else
+    (let b : mutable = v.buf.slot in
+     let n = v.len in
+     states_open b n;
+     b.[n] <- x;
+     held_copied<t> (old v.buf.slot) b n v.galloc;
+     fresh_copied<t> (old v.buf.slot) b n (holding b.[n]) (held_at b.[n]);
+     held_added<t> b n v.galloc;
+     states_close b (n + 1);
+     v.len <- n + 1;
+     Ok ())
+
+let pop (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable vec t a ga r) : borrowed(r) t
+= let n = v.len - 1 in
+  let b : mutable = v.buf.slot in
+  states_open b v.len;
+  held_fewer<t> b n v.galloc;
+  let x = b.[n] in
+  held_copied<t> (old v.buf.slot) b n v.galloc;
+  fresh_copied<t> (old v.buf.slot) b n (holding x) (held_at x);
+  states_close b n;
+  v.len <- n;
+  x
+
+(* Every element from j below n holds a live block of g. *)
+let spec owns_from (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (j : usize) (n : usize) (g : ga) : bool
+= forall (i in j .. n). holding xs.[i] ==> holder xs.[i] = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at xs.[i])
+
+let lemma owns_all (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g : ga) : unit
+  with kept
+= ()
+
+let lemma owns_step (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (j : usize) (n : usize) (g0 : ga) (g : ga) : unit
+  with apart
+= ()
+
+
+(* Gives x's block back to g, when the vector cannot take it: the
+   elements' blocks stay live. *)
+let refuse (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (t : type where Pia.Mem.Release.Release t r) (spec xs : [t]) (n : usize) (@keeps g : inout mutable ga) (x : moved t) : unit
+= give_back g x;
+  kept_moved<t> xs n (old g) g (holding x) (held_at x)
+
+(* Gives slot j's element's block back to g. *)
+let drop_at (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (t : type where Pia.Mem.Release.Release t r) (spec xs : [t]) (j : usize) (n : usize) (@keeps g : inout mutable ga) (y : moved t) : unit
+= give_back g y;
+  owns_step<t> xs j n (old g) g
+
+let free (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : moved vec t a ga r) : unit
+= match v with
+  | { alloc = a0; galloc = g0; buf = b0; len = n } ->
+    let m : mutable a = a0 in
+    let g : mutable ga = g0 in
+    let b : mutable Pia.Mem.Pool.lease t r = b0 in
+    states_open b.slot n;
+    owns_all<t> b.slot n g;
+    for j in 0 .. n
+      invariant ready g && owner g = owner g0
+      invariant owns_from<t> b.slot j n g
+      invariant forall (i in 0 .. len b.slot). (i < j || i >= n) = (moved b.slot.[i])
+    do (let y = b.slot.[j] in drop_at b.slot j n g y)
+    done;
+    give m b;
+    close m;
+    close g
+
+(* A block that is not live is no element's. *)
+let lemma fresh_unlive (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g : ga) (c : u32) : unit
+  with kept, fresh
+= ()
+
+let take_bytes (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable vec t a ga r) (n : usize) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+= take_in<t> v.buf.slot v.len v.galloc n
+
+(* take_bytes on the vector's byte allocator alone. *)
+let take_in (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (spec xs : [t]) (spec k : usize) (g : inout mutable ga) (n : usize) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+= match take g n with
+  | Err e -> (kept_moved<t> xs k (old g) g false 0; Err e)
+  | Ok l -> (fresh_unlive<t> xs k (old g) l.i; kept_moved<t> xs k (old g) g true l.i; Ok l)
+
+let give_bytes (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type where Pia.Mem.Pool.Freeing a t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable vec t a ga r) (l : moved Pia.Mem.Pool.lease u8 r) : unit
+= give_in<t> v.buf.slot v.len v.galloc l
+
+let give_in (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (spec xs : [t]) (spec k : usize) (@keeps g : inout mutable ga) (l : moved Pia.Mem.Pool.lease u8 r) : unit
+= give g l;
+  kept_moved<t> xs k (old g) g true l.i

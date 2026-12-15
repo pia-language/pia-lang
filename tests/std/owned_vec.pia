@@ -1,0 +1,81 @@
+(* A vector of owned strings, `Pia.Mem.OwnedVec.vec (string r)`, as a
+   rope keeps its leaves (#1141, ADR 0133): a leaf is made in a block the
+   vector lends from its byte heap (`take_bytes`, `empty_in`), filled with
+   `append` and pushed; the last leaf is extended by popping it, appending
+   and pushing it back, which cannot fail; `free` gives every leaf's block
+   back. The vector's functions are proved once over their type
+   parameters, so this instance re-proves none of them.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Capacity.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Text/String.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OwnedVec.pia
+// RUN: FileCheck --check-prefix=LIB %s < %S/../../lib/Pia/Mem/owned_vec.goals
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// LIB-NOT: failed
+// LIB: {{[0-9]+}} proved, 0 failed, 0 skipped
+// CHECK: proved: 'Pia.Mem.OwnedVec.push<Pia.Text.String.string
+// CHECK-SAME: is an instance of the generic proof
+// CHECK: proved: 'Pia.Mem.OwnedVec.pop<Pia.Text.String.string
+// CHECK-SAME: is an instance of the generic proof
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Capacity.Capacities
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Text.String.Strings
+import Pia.Mem.OwnedVec.OwnedVectors
+
+let leaves = let (r : region) => Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) (Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (Pia.Mem.Heap.typed u8 r) r
+
+(* A new leaf of 4096 bytes of room, holding w, at the end. *)
+let leaf (r : region) (v : inout mutable leaves r) (w : [u8]) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Mem.OwnedVec.valid v && len w <= 4096
+  ensures Pia.Mem.OwnedVec.valid v
+  ensures (match result with
+           | Ok () -> v.len = old v.len + 1 && Pia.Text.String.size v.buf.slot.[old v.len] = len w
+           | Err _ -> v.len = old v.len)
+= let l = Pia.Mem.OwnedVec.take_bytes v 4096? in
+  let s : mutable = Pia.Text.String.empty_in l in
+  let ok = Pia.Text.String.append s w in
+  Pia.Mem.OwnedVec.push v s
+
+(* w appended to the last leaf, when it has room. *)
+let extend (r : region) (v : inout mutable leaves r) (w : [u8]) : bool
+  requires Pia.Mem.OwnedVec.valid v && v.len > 0
+  ensures Pia.Mem.OwnedVec.valid v && v.len = old v.len
+= let s : mutable = Pia.Mem.OwnedVec.pop v in
+  let ok = Pia.Text.String.append s w in
+  match Pia.Mem.OwnedVec.push v s with
+  | Ok () -> ok
+  | Err _ -> false
+
+(* A leaf of w, extended by w, and the vector freed with its blocks. *)
+let demo (r : region) (am : moved Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (gm : moved Pia.Mem.Heap.typed u8 r) (w : [u8]) : result usize Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready am && Pia.Mem.Heap.ready gm && len w <= 100
+= let v : mutable = Pia.Mem.OwnedVec.with_capacity<Pia.Text.String.string r> am gm 1? in
+  match leaf v w with
+  | Err e -> (Pia.Mem.OwnedVec.free v; Err e)
+  | Ok () ->
+    let ok = extend v w in
+    let n = Pia.Text.String.length v.buf.slot.[0] in
+    Pia.Mem.OwnedVec.free v;
+    Ok n
