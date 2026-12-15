@@ -1128,8 +1128,16 @@ jobs:
   # PR that gives it back fails. A metric drops when main is cheaper by more
   # than its `ratchet` in gates.toml, and rises only when a PR merged since
   # the baselines last changed accepted it with a perf-accept line. The
-  # change goes to main as a pull request from the branch bench/ratchet, with
-  # CI dispatched on it, since a token's own pushes start no workflow.
+  # change goes to main as a pull request from the branch bench/ratchet.
+  #
+  # The push and the pull request use the pia-ratchet GitHub App's token
+  # (#1457): pushes made with the workflow's own GITHUB_TOKEN start no
+  # pull_request workflow, so the pull request's required checks came only
+  # from a dispatched run and GitHub kept it out of the merge queue. The App
+  # is named by the repository variable RATCHET_APP_CLIENT_ID and its key by the
+  # secret RATCHET_APP_PRIVATE_KEY; a fine-grained token in the secret
+  # RATCHET_TOKEN serves instead. With neither, the job falls back to
+  # GITHUB_TOKEN and dispatches CI on the branch, as before.
   ratchet:
     name: baseline ratchet
     if: >-
@@ -1143,9 +1151,22 @@ jobs:
       pull-requests: write
       actions: write
     steps:
+      - name: Mint the ratchet App's token
+        id: app
+        if: vars.RATCHET_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RATCHET_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RATCHET_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # The checkout keeps the token for the push, so a push with the App's
+      # token (or RATCHET_TOKEN) starts the pull request's CI itself.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          token: ${{ steps.app.outputs.token || secrets.RATCHET_TOKEN || github.token }}
 
       - name: Download the shards
         continue-on-error: true
@@ -1223,7 +1244,8 @@ jobs:
 
       - name: Open the ratchet pull request
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.RATCHET_TOKEN || github.token }}
+          OWN_TOKEN: ${{ steps.app.outputs.token == '' && secrets.RATCHET_TOKEN == '' }}
           REPO: ${{ github.repository }}
         run: |
           if git diff --quiet; then echo "ratchet: nothing to lock in"; exit 0; fi
@@ -1252,7 +1274,13 @@ jobs:
               -f title="Ratchet the benchmark baselines to main (ADR 0099)" -F body=@body.md > /dev/null \
               || echo "::warning::Could not open the ratchet PR; allow GitHub Actions to create pull requests in the repository's Actions settings, or open one from bench/ratchet"
           fi
-          gh workflow run ci.yml --ref bench/ratchet
+          # A push with GITHUB_TOKEN starts no pull_request run, so CI is
+          # dispatched instead; the pull request then cannot enter the merge
+          # queue until someone else pushes to the branch (#1457).
+          if [ "$OWN_TOKEN" = true ]; then
+            echo "::warning::bench/ratchet was pushed with GITHUB_TOKEN, so its pull request will not enter the merge queue; set RATCHET_APP_CLIENT_ID and RATCHET_APP_PRIVATE_KEY (or RATCHET_TOKEN) (#1457)"
+            gh workflow run ci.yml --ref bench/ratchet
+          fi
 
   # The nightly arm64 cost check: the corpus in three shards on macos-15,
   # balanced as the Linux bench job's are, in one parallel pass, against the same
