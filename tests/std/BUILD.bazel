@@ -155,6 +155,7 @@ lit_tests(
         "Inputs/view_box_run.pia",
         "Inputs/view_box_spill_run.pia",
         "Inputs/view_box_lent_run.pia",
+        "Inputs/view_box_literate.pia.md",
         "Inputs/shelf_rows.pia",
         "Inputs/hot_bag.pia",
         "Inputs/time_errors.pia",
