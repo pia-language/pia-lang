@@ -3072,9 +3072,8 @@ class Gen {
         // static lends, such as a lease from a heap it holds, may leave.
         if (l->region && l->regionOf.empty() && l->name == "program")
           continue;
-        // A result read from a read-only parameter is not yet said to be
-        // borrowed from it, and callers do not track that loan (#1465):
-        // #1456 checks only what is stored in an `inout` parameter.
+        // A result read from a read-only parameter needs no `borrowed`:
+        // each caller lends it what that argument borrows (#1465).
         if (l->selfLent)
           continue;
         if (l->region && !l->regionOf.empty()) {
@@ -9042,6 +9041,27 @@ class Gen {
       if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
       addLenders(lenders, regionLenders(sig, sig.resultRegions, args));
     }
+    // A result that says no loan of its own holds what its read-only
+    // arguments with slices lend, as the callee may return them or views
+    // of them (#1465): a view passed through borrows what it borrowed,
+    // and a slice of a value that owns its slices borrows that value.
+    if (sig.resultLender.empty() && sig.resultRegions.empty() && !contract_ &&
+        !ghost_ && sig.result && holdsSlices(sig.result))
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        if (p.spec || p.isStatic || !p.regions.empty() ||
+            sema::hasModifier(p.modifiers, "inout") ||
+            sema::hasModifier(p.modifiers, "out") ||
+            sema::hasModifier(p.modifiers, "moved") || !holdsSlices(p.type))
+          continue;
+        addLenders(lenders, lendersOf(*args[i]));
+        if (ownsSlices(p.type) && args[i]->kind == NodeKind::Name &&
+            args[i]->flags.empty())
+          if (BindingPtr b = lookup(args[i]->text))
+            addLenders(lenders, {b});
+        if (!lenders.empty())
+          markSlicesLent(sig.result);
+      }
     if (!sig.resultLender.empty() && !contract_ && !ghost_) {
       if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
       size_t i = 0;
