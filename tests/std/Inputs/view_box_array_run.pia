@@ -1,0 +1,57 @@
+(* A view over a container that holds a fixed-size array, boxed and run
+   (ADR 0105, views as boxes; #1453). The box holds the tray's array by
+   address, as it holds a slice's; `step` gives the array back through
+   the buffer it was loaded from. `main` exits 0 when every count and
+   walk gives what the laws say. *)
+import Pia.Range.Laws
+
+let tray = type { ys : [u8; 6] }
+let spec ok (t : tray) : bool = true
+
+let spec span (t : tray) (lo : usize) (hi : usize) : usize =
+  if lo <= hi && hi <= 6 then hi - lo else 0
+let spec entry (t : tray) (lo : usize) (hi : usize) (i : usize) : u8 =
+  if i < span t lo hi then t.ys.[lo + i] else 0
+let spec cursor (t : tray) (lo : usize) (hi : usize) (c : usize) : bool = c = lo
+let begin (t : tray) (lo : usize) (hi : usize) : usize ensures cursor t lo hi result = lo
+let more (t : tray) (lo : usize) (hi : usize) (c : usize) : bool
+  ensures cursor t lo hi c ==> result = (span t lo hi > 0)
+= c < hi && hi <= 6 && lo <= c
+let item (t : tray) (lo : usize) (hi : usize) (c : usize) : u8
+  requires cursor t lo hi c && c < hi && hi <= 6
+  ensures result = entry t lo hi 0
+= t.ys.[c]
+let after (t : tray) (lo : usize) (hi : usize) : usize
+  requires span t lo hi > 0
+  ensures span t result hi = span t lo hi - 1
+  ensures forall (i in 0 .. span t result hi). entry t result hi i = entry t lo hi (i + 1)
+= lo + 1
+
+let counted (v : view u8) : usize
+  requires ok v
+  ensures result = old (rest_len v)
+= v |> count
+
+let has_seven (v : view u8) : bool
+  requires ok v
+= let f : mutable = false in
+  for x in v do
+    if x = 7 then f <- true else ()
+  done;
+  f
+
+let boxed (t : tray) (lo : usize) (hi : usize) : usize
+  ensures result = span t lo hi
+= let r : Pia.Range.range_view tray usize = { src = t; lo = lo; hi = hi } in
+  counted (widen r)
+
+let first_three (t : tray) (lo : usize) : bool
+= let r : Pia.Range.range_view tray usize = { src = t; lo = lo; hi = 6 } in
+  let k : Pia.Range.take_view (Pia.Range.range_view tray usize) = { inner = r; n = 3 } in
+  has_seven (widen k)
+
+let main () : i32 =
+  let ys : [u8; 6] = [1; 2; 3; 7; 5; 6] in
+  let t : tray = { ys = ys } in
+  if boxed t 1 4 = 3 && boxed t 0 6 = 6 && first_three t 1 && first_three t 0 = false
+  then 0 else 1
