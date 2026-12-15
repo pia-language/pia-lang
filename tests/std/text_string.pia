@@ -59,3 +59,18 @@ let twice (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout m
   let h = same_hash x x in
   drop_one m x;
   Ok (k && h)
+
+(* Appending fills the room a string has, inline or held, and never moves
+   its bytes: a word that fits lands after them, one that does not changes
+   nothing, and the string still gives its buffer back. *)
+let joined (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout mutable a) (u : [u8]) (w : [u8]) : result bool Pia.Mem.Alloc.oom
+  requires ready m && len u <= 4096
+  ensures ready m
+= let x : mutable = S.copy m u? in
+  let fits = S.room x >= len w in
+  let ok = S.append x w in
+  assert ok = fits;
+  assert ok ==> S.size x = len u + len w;
+  assert S.size x >= len u && (forall (i in 0 .. len u). S.at x i = u.[i]);
+  drop_one m x;
+  Ok ok
