@@ -402,8 +402,8 @@ interface BtreeMaps = sig
     ensures (match result with
              | Ok (b, _) -> view m = (if b || over then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m)) && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
              | Err _ -> view m = view (old m))
-  (** Adds x with value y, when the map has no key equivalent to x; x's spot, and true when it did not. C++: std::map::insert. *)
-  let insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
+  (** insert's work on the tree, with the slot facts its callers in this module use. *)
+  let insert_tree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
     requires valid_core m
     ensures valid_core m
     ensures (match result with
@@ -422,8 +422,19 @@ interface BtreeMaps = sig
     ensures (match result with
              | Ok (_, b) -> view m = (if b then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m)) && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
              | Err _ -> view m = view (old m))
-  (** Gives x the value y, adding x when the map has no key equivalent to it; true when it did not. C++: std::map::insert_or_assign. *)
-  let assign : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result bool Pia.Mem.Alloc.oom
+  (** Adds x with value y, when the map has no key equivalent to x; x's spot, and true when it did not. C++: std::map::insert. *)
+  let insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
+    requires valid_core m
+    ensures valid_core m && has_vals m = old (has_vals m)
+    ensures agree (old m) ==> agree m
+    ensures (match result with
+             | Ok (e, b) -> at_key m e.at x && e.found && view m = (if b then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m)) && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
+             | Err _ -> view m = view (old m))
+    ensures spare (old m) 1 ==> (match result with
+             | Ok _ -> headroom (old m) <= headroom m + 4
+             | Err _ -> false)
+  (** assign's work on the tree, with the slot facts its callers in this module use. *)
+  let assign_tree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result bool Pia.Mem.Alloc.oom
     requires valid_core m
     ensures valid_core m
     ensures (match result with
@@ -440,6 +451,17 @@ interface BtreeMaps = sig
     ensures (match result with
              | Ok b -> view m = Pia.Theory.Sorted.Sorted.put (view (old m)) x y && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
              | Err _ -> view m = view (old m))
+  (** Gives x the value y, adding x when the map has no key equivalent to it; true when it did not. C++: std::map::insert_or_assign. *)
+  let assign : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result bool Pia.Mem.Alloc.oom
+    requires valid_core m
+    ensures valid_core m && has_vals m = old (has_vals m)
+    ensures agree (old m) ==> agree m
+    ensures (match result with
+             | Ok b -> view m = Pia.Theory.Sorted.Sorted.put (view (old m)) x y && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
+             | Err _ -> view m = view (old m))
+    ensures spare (old m) 1 ==> (match result with
+             | Ok _ -> headroom (old m) <= headroom m + 4
+             | Err _ -> false)
   (** A key at a slot is a key the map has. *)
   let lemma at_holds : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (s : usize) -> (x : k) -> unit
     requires valid_core m && at_key m s x
@@ -490,8 +512,8 @@ interface BtreeMaps = sig
     ensures forall (z : k). holds m z = holds (old m) z
     ensures forall (z : k) (y : v). holds_value m z y = holds_value (old m) z y
     ensures has_vals m = old (has_vals m)
-  (** Takes x out of the map; true when it had x. The last key out gives the root leaf back. C++: std::map::erase. *)
-  let erase : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> bool
+  (** erase's work on the tree, with the slot facts its callers in this module use. *)
+  let erase_tree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> bool
     requires valid_core m
     ensures valid_core m && holds m x = false
     ensures result = holds (old m) x
@@ -499,6 +521,12 @@ interface BtreeMaps = sig
     ensures forall (z : k). holds (old m) z && Pia.Mem.Map.equiv x z = false ==> holds m z
     ensures forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value (old m) z w
     ensures has_vals m = old (has_vals m)
+    ensures view m = Pia.Theory.Sorted.Sorted.del (view (old m)) x
+    ensures agree (old m) ==> agree m && result = Pia.Theory.Sorted.Sorted.has (view (old m)) x
+  (** Takes x out of the map; true when it had x. The last key out gives the root leaf back. C++: std::map::erase. *)
+  let erase : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> bool
+    requires valid_core m
+    ensures valid_core m && has_vals m = old (has_vals m)
     ensures view m = Pia.Theory.Sorted.Sorted.del (view (old m)) x
     ensures agree (old m) ==> agree m && result = Pia.Theory.Sorted.Sorted.has (view (old m)) x
   (** z0 is a key the map has above x, and no key it has lies between them. *)
@@ -2502,17 +2530,25 @@ let place (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : ty
       agree_blank m (old m);
       place_in m x y over))
 
-(* Adds x with value y, when the map has no key equivalent to x; x's spot, and true when it did not. C++: std::map::insert. *)
-let insert (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) : result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
+(* insert's work on the tree, with the slot facts its callers in this module use. *)
+let insert_tree (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) : result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
   with agree
 = let b, at = place m x y false ? in
   Ok ({ at = at; found = true }, b)
 
-(* Gives x the value y, adding x when the map has no key equivalent to it; true when it did not. C++: std::map::insert_or_assign. *)
-let assign (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) : result bool Pia.Mem.Alloc.oom
+(* Adds x with value y, when the map has no key equivalent to x; x's spot, and true when it did not. C++: std::map::insert. *)
+let insert (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) : result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
+= insert_tree m x y
+
+(* assign's work on the tree, with the slot facts its callers in this module use. *)
+let assign_tree (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) : result bool Pia.Mem.Alloc.oom
   with agree
 = let b, _ = place m x y true ? in
   Ok b
+
+(* Gives x the value y, adding x when the map has no key equivalent to it; true when it did not. C++: std::map::insert_or_assign. *)
+let assign (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) : result bool Pia.Mem.Alloc.oom
+= assign_tree m x y
 
 (* A key at a slot is a key the map has. *)
 let lemma at_holds (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (s : usize) (x : k) : unit
@@ -2591,8 +2627,8 @@ let del_view (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
   m.abs <- Pia.Theory.Sorted.Sorted.del m.abs x;
   valid_by m
 
-(* Takes x out of the map; true when it had x. The last key out gives the root leaf back. C++: std::map::erase. *)
-let erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) : bool
+(* erase's work on the tree, with the slot facts its callers in this module use. *)
+let erase_tree (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) : bool
 = valid_open m;
   if m.some then (
     let b = Pia.Mem.BtreeNodeErase.pool_erase m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy x in
@@ -2605,6 +2641,10 @@ let erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
     agree_del m (old m) x b;
     b)
   else (none_live m; holds_none m; m.abs <- Pia.Theory.Sorted.Sorted.del m.abs x; valid_by m; none_live m; holds_none m; agree_none m (old m) x; false)
+
+(* Takes x out of the map; true when it had x. The last key out gives the root leaf back. C++: std::map::erase. *)
+let erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) : bool
+= erase_tree m x
 
 (* z0 is a key the map has above x, and no key it has lies between them. *)
 let spec next_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (x : k) (z0 : k) : bool
@@ -3197,7 +3237,7 @@ let wants (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
 let put_one (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (a : borrowed btree_map k v ka va ua za ba r) (b : borrowed btree_map k v ka va ua za ba r) (src : borrowed btree_map k v ka va ua za ba r) (op : u8) (side : bool) (spec m00 : btree_map k v ka va ua za ba r) (c : usize) (c2 : usize) : bool
 = let e = item src c in
   if wants a b op side e.key then (
-    match insert m e.key e.value with
+    match insert_tree m e.key e.value with
     | Ok _ -> (
       grew (old m) m m00 a b src op side e.key;
       put_step (old m) m a b src op side c c2;
@@ -3307,7 +3347,7 @@ let lemma carried_map (k : type where Pia.Core.Order.Ord k) (v : type) (r : regi
 
 (* Adds xs.[i] to a map that holds the keys of xs.[0 .. i]; false when an allocation failed. *)
 let absorb (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (xs : [Pia.Mem.Map.entry k v]) (i : usize) : bool
-= match insert m xs.[i].key xs.[i].value with
+= match insert_tree m xs.[i].key xs.[i].value with
   | Ok (_, b) -> (
     carried_map (old m) m xs i;
     got_ins (old m) m xs i b;
@@ -3702,7 +3742,7 @@ let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
     decreases left d e
   do
     let x = key_of d e in
-    let _ = erase m x in
+    let _ = erase_tree m x in
     holds_same m;
     let w = walk_step d e in
     covered_step d m lo hi e w false;
@@ -4156,13 +4196,13 @@ let place (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pi
 
 (* Adds x, when the set has no key equivalent to x; true when it did not. C++: std::set::insert. *)
 let insert (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (s : inout mutable btree_set k ka ua za ba r) (x : k) : result bool Pia.Mem.Alloc.oom
-= match insert<k, bool> s.m x false with
+= match insert_tree<k, bool> s.m x false with
   | Ok (_, b) -> Ok b
   | Err e -> Err e
 
 (* Takes x out of the set; true when it had x. C++: std::set::erase. *)
 let erase (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (s : inout mutable btree_set k ka ua za ba r) (x : k) : bool
-= erase s.m x
+= erase_tree s.m x
 
 (* A walk's place in the set: a slot holding a key, or the end. *)
 let spec cursor (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (s : btree_set k ka ua za ba r) (c : usize) : bool
