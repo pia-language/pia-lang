@@ -15766,13 +15766,24 @@ class Gen {
     const Node *fn = call.kids[0].get();
     llvm::StringRef name = fn->text;
     llvm::StringRef want = call.kids.size() == 3 ? "entry" : "insert";
-    if (!(name == want || name.ends_with(("." + want).str())) ||
+    // `insert_by m w y ?` searches by a borrowed form of the key and
+    // leaves the key it found or made in the spot's slot, so its spot is
+    // read and written by its own module's `read_by` and `put_at_by`,
+    // which take w (ADR 0114, section 3).
+    bool by = call.kids.size() == 4 &&
+              (name == "insert_by" || name.ends_with(".insert_by"));
+    if (!(by || name == want || name.ends_with(("." + want).str())) ||
         !fn->flags.empty())
       return std::nullopt;
     while (fn->kind == NodeKind::Field && fn->kids.size() == 1)
       fn = fn->kids[0].get();
     if (fn->kind != NodeKind::Name)
       return std::nullopt;
+    if (by) {
+      size_t dot = name.rfind('.');
+      spotsBy_[call.kids[2].get()] =
+          dot == llvm::StringRef::npos ? "" : name.substr(0, dot + 1).str();
+    }
     return std::make_pair(call.kids[1].get(), call.kids[2].get());
   }
 
@@ -15804,6 +15815,8 @@ class Gen {
         BindingPtr m = lookup(b->refMap->text);
         std::string from = m ? moduleOf(m->type) : "";
         std::string fn = from.empty() ? "read" : from + ".read";
+        if (auto by = spotsBy_.find(b->refKey); by != spotsBy_.end())
+          fn = by->second + "read_by";
         if (m && !overloadSet(fn).empty()) {
           syntax::NodePtr pos = syntax::makeNode(NodeKind::Field, at.loc, "at");
           pos->add(syntax::makeNode(NodeKind::Name, at.loc, b->name));
@@ -15920,6 +15933,8 @@ class Gen {
       return fail(*e.refMap, "unknown name '" + e.refMap->text + "'");
     std::string from = moduleOf(m->type);
     std::string fn = from.empty() ? "put_at" : from + ".put_at";
+    if (auto by = spotsBy_.find(e.refKey); by != spotsBy_.end())
+      fn = by->second + "put_at_by";
     if (overloadSet(fn).empty())
       return fail(n, typeName(m->type) + " has 'entry' but no '" + fn +
                          "' to write its spots (ADR 0103)");
@@ -25741,6 +25756,10 @@ class Gen {
   // takes apart, and the map and key of its insert: `e`, its element 0,
   // is k's spot, which `e <- y` writes through (ADR 0112, section 8).
   std::map<std::string, std::pair<const Node *, const Node *>> tupleSpots_;
+  // The key node of each `insert_by m w y ?` that made a spot, mapped to
+  // the module prefix (with its dot) whose `read_by` and `put_at_by` read
+  // and write through that spot.
+  std::map<const Node *, std::string> spotsBy_;
   unsigned refCount_ = 0;               // the hidden refs `m.[k] <- v` binds
   std::vector<Value> threadedResults_;  // the last call's threaded values
   // The callee's cost bound being generated at a call (boundAt). Only an

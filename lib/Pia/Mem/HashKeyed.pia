@@ -56,6 +56,16 @@ interface ByKey = sig
   let room_by : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> result usize Pia.Mem.Alloc.oom
   (** Adds a key made from the borrowed w, with value y, unless the map has a key matching w, and gives its slot and whether it added one: `let e, inserted = insert_by m w y ?`. The key is copied into the map's byte allocator only on a miss. *)
   let insert_by : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r && Pia.Mem.Keyed.Make ga k b r) -> (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
+  (** A spot `e` of `let e, inserted = insert_by m w y ?`, read: the value in its slot, whose key matches w, with no search. *)
+  let read_by : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : borrowed Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> (at : usize) -> v
+    requires Pia.Mem.HashMap.valid m && at_by m.keys.slot m.tags.slot at w
+    ensures result = m.vals.slot.[at] && Pia.Mem.HashMap.paired m.keys.slot m.vals.slot m.tags.slot m.keys.slot.[at] result
+  (** `e <- y` for `let e, inserted = insert_by m w y0 ?`: writes y as the value of the key matching w, in the slot e, with no search. No entry moves, so every loan is kept. *)
+  let put_at_by : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (@keeps m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> (e : Pia.Mem.Map.spot) -> (y : v) -> unit
+    requires Pia.Mem.HashMap.valid m && at_by m.keys.slot m.tags.slot e.at w && holding y = false
+    ensures Pia.Mem.HashMap.valid m && m.len = old m.len && at_by m.keys.slot m.tags.slot e.at w && m.vals.slot.[e.at] = y
+    ensures Pia.Mem.HashMap.paired m.keys.slot m.vals.slot m.tags.slot m.keys.slot.[e.at] y
+    ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z
 end
 
 (* Search and insert by a borrowed key (ADR 0114, section 3): a map of
@@ -312,3 +322,16 @@ let insert_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k 
         found_at m.keys.slot m.tags.slot q w;
         Ok ({ at = q; found = true }, true)))
 
+(* A spot's read: the value in the slot insert_by left w's key in. *)
+let read_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (b : type where Pia.Mem.Keyed.Keyed k b) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : borrowed flat_hash_map k v ka va ga r) (w : b) (at : usize) : v
+= Pia.Mem.HashMap.paired_at m.keys.slot m.vals.slot m.tags.slot at m.keys.slot.[at];
+  m.vals.slot.[at]
+
+(* A spot's write: y as the value in the slot insert_by left w's key in,
+   as `set` writes one, with no search and no entry moved. *)
+let put_at_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (b : type where Pia.Mem.Keyed.Keyed k b) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (@keeps m : inout mutable flat_hash_map k v ka va ga r) (w : b) (e : Pia.Mem.Map.spot) (y : v) : unit
+= Pia.Mem.HashMap.held_ready<k, v> m.kalloc m.valloc m.galloc m.keys.i m.keys.owner m.vals.i m.vals.owner m.tags.i m.tags.owner;
+  let vs : mutable = m.vals.slot in
+  Pia.Mem.HashMap.put_value m.keys.slot vs m.tags.slot e.at y m.galloc m.tags.i;
+  Pia.Mem.HashMap.held_gave<k, v> m.kalloc m.valloc (old m.galloc) m.galloc m.keys.i m.keys.owner m.vals.i m.vals.owner m.tags.i m.tags.owner;
+  Pia.Mem.HashMap.paired_at m.keys.slot m.vals.slot m.tags.slot e.at m.keys.slot.[e.at]
