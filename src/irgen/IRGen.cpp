@@ -3052,7 +3052,15 @@ class Gen {
                      "; '" + b->name +
                      "' may hold only loans from its "
                      "region '" +
-                     sig.params[i].regions[0] + "'");
+                     sig.params[i].regions[0] + "'" +
+                     // One in the region can say so (#1469).
+                     (l->selfLent ? "; if '" + l->name +
+                                        "' is in it, say so, "
+                                        "as in '(" +
+                                        l->name + " : borrowed(" +
+                                        sig.params[i].regions[0] + ") " +
+                                        typeName(l->type) + ")'"
+                                  : std::string()));
             return;
           }
           if (!l->region && l->name != sig.params[i].lender) {
@@ -13975,7 +13983,14 @@ class Gen {
     while (!todo.empty()) {
       auto [a, b] = todo.back();
       todo.pop_back();
-      if (a->kind != b->kind || a->text != b->text || a->flags != b->flags)
+      // A lender a region pass has marked "region" is the same name, as
+      // written, as one it has not reached yet: a generic definition is
+      // kept as written for its instances (#1469).
+      auto flags = [](const Node &n) {
+        return n.flags == "region" ? llvm::StringRef()
+                                   : llvm::StringRef(n.flags);
+      };
+      if (a->kind != b->kind || a->text != b->text || flags(*a) != flags(*b))
         return false;
       std::vector<const Node *> x = code(*a), y = code(*b);
       if (x.size() != y.size())
@@ -19207,10 +19222,6 @@ class Gen {
             if (BindingPtr root = fieldRoot(*args[i]))
               llvm::erase_if(from,
                              [&](const BindingPtr &x) { return x == root; });
-          // A read-only parameter's own loan (#1456) is checked only where
-          // it is stored directly: a read-only slice cannot yet say it is
-          // in a region, so one built into a region's value is #1469.
-          llvm::erase_if(from, [](const BindingPtr &x) { return x->selfLent; });
           addLenders(out, from);
           break;
         }

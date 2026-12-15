@@ -927,7 +927,7 @@ interface SparseHashes = sig
     costs calls <= 90
     costs iterations <= 0
   (** Gives block d back to the slab sp, with nil as its slice, since the slab keeps no slice of a block. *)
-  let unlend : (r : region) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (d : u32) -> unit
+  let unlend : (r : region) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed(r) mutable [u8]) -> (d : u32) -> unit
     requires Pia.Mem.Slab.ok sp && Pia.Mem.Blocks.Blocks.live sp.heap d
     ensures Pia.Mem.Slab.ok sp && sp.id = old sp.id && sp.n = old sp.n && len sp.mem = old (len sp.mem)
     ensures sp.heap = Pia.Mem.Blocks.Blocks.give (old sp.heap) d
@@ -1102,7 +1102,7 @@ interface SparseHashes = sig
   (** A put of a new key into group g cannot fail: g's block has a free slot, or the slab sp can give the bigger block it moves to. *)
   let spec roomy : (r : region) -> (bs : [u64]) -> (ids : [u32]) -> (sp : Pia.Mem.Slab.slab u8 r) -> (g : usize) -> bool
   (** Puts x with value y at p, the empty slot its search ends at, moving p's group to a bigger block from slab sp when its block is full. It writes only in the block it leaves p's group in, which was the group's or was free; it leaves every other live block live. *)
-  let lodge : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : borrowed inout mutable [u32]) -> (m : usize) -> (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (p : usize) -> (x : k) -> (y : t) -> result unit Pia.Mem.Alloc.oom
+  let lodge : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : borrowed inout mutable [u32]) -> (m : usize) -> (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed(r) mutable [u8]) -> (p : usize) -> (x : k) -> (y : t) -> result unit Pia.Mem.Alloc.oom
     requires sound ks bs ids m && distinct ks bs ids && len vs = len ks
     requires len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap
     requires p < 64 * len bs && on (len ks) bs ids p = false
@@ -1246,7 +1246,7 @@ interface SparseHashes = sig
     requires len bs <= 1099511627776 && len vs = len ks && len ids = len bs && len obs <= 1099511627776 && len ovs = len oks && copied ks vs bs ids oks ovs obs oids (64 * len obs)
     ensures same_pairs ks vs bs ids oks ovs obs oids
   (** lodge, for a refill: puts old slot i's entry at p and keeps copied. *)
-  let lodge_copy : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : borrowed inout mutable [u32]) -> (m : usize) -> (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (i : usize) -> (x : k) -> (y : t) -> (spec cap : usize) -> (spec e1 : usize) -> (spec e2 : usize) -> result unit Pia.Mem.Alloc.oom
+  let lodge_copy : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (bs : borrowed inout mutable [u64]) -> (ids : borrowed inout mutable [u32]) -> (m : usize) -> (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed(r) mutable [u8]) -> (i : usize) -> (x : k) -> (y : t) -> (spec cap : usize) -> (spec e1 : usize) -> (spec e2 : usize) -> result unit Pia.Mem.Alloc.oom
     requires sound ks bs ids m && distinct ks bs ids && len vs = len ks
     requires len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap
     requires filled bs (64 * len bs) < cap && filled bs (64 * len bs) < 64 * len bs && keyed ks bs ids x = false
@@ -1265,7 +1265,7 @@ interface SparseHashes = sig
   (** Fills the empty table ks, vs, nbs, nids of nb buckets, with blocks from the slab sp, with every entry of the old table oks, ovs, obs, oids, in other buffers, which it only reads. Every search ends at an empty slot, since the old table holds at most three quarters of nb, so only the slab can fail. *)
   (** One slot of refill_into's walk: places slot j of group g of the old table, whose bits are b, unless an earlier slot failed (state 1). *)
   (** Slot i of refill_into's walk: places the old table's entry there, unless an earlier slot failed (state 1). *)
-  let refill_slot : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (nbs : borrowed inout mutable [u64]) -> (nids : borrowed inout mutable [u32]) -> (nb : usize) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (i : usize) -> (state : inout mutable int{0..1}) -> unit
+  let refill_slot : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (nbs : borrowed inout mutable [u64]) -> (nids : borrowed inout mutable [u32]) -> (nb : usize) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed(r) mutable [u8]) -> (i : usize) -> (state : inout mutable int{0..1}) -> unit
     requires len obs <= 1099511627776 && tally obs (len obs) * 4 <= nb * 3
     requires laid (len oks) obs oids && distinct oks obs oids && len ovs = len oks && len oids = len obs
     requires len vs = len ks && len ks = len sp.mem && Pia.Mem.Slab.ok sp && i < 64 * len obs
@@ -1283,7 +1283,7 @@ interface SparseHashes = sig
     costs calls <= unit_at oks obs oids 0 (filled obs (64 * len obs) + 37) i
     requires state = 0 ==> heft ks nbs nids 0 (filled obs (64 * len obs) + 62) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 62) 0 i && heft ks nbs nids 0 (filled obs (64 * len obs) + 37) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 37) 0 i
     ensures state = 0 ==> heft ks nbs nids 0 (filled obs (64 * len obs) + 62) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 62) 0 (i + 1) && heft ks nbs nids 0 (filled obs (64 * len obs) + 37) 0 (64 * len nbs) = heft oks obs oids 0 (filled obs (64 * len obs) + 37) 0 (i + 1)
-  let refill_into : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (nbs : borrowed inout mutable [u64]) -> (nids : borrowed inout mutable [u32]) -> (nb : usize) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> result unit Pia.Mem.Alloc.oom
+  let refill_into : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (r : region) -> (oks : [k]) -> (ovs : [t]) -> (obs : [u64]) -> (oids : [u32]) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (nbs : borrowed inout mutable [u64]) -> (nids : borrowed inout mutable [u32]) -> (nb : usize) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed(r) mutable [u8]) -> result unit Pia.Mem.Alloc.oom
     requires len obs <= 1099511627776 && tally obs (len obs) * 4 <= nb * 3
     requires laid (len oks) obs oids && distinct oks obs oids && len ovs = len oks && len oids = len obs
     requires len vs = len ks && len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned nbs nids sp.heap
@@ -3257,7 +3257,7 @@ let drop_rest (k : type) (v : type) (r : region) (wa : type where Pia.Mem.Pool.F
 
 (* Gives block d back to the slab sp, with nil as its slice, since the
    slab keeps no slice of a block. *)
-let unlend (r : region) (sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (d : u32) : unit
+let unlend (r : region) (sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed(r) mutable [u8]) (d : u32) : unit
 = Pia.Mem.Slab.give sp { slot = nil; i = d; owner = sp.id }
 
 (* Ends the map's allocators, which it took by move. *)
@@ -3530,7 +3530,7 @@ let spec roomy (r : region) (bs : [u64]) (ids : [u32]) (sp : Pia.Mem.Slab.slab u
      else false)
   else false
 
-let lodge (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (p : usize) (x : k) (y : t) : result unit Pia.Mem.Alloc.oom
+let lodge (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed(r) mutable [u8]) (p : usize) (x : k) (y : t) : result unit Pia.Mem.Alloc.oom
 = let g = p >> 6 in
   let b = bs.[g] in
   let jj : u64 = p & 63 in
@@ -3704,7 +3704,7 @@ let lemma copied_all (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k])
 = seen_all oks ovs obs oids
 
 (* lodge, keeping what a refill has copied. *)
-let lodge_copy (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (i : usize) (x : k) (y : t) (spec cap : usize) (spec e1 : usize) (spec e2 : usize) : result unit Pia.Mem.Alloc.oom
+let lodge_copy (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed(r) mutable [u8]) (i : usize) (x : k) (y : t) (spec cap : usize) (spec e1 : usize) (spec e2 : usize) : result unit Pia.Mem.Alloc.oom
 = unkeyed ks bs ids x;
   let p = vacant_from ks bs ids m x (hash x) in
   match lodge ks vs bs ids m sp nil p x y with
@@ -3719,7 +3719,7 @@ let lodge_copy (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (ok
    is placed in the new table, unless an earlier one failed (state 1).
    Its own function, so the walk's loop carries its cost as one step of
    the old table's heft. *)
-let refill_slot (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (nbs : borrowed inout mutable [u64]) (nids : borrowed inout mutable [u32]) (nb : usize) (sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) (i : usize) (state : inout mutable int{0..1}) : unit
+let refill_slot (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (nbs : borrowed inout mutable [u64]) (nids : borrowed inout mutable [u32]) (nb : usize) (sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed(r) mutable [u8]) (i : usize) (state : inout mutable int{0..1}) : unit
 = let g = i >> 6 in
   let w : u64 = i & 63 in
   seen_step oks ovs obs oids i;
@@ -3759,7 +3759,7 @@ let refill_slot (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (o
    other buffers, which it only reads. Every search ends at an empty
    slot, since the new table has more slots than entries, so only the
    slab can fail. *)
-let refill_into (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (nbs : borrowed inout mutable [u64]) (nids : borrowed inout mutable [u32]) (nb : usize) (sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed mutable [u8]) : result unit Pia.Mem.Alloc.oom
+let refill_into (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (nbs : borrowed inout mutable [u64]) (nids : borrowed inout mutable [u32]) (nb : usize) (sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed(r) mutable [u8]) : result unit Pia.Mem.Alloc.oom
 = laid_elim (len oks) obs oids;
   seen_none oks ovs obs oids;
   copied_none ks vs nbs nids oks ovs obs oids;
