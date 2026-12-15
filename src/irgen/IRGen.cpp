@@ -17039,6 +17039,10 @@ class Gen {
     x->name = spellPath(b->name, path);
     x->loopDepth = b->loopDepth;
     parts_[{b.get(), key}] = x;
+    // `parts_` is keyed by address, so `b` must outlive it: a binding
+    // freed at the end of its scope could give its address to a later
+    // one, which would inherit its moved parts (#1481).
+    partOwners_.insert(b);
     return x;
   }
 
@@ -25826,6 +25830,7 @@ class Gen {
   // section 2), by its lender and field path: it stands in `moved_` as a
   // binding of its own, so branches and loops merge its moves as theirs.
   std::map<std::pair<Binding *, std::string>, BindingPtr> parts_;
+  std::set<BindingPtr> partOwners_; // the bindings `parts_` is keyed by
   // Generating the object of a field read, `p` in `p.0`, whose path the
   // read checks against moved parts; or the scrutinee of a `match`, whose
   // pattern does.
