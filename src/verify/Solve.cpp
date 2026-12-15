@@ -967,8 +967,9 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   // with one argument fewer (#1487). Pulled out into one quantifier over
   // both, it is matched on its body's terms like any other.
   static std::once_flag pulled;
-  std::call_once(pulled,
-                 [] { z3::set_param("smt.pull_nested_quantifiers", true); });
+  std::call_once(pulled, [] {
+    z3::set_param("smt.pull_nested_quantifiers", true);
+  });
   if (!job.encoded) {
     out.proved = false;
     out.method = "the goal could not be encoded";
