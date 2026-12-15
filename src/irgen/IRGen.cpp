@@ -25816,7 +25816,7 @@ class Gen {
   // section 2), by its lender and field path: it stands in `moved_` as a
   // binding of its own, so branches and loops merge its moves as theirs.
   std::map<std::pair<Binding *, std::string>, BindingPtr> parts_;
-  std::set<BindingPtr> partOwners_;  // the bindings `parts_` is keyed by
+  std::set<BindingPtr> partOwners_; // the bindings `parts_` is keyed by
   // Generating the object of a field read, `p` in `p.0`, whose path the
   // read checks against moved parts; or the scrutinee of a `match`, whose
   // pattern does.
