@@ -107,6 +107,15 @@ std::string typeText(const Node &t, std::string *why) {
     case NodeKind::ArrayType:
       return "[" + typeText(*t.kids[0], why) + "; " + t.kids[1]->text + "]";
     case NodeKind::TypeApp: {
+      // A tuple type is spelled as written, `(u8, u16)` (ADR 0112).
+      if (t.flags.empty() && !t.kids.empty() &&
+          t.kids[0]->kind == NodeKind::TypeName &&
+          t.kids[0]->text.rfind("__pia_tuple", 0) == 0) {
+        std::string out = "(";
+        for (size_t i = 1; i < t.kids.size(); ++i)
+          out += (i > 1 ? ", " : "") + typeText(*t.kids[i], why);
+        return out + ")";
+      }
       std::string out = "(";
       for (size_t i = 0; i < t.kids.size(); ++i)
         out += (i ? " " : "") + typeText(*t.kids[i], why);

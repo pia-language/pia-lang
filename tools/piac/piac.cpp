@@ -694,6 +694,11 @@ std::string obligations(size_t n) {
 // from the lint switches, before anything is compiled.
 bool gBoxDispatchLint = true;
 
+// The file being compiled, as its locations name it: the box_dispatch
+// lint names only calls in it, since a call in an imported generic's
+// instance is in code the program cannot mark or narrow (#1467).
+std::string gSourceFile;
+
 // The functions this module's interfaces export without `@trusted`, whose
 // contracts importers optimise from as proved (ADR 0098, section 5).
 std::set<std::string> gProvedExports;
@@ -735,7 +740,10 @@ bool chooseOverloads(mlir::ModuleOp module,
   if (mlir::failed(pia::verify::resolveOverloads(module, options, &dispatch)))
     return false;
   if (gBoxDispatchLint)
-    for (const pia::verify::Dispatch &d : dispatch)
+    for (const pia::verify::Dispatch &d : dispatch) {
+      if (!gSourceFile.empty() &&
+          !llvm::StringRef(d.where).starts_with(gSourceFile + ":"))
+        continue;
       std::cerr << d.where << ": warning: '" << d.function << "' calls '"
                 << d.callee
                 << "' through a box whose type is not proved here, so the "
@@ -745,6 +753,7 @@ bool chooseOverloads(mlir::ModuleOp module,
                    "when compiling, and mark the function "
                    "'@allow(box_dispatch)' where it must be polymorphic at "
                    "run time [box_dispatch]\n";
+    }
   return true;
 }
 
@@ -2155,6 +2164,7 @@ int main(int argc, char **argv) {
   }
 #endif
   if (pia::syntax::isLiterateFileName(file)) literate = true;
+  gSourceFile = file;
   if (showComments && mode != "--dump-ast" && mode != "--dump-expanded")
     return usage();
   if (literate && contracts) return usage();
@@ -2240,6 +2250,11 @@ int main(int argc, char **argv) {
   std::stringstream buf;
   buf << in.rdbuf();
   std::string source = buf.str();
+  // The program's code alone, with a literate file's prose blanked out
+  // and its offsets kept: what the passes that read the program's text
+  // again, such as a box's expansion, lex as Pia (#1464).
+  std::string code =
+      literate ? pia::syntax::literateCode(source) : std::string(source);
 
   pia::syntax::Diagnostics diags;
   if (mode == "--dump-tokens") {
@@ -2397,7 +2412,7 @@ int main(int argc, char **argv) {
       // compiled (ADR 0097). It is proved first, as the program will be.
       pia::comptime::Options ct;
       ct.file = file;
-      ct.source = source;
+      ct.source = code;
       ct.verify.timeoutMs = solverTimeoutMs;
       ct.verify.rlimit = solverRlimit;
       ct.verify.jobs = jobs;
@@ -2491,7 +2506,7 @@ int main(int argc, char **argv) {
         (mode == "--emit=mlir" || mode == "--verify" || codegen)) {
       mlir::MLIRContext ctx;
       pia::irgen::Options irgenOptions;
-      irgenOptions.source = source;
+      irgenOptions.source = code;
       irgenOptions.triple = cg.triple;
       irgenOptions.targetValues = targetValues;
       irgenOptions.embeds = embedOptions;
@@ -2675,7 +2690,7 @@ int main(int argc, char **argv) {
         if (rs.refinements.empty())
           return true;
         // The inserts go in from the end, so each offset still holds.
-        std::string combined = source;
+        std::string combined = code;
         std::sort(
             rs.inserts.begin(), rs.inserts.end(),
             [](const auto &x, const auto &y) { return x.first > y.first; });

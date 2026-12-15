@@ -11292,6 +11292,9 @@ bool isTrustedAxiom(Operation *fn) {
 std::vector<std::set<std::string>>
 trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
            const std::set<std::string> &trustedFunctions) {
+  // Looked up for every premise of every outcome, round after round: a
+  // module's lookupSymbol scans all its functions each time.
+  mlir::SymbolTable symbols(module);
   // The proofs of each generic, by the name its instances give it.
   std::map<std::string, std::vector<std::string>> proofsOf;
   for (auto f : module.getOps<mlir::func::FuncOp>())
@@ -11307,7 +11310,7 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
   for (size_t i = 0; i < outcomes.size(); ++i)
     byGoal[{outcomes[i].function, outcomes[i].goal}].push_back(i);
   auto trustedAxiom = [&](const std::string &a) {
-    auto f = module.lookupSymbol<mlir::func::FuncOp>(a);
+    auto f = symbols.lookup<mlir::func::FuncOp>(a);
     return f && isTrustedAxiom(f);
   };
   // The use checks of each concept, by its name without its module: the
@@ -11362,7 +11365,7 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
   auto certifiedTrusted = [&](mlir::func::FuncOp u) {
     bool found = false;
     u.walk([&](mlir::func::CallOp c) {
-      auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
+      auto callee = symbols.lookup<mlir::func::FuncOp>(c.getCallee());
       found |=
           callee && (callee->hasAttr("pia.trusted_contract") ||
                      callee->hasAttr("pia.extern") || isTrustedAxiom(callee));
@@ -11401,7 +11404,7 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
       if (!r.consume_front("contract "))
         continue;
       std::string callee = r.str();
-      auto f = module.lookupSymbol<mlir::func::FuncOp>(callee);
+      auto f = symbols.lookup<mlir::func::FuncOp>(callee);
       if (f && f->hasAttr("pia.extern"))
         out.insert("the contract of the extern '" + callee + "'");
       // A lowering not proved to refine its body (ADR 0065, section 3).
@@ -11419,7 +11422,7 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
     // and as the use checks that proved its laws and requirement contracts
     // at the instance's types, which the proof took as axioms.
     if (o.goal < 0)
-      if (auto f = module.lookupSymbol<mlir::func::FuncOp>(o.function))
+      if (auto f = symbols.lookup<mlir::func::FuncOp>(o.function))
         if (auto inst = f->getAttrOfType<mlir::StringAttr>("pia.instance_of")) {
           std::string generic = inst.getValue().str();
           for (const std::string &g : proofsOf[generic])
@@ -11459,13 +11462,14 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
 void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
                    const std::set<std::string> &trustedFunctions) {
   mlir::MLIRContext *ctx = module.getContext();
+  mlir::SymbolTable symbols(module);
   std::vector<std::set<std::string>> items =
       trustItems(module, outcomes, trustedFunctions);
   // Each goal op, and each function with a trusted goal about it as a
   // whole, lists the trusted items its proofs may rest on.
   std::map<std::string, llvm::DenseMap<int64_t, Operation *>> ops;
   auto opFor = [&](const Outcome &o) -> Operation * {
-    auto f = module.lookupSymbol<mlir::func::FuncOp>(o.function);
+    auto f = symbols.lookup<mlir::func::FuncOp>(o.function);
     if (!f)
       return nullptr;
     if (o.goal < 0)
