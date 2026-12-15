@@ -32,11 +32,11 @@ Leaves of a line, one per small append, cost more than the doubling buffer that 
 
 `Pia.Text.Rope.rope r` is `@linear` and holds:
 
-- **Leaves.** Each leaf is a held `Pia.Text.String.string r` of at least the leaf minimum (below), so it carries the string's guarantees: valid UTF-8, a lease from the rope's byte heap, and `append` into spare room.
-- **The spine.** A `Pia.Mem.Vec` of the leaves, beside a `Pia.Mem.Vec` of their start offsets.
+- **Leaves.** Each leaf is a held `Pia.Text.String.string r` of at least the leaf minimum (below), so it carries the string's guarantees: a lease from the rope's byte heap given back by `Release`, and `append` into spare room. A string's `append` is ADR 0114's step that has not landed yet; it comes first (Steps, below). Text is bytes, as a string's is today: when `string` gains UTF-8 validity as an invariant (also not yet, ADR 0114), the rope gains it by cutting pieces only at character boundaries.
+- **The spine.** A `Pia.Mem.Vec` of the leaves, beside a `Pia.Mem.Vec` of their start offsets. Today a `vec` holds only elements that hold nothing (`plain`), so it must first move owned elements, as the dense hash map moves owned keys (Dean, 2026-12-11: maps first, then `Vec` and the rest).
 - **One byte heap**, taken by move at construction (`empty a`) and given back by `free`, as every container takes its allocator (ADR 0100).
 
-`append t w ?` writes as much of `w` as fits into the last leaf's room, cut at a UTF-8 boundary. The rest starts one new leaf of `max (capacity_for rest) leaf` bytes, where `leaf` is the rope's leaf minimum. No byte already in the rope moves, so a slice lent from a leaf stays valid while the rope grows. A rope of n bytes has at most n / leaf + 1 leaves, plus one for each piece larger than that.
+`append t w ?` writes as much of `w` as fits into the last leaf's room. The rest starts one new leaf of `max (capacity_for rest) leaf` bytes, where `leaf` is the rope's leaf minimum. No byte already in the rope moves, so a slice lent from a leaf stays valid while the rope grows. A rope of n bytes has at most n / leaf + 1 leaves, plus one for each piece larger than that.
 
 The leaf minimum is its own tuned value, `Pia.Target.rope_leaf`, not the page size itself (Dean, 2026-12-15: it depends on whether huge pages are enabled). With Linux transparent huge pages (2 MiB) the heap's spans grow, but nothing in the study says a leaf should. `rope_leaf` defaults to the base page (`Pia.Target.page_size`: 4 KiB on x86_64 Linux, 16 KiB on arm64 macOS), and the pattern suite measures it on each target with huge pages on and off, as the cache facts are measured. A program that knows its pieces can name the minimum at construction, `empty_with a leaf`; it is a tuning, not a relaxation, since every contract holds for any minimum. A plain `copy` into a `string` keeps `capacity_for n`. Only a rope's new leaves get the minimum.
 
@@ -67,9 +67,9 @@ The spine gives the cheapest append and a binary-search lookup. Joining two larg
 
 ## Checklist (docs/adr/README.md)
 
-- **Strongest guarantee by default.** Every operation is proved against `size` and `byte`; `append` and `flatten` fail only with `OutOfMemory` and leave the rope unchanged when they do; `free` gives everything back; the text is valid UTF-8 throughout. No operation is trusted.
+- **Strongest guarantee by default.** Every operation is proved against `size` and `byte`; `append` and `flatten` fail only with `OutOfMemory` and leave the rope unchanged when they do; `free` gives everything back. No operation is trusted.
 - **No version numbers in plans.** The rope is part of count-words, inside the release being cut now (`release: 0.2.0`). The balanced tree is unscheduled (`release: later` once an issue exists).
-- **Deferred steps.** The balanced tree (section 4), which Dean chose to defer. What ships without it joins two ropes in one step per leaf of the right one. Searching in linear time (Two-Way or similar) is a later step; until then `find`'s bound is `size t * len p`, stated in its contract.
+- **Deferred steps.** The balanced tree (section 4), which Dean chose to defer. What ships without it joins two ropes in one step per leaf of the right one. UTF-8 validity waits for `string`'s (ADR 0114); until then a rope, like a string, holds bytes, and nothing named `rope` claims more. Searching in linear time (Two-Way or similar) is a later step; until then `find`'s bound is `size t * len p`, stated in its contract.
 - **No workarounds in public APIs.** The rope takes its byte heap once, at construction. `span` is the real result of a search over text that need not be contiguous, not a stand-in.
 - **Benchmarks do like-for-like work.** The pattern suite in `bench/micro/text` (appends, network assembly, search, random access, iteration) runs each case beside C++'s `absl::Cord`, the nearest like-for-like type, and a Rust rope. Every side starts empty, does not presize and frees what it allocates, and the suite reports build times.
 
@@ -77,10 +77,11 @@ The spine gives the cheapest append and a binary-search lookup. Joining two larg
 
 Each step is its own PR, proved in CI, with its docs, skills and a `tests/std` file.
 
-1. `Pia.Text.Rope`: `rope`, `empty`, `append`, `size`, `byte`, `at`, `leaves` and `free`, with `tests/std/text_rope.pia`, a row in `docs/library.md` and the `pia-language` skill.
-2. Search: `span`, `find`, `piece`, `pieces`, `flatten` and `flatten_span`.
-3. The rope cases of the pattern suite in `bench/micro/text`, against `absl::Cord` and a Rust rope, with build times.
-4. Words over a rope, as a loop now and through `Pia.Text.words` once range pipelines (#1266) land; count-words reads its file into a rope.
+1. The prerequisites: `append` into a string's spare room (ADR 0114), and a `Pia.Mem.Vec` that moves owned elements, with `push` taking a leaf that holds a buffer and `free` giving each back through `Release`.
+2. `Pia.Text.Rope`: `rope`, `empty`, `append`, `size`, `byte`, `at`, `leaves` and `free`, with `tests/std/text_rope.pia`, a row in `docs/library.md` and the `pia-language` skill.
+3. Search: `span`, `find`, `piece`, `pieces`, `flatten` and `flatten_span`.
+4. The rope cases of the pattern suite in `bench/micro/text`, against `absl::Cord` and a Rust rope, with build times.
+5. Words over a rope, as a loop now and through `Pia.Text.words` once range pipelines (#1266) land; count-words reads its file into a rope.
 
 ## Consequences
 
