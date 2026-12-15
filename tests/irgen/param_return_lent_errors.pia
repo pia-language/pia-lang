@@ -1,0 +1,28 @@
+(* A result with no 'borrowed' of its own holds what the call's read-only
+   arguments with slices borrow, since the callee may return them or views
+   of them (#1465). So a caller tracks that loan: a slice of its local
+   array returned through such a call cannot outlive its frame.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let holder = type { k : [u8]; used : usize }
+
+let ret (w : [u8]) : [u8] = w
+
+(* CHECK: param_return_lent_errors.pia:[[@LINE+3]]:3: error: 'leak' stores in 'h' a value borrowed from 'buf', which ends with 'leak'; 'h' outlives it
+*)
+let leak (h : inout mutable holder) : unit =
+  let buf : mutable [u8; 16] = zeros in
+  h.k <- ret buf.[0 .. 2]
+
+(* The same through a parameter: the record must say what it borrows.
+   CHECK: param_return_lent_errors.pia:[[@LINE+3]]:3: error: 'keep' stores a value borrowed from 's' in 'h'; say so in its parameter, as in '(h : borrowed(s) inout mutable holder)'
+*)
+let keep (h : inout mutable holder) (s : [u8]) : unit =
+  h.k <- ret s.[0 .. 1]
+
+(* Said, it is accepted.
+   CHECK-NOT: error: 'kept'
+*)
+let kept (h : borrowed(s) inout mutable holder) (s : [u8]) : unit =
+  h.k <- ret s
