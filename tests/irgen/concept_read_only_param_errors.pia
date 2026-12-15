@@ -1,0 +1,32 @@
+(* A function that may keep a loan from a parameter the concept's
+   requirements only read does not meet the concept (#1454): generic code
+   constrained by it keeps that argument out of the concept's region, so
+   an instance that stores it in the region would let a caller's local
+   buffer outlive its frame.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let meta Make (a : type) (b : type) (r : region) : concept = sig
+  let make : (m : inout mutable a) -> (w : b) -> u64
+end
+
+let holder = let (r : region) => type { k : borrowed(r) [u8]; used : usize }
+
+let key = let (r : region) => type { s : borrowed(r) [u8] }
+
+let make (r : region) (m : inout mutable holder r) (w : key r) : u64 =
+  m.k <- w.s;
+  len w.s
+
+let store = let (a : type) (r : region) => type { alloc : a; n : u64 }
+
+let put (b : type) (r : region) (a : type where Make a b r) (s : inout mutable store a r) (w : b) : unit =
+  let x = make s.alloc w in
+  s.n <- x
+
+let once (r : region) (s : inout mutable store (holder r) r) (w : key r) : unit =
+  put s w
+
+(*
+// CHECK: error: {{.*}}'w' of 'make' is in the region 'r', where 'make' only reads it
+*)

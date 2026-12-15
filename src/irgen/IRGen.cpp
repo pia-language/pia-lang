@@ -12693,6 +12693,7 @@ class Gen {
       std::string *matched, bool strict = false) {
     const Node *r = &req;
     std::vector<std::string> names, mods;
+    std::vector<bool> unlent;
     std::vector<Type> ptypes;
     // `(r : range) -> (xs : [t; r])`, as a definition's parameters
     // (ADR 0086).
@@ -12719,6 +12720,7 @@ class Gen {
         continue;
       names.push_back(d.text);
       mods.push_back(d.kids[0]->text);
+      unlent.push_back(d.flags == "unlent");
       Type t = types_.resolve(*d.kids[1]);
       if (!t) return "the type of '" + r->text + "' cannot be formed";
       ptypes.push_back(t);
@@ -12758,6 +12760,15 @@ class Gen {
       found = genericMeeting(*cand, ptypes, mods, result);
     }
     if (!found) return "no function '" + spelled + "'";
+    // A parameter the concept's requirements only read lends nothing to
+    // its regions, so generic code lets its argument outlive what the
+    // concept's values hold (Regions.cpp, conceptShapeOf). A function
+    // that may keep a loan from it in a region does not meet it (#1454).
+    for (size_t i = 0; i < unlent.size() && i < found->params.size(); ++i)
+      if (unlent[i] && !found->params[i].regions.empty())
+        return "'" + found->params[i].name + "' of '" + found->name +
+               "' is in the region '" + found->params[i].regions[0] +
+               "', where '" + r->text + "' only reads it";
     if (matched) *matched = found->name;
     matchedLog_.push_back(found->name);
     // An interface is all its importers will see (ADR 0039), so a
