@@ -1,0 +1,51 @@
+(* box_dispatch names only calls in the file being compiled (#1467). A
+   `view u8` box counted by Pia.Range's `count_view`, an imported
+   generic, is called through inside that generic's instance, which this
+   program cannot mark or narrow, so nothing is reported there; `walked`
+   calls `more`, `item` and `step` through the box in its own `for`, and
+   is reported.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Range.Laws
+
+let bag = type { xs : [u8] }
+let spec ok (b : bag) : bool = true
+let spec span (b : bag) (lo : usize) (hi : usize) : usize = if lo <= hi && hi <= len b.xs then hi - lo else 0
+let spec entry (b : bag) (lo : usize) (hi : usize) (i : usize) : u8 = if i < span b lo hi then b.xs.[lo + i] else 0
+let spec cursor (b : bag) (lo : usize) (hi : usize) (c : usize) : bool = c = lo
+let begin (b : bag) (lo : usize) (hi : usize) : usize ensures cursor b lo hi result = lo
+let more (b : bag) (lo : usize) (hi : usize) (c : usize) : bool
+  ensures cursor b lo hi c ==> result = (span b lo hi > 0)
+= c < hi && hi <= len b.xs && lo <= c
+let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8
+  requires cursor b lo hi c && c < hi && hi <= len b.xs
+  ensures result = entry b lo hi 0
+= b.xs.[c]
+let after (b : bag) (lo : usize) (hi : usize) : usize
+  requires span b lo hi > 0
+  ensures span b result hi = span b lo hi - 1
+  ensures forall (i in 0 .. span b result hi). entry b result hi i = entry b lo hi (i + 1)
+= lo + 1
+
+let counted (v : view u8) : usize
+  requires ok v
+  ensures result = rest_len v
+= v |> count
+
+let walked (v : view u8) : unit
+  requires ok v
+= for x in v do () done
+
+let one (a : bag) : usize
+= let t : Pia.Range.range_view bag usize = { src = a; lo = 0; hi = 0 } in
+  walked (widen t);
+  counted (widen t)
+
+(*
+// CHECK-NOT: Range.pia:{{.*}}[box_dispatch]
+// CHECK: box_dispatch_imported.pia:{{[0-9]+}}:{{[0-9]+}}: warning: 'walked' calls '{{.*}}' through a box{{.*}}[box_dispatch]
+// CHECK-NOT: Range.pia:{{.*}}[box_dispatch]
+// CHECK: proved, 0 failed, 0 skipped
+// CHECK-NOT: [box_dispatch]
+*)

@@ -12681,6 +12681,7 @@ class Gen {
       std::string *matched, bool strict = false) {
     const Node *r = &req;
     std::vector<std::string> names, mods;
+    std::vector<bool> unlent;
     std::vector<Type> ptypes;
     // `(r : range) -> (xs : [t; r])`, as a definition's parameters
     // (ADR 0086).
@@ -12707,6 +12708,7 @@ class Gen {
         continue;
       names.push_back(d.text);
       mods.push_back(d.kids[0]->text);
+      unlent.push_back(d.flags == "unlent");
       Type t = types_.resolve(*d.kids[1]);
       if (!t) return "the type of '" + r->text + "' cannot be formed";
       ptypes.push_back(t);
@@ -12746,6 +12748,15 @@ class Gen {
       found = genericMeeting(*cand, ptypes, mods, result);
     }
     if (!found) return "no function '" + spelled + "'";
+    // A parameter the concept's requirements only read lends nothing to
+    // its regions, so generic code lets its argument outlive what the
+    // concept's values hold (Regions.cpp, conceptShapeOf). A function
+    // that may keep a loan from it in a region does not meet it (#1454).
+    for (size_t i = 0; i < unlent.size() && i < found->params.size(); ++i)
+      if (unlent[i] && !found->params[i].regions.empty())
+        return "'" + found->params[i].name + "' of '" + found->name +
+               "' is in the region '" + found->params[i].regions[0] +
+               "', where '" + r->text + "' only reads it";
     if (matched) *matched = found->name;
     matchedLog_.push_back(found->name);
     // An interface is all its importers will see (ADR 0039), so a
@@ -15798,13 +15809,24 @@ class Gen {
     const Node *fn = call.kids[0].get();
     llvm::StringRef name = fn->text;
     llvm::StringRef want = call.kids.size() == 3 ? "entry" : "insert";
-    if (!(name == want || name.ends_with(("." + want).str())) ||
+    // `insert_by m w y ?` searches by a borrowed form of the key and
+    // leaves the key it found or made in the spot's slot, so its spot is
+    // read and written by its own module's `read_by` and `put_at_by`,
+    // which take w (ADR 0114, section 3).
+    bool by = call.kids.size() == 4 &&
+              (name == "insert_by" || name.ends_with(".insert_by"));
+    if (!(by || name == want || name.ends_with(("." + want).str())) ||
         !fn->flags.empty())
       return std::nullopt;
     while (fn->kind == NodeKind::Field && fn->kids.size() == 1)
       fn = fn->kids[0].get();
     if (fn->kind != NodeKind::Name)
       return std::nullopt;
+    if (by) {
+      size_t dot = name.rfind('.');
+      spotsBy_[call.kids[2].get()] =
+          dot == llvm::StringRef::npos ? "" : name.substr(0, dot + 1).str();
+    }
     return std::make_pair(call.kids[1].get(), call.kids[2].get());
   }
 
@@ -15836,6 +15858,8 @@ class Gen {
         BindingPtr m = lookup(b->refMap->text);
         std::string from = m ? moduleOf(m->type) : "";
         std::string fn = from.empty() ? "read" : from + ".read";
+        if (auto by = spotsBy_.find(b->refKey); by != spotsBy_.end())
+          fn = by->second + "read_by";
         if (m && !overloadSet(fn).empty()) {
           syntax::NodePtr pos = syntax::makeNode(NodeKind::Field, at.loc, "at");
           pos->add(syntax::makeNode(NodeKind::Name, at.loc, b->name));
@@ -15952,6 +15976,8 @@ class Gen {
       return fail(*e.refMap, "unknown name '" + e.refMap->text + "'");
     std::string from = moduleOf(m->type);
     std::string fn = from.empty() ? "put_at" : from + ".put_at";
+    if (auto by = spotsBy_.find(e.refKey); by != spotsBy_.end())
+      fn = by->second + "put_at_by";
     if (overloadSet(fn).empty())
       return fail(n, typeName(m->type) + " has 'entry' but no '" + fn +
                          "' to write its spots (ADR 0103)");
@@ -25773,6 +25799,10 @@ class Gen {
   // takes apart, and the map and key of its insert: `e`, its element 0,
   // is k's spot, which `e <- y` writes through (ADR 0112, section 8).
   std::map<std::string, std::pair<const Node *, const Node *>> tupleSpots_;
+  // The key node of each `insert_by m w y ?` that made a spot, mapped to
+  // the module prefix (with its dot) whose `read_by` and `put_at_by` read
+  // and write through that spot.
+  std::map<const Node *, std::string> spotsBy_;
   unsigned refCount_ = 0;               // the hidden refs `m.[k] <- v` binds
   std::vector<Value> threadedResults_;  // the last call's threaded values
   // The callee's cost bound being generated at a call (boundAt). Only an

@@ -1076,7 +1076,24 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
       auto m = mlir::dyn_cast_or_null<mlir::MemRefType>(want);
       if (!m || !mlir::isa<mlir::LLVM::LLVMStructType>(load.getType()))
         return mlir::failure();
-      Value row = make<mlir::memref::AllocaOp>(rw, op.getLoc(), m);
+      // One slot per load, at the function's entry: an alloca where the
+      // load is would take new stack on every iteration of a loop around
+      // it and never give it back, so a long loop overflows the stack.
+      // The slot is filled again at each load, so a row is good until the
+      // same load runs again; one carried to the next iteration through
+      // a terminator keeps its own slot where it is made.
+      auto fn = op->getParentOfType<mlir::func::FuncOp>();
+      bool carried = llvm::any_of(op->getUsers(), [](mlir::Operation *u) {
+        return u->hasTrait<mlir::OpTrait::IsTerminator>();
+      });
+      Value row;
+      if (fn && !carried) {
+        mlir::OpBuilder::InsertionGuard guard(rw);
+        rw.setInsertionPointToStart(&fn.getBody().front());
+        row = make<mlir::memref::AllocaOp>(rw, op.getLoc(), m);
+      } else {
+        row = make<mlir::memref::AllocaOp>(rw, op.getLoc(), m);
+      }
       make<mlir::LLVM::StoreOp>(rw, op.getLoc(), load,
                                 arrayPointer(rw, op.getLoc(), row));
       rw.replaceOp(op, row);

@@ -1,0 +1,13 @@
+(* A view boxed in a literate page (#1464): the box's expansion lexes the
+   page's code, with its prose blanked out, so the page proves as the
+   same program in a .pia file does, and compiles.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --verify --no-lint --iface-path=%t %S/Inputs/view_box_literate.pia.md | FileCheck %s
+// RUN: piac --emit=llvm -O0 --no-lint --iface-path=%t %S/Inputs/view_box_literate.pia.md -o %t/page.ll
+*)
+
+(*
+// CHECK-NOT: error
+// CHECK: view_box_literate.pia.md:{{[0-9]+}}:{{[0-9]+}}: proved: 'erased_view_u8_check<Pia.Range.range_view<bag, usize>>' is an instance of the generic proof of 'erased_view_u8_check' [generic]
+// CHECK: proved, 0 failed, 0 skipped
+*)
