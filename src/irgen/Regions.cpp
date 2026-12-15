@@ -273,6 +273,7 @@ class Eraser {
    // storage of C's regions; all of them for a concept not seen yet.
    void includeHolds(const Node &inc, std::set<std::string> &holding) {
      std::vector<const Node *> args;
+     args.reserve(inc.kids.size());
      for (const NodePtr &a : inc.kids)
        args.push_back(a.get());
      auto it = conceptHolds_.find(inc.text);
@@ -281,8 +282,10 @@ class Eraser {
          if (a->kind == NodeKind::TypeName || a->kind == NodeKind::Name)
            holding.insert(a->text);
      };
-     if (it == conceptHolds_.end())
-       return all();
+     if (it == conceptHolds_.end()) {
+       all();
+       return;
+     }
      const Shape &c = it->second;
      // The regions may be passed or left out, as in `include (Freeing a
      // u8)` within a concept over the same region.
@@ -290,8 +293,10 @@ class Eraser {
      for (size_t i = 0; i < c.region.size(); ++i)
        if (args.size() == c.region.size() || !c.region[i])
          holds.push_back(!c.region[i] && c.holds[i]);
-     if (holds.size() != args.size())
-       return all();
+     if (holds.size() != args.size()) {
+       all();
+       return;
+     }
      // A concept with no regions lends to none of this one's.
      if (!c.regions())
        return;
