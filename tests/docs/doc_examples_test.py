@@ -23,6 +23,12 @@ proved. Comments just before a block change that:
                                  it can use their imports and definitions
                                  without repeating them
 
+An example that a later ```console block proves with the same flags,
+`$ piac --verify <flags> name.pia`, is not proved again on its own: that
+command's run is the check, and its exit code must still be the one the
+block expects. A failing example's counterexample search is the slowest
+step of a page (#1491), and it ran twice.
+
 A ```console block whose first line is `$ piac ...` runs that command in the
 directory holding the examples written so far, where `lib` is the
 standard library when the test's data has it, and its output (stdout and
@@ -124,9 +130,19 @@ def is_command(line, pia):
     return line.startswith("$ piac") or bool(pia and line.startswith("$ pia "))
 
 
-def check_command(piac, pia, tmp, command, body):
+def proves(command, name, flags):
+    """Whether the console line `command` runs `piac --verify` on the
+    example `name` with every one of its `flags`."""
+    argv = shlex.split(command[2:])
+    return (argv[:1] == ["piac"] and "--verify" in argv and name in argv and
+            all(f in argv for f in flags))
+
+
+def check_command(piac, pia, tmp, command, body, want=None):
     """Runs a console block's `$ piac ...` or `$ pia ...` command in tmp and
-    says how its output differs from body, or None when it matches."""
+    says how its output differs from body, or None when it matches. With
+    `want`, the command proves an example in place of the example's own run,
+    and must exit with that code too."""
     argv = shlex.split(command[2:])
     stdin = None
     if "<" in argv:
@@ -141,6 +157,9 @@ def check_command(piac, pia, tmp, command, body):
         stdin.close()
     actual = [l.rstrip() for l in (run.stdout + run.stderr).splitlines()]
     expected = [l.rstrip() for l in body]
+    if want is not None and run.returncode != want:
+        return (f"`{command[2:]}` exited {run.returncode}, expected {want}\n" +
+                "\n".join(actual))
     if matches(expected, actual):
         return None
     return (f"output of `{command[2:]}` differs\n"
@@ -168,7 +187,11 @@ def main():
             count = 0
             # The literate page's program so far, for `continues`.
             program = []
-            for line, info, directives, body in blocks(doc):
+            every = list(blocks(doc))
+            # Console lines that prove an earlier example, with the exit
+            # code that example expects.
+            deferred = {}
+            for at, (line, info, directives, body) in enumerate(every):
                 where = f"{doc}:{line}"
                 if info == "pia":
                     program += body
@@ -193,6 +216,13 @@ def main():
                         f.write("\n".join(text) + "\n")
                     want = 1 if directives.get("expect") == "fail" else 0
                     flags = shlex.split(directives.get("flags", ""))
+                    later = [(l2 + k, cmd) for l2, i2, _, b2 in every[at + 1:]
+                             if i2 == "console" and b2 and is_command(b2[0], pia)
+                             for k, cmd in enumerate(b2)
+                             if is_command(cmd, pia) and proves(cmd, name, flags)]
+                    if later:
+                        deferred[later[0]] = want
+                        continue
                     run = subprocess.run([piac] + with_limits(flags + ["--verify", name]), cwd=tmp,
                                          capture_output=True, text=True)
                     checked += 1
@@ -206,7 +236,8 @@ def main():
                     starts = [k for k, l in enumerate(body) if is_command(l, pia)]
                     for k, end in zip(starts, starts[1:] + [len(body)]):
                         checked += 1
-                        failure = check_command(piac, pia, tmp, body[k], body[k + 1:end])
+                        failure = check_command(piac, pia, tmp, body[k], body[k + 1:end],
+                                                deferred.get((line + k, body[k])))
                         if failure:
                             failures.append(f"{doc}:{line + k}: {failure}")
     for failure in failures:
