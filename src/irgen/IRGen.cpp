@@ -90,6 +90,15 @@ struct Binding {
   bool isMutable = false;
   std::string modifiers;  // a parameter's modifiers, empty for locals
   bool isParam = false;
+  // For a read-only parameter that holds slices, which point into what
+  // its caller lent: the loan a value read from it holds, so storing one
+  // in an `inout` parameter needs `borrowed(w)` there (#1456). It stands
+  // apart from the parameter itself, which other checks name as a lender
+  // where a call's result or a record's lent field says so.
+  std::shared_ptr<Binding> selfLoan;
+  // Whether this is such a loan. Only what an `inout` parameter keeps is
+  // checked against it: the other checks skip it.
+  bool selfLent = false;
   // A match's binder of a part of a value this function only borrows: it
   // borrows that part too, so its scope's end does not drop it (#1241).
   bool borrowedPart = false;
@@ -2363,6 +2372,17 @@ class Gen {
       // its own.
       if (p.regions.empty() && holdsRegionField(p.type))
         b->lenders.push_back(regionBinding("'" + p.name + "'", p.name));
+      // A read-only parameter's slices are its caller's: what is read
+      // from it is lent from it, unless its type says which region it
+      // borrows from, whose loans its lenders already are (#1456).
+      if (!p.isStatic && !p.spec && b->lenders.empty() &&
+          !sema::hasModifier(p.modifiers, "inout") &&
+          !sema::hasModifier(p.modifiers, "out") &&
+          !sema::hasModifier(p.modifiers, "moved") && holdsSlices(p.type)) {
+        b->selfLoan = std::make_shared<Binding>(*b);
+        b->selfLoan->selfLent = true;
+        markSlicesLent(p.type);
+      }
     }
     // Index types (ADR 0086): a range's bounds are in order, and an array
     // over a range has as many elements as it has positions. A range comes
@@ -3021,13 +3041,18 @@ class Gen {
           }
           if (!l->region && sig.params[i].lender.empty() &&
               !sig.params[i].regions.empty()) {
-            fail(bodyNode, "'" + name + "' stores in '" + b->name +
-                               "' a value borrowed from '" + l->name +
-                               "', which ends with '" + name + "'; '" +
-                               b->name +
-                               "' may hold only loans from its "
-                               "region '" +
-                               sig.params[i].regions[0] + "'");
+            // A read-only parameter's loan is its caller's, which may end
+            // before the region's does (#1456).
+            fail(bodyNode,
+                 "'" + name + "' stores in '" + b->name +
+                     "' a value borrowed from '" + l->name +
+                     (l->selfLent
+                          ? "', which may end before '" + b->name + "' does"
+                          : "', which ends with '" + name + "'") +
+                     "; '" + b->name +
+                     "' may hold only loans from its "
+                     "region '" +
+                     sig.params[i].regions[0] + "'");
             return;
           }
           if (!l->region && l->name != sig.params[i].lender) {
@@ -3046,6 +3071,11 @@ class Gen {
         // Module state outlives every call (ADR 0120, section 3): what a
         // static lends, such as a lease from a heap it holds, may leave.
         if (l->region && l->regionOf.empty() && l->name == "program")
+          continue;
+        // A result read from a read-only parameter is not yet said to be
+        // borrowed from it, and callers do not track that loan (#1465):
+        // #1456 checks only what is stored in an `inout` parameter.
+        if (l->selfLent)
           continue;
         if (l->region && !l->regionOf.empty()) {
           fail(bodyNode, "'" + name + "' returns a value borrowed from what '" +
@@ -8796,8 +8826,9 @@ class Gen {
           const std::vector<BindingPtr> &a = storageAt(i), &b = storageAt(j);
           // A region in common is an allocator in common, not storage:
           // two buffers from one arena are apart.
+          // A read-only parameter's loan (#1456) is not storage of its own.
           if (llvm::none_of(a, [&](const BindingPtr &x) {
-                return !x->region && llvm::is_contained(b, x);
+                return !x->region && !x->selfLent && llvm::is_contained(b, x);
               }))
             continue;
           // One lives in the storage of the other, as a vector does in its
@@ -12693,6 +12724,7 @@ class Gen {
       std::string *matched, bool strict = false) {
     const Node *r = &req;
     std::vector<std::string> names, mods;
+    std::vector<bool> unlent;
     std::vector<Type> ptypes;
     // `(r : range) -> (xs : [t; r])`, as a definition's parameters
     // (ADR 0086).
@@ -12719,6 +12751,7 @@ class Gen {
         continue;
       names.push_back(d.text);
       mods.push_back(d.kids[0]->text);
+      unlent.push_back(d.flags == "unlent");
       Type t = types_.resolve(*d.kids[1]);
       if (!t) return "the type of '" + r->text + "' cannot be formed";
       ptypes.push_back(t);
@@ -12758,6 +12791,15 @@ class Gen {
       found = genericMeeting(*cand, ptypes, mods, result);
     }
     if (!found) return "no function '" + spelled + "'";
+    // A parameter the concept's requirements only read lends nothing to
+    // its regions, so generic code lets its argument outlive what the
+    // concept's values hold (Regions.cpp, conceptShapeOf). A function
+    // that may keep a loan from it in a region does not meet it (#1454).
+    for (size_t i = 0; i < unlent.size() && i < found->params.size(); ++i)
+      if (unlent[i] && !found->params[i].regions.empty())
+        return "'" + found->params[i].name + "' of '" + found->name +
+               "' is in the region '" + found->params[i].regions[0] +
+               "', where '" + r->text + "' only reads it";
     if (matched) *matched = found->name;
     matchedLog_.push_back(found->name);
     // An interface is all its importers will see (ADR 0039), so a
@@ -15766,13 +15808,24 @@ class Gen {
     const Node *fn = call.kids[0].get();
     llvm::StringRef name = fn->text;
     llvm::StringRef want = call.kids.size() == 3 ? "entry" : "insert";
-    if (!(name == want || name.ends_with(("." + want).str())) ||
+    // `insert_by m w y ?` searches by a borrowed form of the key and
+    // leaves the key it found or made in the spot's slot, so its spot is
+    // read and written by its own module's `read_by` and `put_at_by`,
+    // which take w (ADR 0114, section 3).
+    bool by = call.kids.size() == 4 &&
+              (name == "insert_by" || name.ends_with(".insert_by"));
+    if (!(by || name == want || name.ends_with(("." + want).str())) ||
         !fn->flags.empty())
       return std::nullopt;
     while (fn->kind == NodeKind::Field && fn->kids.size() == 1)
       fn = fn->kids[0].get();
     if (fn->kind != NodeKind::Name)
       return std::nullopt;
+    if (by) {
+      size_t dot = name.rfind('.');
+      spotsBy_[call.kids[2].get()] =
+          dot == llvm::StringRef::npos ? "" : name.substr(0, dot + 1).str();
+    }
     return std::make_pair(call.kids[1].get(), call.kids[2].get());
   }
 
@@ -15804,6 +15857,8 @@ class Gen {
         BindingPtr m = lookup(b->refMap->text);
         std::string from = m ? moduleOf(m->type) : "";
         std::string fn = from.empty() ? "read" : from + ".read";
+        if (auto by = spotsBy_.find(b->refKey); by != spotsBy_.end())
+          fn = by->second + "read_by";
         if (m && !overloadSet(fn).empty()) {
           syntax::NodePtr pos = syntax::makeNode(NodeKind::Field, at.loc, "at");
           pos->add(syntax::makeNode(NodeKind::Name, at.loc, b->name));
@@ -15920,6 +15975,8 @@ class Gen {
       return fail(*e.refMap, "unknown name '" + e.refMap->text + "'");
     std::string from = moduleOf(m->type);
     std::string fn = from.empty() ? "put_at" : from + ".put_at";
+    if (auto by = spotsBy_.find(e.refKey); by != spotsBy_.end())
+      fn = by->second + "put_at_by";
     if (overloadSet(fn).empty())
       return fail(n, typeName(m->type) + " has 'entry' but no '" + fn +
                          "' to write its spots (ADR 0103)");
@@ -17357,6 +17414,20 @@ class Gen {
       if (!rt.isLentField(i) && holdsSlices(f))
         return true;
     return false;
+  }
+
+  // Track loans of every slice type a `t` holds, in itself or in a field,
+  // as `mayBorrow` asks: a read-only parameter's slices are lent (#1456).
+  void markSlicesLent(Type t, unsigned depth = 0) {
+    if (mlir::isa<SliceType>(t)) {
+      lentTypes_.insert(t.getAsOpaquePointer());
+      return;
+    }
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt || depth > 8)
+      return;
+    for (Type f : rt.getFieldTypes())
+      markSlicesLent(f, depth + 1);
   }
 
   // Whether a value of type t holds a slice, in itself or in a field.
@@ -19084,6 +19155,10 @@ class Gen {
             if (BindingPtr root = fieldRoot(*args[i]))
               llvm::erase_if(from,
                              [&](const BindingPtr &x) { return x == root; });
+          // A read-only parameter's own loan (#1456) is checked only where
+          // it is stored directly: a read-only slice cannot yet say it is
+          // in a region, so one built into a region's value is #1469.
+          llvm::erase_if(from, [](const BindingPtr &x) { return x->selfLent; });
           addLenders(out, from);
           break;
         }
@@ -19108,7 +19183,13 @@ class Gen {
     // A name read without `genExpr`, such as the hidden scrutinee of
     // `#payload #match0 Ok`.
     if (n.kind == NodeKind::Name && !contract_ && !ghost_)
-      if (BindingPtr b = lookup(n.text)) return b->lenders;
+      if (BindingPtr b = lookup(n.text)) {
+        if (!b->selfLoan)
+          return b->lenders;
+        Lenders out = b->lenders;
+        addLenders(out, {b->selfLoan});
+        return out;
+      }
     return {};
   }
 
@@ -19244,6 +19325,8 @@ class Gen {
         if (n.flags.empty())
           if (BindingPtr b = lookup(n.text)) {
             l = b->lenders;
+            if (b->selfLoan)
+              addLenders(l, {b->selfLoan});
             w = writableValue(*b);
           }
         break;
@@ -19711,7 +19794,11 @@ class Gen {
     while (!work.empty()) {
       BindingPtr x = work.back();
       work.pop_back();
-      if (!x || !seen.insert(x.get()).second || x->region || x->arena)
+      // A read-only parameter lends its own slices only for what an
+      // `inout` parameter may keep (#1456); writes through them are
+      // checked as before.
+      if (!x || !seen.insert(x.get()).second || x->region || x->arena ||
+          x->selfLent)
         continue;
       if (x->isParam && !writableValue(*x)) {
         fail(at, "'" + b->name + "' is lent from '" + x->name + "', which " +
@@ -25741,6 +25828,10 @@ class Gen {
   // takes apart, and the map and key of its insert: `e`, its element 0,
   // is k's spot, which `e <- y` writes through (ADR 0112, section 8).
   std::map<std::string, std::pair<const Node *, const Node *>> tupleSpots_;
+  // The key node of each `insert_by m w y ?` that made a spot, mapped to
+  // the module prefix (with its dot) whose `read_by` and `put_at_by` read
+  // and write through that spot.
+  std::map<const Node *, std::string> spotsBy_;
   unsigned refCount_ = 0;               // the hidden refs `m.[k] <- v` binds
   std::vector<Value> threadedResults_;  // the last call's threaded values
   // The callee's cost bound being generated at a call (boundAt). Only an

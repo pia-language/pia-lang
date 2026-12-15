@@ -155,6 +155,8 @@ lit_tests(
         "Inputs/view_box_run.pia",
         "Inputs/view_box_spill_run.pia",
         "Inputs/view_box_lent_run.pia",
+        "Inputs/view_box_array_run.pia",
+        "Inputs/view_box_literate.pia.md",
         "Inputs/shelf_rows.pia",
         "Inputs/hot_bag.pia",
         "Inputs/time_errors.pia",
@@ -421,6 +423,23 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :view_box_lent_run)"],
     data = [":view_box_lent_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_array_run.pia, a `view e` box over a container that
+# holds a fixed-size array by loan (#1453).
+pia_binary(
+    name = "view_box_array_run",
+    src = "Inputs/view_box_array_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:range"],
+)
+
+sh_test(
+    name = "view_box_array_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_array_run)"],
+    data = [":view_box_array_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

@@ -5,5 +5,7 @@ load("//tests/lit:lit.bzl", "lit_tests")
 lit_tests(
     name = "lint_tests",
     srcs = glob(["*.pia"]),
+    # box_dispatch_imported.pia counts a view box with Pia.Range's generic.
+    data = ["//lib/Pia:Range.pia"],
     tools = ["//tools/piac"],
 )
