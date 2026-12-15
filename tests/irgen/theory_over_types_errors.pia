@@ -1,14 +1,16 @@
 (* A theory's parameters are types (#1404), and a theory over types
-   modelled in Lean takes at most one `Eq` parameter (#1405).
+   modelled in Lean takes at most one `Pia.Core.Order.Eq` or
+   `Pia.Core.Order.Ord` parameter: a local concept of that name may state
+   fewer laws than the model assumes (#1405, #1445).
 // RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
 // RUN: printf 'let theory Bad = let (n : u8) => sig\n  let sort s\nend\n' > %t.pia
 // RUN: not piac --emit=mlir --no-lint %t.pia 2>&1 | FileCheck --check-prefix=PARAM %s
 *)
-let meta Ord (t : type) : concept = sig
-  let less : (a : t) -> (b : t) -> bool
+let meta Eq (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
 end
 
-let theory Pair = let (t : type where Ord t) => sig
+let theory Pair = let (t : type where Eq t) => sig
   let sort p
   let spec fst : (x : p) -> t
 end
@@ -16,6 +18,6 @@ end
 let model lean_pair : Pair = by lean Pairs.pair
 
 (*
-// CHECK: theory_over_types_errors.pia:11:39: error: a theory over types modelled in Lean takes at most one 'Eq' parameter and no other concept yet (#1405)
+// CHECK: theory_over_types_errors.pia:13:39: error: a theory over types modelled in Lean takes at most one 'Pia.Core.Order.Eq' or 'Pia.Core.Order.Ord' parameter and no other concept yet (#1405)
 // PARAM: :1:23: error: a theory's parameters are types, as in '(k : type)'
 *)

@@ -669,8 +669,9 @@ private:
       return std::string("Int");
     };
     // A theory over types (#1404) is a structure over its parameters, and
-    // over `same` for a parameter that is `Eq`: the model gives a value for
-    // every type, and every equivalence `same` on it.
+    // over `same` for a parameter that is `Eq`, and `less` too for one that
+    // is `Ord`: the model gives a value for every type, and every
+    // equivalence `same` and strict weak order `less` on it.
     std::string binders, args, laws, inhabited;
     if (!theory.kids.empty() && theory.kids[0]->kind == N::Params)
       for (const NodePtr &p : theory.kids[0]->kids) {
@@ -688,30 +689,59 @@ private:
         if (annot.kids.size() < 3 || annot.kids[2]->kind == N::None)
           continue;
         const Node &c = *annot.kids[2];
-        // Pia.Core.Order's Eq states exactly these three laws.
-        if (c.kind != N::Apply || c.kids.size() != 2 ||
-            (c.kids[0]->text != "Eq" &&
-             c.kids[0]->text != "Pia.Core.Order.Eq") ||
+        // Pia.Core.Order's Eq and Ord state exactly these laws, so a model
+        // is proved for every relation that meets them. Another concept of
+        // the same name may state fewer, and the model must not assume
+        // what its instances need not meet (#1445).
+        std::string concept =
+            c.kind == N::Apply && c.kids.size() == 2 ? c.kids[0]->text : "";
+        if ((concept != "Pia.Core.Order.Eq" &&
+             concept != "Pia.Core.Order.Ord") ||
             fields_.count("same")) {
           fail(c.loc, "a theory over types modelled in Lean takes at most "
-                      "one 'Eq' parameter and no other concept yet (#1405)");
+                      "one 'Pia.Core.Order.Eq' or 'Pia.Core.Order.Ord' "
+                      "parameter and no other concept yet (#1405)");
           continue;
         }
-        binders += " (same : ";
-        binders += t;
-        binders += " → ";
-        binders += t;
-        binders += " → Bool)";
-        args += " same";
-        fields_["same"] = "same";
-        for (const char *law :
-             {"(∀ a : T, same a a = true) →\n    ",
-              "(∀ a b : T, same a b = true → same b a = true) →\n    ",
-              "(∀ a b c : T, same a b = true → same b c = true → same a c = "
-              "true) →\n    "}) {
+        concept = concept.substr(std::string("Pia.Core.Order.").size());
+        std::vector<const char *> rels = {"same"};
+        std::vector<const char *> lawText = {
+            "(∀ a : T, same a a = true)",
+            "(∀ a b : T, same a b = true → same b a = true)",
+            "(∀ a b c : T, same a b = true → same b c = true → same a c = "
+            "true)"};
+        if (concept == "Ord") {
+          rels.push_back("less");
+          lawText.insert(
+              lawText.end(),
+              {"(∀ a b : T, less a b = true → less b a = false)",
+               "(∀ a : T, less a a = false)",
+               "(∀ a b c : T, less a b = true → less b c = true → less a c "
+               "= true)",
+               "(∀ a b c : T, less a b = false → less b a = false → "
+               "less b c = false → less c b = false → less a c = false ∧ "
+               "less c a = false)",
+               "(∀ a b : T, less a b = true → same a b = false)"});
+        }
+        for (const char *r : rels) {
+          binders += " (";
+          binders += r;
+          binders += " : ";
+          binders += t;
+          binders += " → ";
+          binders += t;
+          binders += " → Bool)";
+          args += " ";
+          args += r;
+          fields_[r] = r;
+        }
+        for (const char *law : lawText) {
           std::string l = law;
-          l.replace(l.find('T'), 1, t);
+          for (size_t at = l.find('T'); at != std::string::npos;
+               at = l.find('T', at + t.size()))
+            l.replace(at, 1, t);
           laws += l;
+          laws += " →\n    ";
         }
       }
     std::string out = "/-- The Pia theory `" + theory.text +
