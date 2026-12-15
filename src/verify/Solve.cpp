@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <cstdlib>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -958,6 +959,17 @@ std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
 
 void solveInContext(const Goal &job, const Options &options, Verdict &out,
                     Stats &js) {
+  // A contract's `forall i in r, forall j in s, ...` is a quantifier inside
+  // another's guard, `forall i. i in r => forall j. ...`, whose outer
+  // quantifier has no term to match on: Z3 left it to model-based
+  // instantiation, which proved such a goal or ran to the timeout by luck
+  // of the model, such as a loop invariant that a frame lemma restates
+  // with one argument fewer (#1487). Pulled out into one quantifier over
+  // both, it is matched on its body's terms like any other.
+  static std::once_flag pulled;
+  std::call_once(pulled, [] {
+    z3::set_param("smt.pull_nested_quantifiers", true);
+  });
   if (!job.encoded) {
     out.proved = false;
     out.method = "the goal could not be encoded";
