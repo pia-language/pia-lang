@@ -8,11 +8,19 @@
    `v |> zip w` builds one where it is written, and a walk or count,
    every or any of a pipeline that zips goes through View's functions,
    since two cursors step together; stages before and after the zip
-   work as on any view.
+   work as on any view, `first` gives its first pair, and `fold`
+   combines its entries with their Monoid. An
+   `enumerate_view` holds the position of its next entry, so it is a View
+   too, zipped or counted through the laws.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Exec.pia
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Range.Laws
+import Pia.Core.Option.Optional
+import Pia.Exec.Fork
 
 let bag = type { xs : [u8; 8]; n : int{0..8} }
 let spec ok (b : bag) : bool = true
@@ -81,13 +89,50 @@ let walked (a : bag) (b : bag) : unit
     assert u = u
   done
 
+
+let first_pair (a : bag) (b : bag) : bool
+  requires a.n = 8 && b.n = 4
+= match a.[0 .. 8] |> zip b.[2 .. 4] |> first with
+  | Some p -> (let (u, w) = p in assert u = a.xs.[0] && w = b.xs.[2]; true)
+  | None -> false
+
+let numbered (a : bag) (b : bag) : usize
+  requires a.n = 8 && b.n = 4
+  ensures result = 4
+= a.[0 .. 8] |> enumerate |> zip b.[0 .. 4] |> count
+
+let counted (a : bag) : usize
+  requires a.n = 8
+  ensures result = 8
+= let v = a.[0 .. 8] |> enumerate in
+  Pia.Range.count_view v
+
+
+(* A sum that saturates, a Monoid to fold a zip's products with. *)
+let total = type u32
+
+let combine (a : total) (b : total) : total
+  ensures u32 result = (if u32 a > max u32 - u32 b then max u32 else u32 a + u32 b)
+= total (u32 a +| u32 b)
+
+let empty : total = total 0
+
+let product (p : (u8, u8)) : total = let (u, w) = p in let y : u32 = u in let z : u32 = w in total (y * z)
+
+let dot (a : bag) (b : bag) : total
+  requires a.n = 8 && b.n = 4
+= let t : total = a.[0 .. 8] |> zip b.[0 .. 4] |> map (let (p : (u8, u8)) => product p) |> fold in
+  t
 (*
 // CHECK-NOT: failed
-// CHECK-DAG: range_zip.pia:38:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:51:6: proved: the assertion holds
-// CHECK-DAG: range_zip.pia:57:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:68:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:75:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:81:5: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:46:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:59:6: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:65:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:76:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:83:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:89:5: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:96:34: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:101:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:106:3: proved: the postcondition holds
 // CHECK: proved, 0 failed, 0 skipped
 *)

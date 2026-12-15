@@ -1,0 +1,31 @@
+(* Pia.Theory.Sorted through its interface (#1405): the keys in order are
+   ranks, so the first key, a successor or a range is a read of `nth`. A
+   lemma over any ordered key type proves once from the axioms alone, and
+   one at u32 keys proves from the same axioms with Ord's laws for u32.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Theory/Sorted.pia
+// RUN: piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Theory.Sorted.Theory
+
+(* A key put lands at its rank, keeping the stored key of an equivalent one.
+// CHECK: theory_sorted_use.pia:[[@LINE+4]]:3: proved: the postcondition holds [generic]
+*)
+let lemma at_rank (k : type where Pia.Core.Order.Ord k) (v : type)
+    (m : Pia.Theory.Sorted.Sorted.map k v) (x : k) (y : v) : unit
+  ensures Pia.Theory.Sorted.Sorted.nth (Pia.Theory.Sorted.Sorted.put m x y) (Pia.Theory.Sorted.Sorted.below m x) = (if Pia.Theory.Sorted.Sorted.has m x then Pia.Theory.Sorted.Sorted.key m x else x)
+= ()
+
+(* At u32 keys: after putting 5 then 2, the first key is 2 and the next is 5.
+// CHECK: theory_sorted_use.pia:[[@LINE+4]]:3: proved: the postcondition holds [smt]
+// CHECK: theory_sorted_use.pia:[[@LINE+4]]:3: proved: the postcondition holds [smt]
+*)
+let lemma two_in_order (m : Pia.Theory.Sorted.Sorted.map u32 i64) : unit
+  ensures Pia.Theory.Sorted.Sorted.nth (Pia.Theory.Sorted.Sorted.put (Pia.Theory.Sorted.Sorted.put (Pia.Theory.Sorted.Sorted.empty<k = u32, v = i64>) 5 50) 2 20) 0 = 2
+  ensures Pia.Theory.Sorted.Sorted.nth (Pia.Theory.Sorted.Sorted.put (Pia.Theory.Sorted.Sorted.put (Pia.Theory.Sorted.Sorted.empty<k = u32, v = i64>) 5 50) 2 20) 1 = 5
+= ()
+
+(*
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
