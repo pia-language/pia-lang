@@ -10290,8 +10290,12 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
 // all unread, so a recursive function's pass-through is unread as well.
 // A function used other than as a call's callee (a function value, an
 // abstract one, a declaration) keeps every parameter: its SMT function
-// is applied where no call site can drop any.
+// is applied where no call site can drop any. So does one with
+// kWideParams parameters or fewer: dropping two of a node's sixteen saves
+// nothing worth having, while it reorders Z3's search enough to turn
+// goals that proved in seconds into timeouts (Tokenizer, BtreeWalk).
 static void markUnreadParams(mlir::ModuleOp module) {
+  constexpr unsigned kWideParams = 32;
   llvm::DenseSet<Operation *> referenced;
   if (auto uses = mlir::SymbolTable::getSymbolUses(&module.getBodyRegion()))
     for (const mlir::SymbolTable::SymbolUse &u : *uses)
@@ -10302,7 +10306,8 @@ static void markUnreadParams(mlir::ModuleOp module) {
   llvm::DenseMap<Operation *, llvm::BitVector> unread;
   llvm::SmallVector<mlir::func::FuncOp> fns;
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
-    if (f.isExternal() || f.getBody().empty() || f.getNumArguments() == 0 ||
+    if (f.isExternal() || f.getBody().empty() ||
+        f.getNumArguments() <= kWideParams ||
         referenced.contains(f.getOperation()))
       continue;
     unread[f.getOperation()] = llvm::BitVector(f.getNumArguments(), true);

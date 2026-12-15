@@ -1,31 +1,40 @@
 (* A spec function's SMT function takes only the parameters its value
    reads (#1487). Records are scalarized before encoding, so a spec over a
    record took every field of it, a B+ tree map's hundreds, where `holds`
-   reads three arrays. `first` reads only `a`: its precondition reads `b`,
-   but a precondition is a goal at each call, not part of the value.
-   `through` passes its record on to `first` alone, so it reads only `a`
-   too. `both` reads two fields.
+   reads three arrays. Only a function of more than 32 parameters is
+   pruned: on a narrow one the saving is nothing and the change of search
+   order cost proofs. `first` reads only `a` of the wide record: its
+   precondition reads `b`, but a precondition is a goal at each call, not
+   part of the value. `through` passes its record on to `first` alone, so
+   it reads only `a` too. `both` reads two fields. `narrow` keeps all
+   three of trio's.
 // RUN: piac --verify --no-lint --dump-smt %s 2>&1 | FileCheck %s
 // CHECK-DAG: (declare-fun spec.first ((_ BitVec {{[0-9]+}})) (_ BitVec {{[0-9]+}}))
 // CHECK-DAG: (declare-fun spec.through ((_ BitVec {{[0-9]+}})) (_ BitVec {{[0-9]+}}))
 // CHECK-DAG: (declare-fun spec.both ((_ BitVec {{[0-9]+}}) (_ BitVec {{[0-9]+}})) (_ BitVec {{[0-9]+}}))
-// CHECK: 8 proved, 0 failed, 0 skipped
+// CHECK-DAG: (declare-fun spec.narrow ((_ BitVec {{[0-9]+}}) (_ BitVec {{[0-9]+}}) (_ BitVec {{[0-9]+}})) (_ BitVec {{[0-9]+}}))
+// CHECK: 9 proved, 0 failed, 0 skipped
 *)
+let wide = type { a : u32; b : u32; c : u32; f0 : u32; f1 : u32; f2 : u32; f3 : u32; f4 : u32; f5 : u32; f6 : u32; f7 : u32; f8 : u32; f9 : u32; f10 : u32; f11 : u32; f12 : u32; f13 : u32; f14 : u32; f15 : u32; f16 : u32; f17 : u32; f18 : u32; f19 : u32; f20 : u32; f21 : u32; f22 : u32; f23 : u32; f24 : u32; f25 : u32; f26 : u32; f27 : u32; f28 : u32; f29 : u32 }
 let trio = type { a : u32; b : u32; c : u32 }
 
-let spec first (t : trio) : u32
+let spec first (t : wide) : u32
   requires t.b > 0
 = t.a
 
-let spec through (t : trio) : u32
+let spec through (t : wide) : u32
   requires t.b > 0
 = first t
 
-let spec both (t : trio) : u32
+let spec both (t : wide) : u32
 = t.a +| t.c
 
-let use (t : trio) (u : trio) : unit
-  requires t.b > 0 && u.b > 0 && t.a = u.a && t.c = u.c
+let spec narrow (t : trio) : u32
+= t.a
+
+let use (t : wide) (u : wide) (x : trio) (y : trio) : unit
+  requires t.b > 0 && u.b > 0 && t.a = u.a && t.c = u.c && x.a = y.a
 = assert (first t = first u);
   assert (through t = first u);
-  assert (both t = both u)
+  assert (both t = both u);
+  assert (narrow x = narrow y)
