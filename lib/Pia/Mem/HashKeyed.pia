@@ -25,7 +25,7 @@ import Pia.Mem.Heap.Heaps
 import Pia.Mem.Map.Maps
 import Pia.Math.Cost.Scan
 import Pia.Mem.Keyed.Keys
-import Pia.Mem.HashMap.HashMaps { run_step, run, run_start, tag, apart_held, bucket, chain, fill, fill_kept, flat_hash_map, full, held, kept, kept_moved, live, on, rebuild, slot_of, stored, stored_by, table, tagged, unique, valid }
+import Pia.Mem.HashMap.HashMaps { run_step, run, run_start, tag, apart_held, bucket, chain, fill, fill_kept, freed, flat_hash_map, full, held, kept, kept_moved, live, on, rebuild, slot_of, stored, stored_by, table, tagged, unique, valid }
 
 interface ByKey = sig
   (** Some full slot holds a key that matches w. *)
@@ -49,7 +49,7 @@ interface ByKey = sig
   (** An entry made with a fresh block of g added, g keeping every block g0 had: still kept and apart. *)
   let lemma kept_made : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (ks0 : [k]) -> (vs0 : [v]) -> (tags0 : [u8]) -> (ks : [k]) -> (vs : [v]) -> (tags : [u8]) -> (g0 : ga) -> (g : ga) -> (gi : u32) -> (x : k) -> (y : v) -> unit
   (** fill_kept, for a key made in g: it holds nothing or a block g0 did not have live. *)
-  let fill_made : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [v]) -> (tags : borrowed inout mutable [u8]) -> (m : usize) -> (p : usize) -> (x : k) -> (y : v) -> (g : borrowed ga) -> (spec g0 : ga) -> (gi : u32) -> unit
+  let fill_made : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [v]) -> (tags : borrowed inout mutable [u8]) -> (m : usize) -> (p : usize) -> (x : moved k) -> (y : v) -> (g : borrowed ga) -> (spec g0 : ga) -> (gi : u32) -> unit
   (** Makes a key from w in the map's byte allocator and places it with value y at the empty slot q where w's search ended. *)
   let place_made : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r && Pia.Mem.Keyed.Make ga k b r) -> (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> (y : v) -> (q : usize) -> result unit Pia.Mem.Alloc.oom
   (** The empty slot where w's key goes, the map grown once, to twice its buckets, at three quarters' load. *)
@@ -197,9 +197,9 @@ let lemma kept_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Rele
 (* fill_kept, for a key made from a borrowed form: x holds nothing or a
    block of g that g0, the allocator before the key was made, did not
    have live, and g has every block g0 had. *)
-let fill_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [v]) (tags : borrowed inout mutable [u8]) (m : usize) (p : usize) (x : k) (y : v) (g : borrowed ga) (spec g0 : ga) (gi : u32) : unit
+let fill_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [v]) (tags : borrowed inout mutable [u8]) (m : usize) (p : usize) (x : moved k) (y : v) (g : borrowed ga) (spec g0 : ga) (gi : u32) : unit
   requires table ks tags m && unique ks tags && len vs = len ks && len tags = len ks
-  requires p < len ks && tags.[p] = 0
+  requires p < len ks && tags.[p] = 0 && freed ks tags
   requires forall (j in 0 .. len ks). on (bucket (hash x) m) p j ==> tags.[j] <> 0
   requires forall (j in 0 .. len ks). tags.[j] = 0 || same ks.[j] x = false
   requires kept<k, v> ks vs tags g0 gi && apart_held<k, v> ks vs tags && holding y = false
@@ -207,7 +207,7 @@ let fill_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k 
   requires forall (d : u32). Pia.Mem.Blocks.Blocks.live (blocks g0) d ==> Pia.Mem.Blocks.Blocks.live (blocks g) d
   requires holding x ==> holder x = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at x) && Pia.Mem.Blocks.Blocks.live (blocks g0) (held_at x) = false
   ensures len ks = old (len ks) && len vs = old (len vs) && len tags = old (len tags)
-  ensures table ks tags m && unique ks tags
+  ensures table ks tags m && unique ks tags && freed ks tags
   ensures ks.[p] = x && vs.[p] = y && tags.[p] <> 0
   ensures forall (z : k). stored ks tags z = (stored (old ks) (old tags) z || same x z)
   ensures full tags (len tags) = full (old tags) (len tags) + 1
@@ -216,7 +216,7 @@ let fill_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k 
   let t0 : u64 = (h >> 57) + 128 in
   let tg : u8 = t0 in
   fill ks vs tags m p x y tg;
-  kept_made<k, v> (old ks) (old vs) (old tags) ks vs tags g0 g gi x y
+  kept_made<k, v> (old ks) (old vs) (old tags) ks vs tags g0 g gi ks.[p] y
 
 (* Makes a key from w in the map's byte allocator and places it, with
    value y, at the empty slot q that w's search ended at, under three

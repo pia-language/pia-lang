@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs or updates the prebuilt pia, piac and pia-lsp from the moving
+# Installs or updates the prebuilt pia, piac, pia-lsp and pia-cert from the moving
 # `latest` GitHub prerelease that CI publishes from main (.github/workflows/ci.yml,
 # job publish-latest), so nobody has to build LLVM, MLIR and Z3 to use them.
 #
@@ -82,7 +82,7 @@ mkdir "$tmp/x"
 tar -xzf "$tmp/$asset" -C "$tmp/x"
 
 installed=""
-for b in pia piac pia-lsp; do
+for b in pia piac pia-lsp pia-cert; do
   [ -f "$tmp/x/$b" ] || continue
   chmod 755 "$tmp/x/$b"
   rm -f "$prefix/$b"

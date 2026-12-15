@@ -1,0 +1,49 @@
+(* A recursive function that returns a variant becomes a loop (#1082).
+   `walk` passes on step's failure as its own and calls itself on
+   success. LLVM's inliner and InstCombine take the self call's result
+   apart into fields and merge them with the other arms' fields in a
+   shared return block, so the call's result is no longer what is
+   returned and TailCallElim leaves the call. ReturnIntoSelfCallsPass
+   (src/codegen/TailReturns.cpp) copies that block into the call's block,
+   where the rebuild folds back into the call's result, and TailCallElim
+   then makes it a branch to the top.
+// RUN: piac --emit=llvm --target=x86_64-unknown-linux-gnu %s | FileCheck %s
+*)
+
+module SelfTailCalls : Walks
+
+interface Walks @abi(c) = sig
+  let chase : (next : [u32]) -> (at : u32) -> (fuel : u32) -> u64
+    requires forall (i in 0 .. len next). next.[i] < len next
+    requires at < len next
+end
+
+let outcome = type | Found of u32 | Lost of u8
+
+let step (next : [u32]) (at : u32) : outcome
+  requires forall (i in 0 .. len next). next.[i] < len next
+  requires at < len next
+  ensures (match result with | Found n -> n < len next | Lost _ -> true)
+= let n = next.[at] in
+  if n = 0 then Lost 3 else Found n
+
+(* CHECK-LABEL: define internal fastcc { i8, i32, i8 } @walk(
+   CHECK: tailrecurse:
+   CHECK-NOT: call {{.*}}@walk(
+   CHECK: ret { i8, i32, i8 }
+   CHECK-NEXT: }
+*)
+let rec walk (next : [u32]) (at : u32) (fuel : u32) : outcome
+  requires forall (i in 0 .. len next). next.[i] < len next
+  requires at < len next
+  decreases fuel
+= if fuel = 0 then Found at
+  else (
+    match step next at with
+    | Lost e -> Lost e
+    | Found n -> walk next n (fuel - 1))
+
+let chase (next : [u32]) (at : u32) (fuel : u32) : u64
+= match walk next at fuel with
+  | Found n -> n
+  | Lost e -> (let w : u64 = e in 4294967296 + w)

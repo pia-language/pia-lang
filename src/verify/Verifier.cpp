@@ -10062,6 +10062,10 @@ void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
 // one only when it returns (ADR 0043, "Termination").
 static bool returns(mlir::ModuleOp module, mlir::func::FuncOp f, int depth = 4) {
   if (!f) return false;
+  // A function imported from another module's interface returns: its
+  // module proved it does, as every caller of it here assumes (#1141).
+  if (f->hasAttr(PiaDialect::getImportAttrName()) && !f->hasAttr("pia.extern"))
+    return true;
   if (f.isExternal())
     return f->hasAttr(PiaDialect::getSpecAttrName()) ||
            f->hasAttr(PiaDialect::getAbstractAttrName());
@@ -10402,8 +10406,7 @@ std::optional<solve::Manifest> trustedManifest(const std::string &name,
                                                const Options &options,
                                                const solve::Options &solving) {
   if (options.manifestsDir.empty() || options.proofsDir.empty() ||
-      options.trustedKeys.empty() || options.compilerHash.empty() ||
-      options.checkVacuity || options.narrowTrust)
+      options.trustedKeys.empty() || options.compilerHash.empty())
     return std::nullopt;
   llvm::SmallString<256> path(options.manifestsDir);
   llvm::sys::path::append(path, name + ".manifest");
@@ -10782,8 +10785,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       auto f = module.lookupSymbol<mlir::func::FuncOp>(o.function);
       if (!f)
         continue;
+      // With --emit=goals nothing is solved here: a goal written to a goal
+      // file counts as held, so the goal files are those an object build
+      // solves, not every instance's too. If the proof fails after all,
+      // piac --proofs encodes and solves the instances itself.
+      bool encoded = !options.goalsDir.empty() && o.status == Status::Skipped &&
+                     !o.goalFile.empty();
       if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
-        if (o.status != Status::Proved)
+        if (o.status != Status::Proved && !encoded)
           held[g.getValue().str()] = false;
     }
     // A proof that --verify-only left goals of is not held, but it did not
@@ -11088,6 +11097,10 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         }
         if (fn->hasAttr(PiaDialect::getSpecAttrName()))
           specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
+        // The vacuity check and trust narrowing build the queries they
+        // ask themselves, for the few goals that rest on a trusted item.
+        if (options.checkVacuity || options.narrowTrust)
+          proofs.push_back({outcomes.size(), fn, i, width, nullptr});
       } else {
         // The goal's queries are encoded later, with the other goals',
         // on --jobs threads (encodePending). Only what needs this walk's
@@ -11155,7 +11168,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           sign::seal(solve::kManifestKind, text, *options.manifestKey);
       text = sealed ? std::move(*sealed) : std::string();
     }
-    llvm::SmallString<256> path(options.goalsDir);
+    // Beside the goal files, or in `manifestsDir`, so that a directory of
+    // goal files, which a solving action is keyed by, is the same when only
+    // the compiler changed (ADR 0115).
+    llvm::SmallString<256> path(
+        options.manifestsDir.empty() ? options.goalsDir : options.manifestsDir);
     llvm::sys::path::append(path, manifestName + ".manifest");
     if (text.empty() || !writeAtomically(std::string(path), text))
       llvm::errs() << "piac: the manifest " << path
@@ -11191,10 +11208,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       outcomes[i].hint = h.getValue().str();
   }
   if (options.checkVacuity) checkVacuity(module, proofs, outcomes, opOf, options, st);
-  probeArms(module, probes, options, st);
+  // `--emit=goals` writes goals, not code: the build that compiles the
+  // module asks the probes (ADR 0115).
+  if (options.goalsDir.empty())
+    probeArms(module, probes, options, st);
   module->removeAttr(kProbeArms);
   // The same builds ask which accesses never meet (#807).
-  if (options.probeArms)
+  if (options.probeArms && options.goalsDir.empty())
     probeAccesses(module, options, st);
   // Per op: whether every goal it raises holds, and how.
   // The strongest engine an op's goals needed: intervals, then Presburger,
