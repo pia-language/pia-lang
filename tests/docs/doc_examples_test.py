@@ -18,13 +18,21 @@ proved. Comments just before a block change that:
                                  not checked with piac --verify
     <!-- flags: --iface-path=. --> more arguments for its piac --verify,
                                  such as where its imports are
+    <!-- continues: page -->     the example is the literate page's ```pia
+                                 blocks so far followed by this block, so
+                                 it can use their imports and definitions
+                                 without repeating them
 
 A ```console block whose first line is `$ piac ...` runs that command in the
 directory holding the examples written so far, where `lib` is the
 standard library when the test's data has it, and its output (stdout and
-stderr) must match the rest of the block. A line `...` in the expected
-output matches any number of lines. A ```console block whose first line is
-`$ pia ...` runs `pia` the same way, and `< file` on that line feeds the
+stderr) must match the lines after it. A later `$ piac ...` line in the
+block is another command, run the same way and matched against the lines
+after it. A line `...` in the expected output matches any number of lines,
+and `{{regex}}` inside an expected line matches what that Python regular
+expression matches, as in FileCheck: `z = {{[0-9]+}}` matches a
+counterexample's witness, which may differ from run to run. A ```console
+block whose first line is `$ pia ...` runs `pia` the same way, and `< file` on that line feeds the
 file to its standard input. The page itself is in that directory too, so a
 literate page (`*.pia.md`) can show `$ piac --verify page.pia.md` proving
 its own ```pia blocks.
@@ -59,7 +67,8 @@ def with_limits(args):
 
 
 FENCE = re.compile(r"^(\s*)```(\w*)\s*$")
-DIRECTIVE = re.compile(r"^<!--\s*(example|expect|untested|source|repl|flags)\s*:\s*(.*?)\s*-->$")
+DIRECTIVE = re.compile(r"^<!--\s*(example|expect|untested|source|repl|flags|continues)\s*:\s*(.*?)\s*-->$")
+PATTERN = re.compile(r"\{\{(.*?)\}\}")
 
 
 def blocks(path):
@@ -90,13 +99,53 @@ def blocks(path):
         i += 1
 
 
+def line_matches(expected, actual):
+    """Matches one line, where `{{regex}}` in `expected` matches that regex."""
+    if "{{" not in expected:
+        return expected == actual
+    parts = PATTERN.split(expected)
+    # split puts the literal text at even indices and the regexes at odd.
+    pattern = "".join(p if k % 2 else re.escape(p) for k, p in enumerate(parts))
+    return re.fullmatch(pattern, actual) is not None
+
+
 def matches(expected, actual):
     """Matches lines, where an expected `...` matches any run of lines."""
     if not expected:
         return not actual
     if expected[0] == "...":
         return any(matches(expected[1:], actual[k:]) for k in range(len(actual) + 1))
-    return bool(actual) and expected[0] == actual[0] and matches(expected[1:], actual[1:])
+    return (bool(actual) and line_matches(expected[0], actual[0]) and
+            matches(expected[1:], actual[1:]))
+
+
+def is_command(line, pia):
+    """Whether a console line is a command this test runs."""
+    return line.startswith("$ piac") or bool(pia and line.startswith("$ pia "))
+
+
+def check_command(piac, pia, tmp, command, body):
+    """Runs a console block's `$ piac ...` or `$ pia ...` command in tmp and
+    says how its output differs from body, or None when it matches."""
+    argv = shlex.split(command[2:])
+    stdin = None
+    if "<" in argv:
+        k = argv.index("<")
+        stdin = open(os.path.join(tmp, argv[k + 1]), encoding="utf-8")
+        argv = argv[:k] + argv[k + 2:]
+    tool = piac if argv[0] == "piac" else pia
+    args = with_limits(argv[1:]) if tool == piac else argv[1:]
+    run = subprocess.run([tool] + args, cwd=tmp, stdin=stdin,
+                         capture_output=True, text=True)
+    if stdin:
+        stdin.close()
+    actual = [l.rstrip() for l in (run.stdout + run.stderr).splitlines()]
+    expected = [l.rstrip() for l in body]
+    if matches(expected, actual):
+        return None
+    return (f"output of `{command[2:]}` differs\n"
+            "--- expected\n" + "\n".join(expected) +
+            "\n--- actual\n" + "\n".join(actual))
 
 
 def main():
@@ -117,9 +166,13 @@ def main():
             if os.path.isdir("lib"):
                 os.symlink(os.path.abspath("lib"), os.path.join(tmp, "lib"))
             count = 0
+            # The literate page's program so far, for `continues`.
+            program = []
             for line, info, directives, body in blocks(doc):
                 where = f"{doc}:{line}"
-                if info == "ocaml":
+                if info == "pia":
+                    program += body
+                elif info == "ocaml":
                     if "untested" in directives:
                         continue
                     if "repl" in directives:
@@ -135,8 +188,9 @@ def main():
                             failures.append(
                                 f"{where}: the block differs from {directives['source']}")
                     name = directives.get("example", f"example{count}.pia")
+                    text = program + body if "continues" in directives else body
                     with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
-                        f.write("\n".join(body) + "\n")
+                        f.write("\n".join(text) + "\n")
                     want = 1 if directives.get("expect") == "fail" else 0
                     flags = shlex.split(directives.get("flags", ""))
                     run = subprocess.run([piac] + with_limits(flags + ["--verify", name]), cwd=tmp,
@@ -146,29 +200,15 @@ def main():
                         failures.append(
                             f"{where}: piac --verify {name} exited {run.returncode}, "
                             f"expected {want}\n{run.stdout}{run.stderr}")
-                elif info == "console" and body and (
-                        body[0].startswith("$ piac") or
-                        (pia and body[0].startswith("$ pia "))):
-                    argv = shlex.split(body[0][2:])
-                    stdin = None
-                    if "<" in argv:
-                        k = argv.index("<")
-                        stdin = open(os.path.join(tmp, argv[k + 1]), encoding="utf-8")
-                        argv = argv[:k] + argv[k + 2:]
-                    tool = piac if argv[0] == "piac" else pia
-                    args = with_limits(argv[1:]) if tool == piac else argv[1:]
-                    run = subprocess.run([tool] + args, cwd=tmp, stdin=stdin,
-                                         capture_output=True, text=True)
-                    if stdin:
-                        stdin.close()
-                    checked += 1
-                    actual = [l.rstrip() for l in (run.stdout + run.stderr).splitlines()]
-                    expected = [l.rstrip() for l in body[1:]]
-                    if not matches(expected, actual):
-                        failures.append(
-                            f"{where}: output of `{body[0][2:]}` differs\n"
-                            "--- expected\n" + "\n".join(expected) +
-                            "\n--- actual\n" + "\n".join(actual))
+                elif info == "console" and body and is_command(body[0], pia):
+                    # Each command line starts a command, whose output is
+                    # the lines up to the next.
+                    starts = [k for k, l in enumerate(body) if is_command(l, pia)]
+                    for k, end in zip(starts, starts[1:] + [len(body)]):
+                        checked += 1
+                        failure = check_command(piac, pia, tmp, body[k], body[k + 1:end])
+                        if failure:
+                            failures.append(f"{doc}:{line + k}: {failure}")
     for failure in failures:
         print(failure + "\n", file=sys.stderr)
     print(f"{checked} checks, {len(failures)} failed")
