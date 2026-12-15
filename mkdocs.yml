@@ -269,3 +269,4 @@ nav:
       - adr/0130-cast-views-read-typed-faces-of-their-bytes.md
       - adr/0131-type-aliases-with-parameters.md
       - adr/0132-types-share-spans-through-one-span-pool.md
+      - adr/0133-ropes-of-page-sized-leaves.md
