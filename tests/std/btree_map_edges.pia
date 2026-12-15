@@ -85,8 +85,8 @@ import Pia.Exec.Fork
 (* Three inserts: every key is there and a missing one is not; false
    when memory ran out. *)
 let puts (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeMap.valid m
-  ensures Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
+  ensures Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
   ensures result ==> Pia.Mem.BtreeMap.holds m 20
 = let a = Pia.Mem.BtreeMap.insert m 20 2 in
   let b = Pia.Mem.BtreeMap.insert m 10 1 in
@@ -100,8 +100,8 @@ let puts (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.
 (* A second insert of a key keeps it; assign sets its value, which get
    finds. *)
 let keeps (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeMap.valid m
-  ensures Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
+  ensures Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
 = let d = Pia.Mem.BtreeMap.insert m 20 9 in
   let e = Pia.Mem.BtreeMap.assign m 20 7 in
   let kept = (match d with | Ok (_, d1) -> d1 = false | Err _ -> false)
@@ -114,7 +114,7 @@ let keeps (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia
 (* insert gives the key's spot, new or found, and `e <- y` writes there
    with no second search; get then finds the new value. *)
 let spots (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : result bool Pia.Mem.Alloc.oom
-  requires Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
   ensures Pia.Mem.BtreeMap.valid m
 = let e, inserted = Pia.Mem.BtreeMap.insert m 40 4 ? in
   e <- 5;
@@ -304,7 +304,7 @@ let merged (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pi
 
 (* An erased key is gone, and erasing it again finds nothing. *)
 let drops (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
   ensures Pia.Mem.BtreeMap.valid m
 = let g = Pia.Mem.BtreeMap.erase m 20 in
   let gone = Pia.Mem.BtreeMap.contains m 20 = false in
