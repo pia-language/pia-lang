@@ -123,15 +123,15 @@ let boxed (a : bag) (b : bag) : result usize Pia.Mem.Alloc.oom
 
 (*
 // CHECK-NOT: failed
-// CHECK-DAG: range_zip.pia:45:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:58:6: proved: the assertion holds
-// CHECK-DAG: range_zip.pia:64:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:75:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:82:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:88:5: proved: the assertion holds
-// CHECK-DAG: range_zip.pia:95:34: proved: the assertion holds
-// CHECK-DAG: range_zip.pia:100:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:105:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:46:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:59:6: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:65:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:76:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:83:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:89:5: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:96:34: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:101:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:106:3: proved: the postcondition holds
 // CHECK-DAG: range_zip.pia:119:3: proved: the postcondition holds
 // CHECK: proved, 0 failed, 0 skipped
 *)
