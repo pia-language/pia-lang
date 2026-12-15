@@ -1,0 +1,35 @@
+(* A read-only slice parameter stored in an `inout` record lends that
+   record its caller's buffer, so the function must say so (#1456):
+   otherwise a slice of a caller's local array would outlive its frame.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let holder = type { k : [u8]; used : usize }
+
+(* CHECK: param_store_lent_errors.pia:[[@LINE+3]]:3: error: 'keep' stores a value borrowed from 'w' in 'm'; say so in its parameter, as in '(m : borrowed(w) inout mutable holder)'
+*)
+let keep (m : inout mutable holder) (w : [u8]) : unit =
+  m.k <- w
+
+(* CHECK: param_store_lent_errors.pia:[[@LINE+3]]:3: error: 'keep_record' stores a value borrowed from 'w' in 'm'; say so in its parameter, as in '(m : borrowed(w) inout mutable holder)'
+*)
+let keep_record (m : inout mutable holder) (w : [u8]) : unit =
+  m <- { k = w; used = 0 }
+
+(* With the loan said, the caller cannot lend its own frame's buffer.
+   CHECK: param_store_lent_errors.pia:[[@LINE+6]]:3: error: 'leak' stores in 'h' a value borrowed from 'buf', which ends with 'leak'; 'h' outlives it
+*)
+let keep_said (m : borrowed(w) inout mutable holder) (w : [u8]) : unit =
+  m.k <- w
+
+let leak (h : inout mutable holder) : unit =
+  let buf : mutable [u8; 16] = zeros in
+  keep_said h buf.[0 .. 2]
+
+(* A region's record may hold only loans from its region, which a
+   read-only parameter's slice is not in.
+   CHECK: param_store_lent_errors.pia:[[@LINE+4]]:3: error: 'keep_region' stores in 'r' a value borrowed from 'w', which may end before 'r' does; 'r' may hold only loans from its region 'g'
+*)
+let slot (g : region) = type { s : borrowed(g) [u8] }
+let keep_region (g : region) (r : inout mutable slot g) (w : [u8]) : unit =
+  r.s <- w
