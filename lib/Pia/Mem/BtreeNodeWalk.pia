@@ -149,6 +149,23 @@ interface BtreeNodeWalks = sig
     ensures result.0 < 4294967296 ==> (forall (t in 0 .. 4294967296). p.lf.llive.v.[t / 8] && t % 8 < p.lf.cnt.v.[t / 8] && less p.lf.keys.v.[c] p.lf.keys.v.[t] ==> less p.lf.keys.v.[t] p.lf.keys.v.[result.0] = false)
     ensures result.0 = 4294967296 ==> (forall (t in 0 .. 4294967296). p.lf.llive.v.[t / 8] && t % 8 < p.lf.cnt.v.[t / 8] ==> less p.lf.keys.v.[c] p.lf.keys.v.[t] = false)
     ensures result.0 < 4294967296 ==> hint_ok p result.1 (result.0 / 8)
+  (** The end of slot c's leaf: the slot just past its last key. A walk keeps it beside its slot, so a step inside a leaf reads no count. *)
+  let spec leaf_end : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (c : usize) -> usize
+  (** The end of slot c's leaf, read from its count. *)
+  let end_of : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (rt : usize) -> (lf : bool) -> (c : usize) -> usize
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
+    requires c < 4294967296 && p.lf.llive.v.[c / 8] && c % 8 < p.lf.cnt.v.[c / 8]
+    ensures result = leaf_end p c && c < result
+  (** succ_hint for a walk that also keeps e, its leaf's end (leaf_end): inside the leaf it steps to c + 1 reading nothing, and past it takes succ_hint's step and the new leaf's end. *)
+  let succ_end : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (rt : usize) -> (lf : bool) -> (c : usize) -> (h : usize) -> (e : usize) -> (usize, usize, usize)
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
+    requires c < 4294967296 && p.lf.llive.v.[c / 8] && c % 8 < p.lf.cnt.v.[c / 8] && hint_ok p h (c / 8) && e = leaf_end p c
+    ensures result.0 <= 4294967296
+    ensures result.0 < 4294967296 ==> p.lf.llive.v.[result.0 / 8] && result.0 % 8 < p.lf.cnt.v.[result.0 / 8] && less p.lf.keys.v.[c] p.lf.keys.v.[result.0]
+    ensures result.0 < 4294967296 ==> (forall (t in 0 .. 4294967296). p.lf.llive.v.[t / 8] && t % 8 < p.lf.cnt.v.[t / 8] && less p.lf.keys.v.[c] p.lf.keys.v.[t] ==> less p.lf.keys.v.[t] p.lf.keys.v.[result.0] = false)
+    ensures result.0 = 4294967296 ==> (forall (t in 0 .. 4294967296). p.lf.llive.v.[t / 8] && t % 8 < p.lf.cnt.v.[t / 8] ==> less p.lf.keys.v.[c] p.lf.keys.v.[t] = false)
+    ensures result.0 < 4294967296 ==> hint_ok p result.1 (result.0 / 8) && result.2 = leaf_end p result.0 && result.0 < result.2
+    ensures result.0 < 4294967296 || result.2 = 0
   (** The leftmost leaf of the tree at rt: its range is open below. *)
   let leftmost : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (rt : usize) -> (lf : bool) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
@@ -547,6 +564,38 @@ let succ_hint (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
         else walk_hint p km vm um zm bm rt lf y x)) in
   Pia.Mem.BtreeWalk.is_next_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v x res.0;
   res
+
+(* The end of slot c's leaf: the slot just past its last key. A walk keeps it beside its slot, so a step inside a leaf reads no count. *)
+let spec leaf_end (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (c : usize) : usize
+= if c < 4294967296 && c / 8 < len p.lf.cnt.v && p.lf.cnt.v.[c / 8] <= 8 then c / 8 * 8 + p.lf.cnt.v.[c / 8] else 0
+
+(* The end of slot c's leaf, read from its count. *)
+let end_of (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (rt : usize) (lf : bool) (c : usize) : usize
+= let l = c / 8 in
+  Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+  Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
+  Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
+  let n = Pia.Mem.BtreeNodes.ck p.lf.cnt l in
+  assert (n <= 8 && l < len p.lf.cnt.v);
+  l * 8 + n
+
+(* succ_hint for a walk that also keeps e, its leaf's end (leaf_end): inside the leaf it steps to c + 1 reading nothing, and past it takes succ_hint's step and the new leaf's end. *)
+let succ_end (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (rt : usize) (lf : bool) (c : usize) (h : usize) (e : usize) : (usize, usize, usize)
+= if c + 1 < e then (
+    let l = c / 8 in
+    let i = c % 8 in
+    assert (l * 8 + i = c && l < 536870912 && i < 8);
+    Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
+    Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
+    Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
+    assert (i + 1 < p.lf.cnt.v.[l]);
+    Pia.Mem.BtreeWalk.next_slot p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c;
+    assert (c + 1 = l * 8 + (i + 1) && i + 1 < 8 && (c + 1) / 8 = l);
+    Pia.Mem.BtreeWalk.is_next_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v p.lf.keys.v.[c] (c + 1);
+    (c + 1, h, e))
+  else (
+    let s = succ_hint p km vm um zm bm rt lf c h in
+    if s.0 < 4294967296 then (s.0, s.1, end_of p km vm um zm bm rt lf s.0) else (s.0, s.1, 0))
 
 (* The leftmost leaf of the tree at rt: its range is open below. *)
 let leftmost (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (rt : usize) (lf : bool) : usize
