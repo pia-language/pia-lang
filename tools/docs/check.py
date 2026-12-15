@@ -78,6 +78,8 @@ VERIFY_EXEMPT = {
     # program whose error it checks, not features of their own.
     "stack.pia",
     "container_calls_bad.pia",
+    # Input of concept_tuple_args.pia: the program whose error it checks.
+    "concept_tuple_args_errors.pia",
     # An IRGen regression: a call to a function that takes a function
     # carries its `inout` argument out of a loop or branch.
     "hof_threaded.pia",

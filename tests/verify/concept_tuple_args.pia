@@ -1,0 +1,35 @@
+(* A tuple type as a concept's argument: `Gives t (u8, u16)` asks that
+   `t` gives a pair, as `view (e, f)` boxes a view of pairs (ADR 0105,
+   views as boxes). `first` is proved once for any such `t`; `one`
+   calls it with `duo`, whose `give` returns the pair, and `outside`
+   breaks `give`'s precondition through the generic.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+// RUN: not piac --verify --no-lint %S/Inputs/concept_tuple_args_errors.pia 2>&1 | FileCheck --check-prefix=ERR %s
+*)
+let meta Gives (t : type) (e : type) : concept = sig
+  let fine : (s : t) -> bool
+  let give : (s : t) -> e requires fine s
+end
+
+let duo = type { a : u8; b : u16 }
+let fine (s : duo) : bool = s.a < 10
+let give (s : duo) : (u8, u16) requires fine s = (s.a, s.b)
+
+let first (t : type where Gives t (u8, u16)) (s : t) : u8
+  requires fine s
+= let (x, _) = give s in x
+
+let one (d : duo) : u8
+  requires d.a < 10
+= first d
+
+let outside (d : duo) : u8
+= first d
+
+(*
+// CHECK-DAG: concept_tuple_args.pia:24:3: proved: the precondition of 'first<duo>' holds
+// CHECK-DAG: concept_tuple_args.pia:27:3: failed: the precondition of 'first<duo>' holds
+// CHECK-DAG: proved: 'first<duo>' is an instance of the generic proof of 'first' [generic]
+
+// ERR: concept_tuple_args_errors.pia:7:35: error: a concept's argument is a type: a name, a generic type's application, or a tuple of types, as in '(u8, u16)'
+*)

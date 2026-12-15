@@ -102,6 +102,11 @@ mlir::LogicalResult arrayResultsToBuffers(mlir::ModuleOp module) {
       ret.erase();
     });
     (void)f.eraseResults(drop);
+    // Where the arrays were among the results, for a box's entry, which
+    // calls the function through its new convention (Codegen.cpp).
+    llvm::SmallVector<int64_t> where(at.begin(), at.end());
+    f->setAttr("pia.array_results",
+               mlir::DenseI64ArrayAttr::get(f.getContext(), where));
   });
 
   // Each call makes the buffers in its caller's frame and reads the

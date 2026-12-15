@@ -1,0 +1,64 @@
+(* A zip boxed as `view (e, f)` and run (ADR 0105, views as boxes): two
+   ranges over borrowed bags, zipped, are too large for a box's line, so
+   `widen z?` spills them to a block from the heap. `counted` counts the
+   pairs through the box and `matched` walks them, each pair coming back
+   from a call through the box as its two fields. `main` exits 0 when
+   every count and walk gives what the laws say. *)
+import Pia.Range.Laws
+import Pia.Mem.Alloc.Allocators
+
+let bag = type { xs : [u8; 8]; n : int{0..8} }
+let spec ok (b : bag) : bool = true
+let spec span (b : bag) (lo : usize) (hi : usize) : usize = if lo <= hi && hi <= b.n then hi - lo else 0
+let spec entry (b : bag) (lo : usize) (hi : usize) (i : usize) : u8 = if i < span b lo hi then b.xs.[lo + i] else 0
+let spec cursor (b : bag) (lo : usize) (hi : usize) (c : usize) : bool = c = lo
+let begin (b : bag) (lo : usize) (hi : usize) : usize ensures cursor b lo hi result = lo
+let more (b : bag) (lo : usize) (hi : usize) (c : usize) : bool
+  ensures cursor b lo hi c ==> result = (span b lo hi > 0)
+= c < hi && hi <= b.n && lo <= c
+let item (b : bag) (lo : usize) (hi : usize) (c : usize) : u8
+  requires cursor b lo hi c && c < hi && hi <= b.n
+  ensures result = entry b lo hi 0
+= b.xs.[c]
+let after (b : bag) (lo : usize) (hi : usize) : usize
+  requires span b lo hi > 0
+  ensures span b result hi = span b lo hi - 1
+  ensures forall (i in 0 .. span b result hi). entry b result hi i = entry b lo hi (i + 1)
+= lo + 1
+
+let counted (v : moved view (u8, u8)) : usize
+  requires ok v
+  ensures result = old (rest_len v)
+= v |> count
+
+let matched (v : moved view (u8, u8)) : bool
+  requires ok v
+= let f : mutable = false in
+  for p in v do
+    let (x, y) = p in
+    if x = y then f <- true else ()
+  done;
+  f
+
+let pairs (a : bag) (b : bag) (hi : usize) : result usize Pia.Mem.Alloc.oom
+  requires a.n = 8 && b.n = 4 && hi <= 8
+  ensures (match result with | Ok n -> n = (if hi < 4 then hi else 4) | Err _ -> true)
+= let z = a.[0 .. hi] |> zip b.[0 .. 4] in
+  let v = widen z? in
+  Ok (counted v)
+
+let any_match (a : bag) (b : bag) (lo : usize) : result bool Pia.Mem.Alloc.oom
+  requires a.n = 8 && b.n = 4 && lo <= 4
+= let z = a.[lo .. 8] |> zip b.[lo .. 4] in
+  let v = widen z? in
+  Ok (matched v)
+
+let main () : i32 =
+  let a : bag = { xs = [1; 2; 3; 9; 5; 6; 7; 8]; n = 8 } in
+  let b : bag = { xs = [0; 0; 0; 9; 0; 0; 0; 0]; n = 4 } in
+  let n8 = match pairs a b 8 with | Ok n -> n | Err _ -> 0 in
+  let n2 = match pairs a b 2 with | Ok n -> n | Err _ -> 0 in
+  let m0 = match any_match a b 0 with | Ok f -> f | Err _ -> false in
+  let m3 = match any_match a b 3 with | Ok f -> f | Err _ -> false in
+  let m4 = match any_match a b 4 with | Ok f -> f | Err _ -> true in
+  if n8 = 4 && n2 = 2 && m0 && m3 && m4 = false then 0 else 1
