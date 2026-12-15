@@ -1,0 +1,18 @@
+(* A generic spec function that returns a record's spec field, used in a
+   contract (#1479): codegen erased the instance's spec-field parameter
+   while its return still used it, and piac corrupted its heap.
+// RUN: piac --emit=llvm %s | FileCheck %s
+// CHECK: define {{.*}}@main
+*)
+let box = let (k : type) => type { spec abs : int; n : usize }
+
+let spec view (k : type) (b : box k) : int
+= b.abs
+
+let mk (k : type) : box k
+  ensures view result = 0
+= { abs = 0; n = 0 }
+
+let main () : int
+= let b = mk<k = u32> in
+  int b.n
