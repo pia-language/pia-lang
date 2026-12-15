@@ -840,7 +840,10 @@ struct ArithLowering : mlir::OpConversionPattern<OpTy> {
   // holds, as LLVM's saturating intrinsic in that width. Computed exactly
   // in a wider width and clamped, an i64 sum becomes an i128 add and
   // umin, which x86 lowers to five instructions and LLVM never folds back
-  // (#1081); uadd.sat is add and sbb/or. Null when the shape doesn't fit.
+  // (#1081); uadd.sat is add and sbb/or. Only at 64 bits: a narrower
+  // clamp stays in arith, where a loop of them can still be raised to a
+  // linalg map and vectorised, and LLVM folds it into the intrinsic itself.
+  // Null when the shape doesn't fit.
   static Value saturating(mlir::ConversionPatternRewriter &rw, Location loc,
                           OpAdaptor adaptor, IntType lt, IntType rt,
                           IntType res, OverflowMode mode) {
@@ -854,6 +857,8 @@ struct ArithLowering : mlir::OpConversionPattern<OpTy> {
     if (!within(rangeOf(lt)) || !within(rangeOf(rt)))
       return {};
     Repr out = reprOf(rr);
+    if (out.width < 64)
+      return {};
     Value a = resize(rw, loc, adaptor.getLhs(), reprOf(lt).isSigned, out.width);
     Value b = resize(rw, loc, adaptor.getRhs(), reprOf(rt).isSigned, out.width);
     if (kind == Arith::Add)
