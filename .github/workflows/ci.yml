@@ -604,20 +604,30 @@ jobs:
 
       # `piac -g` (#658): gdb stops at a line of a Pia file and steps. The
       # tests ran on BuildBuddy's executors, which have no gdb, so this runs
-      # on the runner with the piac they built.
+      # on the runner with the piac they built. gdb's packages are cached
+      # per runner image, so most runs install it with no network (#1451).
+      # The runner image's version is in the runner's environment, which
+      # the env context does not see.
+      - name: Name gdb's cache
+        id: gdb
+        if: steps.test.outcome == 'success'
+        run: echo "key=gdb-debs-${{ runner.os }}-${{ runner.arch }}-${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore gdb's packages
+        if: steps.test.outcome == 'success'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pia-gdb-debs
+          key: ${{ steps.gdb.outputs.key }}
+
       - name: Step through Pia in gdb
         if: steps.test.outcome == 'success'
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
           # Bounded, with a line before each part, since a run once sat
-          # silent here for the step's whole 5 minutes.
-          if ! command -v gdb > /dev/null; then
-            echo "installing gdb"
-            # The runner image's package index can name versions its
-            # mirror no longer has (libc6-dbg 404s), so refresh it first.
-            sudo timeout 120 apt-get update -qq -o DPkg::Lock::Timeout=60 > /dev/null
-            sudo timeout 120 apt-get install -y -qq -o DPkg::Lock::Timeout=60 gdb > /dev/null
-          fi
+          # silent here for the step's whole timeout. The install retries
+          # and reads only the Ubuntu archive (tools/ci/install_gdb.sh).
+          tools/ci/install_gdb.sh ~/.cache/pia-gdb-debs
           echo "running tests/debug/debugger_test.sh"
           tests/debug/debugger_test.sh bazel-bin/tools/piac/piac bazel-bin/src/runtime/async/libmlir_async_runtime.so
 
