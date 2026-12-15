@@ -1,4 +1,4 @@
-load("@bazel_skylib//rules:common_settings.bzl", "int_flag")
+load("@bazel_skylib//rules:common_settings.bzl", "int_flag", "string_flag")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 load("//tools:link.bzl", "TOOL_LINKOPTS")
@@ -67,6 +67,21 @@ cc_binary(
 int_flag(
     name = "heap_bytes",
     build_setting_default = 0,
+    visibility = ["//visibility:public"],
+)
+
+# The builder key that signs proofs (ADR 0115, decision 8), by its key id
+# (`pia-cert keygen`). Set, as CI's own builds set it, each pia_library is
+# proved in three actions: PiaEncode writes its goal files and a signed
+# manifest, PiaSolve decides the goal files with pia-solve and signs the
+# verdicts, keyed only by the goal files and pia-solve, and PiaCompile
+# takes the signed proofs. The secret key reaches those actions in
+# PIA_BUILDER_KEY, through BuildBuddy's secret environment header, never
+# as an input. Empty (the default, and every build without the key) proves
+# each module in the one PiaCompile action.
+string_flag(
+    name = "builder_key",
+    build_setting_default = "",
     visibility = ["//visibility:public"],
 )
 

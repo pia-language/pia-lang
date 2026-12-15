@@ -1,0 +1,24 @@
+(* A concept requirement may state both a fact and a cost bound. The
+   generic over it is proved once, over sorts: the requirement's axiom
+   takes its `ensures` and leaves the bound out, which a call reads from
+   the requirement itself (#1440). Before, the bound in the axiom made
+   every generic over the concept proved at each instance.
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: not proved generically
+// CHECK: 5 proved, 0 failed, 0 skipped
+*)
+let meta Before (t : type) : concept = sig
+  let before : (a : t) -> (b : t) -> bool
+    ensures result ==> before b a = false
+    costs calls <= 0
+end
+
+let before (a : u8) (b : u8) : bool
+  ensures result <==> a < b
+= a < b
+
+let first (t : type where Before t) (a : t) (b : t) : t
+  ensures before b a ==> result = b
+= if before b a then b else a
+
+let use (a : u8) (b : u8) : u8 = first a b

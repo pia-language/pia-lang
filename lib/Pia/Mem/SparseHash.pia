@@ -890,6 +890,8 @@ interface SparseHashes = sig
                        && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x ==> Pia.Mem.Blocks.Blocks.live (blocks c) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i)
                        && len p.wq.bits.slot = groups nb && len p.wq.sbits.slot = n && len p.uq.ids.slot = groups nb && len p.uq.pos.slot = n && len p.uq.lst.slot = 8 * n && len p.uq.tops.slot = 7 && len p.uq.cnt.slot = 7 && len p.cq.mem.slot = 64 * n && len p.cq.cls.slot = n
              | Err _ -> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks w) x = Pia.Mem.Blocks.Blocks.live (old (blocks w)) x) && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks u) x = Pia.Mem.Blocks.Blocks.live (old (blocks u)) x) && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks c) x = Pia.Mem.Blocks.Blocks.live (old (blocks c)) x))
+    costs calls <= 379
+    costs iterations <= 0
   (** Gives a table's parts back, when its keys or values could not be had. *)
   let drop_parts : (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : inout mutable wa) -> (u : inout mutable ua) -> (c : inout mutable ca) -> (p : moved parts r) -> unit
     requires pheld w u c p
@@ -898,12 +900,16 @@ interface SparseHashes = sig
     ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> p.wq.bits.i && x <> p.wq.sbits.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
     ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && uapart p.uq x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
     ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
+    costs calls <= 90
+    costs iterations <= 0
   (** An empty table of nb buckets and a slab of n spans over keys kl, values vl and parts p, which it holds. *)
   let assemble : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : borrowed wa) -> (u : borrowed ua) -> (c : borrowed ca) -> (kl : moved Pia.Mem.Pool.lease k r) -> (vl : moved Pia.Mem.Pool.lease v r) -> (p : moved parts r) -> (nb : int{1..1099511627776}) -> (n : int{1..8388608}) -> table k v r
     requires len kl.slot = 64 * n && len vl.slot = 64 * n && pheld w u c p
     ensures rheld w u c result
     requires len p.wq.bits.slot = groups nb && len p.wq.sbits.slot = n && len p.uq.ids.slot = groups nb && len p.uq.pos.slot = n && len p.uq.lst.slot = 8 * n && len p.uq.tops.slot = 7 && len p.uq.cnt.slot = 7 && len p.cq.mem.slot = 64 * n && len p.cq.cls.slot = n
     ensures result.kl.i = kl.i && result.kl.owner = kl.owner && result.vl.i = vl.i && result.vl.owner = vl.owner
+    costs calls <= 9
+    costs iterations <= Pia.Math.Cost.sadd 7 (groups nb)
   ensures result.bl.i = p.wq.bits.i && result.sb.st.i = p.wq.sbits.i && result.il.i = p.uq.ids.i && result.sb.pt.i = p.uq.pos.i && result.sb.qt.i = p.uq.lst.i && result.sb.tt.i = p.uq.tops.i && result.sb.nt.i = p.uq.cnt.i && result.nl.i = p.nl.i && result.sb.mt.i = p.cq.mem.i && result.sb.ct.i = p.cq.cls.i
     ensures len result.kl.slot = 64 * n && len result.vl.slot = len result.kl.slot && len result.sb.sp.mem = len result.kl.slot && len result.il.slot = len result.bl.slot && len result.bl.slot = groups nb
     ensures Pia.Mem.Slab.ok result.sb.sp && result.sb.sp.n = n && sound result.kl.slot result.bl.slot result.il.slot nb && distinct result.kl.slot result.bl.slot result.il.slot && tally result.bl.slot (len result.bl.slot) = 0
@@ -918,6 +924,8 @@ interface SparseHashes = sig
     ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
     ensures result.0.i = t.kl.i && result.0.owner = t.kl.owner && result.1.i = t.vl.i && result.1.owner = t.vl.owner
     ensures len result.0.slot = len t.kl.slot && len result.1.slot = len t.vl.slot
+    costs calls <= 90
+    costs iterations <= 0
   (** Gives block d back to the slab sp, with nil as its slice, since the slab keeps no slice of a block. *)
   let unlend : (r : region) -> (sp : inout mutable Pia.Mem.Slab.slab u8 r) -> (nil : borrowed mutable [u8]) -> (d : u32) -> unit
     requires Pia.Mem.Slab.ok sp && Pia.Mem.Blocks.Blocks.live sp.heap d

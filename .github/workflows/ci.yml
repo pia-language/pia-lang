@@ -6,8 +6,16 @@
 #
 # main only changes through the merge queue. Each queue group runs the Linux
 # job on the merged result, and the `merge queue gate` job is the check the
-# queue requires. The macOS job runs on pull requests and on main, but not in
-# the queue, because macOS runners wait a long time for a machine.
+# queue requires. macOS is tested after the commit lands (Dean, 2026-12-14):
+# the macOS job runs on each push to main, at night and in manual runs, but
+# not on pull requests or in the queue. macOS runners wait a long time for a
+# machine, and a macOS job still waiting in a pull request's run kept the
+# failed Linux jobs in that run from being re-run, since GitHub re-runs jobs
+# only once the whole run is done. A red macOS run on main files a P0 bug
+# (`macos-regression` below), and a release needs a green macOS run of the
+# commit it tags (`publish-release`, docs/releasing.md). To test a branch on
+# macOS before it lands, run this workflow by hand on it:
+# `gh workflow run ci.yml --ref <branch>`.
 #
 # The proof benchmark (ADR 0032) runs only when the `changes` job finds a
 # change that can move a gated cost (tools/bench/needs_bench.py), and every
@@ -56,7 +64,12 @@ permissions:
 
 # A new push to a pull request makes its older run worthless, so that run is
 # cancelled. Runs on main are not: each one checks a commit that landed and
-# saves the cache that later runs start from. Queue groups each have their
+# saves the cache that later runs start from. They do run one at a time, and
+# GitHub keeps only the newest waiting run in a group, so pushes to main are
+# tested in batches: while one run (with its macOS job) is going, the commits
+# that land wait, and the next run tests the head of main as it was at the
+# last of them. A run that is replaced this way shows as cancelled; the run
+# after it covers its commit. Queue groups each have their
 # own ref, so they never cancel one another. The event is in the group too:
 # GitHub keeps one waiting run per group, so a nightly or manual run on main
 # that shared a group with pushes was replaced by the next merge and never ran.
@@ -110,7 +123,9 @@ jobs:
 
   test:
     name: bazel test (macOS arm64)
-    if: github.event_name != 'merge_group' && needs.changes.outputs.idle != 'true'
+    if: >-
+      github.event_name != 'merge_group' && github.event_name != 'pull_request' &&
+      needs.changes.outputs.idle != 'true'
     needs: changes
     runs-on: macos-15
     timeout-minutes: 350
@@ -356,6 +371,9 @@ jobs:
               --define=pia_lto_objects=1 "--define=PIA_LTO_OBJECTS=$objects" "//tools/$tool"
             dsymutil "bazel-bin/tools/$tool/$tool" -o "$debug/$tool.dSYM"
           done
+          # pia-cert (certificates, builder keys) needs no LTO.
+          bazel build --config=ci --config=release //tools/pia-cert
+          dsymutil bazel-bin/tools/pia-cert/pia-cert -o "$debug/pia-cert.dSYM"
 
       # tests/release/link_test.sh compiles a spread placed on the GPU,
       # which needs the Metal compiler, a separate component in Xcode 26.
@@ -370,23 +388,23 @@ jobs:
           stage="${{ runner.temp }}/pia-macos-arm64"
           rm -rf "$stage"
           mkdir -p "$stage"
-          cp -L bazel-bin/tools/pia/pia bazel-bin/tools/piac/piac bazel-bin/tools/pia-lsp/pia-lsp "$stage/"
+          cp -L bazel-bin/tools/pia/pia bazel-bin/tools/piac/piac bazel-bin/tools/pia-lsp/pia-lsp bazel-bin/tools/pia-cert/pia-cert "$stage/"
           # lib/ holds what a program piac compiled links with (#895).
           mkdir -p "$stage/lib"
           cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.dylib bazel-bin/src/runtime/metal/libpia_metal_shim.a "$stage/lib/"
           chmod 644 "$stage/lib/libmlir_async_runtime.dylib" "$stage/lib/libpia_metal_shim.a"
           strip -x "$stage/lib/libmlir_async_runtime.dylib"
           codesign --force --sign - "$stage/lib/libmlir_async_runtime.dylib"
-          chmod 755 "$stage/pia" "$stage/piac" "$stage/pia-lsp"
-          strip -x "$stage/pia" "$stage/piac" "$stage/pia-lsp"
-          codesign --force --sign - "$stage/pia" "$stage/piac" "$stage/pia-lsp"
+          chmod 755 "$stage/pia" "$stage/piac" "$stage/pia-lsp" "$stage/pia-cert"
+          strip -x "$stage/pia" "$stage/piac" "$stage/pia-lsp" "$stage/pia-cert"
+          codesign --force --sign - "$stage/pia" "$stage/piac" "$stage/pia-lsp" "$stage/pia-cert"
           printf 'let f (x : i32) : i32\n  ensures result = x\n= x\n' > "${{ runner.temp }}/smoke.pia"
           "$stage/piac" --version
           "$stage/piac" --version | grep -q '^piac [0-9]'
           "$stage/piac" --verify "${{ runner.temp }}/smoke.pia"
           printf 'let sum (a : u8) (b : u8) : u16 = a + b\nsum 1 2\n' | "$stage/pia" repl
           tests/release/link_test.sh "$stage"
-          COPYFILE_DISABLE=1 tar -czf "${{ runner.temp }}/pia-macos-arm64.tar.gz" -C "$stage" pia piac pia-lsp lib
+          COPYFILE_DISABLE=1 tar -czf "${{ runner.temp }}/pia-macos-arm64.tar.gz" -C "$stage" pia piac pia-lsp pia-cert lib
           COPYFILE_DISABLE=1 tar -czf "${{ runner.temp }}/pia-macos-arm64-debug.tar.gz" -C "${{ runner.temp }}/pia-macos-arm64-debug" .
           ls -lh "$stage" "${{ runner.temp }}"/pia-macos-arm64*.tar.gz
 
@@ -492,6 +510,41 @@ jobs:
           else
             echo "No BUILDBUDDY_API_KEY secret; building on the runner."
           fi
+
+      # Builder-signed proofs (ADR 0115, decision 8; tools/piac/BUILD.bazel,
+      # builder_key): each module is encoded, solved and compiled in its own
+      # actions, and solving is cached by the goals' bytes, so a compiler
+      # change re-solves only the goals it changed. The secret key reaches
+      # the remote actions in a BuildBuddy secret header, which is in no
+      # action's key. Forks get no secrets and keep the one-action proof, as
+      # does a key whose public half is not in security/builders.
+      - name: Sign proofs with the builder key
+        env:
+          PIA_BUILDER_KEY: ${{ secrets.PIA_BUILDER_KEY }}
+          # Off until the split is a measured win (#1438): set the repository
+          # variable PIA_SIGNED_PROOFS to 1 to turn it on.
+          PIA_SIGNED_PROOFS: ${{ vars.PIA_SIGNED_PROOFS }}
+        run: |
+          if [ "$PIA_SIGNED_PROOFS" != 1 ]; then
+            echo "Signed proofs are off (repository variable PIA_SIGNED_PROOFS); each module is proved in one action."
+            exit 0
+          fi
+          if [ -z "$PIA_BUILDER_KEY" ] || ! grep -q 'config=rbe' user.bazelrc 2>/dev/null; then
+            echo "No builder key or no remote execution; each module is proved in one action."
+            exit 0
+          fi
+          id=$(printf '%s\n' "$PIA_BUILDER_KEY" | sed -n 's/^id //p')
+          if [ -z "$id" ] || ! grep -qx "id $id" security/builders/*.pub 2>/dev/null; then
+            echo "::warning::The builder key $id has no public key in security/builders; proving in one action."
+            exit 0
+          fi
+          secret=$(printf 'PIA_BUILDER_KEY=%s' "$PIA_BUILDER_KEY" | base64 -w0)
+          echo "::add-mask::$secret"
+          {
+            echo "common --//tools/piac:builder_key=$id"
+            echo "common --remote_exec_header=x-buildbuddy-platform.secret-env-overrides-base64=$secret"
+          } >> user.bazelrc
+          echo "Proofs signed by builder key $id."
 
       - name: Build
         id: build
@@ -609,7 +662,8 @@ jobs:
           # --remote_download_toplevel only top-level outputs reach bazel-bin.
           if [ "${{ github.event_name }}" = push ] || [ "${{ github.event_name }}" = workflow_dispatch ]; then
             env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME bazel build --config=ci --config=release //tools/piac //src/version:stamp_inc \
-              //tools/piac:piac.dwp //tools/pia:pia.dwp //tools/pia-lsp:pia-lsp.dwp
+              //tools/piac:piac.dwp //tools/pia:pia.dwp //tools/pia-lsp:pia-lsp.dwp \
+              //tools/pia-cert //tools/pia-cert:pia-cert.dwp
           else
             env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME bazel build --config=ci --config=release //src/version:stamp_inc
           fi
@@ -639,7 +693,7 @@ jobs:
           mkdir -p "$stage/lib"
           cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.so "$stage/lib/"
           chmod 644 "$stage/lib/libmlir_async_runtime.so"
-          for tool in pia piac pia-lsp; do
+          for tool in pia piac pia-lsp pia-cert; do
             cp -L "bazel-bin/tools/$tool/$tool" "$stage/"
             chmod 755 "$stage/$tool"
             cp -L "bazel-bin/tools/$tool/$tool.dwp" "$debug/"
@@ -653,7 +707,7 @@ jobs:
           "$stage/piac" --verify "${{ runner.temp }}/smoke.pia"
           printf 'let sum (a : u8) (b : u8) : u16 = a + b\nsum 1 2\n' | "$stage/pia" repl
           tests/release/link_test.sh "$stage"
-          tar -czf "${{ runner.temp }}/pia-linux-x86_64.tar.gz" -C "$stage" pia piac pia-lsp lib
+          tar -czf "${{ runner.temp }}/pia-linux-x86_64.tar.gz" -C "$stage" pia piac pia-lsp pia-cert lib
           tar -czf "${{ runner.temp }}/pia-linux-x86_64-debug.tar.gz" -C "$debug" .
           ls -lh "$stage" "$debug" "${{ runner.temp }}"/pia-linux-x86_64*.tar.gz
 
@@ -1253,6 +1307,46 @@ jobs:
   # group it passes only if the Linux job passed on the merged result. A
   # skipped `needs` would count as passing, hence always() and the explicit
   # result check.
+  # macOS is tested after a commit lands, not before (see the top of this
+  # file), so a red macOS run on main is a regression nobody saw in review.
+  # It is a compiler bug until shown otherwise (CLAUDE.md): this job files it
+  # as `bug` + `P0`, or adds the run to the open one, so the daily triage
+  # gives it an owner, an `area: …` label and a minimal reproduction. A
+  # cancelled or timed-out run is not filed; the next push tests again.
+  macos-regression:
+    name: file macOS regression
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'schedule') &&
+      needs.test.result == 'failure'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: File or update the P0 bug
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          title="macOS tests fail on main"
+          body="\`bazel test (macOS arm64)\` failed on main at $GITHUB_SHA ($EVENT): $RUN_URL
+
+          macOS is tested after commits land, so this is the first run that saw it. The job's \`//target FAILED\` lines name the failing tests. Triage: add one \`area: …\` label, find the commit that broke it (the previous green macOS run on main is the last good one), and replace this text with a minimal reproduction, per CLAUDE.md."
+          number=$(gh issue list --state open --label bug --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "Still failing at $GITHUB_SHA ($EVENT): $RUN_URL"
+            echo "Updated #$number" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            url=$(gh issue create --title "$title" --label bug --label P0 --body "$body")
+            echo "Filed $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   gate:
     # Outside the queue this job is skipped, but only once the Linux job is
     # done, so it takes another name there and leaves the required check to
@@ -1378,7 +1472,9 @@ jobs:
 
   # Cuts a release (ADR 0080, section 1) from a manual run with `release`
   # set, once both platforms' tests, the licence audit and the proof
-  # benchmark pass on main: it checks that MODULE.bazel and the Linux piac
+  # benchmark pass on main. The macOS tests run in this same run, on this
+  # commit, since pull requests skip them: a release cannot be cut from a
+  # commit macOS has not passed. It checks that MODULE.bazel and the Linux piac
   # say that version, then tags the commit v<release> and publishes
   # both tarballs with docs/releases/<release>.md as the notes.
   publish-release:
@@ -1387,15 +1483,28 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       inputs.release != '' &&
       github.ref == 'refs/heads/main' &&
+      needs.test.result == 'success' &&
       needs.package-macos.result == 'success' &&
       needs.linux.result == 'success' &&
       needs.bench-gate.result == 'success'
-    needs: [package-macos, linux, bench-gate]
+    needs: [test, package-macos, linux, bench-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      # Pull requests and the queue no longer test on macOS, so this run's
+      # macOS job is the one that vouches for the commit being tagged. The
+      # job's `if` already needs it; this step says so in the log, and stops
+      # the release if a later edit to that `if` drops it.
+      - name: Require a green macOS run of this commit
+        env:
+          MACOS: ${{ needs.test.result }}
+          PACKAGE: ${{ needs.package-macos.result }}
+        run: |
+          echo "bazel test (macOS arm64): $MACOS; package (macOS arm64): $PACKAGE ($GITHUB_SHA)"
+          test "$MACOS" = success && test "$PACKAGE" = success
+
       - uses: actions/checkout@v4
 
       - name: Download Linux binaries

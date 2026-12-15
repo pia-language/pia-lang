@@ -3,7 +3,7 @@
 # Add one by committing its `pia-cert keygen` public file here as
 # <name>.pub; its secret goes only to the builders (a GitHub secret passed
 # to CI's BuildBuddy actions), never into this repository.
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 # Each key file as a C++ string, one per line.
 [genrule(
@@ -52,3 +52,17 @@ exports_files([
     "test/test-builder.pub",
     "test/test-builder.secret",
 ])
+
+# Every key file here parses and is compiled in, under the id it names: a
+# malformed one would otherwise be dropped silently, and CI would sign
+# proofs piac never takes.
+cc_test(
+    name = "builders_test",
+    size = "small",
+    srcs = ["BuildersTest.cpp"],
+    data = glob(["*.pub"]),
+    deps = [
+        ":builders",
+        "@googletest//:gtest_main",
+    ],
+)

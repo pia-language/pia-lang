@@ -1,0 +1,13 @@
+(* A record with an invariant, made by a function another module imports
+   (imported_invariant.pia, #1425). *)
+module T.Pairs : Pairs
+
+interface Pairs = sig
+  let pair = type { a : u32; b : u32 } where a <= b
+  let mk : (x : u32) -> pair
+    ensures result.a = x
+end
+
+let mk (x : u32) : pair
+  ensures result.a = x
+= { a = x; b = max u32 }

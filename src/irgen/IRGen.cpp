@@ -2241,7 +2241,10 @@ class Gen {
     // instance of that proof (ADR 0044, step 6).
     if (auto p = provedBy_.find(llvm::StringRef(sig.name).split('<').first.str());
         p != provedBy_.end()) {
-      bool concrete = true;
+      // A function argument that is another proof's stand-in for its own
+      // function parameter makes it part of that proof too, even with no
+      // type arguments (#1434).
+      bool concrete = !llvm::StringRef(sig.name).contains("type#standin#");
       for (auto &[n, t] : sig.typeArgs) concrete &= !standIns_.contains(t);
       if (concrete && !checking_)
         fn->setAttr("pia.instance_of", b_.getStringAttr(p->second));
@@ -3889,6 +3892,22 @@ class Gen {
       R p = genPredicate(*c->kids[0]);
       if (!p) return;
       create<contract::EnsuresOp>(loc(*c), p->value);
+    }
+    // Its module proved the result's and each handed-back parameter's
+    // record invariants (ADR 0074), as genFunction's `refine` says of a
+    // function defined here; an importer's callers assume them too.
+    {
+      size_t k = 0;
+      if (sig.result && !isUnit(sig.result) &&
+          !refine(rets[k++], sig.result, true)) {
+        popScope();
+        return;
+      }
+      for (size_t i : threaded(sig))
+        if (!refine(rets[k++], sig.params[i].type, true)) {
+          popScope();
+          return;
+        }
     }
     popScope();
     create<mlir::func::ReturnOp>(loc(item), rets);
@@ -10159,7 +10178,8 @@ class Gen {
   // The higher-order functions, each after those its body names, and
   // otherwise in the order they are written. A name is matched by its last
   // component too, since a body from an interface names its module's
-  // functions unqualified; matching too much only reorders.
+  // functions unqualified, and by its name without an overload's line;
+  // matching too much only reorders.
   std::vector<sema::FuncSig *> hofsCalleesFirst() {
     std::vector<sema::FuncSig *> all;
     for (auto &[name, list] : hofs_)
@@ -10168,7 +10188,13 @@ class Gen {
                      [](const sema::FuncSig *a, const sema::FuncSig *b) {
                        return a->item->loc.offset < b->item->loc.offset;
                      });
-    auto last = [](llvm::StringRef n) { return n.rsplit('.').second.empty() ? n : n.rsplit('.').second; };
+    // An overload's name carries its line, `put_range#line80`, which the
+    // body's `put_range` does not (#1434).
+    auto last = [](llvm::StringRef n) {
+      llvm::StringRef tail =
+          n.rsplit('.').second.empty() ? n : n.rsplit('.').second;
+      return tail.split('#').first;
+    };
     std::map<std::string, std::vector<sema::FuncSig *>> byLast;
     for (sema::FuncSig *h : all) byLast[last(h->name).str()].push_back(h);
     std::vector<sema::FuncSig *> out;
@@ -13092,6 +13118,14 @@ class Gen {
       rename[names[i]] = mine;
       Node *p = params->add(syntax::makeNode(NodeKind::Param, at, mine));
       p->flags = cur->kids[0]->flags;  // its regions (ADR 0042)
+      // A requirement's parameter whose type names a concept's region,
+      // as `(l : moved option (lease u8 r))`, has no region flag of its
+      // own, so it would get a region of its own; it has the function's,
+      // which the result may hold, as the function's own result does.
+      if (regionsOfFlags(p->flags).empty() && !found.params[i].regions.empty())
+        p->flags =
+            (llvm::StringRef(p->flags).starts_with("keeps") ? "keeps;" : "") +
+            ("regions:" + llvm::join(found.params[i].regions, ","));
       Node *annot = p->add(syntax::makeNode(NodeKind::Annot, at));
       annot->add(syntax::clone(*cur->kids[0]->kids[0]));
       annot->add(syntax::clone(*cur->kids[0]->kids[1]));
@@ -14719,6 +14753,10 @@ class Gen {
     ret->add(syntax::makeNode(NodeKind::Attrs, at));
     auto contracts = syntax::makeNode(NodeKind::Contracts, at);
     for (const syntax::NodePtr &c : req.kids[2]->kids) {
+      // A cost bound is no fact about the result: calls read it from the
+      // requirement itself, so the axiom leaves it out.
+      if (c->kind == NodeKind::Costs)
+        continue;
       NodePtr copy = syntax::clone(*c);
       renameNames(*copy, {}, c->kind == NodeKind::Ensures ? call.get() : nullptr);
       contracts->add(std::move(copy));
@@ -20267,7 +20305,8 @@ class Gen {
   // filter p` in the prelude): its kind and argument, or null for any
   // other expression. `next` is set to the view it adapts. `#count n v` is a
   // hidden stage a consumer adds: it counts the entries that reach it
-  // into the local n.
+  // into the local n; `#enumerate i v` is a view value's enumerate,
+  // which goes on from position i.
   enum class StageKind {
     Filter,
     Map,
@@ -20351,9 +20390,10 @@ class Gen {
         {"drop", StageKind::Drop},
         {"take_while", StageKind::TakeWhile},
         {"zip", StageKind::Zip},
+        {"#enumerate", StageKind::Enumerate},
         {"#count", StageKind::Count}};
     for (auto [name, kind] : kinds)
-      if (f == name && (kind != StageKind::Count || head->text == name))
+      if (f == name && (name[0] != '#' || head->text == name))
         return Stage{kind, fn};
     return std::nullopt;
   }
@@ -20454,6 +20494,8 @@ class Gen {
     case StageKind::Take:
     case StageKind::Drop:
       return "n";
+    case StageKind::Enumerate:
+      return "i";
     default:
       return nullptr;
     }
@@ -20676,10 +20718,17 @@ class Gen {
     if (!callsArg(st->kind)) {
       llvm::SmallVector<Value> fields{inner->value};
       Lenders l = lendersOf(*next);
-      if (st->fn) {
-        R count = genExpr(*st->fn, types_.usize());
+      // An enumerate made here starts at position 0.
+      syntax::NodePtr zero;
+      const Node *arg = st->fn;
+      if (!arg && st->kind == StageKind::Enumerate) {
+        zero = syntax::makeNode(NodeKind::IntLit, at, "0");
+        arg = zero.get();
+      }
+      if (arg) {
+        R count = genExpr(*arg, types_.usize());
         if (count)
-          count = coerce(*count, types_.usize(), *st->fn);
+          count = coerce(*count, types_.usize(), *arg);
         if (!count)
           return count;
         fields.push_back(count->value);
@@ -20788,12 +20837,15 @@ class Gen {
     e.source = syntax::makeNode(NodeKind::Index, at);
     e.source->add(syntax::makeNode(NodeKind::Name, at, base + "src"));
     e.source->add(std::move(range));
-    for (auto it = layers.rbegin(); it != layers.rend(); ++it)
+    for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
       e.source = stageNode(
           it->first,
           it->second.empty() ? nullptr
                              : syntax::makeNode(NodeKind::Name, at, it->second),
           std::move(e.source), at);
+      if (it->first == StageKind::Enumerate && !it->second.empty())
+        e.source->kids[0]->text = "#enumerate";
+    }
     return e;
   }
 
@@ -20810,8 +20862,12 @@ class Gen {
   }
   static syntax::NodePtr stageNode(const Stage &st, syntax::NodePtr v,
                                    syntax::SourceLoc at) {
-    return stageNode(st.kind, st.fn ? syntax::clone(*st.fn) : nullptr,
-                     std::move(v), at);
+    syntax::NodePtr c = stageNode(
+        st.kind, st.fn ? syntax::clone(*st.fn) : nullptr, std::move(v), at);
+    // An enumerate with a start is a view value's, `#enumerate i v`.
+    if (st.kind == StageKind::Enumerate && st.fn)
+      c->kids[0]->text = "#enumerate";
+    return c;
   }
 
   // `let x = value in ... body`, for each of `lets` in order.
@@ -21173,14 +21229,44 @@ class Gen {
     // A pipeline that zips is a view value, consumed by Pia.Range's
     // consumers, proved once over View (ADR 0105, step 3).
     if (pipelineZips(*full)) {
-      if (!isCount && !isEvery && !isAny)
-        return R(fail(n, "'" + what.str() +
-                             "' does not take a zip yet; walk it, or "
-                             "consume it with count, every or any"));
+      if (isExtend)
+        return R(fail(n, "'extend' inserts the entries of a container's "
+                         "range through filters only, and a zip pairs two "
+                         "views; walk it and insert each pair"));
+      if (isFold)
+        return R(fail(n, "'fold' does not take a zip yet; walk it, or "
+                         "consume it with count, every, any or first"));
       if (overloadSet("Pia.Range.count_view").empty())
         return R(fail(*full, "a zip is consumed through Pia.Range's View "
                              "concept: import Pia.Range.Laws (ADR 0105, "
                              "step 3)"));
+      // `first`: the view's first pair, `Some (item z)` when it has one.
+      if (isFirst) {
+        if (!types_.generic("Pia.Core.Option.option"))
+          return R(fail(n, "'first' gives a Pia.Core.Option.option: import "
+                           "Pia.Core.Option.Optional"));
+        syntax::SourceLoc at = n.loc;
+        std::string z = "#zipf" + std::to_string(walkCount_++);
+        auto name = [&](const std::string &text) {
+          return syntax::makeNode(NodeKind::Name, at, text);
+        };
+        auto call = [&](const char *f) {
+          syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
+          c->add(name(f));
+          c->add(name(z));
+          return c;
+        };
+        syntax::NodePtr some = syntax::makeNode(NodeKind::Apply, at);
+        some->add(name("Some"));
+        some->add(call("Pia.Range.item"));
+        syntax::NodePtr cond = syntax::makeNode(NodeKind::If, at);
+        cond->add(call("Pia.Range.more"));
+        cond->add(std::move(some));
+        cond->add(name("None"));
+        std::vector<std::pair<std::string, syntax::NodePtr>> lets;
+        lets.emplace_back(z, syntax::clone(*full));
+        return genExpr(*keep(wrapLets(lets, std::move(cond), at)), expected);
+      }
       syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
       c->add(syntax::makeNode(NodeKind::Name, n.loc,
                               isCount   ? "Pia.Range.count_view"
@@ -21787,6 +21873,8 @@ class Gen {
                        syntax::makeNode(NodeKind::BoolLit, at, "false")));
       syntax::NodePtr from = call(fn("left"));
       from->kids.back() = name(start);
+      if (st.kind == StageKind::Enumerate && st.fn)
+        from = apply2("add", syntax::clone(*st.fn), std::move(from));
       invariant(apply2("le", apply2("add", name(counter(i)), call(fn("left"))),
                        std::move(from)));
       // Every entry that reached this stage passed each take before it.
@@ -22094,7 +22182,10 @@ class Gen {
                  Type(), true);
         break;
       case StageKind::Enumerate:
-        ok = init(state(i, 's'), syntax::makeNode(NodeKind::IntLit, at, "0"),
+        // A view value's enumerate goes on from its `i`.
+        ok = init(state(i, 's'),
+                  st.fn ? syntax::clone(*st.fn)
+                        : syntax::makeNode(NodeKind::IntLit, at, "0"),
                   types_.usize(), true);
         [[fallthrough]];
       case StageKind::Count:

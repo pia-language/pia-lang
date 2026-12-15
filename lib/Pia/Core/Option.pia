@@ -34,6 +34,8 @@ interface Optional = sig
     costs calls <= weight b
     costs iterations <= weight b
   let less : (t : type where Pia.Core.Order.Ord t) -> (a : option t) -> (b : option t) -> bool
+    costs calls <= weight b
+    costs iterations <= weight b
 end
 
 (** C++: std::optional. *)

@@ -39,9 +39,10 @@
    `count_view`, `every_view` and `any_view` are proved once over View:
    `count_view x = rest_len x`. They are what a box of a View will call;
    a pipeline written in place is still the inlined loop. `enumerate_view`
-   holds no index, so it is not a View yet. `zip_view` pairs two views'
+   holds the position of its next entry, and `zip_view` pairs two views'
    entries, `(e, f)`, stepping both, as long as the shorter:
 
+     enumerate v      rest = (i + j, rest v j)       ok: no index overflows
      zip v w          rest = pairs of rest v, rest w  min of the lengths *)
 module Pia.Range : Views, Laws
 
@@ -59,9 +60,9 @@ interface Views = sig
   (** `v |> take_while pred`: the entries of `inner` before the first that
       `pred` rejects. *)
   let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
-  (** `v |> enumerate`: each entry of `inner` with its position, `(i, e)`. *)
-  let enumerate_view = let (v : type) => type { inner : v }
-let zip_view = let (v : type) (w : type) => type { inner : v; other : w }
+  (** `v |> enumerate`: each entry of `inner` with its position, `(i, e)`;
+      `i` is the position of the next entry, 0 where it is made. *)
+  let enumerate_view = let (v : type) => type { inner : v; i : usize }
   (** `v |> zip w`: each entry of `inner` paired with `other`'s, `(e, f)`,
       until either ends. *)
   let zip_view = let (v : type) (w : type) => type { inner : v; other : w }
@@ -75,6 +76,7 @@ interface Laws = sig
   let take_view = let (v : type) => type { inner : v; n : usize }
   let drop_view = let (v : type) => type { inner : v; n : usize }
   let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
+  let enumerate_view = let (v : type) => type { inner : v; i : usize }
   let zip_view = let (v : type) (w : type) => type { inner : v; other : w }
   (** `View v e`: a view of entries e that is its own cursor, with its model `rest`. *)
   let meta View : concept
@@ -152,6 +154,14 @@ interface Laws = sig
   let lemma stepped : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (p : f) -> (a : v) -> (y0 : v) -> (y1 : v) -> unit
   let step : (v : type) -> (e : type where View v e) -> (f : type where Function f e bool) -> (x : inout mutable filter_view v f) -> unit
   (** Consumers proved once over any View: `count_view x = rest_len x`, `every_view q x` and `any_view q x` over rest x. *)
+  (** enumerate v: rest = each entry of rest v with its position, from i. *)
+  let spec rest_len : (v : type) -> (e : type where View v e) -> (x : enumerate_view v) -> usize
+  let spec rest_at : (v : type) -> (e : type where View v e) -> (x : enumerate_view v) -> (j : usize) -> (usize, e)
+  let spec left : (v : type) -> (e : type where View v e) -> (x : enumerate_view v) -> usize
+  let spec ok : (v : type) -> (e : type where View v e) -> (x : enumerate_view v) -> bool
+  let more : (v : type) -> (e : type where View v e) -> (x : enumerate_view v) -> bool
+  let item : (v : type) -> (e : type where View v e) -> (x : enumerate_view v) -> (usize, e)
+  let step : (v : type) -> (e : type where View v e) -> (x : inout mutable enumerate_view v) -> unit
   let spec rest_len : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : zip_view v w) -> usize
   let spec rest_at : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : zip_view v w) -> (i : usize) -> (e, f)
   let spec left : (v : type) -> (e : type where View v e) -> (w : type) -> (f : type where View w f) -> (x : zip_view v w) -> usize
@@ -179,7 +189,7 @@ let map_view = let (v : type) (g : type) => type { inner : v; func : g }
 let take_view = let (v : type) => type { inner : v; n : usize }
 let drop_view = let (v : type) => type { inner : v; n : usize }
 let take_while_view = let (v : type) (f : type) => type { inner : v; pred : f }
-let enumerate_view = let (v : type) => type { inner : v }
+let enumerate_view = let (v : type) => type { inner : v; i : usize }
 
 (* A view is its own cursor. Its model is what it has left to give,
    `rest`, a finite sequence written as its length and its entries:
@@ -547,6 +557,30 @@ let step (v : type) (e : type where View v e) (f : type where Function f e bool)
   step y;
   stepped p a y0 y;
   x.inner <- y
+
+(* enumerate v: rest = each entry of rest v with its position, counted
+   from i. ok says no position overflows: i and the entries left fit. *)
+let spec rest_len (v : type) (e : type where View v e) (x : enumerate_view v) : usize = rest_len x.inner
+let spec rest_at (v : type) (e : type where View v e) (x : enumerate_view v) (j : usize) : (usize, e) =
+  (if x.i <= 18446744073709551615 - j then x.i + j else x.i, rest_at x.inner j)
+let spec left (v : type) (e : type where View v e) (x : enumerate_view v) : usize = rest_len x.inner
+let spec ok (v : type) (e : type where View v e) (x : enumerate_view v) : bool =
+  ok x.inner && x.i <= 18446744073709551615 - rest_len x.inner
+let more (v : type) (e : type where View v e) (x : enumerate_view v) : bool
+  requires ok x
+  ensures result = (rest_len x > 0)
+= more x.inner
+let item (v : type) (e : type where View v e) (x : enumerate_view v) : (usize, e)
+  requires ok x && more x
+  ensures result = rest_at x 0
+= (x.i, item x.inner)
+let step (v : type) (e : type where View v e) (x : inout mutable enumerate_view v) : unit
+  requires ok x && more x
+  ensures ok x
+  ensures rest_len x = old (rest_len x) - 1
+  ensures forall (j in 0 .. rest_len x). rest_at x j = old (rest_at x (j + 1))
+= step x.inner;
+  x.i <- x.i + 1
 
 (* zip v w: rest = the pairs of rest v and rest w, as long as the shorter.
    Both views step together. *)

@@ -173,6 +173,7 @@ let meta Eq (t : type) : concept = sig
     costs iterations <= weight b
   ...
 end
+(* Ord includes Eq *)        let less : (a : t) -> (b : t) -> bool  costs calls <= weight b  costs iterations <= weight b
 (* Hash includes Eq *)       let hash : (a : t) -> u64  costs calls <= weight a  costs iterations <= weight a
 (* Release t r *)            let weight : (x : t) -> usize
                              let release : (x : moved t) -> ...  costs calls <= weight x  costs iterations <= weight x

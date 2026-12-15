@@ -1,0 +1,17 @@
+(* Pia.Theory.Assoc (#1405): the theory of what an associative container
+   holds is modelled in Lean, by lists of entries whose keys are never the
+   same, so its model's receipt proves it and nothing is trusted. Its
+   interface exports the theory over its key and value types, modelled.
+// RUN: FileCheck %s < %S/../../lib/Pia/Theory/assoc.goals
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Theory/Assoc.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Theory.Assoc.Theory.piai
+*)
+
+(* CHECK-NOT: failed
+// CHECK: proved: the Lean theorem 'AssocProofs.lists' proves 'lists' [lean]
+// CHECK: 9 proved, 0 failed, 0 skipped
+// IFACE: module Pia.Theory.Assoc
+// IFACE: let theory Assoc @modelled
+// IFACE: let theory Assoc = let (k : type where Pia.Core.Order.Eq k) (v : type) => sig
+*)

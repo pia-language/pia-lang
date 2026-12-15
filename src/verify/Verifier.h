@@ -121,8 +121,8 @@ struct Options {
   std::string proofsDir;
   std::vector<sign::PublicKey> trustedKeys;
   // With `goalsDir`, a manifest (solve::Manifest) is written beside the
-  // goal files, recording `compilerHash`, the SHA-256 of this piac, and
-  // sealed with `manifestKey` when there is one.
+  // goal files (or in `manifestsDir`, when set), recording `compilerHash`, the
+  // SHA-256 of this piac, and sealed with `manifestKey` when there is one.
   std::string compilerHash;
   const sign::SecretKey *manifestKey = nullptr;
   // `piac --goals=<dir> --proofs=<dir>`: the module's manifest in this
@@ -130,8 +130,8 @@ struct Options {
   // `compilerHash`) wrote it with these options, and it lists the module
   // piac is proving, gives each SMT goal's goal file, so a goal with a
   // trusted proved verdict is neither encoded nor solved (ADR 0115,
-  // decision 8, C1). Not read with checkVacuity or narrowTrust, which
-  // re-ask the goals' queries.
+  // decision 8, C1). The vacuity check and trust narrowing still ask
+  // what they ask of those goals, building the queries themselves.
   std::string manifestsDir;
   // Prove only the goals these specs select: a function name, a module
   // (its file name, such as "edges.pia"), or a location "file:line" or

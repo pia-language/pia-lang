@@ -9,7 +9,9 @@
    - `view s` lends the bytes as a slice, with no copy, in either form.
    - A container gives a string back through `Pia.Mem.Release`: `holding`,
      `holder` and `held_at` name the block it holds, and `release` hands
-     its lease back.
+     its lease back. `clone s l` copies it (`Clone`) into l, a block of
+     `needs s` bytes from the caller's allocator, which is how a map's
+     `copy` copies its keys.
    - Strings compare and hash by content (`Eq`, `Hash`): `same` is `alike`,
      byte for byte, and `hash` is FNV-1a over the bytes, the same function
      `Pia.Core.Hash.bytes` computes, so two alike strings hash alike.
@@ -143,6 +145,16 @@ interface Strings = sig
                        && (holding x = false ==> blocks m = old (blocks m))
              | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
     ensures closing m <= old (closing m) + 1
+  (** Clone: the bytes a clone of x holds in a block of its own, `capacity_for (size x)` when they do not fit inline, else 0. *)
+  let needs : (r : region) -> (x : string r) -> usize
+    ensures result = (if size x > 30 then Pia.Mem.Capacity.capacity_for (size x) else 0)
+  (** Clone: a string of x's bytes, inline when they fit, else in l, a block of `needs x` bytes the caller took from its allocator. A map's copy clones its keys with it. *)
+  let clone : (r : region) -> (x : string r) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> string r
+    requires (match l with | None -> needs x = 0 | Some blk -> needs x > 0 && len blk.slot = needs x)
+    ensures alike x result
+    ensures (match l with
+             | None -> holding result = false
+             | Some blk -> holding result && holder result = blk.owner && held_at result = blk.i)
 end
 
 let small = type { bytes : [u8; 30]; len : int{0..30} }
@@ -356,3 +368,21 @@ let matches (r : region) (x : string r) (w : [u8]) : bool
 
 let make (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout mutable a) (w : [u8]) : result (string r) Pia.Mem.Alloc.oom
 = if len w > 1099511627776 then Err OutOfMemory else copy m w
+
+let needs (r : region) (x : string r) : usize
+= let n = length x in
+  if n > 30 then Pia.Mem.Capacity.capacity_for n else 0
+
+let clone (r : region) (x : string r) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : string r
+= let w = view x in
+  match l with
+  | None -> (
+    let b : mutable [u8; 30] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0] in
+    fill b w;
+    let n : int{0..30} = len w in
+    Inline { bytes = b; len = n })
+  | Some l0 -> (
+    let b : mutable Pia.Mem.Pool.lease u8 r = l0 in
+    fill b.slot w;
+    let n : int{0..1099511627776} = len w in
+    Held { bytes = b; n = n })

@@ -1,0 +1,56 @@
+(* A dense hash map keyed by owned strings (#1141, ADR 0114): the map holds
+   its keys by moving them, `copy` clones each key through `Clone` into
+   blocks of the new map's tag allocator, and `free` gives every key's
+   block back. The map's functions are proved once over their type
+   parameters, so this instance re-proves none of them.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Capacity.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Text/String.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// CHECK: proved: 'Pia.Mem.HashMap.copy<Pia.Text.String.string
+// CHECK-SAME: is an instance of the generic proof
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Capacity.Capacities
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
+import Pia.Mem.HashMap.HashMaps
+import Pia.Text.String.Strings
+
+(* Word counts, as count-words keeps them. *)
+let words = let (r : region) => Pia.Mem.HashMap.flat_hash_map (Pia.Text.String.string r) u64 (Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r
+
+(* A copy on its own heaps, with as many words, freed with every block its
+   keys took. *)
+let copied (r : region) (a : borrowed words r) (km : moved Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (vm : moved Pia.Mem.Heap.typed u64 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result usize Pia.Mem.Alloc.oom
+  requires Pia.Mem.HashMap.valid a
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready gm
+  ensures (match result with | Ok n -> n = a.len | Err _ -> true)
+= let c = Pia.Mem.HashMap.copy a km vm gm? in
+  let n = Pia.Mem.HashMap.size c in
+  Pia.Mem.HashMap.free c;
+  Ok n

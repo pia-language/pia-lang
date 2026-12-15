@@ -668,17 +668,58 @@ private:
                   "section 2)");
       return std::string("Int");
     };
+    // A theory over types (#1404) is a structure over its parameters, and
+    // over `same` for a parameter that is `Eq`: the model gives a value for
+    // every type, and every equivalence `same` on it.
+    std::string binders, args, laws, inhabited;
+    if (!theory.kids.empty() && theory.kids[0]->kind == N::Params)
+      for (const NodePtr &p : theory.kids[0]->kids) {
+        std::string t = ident(p->text);
+        sorts_[p->text] = t;
+        binders += " (" + t + " : Type)";
+        args += " " + t;
+        // Every SMT sort has a value, so the model need only exist for
+        // types that do: a spec function into a parameter, such as a map's
+        // `get`, has no value at an empty type.
+        inhabited += " [Inhabited ";
+        inhabited += t;
+        inhabited += "]";
+        const Node &annot = *p->kids[0];
+        if (annot.kids.size() < 3 || annot.kids[2]->kind == N::None)
+          continue;
+        const Node &c = *annot.kids[2];
+        // Pia.Core.Order's Eq states exactly these three laws.
+        if (c.kind != N::Apply || c.kids.size() != 2 ||
+            (c.kids[0]->text != "Eq" &&
+             c.kids[0]->text != "Pia.Core.Order.Eq") ||
+            fields_.count("same")) {
+          fail(c.loc, "a theory over types modelled in Lean takes at most "
+                      "one 'Eq' parameter and no other concept yet (#1405)");
+          continue;
+        }
+        binders += " (same : ";
+        binders += t;
+        binders += " → ";
+        binders += t;
+        binders += " → Bool)";
+        args += " same";
+        fields_["same"] = "same";
+        for (const char *law :
+             {"(∀ a : T, same a a = true) →\n    ",
+              "(∀ a b : T, same a b = true → same b a = true) →\n    ",
+              "(∀ a b c : T, same a b = true → same b c = true → same a c = "
+              "true) →\n    "}) {
+          std::string l = law;
+          l.replace(l.find('T'), 1, t);
+          laws += l;
+        }
+      }
     std::string out = "/-- The Pia theory `" + theory.text +
                       "`: its sorts, functions and axioms. -/\nstructure " +
-                      ident(theory.text) + " where\n";
+                      ident(theory.text) + binders + " where\n";
     for (const NodePtr &k : theory.kids) {
-      if (k->kind == N::Params) {
-        fail(item.loc, "a theory over types has no Lean model yet (#1404): "
-                       "give it a model in Pia, 'let model " +
-                           item.text + " : " + theory.text +
-                           " = struct ... end'");
-        return std::string();
-      }
+      if (k->kind == N::Params)
+        continue;
       if (k->kind == N::SortItem) {
         if (!k->kids.empty())
           fail(k->loc, "a sort abbreviation in a theory modelled in Lean has "
@@ -736,7 +777,12 @@ private:
     realFns_.clear();
     return out + "\n/-- The Pia model `" + item.text + "` of `" + theory.text +
            "`, proved by `" + item.kids[1]->text + "`. -/\n@[reducible] def " +
-           ident(item.text) + " : Prop :=\n  Nonempty " + ident(theory.text) +
+           ident(item.text) + " : Prop :=\n  " +
+           (binders.empty() ? std::string()
+                            : "∀" + binders + inhabited + ",\n    " + laws) +
+           "Nonempty " +
+           (args.empty() ? ident(theory.text)
+                         : "(" + ident(theory.text) + args + ")") +
            "\n\n";
   }
 
