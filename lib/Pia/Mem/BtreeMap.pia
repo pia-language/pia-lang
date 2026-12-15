@@ -110,6 +110,9 @@ interface BtreeMaps = sig
     ensures holds m x = Pia.Theory.Sorted.Sorted.has (view m) x
     ensures Pia.Theory.Sorted.Sorted.has (view m) x ==> holds_value m x (Pia.Theory.Sorted.Sorted.get (view m) x)
     ensures int m.len = Pia.Theory.Sorted.Sorted.size (view m) || m.len = 18446744073709551615
+  (** What agree says, at x, when it holds. *)
+  let lemma agree_if : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (x : k) -> unit
+    ensures agree m ==> (valid_core m && view m = m.abs) && (holds m x = Pia.Theory.Sorted.Sorted.has (view m) x) && (Pia.Theory.Sorted.Sorted.has (view m) x ==> holds_value m x (Pia.Theory.Sorted.Sorted.get (view m) x)) && (int m.len = Pia.Theory.Sorted.Sorted.size (view m) || m.len = 18446744073709551615)
   (** A count after a put: one more when the key was new. *)
   let lemma cnt_up : (al : usize) -> (ml : usize) -> (s0 : int) -> (s1 : int) -> (h : bool) -> (changed : bool) -> (added : bool) -> unit
     requires s1 = (if changed then (if h then s0 else s0 + 1) else s0) && (added ==> changed)
@@ -313,8 +316,9 @@ interface BtreeMaps = sig
     ensures result = holds m x
   (** The map has a key equivalent to x. *)
   let contains : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (x : k) -> bool
-    requires valid_core m && agree m
-    ensures result = Pia.Theory.Sorted.Sorted.has (view m) x
+    requires valid_core m
+    ensures result = holds m x
+    ensures agree m ==> result = Pia.Theory.Sorted.Sorted.has (view m) x
   (** The value at x's slot s is the only one the map gives x: no other live slot holds a key equivalent to x. *)
   let lemma value_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (s : usize) -> (x : k) -> unit
     requires valid_core m && at_key m s x
@@ -327,8 +331,11 @@ interface BtreeMaps = sig
              | None -> holds m x = false)
   (** The value of x's key, if the map has one equivalent to it: the only value the map gives x. *)
   let get : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (x : k) -> Pia.Core.Option.option v
-    requires valid m && agree m
+    requires valid m
     ensures (match result with
+             | Some y -> holds m x && holds_value m x y && (forall (w : v). holds_value m x w ==> w = y)
+             | None -> holds m x = false)
+    ensures agree m ==> (match result with
              | Some y -> Pia.Theory.Sorted.Sorted.has (view m) x && Pia.Theory.Sorted.Sorted.get (view m) x = y
              | None -> Pia.Theory.Sorted.Sorted.has (view m) x = false)
   (** The least of three. *)
@@ -2056,6 +2063,11 @@ let lemma agree_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type w
   with agree, has_agree, val_agree, len_ok
 = ()
 
+(* What agree says, at x, when it holds. *)
+let lemma agree_if (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (x : k) : unit
+  with agree, has_agree, val_agree, len_ok
+= ()
+
 (* A held value carries over to every key equivalent to its key. *)
 let lemma value_class (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (x : k) (y : v) : unit
   requires valid_core m && holds_value m x y
@@ -2435,7 +2447,7 @@ let contains_tree (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wh
 
 (* The map has a key equivalent to x. *)
 let contains (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (x : k) : bool
-= agree_at m x;
+= agree_if m x;
   contains_tree m x
 
 (* The value at x's slot s is the only one the map gives x: no other live slot holds a key equivalent to x. *)
@@ -2458,7 +2470,7 @@ let get_tree (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
 
 (* The value of x's key, if the map has one equivalent to it: the only value the map gives x. *)
 let get (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (x : k) : Pia.Core.Option.option v
-= agree_at m x;
+= agree_if m x;
   get_tree m x
 
 (* The least of three. *)
