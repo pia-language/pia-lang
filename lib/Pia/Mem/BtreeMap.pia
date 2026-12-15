@@ -1259,6 +1259,8 @@ interface BtreeMaps = sig
     ensures forall (z : k) (w : v). (holds (old m) z && less z lo = false && less z hi) = false ==> holds_value d z w = holds_value (old d) z w
     ensures has_vals m = old (has_vals m)
     ensures has_vals d = old (has_vals d)
+    ensures agree (old m) ==> agree m
+    ensures agree (old d) ==> agree d
   (** `splice m.[lo .. hi] d ?`: moves m's entries from lo up to hi into d, first making room in d for them. When there is no room to be had, it gives Err and neither map's keys have changed. *)
   let splice : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (d : inout mutable btree_map k v ka va ua za ba r) -> result unit Pia.Mem.Alloc.oom
     requires valid_core m && valid_core d && has_vals m
@@ -1274,6 +1276,8 @@ interface BtreeMaps = sig
              | Err _ -> forall (z : k) (w : v). holds_value d z w = holds_value (old d) z w)
     ensures has_vals m = old (has_vals m)
     ensures has_vals d = old (has_vals d)
+    ensures agree (old m) ==> agree m
+    ensures agree (old d) ==> agree d
   (** How many keys m holds from lo up to hi whose entry p holds for. *)
   let spec inside_where : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (lo : k) -> (hi : k) -> (p : Pia.Mem.Map.entry k v -> bool) -> usize
     requires valid_core m
@@ -3622,6 +3626,7 @@ let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
     invariant valid_core m && valid_core d && cursor m c && (c < 4294967296 ==> less m.p.lf.keys.v.[c] lo = false)
     invariant has_vals m = old (has_vals m) && has_vals d = old (has_vals d)
     invariant spare d (ahead m hi c) && covered m d lo hi c true
+    invariant agree (old d) ==> agree d
     invariant forall (z : k). holds (old d) z ==> holds d z
     invariant forall (z : k). holds d z ==> holds (old d) z || (holds m z && less z lo = false && less z hi)
     invariant forall (z : k) (w : v). holds m z && less z lo = false && less z hi && (c < 4294967296 ==> less z m.p.lf.keys.v.[c]) && holds_value m z w ==> holds_value d z w
@@ -3659,6 +3664,7 @@ let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
     invariant valid_core m && valid_core d && cursor d e && (e < 4294967296 ==> less d.p.lf.keys.v.[e] lo = false)
     invariant has_vals m = old (has_vals m) && has_vals d = old (has_vals d)
     invariant covered d m lo hi e false
+    invariant agree (old m) ==> agree m
     invariant forall (z : k). holds m z ==> holds (old m) z
     invariant forall (z : k). holds (old m) z && (less z lo || less z hi = false) ==> holds m z
     invariant forall (z : k) (w : v). holds m z ==> holds_value m z w = holds_value (old m) z w
