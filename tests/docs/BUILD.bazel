@@ -245,6 +245,7 @@ py_test(
         "//lib/Pia/Mem:BtreeInner.pia",
         "//lib/Pia/Mem:BtreeInsert.pia",
         "//lib/Pia/Mem:BtreeMap.pia",
+        "//lib/Pia/Theory:Sorted.pia",
         "//lib/Pia/Mem:BtreeRange.pia",
         "//lib/Pia/Mem:BtreeRebalance.pia",
         "//lib/Pia/Mem:BtreeSplit.pia",
