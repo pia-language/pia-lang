@@ -90,6 +90,15 @@ struct Binding {
   bool isMutable = false;
   std::string modifiers;  // a parameter's modifiers, empty for locals
   bool isParam = false;
+  // For a read-only parameter that holds slices, which point into what
+  // its caller lent: the loan a value read from it holds, so storing one
+  // in an `inout` parameter needs `borrowed(w)` there (#1456). It stands
+  // apart from the parameter itself, which other checks name as a lender
+  // where a call's result or a record's lent field says so.
+  std::shared_ptr<Binding> selfLoan;
+  // Whether this is such a loan. Only what an `inout` parameter keeps is
+  // checked against it: the other checks skip it.
+  bool selfLent = false;
   // A match's binder of a part of a value this function only borrows: it
   // borrows that part too, so its scope's end does not drop it (#1241).
   bool borrowedPart = false;
@@ -2363,6 +2372,17 @@ class Gen {
       // its own.
       if (p.regions.empty() && holdsRegionField(p.type))
         b->lenders.push_back(regionBinding("'" + p.name + "'", p.name));
+      // A read-only parameter's slices are its caller's: what is read
+      // from it is lent from it, unless its type says which region it
+      // borrows from, whose loans its lenders already are (#1456).
+      if (!p.isStatic && !p.spec && b->lenders.empty() &&
+          !sema::hasModifier(p.modifiers, "inout") &&
+          !sema::hasModifier(p.modifiers, "out") &&
+          !sema::hasModifier(p.modifiers, "moved") && holdsSlices(p.type)) {
+        b->selfLoan = std::make_shared<Binding>(*b);
+        b->selfLoan->selfLent = true;
+        markSlicesLent(p.type);
+      }
     }
     // Index types (ADR 0086): a range's bounds are in order, and an array
     // over a range has as many elements as it has positions. A range comes
@@ -3021,13 +3041,18 @@ class Gen {
           }
           if (!l->region && sig.params[i].lender.empty() &&
               !sig.params[i].regions.empty()) {
-            fail(bodyNode, "'" + name + "' stores in '" + b->name +
-                               "' a value borrowed from '" + l->name +
-                               "', which ends with '" + name + "'; '" +
-                               b->name +
-                               "' may hold only loans from its "
-                               "region '" +
-                               sig.params[i].regions[0] + "'");
+            // A read-only parameter's loan is its caller's, which may end
+            // before the region's does (#1456).
+            fail(bodyNode,
+                 "'" + name + "' stores in '" + b->name +
+                     "' a value borrowed from '" + l->name +
+                     (l->selfLent
+                          ? "', which may end before '" + b->name + "' does"
+                          : "', which ends with '" + name + "'") +
+                     "; '" + b->name +
+                     "' may hold only loans from its "
+                     "region '" +
+                     sig.params[i].regions[0] + "'");
             return;
           }
           if (!l->region && l->name != sig.params[i].lender) {
@@ -3046,6 +3071,11 @@ class Gen {
         // Module state outlives every call (ADR 0120, section 3): what a
         // static lends, such as a lease from a heap it holds, may leave.
         if (l->region && l->regionOf.empty() && l->name == "program")
+          continue;
+        // A result read from a read-only parameter is not yet said to be
+        // borrowed from it, and callers do not track that loan (#1465):
+        // #1456 checks only what is stored in an `inout` parameter.
+        if (l->selfLent)
           continue;
         if (l->region && !l->regionOf.empty()) {
           fail(bodyNode, "'" + name + "' returns a value borrowed from what '" +
@@ -8796,8 +8826,9 @@ class Gen {
           const std::vector<BindingPtr> &a = storageAt(i), &b = storageAt(j);
           // A region in common is an allocator in common, not storage:
           // two buffers from one arena are apart.
+          // A read-only parameter's loan (#1456) is not storage of its own.
           if (llvm::none_of(a, [&](const BindingPtr &x) {
-                return !x->region && llvm::is_contained(b, x);
+                return !x->region && !x->selfLent && llvm::is_contained(b, x);
               }))
             continue;
           // One lives in the storage of the other, as a vector does in its
@@ -17370,6 +17401,20 @@ class Gen {
     return false;
   }
 
+  // Track loans of every slice type a `t` holds, in itself or in a field,
+  // as `mayBorrow` asks: a read-only parameter's slices are lent (#1456).
+  void markSlicesLent(Type t, unsigned depth = 0) {
+    if (mlir::isa<SliceType>(t)) {
+      lentTypes_.insert(t.getAsOpaquePointer());
+      return;
+    }
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt || depth > 8)
+      return;
+    for (Type f : rt.getFieldTypes())
+      markSlicesLent(f, depth + 1);
+  }
+
   // Whether a value of type t holds a slice, in itself or in a field.
   static bool holdsSlices(Type t, unsigned depth = 0) {
     if (mlir::isa<SliceType>(t))
@@ -19095,6 +19140,10 @@ class Gen {
             if (BindingPtr root = fieldRoot(*args[i]))
               llvm::erase_if(from,
                              [&](const BindingPtr &x) { return x == root; });
+          // A read-only parameter's own loan (#1456) is checked only where
+          // it is stored directly: a read-only slice cannot yet say it is
+          // in a region, so one built into a region's value is #1469.
+          llvm::erase_if(from, [](const BindingPtr &x) { return x->selfLent; });
           addLenders(out, from);
           break;
         }
@@ -19119,7 +19168,13 @@ class Gen {
     // A name read without `genExpr`, such as the hidden scrutinee of
     // `#payload #match0 Ok`.
     if (n.kind == NodeKind::Name && !contract_ && !ghost_)
-      if (BindingPtr b = lookup(n.text)) return b->lenders;
+      if (BindingPtr b = lookup(n.text)) {
+        if (!b->selfLoan)
+          return b->lenders;
+        Lenders out = b->lenders;
+        addLenders(out, {b->selfLoan});
+        return out;
+      }
     return {};
   }
 
@@ -19255,6 +19310,8 @@ class Gen {
         if (n.flags.empty())
           if (BindingPtr b = lookup(n.text)) {
             l = b->lenders;
+            if (b->selfLoan)
+              addLenders(l, {b->selfLoan});
             w = writableValue(*b);
           }
         break;
@@ -19722,7 +19779,11 @@ class Gen {
     while (!work.empty()) {
       BindingPtr x = work.back();
       work.pop_back();
-      if (!x || !seen.insert(x.get()).second || x->region || x->arena)
+      // A read-only parameter lends its own slices only for what an
+      // `inout` parameter may keep (#1456); writes through them are
+      // checked as before.
+      if (!x || !seen.insert(x.get()).second || x->region || x->arena ||
+          x->selfLent)
         continue;
       if (x->isParam && !writableValue(*x)) {
         fail(at, "'" + b->name + "' is lent from '" + x->name + "', which " +
