@@ -1,8 +1,10 @@
 (* A dense hash map keyed by owned strings (#1141, ADR 0114): the map holds
    its keys by moving them, `copy` clones each key through `Clone` into
    blocks of the new map's tag allocator, and `free` gives every key's
-   block back. The map's functions are proved once over their type
-   parameters, so this instance re-proves none of them.
+   block back. A word is counted by its bytes with `insert_by`, which
+   makes its key only on a miss, and the count is bumped through the spot
+   it gives, with no second search. The map's functions are proved once
+   over their type parameters, so this instance re-proves none of them.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Hash.pia
@@ -17,10 +19,14 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Keyed.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Text/String.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashKeyed.pia
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 // CHECK: proved: 'Pia.Mem.HashMap.copy<Pia.Text.String.string
+// CHECK-SAME: is an instance of the generic proof
+// CHECK: proved: 'Pia.Mem.HashKeyed.put_at_by<Pia.Text.String.string
 // CHECK-SAME: is an instance of the generic proof
 // CHECK-NOT: failed
 // CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
@@ -39,6 +45,8 @@ import Pia.Mem.Heap.Heaps
 import Pia.Mem.Map.Maps
 import Pia.Math.Cost.Scan
 import Pia.Mem.HashMap.HashMaps
+import Pia.Mem.Keyed.Keys
+import Pia.Mem.HashKeyed.ByKey
 import Pia.Text.String.Strings
 
 (* Word counts, as count-words keeps them. *)
@@ -54,3 +62,12 @@ let copied (r : region) (a : borrowed words r) (km : moved Pia.Mem.Heap.typed (P
   let n = Pia.Mem.HashMap.size c in
   Pia.Mem.HashMap.free c;
   Ok n
+
+(* One word seen: a key is copied in from its bytes only the first time,
+   and every later sight bumps its count in the slot insert_by found. *)
+let seen (r : region) (m : inout mutable words r) (w : [u8]) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.HashMap.valid m
+  ensures Pia.Mem.HashMap.valid m
+= let e, inserted = Pia.Mem.HashKeyed.insert_by m w 1? in
+  (if inserted then () else e <- e +| 1);
+  Ok inserted
