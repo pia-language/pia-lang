@@ -1333,6 +1333,22 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
       SolverCost before = solverCost(weak);
       z3::check_result r = weak.check();
       SolverCost spent = charge(solverCost(weak) - before);
+      // A contract's `forall i in r, forall j in s, ...` is a quantifier
+      // in another's guard, whose outer quantifier has no term to match:
+      // left to model-based instantiation, it proves or gives up by luck
+      // of the model, such as a loop invariant a frame lemma restates once
+      // a spec takes fewer arguments (#1487). Given up on, it is tried
+      // again pulled out into one quantifier over both, matched on its
+      // body's terms. Not first: most proofs do better nested.
+      if (r == z3::unknown) {
+        z3::solver pulled = solverFor(ectx, job.strategy);
+        ep.set("smt.pull_nested_quantifiers", true);
+        pulled.set(ep);
+        pulled.from_string(job.script->c_str());
+        before = solverCost(pulled);
+        r = pulled.check();
+        spent = charge(solverCost(pulled) - before);
+      }
       if (r == z3::unsat) {
         out.proved = true;
         out.method = "smt";
