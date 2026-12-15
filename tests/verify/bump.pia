@@ -2,7 +2,8 @@
    allocators (#59, ADR 0026). `alloc` updates the allocator, which it
    takes `inout`, and lends out a slice of its memory that the caller may
    write: `borrowed(m) out mutable [u8]`. Running out is a `result` the
-   caller must handle. Several loans from one allocator live at once.
+   caller must handle. Each loan is written while it is the allocator's
+   only live loan: the prover cannot see that two loans are apart (#1493).
 // RUN: piac --verify %s | FileCheck %s
 *)
 
@@ -21,28 +22,29 @@ let alloc (@keeps m : borrowed inout mutable bump) (n : usize) : result (borrowe
      Ok m.mem.[start .. start + n])
   else Err OutOfMemory
 
-(* Two loans at once, each written and read back. *)
+(* Two loans, one after the other, each written and read back. *)
 let pair (storage : borrowed [u8]) : result u8 oom =
   let m : mutable bump = { mem = storage; used = 0 } in
   let a : mutable = alloc m 4? in
-  let b : mutable = alloc m 4? in
   a.[0] <- 1;
+  let x = a.[0] in
+  let b : mutable = alloc m 4? in
   b.[0] <- 2;
-  Ok (a.[0] + b.[0])
+  Ok (x + b.[0])
 
 (* Expected report, in order.
-// CHECK: bump.pia:18:21: proved: '-' does not overflow usize [presburger]
-// CHECK: bump.pia:20:22: proved: '+' does not overflow usize [presburger]
-// CHECK: bump.pia:21:31: proved: '+' does not overflow usize [presburger]
-// CHECK: bump.pia:21:9: proved: the slice is within bounds [presburger]
-// CHECK: bump.pia:14:3: proved: the postcondition holds [presburger]
-// CHECK: bump.pia:15:3: proved: the postcondition holds [smt]
-// CHECK: bump.pia:27:21: proved: the precondition of 'alloc' holds [presburger]
+// CHECK: bump.pia:19:21: proved: '-' does not overflow usize [presburger]
+// CHECK: bump.pia:21:22: proved: '+' does not overflow usize [presburger]
+// CHECK: bump.pia:22:31: proved: '+' does not overflow usize [presburger]
+// CHECK: bump.pia:22:9: proved: the slice is within bounds [presburger]
+// CHECK: bump.pia:15:3: proved: the postcondition holds [presburger]
+// CHECK: bump.pia:16:3: proved: the postcondition holds [smt]
 // CHECK: bump.pia:28:21: proved: the precondition of 'alloc' holds [presburger]
 // CHECK: bump.pia:29:3: proved: the index is within bounds [presburger]
-// CHECK: bump.pia:30:3: proved: the index is within bounds [presburger]
-// CHECK: bump.pia:31:7: proved: the index is within bounds [presburger]
-// CHECK: bump.pia:31:15: proved: the index is within bounds [presburger]
-// CHECK: bump.pia:31:13: proved: '+' does not overflow u8 [smt]
+// CHECK: bump.pia:30:11: proved: the index is within bounds [presburger]
+// CHECK: bump.pia:31:21: proved: the precondition of 'alloc' holds [presburger]
+// CHECK: bump.pia:32:3: proved: the index is within bounds [presburger]
+// CHECK: bump.pia:33:11: proved: the index is within bounds [presburger]
+// CHECK: bump.pia:33:9: proved: '+' does not overflow u8 [smt]
 // CHECK: 13 proved, 0 failed, 0 skipped
 *)

@@ -1,0 +1,83 @@
+(* A call's result borrowed from a value views a part of it that the
+   caller cannot see, so two such loans may overlap. While a loan that may
+   be written is live, its lender lends nothing else, and while any loan
+   is live, it lends nothing that may be written (#1493): the prover keeps
+   what each loan knew when the other is written, so two live loans of one
+   value proved false facts.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let pool = type { mem : [u8] }
+
+let lend (p : borrowed mutable pool) : borrowed(p) mutable [u8]
+  requires len p.mem > 1
+  ensures len result = 1
+= p.mem.[0 .. 1]
+
+let peek (p : borrowed pool) : borrowed(p) [u8]
+  requires len p.mem > 1
+  ensures len result = 1
+= p.mem.[1 .. 2]
+
+(* Two writable loans, both live: proved 'result = 1', ran to 2. *)
+(* CHECK: loan_overlap_errors.pia:[[@LINE+5]]:26: error: 'p' is lent to 'a', so it cannot also lend the result of 'lend', which may be written, here, since the two may overlap; 'a' is used later, at {{[0-9]+:[0-9]+}}, and a borrow lasts until its last use
+*)
+let two_writable (p : inout pool) : u8
+  requires len p.mem > 1
+= let a : mutable = lend p in
+  let b : mutable = lend p in
+  a.[0] <- 1;
+  b.[0] <- 2;
+  a.[0]
+
+(* A writable loan taken while a read-only one is live. *)
+(* CHECK: loan_overlap_errors.pia:[[@LINE+5]]:26: error: 'p' is lent to 'r', so it cannot also lend the result of 'lend', which may be written, here, since the two may overlap; 'r' is used later, at {{[0-9]+:[0-9]+}}, and a borrow lasts until its last use
+*)
+let writable_after_read (p : inout pool) : u8
+  requires len p.mem > 1
+= let r = peek p in
+  let a : mutable = lend p in
+  a.[0] <- 1;
+  r.[0]
+
+(* A read-only loan taken while a writable one is live. *)
+(* CHECK: loan_overlap_errors.pia:[[@LINE+5]]:16: error: 'p' is lent to 'a', which may write it, so it cannot also lend the result of 'peek' here, since the two may overlap; 'a' is used later, at {{[0-9]+:[0-9]+}}, and a borrow lasts until its last use
+*)
+let read_after_writable (p : inout pool) : u8
+  requires len p.mem > 1
+= let a : mutable = lend p in
+  let r = peek p in
+  a.[0] <- 1;
+  r.[0]
+
+(* Loans one after another, and read-only loans side by side, are fine. *)
+let one_at_a_time (p : inout pool) : u8
+  requires len p.mem > 1
+= let a : mutable = lend p in
+  a.[0] <- 1;
+  let b : mutable = lend p in
+  b.[0] <- 2;
+  let r = peek p in
+  let s = peek p in
+  r.[0] + s.[0]
+
+(* An allocator that keeps its storage hands out each loan anew, but
+   nothing proves two of them apart: one that always gave the first byte
+   proved 'result = 1' here too. *)
+let bump = type { mem : [u8]; used : usize }
+
+let alloc (@keeps m : borrowed inout mutable bump) : borrowed(m) out mutable [u8]
+  requires len m.mem > 0
+  ensures len result = 1 && len m.mem = old (len m.mem)
+= m.mem.[0 .. 1]
+
+(* CHECK: loan_overlap_errors.pia:[[@LINE+6]]:27: error: 'm' is lent to 'a', so it cannot also lend the result of 'alloc', which may be written, here, since the two may overlap; 'a' is used later, at {{[0-9]+:[0-9]+}}, and a borrow lasts until its last use
+*)
+let from_alloc (s : borrowed mutable [u8]) : u8
+  requires len s > 0
+= let m : mutable bump = { mem = s; used = 0 } in
+  let a : mutable = alloc m in
+  let b : mutable = alloc m in
+  a.[0] <- 1;
+  b.[0] <- 2;
+  a.[0]
