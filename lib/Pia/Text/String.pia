@@ -15,8 +15,11 @@
    - Strings compare and hash by content (`Eq`, `Hash`): `same` is `alike`,
      byte for byte, and `hash` is FNV-1a over the bytes, the same function
      `Pia.Core.Hash.bytes` computes, so two alike strings hash alike.
-   - Not yet: UTF-8 validity as an invariant, and `append` into a buffer's
-     spare room (#1141). *)
+   - `append s w` writes w after s's bytes when it fits in the room s has
+     left (`room s`, inline or in its buffer), and otherwise returns false
+     and changes nothing: a string never grows by copying. Text that does
+     not fit goes into a rope (ADR 0133).
+   - Not yet: UTF-8 validity as an invariant (#1141). *)
 module Pia.Text.String : Strings
 
 import Pia.Core.Order.Ops
@@ -51,6 +54,18 @@ interface Strings = sig
   let view : (r : region) -> (s : string r) -> borrowed(s) [u8]
     ensures len result = size s
     ensures forall (i in 0 .. size s). result.[i] = at s i
+  (** The bytes s can still take without a new buffer: what is left of its 30 inline bytes, or of its buffer (up to the 2^40 bytes a string holds). *)
+  let spec spare : (r : region) -> (s : string r) -> usize
+  let room : (r : region) -> (s : string r) -> usize
+    ensures result = spare s
+  (** Writes w after s's bytes when it fits in the room s has, and says whether it did. It never moves s's bytes or takes a buffer: on false nothing changes. *)
+  let append : (r : region) -> (s : inout mutable string r) -> (w : [u8]) -> bool
+    ensures result = (len w <= old (spare s))
+    ensures holding s = old (holding s) && holder s = old (holder s) && held_at s = old (held_at s)
+    ensures result ==> size s = old (size s) + len w && spare s = old (spare s) - len w
+    ensures result = false ==> size s = old (size s) && spare s = old (spare s)
+    ensures forall (i in 0 .. old (size s)). at s i = old (at s i)
+    ensures result ==> (forall (j in 0 .. len w). at s (old (size s) + j) = w.[j])
   (** Writes w into the front of dst, as copy does. *)
   let fill : (dst : inout mutable [u8]) -> (w : [u8]) -> unit
     requires len w <= len dst
@@ -197,6 +212,45 @@ let view (r : region) (s : string r) : borrowed(s) [u8]
 = match s with
   | Inline i -> i.bytes.[0 .. i.len]
   | Held h -> h.bytes.slot.[0 .. h.n]
+
+let spec spare (r : region) (s : string r) : usize =
+  match s with
+  | Inline i -> 30 - i.len
+  | Held h -> (if len h.bytes.slot <= 1099511627776 then len h.bytes.slot else 1099511627776) - h.n
+
+let room (r : region) (s : string r) : usize
+= match s with
+  | Inline i -> 30 - i.len
+  | Held h -> (if len h.bytes.slot <= 1099511627776 then len h.bytes.slot else 1099511627776) - h.n
+
+(* dst.[at .. at + len w] <- w, and nothing else of dst changes. *)
+let place (dst : inout mutable [u8]) (k0 : usize) (w : [u8]) : unit
+  requires k0 + len w <= len dst
+  ensures len dst = old (len dst)
+  ensures forall (j in 0 .. k0). dst.[j] = old (dst.[j])
+  ensures forall (j in 0 .. len w). dst.[k0 + j] = w.[j]
+= for i in 0 .. len w
+    invariant len dst = old (len dst)
+    invariant forall (j in 0 .. k0). dst.[j] = old (dst.[j])
+    invariant forall (j in 0 .. i). dst.[k0 + j] = w.[j]
+  do
+    dst.[k0 + i] <- w.[i]
+  done
+
+let append (r : region) (s : inout mutable string r) (w : [u8]) : bool
+= match s with
+  | Inline (inout i) -> (
+    if len w <= 30 - i.len then (
+      place i.bytes i.len w;
+      i.len <- i.len + len w;
+      true)
+    else false)
+  | Held (inout h) -> (
+    if len w <= len h.bytes.slot - h.n && len w <= 1099511627776 - h.n then (
+      place h.bytes.slot h.n w;
+      h.n <- h.n + len w;
+      true)
+    else false)
 
 (* dst.[0 .. len w] <- w, and nothing else of dst changes. *)
 let fill (dst : inout mutable [u8]) (w : [u8]) : unit
