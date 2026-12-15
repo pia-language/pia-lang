@@ -184,7 +184,7 @@ interface BtreeMaps = sig
     requires changed ==> holds_value m x y
     requires forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value a z w
     requires changed || (forall (z : k) (w : v). holds_value m z w = holds_value a z w)
-    ensures agree a ==> agree m
+    ensures agree a ==> agree m && added = (Pia.Theory.Sorted.Sorted.has a.abs x = false)
   (** m keeps a's view when it holds the same keys and values, and the same len. *)
   let lemma agree_keep : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (a : btree_map k v ka va ua za ba r) -> unit
     requires valid_core a && valid_core m && m.abs = a.abs && m.len = a.len
@@ -200,13 +200,24 @@ interface BtreeMaps = sig
     requires forall (z : k). holds m z ==> holds a z
     requires forall (z : k). holds a z && Pia.Mem.Map.equiv x z = false ==> holds m z
     requires forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value a z w
-    ensures agree a ==> agree m
+    ensures agree a ==> agree m && gone = Pia.Theory.Sorted.Sorted.has a.abs x
   (** An empty map stays empty with x deleted from its view. *)
   let lemma agree_none : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (a : btree_map k v ka va ua za ba r) -> (x : k) -> unit
     requires valid_core a && valid_core m && m.abs = Pia.Theory.Sorted.Sorted.del a.abs x && m.len = a.len
     requires (forall (z : k). holds a z = false) && (forall (z : k). holds m z = false)
     requires (forall (z : k) (w : v). holds_value a z w = false) && (forall (z : k) (w : v). holds_value m z w = false)
+    ensures agree a ==> agree m && Pia.Theory.Sorted.Sorted.has a.abs x = false
+  (** A map that holds nothing keeps a's view of nothing. *)
+  let lemma agree_blank : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (a : btree_map k v ka va ua za ba r) -> unit
+    requires valid_core a && valid_core m && m.abs = a.abs && m.len = a.len
+    requires (forall (z : k). holds a z = false) && (forall (z : k). holds m z = false)
+    requires (forall (z : k) (w : v). holds_value a z w = false) && (forall (z : k) (w : v). holds_value m z w = false)
     ensures agree a ==> agree m
+  (** A new map, holding nothing, agrees with the empty view. *)
+  let lemma agree_fresh : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> unit
+    requires valid_core m && m.abs = Pia.Theory.Sorted.Sorted.empty<k = k, v = v> && m.len = 0
+    requires (forall (z : k). holds m z = false) && (forall (z : k) (w : v). holds_value m z w = false)
+    ensures agree m
   (** A map whose pools hold no key holds nothing, in the map's terms. *)
   let lemma holds_none : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> unit
     requires valid_core m
@@ -368,8 +379,8 @@ interface BtreeMaps = sig
              | Err _ -> false)
     ensures has_vals m = old (has_vals m)
     ensures agree (old m) ==> agree m
-    ensures agree (old m) ==> (match result with
-             | Ok (b, _) -> view m = (if b || over then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m))
+    ensures (match result with
+             | Ok (b, _) -> view m = (if b || over then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m)) && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
              | Err _ -> view m = view (old m))
   (** Adds x with value y when the map has no key equivalent to x, and sets x's value to y when over; true when x is new, with x's slot. An empty map first takes its root leaf. *)
   let place : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> (over : bool) -> result (bool, usize) Pia.Mem.Alloc.oom
@@ -388,8 +399,8 @@ interface BtreeMaps = sig
              | Err _ -> false)
     ensures has_vals m = old (has_vals m)
     ensures agree (old m) ==> agree m
-    ensures agree (old m) ==> (match result with
-             | Ok (b, _) -> view m = (if b || over then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m))
+    ensures (match result with
+             | Ok (b, _) -> view m = (if b || over then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m)) && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
              | Err _ -> view m = view (old m))
   (** Adds x with value y, when the map has no key equivalent to x; x's spot, and true when it did not. C++: std::map::insert. *)
   let insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
@@ -408,8 +419,8 @@ interface BtreeMaps = sig
              | Err _ -> false)
     ensures has_vals m = old (has_vals m)
     ensures agree (old m) ==> agree m
-    ensures agree (old m) ==> (match result with
-             | Ok (_, b) -> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false) && view m = (if b then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m))
+    ensures (match result with
+             | Ok (_, b) -> view m = (if b then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m)) && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
              | Err _ -> view m = view (old m))
   (** Gives x the value y, adding x when the map has no key equivalent to it; true when it did not. C++: std::map::insert_or_assign. *)
   let assign : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (y : v) -> result bool Pia.Mem.Alloc.oom
@@ -426,8 +437,8 @@ interface BtreeMaps = sig
              | Err _ -> false)
     ensures has_vals m = old (has_vals m)
     ensures agree (old m) ==> agree m
-    ensures agree (old m) ==> (match result with
-             | Ok b -> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false) && view m = Pia.Theory.Sorted.Sorted.put (view (old m)) x y
+    ensures (match result with
+             | Ok b -> view m = Pia.Theory.Sorted.Sorted.put (view (old m)) x y && (agree (old m) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false))
              | Err _ -> view m = view (old m))
   (** `e <- y` for `let e, inserted = insert m x y0 ?`: writes y as x's value in the slot insert found or made, with no second search. No key moves. *)
   let put_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> (e : Pia.Mem.Map.spot) -> (y : v) -> unit
@@ -447,7 +458,15 @@ interface BtreeMaps = sig
     ensures forall (z : k). holds m z = holds (old m) z
     ensures forall (z : k) (y : v). holds_value m z y = holds_value (old m) z y
     ensures has_vals m = old (has_vals m)
-    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
+    ensures m.abs = old m.abs
+  (** Deletes x from the view alone; the tree and every fact about it stay. Erase's own goals then see only this contract. *)
+  let del_view : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> unit
+    requires valid_core m
+    ensures valid_core m && m.len = old m.len
+    ensures m.abs = Pia.Theory.Sorted.Sorted.del (old m.abs) x
+    ensures forall (z : k). holds m z = holds (old m) z
+    ensures forall (z : k) (y : v). holds_value m z y = holds_value (old m) z y
+    ensures has_vals m = old (has_vals m)
   (** Takes x out of the map; true when it had x. The last key out gives the root leaf back. C++: std::map::erase. *)
   let erase : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : inout mutable btree_map k v ka va ua za ba r) -> (x : k) -> bool
     requires valid_core m
@@ -457,7 +476,8 @@ interface BtreeMaps = sig
     ensures forall (z : k). holds (old m) z && Pia.Mem.Map.equiv x z = false ==> holds m z
     ensures forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value (old m) z w
     ensures has_vals m = old (has_vals m)
-    ensures agree (old m) ==> agree m && view m = Pia.Theory.Sorted.Sorted.del (view (old m)) x && result = Pia.Theory.Sorted.Sorted.has (view (old m)) x
+    ensures view m = Pia.Theory.Sorted.Sorted.del (view (old m)) x
+    ensures agree (old m) ==> agree m && result = Pia.Theory.Sorted.Sorted.has (view (old m)) x
   (** z0 is a key the map has above x, and no key it has lies between them. *)
   let spec next_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (x : k) -> (z0 : k) -> bool
     requires valid_core m
@@ -2029,7 +2049,7 @@ let lemma agree_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type 
   requires changed ==> holds_value m x y
   requires forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value a z w
   requires changed || (forall (z : k) (w : v). holds_value m z w = holds_value a z w)
-  ensures agree a ==> agree m
+  ensures agree a ==> agree m && added = (Pia.Theory.Sorted.Sorted.has a.abs x = false)
 = holds_same a;
   holds_same m;
   assert (forall (z : k). holds m z = (holds a z || Pia.Mem.Map.equiv x z));
@@ -2070,7 +2090,7 @@ let lemma agree_del (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type 
   requires forall (z : k). holds m z ==> holds a z
   requires forall (z : k). holds a z && Pia.Mem.Map.equiv x z = false ==> holds m z
   requires forall (z : k) (w : v). Pia.Mem.Map.equiv x z = false ==> holds_value m z w = holds_value a z w
-  ensures agree a ==> agree m
+  ensures agree a ==> agree m && gone = Pia.Theory.Sorted.Sorted.has a.abs x
 = holds_same m;
   assert (forall (z : k). holds m z = (holds a z && Pia.Mem.Map.equiv x z = false));
   agree_parts a;
@@ -2085,13 +2105,32 @@ let lemma agree_none (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type
   requires valid_core a && valid_core m && m.abs = Pia.Theory.Sorted.Sorted.del a.abs x && m.len = a.len
   requires (forall (z : k). holds a z = false) && (forall (z : k). holds m z = false)
   requires (forall (z : k) (w : v). holds_value a z w = false) && (forall (z : k) (w : v). holds_value m z w = false)
-  ensures agree a ==> agree m
+  ensures agree a ==> agree m && Pia.Theory.Sorted.Sorted.has a.abs x = false
 = agree_parts a;
   has_at a x;
   len_del a.len m.len a.abs m.abs x false;
   has_del m a x;
   val_del m a x;
   agree_by m
+
+(* A map that holds nothing keeps a's view of nothing. *)
+let lemma agree_blank (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (a : btree_map k v ka va ua za ba r) : unit
+  requires valid_core a && valid_core m && m.abs = a.abs && m.len = a.len
+  requires (forall (z : k). holds a z = false) && (forall (z : k). holds m z = false)
+  requires (forall (z : k) (w : v). holds_value a z w = false) && (forall (z : k) (w : v). holds_value m z w = false)
+  ensures agree a ==> agree m
+= agree_parts a;
+  has_same m a;
+  val_same m a;
+  agree_by m
+
+(* A new map, holding nothing, agrees with the empty view. *)
+let lemma agree_fresh (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : unit
+  requires valid_core m && m.abs = Pia.Theory.Sorted.Sorted.empty<k = k, v = v> && m.len = 0
+  requires (forall (z : k). holds m z = false) && (forall (z : k) (w : v). holds_value m z w = false)
+  ensures agree m
+  with agree, has_agree, val_agree, len_ok
+= ()
 
 (* The map: its five allocators, taken once when it is made, its pools, the root rt (a leaf when lfy) when some, and how many entries it holds. *)
 let btree_map = let (k : type) (v : type) (ka : type) (va : type) (ua : type) (za : type) (ba : type) (r : region) => type { p : Pia.Mem.BtreePools.pools k v r; kalloc : ka; valloc : va; ualloc : ua; zalloc : za; balloc : ba; rt : usize; lfy : bool; some : bool; len : usize; spec abs : Pia.Theory.Sorted.Sorted.map k v }
@@ -2208,6 +2247,8 @@ let make_with (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka 
     Pia.Mem.BtreeNodes.ok_shaped m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc;
     none_live m;
     valid_by m;
+    holds_none m;
+    agree_fresh m;
     Ok m
 
 (* An empty map: pools with no segment yet, over the allocators it takes by move. On OutOfMemory it ends them. It makes the zero views, so it is proved at each instance; make_with is the rest. *)
@@ -2370,7 +2411,7 @@ let place_in (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka :
   | Ok a -> (
     Pia.Mem.BtreeNodePair.kvb_maps (old m.p) m.p x;
     (if a.0 || over then () else Pia.Mem.BtreeNodePair.kv_maps (old m.p) m.p);
-    (if a.0 && m.len < 18446744073709551615 then m.len <- m.len + 1 else ());
+    m.len <- (if a.0 && m.len < 18446744073709551615 then m.len + 1 else m.len);
     m.abs <- (if a.0 || over then Pia.Theory.Sorted.Sorted.put m.abs x y else m.abs);
     valid_by m;
     agree_put m (old m) x y (a.0 || over) a.0;
@@ -2383,12 +2424,14 @@ let place (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : ty
   else (
     valid_open m;
     none_live m;
-    assert (forall (z : k). holds m z = false);
+    holds_none m;
     spare_root m;
-    root_up m ?;
-    head_root (old m) m;
-    agree_keep m (old m);
-    place_in m x y over)
+    match root_up m with
+    | Err e -> (agree_blank m (old m); Err e)
+    | Ok () -> (
+      head_root (old m) m;
+      agree_blank m (old m);
+      place_in m x y over))
 
 (* Adds x with value y, when the map has no key equivalent to x; x's spot, and true when it did not. C++: std::map::insert. *)
 let insert (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) (y : v) : result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
@@ -2437,8 +2480,20 @@ let drop_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
       m.some <- false;
       none_live m;
       valid_by m)
-    else agree_keep m (old m))
-  else agree_keep m (old m)
+    else ())
+  else ()
+
+(* Deletes x from the view alone; the tree and every fact about it stay. Erase's own goals then see only this contract. *)
+let del_view (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) : unit
+  requires valid_core m
+  ensures valid_core m && m.len = old m.len
+  ensures m.abs = Pia.Theory.Sorted.Sorted.del (old m.abs) x
+  ensures forall (z : k). holds m z = holds (old m) z
+  ensures forall (z : k) (y : v). holds_value m z y = holds_value (old m) z y
+  ensures has_vals m = old (has_vals m)
+= valid_open m;
+  m.abs <- Pia.Theory.Sorted.Sorted.del m.abs x;
+  valid_by m
 
 (* Takes x out of the map; true when it had x. The last key out gives the root leaf back. C++: std::map::erase. *)
 let erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : inout mutable btree_map k v ka va ua za ba r) (x : k) : bool
@@ -2448,10 +2503,10 @@ let erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
     Pia.Mem.BtreeNodePair.kvb_maps (old m.p) m.p x;
     (* A scalar if, not a write under one: drop_root writes after it (#1352). *)
     m.len <- (if b && 0 < m.len && m.len < 18446744073709551615 then m.len - 1 else m.len);
-    m.abs <- Pia.Theory.Sorted.Sorted.del m.abs x;
     valid_by m;
-    agree_del m (old m) x b;
     drop_root m;
+    del_view m x;
+    agree_del m (old m) x b;
     b)
   else (none_live m; holds_none m; m.abs <- Pia.Theory.Sorted.Sorted.del m.abs x; valid_by m; none_live m; holds_none m; agree_none m (old m) x; false)
 
