@@ -3117,8 +3117,16 @@ std::string definerSpelling(llvm::StringRef path, llvm::StringRef name) {
 // spec state only for a spec parameter, and those parameters go too, with
 // the arguments every call passes for them.
 void eraseSpecState(mlir::ModuleOp module) {
+  // A spec function, lemma or axiom goes whole later, and its body may
+  // return a spec field it was passed, as `view m = m.abs` does: its
+  // parameters stay until then, or the return would keep a use of an
+  // erased argument (#1479).
   auto specArgs = [](mlir::func::FuncOp f) {
     llvm::BitVector out(f.getNumArguments());
+    if (f->hasAttr(PiaDialect::getLemmaAttrName()) ||
+        f->hasAttr(PiaDialect::getSpecAttrName()) ||
+        f->hasAttr(PiaDialect::getAxiomAttrName()))
+      return out;
     for (unsigned i = 0; i < f.getNumArguments(); ++i)
       if (f.getArgAttr(i, PiaDialect::getSpecStateAttrName()))
         out.set(i);

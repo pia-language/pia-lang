@@ -102,6 +102,7 @@ $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeErase.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeWalk.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeNodeRange.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Never.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Theory/Sorted.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/BtreeMap.pia
 $ piac --emit=interface -o . lib/Pia/Range.pia
 $ piac --emit=interface -o . lib/Pia/Exec.pia
