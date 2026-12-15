@@ -15766,13 +15766,24 @@ class Gen {
     const Node *fn = call.kids[0].get();
     llvm::StringRef name = fn->text;
     llvm::StringRef want = call.kids.size() == 3 ? "entry" : "insert";
-    if (!(name == want || name.ends_with(("." + want).str())) ||
+    // `insert_by m w y ?` searches by a borrowed form of the key and
+    // leaves the key it found or made in the spot's slot, so its spot is
+    // read and written by its own module's `read_by` and `put_at_by`,
+    // which take w (ADR 0114, section 3).
+    bool by = call.kids.size() == 4 &&
+              (name == "insert_by" || name.ends_with(".insert_by"));
+    if (!(by || name == want || name.ends_with(("." + want).str())) ||
         !fn->flags.empty())
       return std::nullopt;
     while (fn->kind == NodeKind::Field && fn->kids.size() == 1)
       fn = fn->kids[0].get();
     if (fn->kind != NodeKind::Name)
       return std::nullopt;
+    if (by) {
+      size_t dot = name.rfind('.');
+      spotsBy_[call.kids[2].get()] =
+          dot == llvm::StringRef::npos ? "" : name.substr(0, dot + 1).str();
+    }
     return std::make_pair(call.kids[1].get(), call.kids[2].get());
   }
 
@@ -15804,6 +15815,8 @@ class Gen {
         BindingPtr m = lookup(b->refMap->text);
         std::string from = m ? moduleOf(m->type) : "";
         std::string fn = from.empty() ? "read" : from + ".read";
+        if (auto by = spotsBy_.find(b->refKey); by != spotsBy_.end())
+          fn = by->second + "read_by";
         if (m && !overloadSet(fn).empty()) {
           syntax::NodePtr pos = syntax::makeNode(NodeKind::Field, at.loc, "at");
           pos->add(syntax::makeNode(NodeKind::Name, at.loc, b->name));
@@ -15920,6 +15933,8 @@ class Gen {
       return fail(*e.refMap, "unknown name '" + e.refMap->text + "'");
     std::string from = moduleOf(m->type);
     std::string fn = from.empty() ? "put_at" : from + ".put_at";
+    if (auto by = spotsBy_.find(e.refKey); by != spotsBy_.end())
+      fn = by->second + "put_at_by";
     if (overloadSet(fn).empty())
       return fail(n, typeName(m->type) + " has 'entry' but no '" + fn +
                          "' to write its spots (ADR 0103)");
@@ -21133,6 +21148,51 @@ class Gen {
     return genExpr(*keep(std::move(let)), expected);
   }
 
+  // `v |> fold` over a pipeline that zips: a walk of it through View
+  // that combines each entry into a hidden local, from `empty`, with the
+  // entries' Monoid (Pia.Exec, ADR 0106). The result's type must be
+  // known, as `let t : total = ...` gives it, and is the entries' type.
+  R foldByWalk(const Node &n, const Node &pipeline, Type expected) {
+    if (!expected)
+      return fail(n, "the result of 'fold' must have a known type, as in "
+                     "'let t : total = v |> fold'");
+    syntax::SourceLoc at = n.loc;
+    std::string r = "#fold" + std::to_string(walkCount_++);
+    std::string x = r + "x";
+    auto name = [&](const std::string &t) {
+      return syntax::makeNode(NodeKind::Name, at, t);
+    };
+    syntax::NodePtr add = syntax::makeNode(NodeKind::Apply, at);
+    add->add(name("combine"));
+    add->add(name(r));
+    add->add(name(x));
+    syntax::NodePtr body = syntax::makeNode(NodeKind::Assign, at);
+    body->add(name(r));
+    body->add(std::move(add));
+    syntax::NodePtr loop = syntax::makeNode(NodeKind::For, at);
+    loop->add(syntax::makeNode(NodeKind::PVar, at, x));
+    loop->add(syntax::clone(pipeline));
+    loop->add(syntax::makeNode(NodeKind::None, at));
+    loop->add(syntax::makeNode(NodeKind::LoopAnnots, at));
+    loop->add(std::move(body));
+    syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
+    seq->add(std::move(loop));
+    seq->add(name(r));
+    syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, at);
+    annot->add(syntax::makeNode(NodeKind::Modifiers, at, "mutable"));
+    annot->add(syntax::makeNode(NodeKind::TypeName, at,
+                                typeAlias(expected, "fold@" + placeOf(n))));
+    annot->add(syntax::makeNode(NodeKind::None, at));
+    syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, r);
+    madeLets_.insert(let.get());
+    let->add(syntax::makeNode(NodeKind::Params, at));
+    let->add(retAnnotNode(std::move(annot), at));
+    let->add(syntax::makeNode(NodeKind::Contracts, at));
+    let->add(name("empty"));
+    let->add(std::move(seq));
+    return genExpr(*keep(std::move(let)), expected);
+  }
+
   // The type of the entries a walk of `pipeline` gives its body: the walk
   // generated once, on its own in a function thrown away after, with a
   // body that only names the entry.
@@ -21234,8 +21294,7 @@ class Gen {
                          "range through filters only, and a zip pairs two "
                          "views; walk it and insert each pair"));
       if (isFold)
-        return R(fail(n, "'fold' does not take a zip yet; walk it, or "
-                         "consume it with count, every, any or first"));
+        return foldByWalk(n, *full, expected);
       if (overloadSet("Pia.Range.count_view").empty())
         return R(fail(*full, "a zip is consumed through Pia.Range's View "
                              "concept: import Pia.Range.Laws (ADR 0105, "
@@ -25697,6 +25756,10 @@ class Gen {
   // takes apart, and the map and key of its insert: `e`, its element 0,
   // is k's spot, which `e <- y` writes through (ADR 0112, section 8).
   std::map<std::string, std::pair<const Node *, const Node *>> tupleSpots_;
+  // The key node of each `insert_by m w y ?` that made a spot, mapped to
+  // the module prefix (with its dot) whose `read_by` and `put_at_by` read
+  // and write through that spot.
+  std::map<const Node *, std::string> spotsBy_;
   unsigned refCount_ = 0;               // the hidden refs `m.[k] <- v` binds
   std::vector<Value> threadedResults_;  // the last call's threaded values
   // The callee's cost bound being generated at a call (boundAt). Only an

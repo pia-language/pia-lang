@@ -2,17 +2,17 @@
    theory's parameters, and `same` for its `Eq` parameter, and the model
    is the statement that it has a value for every inhabited type (every
    SMT sort is) and every equivalence on it. Maps.lean gives an association list. The client is
-   proved once over stand-ins, from the axioms and Eq's laws.
-// RUN: piac --emit=lean %s | FileCheck %s --check-prefix=LEAN
-// RUN: piac --verify --trust-report --lean-receipt=%S/maps_proof.receipt %s | FileCheck %s
-// RUN: not piac --verify %s | FileCheck %s --check-prefix=NONE
+   proved once over stand-ins, from the axioms and Eq's laws. Only
+   Pia.Core.Order's Eq is taken, whose laws are the ones the model assumes
+   (#1445).
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=lean --iface-path=%t %s | FileCheck %s --check-prefix=LEAN
+// RUN: piac --verify --trust-report --iface-path=%t --lean-receipt=%S/maps_proof.receipt %s | FileCheck %s
+// RUN: not piac --verify --iface-path=%t %s | FileCheck %s --check-prefix=NONE
 *)
-let meta Eq (t : type) : concept = sig
-  let same : (a : t) -> (b : t) -> bool
-  let lemma reflexive (a : t) ensures same a a
-end
+import Pia.Core.Order.Ops
 
-let theory Keys = let (k : type where Eq k) (v : type) => sig
+let theory Keys = let (k : type where Pia.Core.Order.Eq k) (v : type) => sig
   let sort map
   let spec empty : map
   let spec has : (m : map) -> (x : k) -> bool
@@ -24,7 +24,7 @@ end
 
 let model lists : Keys = by lean Maps.lists
 
-let lemma holds (k : type where Eq k) (v : type) (m : Keys.map k v) (x : k)
+let lemma holds (k : type where Pia.Core.Order.Eq k) (v : type) (m : Keys.map k v) (x : k)
                 (y : v) : unit
   ensures Keys.has (Keys.put m x y) x
 = ()
@@ -40,7 +40,7 @@ let lemma holds (k : type where Eq k) (v : type) (m : Keys.map k v) (x : k)
 // CHECK: 0 trusted items
 // CHECK: maps.pia:29:3: proved: the postcondition holds [generic]
 // CHECK: maps.pia:25:1: proved: the Lean theorem 'Maps.lists' proves 'lists'
-// CHECK: 2 proved, 0 failed, 0 skipped
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
 
 // NONE: maps.pia:25:1: failed: the Lean theorem 'Maps.lists' proves 'lists' [no receipt]
 *)

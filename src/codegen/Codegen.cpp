@@ -12,6 +12,7 @@
 #include "codegen/Raise.h"
 #include "codegen/SliceBuffers.h"
 #include "codegen/SlimSlices.h"
+#include "codegen/TailReturns.h"
 #include "codegen/Vectorize.h"
 #include "gpu/Place.h"
 
@@ -1075,7 +1076,24 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
       auto m = mlir::dyn_cast_or_null<mlir::MemRefType>(want);
       if (!m || !mlir::isa<mlir::LLVM::LLVMStructType>(load.getType()))
         return mlir::failure();
-      Value row = make<mlir::memref::AllocaOp>(rw, op.getLoc(), m);
+      // One slot per load, at the function's entry: an alloca where the
+      // load is would take new stack on every iteration of a loop around
+      // it and never give it back, so a long loop overflows the stack.
+      // The slot is filled again at each load, so a row is good until the
+      // same load runs again; one carried to the next iteration through
+      // a terminator keeps its own slot where it is made.
+      auto fn = op->getParentOfType<mlir::func::FuncOp>();
+      bool carried = llvm::any_of(op->getUsers(), [](mlir::Operation *u) {
+        return u->hasTrait<mlir::OpTrait::IsTerminator>();
+      });
+      Value row;
+      if (fn && !carried) {
+        mlir::OpBuilder::InsertionGuard guard(rw);
+        rw.setInsertionPointToStart(&fn.getBody().front());
+        row = make<mlir::memref::AllocaOp>(rw, op.getLoc(), m);
+      } else {
+        row = make<mlir::memref::AllocaOp>(rw, op.getLoc(), m);
+      }
       make<mlir::LLVM::StoreOp>(rw, op.getLoc(), load,
                                 arrayPointer(rw, op.getLoc(), row));
       rw.replaceOp(op, row);
@@ -6670,6 +6688,10 @@ static void runPipeline(llvm::Module &m, llvm::TargetMachine *tm,
   pb.registerLoopAnalyses(lam);
   pb.crossRegisterProxies(lam, fam, cgam, mam);
   llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(level);
+  // A self call whose result's fields meet in a shared return block
+  // becomes a loop (#1082).
+  if (optLevel > 0)
+    mpm.addPass(llvm::createModuleToFunctionPassAdaptor(selfTailCallPasses()));
   // Last, so no later fold puts a loop's step back on its compare (#1091).
   if (optLevel > 0)
     mpm.addPass(llvm::createModuleToFunctionPassAdaptor(StepOnBackedgesPass()));
@@ -6787,8 +6809,10 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
           ? pb.buildO0DefaultPipeline(level,
                                       llvm::ThinOrFullLTOPhase::ThinLTOPreLink)
           : pb.buildThinLTOPreLinkDefaultPipeline(level);
-  if (level != llvm::OptimizationLevel::O0)
+  if (level != llvm::OptimizationLevel::O0) {
+    mpm.addPass(llvm::createModuleToFunctionPassAdaptor(selfTailCallPasses()));
     mpm.addPass(llvm::createModuleToFunctionPassAdaptor(StepOnBackedgesPass()));
+  }
   mpm.addPass(llvm::ThinLTOBitcodeWriterPass(out, /*ThinLinkOS=*/nullptr));
   mpm.run(module, mam);
   return true;

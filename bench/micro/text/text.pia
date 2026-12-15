@@ -1,0 +1,154 @@
+(* Text micro benchmark cases (ADR 0117, section 6; #1141): the patterns
+   owned strings are sized by, one case each, Pia beside C++ and Rust. The
+   first is keys: words counted in a dense hash map keyed by owned
+   strings, as count-words keeps them. A word is spelled into a 16-byte
+   buffer on the stack and counted by its bytes: `insert_by` copies it
+   into a `Pia.Text.String.string` only the first time, and every later
+   sighting bumps its count through the spot, with no second search.
+   text.cpp and text.rs are the same cases with the same words. The
+   driver's clock runs between `resume` and `pause`
+   (bench/micro/driver.cc), and `fail` says memory ran out. *)
+module TextBench : Api
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Map.Maps
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Capacity.Capacities
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Math.Cost.Scan
+import Pia.Mem.HashMap.HashMaps
+import Pia.Mem.Keyed.Keys
+import Pia.Mem.HashKeyed.ByKey
+import Pia.Text.String.Strings
+
+interface Api @abi(c) = sig
+  let mb_count : (n : int{8..10000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_recount : (n : int{8..10000000}) -> (iters : int{1..1000000000}) -> u64
+end
+
+let resume (u : i32) : i32
+  ensures true
+= extern "micro_resume"
+
+let pause (u : i32) : i32
+  ensures true
+= extern "micro_pause"
+
+let fail (code : i32) : i32
+  ensures true
+= extern "micro_fail"
+
+(* Word counts keyed by owned strings, each element type on its own heap. *)
+let counts = let (r : region) => Pia.Mem.HashMap.flat_hash_map (Pia.Text.String.string r) u64 (Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r
+
+(* SplitMix64's finaliser, spreading word j's number over 64 bits. *)
+let mixed (j : u64) : u64 @overflow(wrap)
+= let x : u64 = j + 11400714819323198485 in
+  let a : u64 = (x ^ (x >> 30)) * 13787848793156543929 in
+  let b : u64 = (a ^ (a >> 27)) * 10723151780598845931 in
+  b ^ (b >> 31)
+
+(* Spells word j into w: 3 to 12 lowercase letters, five bits of its mixed
+   number each, and gives its length. text.cpp and text.rs spell alike. *)
+let spell (j : u64) (w : inout mutable [u8; 16]) : int{3..12}
+= let h = mixed j in
+  let n : int{3..12} = 3 + h % 10 in
+  for t in 0 .. n do
+    let s : u64 = 4 + 5 * t in
+    w.[t] <- 97 + ((h >> s) & 31) % 26
+  done;
+  n
+
+(* The word seen at sighting i of n: one of n / 8, in a scattered order. *)
+let word_of (i : int{0..10000000}) (n : int{8..10000000}) : u64
+= let w : u64 = i in
+  (w * 2654435761) % (n / 8)
+
+(* An empty map on fresh heaps, with room for one entry: not presized. *)
+let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (counts r) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok m -> Pia.Mem.HashMap.valid m | Err _ -> true)
+= match Pia.Mem.Heap.make sp 4096 1024 256 16 with
+  | Err e -> Err e
+  | Ok hk ->
+  match Pia.Mem.Heap.make sp 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Err e)
+  | Ok hv ->
+  match Pia.Mem.Heap.make sp 4096 1024 256 16 with
+  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
+  | Ok hg ->
+  let km : Pia.Mem.Heap.typed (Pia.Text.String.string r) r = Pia.Mem.Heap.of_heap<Pia.Text.String.string r> hk in
+  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
+  let gm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hg in
+  Pia.Mem.HashMap.with_capacity<Pia.Text.String.string r, u64> km vm gm 1
+
+(* One sighting of the word b: its key is made only if it is new, and its
+   count is bumped through the spot insert_by gives, with no second search. *)
+let seen (r : region) (m : inout mutable counts r) (b : [u8]) : bool
+  requires Pia.Mem.HashMap.valid m
+  ensures Pia.Mem.HashMap.valid m
+= match Pia.Mem.HashKeyed.insert_by m b 1 with
+  | Err _ -> false
+  | Ok spot ->
+    let e, inserted = spot in
+    (if inserted then () else Pia.Mem.HashKeyed.put_at_by m b e (Pia.Mem.HashKeyed.read_by m b e.at +| 1));
+    true
+
+(* n sightings counted into m: a word's key is made on its first sighting
+   only, and each later one bumps its count in place. *)
+let count_all (r : region) (m : inout mutable counts r) (n : int{8..10000000}) : bool
+  requires Pia.Mem.HashMap.valid m
+  ensures Pia.Mem.HashMap.valid m
+= let w : mutable [u8; 16] = zeros in
+  let ok : mutable bool = true in
+  for i in 0 .. n
+    invariant Pia.Mem.HashMap.valid m
+  do
+    let k = spell (word_of i n) w in
+    if seen m w.[0 .. k] then () else ok <- false
+  done;
+  ok
+
+(* count: n sightings into an empty map, then the map is freed, all timed.
+   Returns the distinct words, n / 8 at most. *)
+let mb_count (n : int{8..10000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let total : mutable u64 = 0 in
+  let r0 = resume 0 in
+  for it in 0 .. iters do
+    match made sp with
+    | Err _ -> (let f = fail 1 in ())
+    | Ok fresh ->
+      let m : mutable = fresh in
+      if count_all m n then total <- total +| Pia.Mem.HashMap.size m else (let f = fail 1 in ());
+      Pia.Mem.HashMap.free m
+  done;
+  let p0 = pause 0 in
+  total
+
+(* recount: n sightings into a map that has every word already, so every
+   one is a hit and a bump. Returns the counts' growth, n an iteration. *)
+let mb_recount (n : int{8..10000000}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  match made sp with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok fresh ->
+    let m : mutable = fresh in
+    if count_all m n then
+      (let size0 = Pia.Mem.HashMap.size m in
+       let r0 = resume 0 in
+       for it in 0 .. iters
+         invariant Pia.Mem.HashMap.valid m
+       do
+         if count_all m n then () else (let f = fail 1 in ())
+       done;
+       let p0 = pause 0 in
+       Pia.Mem.HashMap.free m;
+       size0)
+    else (Pia.Mem.HashMap.free m; let f = fail 1 in 0)

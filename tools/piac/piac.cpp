@@ -2240,6 +2240,11 @@ int main(int argc, char **argv) {
   std::stringstream buf;
   buf << in.rdbuf();
   std::string source = buf.str();
+  // The program's code alone, with a literate file's prose blanked out
+  // and its offsets kept: what the passes that read the program's text
+  // again, such as a box's expansion, lex as Pia (#1464).
+  std::string code =
+      literate ? pia::syntax::literateCode(source) : std::string(source);
 
   pia::syntax::Diagnostics diags;
   if (mode == "--dump-tokens") {
@@ -2397,7 +2402,7 @@ int main(int argc, char **argv) {
       // compiled (ADR 0097). It is proved first, as the program will be.
       pia::comptime::Options ct;
       ct.file = file;
-      ct.source = source;
+      ct.source = code;
       ct.verify.timeoutMs = solverTimeoutMs;
       ct.verify.rlimit = solverRlimit;
       ct.verify.jobs = jobs;
@@ -2491,7 +2496,7 @@ int main(int argc, char **argv) {
         (mode == "--emit=mlir" || mode == "--verify" || codegen)) {
       mlir::MLIRContext ctx;
       pia::irgen::Options irgenOptions;
-      irgenOptions.source = source;
+      irgenOptions.source = code;
       irgenOptions.triple = cg.triple;
       irgenOptions.targetValues = targetValues;
       irgenOptions.embeds = embedOptions;
@@ -2675,7 +2680,7 @@ int main(int argc, char **argv) {
         if (rs.refinements.empty())
           return true;
         // The inserts go in from the end, so each offset still holds.
-        std::string combined = source;
+        std::string combined = code;
         std::sort(
             rs.inserts.begin(), rs.inserts.end(),
             [](const auto &x, const auto &y) { return x.first > y.first; });

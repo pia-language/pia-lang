@@ -302,6 +302,33 @@ let find (xs : [u32]) (x : u32) : usize
 
 LLVM folds the `if` into arithmetic on the compare, `i + zext (xs.[i] <> x)` (`setne` and `add` on x86), so the address of each step's load waits on the load before it, and a search runs at the latency of a load per element where a branch would let the CPU run ahead. Yet the loop only goes round when the compare is true, so its step there is always `i + 1`. After LLVM's pipeline, codegen gives each loop header's phi the value its step has on the backedge, given the latch's branch, and the latch's guard `c && i < n` its bound check given `c` (`StepOnBackedgesPass`, `src/codegen/Backedges.cpp`, #1091). The value read after the loop keeps the folded form. On a cloud Xeon, `find` above went from 2.1 to 0.5 ns per element over 65,536 keys, and from 3.5 to 1.7 over 16 million; a sparse hash map's miss at 10 million keys from 116 to 51 ns, and a flat hash map's from 34 to 27, with hits no slower. `tests/codegen/backedge_steps.pia` checks it, and a hash map's tag-then-key probe.
 
+## Recursion that returns a variant
+
+A recursive function that passes a callee's failure on and calls itself on success, such as the B+ tree's descent to a leaf, is a loop:
+
+```ocaml
+let outcome = type | Found of u32 | Lost of u8
+
+let step (next : [u32]) (at : u32) : outcome
+  requires forall (i in 0 .. len next). next.[i] < len next
+  requires at < len next
+  ensures (match result with | Found n -> n < len next | Lost _ -> true)
+= let n = next.[at] in
+  if n = 0 then Lost 3 else Found n
+
+let rec walk (next : [u32]) (at : u32) (fuel : u32) : outcome
+  requires forall (i in 0 .. len next). next.[i] < len next
+  requires at < len next
+  decreases fuel
+= if fuel = 0 then Found at
+  else (
+    match step next at with
+    | Lost e -> Lost e
+    | Found n -> walk next n (fuel - 1))
+```
+
+LLVM's inliner and InstCombine take the self call's result apart into its fields and merge them with the other arms' fields in one return block, so what is returned is no longer the call's result, and LLVM's tail call elimination leaves the call: a frame and its saves and restores per step. After LLVM's pipeline, codegen copies such a return block, phis and the rebuild of the result, into each block that ends in a call of the function itself; there the rebuild folds back into the call's result, and tail call elimination makes the call a branch to the top (`ReturnIntoSelfCallsPass`, `src/codegen/TailReturns.cpp`, #1082). The B+ tree map's insert went from 512 to 467 instructions at 1,000 keys and from 653 to 545 at 65,536. `tests/codegen/self_tail_calls.pia` checks it.
+
 ## Foreign functions
 
 `let f (x : i32) : i32 ensures ... = extern "sym"` declares a C function (#55). IRGen makes `f` a private function whose whole body is `pia.foreign "sym"(...)`, marked `pia.extern`, so callers see its contract like any other function's: preconditions are proved at each call and postconditions are assumed. The verifier never proves the stub itself; the contract is trusted, and `piac --verify --trust-report` lists it.
