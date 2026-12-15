@@ -2083,10 +2083,11 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
         return mlir::failure();
       results.resize(results.size() - words);
     }
-    if (results.size() > 1 ||
-        (results.size() == 1 && !boxFieldBytes(results.front())))
-      return op.emitError() << "a call through a box returns one integer, "
-                               "float or bool for now";
+    // A tuple or record result comes back as its fields, each an integer,
+    // float or bool, as the entry's function returns them.
+    if (llvm::any_of(results, [](Type t) { return !boxFieldBytes(t); }))
+      return op.emitError() << "a call through a box returns integers, "
+                               "floats and bools for now";
     Value slot = boxSlot(rw, loc, words);
     for (int64_t w = 0; w < words; ++w)
       make<mlir::LLVM::StoreOp>(rw, loc, args[w],
@@ -2132,15 +2133,26 @@ struct BoxCallLowering : mlir::OpConversionPattern<BoxCallOp> {
       params.push_back(a.getType());
       operands.push_back(a);
     }
-    Type result = results.empty()
-                      ? Type(mlir::LLVM::LLVMVoidType::get(rw.getContext()))
-                      : results.front();
+    // Several results are returned as one struct of them, as the entry's
+    // function is lowered.
+    Type result =
+        results.empty() ? Type(mlir::LLVM::LLVMVoidType::get(rw.getContext()))
+        : results.size() == 1 ? results.front()
+                              : Type(mlir::LLVM::LLVMStructType::getLiteral(
+                                    rw.getContext(), results));
     auto fnType = mlir::LLVM::LLVMFunctionType::get(result, params);
     auto call = make<mlir::LLVM::CallOp>(rw, loc, fnType, operands);
-    if (results.empty())
+    if (results.empty()) {
       finish({});
-    else
+    } else if (results.size() == 1) {
       finish(call.getResult());
+    } else {
+      llvm::SmallVector<Value> fields;
+      for (int64_t i = 0; i < static_cast<int64_t>(results.size()); ++i)
+        fields.push_back(make<mlir::LLVM::ExtractValueOp>(
+            rw, loc, call.getResult(), llvm::ArrayRef<int64_t>{i}));
+      finish(fields);
+    }
     return mlir::success();
   }
 };

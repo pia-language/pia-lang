@@ -12294,10 +12294,11 @@ class Gen {
         for (const Node *c : cs) {
           checkConceptUse(c->kids[0]->text, c->kids.size() - 1, c->loc, errors);
           for (size_t i = 1; i < c->kids.size(); ++i)
-            if (c->kids[i]->kind != NodeKind::Name)
+            if (!conceptArgNode(*c->kids[i]))
               error(c->kids[i]->loc,
-                           "a concept's argument must be a type's name for "
-                           "now");
+                    "a concept's argument is a type: a name, a generic "
+                    "type's application, or a tuple of types, as in "
+                    "'(u8, u16)'");
         }
       }
     }
@@ -12429,21 +12430,8 @@ class Gen {
           return why;
       for (const Node *c : cs) {
         std::vector<Type> args;
-        for (size_t i = 1; i < c->kids.size(); ++i) {
-          auto t = bound.find(c->kids[i]->text);
-          Type ty;
-          if (t != bound.end()) {
-            ty = t->second;
-          } else {
-            Node asType;
-            asType.kind = NodeKind::TypeName;
-            asType.text = c->kids[i]->text;
-            asType.loc = c->kids[i]->loc;
-            ty = types_.resolve(asType);
-          }
-          if (!ty) return "a type in its constraints cannot be formed";
-          args.push_back(ty);
-        }
+        if (!constraintArgs(*c, bound, args))
+          return "a type in its constraints cannot be formed";
         const std::string &cname = c->kids[0]->text;
         if (std::optional<std::string> why =
                 meetOrAdapt(generic, cname, args, named, choice))
@@ -14842,21 +14830,65 @@ class Gen {
   bool constraintArgs(const Node &c, const std::map<std::string, Type> &bound,
                       std::vector<Type> &args) {
     for (size_t i = 1; i < c.kids.size(); ++i) {
-      auto b = bound.find(c.kids[i]->text);
-      Type ty;
-      if (b != bound.end()) {
-        ty = b->second;
-      } else {
-        Node asType;
-        asType.kind = NodeKind::TypeName;
-        asType.text = c.kids[i]->text;
-        asType.loc = c.kids[i]->loc;
-        ty = types_.resolve(asType);
-      }
+      Type ty = conceptArgType(*c.kids[i], bound);
       if (!ty) return false;
       args.push_back(ty);
     }
     return true;
+  }
+
+  // A concept's argument as written in a `where`, which is an expression
+  // there, as type syntax: a name, `C a b` as a generic type's
+  // application, or `(a, b)` as the tuple type it spells (ADR 0112).
+  // Null when it is none of these.
+  static syntax::NodePtr conceptArgNode(const Node &a) {
+    if (a.kind == NodeKind::TypeName || a.kind == NodeKind::TypeApp)
+      return syntax::clone(a);
+    if (a.kind == NodeKind::Name)
+      return syntax::makeNode(NodeKind::TypeName, a.loc, a.text);
+    if (a.kind == NodeKind::RecordLit && a.flags == "tuple") {
+      syntax::NodePtr app = syntax::makeNode(NodeKind::TypeApp, a.loc);
+      app->add(syntax::makeNode(NodeKind::TypeName, a.loc,
+                                "__pia_tuple" + std::to_string(a.kids.size())));
+      for (const syntax::NodePtr &f : a.kids) {
+        if (f->kind != NodeKind::FieldInit || f->kids.size() != 1)
+          return nullptr;
+        syntax::NodePtr e = conceptArgNode(*f->kids[0]);
+        if (!e)
+          return nullptr;
+        app->add(std::move(e));
+      }
+      return app;
+    }
+    if (a.kind == NodeKind::Apply && !a.kids.empty() &&
+        a.kids[0]->kind == NodeKind::Name) {
+      syntax::NodePtr app = syntax::makeNode(NodeKind::TypeApp, a.loc);
+      app->add(syntax::makeNode(NodeKind::TypeName, a.loc, a.kids[0]->text));
+      for (size_t i = 1; i < a.kids.size(); ++i) {
+        syntax::NodePtr e = conceptArgNode(*a.kids[i]);
+        if (!e)
+          return nullptr;
+        app->add(std::move(e));
+      }
+      return app;
+    }
+    return nullptr;
+  }
+
+  // The type a concept's argument names, with `bound` for the type
+  // parameters; null when it names none.
+  Type conceptArgType(const Node &a, const std::map<std::string, Type> &bound) {
+    if (a.kind == NodeKind::Name) {
+      if (auto b = bound.find(a.text); b != bound.end())
+        return b->second;
+      Node asType;
+      asType.kind = NodeKind::TypeName;
+      asType.text = a.text;
+      asType.loc = a.loc;
+      return types_.resolve(asType);
+    }
+    syntax::NodePtr t = conceptArgNode(a);
+    return t ? resolveUnder(*t, bound) : Type();
   }
 
   // --- ranking generic overloads (ADR 0034, step 5) --------------------

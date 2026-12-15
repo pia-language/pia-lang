@@ -156,6 +156,7 @@ lit_tests(
         "Inputs/view_box_spill_run.pia",
         "Inputs/view_box_lent_run.pia",
         "Inputs/view_box_array_run.pia",
+        "Inputs/view_box_zip_run.pia",
         "Inputs/view_box_literate.pia.md",
         "Inputs/shelf_rows.pia",
         "Inputs/hot_bag.pia",
@@ -440,6 +441,27 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :view_box_array_run)"],
     data = [":view_box_array_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_zip_run.pia, a zip of two ranges boxed as
+# `view (u8, u8)`, spilled to the heap; each pair comes back from a call
+# through the box as its two fields.
+pia_binary(
+    name = "view_box_zip_run",
+    src = "Inputs/view_box_zip_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:range",
+        "//lib/Pia/Mem:alloc",
+    ],
+)
+
+sh_test(
+    name = "view_box_zip_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_zip_run)"],
+    data = [":view_box_zip_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

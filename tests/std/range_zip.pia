@@ -3,7 +3,9 @@
    over any two Views, proved once in Pia.Range: its rest is the pairs of
    both rests, as long as the shorter, so counting a zip of an 8-entry and
    a 4-entry range gives 4, and its first entry is both firsts. A box of
-   one, `view (e, f)`, waits for tuple concept arguments.
+   one is a `view (e, f)`, a tuple as the concept's argument; two ranges
+   zipped are too large for a box's line, so `widen z?` spills them to
+   the heap (Inputs/view_box_zip_run.pia runs one).
 
    `v |> zip w` builds one where it is written, and a walk or count,
    every or any of a pipeline that zips goes through View's functions,
@@ -15,6 +17,7 @@
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Exec.pia
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 *)
@@ -123,16 +126,31 @@ let dot (a : bag) (b : bag) : total
   requires a.n = 8 && b.n = 4
 = let t : total = a.[0 .. 8] |> zip b.[0 .. 4] |> map (let (p : (u8, u8)) => product p) |> fold in
   t
+
+import Pia.Mem.Alloc.Allocators
+
+let paired (v : moved view (u8, u8)) : usize
+  requires ok v
+  ensures result = old (rest_len v)
+= v |> count
+
+let boxed (a : bag) (b : bag) : result usize Pia.Mem.Alloc.oom
+  requires a.n = 8 && b.n = 4
+  ensures (match result with | Ok n -> n = 4 | Err _ -> true)
+= let z = a.[0 .. 8] |> zip b.[0 .. 4] in
+  let v = widen z? in
+  Ok (paired v)
 (*
 // CHECK-NOT: failed
-// CHECK-DAG: range_zip.pia:46:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:59:6: proved: the assertion holds
-// CHECK-DAG: range_zip.pia:65:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:76:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:83:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:89:5: proved: the assertion holds
-// CHECK-DAG: range_zip.pia:96:34: proved: the assertion holds
-// CHECK-DAG: range_zip.pia:101:3: proved: the postcondition holds
-// CHECK-DAG: range_zip.pia:106:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:49:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:62:6: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:68:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:79:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:86:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:92:5: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:99:34: proved: the assertion holds
+// CHECK-DAG: range_zip.pia:104:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:109:3: proved: the postcondition holds
+// CHECK-DAG: range_zip.pia:139:3: proved: the postcondition holds
 // CHECK: proved, 0 failed, 0 skipped
 *)

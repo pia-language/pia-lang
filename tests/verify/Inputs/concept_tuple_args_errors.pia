@@ -1,0 +1,7 @@
+(* concept_tuple_args.pia's error: a concept's argument that is not a
+   type. *)
+let meta Gives (t : type) (e : type) : concept = sig
+  let give : (s : t) -> e
+end
+
+let first (t : type where Gives t 3) (s : t) : unit = ()
