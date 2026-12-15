@@ -122,6 +122,13 @@ constexpr llvm::StringLiteral kInterpreted[] = {
 
 // Marks the declaration of a module's spec function in a query.
 constexpr llvm::StringLiteral kSpecFunAttr = "pia.spec_fun";
+constexpr llvm::StringLiteral kUnreadAttr = "pia.unread_params";
+
+// Whether f's body never reads its parameter i (markUnreadParams).
+static bool unreadParam(mlir::func::FuncOp f, unsigned i) {
+  auto a = f->getAttrOfType<mlir::DenseBoolArrayAttr>(kUnreadAttr);
+  return a && i < a.size() && a[i];
+}
 
 // A function's loop invariants, in one fixed order, by which a tracked
 // query names the invariant it assumes (#758).
@@ -6622,6 +6629,8 @@ public:
                     llvm::SmallVectorImpl<Value> &flat) {
     mlir::Block &entry = callee.getBody().front();
     for (mlir::BlockArgument a : entry.getArguments()) {
+      if (unreadParam(callee, a.getArgNumber()))
+        continue;
       if (mlir::isa<ArrayType, SliceType>(a.getType())) {
         Value arr = args.arrays.lookup(a), len = args.lengths.lookup(a);
         if (!arr || !len)
@@ -6678,6 +6687,8 @@ public:
       llvm::SmallVector<Type> domain;
       for (auto [i, t] :
            llvm::enumerate(callee.getFunctionType().getInputs())) {
+        if (unreadParam(callee, i))
+          continue;
         Type sort = sortOf(t);
         if (!sort)
           return false;
@@ -6914,6 +6925,8 @@ public:
       llvm::SmallVector<Type> domain;
       bool ok = true;
       for (auto [i, t] : llvm::enumerate(f.getFunctionType().getInputs())) {
+        if (unreadParam(f, i))
+          continue;
         Type sort = sortOf(t);
         if (!sort) ok = false;
         domain.push_back(sort);
@@ -9237,6 +9250,8 @@ bool selectsAny(const std::vector<std::string> &specs, mlir::func::FuncOp fn) {
 
 } // namespace
 
+static void markUnreadParams(mlir::ModuleOp module);
+
 bool isContractGoal(contract::ObligationKind kind) {
   using K = contract::ObligationKind;
   switch (kind) {
@@ -9284,6 +9299,7 @@ mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
   // Encoding needs a module without records; the choices are copied back.
   mlir::OwningOpRef<mlir::ModuleOp> copy = module.clone();
   if (mlir::failed(transforms::scalarizeRecords(*copy))) return mlir::failure();
+  markUnreadParams(*copy);
   Options o = options;
   o.only.clear();
   for (Site &s : sites) {
@@ -10265,6 +10281,96 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   return true;
 }
 
+// The parameters a function's body never reads, marked on it as
+// kUnreadAttr once records are scalarized: a spec over a record takes
+// every field of it as a parameter, a B+ tree map's hundreds, while its
+// body reads a few, so its SMT function and every application of it
+// leave the rest out (#1487). A parameter passed on only to another
+// function's unread parameter is unread too; the fixed point starts from
+// all unread, so a recursive function's pass-through is unread as well.
+// A function used other than as a call's callee (a function value, an
+// abstract one, a declaration) keeps every parameter: its SMT function
+// is applied where no call site can drop any.
+static void markUnreadParams(mlir::ModuleOp module) {
+  llvm::DenseSet<Operation *> referenced;
+  if (auto uses = mlir::SymbolTable::getSymbolUses(&module.getBodyRegion()))
+    for (const mlir::SymbolTable::SymbolUse &u : *uses)
+      if (!mlir::isa<mlir::func::CallOp>(u.getUser()))
+        if (auto f = module.lookupSymbol<mlir::func::FuncOp>(
+                u.getSymbolRef().getRootReference()))
+          referenced.insert(f.getOperation());
+  llvm::DenseMap<Operation *, llvm::BitVector> unread;
+  llvm::SmallVector<mlir::func::FuncOp> fns;
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    if (f.isExternal() || f.getBody().empty() || f.getNumArguments() == 0 ||
+        referenced.contains(f.getOperation()))
+      continue;
+    unread[f.getOperation()] = llvm::BitVector(f.getNumArguments(), true);
+    fns.push_back(f);
+  }
+  // What a function's value is made of: its returns, back through the ops
+  // their operands come from, and all of any op with regions among them.
+  // A precondition or a postcondition is not: a precondition is its
+  // callers' goal and a postcondition their fact, each over all of a
+  // call's arguments, while the SMT function is the value alone.
+  llvm::DenseMap<Operation *, llvm::DenseSet<Operation *>> slices;
+  for (auto f : fns) {
+    llvm::DenseSet<Operation *> &in = slices[f.getOperation()];
+    llvm::SmallVector<Operation *> work;
+    auto add = [&](Operation *op) {
+      if (op && in.insert(op).second) work.push_back(op);
+    };
+    f.walk([&](mlir::func::ReturnOp r) {
+      if (r->getParentOp() == f.getOperation()) add(r);
+    });
+    while (!work.empty()) {
+      Operation *op = work.pop_back_val();
+      for (Value v : op->getOperands()) add(v.getDefiningOp());
+      if (Operation *up = op->getParentOp(); up && up != f.getOperation())
+        add(up);
+      for (mlir::Region &r : op->getRegions())
+        r.walk([&](Operation *inner) { add(inner); });
+    }
+  }
+  auto passedOn = [&](mlir::OpOperand &use) {
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(use.getOwner());
+    if (!call) return false;
+    auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    if (!callee) return false;
+    auto it = unread.find(callee.getOperation());
+    unsigned i = use.getOperandNumber();
+    return it != unread.end() && i < it->second.size() && it->second[i];
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (auto f : fns) {
+      llvm::BitVector &bits = unread[f.getOperation()];
+      for (mlir::BlockArgument a : f.getBody().front().getArguments()) {
+        unsigned i = a.getArgNumber();
+        if (!bits[i]) continue;
+        const llvm::DenseSet<Operation *> &in = slices[f.getOperation()];
+        for (mlir::OpOperand &use : a.getUses())
+          if (in.contains(use.getOwner()) && !passedOn(use)) {
+            bits.reset(i);
+            changed = true;
+            break;
+          }
+      }
+    }
+  }
+  for (auto f : fns) {
+    const llvm::BitVector &bits = unread[f.getOperation()];
+    if (bits.none()) {
+      f->removeAttr(kUnreadAttr);
+      continue;
+    }
+    llvm::SmallVector<bool> flags;
+    for (unsigned i = 0; i < bits.size(); ++i) flags.push_back(bits[i]);
+    f->setAttr(kUnreadAttr,
+               mlir::DenseBoolArrayAttr::get(module.getContext(), flags));
+  }
+}
+
 // Marks each function in a cycle of two or more functions that call each
 // other with `pia.recursive_group`, one number per cycle (a strongly
 // connected component of the call graph). A call is taken on its callee's
@@ -10455,6 +10561,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   module.getContext()->loadDialect<mlir::smt::SMTDialect>();
   // The encoding has no records: each record value becomes its fields.
   (void)transforms::scalarizeRecords(module);
+  markUnreadParams(module);
   markRecursiveGroups(module);
   // Every function's encoding width looks up the functions it reaches;
   // the verifier adds and erases none, so one index serves them all.

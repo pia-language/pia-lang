@@ -1,0 +1,31 @@
+(* A spec function's SMT function takes only the parameters its value
+   reads (#1487). Records are scalarized before encoding, so a spec over a
+   record took every field of it, a B+ tree map's hundreds, where `holds`
+   reads three arrays. `first` reads only `a`: its precondition reads `b`,
+   but a precondition is a goal at each call, not part of the value.
+   `through` passes its record on to `first` alone, so it reads only `a`
+   too. `both` reads two fields.
+// RUN: piac --verify --no-lint --dump-smt %s 2>&1 | FileCheck %s
+// CHECK-DAG: (declare-fun spec.first ((_ BitVec {{[0-9]+}})) (_ BitVec {{[0-9]+}}))
+// CHECK-DAG: (declare-fun spec.through ((_ BitVec {{[0-9]+}})) (_ BitVec {{[0-9]+}}))
+// CHECK-DAG: (declare-fun spec.both ((_ BitVec {{[0-9]+}}) (_ BitVec {{[0-9]+}})) (_ BitVec {{[0-9]+}}))
+// CHECK: 8 proved, 0 failed, 0 skipped
+*)
+let trio = type { a : u32; b : u32; c : u32 }
+
+let spec first (t : trio) : u32
+  requires t.b > 0
+= t.a
+
+let spec through (t : trio) : u32
+  requires t.b > 0
+= first t
+
+let spec both (t : trio) : u32
+= t.a +| t.c
+
+let use (t : trio) (u : trio) : unit
+  requires t.b > 0 && u.b > 0 && t.a = u.a && t.c = u.c
+= assert (first t = first u);
+  assert (through t = first u);
+  assert (both t = both u)
