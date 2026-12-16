@@ -1024,6 +1024,9 @@ let respot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
   Pia.Mem.SparseHash.sadd_le (64 * len m.t.bl.slot) h37 sl h37;
   Pia.Mem.SparseHash.sadd_le (64 * len m.t.bl.slot) h62 sl h62;
   Pia.Mem.SparseHash.sadd_le 7 (Pia.Mem.SparseHash.groups m.buckets) 7 gs;
+  Pia.Mem.SparseHash.sadd_le 560 (Pia.Math.Cost.sadd (64 * len m.t.bl.slot) h37) 560 (Pia.Math.Cost.sadd sl h37);
+  Pia.Mem.SparseHash.sadd_le 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len m.t.bl.slot) h37)) 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd sl h37));
+  Pia.Mem.SparseHash.sadd_le (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups m.buckets)) (Pia.Math.Cost.sadd (64 * len m.t.bl.slot) h62) (Pia.Math.Cost.sadd 7 gs) (Pia.Math.Cost.sadd sl h62);
   match rebuild m m.buckets (2 * m.t.sb.sp.n) with
   | Ok ->
     (let q2 = vacancy m x in
