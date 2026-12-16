@@ -114,6 +114,32 @@ Dependent types come in this milestone too ([ADR 0128](adr/0128-dependent-types-
 
 A growing catalogue of theories (numerics, geometry, network protocols, storage, concurrency, graphs and more), each shipped with the Pia code that refines it and starting from orders, graphs and automata ([ADR 0129](adr/0129-a-catalogue-of-reusable-theories.md)); domain languages built as separate projects on metaprograms and `@lower`; Windows and Linux on arm64 as targets; and a solver path that no longer needs Z3.
 
+Two larger themes come after 1.0. Neither is a milestone yet, and their issues carry `release: later`.
+
+### GNU tools in Pia
+
+The command-line tools every Unix system runs, rewritten in Pia and proved, where a proof buys more than memory safety: tools that parse untrusted bytes, tools that race other processes over the filesystem, and tools that run as root. Rust rewrites show the way and the limit. uutils' coreutils became a distribution's default userland, yet an audit of them still found logic bugs and filesystem races that memory safety does not prevent. Those are the bugs a Pia contract states and proves away.
+
+The work comes in tiers, each needing one new piece of Pia first:
+
+1. **Small filters** (`cat`, `wc`, `head`, `tail`, `cut`, `tr`, `sort`, `uniq`, checksums), on a shared command-line library. This tier tests the standard library on real workloads and may start before 1.0 for that reason.
+2. **File tools** (`cp`, `mv`, `rm`, `ln`, `ls`, `find`, `install`), proved against a filesystem theory that models other processes changing the tree mid-walk, so `rm -r` provably never leaves the tree it was given.
+3. **Archives and object files** (`gzip`, `tar`, `readelf`, `nm`, `objdump`, `ar`, `strip`), total on every input and never writing outside their target, building on the proved inflate codec ([ADR 0054](adr/0054-proved-gif-and-inflate-codecs.md)).
+4. **Text processing** (`grep`, `sed`, `diff`, `patch`), on the regex DSL.
+5. **Privilege** (`su` and a small `sudo`), last, with a process and credentials model.
+
+GCC, `ld`, GDB, glibc, Bash and `make` are out of scope: LLVM and lld already serve as Pia's back end and linker, and `coal` builds Pia code.
+
+Nothing GPL is used. Each tool is written from POSIX and the published formats (ELF, DWARF, gzip, ustar and pax), with permissively licensed implementations (uutils, toybox, the BSDs) as behaviour oracles for differential tests. GNU source, tests and manual text are never read, copied or run. Text handling stays UTF-8 and the C locale ([ADR 0040](adr/0040-cpp23-standard-library-in-pia.md)), a stated difference from GNU. Each tool reports its compatibility with that corpus, its trusted items, and its run time and build time beside GNU's, uutils' and toybox's.
+
+### Cryptography in Pia
+
+`Pia.Crypto`: cryptography written and proved in Pia, post-quantum first. Each algorithm is proved correct against its specification, as the codecs are, and constant time against the target's leakage model, through the `secret` types and the machine-code check of [ADR 0104](adr/0104-hardware-attacks-are-theories.md), which must be built first.
+
+The order follows what Pia itself trusts today. SLH-DSA verification (FIPS 205) comes first, to replace the unproved C that checks Pia's root signatures ([provenance](provenance.md#cryptography)); then SHA-2 and SHA-3, ML-KEM (FIPS 203) and ML-DSA (FIPS 204); then the classical primitives TLS needs, such as X25519, Ed25519, ChaCha20-Poly1305 and AES-GCM. The number-theoretic transforms run on `Pia.Simd`, and facts Z3 cannot reach are proved in Lean ([ADR 0061](adr/0061-lean-proved-facts.md)).
+
+HACL\*, Fiat-Crypto and Jasmin are the established verified implementations. Pia's code is tested against their outputs and the standards' test vectors, and replaces a trusted component only once it matches them. Until then HACL\* stays in the compiler and its tools, and libraries use BoringSSL only where networking needs it and only on platforms that support it.
+
 ## How the work is tracked
 
 Every issue carries labels:
