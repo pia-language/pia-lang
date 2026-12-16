@@ -2,7 +2,7 @@
 
 Date: 2026-12-11
 
-Status: Accepted (2026-12-11, Dean), with his answers to its four questions on decision cards on 2026-12-10 (below). Scheduled for a later release, in the [Pia in Pia](../roadmap.md#pia-in-pia) milestone (Dean, 2026-12-11); tracked by #1251. The design was reviewed as a visual document first: [Pia dependent types](https://claude.ai/artifact/Xdivq1ChSqLyqvj9M9hsFU).
+Status: Accepted (2026-12-11, Dean), with his answers to its four questions on decision cards on 2026-12-10 (below). Scheduled for a later release, in the [Pia in Pia](../roadmap.md#pia-in-pia) milestone (Dean, 2026-12-11), except rung A, which Dean moved into 0.2.0 on 2026-12-16 as the fix for the proof cost of the hash tables' bounds (#1441); tracked by #1251. The design was reviewed as a visual document first: [Pia dependent types](https://claude.ai/artifact/Xdivq1ChSqLyqvj9M9hsFU).
 
 ## Context
 
@@ -24,7 +24,7 @@ A function may be generic over a value index that is deduced from its argument's
 
 Four rungs are added, in this order, each its own steps. None needs a new reserved word.
 
-### 1. Rung A: costs ride on arrows, and `cost of f` reads them (Dean, 2026-12-10: later, with `weight` kept until then)
+### 1. Rung A: costs ride on arrows, and `cost of f` reads them (Dean, 2026-12-10: later, with `weight` kept until then; 2026-12-16: now, in 0.2.0)
 
 A function's `costs c <= e` clause becomes part of its arrow type, as its `requires` and `ensures` already are in `type of f` (ADR 0124). For each counter, `cost of f` is a spec function over `f`'s parameters, the bound `e`. In a generic proof ([ADR 0043](0043-generic-definitions-proved-once.md)), a requirement's `cost of` is an uninterpreted spec function, as a requirement's result is today. At an instance it is the instance's own bound, substituted. A loop-free instance writes no clause, and piac infers its constant, as now.
 
@@ -45,7 +45,7 @@ let find (t : type where Eq t) (xs : [t]) (x : t) : usize
 
 `total n f` is an opaque saturating sum in `Pia.Math.Cost`, with step lemmas, as `scan` is in #711. Where a cost depends only on its second argument, a lemma turns `total` back into `scan n w`, so goals stay linear. Each requirement has its own cost, so compare, hash and release are bounded separately. Nothing new crosses a module boundary, since an instance's `costs` clause is already in its interface and its hash.
 
-`weight` stays in `Eq`, `Hash` and `Release` until this rung lands (Dean, decision card, 2026-12-10). The step that builds the rung removes it from the concepts, with a migration rule that deletes `weight` definitions. `cost of` is a contextual word before `of`, like `modes`, `contract` and `shape`.
+`weight` stays in `Eq`, `Hash` and `Release` until this rung lands (Dean, decision card, 2026-12-10). Dean then moved the whole rung, `weight`'s removal included, into 0.2.0 (decision card, 2026-12-16): the hash tables' bounds restate every callee's bound in full, 45 to 55 saturating terms, and proving them cost NodeHash 15 times and NodeSparse 16 times what it did before the bounds (#1441). A name per cost lets each goal compare names instead. The step that builds the rung removes it from the concepts, with a migration rule that deletes `weight` definitions. `cost of` is a contextual word before `of`, like `modes`, `contract` and `shape`.
 
 ### 2. Rung B: indices may be run-time values; an index that decides layout is static (Dean, 2026-12-10)
 
@@ -126,9 +126,9 @@ A type index carries a fact every holder of a value must keep: a length, a shape
 
 ### Implementation order
 
-Each step is its own PR, with its tests in `tests/verify`, the skills and the public docs (`tour.md`, `features.md`), in a later release, with the Pia in Pia milestone.
+Each step is its own PR, with its tests in `tests/verify`, the skills and the public docs (`tour.md`, `features.md`). Rung A is in 0.2.0 (Dean, 2026-12-16); the rest is for a later release, with the Pia in Pia milestone.
 
-1. **Rung A:** `cost of f`; requirement costs as uninterpreted spec functions in generic proofs; `total` and its lemmas in `Pia.Math.Cost`; HashMap, SparseHash, NodeHash and NodeSparse bounds on it; `weight` removed from the concepts with migration rule `drop-weight`.
+1. **Rung A:** `cost of f`; requirement costs as uninterpreted spec functions in generic proofs; `total` and its lemmas in `Pia.Math.Cost`; HashMap, SparseHash, NodeHash and NodeSparse bounds on it; `weight` removed from the concepts with migration rule `drop-weight`. It lands in three PRs: `cost of g x` for a named function, with each call of `g` added by that name where a bound names it (tests/verify/cost_named.pia); then requirement costs and `total`; then the tables' bounds and `weight`'s removal.
 2. **Rung B:** run-time indices behind a borrow or a pointer; index equations as goals; static and erased indices; `spec` indices; `split` in `Pia.Core`; `Pia.Linalg` and `Pia.Tensor` shapes from run-time values.
 3. **Rung C:** dependent fields, tag-field layout, `match` refinement; `Pia.Codec` and the HTTP/2 framer as first users.
 4. **Rung D:** indexed constructors, refinement in arms, typestate with `@linear`; the prover in Pia's terms as first user.
@@ -138,7 +138,7 @@ Not planned: propositions as types and universe levels (section 6).
 ## Checklist ([README](README.md))
 
 - **Strongest guarantee by default.** Every index equation is proved, never assumed, and a type never promises a length the machine cannot hold. Nothing is relaxed.
-- **No version numbers in plans.** Every step is for a later release, in the Pia in Pia milestone.
-- **Deferred steps.** Rung A is deferred. Until it lands, `weight` bounds all three requirements with one number per type, which is looser than per-requirement costs but nothing weaker than its name: it is a proved bound. Dean decided this deferral on a card (2026-12-10). Rungs B to D add what does not exist, and nothing ships weaker without them.
+- **No version numbers in plans.** Rung A is in the release being cut, 0.2.0; every other step is for a later release, in the Pia in Pia milestone.
+- **Deferred steps.** Rung A was deferred on a card (2026-12-10) and brought into 0.2.0 on another (2026-12-16). Until it lands, `weight` bounds all three requirements with one number per type, which is looser than per-requirement costs but nothing weaker than its name: it is a proved bound. Rungs B to D add what does not exist, and nothing ships weaker without them.
 - **No workarounds in public APIs.** Rung A removes one (`weight` stands in for a function's own cost); its removal is the first step.
 - **Benchmarks.** None promised.

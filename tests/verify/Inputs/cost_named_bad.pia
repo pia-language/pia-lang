@@ -1,0 +1,24 @@
+(* For cost_named.pia: `short` names one call of g and makes two, and
+   `tight` bounds h's named cost below g's bound. *)
+let g (n : u16) : u16
+  costs calls <= n +| 3
+= let i : mutable u16 = 0 in
+  while i < n
+    invariant i <= n
+    invariant spent calls <= i
+    decreases n - i
+  do i <- i + 1 done;
+  i
+
+let h (n : u16) : u16
+  costs calls <= 1 + cost of g n
+= g n
+
+let short (n : u16) : u16
+  costs calls <= 2 + cost of g n
+= g n +| g n
+
+let tight (n : u16) : u16
+  requires n <= 1000
+  costs calls <= 1004
+= h n

@@ -120,6 +120,8 @@ piac --verify --proofs=verdicts/ f.pia     # take builder-signed proofs instead 
 PIA_BUILDER_KEY=$(cat b.secret) piac --emit=goals --signer=<key id> -o goals/ f.pia   # also a signed manifest
 piac --verify --goals=goals/ --proofs=verdicts/ f.pia   # goals with signed proofs are not even encoded
 piac --emit=goals --as-obj -o goals/ f.pia   # list goals as --emit=obj would, for: piac --emit=obj --goals=goals/ --proofs=verdicts/ ...
+piac --emit=goals --as-obj --goals=m/ --obj=f.o -o goals/ f.pia   # also compile the object now, pending its proofs (pia-cert check refuses it)
+piac --check-proofs f.o --goals=m/ --proofs=verdicts/ -o checked.o   # seconds: every goal has a signed proof, so mark it checked
 pia-solve -o verdicts/ goals/              # decide them (or piac --solve); a .verdict per goal, none on a wall-clock timeout
 pia-cert dump f.o                          # print the certificate
 pia-cert facts f.o                         # the facts a -g build wrote, kept and dropped

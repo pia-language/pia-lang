@@ -6485,6 +6485,16 @@ public:
   }
   llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> callees_;
 
+  // A named cost `cost of g` (ADR 0128, rung A) is opaque in a function
+  // whose own bound names it, which reasons by the name alone; elsewhere
+  // its definition, g's bound, is a fact.
+  bool namesCost(mlir::func::FuncOp callee) {
+    if (!fn_ || !callee->hasAttr("pia.cost_name"))
+      return false;
+    auto names = fn_->getAttrOfType<mlir::ArrayAttr>("pia.names_cost");
+    return names && llvm::is_contained(names, callee.getSymNameAttr());
+  }
+
   static bool isSpecFunction(mlir::func::FuncOp f) {
     return f && !f.isExternal() && f->hasAttr(PiaDialect::getSpecAttrName());
   }
@@ -7178,10 +7188,12 @@ public:
       return app;
     // An @opaque function's definition is a fact only where a `reveal`
     // asks for it (ADR 0063). A call met before the reveal gets it then.
-    if (callee->hasAttr("pia.opaque") &&
-        !llvm::any_of(revealed_, [&](llvm::StringRef r) {
-          return reveals(r, callee.getSymName());
-        })) {
+    if (((callee->hasAttr("pia.opaque") &&
+          !llvm::any_of(revealed_,
+                        [&](llvm::StringRef r) {
+                          return reveals(r, callee.getSymName());
+                        })) ||
+         namesCost(callee))) {
       opaqueHidden_.insert(callee.getSymName().str());
       if (quantifierDepth_ == 0)
         hiddenCalls_.push_back({callee, k, args, app});
@@ -8897,8 +8909,17 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
       std::string f = *answer.opaque.begin();
       // `with` names the generic, not the instance a goal called.
       f = f.substr(0, f.find('<'));
-      out.hint = "'" + f + "' is opaque here; 'with " + f +
-                 "' may prove it (ADR 0063)";
+      // A named cost is seen by name where a bound names it (ADR 0128).
+      llvm::StringRef named(f);
+      if (size_t at = named.rfind(".cost."); at != llvm::StringRef::npos)
+        out.hint = "this function's bound names 'cost of " +
+                   named.take_front(at).str() +
+                   "', so its goals see that cost by name only; add up the "
+                   "calls of it the body makes, as in 'cost of g x + cost of "
+                   "g y', or bound the cost without the name";
+      else
+        out.hint = "'" + f + "' is opaque here; 'with " + f +
+                   "' may prove it (ADR 0063)";
     } else if (answer.truncated)
       out.hint = "a recursive spec function was unfolded only as far as its "
                  "@fuel allows, so this goal may hold; raise @fuel on the "
@@ -8994,6 +9015,11 @@ struct PendingJob {
   // reported, and a fallback that finds no model of the axioms waits out
   // the whole solver timeout before the guards are asked for (#1198).
   bool guardedSpec = false;
+  // With --emit=goals, nothing is solved before the goal files are
+  // written, so askGuarded has no failure to retry: the goals of a spec
+  // function with a guarded goal are encoded with their guards at once,
+  // the query askGuarded would end on (#973).
+  bool guards = false;
 };
 
 // Encodes each pending goal's queries into its job: the goal's own, the
@@ -9028,10 +9054,10 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
                    options.rlimit, std::string(pia::solver::signature()));
       return llvm::sys::fs::exists(cachePath(options.cacheDir, key));
     };
-    job.query = buildQuery(module, scan, p.fn, p.width,
-                           static_cast<int>(p.goal), unused,
-                           /*allAxioms=*/false, /*vacuity=*/false,
-                           options.presburger, known, p.trackPremises);
+    job.query = buildQuery(
+        module, scan, p.fn, p.width, static_cast<int>(p.goal), unused,
+        /*allAxioms=*/false, /*vacuity=*/false, options.presburger, known,
+        p.trackPremises, p.guards);
     job.script = scriptOf(job.query.smtlib);
     job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (!job.query.theories)
@@ -9050,12 +9076,14 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
         job.witness = std::move(wq);
       }
     }
-    if (p.guardedSpec)
+    if (p.guardedSpec && !p.guards)
       return;
     std::vector<Goal> unused2;
     Query all =
         buildQuery(module, scan, p.fn, p.width, static_cast<int>(p.goal),
-                   unused2, /*allAxioms=*/true);
+                   unused2, /*allAxioms=*/true, /*vacuity=*/false,
+                   /*presburgerStage=*/false, nullptr,
+                   /*trackPremises=*/false, p.guards);
     if (all.axioms.size() > job.query.axioms.size()) {
       job.fallbackScript = scriptOf(all.smtlib);
       job.fallback = std::move(all);
@@ -10953,6 +10981,10 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     // A law or requirement contract of an imported concept, at a type of
     // its module, was proved by that module (ADR 0039, step 6).
     if (fn->hasAttr("pia.certified")) continue;
+    // A named cost's definition is its function's bound, which that
+    // function's proof checks where it is written (ADR 0128, rung A).
+    if (fn->hasAttr("pia.cost_name"))
+      continue;
     // A lemma proved in Lean is proved by its receipt, which `piac`
     // checked against the statement it has now (ADR 0061).
     if (auto theorem = fn->getAttrOfType<mlir::StringAttr>("pia.lean")) {
@@ -11037,6 +11069,10 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     unsigned width = encodingWidth(module, fn, &symbols);
     std::vector<Goal> goals;
     buildQuery(module, scan, fn, width, -1, goals);
+    bool encodeGuarded =
+        !options.goalsDir.empty() &&
+        fn->hasAttr(PiaDialect::getSpecAttrName()) &&
+        llvm::any_of(goals, [](const Goal &g) { return g.guarded; });
     if (options.narrowTrust) {
       std::vector<Operation *> &ops = goalOps[fn.getOperation()];
       for (const Goal &g : goals)
@@ -11108,6 +11144,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         PendingJob p{jobs.size(), fn, i, width};
         p.trackPremises = options.narrowTrust && narrowsFact(g.kind);
         p.guardedSpec = g.guarded && fn->hasAttr(PiaDialect::getSpecAttrName());
+        p.guards = encodeGuarded;
         if (auto w = witnessOf.find(fn.getSymName().str());
             w != witnessOf.end()) {
           mlir::func::FuncOp wf = w->second;
@@ -11174,9 +11211,23 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     llvm::SmallString<256> path(
         options.manifestsDir.empty() ? options.goalsDir : options.manifestsDir);
     llvm::sys::path::append(path, manifestName + ".manifest");
-    if (text.empty() || !writeAtomically(std::string(path), text))
+    if (text.empty() || !writeAtomically(std::string(path), text)) {
       llvm::errs() << "piac: the manifest " << path
                    << " could not be written\n";
+    } else {
+      st.manifestHash = solve::sha256(text);
+      // The object compiled in this run counts the goals the manifest
+      // lists as proved: --check-proofs holds it to that. A goal written
+      // but not listed stays unproved, so no code is generated.
+      if (options.assumeEncoded)
+        for (auto &[o, key] : manifestGoals)
+          if (written.goals.count(key) &&
+              written.goals.at(key).goal == outcomes[o].goalFile &&
+              outcomes[o].status == Status::Skipped) {
+            outcomes[o].status = Status::Proved;
+            outcomes[o].method = "smt";
+          }
+    }
   }
   // Batches are solved as goals are encoded, so encoding is the time
   // spent outside solveAll, which counts its own (#1198).
@@ -11210,11 +11261,12 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   if (options.checkVacuity) checkVacuity(module, proofs, outcomes, opOf, options, st);
   // `--emit=goals` writes goals, not code: the build that compiles the
   // module asks the probes (ADR 0115).
-  if (options.goalsDir.empty())
+  bool compiling = options.goalsDir.empty() || options.assumeEncoded;
+  if (compiling)
     probeArms(module, probes, options, st);
   module->removeAttr(kProbeArms);
   // The same builds ask which accesses never meet (#807).
-  if (options.probeArms && options.goalsDir.empty())
+  if (options.probeArms && compiling)
     probeAccesses(module, options, st);
   // Per op: whether every goal it raises holds, and how.
   // The strongest engine an op's goals needed: intervals, then Presburger,
@@ -11231,7 +11283,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     if (fresh) order.push_back(opOf[i]);
     if (outcomes[i].status != Status::Proved)
       it->second.all = false;
-    if (outcomes[i].method == "smt")
+    if (outcomes[i].method == "smt" || !outcomes[i].goalFile.empty())
       it->second.engine = Smt;
     if (outcomes[i].method == "presburger")
       it->second.engine = std::max(it->second.engine, Presburger);

@@ -3,7 +3,8 @@
    or a concept's requirement, two bounds on one counter, `old` of a buffer's element in a bound,
    a bound on a spec function, `spent` outside an invariant, an assert or
    a lemma call, `spent` without a clause, recursion without a measure,
-   a spread, and `h (old xs)` in a bound read after a call (#1236).
+   a spread, `h (old xs)` in a bound read after a call (#1236), and
+   `cost of` of a function with no clause, or of no call (ADR 0128).
 // RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
 *)
 
@@ -55,14 +56,31 @@ let bumps (xs : borrowed inout mutable [u8]) : unit
 = let n : mutable = 0 in
   bumped n xs
 
+let plain_one (n : u8) : u8 = n
+
+let named_outside (n : u8) : u8
+  ensures result <= cost of plain_one n
+= n
+
+let unnamed (n : u8) : u8
+  costs calls <= 1 + cost of plain_one n
+= plain_one n
+
+let bare (n : u8) : u8
+  costs calls <= cost of 3
+= n
+
 (* Expected errors, in order.
-// CHECK: cost_errors.pia:11:3: error: 'less' is not a counter: a cost clause counts 'iterations', 'calls', or the calls of a function of this module, a function parameter or a concept's requirement (ADR 0062)
-// CHECK: cost_errors.pia:16:3: error: a second cost clause on iterations; a function has one bound per counter
-// CHECK: cost_errors.pia:20:23: error: a cost bound reads 'old' of a buffer's element; a caller adds the bound after the call, when the buffer holds its new elements, so bound by lengths and fields instead
-// CHECK: cost_errors.pia:24:3: error: a spec function or a lemma never runs, so it has no cost; a cost clause belongs on code
-// CHECK: cost_errors.pia:28:11: error: 'spent iterations' can be used only in loop invariants, 'assert's and lemma calls
-// CHECK: cost_errors.pia:33:27: error: 'spent iterations' needs a cost clause on iterations, as in 'costs iterations <= ...'
-// CHECK: cost_errors.pia:37:24: error: 'down' calls itself and has a cost clause, so it needs a 'decreases' measure (ADR 0062)
-// CHECK: cost_errors.pia:41:3: error: a spread in a function with a cost clause is not supported yet (ADR 0062)
-// CHECK: cost_errors.pia:49:28: error: this cost bound names a parameter's final value, so a caller reads it after the call, when a buffer holds its new elements; read what the bound needs of the buffer inside 'old', as in 'old (len xs)'
+// CHECK: cost_errors.pia:12:3: error: 'less' is not a counter: a cost clause counts 'iterations', 'calls', or the calls of a function of this module, a function parameter or a concept's requirement (ADR 0062)
+// CHECK: cost_errors.pia:17:3: error: a second cost clause on iterations; a function has one bound per counter
+// CHECK: cost_errors.pia:21:23: error: a cost bound reads 'old' of a buffer's element; a caller adds the bound after the call, when the buffer holds its new elements, so bound by lengths and fields instead
+// CHECK: cost_errors.pia:25:3: error: a spec function or a lemma never runs, so it has no cost; a cost clause belongs on code
+// CHECK: cost_errors.pia:29:11: error: 'spent iterations' can be used only in loop invariants, 'assert's and lemma calls
+// CHECK: cost_errors.pia:34:27: error: 'spent iterations' needs a cost clause on iterations, as in 'costs iterations <= ...'
+// CHECK: cost_errors.pia:38:24: error: 'down' calls itself and has a cost clause, so it needs a 'decreases' measure (ADR 0062)
+// CHECK: cost_errors.pia:42:3: error: a spread in a function with a cost clause is not supported yet (ADR 0062)
+// CHECK: cost_errors.pia:50:28: error: this cost bound names a parameter's final value, so a caller reads it after the call, when a buffer holds its new elements; read what the bound needs of the buffer inside 'old', as in 'old (len xs)'
+// CHECK: cost_errors.pia:62:21: error: 'cost of g' names g's bound on the counter of the cost clause it is in, so it goes in a 'costs' clause (ADR 0128)
+// CHECK: cost_errors.pia:66:30: error: 'cost of' names the bound of 'plain_one' on calls, which it does not have; give it a 'costs calls <= ...' clause
+// CHECK: cost_errors.pia:70:18: error: 'cost of' takes a call, as in 'cost of g x'
 *)

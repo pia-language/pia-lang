@@ -256,4 +256,41 @@ TEST(Certificate, LinkRefusesAnOldFormat) {
             std::string::npos);
 }
 
+TEST(Certificate, ManifestRoundTripsAndKeepsItsSize) {
+  Certificate c = make("A");
+  c.manifest = std::string(64, 'a');
+  std::string pending = encode(c);
+  c.manifestChecked = true;
+  std::string checked = encode(c);
+  // --check-proofs rewrites the line in place.
+  EXPECT_EQ(pending.size(), checked.size());
+  EXPECT_NE(pending.find(manifestLine(c.manifest, false)), std::string::npos);
+  std::string error;
+  std::optional<Certificate> back = decode(checked, error);
+  ASSERT_TRUE(back) << error;
+  EXPECT_EQ(back->manifest, c.manifest);
+  EXPECT_TRUE(back->manifestChecked);
+  back = decode(pending, error);
+  ASSERT_TRUE(back) << error;
+  EXPECT_FALSE(back->manifestChecked);
+  // Format 6 has no such line, and a hash is 64 hex digits.
+  EXPECT_FALSE(
+      decode(raw(6, "module M\n" + manifestLine(c.manifest, false)), error));
+  EXPECT_FALSE(decode(raw(7, "module M\nmanifest pending abc\n"), error));
+  EXPECT_FALSE(
+      decode(raw(7, "module M\nmanifest proved " + c.manifest + "\n"), error));
+}
+
+TEST(Certificate, LinkRefusesAPendingManifest) {
+  Certificate pending = make("B");
+  pending.manifest = std::string(64, 'b');
+  std::vector<std::string> problems =
+      checkLink({{"a.o", make("A")}, {"b.o", pending}});
+  ASSERT_EQ(problems.size(), 1u);
+  EXPECT_NE(problems[0].find("'b.o' was compiled before its goals were proved"),
+            std::string::npos);
+  pending.manifestChecked = true;
+  EXPECT_TRUE(checkLink({{"a.o", make("A")}, {"b.o", pending}}).empty());
+}
+
 } // namespace

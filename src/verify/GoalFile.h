@@ -161,6 +161,28 @@ int solveCommand(llvm::StringRef tool, const std::vector<std::string> &args,
 // The SHA-256 of `bytes`, in lowercase hex: a goal file's name.
 std::string sha256(llvm::StringRef bytes);
 
+// What `piac --check-proofs` found of a manifest (ADR 0115, amendment 1).
+struct ProofCheck {
+  // Why the manifest itself cannot be trusted; empty when it can.
+  std::string error;
+  // The keys (Manifest::goals) of the goals with no trusted proof.
+  std::vector<std::string> unproved;
+  size_t goals = 0; // the goals the manifest lists
+};
+
+// Checks the manifest file `bytes` that an object's certificate names, with
+// no front end and no solver: it must be sealed by one of `keys`, written
+// by the piac whose SHA-256 is `compilerHash` for `solverSignature` (C1,
+// C3, C4), and every goal it lists must have a verdict in `proofsDir` that
+// trustedVerdict() takes and that says proved (C2). A verdict proved only
+// with every axiom counts only if the manifest has that query's axioms, as
+// for `--goals= --proofs=`. This is the gate a build tool runs before it
+// links (coal, #1458), so it reads only these files.
+ProofCheck checkProofs(llvm::StringRef bytes, llvm::StringRef proofsDir,
+                       llvm::StringRef compilerHash,
+                       llvm::StringRef solverSignature,
+                       const std::vector<sign::PublicKey> &keys);
+
 } // namespace pia::verify::solve
 
 #endif // PIA_VERIFY_GOALFILE_H
