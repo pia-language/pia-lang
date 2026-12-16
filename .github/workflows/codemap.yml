@@ -1,5 +1,6 @@
-# Checks that CODEMAP.md still names every source file, test directory and
-# ADR, and that every path it names exists (tools/codemap/check.py). Agents
+# Checks that the codemaps (CODEMAP.md and src/, lib/, tools/CODEMAP.md)
+# still name every source file, test directory and ADR, and that every path
+# they name exists (tools/codemap/check.py). Agents
 # navigate by the map instead of reading code, so a stale map costs every
 # later change. Plain Python on a checkout: seconds, no Bazel.
 name: codemap
