@@ -53,6 +53,23 @@ The cost is measurable. Over 898 green runs from 2026-11-20 to 2026-12-04, the L
 
    So (Dean, 2026-12-05, over trusting the build system or solving every goal again) `pia-solve` signs each verdict, `PiaEncode` signs its manifest, and `PiaLeanProof` signs its receipt, with the paired ML-DSA-65 and Ed25519 signature of ADR 0111 (section 10; post-quantum, Dean 2026-12-05) and a key held only by the project's builders, never by piac. `PiaCompile` checks the signatures against the builders' public keys and refuses unsigned or wrongly signed evidence. A missing signature is a failed goal, not a warning. The local proof cache (`--proof-cache`) stays keyless and opt-in: the certificate already lists it as the `proof-cache` engine, and the trust report is to list its entries as trusted, not checked. The model is checked by Lean with no axioms; the assumptions it names are SHA-256 collision resistance, signature unforgeability, the soundness of Z3, the Presburger stage and Lean's kernel, and that the checking piac is genuine (ADR 0111).
 
+### Amendment 1, 2026-12-15: the encode step compiles the object, and a check gates it
+
+Measured on CI with the builder key (#1438), decision 1's three actions made the Linux critical path slower, 831 s against 690 s. `PiaCompile` ran the front end, IR generation, the probes and trust narrowing again, and LLVM after them. On `btree_default_run` the split cost 147 s to encode plus 133 s to compile, where one action took 260 s. Dean chose (2026-12-15) to run the front end once per module:
+
+1. **`PiaEncode` also writes the object** (`piac --emit=goals --as-obj --obj=<file> --bitcode=<file> --report=<file>`). It compiles as `--emit=obj` would. Every goal written to a goal file and listed in the signed manifest counts as proved, and codegen facts rest on it. The probes and trust narrowing run here, in process, because codegen needs their answers. A goal that is written but not listed stays unproved, so no code is generated. The object's certificate (format 7) records the SHA-256 of the sealed manifest as `manifest pending <hash>`. Nothing is solved while goals are emitted, so a spec function's goals are encoded with their guards from the start (the query `piac --verify` asks second, when the unguarded one fails, #973); otherwise a goal that holds only under its guard could never be checked.
+2. **`PiaSolve` is unchanged.**
+3. **`PiaCheck` replaces `PiaCompile`** (`piac --check-proofs <object> --goals=<manifests> --proofs=<verdicts> -o <file>`). It runs no front end and no solver, and takes seconds:
+   - It finds the manifest whose bytes hash to the certificate's line, so the object names its own goals (C1).
+   - It checks that the manifest is sealed by a builder key piac trusts (C4), and that it was written by this piac and for this solver (C1, C3).
+   - It checks that every goal the manifest lists has a trusted, signed, proved verdict (C2, C3, C4).
+   - Only then does it copy the object, rewriting the line in place as `manifest checked <hash>`. The two words are the same length, so the object keeps its size.
+   - The bitcode and goal report are released only after the checked object exists.
+4. **The link check refuses a pending object.** `pia-cert check` and the Bazel `PiaCertCheck` validation report an object whose manifest line says `pending`. So an object compiled on assumed proofs can be linked only after every one of its goals has been checked.
+5. **The check is a library function** (`solve::checkProofs`), and it reads only the manifest and the verdict files. A build tool other than Bazel can run the same gate before it links. That tool is `coal` (#1458), which is written in Pia; the manifest and verdict files move to a canonical binary format that Pia owns, so coal can read them (Dean, 2026-12-15).
+
+When `PiaCheck` fails, it lists each goal with no signed proof, by location and claim, as `piac --verify` does; `piac --verify` on the module gives counterexamples. Without a builder key, Bazel still runs the one-process `PiaCompile`.
+
 ## How this holds against the ADR checklist
 
 - **Strongest guarantee by default.** Nothing is relaxed. Every goal is still decided by Z3 or the Presburger stage under the same rlimit, or by intervals or a Lean receipt as today. A verdict is reused only when the goal file, which contains the whole query and the rlimit, and the solver binary are byte-identical, which is a stronger key than today's proof cache, whose key leaves out the strategy ladder's code. The build trusts Bazel's cache to return what an action produced, as it already does for every object file.
@@ -64,7 +81,7 @@ The cost is measurable. Over 898 green runs from 2026-11-20 to 2026-12-04, the L
 
 - The Lean round trip stops re-running on compiler changes, which today unpacks Mathlib on the runner for every module with a Mathlib proof.
 - The number of Pia actions in a build triples, from about 91 library modules plus tests to three times that. Each is cheap to schedule on BuildBuddy against the 14,000 actions a build already has.
-- `PiaCompile` re-runs the front end that `PiaEncode` ran. The front end is about 2% of a clean build (stories 12 s of 636 s, streams 19 s of 909 s), so this is accepted rather than adding a fourth artifact for the IR.
+- `PiaCompile` re-runs the front end that `PiaEncode` ran (superseded by amendment 1: with a builder key, the front end runs once, in `PiaEncode`). The front end is about 2% of a clean build (stories 12 s of 636 s, streams 19 s of 909 s), so this is accepted rather than adding a fourth artifact for the IR.
 - Goal files are large; a module's queries are megabytes. They go to the remote cache like any output, and `--remote_download_toplevel` keeps them off the runner.
 - The verifier's solving half gains a boundary it did not have, which makes it the natural place for later work such as other solvers (ADR 0084) and remote proof services.
 - No source piac accepts is rejected or changes meaning, so no migration rule is needed.

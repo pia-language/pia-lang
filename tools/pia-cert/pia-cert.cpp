@@ -161,6 +161,8 @@ void dump(const Certificate &c) {
       std::cout << ", may fail with " << c.init->error;
     std::cout << "\n";
   }
+  if (!c.manifest.empty())
+    std::cout << pia::cert::manifestLine(c.manifest, c.manifestChecked);
   // Formats 1 to 3 do not say what the optimiser believed (ADR 0098).
   if (!c.optimiseFrom.empty())
     std::cout << "optimise-from " << c.optimiseFrom << "\n";
