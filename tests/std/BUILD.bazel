@@ -112,6 +112,7 @@ filegroup(
         "//lib/Pia/Mem:slab",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Mem:vec",
+        "//lib/Pia/Mem:owned_vec",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Text/Json:dom",
@@ -155,6 +156,9 @@ lit_tests(
         "Inputs/view_box_run.pia",
         "Inputs/view_box_spill_run.pia",
         "Inputs/view_box_lent_run.pia",
+        "Inputs/view_box_array_run.pia",
+        "Inputs/view_box_zip_run.pia",
+        "Inputs/view_box_literate.pia.md",
         "Inputs/shelf_rows.pia",
         "Inputs/hot_bag.pia",
         "Inputs/time_errors.pia",
@@ -281,6 +285,7 @@ lit_tests(
         "//lib/Pia/Mem:Slab.pia",
         "//lib/Pia/Mem:SparseHash.pia",
         "//lib/Pia/Mem:Vec.pia",
+        "//lib/Pia/Mem:OwnedVec.pia",
         "//lib/Pia/Sys:Fs.pia",
         "//lib/Pia/Sys:Pages.pia",
         "//lib/Pia/Sys/Gen:arm64_macos.pia",
@@ -421,6 +426,44 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :view_box_lent_run)"],
     data = [":view_box_lent_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_array_run.pia, a `view e` box over a container that
+# holds a fixed-size array by loan (#1453).
+pia_binary(
+    name = "view_box_array_run",
+    src = "Inputs/view_box_array_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:range"],
+)
+
+sh_test(
+    name = "view_box_array_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_array_run)"],
+    data = [":view_box_array_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/view_box_zip_run.pia, a zip of two ranges boxed as
+# `view (u8, u8)`, spilled to the heap; each pair comes back from a call
+# through the box as its two fields.
+pia_binary(
+    name = "view_box_zip_run",
+    src = "Inputs/view_box_zip_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:range",
+        "//lib/Pia/Mem:alloc",
+    ],
+)
+
+sh_test(
+    name = "view_box_zip_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :view_box_zip_run)"],
+    data = [":view_box_zip_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

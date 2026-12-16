@@ -46,6 +46,7 @@ exports_files([
     "NodeSparse.pia",
     "Never.pia",
     "Nodes.pia",
+    "OwnedVec.pia",
     "Pool.pia",
     "RbTree.pia",
     "RbLink.pia",
@@ -115,6 +116,27 @@ pia_library(
 pia_library(
     name = "vec",
     src = "Vec.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":alloc",
+        ":blocks",
+        ":heap",
+        ":pool",
+        ":release",
+        ":slab",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:pages",
+    ],
+)
+
+# vec t a ga r, a growable vector whose elements may own blocks of bytes,
+# such as strings, from a byte allocator it holds, which free gives every
+# element's block back to (#1141, ADR 0133): tests/std/owned_vec.pia
+# checks its goals and uses it at strings.
+pia_library(
+    name = "owned_vec",
+    src = "OwnedVec.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":alloc",
@@ -1261,5 +1283,6 @@ pia_library(
         "//lib/Pia/Core:order",
         "//lib/Pia:exec",
         "//lib/Pia/Sys:pages",
+        "//lib/Pia/Theory:sorted",
     ],
 )

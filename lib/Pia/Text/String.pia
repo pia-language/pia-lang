@@ -15,8 +15,11 @@
    - Strings compare and hash by content (`Eq`, `Hash`): `same` is `alike`,
      byte for byte, and `hash` is FNV-1a over the bytes, the same function
      `Pia.Core.Hash.bytes` computes, so two alike strings hash alike.
-   - Not yet: UTF-8 validity as an invariant, and `append` into a buffer's
-     spare room (#1141). *)
+   - `append s w` writes w after s's bytes when it fits in the room s has
+     left (`room s`, inline or in its buffer), and otherwise returns false
+     and changes nothing: a string never grows by copying. Text that does
+     not fit goes into a rope (ADR 0133).
+   - Not yet: UTF-8 validity as an invariant (#1141). *)
 module Pia.Text.String : Strings
 
 import Pia.Core.Order.Ops
@@ -51,6 +54,18 @@ interface Strings = sig
   let view : (r : region) -> (s : string r) -> borrowed(s) [u8]
     ensures len result = size s
     ensures forall (i in 0 .. size s). result.[i] = at s i
+  (** The bytes s can still take without a new buffer: what is left of its 30 inline bytes, or of its buffer (up to the 2^40 bytes a string holds). *)
+  let spec spare : (r : region) -> (s : string r) -> usize
+  let room : (r : region) -> (s : string r) -> usize
+    ensures result = spare s
+  (** Writes w after s's bytes when it fits in the room s has, and says whether it did. It never moves s's bytes or takes a buffer: on false nothing changes. *)
+  let append : (r : region) -> (s : inout mutable string r) -> (w : [u8]) -> bool
+    ensures result = (len w <= old (spare s))
+    ensures holding s = old (holding s) && holder s = old (holder s) && held_at s = old (held_at s)
+    ensures result ==> size s = old (size s) + len w && spare s = old (spare s) - len w
+    ensures result = false ==> size s = old (size s) && spare s = old (spare s)
+    ensures forall (i in 0 .. old (size s)). at s i = old (at s i)
+    ensures result ==> (forall (j in 0 .. len w). at s (old (size s) + j) = w.[j])
   (** Writes w into the front of dst, as copy does. *)
   let fill : (dst : inout mutable [u8]) -> (w : [u8]) -> unit
     requires len w <= len dst
@@ -59,6 +74,10 @@ interface Strings = sig
   (** One step of FNV-1a, opaque to importers. *)
   let spec mixed : (h : u64) -> (c : u8) -> u64
   (** A string of the bytes of w: inline when they fit, else in a buffer of `capacity_for (len w)` bytes from m. *)
+  (** An empty string held in l, a block its caller took, whose bytes are all room: a rope's leaf is one, taken at the leaf size so appends fill it in place. *)
+  let empty_in : (r : region) -> (l : moved Pia.Mem.Pool.lease u8 r) -> string r
+    ensures size result = 0 && holding result && holder result = l.owner && held_at result = l.i
+    ensures spare result = (if len l.slot <= 1099511627776 then len l.slot else 1099511627776)
   let copy : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u8 r) -> (m : inout mutable a) -> (w : [u8]) -> result (string r) Pia.Mem.Alloc.oom
     requires ready m && len w <= 1099511627776
     ensures ready m && owner m = old (owner m)
@@ -198,6 +217,64 @@ let view (r : region) (s : string r) : borrowed(s) [u8]
   | Inline i -> i.bytes.[0 .. i.len]
   | Held h -> h.bytes.slot.[0 .. h.n]
 
+let spec spare (r : region) (s : string r) : usize =
+  match s with
+  | Inline i -> 30 - i.len
+  | Held h -> (if len h.bytes.slot <= 1099511627776 then len h.bytes.slot else 1099511627776) - h.n
+
+let room (r : region) (s : string r) : usize
+= match s with
+  | Inline i -> 30 - i.len
+  | Held h -> (if len h.bytes.slot <= 1099511627776 then len h.bytes.slot else 1099511627776) - h.n
+
+(* dst.[at .. at + len w] <- w, and nothing else of dst changes. *)
+let place (dst : inout mutable [u8]) (k0 : usize) (w : [u8]) : unit
+  requires k0 + len w <= len dst
+  ensures len dst = old (len dst)
+  ensures forall (j in 0 .. k0). dst.[j] = old (dst.[j])
+  ensures forall (j in 0 .. len w). dst.[k0 + j] = w.[j]
+= (* Through a view, fill's loop indexes from 0, with no offset to add
+     in its invariant (#1486). *)
+  let v : mutable = dst.[k0 .. k0 + len w] in
+  fill v w
+
+(* append's arms, each as its own function. Each states, byte by byte,
+   that n + j is below the buffer's end: inside append's quantifier the
+   solver had to derive that from n + len w <= len at 68 bits, which cost
+   21M for one goal (#1486); here it is cheap, and append only reads it.
+
+   The Inline arm: w written after i's len bytes. *)
+let grow (i : inout mutable small) (w : [u8]) : unit
+  requires len w <= 30 - i.len
+  ensures i.len = old i.len + len w
+  ensures forall (j in 0 .. old i.len). i.bytes.[j] = old (i.bytes.[j])
+  ensures forall (j in 0 .. len w). old i.len + j < 30 && i.bytes.[old i.len + j] = w.[j]
+= place i.bytes i.len w;
+  i.len <- i.len + len w
+
+(* The Held arm of append: w written after h's n bytes. *)
+let extend (r : region) (h : inout mutable held r) (w : [u8]) : unit
+  requires len w <= len h.bytes.slot - h.n && len w <= 1099511627776 - h.n
+  ensures h.bytes.owner = old h.bytes.owner && h.bytes.i = old h.bytes.i
+  ensures len h.bytes.slot = old (len h.bytes.slot) && h.n = old h.n + len w
+  ensures forall (j in 0 .. old h.n). h.bytes.slot.[j] = old (h.bytes.slot.[j])
+  ensures forall (j in 0 .. len w). old h.n + j < len h.bytes.slot && h.bytes.slot.[old h.n + j] = w.[j]
+= place h.bytes.slot h.n w;
+  h.n <- h.n + len w
+
+let append (r : region) (s : inout mutable string r) (w : [u8]) : bool
+= match s with
+  | Inline (inout i) -> (
+    if len w <= 30 - i.len then (
+      grow i w;
+      true)
+    else false)
+  | Held (inout h) -> (
+    if len w <= len h.bytes.slot - h.n && len w <= 1099511627776 - h.n then (
+      extend h w;
+      true)
+    else false)
+
 (* dst.[0 .. len w] <- w, and nothing else of dst changes. *)
 let fill (dst : inout mutable [u8]) (w : [u8]) : unit
 = for i in 0 .. len w
@@ -206,6 +283,9 @@ let fill (dst : inout mutable [u8]) (w : [u8]) : unit
   do
     dst.[i] <- w.[i]
   done
+
+let empty_in (r : region) (l : moved Pia.Mem.Pool.lease u8 r) : string r
+= Held { bytes = l; n = 0 }
 
 let copy (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout mutable a) (w : [u8]) : result (string r) Pia.Mem.Alloc.oom
 = if len w <= 30 then (

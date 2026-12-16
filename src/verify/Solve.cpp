@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdlib>
 #include <optional>
 #include <set>
@@ -603,6 +604,33 @@ bool canIntBlast(const std::string &script) {
   return multipliesVariables(script);
 }
 
+// Whether the assertion `form` is named for the axiom `name`: as `name`
+// itself, or, for an axiom asserted once per trigger, as `name#2`,
+// `name#3` and so on. A theory's axiom with two triggers left its second
+// copy behind, so a goal beside it was never int-blasted (#1472).
+bool namesAxiom(std::string_view form, const std::string &name) {
+  for (std::string_view open : {":named |", ":named "}) {
+    std::string head = std::string(open) + name;
+    for (size_t at = form.find(head); at != std::string_view::npos;
+         at = form.find(head, at + 1)) {
+      size_t end = at + head.size();
+      if (end < form.size() && form[end] == '#') {
+        ++end;
+        while (end < form.size() && std::isdigit((unsigned char)form[end]))
+          ++end;
+      }
+      bool quoted = open.back() == '|';
+      if (quoted && end < form.size() && form[end] == '|')
+        ++end;
+      else if (quoted)
+        continue;
+      if (end < form.size() && form[end] == ')')
+        return true;
+    }
+  }
+  return false;
+}
+
 // `script` without its top-level assertions named for one of `axioms`,
 // the theory axioms a goal is given (ADR 0036), or "" when nothing else
 // is left out, so that what remains can be asked whether it could be
@@ -621,8 +649,7 @@ std::string withoutAxioms(const std::string &script,
     std::string_view form(script.data() + at, end - at);
     bool isAxiom = false;
     for (const std::string &name : axioms)
-      if (form.find(":named |" + name + "|)") != std::string_view::npos ||
-          form.find(":named " + name + ")") != std::string_view::npos) {
+      if (namesAxiom(form, name)) {
         isAxiom = true;
         break;
       }

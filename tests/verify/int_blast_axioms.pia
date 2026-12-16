@@ -4,7 +4,7 @@
    bit-blaster cannot relate `int (n + 1)` to `int n + 1` at 68 bits, so
    the goal timed out; int-blasting it with the axiom proves it at once.
 // RUN: piac --verify --verify-stats %s 2>&1 | FileCheck %s
-// CHECK: verify-stats: {{.*}} intblast=2
+// CHECK: verify-stats: {{.*}} intblast=3
 *)
 @trusted
 let theory Counted = sig
@@ -12,6 +12,15 @@ let theory Counted = sig
   let spec size : (m : s) -> int
   let spec put : (m : s) -> s
   let axiom put_size (m : s) ensures size (put m) = size m + 1
+end
+
+let theory Keyed = sig
+  let sort s
+  let spec size : (m : s) -> int
+  let spec has : (m : s) -> (x : u32) -> bool
+  let spec put : (m : s) -> (x : u32) -> s
+  let axiom put_size (m : s) (x : u32)
+    ensures size (put m x) = (if has m x then size m else size m + 1)
 end
 
 (* The count converted after the step.
@@ -28,4 +37,14 @@ let lemma put_count (a : Counted.s) (n : u32) : unit
 let lemma put_twice (a : Counted.s) (n : u32) : unit
   requires Counted.size a = int n && n < 4294967294
   ensures Counted.size (Counted.put (Counted.put a)) = int (n + 2)
+= ()
+
+(* An axiom with two triggers is asserted twice, the second copy named
+   `Keyed.put_size#2`; that copy kept the goal from int-blasting, and it
+   timed out (#1472).
+// CHECK: int_blast_axioms.pia:[[@LINE+4]]:{{[0-9]+}}: proved: the postcondition holds [smt]
+*)
+let lemma put_new (a : Keyed.s) (n : usize) (x : u32) : unit
+  requires Keyed.size a = int n && Keyed.has a x = false && n < 18446744073709551615
+  ensures Keyed.size (Keyed.put a x) = int (n + 1)
 = ()

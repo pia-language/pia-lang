@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <vector>
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -40,6 +42,9 @@ std::string paramName(const Node &p) {
 // A generic type's parameters: which of them are regions.
 struct Shape {
   std::vector<bool> region;
+  // For a concept, which of its type parameters its values can carry
+  // storage of its regions in (Eraser::conceptShapeOf); false at a region.
+  std::vector<bool> holds;
   size_t regions() const {
     return std::count(region.begin(), region.end(), true);
   }
@@ -207,12 +212,99 @@ class Eraser {
      strip(sigVal, regions);
    }
 
-  void conceptShapeOf(Node &item) {
-    Shape s;
-    for (const NodePtr &p : item.kids[0]->kids)
-      if (p->kind == NodeKind::Param) s.region.push_back(isRegionParam(*p));
-    if (s.regions()) concepts_[item.text] = std::move(s);
-  }
+   // A concept's shape: which parameters are regions, and which type
+   // parameters its values can carry storage of those regions in. That is
+   // one a requirement writes (`inout`, `out`), takes `mutable` or `moved`,
+   // takes with `borrowed(r)`, or returns, or one an included concept's
+   // requirements so take. A type parameter the requirements only read,
+   // as `Make`'s borrowed key `b` that `make` copies from, can lend nothing
+   // to the regions: its arguments stay out of them (#1454).
+   void conceptShapeOf(Node &item) {
+     Shape s;
+     std::vector<std::string> typeParams;
+     for (const NodePtr &p : item.kids[0]->kids)
+       if (p->kind == NodeKind::Param) {
+         s.region.push_back(isRegionParam(*p));
+         typeParams.push_back(s.region.back() ? std::string() : p->text);
+       }
+     std::set<std::string> holding;
+     auto hold = [&](const Node &type) {
+       for (const std::string &t : typeParams)
+         if (!t.empty() && namesAny(type, {t}))
+           holding.insert(t);
+     };
+     for (const NodePtr &r : item.kids[3]->kids) {
+       if (r->kind == NodeKind::SigInclude) {
+         includeHolds(*r, holding);
+         continue;
+       }
+       if (r->kind != NodeKind::SigVal || r->kids.empty() ||
+           r->kids[0]->kids.size() < 2)
+         continue;
+       const Node *cur = r->kids[0]->kids[1].get();
+       for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get()) {
+         const Node &d = *cur->kids[0];
+         if (d.flags == "spec" || d.kids.size() < 2)
+           continue;
+         if (!readOnly(d))
+           hold(*d.kids[1]);
+       }
+       hold(*cur);
+     }
+     for (const std::string &t : typeParams)
+       s.holds.push_back(!t.empty() && holding.count(t));
+     conceptHolds_[item.text] = s;
+     if (s.regions())
+       concepts_[item.text] = std::move(s);
+   }
+
+   // Whether a requirement's parameter `d` only reads its argument: it is
+   // taken plainly or `borrowed`, with no lender named.
+   static bool readOnly(const Node &d) {
+     llvm::StringRef mods = d.kids[0]->text;
+     if (!mods.empty() && mods != "borrowed")
+       return false;
+     bool lends = false;
+     forEachLender(const_cast<Node &>(d), [&](Node &) { lends = true; });
+     return !lends;
+   }
+
+   // The type parameters that `include C a b` passes where C's values hold
+   // storage of C's regions; all of them for a concept not seen yet.
+   void includeHolds(const Node &inc, std::set<std::string> &holding) {
+     std::vector<const Node *> args;
+     args.reserve(inc.kids.size());
+     for (const NodePtr &a : inc.kids)
+       args.push_back(a.get());
+     auto it = conceptHolds_.find(inc.text);
+     auto all = [&] {
+       for (const Node *a : args)
+         if (a->kind == NodeKind::TypeName || a->kind == NodeKind::Name)
+           holding.insert(a->text);
+     };
+     if (it == conceptHolds_.end()) {
+       all();
+       return;
+     }
+     const Shape &c = it->second;
+     // The regions may be passed or left out, as in `include (Freeing a
+     // u8)` within a concept over the same region.
+     std::vector<bool> holds;
+     for (size_t i = 0; i < c.region.size(); ++i)
+       if (args.size() == c.region.size() || !c.region[i])
+         holds.push_back(!c.region[i] && c.holds[i]);
+     if (holds.size() != args.size()) {
+       all();
+       return;
+     }
+     // A concept with no regions lends to none of this one's.
+     if (!c.regions())
+       return;
+     for (size_t i = 0; i < args.size(); ++i)
+       if (holds[i] && (args[i]->kind == NodeKind::TypeName ||
+                        args[i]->kind == NodeKind::Name))
+         holding.insert(args[i]->text);
+   }
 
   // A concept's regions are where the values of its types borrow from: a
   // requirement's parameter whose type mentions one of the concept's type
@@ -232,6 +324,16 @@ class Eraser {
       strip(item, {});
       return;
     }
+    std::vector<std::string> holding;
+    if (auto c = concepts_.find(item.text); c != concepts_.end()) {
+      size_t i = 0;
+      for (const NodePtr &p : params.kids)
+        if (p->kind == NodeKind::Param && i < c->second.holds.size())
+          if (c->second.holds[i++])
+            holding.push_back(p->text);
+    } else {
+      holding = typeParams;
+    }
     for (NodePtr &r : item.kids[3]->kids) {
       if (r->kind != NodeKind::SigVal || r->kids.empty()) continue;
       Node *cur = r->kids[0]->kids.size() > 1 ? r->kids[0]->kids[1].get()
@@ -243,9 +345,13 @@ class Eraser {
         // A spec parameter is erased and keeps its flag (ADR 0058).
         if (d.flags == "spec")
           continue;
-        if (d.kids.size() > 1 && namesAny(*d.kids[1], typeParams)) {
+        if (d.kids.size() > 1 && namesAny(*d.kids[1], holding)) {
           d.flags = "regions:" + join(regions);
           any = true;
+        } else if (d.kids.size() > 1 && namesAny(*d.kids[1], typeParams)) {
+          // Of type parameters the requirements only read: an instance
+          // whose parameter is in a region does not meet it (#1454).
+          d.flags = "unlent";
         }
       }
       forEachLender(*r->kids[0], [&](Node &lender) {
@@ -374,6 +480,17 @@ class Eraser {
     for (NodePtr &p : params.kids)
       if (p->kind == NodeKind::Param)
         constraintRegions(*p, constrained);
+    // Only the function's own type parameters: the `u8` of `Freeing a u8
+    // r` is a type, not a parameter, so `(w : [u8])` is in no region
+    // (#1454).
+    for (auto it = constrained.begin(); it != constrained.end();)
+      it = llvm::any_of(params.kids,
+                        [&](const NodePtr &p) {
+                          return p->kind == NodeKind::Param &&
+                                 p->text == it->first;
+                        })
+               ? std::next(it)
+               : constrained.erase(it);
     // Which regions each parameter's type mentions, before the arguments
     // go.
     std::map<std::string, std::vector<std::string>> mentions;
@@ -459,7 +576,7 @@ class Eraser {
           if (shape.region[i])
             regions.push_back(n.kids[i + 1]->text);
         for (size_t i = 0; i < shape.region.size(); ++i)
-          if (!shape.region[i])
+          if (!shape.region[i] && shape.holds[i])
             for (const std::string &r : regions)
               addUnique(out[n.kids[i + 1]->text], r);
       }
@@ -542,6 +659,8 @@ class Eraser {
   RegionInfo &info_;
   std::map<std::string, Shape> shapes_;
   std::map<std::string, Shape> concepts_;
+  // Every concept's shape, with regions or not, for `include`.
+  std::map<std::string, Shape> conceptHolds_;
 };
 
 bool anyRegion(const Node &n) {

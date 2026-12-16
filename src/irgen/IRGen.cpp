@@ -90,6 +90,15 @@ struct Binding {
   bool isMutable = false;
   std::string modifiers;  // a parameter's modifiers, empty for locals
   bool isParam = false;
+  // For a read-only parameter that holds slices, which point into what
+  // its caller lent: the loan a value read from it holds, so storing one
+  // in an `inout` parameter needs `borrowed(w)` there (#1456). It stands
+  // apart from the parameter itself, which other checks name as a lender
+  // where a call's result or a record's lent field says so.
+  std::shared_ptr<Binding> selfLoan;
+  // Whether this is such a loan. Only what an `inout` parameter keeps is
+  // checked against it: the other checks skip it.
+  bool selfLent = false;
   // A match's binder of a part of a value this function only borrows: it
   // borrows that part too, so its scope's end does not drop it (#1241).
   bool borrowedPart = false;
@@ -2363,6 +2372,17 @@ class Gen {
       // its own.
       if (p.regions.empty() && holdsRegionField(p.type))
         b->lenders.push_back(regionBinding("'" + p.name + "'", p.name));
+      // A read-only parameter's slices are its caller's: what is read
+      // from it is lent from it, unless its type says which region it
+      // borrows from, whose loans its lenders already are (#1456).
+      if (!p.isStatic && !p.spec && b->lenders.empty() &&
+          !sema::hasModifier(p.modifiers, "inout") &&
+          !sema::hasModifier(p.modifiers, "out") &&
+          !sema::hasModifier(p.modifiers, "moved") && holdsSlices(p.type)) {
+        b->selfLoan = std::make_shared<Binding>(*b);
+        b->selfLoan->selfLent = true;
+        markSlicesLent(p.type);
+      }
     }
     // Index types (ADR 0086): a range's bounds are in order, and an array
     // over a range has as many elements as it has positions. A range comes
@@ -3021,13 +3041,26 @@ class Gen {
           }
           if (!l->region && sig.params[i].lender.empty() &&
               !sig.params[i].regions.empty()) {
-            fail(bodyNode, "'" + name + "' stores in '" + b->name +
-                               "' a value borrowed from '" + l->name +
-                               "', which ends with '" + name + "'; '" +
-                               b->name +
-                               "' may hold only loans from its "
-                               "region '" +
-                               sig.params[i].regions[0] + "'");
+            // A read-only parameter's loan is its caller's, which may end
+            // before the region's does (#1456).
+            fail(bodyNode,
+                 "'" + name + "' stores in '" + b->name +
+                     "' a value borrowed from '" + l->name +
+                     (l->selfLent
+                          ? "', which may end before '" + b->name + "' does"
+                          : "', which ends with '" + name + "'") +
+                     "; '" + b->name +
+                     "' may hold only loans from its "
+                     "region '" +
+                     sig.params[i].regions[0] + "'" +
+                     // One in the region can say so (#1469).
+                     (l->selfLent ? "; if '" + l->name +
+                                        "' is in it, say so, "
+                                        "as in '(" +
+                                        l->name + " : borrowed(" +
+                                        sig.params[i].regions[0] + ") " +
+                                        typeName(l->type) + ")'"
+                                  : std::string()));
             return;
           }
           if (!l->region && l->name != sig.params[i].lender) {
@@ -3046,6 +3079,10 @@ class Gen {
         // Module state outlives every call (ADR 0120, section 3): what a
         // static lends, such as a lease from a heap it holds, may leave.
         if (l->region && l->regionOf.empty() && l->name == "program")
+          continue;
+        // A result read from a read-only parameter needs no `borrowed`:
+        // each caller lends it what that argument borrows (#1465).
+        if (l->selfLent)
           continue;
         if (l->region && !l->regionOf.empty()) {
           fail(bodyNode, "'" + name + "' returns a value borrowed from what '" +
@@ -8796,8 +8833,9 @@ class Gen {
           const std::vector<BindingPtr> &a = storageAt(i), &b = storageAt(j);
           // A region in common is an allocator in common, not storage:
           // two buffers from one arena are apart.
+          // A read-only parameter's loan (#1456) is not storage of its own.
           if (llvm::none_of(a, [&](const BindingPtr &x) {
-                return !x->region && llvm::is_contained(b, x);
+                return !x->region && !x->selfLent && llvm::is_contained(b, x);
               }))
             continue;
           // One lives in the storage of the other, as a vector does in its
@@ -9011,6 +9049,27 @@ class Gen {
       if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
       addLenders(lenders, regionLenders(sig, sig.resultRegions, args));
     }
+    // A result that says no loan of its own holds what its read-only
+    // arguments with slices lend, as the callee may return them or views
+    // of them (#1465): a view passed through borrows what it borrowed,
+    // and a slice of a value that owns its slices borrows that value.
+    if (sig.resultLender.empty() && sig.resultRegions.empty() && !contract_ &&
+        !ghost_ && sig.result && holdsSlices(sig.result))
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        if (p.spec || p.isStatic || !p.regions.empty() ||
+            sema::hasModifier(p.modifiers, "inout") ||
+            sema::hasModifier(p.modifiers, "out") ||
+            sema::hasModifier(p.modifiers, "moved") || !holdsSlices(p.type))
+          continue;
+        addLenders(lenders, lendersOf(*args[i]));
+        if (ownsSlices(p.type) && args[i]->kind == NodeKind::Name &&
+            args[i]->flags.empty())
+          if (BindingPtr b = lookup(args[i]->text))
+            addLenders(lenders, {b});
+        if (!lenders.empty())
+          markSlicesLent(sig.result);
+      }
     if (!sig.resultLender.empty() && !contract_ && !ghost_) {
       if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
       size_t i = 0;
@@ -9020,6 +9079,11 @@ class Gen {
       BindingPtr b = a.kind == NodeKind::Name && a.flags.empty()
                          ? lookup(a.text)
                          : nullptr;
+      bool writes = sema::hasModifier(sig.lentModifiers, "out") ||
+                    sema::hasModifier(sig.lentModifiers, "inout") ||
+                    sema::hasModifier(sig.lentModifiers, "mutable");
+      if (b && !loanApart(b, a, sig.name, writes))
+        return std::nullopt;
       if (b)
         addLenders(lenders, {b});
       else if (lenders.empty())
@@ -12263,10 +12327,11 @@ class Gen {
         for (const Node *c : cs) {
           checkConceptUse(c->kids[0]->text, c->kids.size() - 1, c->loc, errors);
           for (size_t i = 1; i < c->kids.size(); ++i)
-            if (c->kids[i]->kind != NodeKind::Name)
+            if (!conceptArgNode(*c->kids[i]))
               error(c->kids[i]->loc,
-                           "a concept's argument must be a type's name for "
-                           "now");
+                    "a concept's argument is a type: a name, a generic "
+                    "type's application, or a tuple of types, as in "
+                    "'(u8, u16)'");
         }
       }
     }
@@ -12398,21 +12463,8 @@ class Gen {
           return why;
       for (const Node *c : cs) {
         std::vector<Type> args;
-        for (size_t i = 1; i < c->kids.size(); ++i) {
-          auto t = bound.find(c->kids[i]->text);
-          Type ty;
-          if (t != bound.end()) {
-            ty = t->second;
-          } else {
-            Node asType;
-            asType.kind = NodeKind::TypeName;
-            asType.text = c->kids[i]->text;
-            asType.loc = c->kids[i]->loc;
-            ty = types_.resolve(asType);
-          }
-          if (!ty) return "a type in its constraints cannot be formed";
-          args.push_back(ty);
-        }
+        if (!constraintArgs(*c, bound, args))
+          return "a type in its constraints cannot be formed";
         const std::string &cname = c->kids[0]->text;
         if (std::optional<std::string> why =
                 meetOrAdapt(generic, cname, args, named, choice))
@@ -12693,6 +12745,7 @@ class Gen {
       std::string *matched, bool strict = false) {
     const Node *r = &req;
     std::vector<std::string> names, mods;
+    std::vector<bool> unlent;
     std::vector<Type> ptypes;
     // `(r : range) -> (xs : [t; r])`, as a definition's parameters
     // (ADR 0086).
@@ -12719,6 +12772,7 @@ class Gen {
         continue;
       names.push_back(d.text);
       mods.push_back(d.kids[0]->text);
+      unlent.push_back(d.flags == "unlent");
       Type t = types_.resolve(*d.kids[1]);
       if (!t) return "the type of '" + r->text + "' cannot be formed";
       ptypes.push_back(t);
@@ -12758,6 +12812,15 @@ class Gen {
       found = genericMeeting(*cand, ptypes, mods, result);
     }
     if (!found) return "no function '" + spelled + "'";
+    // A parameter the concept's requirements only read lends nothing to
+    // its regions, so generic code lets its argument outlive what the
+    // concept's values hold (Regions.cpp, conceptShapeOf). A function
+    // that may keep a loan from it in a region does not meet it (#1454).
+    for (size_t i = 0; i < unlent.size() && i < found->params.size(); ++i)
+      if (unlent[i] && !found->params[i].regions.empty())
+        return "'" + found->params[i].name + "' of '" + found->name +
+               "' is in the region '" + found->params[i].regions[0] +
+               "', where '" + r->text + "' only reads it";
     if (matched) *matched = found->name;
     matchedLog_.push_back(found->name);
     // An interface is all its importers will see (ADR 0039), so a
@@ -13925,7 +13988,14 @@ class Gen {
     while (!todo.empty()) {
       auto [a, b] = todo.back();
       todo.pop_back();
-      if (a->kind != b->kind || a->text != b->text || a->flags != b->flags)
+      // A lender a region pass has marked "region" is the same name, as
+      // written, as one it has not reached yet: a generic definition is
+      // kept as written for its instances (#1469).
+      auto flags = [](const Node &n) {
+        return n.flags == "region" ? llvm::StringRef()
+                                   : llvm::StringRef(n.flags);
+      };
+      if (a->kind != b->kind || a->text != b->text || flags(*a) != flags(*b))
         return false;
       std::vector<const Node *> x = code(*a), y = code(*b);
       if (x.size() != y.size())
@@ -14800,21 +14870,65 @@ class Gen {
   bool constraintArgs(const Node &c, const std::map<std::string, Type> &bound,
                       std::vector<Type> &args) {
     for (size_t i = 1; i < c.kids.size(); ++i) {
-      auto b = bound.find(c.kids[i]->text);
-      Type ty;
-      if (b != bound.end()) {
-        ty = b->second;
-      } else {
-        Node asType;
-        asType.kind = NodeKind::TypeName;
-        asType.text = c.kids[i]->text;
-        asType.loc = c.kids[i]->loc;
-        ty = types_.resolve(asType);
-      }
+      Type ty = conceptArgType(*c.kids[i], bound);
       if (!ty) return false;
       args.push_back(ty);
     }
     return true;
+  }
+
+  // A concept's argument as written in a `where`, which is an expression
+  // there, as type syntax: a name, `C a b` as a generic type's
+  // application, or `(a, b)` as the tuple type it spells (ADR 0112).
+  // Null when it is none of these.
+  static syntax::NodePtr conceptArgNode(const Node &a) {
+    if (a.kind == NodeKind::TypeName || a.kind == NodeKind::TypeApp)
+      return syntax::clone(a);
+    if (a.kind == NodeKind::Name)
+      return syntax::makeNode(NodeKind::TypeName, a.loc, a.text);
+    if (a.kind == NodeKind::RecordLit && a.flags == "tuple") {
+      syntax::NodePtr app = syntax::makeNode(NodeKind::TypeApp, a.loc);
+      app->add(syntax::makeNode(NodeKind::TypeName, a.loc,
+                                "__pia_tuple" + std::to_string(a.kids.size())));
+      for (const syntax::NodePtr &f : a.kids) {
+        if (f->kind != NodeKind::FieldInit || f->kids.size() != 1)
+          return nullptr;
+        syntax::NodePtr e = conceptArgNode(*f->kids[0]);
+        if (!e)
+          return nullptr;
+        app->add(std::move(e));
+      }
+      return app;
+    }
+    if (a.kind == NodeKind::Apply && !a.kids.empty() &&
+        a.kids[0]->kind == NodeKind::Name) {
+      syntax::NodePtr app = syntax::makeNode(NodeKind::TypeApp, a.loc);
+      app->add(syntax::makeNode(NodeKind::TypeName, a.loc, a.kids[0]->text));
+      for (size_t i = 1; i < a.kids.size(); ++i) {
+        syntax::NodePtr e = conceptArgNode(*a.kids[i]);
+        if (!e)
+          return nullptr;
+        app->add(std::move(e));
+      }
+      return app;
+    }
+    return nullptr;
+  }
+
+  // The type a concept's argument names, with `bound` for the type
+  // parameters; null when it names none.
+  Type conceptArgType(const Node &a, const std::map<std::string, Type> &bound) {
+    if (a.kind == NodeKind::Name) {
+      if (auto b = bound.find(a.text); b != bound.end())
+        return b->second;
+      Node asType;
+      asType.kind = NodeKind::TypeName;
+      asType.text = a.text;
+      asType.loc = a.loc;
+      return types_.resolve(asType);
+    }
+    syntax::NodePtr t = conceptArgNode(a);
+    return t ? resolveUnder(*t, bound) : Type();
   }
 
   // --- ranking generic overloads (ADR 0034, step 5) --------------------
@@ -15766,13 +15880,24 @@ class Gen {
     const Node *fn = call.kids[0].get();
     llvm::StringRef name = fn->text;
     llvm::StringRef want = call.kids.size() == 3 ? "entry" : "insert";
-    if (!(name == want || name.ends_with(("." + want).str())) ||
+    // `insert_by m w y ?` searches by a borrowed form of the key and
+    // leaves the key it found or made in the spot's slot, so its spot is
+    // read and written by its own module's `read_by` and `put_at_by`,
+    // which take w (ADR 0114, section 3).
+    bool by = call.kids.size() == 4 &&
+              (name == "insert_by" || name.ends_with(".insert_by"));
+    if (!(by || name == want || name.ends_with(("." + want).str())) ||
         !fn->flags.empty())
       return std::nullopt;
     while (fn->kind == NodeKind::Field && fn->kids.size() == 1)
       fn = fn->kids[0].get();
     if (fn->kind != NodeKind::Name)
       return std::nullopt;
+    if (by) {
+      size_t dot = name.rfind('.');
+      spotsBy_[call.kids[2].get()] =
+          dot == llvm::StringRef::npos ? "" : name.substr(0, dot + 1).str();
+    }
     return std::make_pair(call.kids[1].get(), call.kids[2].get());
   }
 
@@ -15804,6 +15929,8 @@ class Gen {
         BindingPtr m = lookup(b->refMap->text);
         std::string from = m ? moduleOf(m->type) : "";
         std::string fn = from.empty() ? "read" : from + ".read";
+        if (auto by = spotsBy_.find(b->refKey); by != spotsBy_.end())
+          fn = by->second + "read_by";
         if (m && !overloadSet(fn).empty()) {
           syntax::NodePtr pos = syntax::makeNode(NodeKind::Field, at.loc, "at");
           pos->add(syntax::makeNode(NodeKind::Name, at.loc, b->name));
@@ -15920,6 +16047,8 @@ class Gen {
       return fail(*e.refMap, "unknown name '" + e.refMap->text + "'");
     std::string from = moduleOf(m->type);
     std::string fn = from.empty() ? "put_at" : from + ".put_at";
+    if (auto by = spotsBy_.find(e.refKey); by != spotsBy_.end())
+      fn = by->second + "put_at_by";
     if (overloadSet(fn).empty())
       return fail(n, typeName(m->type) + " has 'entry' but no '" + fn +
                          "' to write its spots (ADR 0103)");
@@ -16915,6 +17044,10 @@ class Gen {
     x->name = spellPath(b->name, path);
     x->loopDepth = b->loopDepth;
     parts_[{b.get(), key}] = x;
+    // `parts_` is keyed by address, so `b` must outlive it: a binding
+    // freed at the end of its scope could give its address to a later
+    // one, which would inherit its moved parts (#1481).
+    partOwners_.insert(b);
     return x;
   }
 
@@ -17357,6 +17490,20 @@ class Gen {
       if (!rt.isLentField(i) && holdsSlices(f))
         return true;
     return false;
+  }
+
+  // Track loans of every slice type a `t` holds, in itself or in a field,
+  // as `mayBorrow` asks: a read-only parameter's slices are lent (#1456).
+  void markSlicesLent(Type t, unsigned depth = 0) {
+    if (mlir::isa<SliceType>(t)) {
+      lentTypes_.insert(t.getAsOpaquePointer());
+      return;
+    }
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt || depth > 8)
+      return;
+    for (Type f : rt.getFieldTypes())
+      markSlicesLent(f, depth + 1);
   }
 
   // Whether a value of type t holds a slice, in itself or in a field.
@@ -19108,7 +19255,13 @@ class Gen {
     // A name read without `genExpr`, such as the hidden scrutinee of
     // `#payload #match0 Ok`.
     if (n.kind == NodeKind::Name && !contract_ && !ghost_)
-      if (BindingPtr b = lookup(n.text)) return b->lenders;
+      if (BindingPtr b = lookup(n.text)) {
+        if (!b->selfLoan)
+          return b->lenders;
+        Lenders out = b->lenders;
+        addLenders(out, {b->selfLoan});
+        return out;
+      }
     return {};
   }
 
@@ -19219,9 +19372,23 @@ class Gen {
           // 6): the buffer keeps an empty slot, so what the element holds
           // is lent only from the buffer's regions, not from the buffer
           // (#961). A borrow of it, `keepElement`, lends the buffer too.
-          if (movedOut_.count(&n))
+          // A buffer read from a lease, `let s = b.slot`, is lent from
+          // the lease too; the element taken out of it is not, only from
+          // the regions they share (#1488).
+          if (movedOut_.count(&n)) {
             elementRoots_[&n] = b;
-          else
+            Lenders regions;
+            for (const BindingPtr &x : l) {
+              if (x->region) {
+                addLenders(regions, {x});
+                continue;
+              }
+              for (const BindingPtr &y : x->lenders)
+                if (y->region)
+                  addLenders(regions, {y});
+            }
+            l = std::move(regions);
+          } else
             addLenders(l, {b});
           lent_[&n] = std::move(l);
           lentTypes_.insert(r.type.getAsOpaquePointer());
@@ -19244,6 +19411,8 @@ class Gen {
         if (n.flags.empty())
           if (BindingPtr b = lookup(n.text)) {
             l = b->lenders;
+            if (b->selfLoan)
+              addLenders(l, {b->selfLoan});
             w = writableValue(*b);
           }
         break;
@@ -19711,7 +19880,11 @@ class Gen {
     while (!work.empty()) {
       BindingPtr x = work.back();
       work.pop_back();
-      if (!x || !seen.insert(x.get()).second || x->region || x->arena)
+      // A read-only parameter lends its own slices only for what an
+      // `inout` parameter may keep (#1456); writes through them are
+      // checked as before.
+      if (!x || !seen.insert(x.get()).second || x->region || x->arena ||
+          x->selfLent)
         continue;
       if (x->isParam && !writableValue(*x)) {
         fail(at, "'" + b->name + "' is lent from '" + x->name + "', which " +
@@ -19762,6 +19935,36 @@ class Gen {
                     "move a buffer its caller's loans view; write the " +
                     "buffer's elements instead (ADR 0103)");
     return false;
+  }
+
+  // A call's result borrowed from `b` views some part of it the caller
+  // cannot see, so two such loans may overlap. The verifier keeps what
+  // each loan knew when another is written, as for two slices from one
+  // allocator, so while a loan that may be written is live, `b` lends
+  // nothing else, and while another loan is live, it lends nothing that
+  // may be written (#1493).
+  bool loanApart(const BindingPtr &b, const Node &at, const std::string &callee,
+                 bool writes) {
+    if (contract_ || ghost_ || writingBack_ || b->arena || b->region)
+      return true;
+    for (const auto &scope : scopes_)
+      for (const auto &[name, x] : scope) {
+        if (x == b || name.find('#') != std::string::npos ||
+            (!writes && !x->writable) || !llvm::is_contained(x->lenders, b))
+          continue;
+        const Node *use = usedAfter(x, at);
+        if (!use)
+          continue;
+        fail(at, "'" + b->name + "' is lent to '" + x->name + "'" +
+                     (writes ? "," : ", which may write it,") +
+                     " so it cannot also lend the result of '" + callee + "'" +
+                     (writes ? ", which may be written," : "") +
+                     " here, since the two may overlap; " +
+                     stillUsed(x, at, use) +
+                     ", and a borrow lasts until its last use");
+        return false;
+      }
+    return true;
   }
 
   bool notLent(const BindingPtr &b, const Node &at, const std::string &how) {
@@ -25662,6 +25865,7 @@ class Gen {
   // section 2), by its lender and field path: it stands in `moved_` as a
   // binding of its own, so branches and loops merge its moves as theirs.
   std::map<std::pair<Binding *, std::string>, BindingPtr> parts_;
+  std::set<BindingPtr> partOwners_; // the bindings `parts_` is keyed by
   // Generating the object of a field read, `p` in `p.0`, whose path the
   // read checks against moved parts; or the scrutinee of a `match`, whose
   // pattern does.
@@ -25741,6 +25945,10 @@ class Gen {
   // takes apart, and the map and key of its insert: `e`, its element 0,
   // is k's spot, which `e <- y` writes through (ADR 0112, section 8).
   std::map<std::string, std::pair<const Node *, const Node *>> tupleSpots_;
+  // The key node of each `insert_by m w y ?` that made a spot, mapped to
+  // the module prefix (with its dot) whose `read_by` and `put_at_by` read
+  // and write through that spot.
+  std::map<const Node *, std::string> spotsBy_;
   unsigned refCount_ = 0;               // the hidden refs `m.[k] <- v` binds
   std::vector<Value> threadedResults_;  // the last call's threaded values
   // The callee's cost bound being generated at a call (boundAt). Only an

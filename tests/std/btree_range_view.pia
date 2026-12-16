@@ -40,6 +40,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeNodeRange.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Never.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Exec.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Sorted.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/BtreeMap.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
 // RUN: piac --verify --iface-path=%t --verify-only=%s %s | FileCheck %s

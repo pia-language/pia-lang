@@ -193,7 +193,7 @@ A program that moves facts into types shows more type goals proved by intervals 
 | `assume` | `assume` | `requires`, `assert` or a lemma | no |
 | `costly_goal` | a goal that costs 10% or more of the solver's limit | a smaller query: range types, a lemma, a helper function | no |
 | `needless_rec` | a `let rec` type that refers to no type of its cycle | `let` without `rec` ([ADR 0047](adr/0047-recursive-sum-types-and-shared-references.md)) | no |
-| `box_dispatch` | a call through a `box c` whose type the verifier does not prove, which loads its entry from the descriptor | `is<t> b` in the contract, an `if is<t> b` branch, or generic code over the concept ([ADR 0046](adr/0046-box-over-a-type-or-a-concept.md)) | no |
+| `box_dispatch` | a call through a `box c` whose type the verifier does not prove, which loads its entry from the descriptor; only calls in the file being compiled, not in an imported generic's instance, such as `Pia.Range.count_view` counting a `view e` | `is<t> b` in the contract, an `if is<t> b` branch, or generic code over the concept ([ADR 0046](adr/0046-box-over-a-type-or-a-concept.md)) | no |
 | `repeated_contract` | a definition whose contract is exactly the one its interface states | no contract on the definition, which then takes the interface's ([ADR 0077](adr/0077-definitions-inherit-interface-contracts.md)) | yes |
 | `double_probe` | `if contains m k then ...` whose branch searches `m` for `k` again, with `m.[k]`, `insert`, `take` or the like | one search: `let e = entry m k ?` to write or insert, `consume m k` to remove, `find m k` to read ([ADR 0103](adr/0103-loans-end-at-writes-unless-kept.md)) | no |
 

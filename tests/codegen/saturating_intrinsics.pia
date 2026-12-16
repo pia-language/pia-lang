@@ -1,0 +1,38 @@
+(* `+|` and `-|` into a 64-bit machine integer type, from operands it
+   holds, lower to LLVM's saturating intrinsics (#1081). Computed exactly
+   in a wider width and clamped, a u64 sum was an i128 add and umin, five
+   instructions on x86, which LLVM never folds back. Narrower sums keep
+   the clamp, which LLVM folds into the intrinsic itself (signed_up).
+// RUN: piac --emit=llvm --target=x86_64-unknown-linux-gnu %s | FileCheck %s
+*)
+
+module Saturating : Sums
+
+interface Sums @abi(c) = sig
+  let up : (a : u64) -> (b : u32) -> u64
+  let down : (a : u64) -> (b : u64) -> u64
+  let signed_up : (a : i32) -> (b : i32) -> i32
+  let signed_down : (a : i64) -> (b : i8) -> i64
+end
+
+(* CHECK-LABEL: @up(
+   CHECK: call i64 @llvm.uadd.sat.i64(
+   CHECK-NOT: i128
+   CHECK: ret i64
+*)
+let up (a : u64) (b : u32) : u64 = a +| b
+
+(* CHECK-LABEL: @down(
+   CHECK: call i64 @llvm.usub.sat.i64(
+*)
+let down (a : u64) (b : u64) : u64 = a -| b
+
+(* CHECK-LABEL: @signed_up(
+   CHECK: call i32 @llvm.sadd.sat.i32(
+*)
+let signed_up (a : i32) (b : i32) : i32 = a +| b
+
+(* CHECK-LABEL: @signed_down(
+   CHECK: call i64 @llvm.ssub.sat.i64(
+*)
+let signed_down (a : i64) (b : i8) : i64 = a -| b
