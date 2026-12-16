@@ -1829,6 +1829,19 @@ let place_one (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed in
   let p = vacant_from ks tags m x h in
   fill ks vs tags m p x y g
 
+(* One full step of a placing loop keeps its counters within heft's next
+   unit: plain saturating arithmetic, proved here once, away from the
+   loop's quantified facts, which made the step's goal bit-blast (#1495). *)
+let lemma hit_iter (s : usize) (h : usize) (c : usize) (w : usize) : unit
+  requires s <= Pia.Math.Cost.sadd h 1
+  ensures Pia.Math.Cost.sadd s (Pia.Math.Cost.sadd c w) <= Pia.Math.Cost.sadd h (Pia.Math.Cost.sadd c (Pia.Math.Cost.sadd 1 w))
+= ()
+
+let lemma hit_calls (s : usize) (h : usize) (w : usize) : unit
+  requires s <= h
+  ensures Pia.Math.Cost.sadd s (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 4 w)) <= Pia.Math.Cost.sadd h (Pia.Math.Cost.sadd 4 (Pia.Math.Cost.sadd 1 w))
+= ()
+
 (* Places every entry of the table ks0, vs0, tags0 in the empty table
    ks, vs, tags of m buckets, which has a slot for each. *)
 let place_all (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (tags : borrowed inout mutable [u8]) (m : usize) (ks0 : borrowed inout mutable [k]) (vs0 : [t]) (tags0 : [u8]) : unit
@@ -1872,8 +1885,14 @@ let place_all (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed in
        (let x = ks0.[i] in
         early_fresh (old ks0) tags0 i;
         live_slot (old ks0) vs0 tags0 i;
-        place_one ks vs tags m x vs0.[i] (full tags0 (len tags0)))
-     else ())
+        hit_iter (spent iterations) (heft (old ks0) tags0 1 (full tags0 (len tags0)) 0 i) (full tags0 (len tags0)) (weight x);
+        hit_calls (spent calls) (heft (old ks0) tags0 0 4 0 i) (weight x);
+        place_one ks vs tags m x vs0.[i] (full tags0 (len tags0));
+        assert (spent calls <= Pia.Math.Cost.sadd (heft (old ks0) tags0 0 4 0 i) (Pia.Math.Cost.sadd 4 (Pia.Math.Cost.sadd 1 (weight x))));
+        assert (spent calls <= Pia.Math.Cost.sadd (heft (old ks0) tags0 0 4 0 i) (unit_at (old ks0) tags0 0 4 i)))
+     else ();
+     assert (spent iterations <= heft (old ks0) tags0 1 (full tags0 (len tags0)) 0 (i + 1));
+     assert (spent calls <= heft (old ks0) tags0 0 4 0 (i + 1)))
   done;
   early_all (old ks0) vs0 tags0
 
@@ -1987,8 +2006,14 @@ let place_all_copied (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borr
        (let x = ks0.[i] in
         early_fresh ks0 tags0 i;
         live_slot ks0 vs0 tags0 i;
-        place_one_copied ks vs tags m x vs0.[i] (full tags0 (len tags0)))
-     else ())
+        hit_iter (spent iterations) (heft (old ks0) tags0 1 (full tags0 (len tags0)) 0 i) (full tags0 (len tags0)) (weight x);
+        hit_calls (spent calls) (heft (old ks0) tags0 0 4 0 i) (weight x);
+        place_one_copied ks vs tags m x vs0.[i] (full tags0 (len tags0));
+        assert (spent calls <= Pia.Math.Cost.sadd (heft (old ks0) tags0 0 4 0 i) (Pia.Math.Cost.sadd 4 (Pia.Math.Cost.sadd 1 (weight x))));
+        assert (spent calls <= Pia.Math.Cost.sadd (heft (old ks0) tags0 0 4 0 i) (unit_at (old ks0) tags0 0 4 i)))
+     else ();
+     assert (spent iterations <= heft (old ks0) tags0 1 (full tags0 (len tags0)) 0 (i + 1));
+     assert (spent calls <= heft (old ks0) tags0 0 4 0 (i + 1)))
   done;
   early_all ks0 vs0 tags0
 
@@ -2307,8 +2332,14 @@ let place_keys (k : type where Pia.Core.Hash.Hash k) (ks : borrowed inout mutabl
        (let x = ks0.[i] in
         early_fresh (old ks0) tags0 i;
         live_slot (old ks0) (old ks0) tags0 i;
-        place_key ks tags m x (full tags0 (len tags0)))
-     else ())
+        hit_iter (spent iterations) (heft (old ks0) tags0 1 (full tags0 (len tags0)) 0 i) (full tags0 (len tags0)) (weight x);
+        hit_calls (spent calls) (heft (old ks0) tags0 0 4 0 i) (weight x);
+        place_key ks tags m x (full tags0 (len tags0));
+        assert (spent calls <= Pia.Math.Cost.sadd (heft (old ks0) tags0 0 4 0 i) (Pia.Math.Cost.sadd 4 (Pia.Math.Cost.sadd 1 (weight x))));
+        assert (spent calls <= Pia.Math.Cost.sadd (heft (old ks0) tags0 0 4 0 i) (unit_at (old ks0) tags0 0 4 i)))
+     else ();
+     assert (spent iterations <= heft (old ks0) tags0 1 (full tags0 (len tags0)) 0 (i + 1));
+     assert (spent calls <= heft (old ks0) tags0 0 4 0 (i + 1)))
   done;
   early_all (old ks0) (old ks0) tags0
 
