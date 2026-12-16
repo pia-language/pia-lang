@@ -8513,6 +8513,16 @@ unsigned productBits(Type lhs, Type rhs) {
   return bits;
 }
 
+// The type whose bounds hold v's values: the source of a widening
+// conversion, else v's own.
+IntType sourceType(Value v) {
+  if (auto c = v.getDefiningOp<ConvertOp>())
+    if (c.isWidening())
+      if (auto from = mlir::dyn_cast<IntType>(c.getInput().getType()))
+        return from;
+  return mlir::dyn_cast<IntType>(v.getType());
+}
+
 // `symbols`, when given, indexes the module's functions; verifyModule
 // makes it once for all of them.
 unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
@@ -8538,15 +8548,25 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
       if (auto m = mlir::dyn_cast<MulOp>(op))
         need = std::max(need, productBits(m.getLhs().getType(),
                                           m.getRhs().getType()));
-      // `a << b` is a product with 2^b, b below a's storage width.
+      // `a << b` is a product with 2^b, b below a's storage width. The
+      // operands are often widened to the result's type first, as in
+      // `1usize << s` or a `k : int{0..2^24}` shifted where a usize is
+      // expected; the values are still those of the constant or of the
+      // narrower source, so their bounds decide the width (#1507).
       if (auto s = mlir::dyn_cast<ShlOp>(op)) {
         auto a = mlir::cast<IntType>(s.getLhs().getType());
         unsigned shift = a.getStorageWidth() - 1;
-        if (auto b = mlir::dyn_cast<IntType>(s.getRhs().getType()))
+        if (auto b = sourceType(s.getRhs()))
           if (!b.getHi().isNegative() && b.getHi().ult(shift))
             shift = b.getHi().getZExtValue();
-        unsigned bits = std::max(a.getLo().getSignificantBits(),
-                                 a.getHi().getSignificantBits());
+        unsigned bits;
+        if (auto c = s.getLhs().getDefiningOp<ConstantOp>()) {
+          bits = c.getValue().getSignificantBits();
+        } else {
+          IntType from = sourceType(s.getLhs());
+          bits = std::max(from.getLo().getSignificantBits(),
+                          from.getHi().getSignificantBits());
+        }
         need = std::max(need, bits + shift);
       }
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
