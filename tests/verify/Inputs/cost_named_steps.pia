@@ -1,0 +1,33 @@
+(* A module for cost_named.pia: `bump`'s bound names `walk`'s cost, and
+   both are in its interface, so an importer reads `cost of bump` as
+   `1 + cost of walk`, and `cost of walk` as `walk`'s bound. *)
+module Toy.Named : Steps
+
+interface Steps = sig
+  let box = type { n : u16 }
+  let walk : (b : box) -> u16
+    costs calls <= b.n +| 2
+  let bump : (b : inout mutable box) -> unit
+    requires b.n < 1000
+    ensures b.n = old b.n + 1
+    costs calls <= 1 + cost of walk (old b)
+end
+
+let box = type { n : u16 }
+
+let walk (b : box) : u16
+  costs calls <= b.n +| 2
+= let i : mutable u16 = 0 in
+  while i < b.n
+    invariant i <= b.n
+    invariant spent calls <= i
+    decreases b.n - i
+  do i <- i + 1 done;
+  i
+
+let bump (b : inout mutable box) : unit
+  requires b.n < 1000
+  ensures b.n = old b.n + 1
+  costs calls <= 1 + cost of walk (old b)
+= let _ = walk b in
+  b.n <- b.n + 1

@@ -2378,6 +2378,16 @@ class Parser {
   }
 
   NodePtr application() {
+    // `cost of g x`: g's bound on the cost clause's counter at x (ADR 0128,
+    // rung A). `cost` is a word only before `of`.
+    if (at(K::Ident) && tok().text == "cost" && kind(1) == K::Of) {
+      auto c = makeNode(N::Apply, loc());
+      c->add(makeNode(N::Name, loc(), "cost of"));
+      take();
+      take();
+      c->add(application());
+      return c;
+    }
     NodePtr f = postfix();
     // A cost clause after a predicate ends it: `ensures result <= len xs`
     // then `costs iterations <= len xs`.
