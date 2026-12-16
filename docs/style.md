@@ -131,7 +131,7 @@ The code is built on MLIR and calls its APIs everywhere, so following MLIR keeps
 - **Prefer LLVM's and MLIR's containers and utilities** where the surrounding code uses them (`SmallVector`, `StringRef`, `llvm::any_of`), and the standard library where it does not. Code in `src/syntax` does not link LLVM, so that `pia-lsp` can share it, and uses the standard library only.
 - **No RTTI**, as in LLVM: use `isa`, `cast` and `dyn_cast` rather than `dynamic_cast`.
 - **Errors are values**: `std::optional`, `llvm::Expected`, `mlir::LogicalResult` or `FailureOr`. Do not add new exceptions. The parser and the metaprogram interpreter throw internally to unwind to a recovery point, and catch before anything crosses their public API; keep it that way.
-- **Build a string in one buffer** (Dean, 2026-12-16). Never join pieces with a chain of `+`, which makes a temporary `std::string` for each step. Reserve the size and `append` into one string, or write to an `llvm::raw_string_ostream`, or use `llvm::formatv`. `std::format` is the preferred form once Pia's own code builds as C++23 (#1518).
+- **Build a string in one buffer** (Dean, 2026-12-16). Never join pieces with a chain of `+`, which makes a temporary `std::string` for each step. Use LLVM's: `llvm::Twine` for one expression (`(llvm::Twine(a) + b + c).str()` joins the pieces lazily into one buffer, but never store a `Twine`), `llvm::raw_string_ostream` or `llvm::raw_svector_ostream` to stream into a string as it grows, or `llvm::formatv` for a format string. `std::format` is the preferred form once Pia's own code builds as C++23 (#1518).
 - **Keep functions short.** A function that does not fit on a screen usually hides two or three smaller ones with names worth reading.
 
 ### clang-tidy
