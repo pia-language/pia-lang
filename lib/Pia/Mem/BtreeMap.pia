@@ -2862,6 +2862,7 @@ let begin (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
 = valid_open m;
   if m.some then (
     let s = Pia.Mem.BtreeNodeRange.pool_ceil m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy lo.at in
+    Pia.Mem.BtreeNodeWalk.hint_none m.p (s / 8);
     if s < 4294967296 then (s, 4294967296, Pia.Mem.BtreeNodeWalk.end_of m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy s) else (s, 4294967296, 0))
   else (4294967296, 4294967296, 0)
 
