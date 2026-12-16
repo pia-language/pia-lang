@@ -1,7 +1,8 @@
-(* A flat map meets OrderedAssociative (ADR 0129, #1405): generic code
-   over the concept proves from Pia.Theory.Sorted's laws alone, and the
-   same code runs on a flat map of u16 keys and u8 values, whose contracts
-   piac checks against the concept's at the instance.
+(* A flat map meets OrderedAssociative and a flat set OrderedSet (ADR
+   0129, #1405): generic code over each concept proves from
+   Pia.Theory.Sorted's laws alone, and the same code runs on a flat map of
+   u16 keys and u8 values and a flat set of u16 keys, whose contracts piac
+   checks against the concept's at the instance.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
@@ -44,6 +45,17 @@ let round (k : type where Pia.Core.Order.Ord k) (v : type) (c : type where Pia.M
   | Some _ -> Ok true
   | None -> Ok false
 
+(* The same over OrderedSet. *)
+let once (k : type where Pia.Core.Order.Ord k) (c : type where Pia.Mem.Map.OrderedSet c k) (s : inout mutable c) (x : k) (z : k) : result bool Pia.Mem.Alloc.oom
+  requires valid s && agree s && less x z
+  ensures valid s && agree s
+  ensures (match result with
+           | Ok b -> b && Pia.Theory.Sorted.Sorted.has (view s) x && Pia.Theory.Sorted.Sorted.has (view s) z = false
+           | Err _ -> view s = view (old s))
+= let _ = insert s x? in
+  let _gone = erase s z in
+  Ok (contains s x)
+
 let run (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
   requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm
 = let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.Map.with_capacity<u16, u8> km vm 1? in
@@ -51,6 +63,14 @@ let run (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.H
   let a = round<k = u16, v = u8> m 5 7 50? in
   let b = round<k = u16, v = u8> m 5 9 60? in
   Ok (a && b && Pia.Mem.Map.size m = 1)
+
+let run_set (r : region) (km : moved Pia.Mem.Heap.typed u16 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km
+= let s : mutable Pia.Mem.Map.flat_set u16 (Pia.Mem.Heap.typed u16 r) r = Pia.Mem.Map.with_capacity<u16> km 1? in
+  defer Pia.Mem.Map.free s;
+  let a = once<k = u16> s 5 7? in
+  let b = once<k = u16> s 6 9? in
+  Ok (a && b && Pia.Mem.Map.size s = 2)
 
 (*
 // CHECK-NOT: failed

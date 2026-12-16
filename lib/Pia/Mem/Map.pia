@@ -294,6 +294,18 @@ interface Maps = sig
     requires n <= len ks && n <= len vs && n <= 16777215 && sorted ks n
     ensures keys_agree ks n (abs_of ks vs n) && vals_agree ks vs n (abs_of ks vs n) && len_ok<k, v> n (abs_of ks vs n)
     decreases n
+  (** An empty run agrees with the empty map. *)
+  let lemma keys_empty : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ks : [k]) -> unit
+    ensures keys_agree ks 0 (Pia.Theory.Sorted.Sorted.empty<k = k, v = v>) && len_ok<k, v> 0 (Pia.Theory.Sorted.Sorted.empty<k = k, v = v>)
+  (** The set of ks.[0 .. n]'s keys, put in order. *)
+  let spec keys_of : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (n : usize) -> Pia.Theory.Sorted.Sorted.map k bool
+    requires n <= len ks
+    decreases n
+  (** Sorted keys agree with the set of them. *)
+  let lemma keys_of_agree : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (n : usize) -> unit
+    requires n <= len ks && n <= 16777215 && sorted ks n
+    ensures keys_agree ks n (keys_of ks n) && len_ok<k, bool> n (keys_of ks n)
+    decreases n
   (** m holds a's entries at the same places, over the same view. *)
   let lemma agree_keep : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (r : region) -> (m : flat_map k v ka va r) -> (a : flat_map k v ka va r) -> unit
     requires m.abs = a.abs && m.len = a.len
@@ -347,11 +359,30 @@ interface Maps = sig
   (** A map that finds keys by equality, as C++'s std::unordered_map: its contracts say what each call does to its view, a Pia.Theory.Assoc map, under the invariant `agree m`. *)
   let meta HashedAssociative : concept
   (** A flat set: sorted keys in a block lent by a freeing allocator, which the set holds, and how many it holds. *)
-  let flat_set = let (k : type) (ka : type) (r : region) => type { kalloc : ka; keys : Pia.Mem.Pool.lease k r; len : usize }
+  let flat_set = let (k : type) (ka : type) (r : region) => type { kalloc : ka; keys : Pia.Mem.Pool.lease k r; len : usize; spec abs : Pia.Theory.Sorted.Sorted.map k bool }
   (** The set's invariant: its block is live in its allocator, and its keys are in order and hold nothing. *)
   let spec valid : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> bool
   (** The set's model: it has a key equivalent to x. *)
   let spec holds : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> (x : k) -> bool
+  (** The set as an ordered map to bool (Pia.Theory.Sorted, #1405): its keys in the theory's terms. *)
+  let spec view : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> Pia.Theory.Sorted.Sorted.map k bool
+  (** The set's keys are exactly its view's, and as many. Opaque. *)
+  let spec agree : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> bool
+  (** What agree says, at x. *)
+  let lemma agree_at : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> (x : k) -> unit
+    requires s.len <= len s.keys.slot
+    ensures agree s ==> has s.keys.slot s.len x = Pia.Theory.Sorted.Sorted.has (view s) x && int s.len = Pia.Theory.Sorted.Sorted.size (view s)
+  (** Puts agree together. *)
+  let lemma agree_by : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> unit
+    ensures keys_agree s.keys.slot s.len s.abs && len_ok<k, bool> s.len s.abs ==> agree s
+  (** Takes agree apart. *)
+  let lemma agree_parts : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> unit
+    ensures agree s ==> keys_agree s.keys.slot s.len s.abs && len_ok<k, bool> s.len s.abs
+  (** s holds a's keys, over the same view. *)
+  let lemma agree_keep : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> (a : flat_set k ka r) -> unit
+    requires s.abs = a.abs && s.len = a.len && a.len <= len a.keys.slot && s.len <= len s.keys.slot
+    requires forall (z : k). has s.keys.slot s.len z = has a.keys.slot a.len z
+    ensures agree a ==> agree s
   (** An empty set with room for n keys, over km, which it keeps until `free`. On failure it ends km. *)
   let with_capacity : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (km : moved ka) -> (n : usize) -> result (flat_set k ka r) Pia.Mem.Alloc.oom
   (** How many keys the set holds. *)
@@ -384,6 +415,10 @@ interface Maps = sig
   let reclaim : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (s : moved flat_set k ka r) -> borrowed(r) ka
   (** Set: what every set promises, over its model. *)
   let meta Set : concept
+  (** A set ordered by its keys, as C++'s std::set: its contracts say what each call does to its view, a Pia.Theory.Sorted map to bool, under the invariant `agree s`. *)
+  let meta OrderedSet : concept
+  (** A set that finds keys by equality, as C++'s std::unordered_set: its contracts say what each call does to its view, a Pia.Theory.Assoc map to bool, under the invariant `agree s`. *)
+  let meta HashedSet : concept
 end
 
 (* A key and its value, as from_entries and from_sorted take them, until
@@ -1009,6 +1044,31 @@ let lemma abs_of_agree (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k
      vals_snoc ks vs h (abs_of ks vs h);
      len_up<k, v> h (abs_of ks vs h) ks.[h] vs.[h])
 
+(* An empty run agrees with the empty map. *)
+let lemma keys_empty (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k]) : unit
+  with keys_agree, len_ok
+= has_empty ks
+
+(* The set of ks.[0 .. n]'s keys, put in order. *)
+let spec keys_of (k : type where Pia.Core.Order.Ord k) (ks : [k]) (n : usize) : Pia.Theory.Sorted.Sorted.map k bool
+  decreases n
+= if n = 0 then Pia.Theory.Sorted.Sorted.empty<k = k, v = bool> else Pia.Theory.Sorted.Sorted.put (keys_of ks (n - 1)) ks.[n - 1] true
+
+(* Sorted keys agree with the set of them. *)
+let lemma keys_of_agree (k : type where Pia.Core.Order.Ord k) (ks : [k]) (n : usize) : unit
+  decreases n
+= if n = 0 then keys_empty<k, bool> ks
+  else
+    (let h = n - 1 in
+     keys_of_agree ks h;
+     nb_def ks;
+     (if h = 0 then () else (let g = h - 1 in assert (nb ks g)));
+     below ks n h ks.[h];
+     has_none ks h ks.[h];
+     keys_at ks h (keys_of ks h) ks.[h];
+     keys_snoc ks h (keys_of ks h) true;
+     len_up<k, bool> h (keys_of ks h) ks.[h] true)
+
 (* m holds a's entries at the same places, over the same view. *)
 let lemma agree_keep (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (r : region) (m : flat_map k v ka va r) (a : flat_map k v ka va r) : unit
 = keys_same a.keys.slot a.len m.keys.slot m.len a.abs;
@@ -1506,7 +1566,7 @@ end
 
 (* A flat set: sorted keys in a block lent by a freeing allocator, which
    the set holds, and how many it holds. *)
-let flat_set = let (k : type) (ka : type) (r : region) => type { kalloc : ka; keys : Pia.Mem.Pool.lease k r; len : usize }
+let flat_set = let (k : type) (ka : type) (r : region) => type { kalloc : ka; keys : Pia.Mem.Pool.lease k r; len : usize; spec abs : Pia.Theory.Sorted.Sorted.map k bool }
 
 (* The set's invariant: its block is live in its allocator, and its keys
    are in order and hold nothing. *)
@@ -1519,12 +1579,42 @@ let spec holds (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k
   requires valid s
 = has s.keys.slot s.len x
 
+(* The set as an ordered map to bool (Pia.Theory.Sorted, #1405): its keys
+   in the theory's terms. *)
+let spec view (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : flat_set k ka r) : Pia.Theory.Sorted.Sorted.map k bool
+= s.abs
+
+(* The set's keys are exactly its view's, and as many. Opaque. *)
+let spec agree (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : flat_set k ka r) : bool @opaque
+= keys_agree s.keys.slot s.len s.abs && len_ok<k, bool> s.len s.abs
+
+(* What agree says, at x. *)
+let lemma agree_at (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : flat_set k ka r) (x : k) : unit
+  with agree, keys_agree, len_ok
+= ()
+
+(* Puts agree together. *)
+let lemma agree_by (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : flat_set k ka r) : unit
+  with agree
+= ()
+
+(* Takes agree apart. *)
+let lemma agree_parts (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : flat_set k ka r) : unit
+  with agree
+= ()
+
+(* s holds a's keys, over the same view. *)
+let lemma agree_keep (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : flat_set k ka r) (a : flat_set k ka r) : unit
+= keys_same a.keys.slot a.len s.keys.slot s.len a.abs;
+  agree_parts a;
+  agree_by s
+
 (* An empty set with room for n keys, over km, which it keeps until free.
    On failure it ends km. *)
 let with_capacity (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (km : moved ka) (n : usize) : result (flat_set k ka r) Pia.Mem.Alloc.oom
   requires ready km
   ensures (match result with
-           | Ok s -> valid s && s.len = 0 && len s.keys.slot = n && (forall (z : k). has s.keys.slot s.len z = false)
+           | Ok s -> valid s && s.len = 0 && len s.keys.slot = n && (forall (z : k). has s.keys.slot s.len z = false) && agree s && view s = Pia.Theory.Sorted.Sorted.empty<k = k, v = bool>
            | Err _ -> true)
   with leased
 = if n > 16777215 then (close km; Err OutOfMemory)
@@ -1535,18 +1625,25 @@ let with_capacity (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Releas
      | Ok ks ->
        has_empty ks.slot;
        inert_none<k> ks.slot;
-       Ok { kalloc = a; keys = ks; len = 0 })
+       keys_empty<k, bool> ks.slot;
+       let s : flat_set k ka r = { kalloc = a; keys = ks; len = 0; abs = Pia.Theory.Sorted.Sorted.empty<k = k, v = bool> } in
+       agree_by s;
+       Ok s)
 
 (* How many keys the set holds. *)
 let size (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : borrowed flat_set k ka r) : usize
   ensures result = s.len
+  ensures agree s ==> int result = Pia.Theory.Sorted.Sorted.size (view s)
+  with agree, len_ok
 = s.len
 
 (* The set has a key equivalent to x. *)
 let contains (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : borrowed flat_set k ka r) (x : k) : bool
   requires valid s
   ensures result = holds s x
-= let p = find s.keys.slot s.len x in
+  ensures agree s ==> result = Pia.Theory.Sorted.Sorted.has (view s) x
+= agree_at s x;
+  let p = find s.keys.slot s.len x in
   if p < s.len then (has_at s.keys.slot s.len p x; true)
   else (has_none s.keys.slot s.len x; false)
 
@@ -1558,6 +1655,7 @@ let room (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r
   ensures forall (i in 0 .. s.len). s.keys.slot.[i] = old (s.keys.slot.[i])
   ensures forall (z : k). has s.keys.slot s.len z = has (old s.keys.slot) (old s.len) z
   ensures (match result with | Ok () -> s.len < len s.keys.slot | Err _ -> true)
+  ensures s.abs = old s.abs && (agree (old s) ==> agree s)
   with leased
 = sub_refl s.keys.slot s.len;
   sub_all s.keys.slot s.len s.keys.slot s.len;
@@ -1568,7 +1666,7 @@ let room (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r
      | { kalloc = a0; keys = k0; len = n } ->
        let a : mutable ka = a0 in
        match take a (2 * len k0.slot + 1) with
-       | Err e -> (s <- { kalloc = a; keys = k0; len = n }; Err e)
+       | Err e -> (s <- { kalloc = a; keys = k0; len = n; abs = (old s).abs }; agree_keep s (old s); Err e)
        | Ok k1 ->
          let nk : mutable Pia.Mem.Pool.lease k r = k1 in
          copy nk.slot k0.slot n;
@@ -1578,7 +1676,8 @@ let room (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r
          sub_all nk.slot n k0.slot n;
          inert_copied<k> k0.slot nk.slot n;
          give a k0;
-         s <- { kalloc = a; keys = nk; len = n };
+         s <- { kalloc = a; keys = nk; len = n; abs = (old s).abs };
+         agree_keep s (old s);
          Ok ())
 
 (* Shrinks the set's block to its keys, giving the old block back
@@ -1593,7 +1692,7 @@ let compact (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r)
      | { kalloc = a0; keys = k0; len = n } ->
        let a : mutable ka = a0 in
        match take a n with
-       | Err e -> (s <- { kalloc = a; keys = k0; len = n }; Err e)
+       | Err e -> (s <- { kalloc = a; keys = k0; len = n; abs = (old s).abs }; agree_keep s (old s); Err e)
        | Ok k1 ->
          let nk : mutable Pia.Mem.Pool.lease k r = k1 in
          copy nk.slot k0.slot n;
@@ -1603,7 +1702,7 @@ let compact (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r)
          sub_all nk.slot n k0.slot n;
          inert_copied<k> k0.slot nk.slot n;
          give a k0;
-         s <- { kalloc = a; keys = nk; len = n };
+         s <- { kalloc = a; keys = nk; len = n; abs = (old s).abs };
          Ok ())
 
 (* Adds x, which the set has no key equivalent to, in the room it has. *)
@@ -1613,7 +1712,9 @@ let put (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r 
   ensures has s.keys.slot s.len x
   ensures forall (j in 0 .. old s.len). inside s.keys.slot s.len (old (s.keys.slot.[j]))
   ensures forall (z : k). has s.keys.slot s.len z ==> has (old s.keys.slot) (old s.len) z || equiv x z
-= let n = s.len in
+  ensures s.abs = Pia.Theory.Sorted.Sorted.put (old s.abs) x true && (agree (old s) ==> agree s)
+= agree_at s x;
+  let n = s.len in
   let p = lower s.keys.slot n x in
   (if p < n && less x s.keys.slot.[p] = false then has_at s.keys.slot n p x else ());
   beyond s.keys.slot n p x;
@@ -1636,7 +1737,14 @@ let put (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r 
   done;
   added_by (old s.keys.slot) n s.keys.slot s.len x;
   sub_plus (old s.keys.slot) n s.keys.slot s.len x;
-  has_at s.keys.slot s.len q x
+  has_at s.keys.slot s.len q x;
+  sub_by (old s.keys.slot) n s.keys.slot s.len;
+  sub_all (old s.keys.slot) n s.keys.slot s.len;
+  s.abs <- Pia.Theory.Sorted.Sorted.put s.abs x true;
+  keys_put (old s.keys.slot) n s.keys.slot s.len (old s.abs) x true;
+  len_up<k, bool> n (old s.abs) x true;
+  agree_parts (old s);
+  agree_by s
 
 (* Adds x, unless the set has a key equivalent to it; true when it added
    one. Every key stays, and a failed allocation leaves the set as it was.
@@ -1648,8 +1756,12 @@ let insert (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) 
            | Ok b -> has s.keys.slot s.len x && b = (has (old s.keys.slot) (old s.len) x = false) && (forall (z : k). has (old s.keys.slot) (old s.len) z ==> has s.keys.slot s.len z)
                      && (forall (z : k). has s.keys.slot s.len z ==> has (old s.keys.slot) (old s.len) z || equiv x z)
                      && (if b then s.len = old s.len + 1 else s.len = old s.len)
-           | Err _ -> s.len = old s.len && (forall (z : k). has s.keys.slot s.len z = has (old s.keys.slot) (old s.len) z))
-= let p = find s.keys.slot s.len x in
+                     && s.abs = (if b then Pia.Theory.Sorted.Sorted.put (old s.abs) x true else old s.abs)
+                     && (agree (old s) ==> b = (Pia.Theory.Sorted.Sorted.has (view (old s)) x = false))
+           | Err _ -> s.len = old s.len && (forall (z : k). has s.keys.slot s.len z = has (old s.keys.slot) (old s.len) z) && s.abs = old s.abs)
+  ensures agree (old s) ==> agree s
+= agree_at s x;
+  let p = find s.keys.slot s.len x in
   if p < s.len then (has_at s.keys.slot s.len p x; sub_refl s.keys.slot s.len; sub_all s.keys.slot s.len s.keys.slot s.len; Ok false)
   else
     (has_none s.keys.slot s.len x;
@@ -1669,7 +1781,10 @@ let erase (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (
   ensures forall (z : k). has s.keys.slot s.len z ==> has (old s.keys.slot) (old s.len) z
   ensures forall (z : k). has (old s.keys.slot) (old s.len) z && equiv x z = false ==> has s.keys.slot s.len z
   ensures if result then s.len + 1 = old s.len else s.len = old s.len
-= let n = s.len in
+  ensures s.abs = Pia.Theory.Sorted.Sorted.del (old s.abs) x
+  ensures agree (old s) ==> agree s && result = Pia.Theory.Sorted.Sorted.has (view (old s)) x
+= agree_at s x;
+  let n = s.len in
   let p = lower s.keys.slot n x in
   if p < n && less x s.keys.slot.[p] = false then
     (has_at s.keys.slot n p x;
@@ -1698,12 +1813,22 @@ let erase (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (
      done;
      kept_by (old s.keys.slot) n s.keys.slot s.len p;
      sub_but (old s.keys.slot) n s.keys.slot s.len p;
+     s.abs <- Pia.Theory.Sorted.Sorted.del s.abs x;
+     keys_del (old s.keys.slot) n s.keys.slot s.len (old s.abs) x;
+     len_down<k, bool> n (old s.abs) x;
+     agree_parts (old s);
+     agree_by s;
      true)
   else
     (beyond s.keys.slot n p x;
      has_none s.keys.slot n x;
      sub_refl s.keys.slot n;
      sub_all s.keys.slot n s.keys.slot n;
+     s.abs <- Pia.Theory.Sorted.Sorted.del s.abs x;
+     keys_del (old s.keys.slot) n s.keys.slot s.len (old s.abs) x;
+     len_none<k, bool> n (old s.abs) x;
+     agree_parts (old s);
+     agree_by s;
      false)
 
 (* Adds xs.[i] to a set that holds xs.[0 .. i]. *)
@@ -1712,6 +1837,7 @@ let absorb (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) 
   requires forall (j in 0 .. i). has s.keys.slot s.len xs.[j]
   ensures valid s && s.len <= i + 1 && len s.keys.slot = len xs
   ensures forall (j in 0 .. i + 1). has s.keys.slot s.len xs.[j]
+  ensures agree (old s) ==> agree s
 = let x = xs.[i] in
   let p = find s.keys.slot s.len x in
   if p < s.len then has_at s.keys.slot s.len p x
@@ -1729,12 +1855,13 @@ let from_keys (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k 
   requires ready km
   requires forall (j in 0 .. len xs). holding xs.[j] = false
   ensures (match result with
-           | Ok s -> valid s && s.len <= len xs && forall (i in 0 .. len xs). holds s xs.[i]
+           | Ok s -> valid s && agree s && s.len <= len xs && forall (i in 0 .. len xs). holds s xs.[i]
            | Err _ -> true)
 = let s : mutable flat_set k ka r = with_capacity<k> km (len xs)? in
   for i in 0 .. len xs
     invariant valid s && s.len <= i && len s.keys.slot = len xs
     invariant forall (j in 0 .. i). has s.keys.slot s.len xs.[j]
+    invariant agree s
   do absorb s xs i
   done;
   Ok s
@@ -1746,7 +1873,7 @@ let from_sorted (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release 
   requires forall (j in 0 .. len xs). j + 1 >= len xs || less xs.[j] xs.[j + 1]
   requires forall (j in 0 .. len xs). holding xs.[j] = false
   ensures (match result with
-           | Ok s -> valid s && s.len = len xs && forall (i in 0 .. len xs). holds s xs.[i]
+           | Ok s -> valid s && agree s && s.len = len xs && forall (i in 0 .. len xs). holds s xs.[i]
            | Err _ -> true)
 = nb_def xs;
   for i in 0 .. len xs
@@ -1759,6 +1886,9 @@ let from_sorted (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release 
   copied xs s.keys.slot (len xs);
   inert_by<k> ks (len xs);
   s.len <- len xs;
+  s.abs <- keys_of s.keys.slot s.len;
+  keys_of_agree s.keys.slot s.len;
+  agree_by s;
   sub_same xs s.keys.slot (len xs);
   for i in 0 .. len xs
     invariant forall (j in 0 .. i). has s.keys.slot s.len xs.[j]
@@ -1804,6 +1934,56 @@ let meta Set (c : type) (k : type) : concept = sig
   let erase : (s : inout mutable c) -> (x : k) -> bool
     requires valid s
     ensures valid s && holds s x = false
+end
+
+(* OrderedSet: a set ordered by its keys, as C++'s std::set, refining Pia.Theory.Sorted. Its view is a Pia.Theory.Sorted.Sorted.map
+   to bool whose keys are the set's (each mapped to true), and `agree s`
+   ties the set to it, as for the associative maps (#1405). *)
+let meta OrderedSet (c : type) (k : type where Pia.Core.Order.Ord k) : concept = sig
+  let valid : (s : c) -> bool
+  let agree : (s : c) -> bool
+  let view : (s : c) -> Pia.Theory.Sorted.Sorted.map k bool
+  let size : (s : borrowed c) -> usize
+    requires valid s && agree s
+    ensures int result = Pia.Theory.Sorted.Sorted.size (view s) || result = 18446744073709551615
+  let contains : (s : borrowed c) -> (x : k) -> bool
+    requires valid s && agree s
+    ensures result = Pia.Theory.Sorted.Sorted.has (view s) x
+  let insert : (s : inout mutable c) -> (x : k) -> result bool Pia.Mem.Alloc.oom
+    requires valid s && agree s
+    ensures valid s && agree s
+    ensures (match result with
+             | Ok b -> b = (Pia.Theory.Sorted.Sorted.has (view (old s)) x = false) && view s = (if b then Pia.Theory.Sorted.Sorted.put (view (old s)) x true else view (old s))
+             | Err _ -> view s = view (old s))
+  let erase : (s : inout mutable c) -> (x : k) -> bool
+    requires valid s && agree s
+    ensures valid s && agree s
+    ensures view s = Pia.Theory.Sorted.Sorted.del (view (old s)) x && result = Pia.Theory.Sorted.Sorted.has (view (old s)) x
+end
+
+(* HashedSet: a set that finds keys by equality, as C++'s std::unordered_set, refining Pia.Theory.Assoc. Its view is a Pia.Theory.Assoc.Assoc.map
+   to bool whose keys are the set's (each mapped to true), and `agree s`
+   ties the set to it, as for the associative maps (#1405). *)
+let meta HashedSet (c : type) (k : type where Pia.Core.Order.Eq k) : concept = sig
+  let valid : (s : c) -> bool
+  let agree : (s : c) -> bool
+  let view : (s : c) -> Pia.Theory.Assoc.Assoc.map k bool
+  let size : (s : borrowed c) -> usize
+    requires valid s && agree s
+    ensures int result = Pia.Theory.Assoc.Assoc.size (view s) || result = 18446744073709551615
+  let contains : (s : borrowed c) -> (x : k) -> bool
+    requires valid s && agree s
+    ensures result = Pia.Theory.Assoc.Assoc.has (view s) x
+  let insert : (s : inout mutable c) -> (x : k) -> result bool Pia.Mem.Alloc.oom
+    requires valid s && agree s
+    ensures valid s && agree s
+    ensures (match result with
+             | Ok b -> b = (Pia.Theory.Assoc.Assoc.has (view (old s)) x = false) && view s = (if b then Pia.Theory.Assoc.Assoc.put (view (old s)) x true else view (old s))
+             | Err _ -> view s = view (old s))
+  let erase : (s : inout mutable c) -> (x : k) -> bool
+    requires valid s && agree s
+    ensures valid s && agree s
+    ensures view s = Pia.Theory.Assoc.Assoc.del (view (old s)) x && result = Pia.Theory.Assoc.Assoc.has (view (old s)) x
 end
 
 (* The instances this module proves, at u32 keys and u64 values over any
