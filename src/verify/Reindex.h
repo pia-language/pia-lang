@@ -14,6 +14,7 @@
 // so the two say the same thing in either polarity.
 
 #include "mlir/IR/Operation.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace pia::verify {
 
@@ -24,8 +25,12 @@ namespace pia::verify {
 // rewriter folds to the bare variable. A variable that an application
 // reads any other way (`f q` beside `f (c + q)`, or `f (2 * q)`) is left
 // alone, so no instance makes a term a trigger matches again (a matching
-// loop). Returns whether it rewrote any variable.
-bool reindexOffsets(mlir::Operation *quantifier);
+// loop). So is one the body reads bare somewhere, or whose offset is a
+// constant, or that an application of one of `unfolded` reads: functions
+// whose definitions the query unfolds, where a bare trigger would fire at
+// every application. Returns whether it rewrote any variable.
+bool reindexOffsets(mlir::Operation *quantifier,
+                    const llvm::DenseSet<mlir::Value> &unfolded);
 
 } // namespace pia::verify
 

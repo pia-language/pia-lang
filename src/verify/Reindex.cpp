@@ -111,7 +111,8 @@ sliceOf(mlir::Block &body, llvm::ArrayRef<Value> values) {
 
 } // namespace
 
-bool reindexOffsets(Operation *quantifier) {
+bool reindexOffsets(Operation *quantifier,
+                    const llvm::DenseSet<Value> &unfolded) {
   if (!mlir::isa<mlir::smt::ForallOp, mlir::smt::ExistsOp>(quantifier))
     return false;
   mlir::Region &region = quantifier->getRegion(0);
@@ -128,10 +129,23 @@ bool reindexOffsets(Operation *quantifier) {
     llvm::DenseSet<Value> deps = dependents(body, q);
     std::optional<llvm::SmallVector<Value>> offset;
     bool usable = true;
+    // A body that already reads `q` bare, as an argument or as an index,
+    // has a trigger on the bare variable, and its author chose the
+    // absolute form: `dst.[j] = sym (j - o)` keeps it (Pia.Image.Gif.Lzw).
+    quantifier->walk([&](Operation *op) {
+      if (auto apply = mlir::dyn_cast<mlir::smt::ApplyFuncOp>(op))
+        usable = usable && !llvm::is_contained(apply.getArgs(), q);
+      if (auto select = mlir::dyn_cast<mlir::smt::ArraySelectOp>(op))
+        usable = usable && select.getIndex() != q;
+    });
     quantifier->walk([&](mlir::smt::ApplyFuncOp apply) {
       for (Value arg : apply.getArgs()) {
         if (!usable || !deps.contains(arg))
           continue;
+        if (unfolded.contains(apply.getFunc())) {
+          usable = false;
+          continue;
+        }
         auto c = offsetOf(arg, q, deps);
         if (!c || (offset && *offset != *c)) {
           usable = false;
@@ -140,7 +154,12 @@ bool reindexOffsets(Operation *quantifier) {
         offset = std::move(c);
       }
     });
-    if (!usable || !offset)
+    // A constant offset, as a successor `nb b (j + 1)` has, is left as
+    // written: goals name such a cell the same way, and restating facts
+    // like it made a proof in Pia.Mem.Map give up.
+    if (!usable || !offset || llvm::all_of(*offset, [](Value v) {
+          return v.getDefiningOp<mlir::smt::BVConstantOp>() != nullptr;
+        }))
       continue;
     std::optional<llvm::SmallVector<Operation *>> slice =
         sliceOf(body, *offset);

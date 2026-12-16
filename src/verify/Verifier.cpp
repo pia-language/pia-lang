@@ -7209,6 +7209,8 @@ public:
       return app;
     }
 
+    if (auto apply = app.getDefiningOp<mlir::smt::ApplyFuncOp>())
+      unfoldedFuns_.insert(apply.getFunc());
     specStack_.push_back(callee.getOperation());
     unsigned before = unknowns_;
     Demand body;
@@ -8019,7 +8021,7 @@ public:
     // Over the absolute index where the body applies functions at an
     // offset one, so that a goal naming the cell another way can match it
     // (#1511). Before the goal version is cloned, which then has it too.
-    reindexOffsets(q);
+    reindexOffsets(q, unfoldedFuns_);
     if (auto binder = op->getAttrOfType<mlir::StringAttr>("pia.binder"))
       q->setAttr("pia.binder", binder);
     if (goalBody) {
@@ -8071,7 +8073,7 @@ public:
       if (again) {
         eraseTerm(facts);
       } else {
-        reindexOffsets(facts);
+        reindexOffsets(facts, unfoldedFuns_);
         if (quantifierDepth_ > 0)
           nestedDefs_.insert(facts.getResult());
         define(facts.getResult());
@@ -8330,6 +8332,11 @@ public:
   // result, the definitions being unfolded, and definitions made inside a
   // quantifier, which it takes as hypotheses.
   llvm::DenseMap<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // The spec functions whose definitions a call has unfolded. A quantifier
+  // is not restated over the absolute index at their applications
+  // (reindexOffsets): a bare trigger would instantiate it at every one,
+  // and each unfolding brings terms of its own (Pia.Llm.Tokenizer's `vt`).
+  llvm::DenseSet<Value> unfoldedFuns_;
   // The length function of each abstract function with a slice result.
   llvm::DenseMap<Operation *, Value> abstractLens_;
   // How many of pc_'s guards come from something other than an `if` that
