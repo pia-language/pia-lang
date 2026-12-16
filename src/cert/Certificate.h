@@ -103,7 +103,7 @@
 namespace pia::cert {
 
 // The newest format this code reads and writes.
-inline constexpr unsigned kFormat = 6;
+inline constexpr unsigned kFormat = 7;
 
 // The Pia ABI version (docs/abi.md, ADR 0073): the calling convention, the
 // canonical interface serialisation and what a certificate means. Bump it
@@ -185,11 +185,23 @@ struct Certificate {
   std::vector<TrustedFact> trustedFacts;
   std::vector<Unproved> unproved;
   std::optional<InitDeps> init; // none when the module has no init
+  // Format 7 (ADR 0115, amendment 1): an object compiled before its SMT
+  // goals were solved records the SHA-256 of the signed manifest that lists
+  // them, `manifest pending <hash>`. `piac --check-proofs` finds a signed
+  // proof of every goal in it and only then rewrites the line in place as
+  // `manifest checked <hash>` (the two words are the same length, so the
+  // object keeps its size). The link check refuses a pending object.
+  std::string manifest;
+  bool manifestChecked = false;
 
   // The `allowed_unproved` flag (docs/abi.md): some obligation of the
   // module was accepted unproved.
   bool allowedUnproved() const { return !unproved.empty(); }
 };
+
+// The line that records `manifest` as pending or checked (format 7),
+// newline included: what `piac --check-proofs` finds and rewrites.
+std::string manifestLine(std::string_view manifest, bool checked);
 
 // The SHA-256 of an interface artifact's text, in lowercase hex.
 std::string interfaceHash(std::string_view text);
