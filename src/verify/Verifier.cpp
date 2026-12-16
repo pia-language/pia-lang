@@ -7713,6 +7713,22 @@ public:
         inner.before = true;
       }
       result = demand(old.getValue(), inner);
+      // `old xs.[i]` of a slice element: its contents and length, as the
+      // load found them in the entry memory, are the old value's. They
+      // were recorded in `inner`, a copy, so without this the old slice
+      // had none, and each read of it became an unknown that did not
+      // depend on i (#1500).
+      if (result && mlir::isa<ArrayType, SliceType>(v.getType())) {
+        Value in = old.getValue();
+        if (Value arr = inner.arrays.lookup(in))
+          d.arrays[v] = arr;
+        if (Value len = inner.lengths.lookup(in))
+          d.lengths[v] = len;
+        if (Value lens = inner.inner.lookup(in))
+          d.inner[v] = lens;
+        if (Value off = inner.views.lookup(in))
+          d.views[v] = off;
+      }
     } else if (mlir::isa<contract::ForallOp, contract::ExistsOp>(op)) {
       result = quantifier(op, d);
     } else if (auto ifOp = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
@@ -7843,10 +7859,31 @@ public:
     llvm::DenseSet<Value> read;
     llvm::SmallPtrSet<Operation *, 32> seen;
     llvm::SmallVector<Value> work;
-    for (Value o : op->getOperands())
-      if (!mlir::isa<ArrayType, SliceType>(o.getType()))
-        if (Value t = demand(o, d))
+    // A buffer operand reads the bound variables that pick it: `xs.[i]`,
+    // a slice element, is a different buffer at each i, so a read of it
+    // is a function of i too. Leaving them out made every instance one
+    // value, as for an unknown slice under `old` (#1500).
+    llvm::SmallVector<Value> buffers;
+    llvm::SmallPtrSet<Operation *, 16> picked;
+    for (Value o : op->getOperands()) {
+      if (mlir::isa<ArrayType, SliceType>(o.getType())) {
+        buffers.push_back(o);
+        continue;
+      }
+      if (Value t = demand(o, d))
+        work.push_back(t);
+    }
+    while (!buffers.empty()) {
+      Operation *def = buffers.pop_back_val().getDefiningOp();
+      if (!def || !picked.insert(def).second)
+        continue;
+      for (Value o : def->getOperands()) {
+        if (mlir::isa<ArrayType, SliceType>(o.getType()))
+          buffers.push_back(o);
+        else if (Value t = demand(o, d))
           work.push_back(t);
+      }
+    }
     while (!work.empty()) {
       Value t = work.pop_back_val();
       if (mlir::isa<mlir::BlockArgument>(t)) {
