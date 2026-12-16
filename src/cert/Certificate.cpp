@@ -169,8 +169,11 @@ std::string interfaceHash(std::string_view text) {
 }
 
 std::string manifestLine(std::string_view manifest, bool checked) {
-  return std::string("manifest ") + (checked ? "checked " : "pending ") +
-         std::string(manifest) + "\n";
+  std::string_view state = checked ? "checked " : "pending ";
+  std::string line;
+  line.reserve(9 + state.size() + manifest.size() + 1);
+  line.append("manifest ").append(state).append(manifest).push_back('\n');
+  return line;
 }
 
 std::string encode(const Certificate &c) {
