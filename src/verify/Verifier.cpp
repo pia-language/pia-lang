@@ -33,6 +33,7 @@
 #include "verify/Accesses.h"
 #include "verify/GoalFile.h"
 #include "verify/Presburger.h"
+#include "verify/Reindex.h"
 #include "verify/Solve.h"
 #include "verify/Strategy.h"
 #include "verify/Triggers.h"
@@ -8015,6 +8016,10 @@ public:
       eraseTerm(q);
       return Value();
     }
+    // Over the absolute index where the body applies functions at an
+    // offset one, so that a goal naming the cell another way can match it
+    // (#1511). Before the goal version is cloned, which then has it too.
+    reindexOffsets(q);
     if (auto binder = op->getAttrOfType<mlir::StringAttr>("pia.binder"))
       q->setAttr("pia.binder", binder);
     if (goalBody) {
@@ -8066,6 +8071,7 @@ public:
       if (again) {
         eraseTerm(facts);
       } else {
+        reindexOffsets(facts);
         if (quantifierDepth_ > 0)
           nestedDefs_.insert(facts.getResult());
         define(facts.getResult());
