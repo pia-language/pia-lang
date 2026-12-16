@@ -4031,10 +4031,14 @@ class Gen {
       R p = genPredicate(*pred);
       scopes_.pop_back();
       if (!p) return false;
-      if (ensures)
+      if (ensures) {
         create<contract::EnsuresOp>(l, p->value);
-      else
-        create<contract::RequiresOp>(l, p->value);
+      } else {
+        // Marked, so a caller passing an element read from a buffer, which
+        // holds only values of its type, assumes it (#1504).
+        auto req = create<contract::RequiresOp>(l, p->value);
+        req->setAttr("pia.invariant", b_.getUnitAttr());
+      }
     }
     return true;
   }

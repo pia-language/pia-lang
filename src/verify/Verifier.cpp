@@ -5165,6 +5165,9 @@ public:
     // The arrays are memory before a call (`old`): a face not among them
     // is unknown, not the walk's current one.
     bool before = false;
+    // A spec call's parameters whose arguments are elements read from a
+    // buffer, which meet their type's invariant (#1504).
+    llvm::DenseSet<Value> loaded;
   };
   Demand *cur_ = nullptr; // the demand being encoded, for faceKey and rootOf
 
@@ -6141,6 +6144,13 @@ public:
         } else if (byPre) {
           preHolds = preHolds ? andOf(preHolds, p) : p;
         }
+        // A record's invariant (ADR 0074) of an element read from a
+        // buffer: a buffer holds only values of its element type, each
+        // proved to meet the invariant where it was built, as a load
+        // assumes an element's range. Assumed, so a contract may apply a
+        // spec function to `xs.[k]` (#1504).
+        if (r->hasAttr("pia.invariant") && readsOnlyLoads(r, call, entry))
+          assertTerm(guard ? implies(guard, p) : p);
         if (guard) p = implies(guard, p);
         goal(ObligationKind::requires_, call,
              "the precondition of '" + shownCallee(call.getCallee()) +
@@ -7215,6 +7225,10 @@ public:
     });
     Value pre = argsInRange(entry, args);
     for (auto r : entry.getOps<contract::RequiresOp>()) {
+      // An invariant of an element read from a buffer holds: it does not
+      // guard the definition (#1504).
+      if (r->hasAttr("pia.invariant") && readsOnly(r, entry, args.loaded))
+        continue;
       Value p = demand(r.getPredicate(), body);
       if (!p) def = Value();
       else pre = andOf(pre, p);
@@ -7505,6 +7519,13 @@ public:
           return Value();
         args.arrays[formal] = arr;
         args.lengths[formal] = len;
+        {
+          Value a = actual;
+          while (auto o = a.getDefiningOp<contract::OldOp>())
+            a = o.getValue();
+          if (a.getDefiningOp<LoadOp>())
+            args.loaded.insert(formal);
+        }
         if (auto at = bytesAt(actual, d.views); at.first)
           args.alias[formal] = at;
         // `old xs` of a buffer of slices passes its elements' lengths as
@@ -7576,6 +7597,13 @@ public:
           if (auto it = mlir::dyn_cast<IntType>(formal.getType()))
             through.push_back({formal, root, it});
         args.values[formal] = t;
+        {
+          Value a = actual;
+          while (auto o = a.getDefiningOp<contract::OldOp>())
+            a = o.getValue();
+          if (a.getDefiningOp<LoadOp>())
+            args.loaded.insert(formal);
+        }
       }
     }
     // A parameter of the call being unfolded whose own argument was
@@ -7837,6 +7865,62 @@ public:
         t->setAttr("pia.text", text);
     d.memo[v] = result;
     return result;
+  }
+
+  // Whether every parameter that the precondition `r` reads is in
+  // `loaded` (#1504).
+  static bool readsOnly(contract::RequiresOp r, mlir::Block &entry,
+                        const llvm::DenseSet<Value> &loaded) {
+    llvm::SmallVector<Value> work{r.getPredicate()};
+    llvm::SmallPtrSet<Operation *, 16> seen;
+    bool any = false;
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+        if (arg.getOwner() != &entry)
+          continue;
+        if (!loaded.contains(arg))
+          return false;
+        any = true;
+        continue;
+      }
+      Operation *def = v.getDefiningOp();
+      if (!def || !seen.insert(def).second)
+        continue;
+      for (Value o : def->getOperands())
+        work.push_back(o);
+    }
+    return any;
+  }
+
+  // Whether every argument that the precondition `r` of the callee reads
+  // is an element loaded from a buffer, now or on entry (`old`): the
+  // values a record invariant may be assumed of (#1504).
+  static bool readsOnlyLoads(contract::RequiresOp r, mlir::func::CallOp call,
+                             mlir::Block &entry) {
+    llvm::SmallVector<Value> work{r.getPredicate()};
+    llvm::SmallPtrSet<Operation *, 16> seen;
+    bool any = false;
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+        if (arg.getOwner() != &entry)
+          continue;
+        Value actual = call.getOperand(arg.getArgNumber());
+        while (auto o = actual.getDefiningOp<contract::OldOp>())
+          actual = o.getValue();
+        if (!actual.getDefiningOp<LoadOp>())
+          return false;
+        any = true;
+        continue;
+      }
+      Operation *def = v.getDefiningOp();
+      if (!def || !seen.insert(def).second)
+        continue;
+      for (Value o : def->getOperands())
+        work.push_back(o);
+    }
+    return any;
   }
 
   // An op the verifier does not model, inside a quantifier's body, whose
