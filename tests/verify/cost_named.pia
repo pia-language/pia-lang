@@ -1,0 +1,104 @@
+(* Named costs (ADR 0128, rung A): `cost of g x` in a cost clause is g's
+   bound on that clause's counter at the arguments x.
+
+   A function whose bound names `cost of g` adds each call of g by that
+   name, and reasons about it by the name alone: `h`'s goal is
+   `1 + cost of g n` against what its body spends, whatever g's bound is,
+   so a long bound is never written out twice. Every other function sees
+   the definition, g's bound itself, so `k` proves a constant bound over
+   `h`. `pair` names two calls of the same cost, and `split` one call of
+   each of two functions.
+
+   `gboth` names a generic's cost twice, at two arguments, and is proved
+   once for every type; `bytes_both` bounds its u8 instance by a constant.
+   A name reads only the parts of the bound outside its arithmetic, here
+   `len xs`, so it compares lengths, not buffers.
+
+   `once` imports a module whose interface bounds `bump` with
+   `cost of walk (old b)`; `twice` bounds the same calls by a constant.
+   A wrong bound fails as any bound does, and so does a bound that names a
+   cost but leaves a call out (Inputs/cost_named_bad.pia's `short`).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/cost_named_steps.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=obj --no-lint --iface-path=%t -o %t/named.o %s
+// RUN: not piac --verify --no-lint %S/Inputs/cost_named_bad.pia | FileCheck --check-prefix=BAD %s
+*)
+import Toy.Named.Steps
+
+let g (n : u16) : u16
+  costs calls <= n +| 3
+= let i : mutable u16 = 0 in
+  while i < n
+    invariant i <= n
+    invariant spent calls <= i
+    decreases n - i
+  do i <- i + 1 done;
+  i
+
+let r (n : u16) : u16
+  costs calls <= 2
+= n
+
+let h (n : u16) : u16
+  costs calls <= 1 + cost of g n
+= g n
+
+let pair (n : u16) (m : u16) : u16
+  costs calls <= 2 + cost of g n + cost of g m
+= let a = g n in
+  let b = g m in
+  a +| b
+
+let split (n : u16) : u16
+  costs calls <= 2 + cost of g n + cost of r n
+= g n +| r n
+
+let k (n : u16) : u16
+  requires n <= 1000
+  costs calls <= 1005
+= h n
+
+let once (b : inout mutable Toy.Named.box) : unit
+  requires b.n < 999
+  costs calls <= 1 + cost of Toy.Named.bump (old b)
+= Toy.Named.bump b
+
+let twice (b : inout mutable Toy.Named.box) : unit
+  requires b.n < 10
+  costs calls <= 30
+= Toy.Named.bump b;
+  Toy.Named.bump b
+
+let gwalk (t : type) (xs : [t]) : unit
+  costs calls <= len xs
+= for i in 0 .. len xs invariant spent calls <= i do () done
+
+let gboth (t : type) (xs : [t]) (ys : [t]) : unit
+  costs calls <= 2 + cost of gwalk xs + cost of gwalk ys
+= gwalk xs;
+  gwalk ys
+
+let bytes_both (xs : [u8]) : unit
+  requires len xs <= 1000
+  costs calls <= 2003
+= gboth xs xs
+
+(* Each bound proves; the bad file's two fail, `short` with the hint.
+// CHECK: cost_named.pia:74:3: proved: the cost on calls is within its bound [generic]
+// CHECK: cost_named.pia:78:3: proved: the cost on calls is within its bound [generic]
+// CHECK: cost_named.pia:30:3: proved: the cost on calls is within its bound [presburger]
+// CHECK: cost_named.pia:40:3: proved: the cost on calls is within its bound [presburger]
+// CHECK: cost_named.pia:44:3: proved: the cost on calls is within its bound [presburger]
+// CHECK: cost_named.pia:48:3: proved: the cost on calls is within its bound [presburger]
+// CHECK: cost_named.pia:54:3: proved: the cost on calls is within its bound [presburger]
+// CHECK: cost_named.pia:59:3: proved: the cost on calls is within its bound [presburger]
+// CHECK: cost_named.pia:64:3: proved: the cost on calls is within its bound [presburger]
+// CHECK: cost_named.pia:69:3: proved: the cost on calls is within its bound [presburger]
+// CHECK: cost_named.pia:84:3: proved: the cost on calls is within its bound [presburger]
+// CHECK: 24 proved, 0 failed, 0 skipped
+// BAD: cost_named_bad.pia:18:3: failed: the cost on calls is within its bound
+// BAD: hint: this function's bound names 'cost of g', so its goals see that cost by name only; add up the calls of it the body makes, as in 'cost of g x + cost of g y', or bound the cost without the name
+// BAD: cost_named_bad.pia:23:3: failed: the cost on calls is within its bound
+// BAD: 8 proved, 2 failed, 0 skipped
+*)
