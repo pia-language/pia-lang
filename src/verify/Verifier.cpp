@@ -6485,6 +6485,16 @@ public:
   }
   llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> callees_;
 
+  // A named cost `cost of g` (ADR 0128, rung A) is opaque in a function
+  // whose own bound names it, which reasons by the name alone; elsewhere
+  // its definition, g's bound, is a fact.
+  bool namesCost(mlir::func::FuncOp callee) {
+    if (!fn_ || !callee->hasAttr("pia.cost_name"))
+      return false;
+    auto names = fn_->getAttrOfType<mlir::ArrayAttr>("pia.names_cost");
+    return names && llvm::is_contained(names, callee.getSymNameAttr());
+  }
+
   static bool isSpecFunction(mlir::func::FuncOp f) {
     return f && !f.isExternal() && f->hasAttr(PiaDialect::getSpecAttrName());
   }
@@ -7178,10 +7188,12 @@ public:
       return app;
     // An @opaque function's definition is a fact only where a `reveal`
     // asks for it (ADR 0063). A call met before the reveal gets it then.
-    if (callee->hasAttr("pia.opaque") &&
-        !llvm::any_of(revealed_, [&](llvm::StringRef r) {
-          return reveals(r, callee.getSymName());
-        })) {
+    if (((callee->hasAttr("pia.opaque") &&
+          !llvm::any_of(revealed_,
+                        [&](llvm::StringRef r) {
+                          return reveals(r, callee.getSymName());
+                        })) ||
+         namesCost(callee))) {
       opaqueHidden_.insert(callee.getSymName().str());
       if (quantifierDepth_ == 0)
         hiddenCalls_.push_back({callee, k, args, app});
@@ -8897,8 +8909,17 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
       std::string f = *answer.opaque.begin();
       // `with` names the generic, not the instance a goal called.
       f = f.substr(0, f.find('<'));
-      out.hint = "'" + f + "' is opaque here; 'with " + f +
-                 "' may prove it (ADR 0063)";
+      // A named cost is seen by name where a bound names it (ADR 0128).
+      llvm::StringRef named(f);
+      if (size_t at = named.rfind(".cost."); at != llvm::StringRef::npos)
+        out.hint = "this function's bound names 'cost of " +
+                   named.take_front(at).str() +
+                   "', so its goals see that cost by name only; add up the "
+                   "calls of it the body makes, as in 'cost of g x + cost of "
+                   "g y', or bound the cost without the name";
+      else
+        out.hint = "'" + f + "' is opaque here; 'with " + f +
+                   "' may prove it (ADR 0063)";
     } else if (answer.truncated)
       out.hint = "a recursive spec function was unfolded only as far as its "
                  "@fuel allows, so this goal may hold; raise @fuel on the "
@@ -10953,6 +10974,10 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     // A law or requirement contract of an imported concept, at a type of
     // its module, was proved by that module (ADR 0039, step 6).
     if (fn->hasAttr("pia.certified")) continue;
+    // A named cost's definition is its function's bound, which that
+    // function's proof checks where it is written (ADR 0128, rung A).
+    if (fn->hasAttr("pia.cost_name"))
+      continue;
     // A lemma proved in Lean is proved by its receipt, which `piac`
     // checked against the statement it has now (ADR 0061).
     if (auto theorem = fn->getAttrOfType<mlir::StringAttr>("pia.lean")) {

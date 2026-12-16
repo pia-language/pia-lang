@@ -1259,6 +1259,28 @@ let pushes (n : int{0..1000}) : unit
   do push s done
 ```
 
+A bound can name another function's bound, `cost of g x`, so that a caller restates no long expression: `ticks_twice` spends two calls and two runs of `ticks`, whatever `ticks`'s bound says, and its goal compares the names, never the bounds written out. Any other caller sees what `cost of ticks n` is, so a constant bound over `ticks_twice` proves too.
+
+```ocaml
+let ticks (n : u16) : u16
+  costs calls <= n +| 3
+= let i : mutable u16 = 0 in
+  while i < n
+    invariant i <= n && spent calls <= i
+    decreases n - i
+  do i <- i + 1 done;
+  i
+
+let ticks_twice (n : u16) : u16
+  costs calls <= 2 + cost of ticks n + cost of ticks n
+= ticks n +| ticks n
+
+let ticks_few (n : u16) : u16
+  requires n <= 10
+  costs calls <= 29
+= ticks_twice n
+```
+
 ## Function values
 
 A nameless `let` is a function literal, a lambda: there is no `fun` keyword. A parameter with a function type, `(p : u8 -> bool)`, takes a lambda or the name of a top-level function. Each call compiles to its own copy of the function with the argument called directly, so a lambda costs what writing its body in the loop would ([ADR 0044](adr/0044-function-values-and-lambdas.md)).

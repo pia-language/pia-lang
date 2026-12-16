@@ -81,6 +81,10 @@ VERIFY_EXEMPT = {
     "container_calls_bad.pia",
     # Input of concept_tuple_args.pia: the program whose error it checks.
     "concept_tuple_args_errors.pia",
+    # Inputs of cost_named.pia: the module it imports and the program
+    # whose failing bounds it checks.
+    "cost_named_steps.pia",
+    "cost_named_bad.pia",
     # An IRGen regression: a call to a function that takes a function
     # carries its `inout` argument out of a loop or branch.
     "hof_threaded.pia",

@@ -3253,7 +3253,7 @@ class Gen {
     // final values, as an ensures is.
     for (Counter &k : costs_)
       if (k.atExit) {
-        R e = genBound(*k.clause->kids[0]);
+        R e = genBound(*k.clause->kids[0], k.clause->text);
         if (!e)
           return;
         k.bound = e->value;
@@ -3318,8 +3318,10 @@ class Gen {
   // A cost bound: a machine integer, converted to the counter's type, or
   // an `int`. Its arithmetic happens at its own types, as in any contract,
   // so `n * m` on u16 values keeps the encoding at 68 bits.
-  R genBound(const Node &e) {
+  R genBound(const Node &e, llvm::StringRef counter) {
+    std::string savedCounter = std::exchange(costCounter_, counter.str());
     R v = genContractExpr(e, isLiteral(e) ? counterType() : Type());
+    costCounter_ = std::move(savedCounter);
     if (!v)
       return v;
     if (mlir::isa<UnboundedIntType>(v->type))
@@ -3365,7 +3367,7 @@ class Gen {
       }
       Value bound;
       if (!atExit) {
-        R e = genBound(*c->kids[0]);
+        R e = genBound(*c->kids[0], c->text);
         if (!e)
           return false;
         bound = e->value;
@@ -3606,7 +3608,12 @@ class Gen {
                       "clause, so it needs a 'decreases' measure (ADR 0062)");
           return false;
         }
-        std::optional<Value> v = boundAt(n, *clause, sig, operands, call);
+        // A caller whose own bound names `cost of g` adds g's cost by
+        // that name, which its bound then matches term for term; one that
+        // does not adds g's bound itself (ADR 0128, rung A).
+        std::optional<Value> v = namesCost(*k.clause->kids[0], sig)
+                                     ? namedCost(n, sig, k.name, operands, call)
+                                     : boundAt(n, *clause, sig, operands, call);
         if (!v)
           return false;
         part = *v;
@@ -3643,16 +3650,23 @@ class Gen {
   // the bound is read before the call (#1236), unless it names a threaded
   // parameter's final value, which only the call gives. Then it is read
   // after, and each `old` in it before.
-  std::optional<Value> boundAt(const Node &n, const Node &clause,
-                               const sema::FuncSig &sig,
-                               llvm::ArrayRef<Value> operands,
-                               mlir::Operation *call) {
+  std::optional<Value>
+  boundAt(const Node &n, const Node &clause, const sema::FuncSig &sig,
+          llvm::ArrayRef<Value> operands, mlir::Operation *call,
+          const Node *written = nullptr,
+          const std::vector<std::pair<std::string, Value>> *paths = nullptr,
+          bool raw = false) {
+    // A named cost's body (namedCost) is the bound with its field paths
+    // renamed, `written`, each bound to its own parameter.
+    const Node &boundExpr = written ? *written : *clause.kids[0];
     std::vector<size_t> through = threaded(sig);
     bool atExit = llvm::any_of(through, [&](size_t i) {
       return mentionsOutsideOld(*clause.kids[0], sig.params[i].name);
     });
     mlir::OpBuilder::InsertionGuard atCall(b_);
-    if (!atExit)
+    // A named cost's definition (namedCost) is made in its own function,
+    // with no call.
+    if (!atExit && call)
       b_.setInsertionPoint(call);
     mlir::Operation *savedCall =
         std::exchange(boundCall_, atExit ? call : nullptr);
@@ -3661,6 +3675,9 @@ class Gen {
     scopes_.clear();
     pushScope();
     for (size_t i = 0; i < sig.params.size() && i < operands.size(); ++i) {
+      // A named cost takes only the parameters its bound reads (namedCost).
+      if (!operands[i])
+        continue;
       BindingPtr b =
           bind(sig.params[i].name, operands[i], sig.params[i].type, false);
       if (!atExit)
@@ -3672,6 +3689,9 @@ class Gen {
       b->entry = operands[i];
       b->value = after[k - through.begin()];
     }
+    if (paths)
+      for (const auto &[name, v] : *paths)
+        bind(name, v, v.getType(), false);
     std::vector<std::map<std::string, Type>> savedTypes =
         types_.replaceTypeScopes({});
     if (!sig.typeArgs.empty())
@@ -3689,8 +3709,16 @@ class Gen {
     std::vector<std::string> outerModules =
         std::exchange(argModules_, recordModules(typeArgs));
     const Node *savedCallee = calleeBound_;
-    calleeBound_ = clause.kids[0].get();
-    R v = genBound(*clause.kids[0]);
+    calleeBound_ = &boundExpr;
+    // A named cost's input is read at its own type (namedCost).
+    R v;
+    if (raw) {
+      std::string savedCounter = std::exchange(costCounter_, clause.text);
+      v = genContractExpr(boundExpr, Type());
+      costCounter_ = std::move(savedCounter);
+    } else {
+      v = genBound(boundExpr, clause.text);
+    }
     calleeBound_ = savedCallee;
     boundCall_ = savedCall;
     argModules_ = std::move(outerModules);
@@ -3698,7 +3726,7 @@ class Gen {
     scopes_ = std::move(savedScopes);
     if (!v)
       return std::nullopt;
-    if (mlir::isa<UnboundedIntType>(v->type)) {
+    if (!raw && mlir::isa<UnboundedIntType>(v->type)) {
       fail(n, "the bound of '" + sig.source() + "' on " + clause.text +
                   " is an int, which a caller cannot add up yet; write it "
                   "with machine integers");
@@ -3706,6 +3734,209 @@ class Gen {
     }
     markCostBound(v->value);
     return v->value;
+  }
+
+  // Whether a cost bound names `cost of g ...` for the function `sig` is
+  // a call of: by its name as written, qualified or not.
+  static bool namesCost(const Node &bound, const sema::FuncSig &sig) {
+    if (!sig.item)
+      return false;
+    if (bound.kind == NodeKind::Apply && bound.kids.size() == 2 &&
+        bound.kids[0]->kind == NodeKind::Name &&
+        bound.kids[0]->text == "cost of") {
+      const Node &target = *bound.kids[1];
+      const Node *callee =
+          target.kind == NodeKind::Apply && !target.kids.empty()
+              ? target.kids[0].get()
+              : &target;
+      // An imported function's item is named qualified.
+      auto last = [](llvm::StringRef name) {
+        llvm::StringRef tail = name.rsplit('.').second;
+        return tail.empty() ? name : tail;
+      };
+      if (callee->kind == NodeKind::Name &&
+          last(callee->text) == last(sig.item->text))
+        return true;
+    }
+    for (const NodePtr &k : bound.kids)
+      if (k && namesCost(*k, sig))
+        return true;
+    return false;
+  }
+
+  // Whether `e` is part of a bound's arithmetic, which a named cost keeps
+  // in its body: a literal, `+`, `-`, `*` and their saturating forms, or
+  // Pia.Math.Cost.sadd. Every other part that reads a parameter is one of
+  // the name's inputs (namedCost).
+  static bool costArithmetic(const Node &e) {
+    if (e.kind == NodeKind::IntLit)
+      return true;
+    if (e.kind == NodeKind::Binary)
+      return llvm::is_contained({"+", "-", "*", "+|", "-|", "*|"},
+                                llvm::StringRef(e.text));
+    if (e.kind == NodeKind::Apply && e.kids.size() == 3 &&
+        e.kids[0]->kind == NodeKind::Name) {
+      llvm::StringRef f(e.kids[0]->text);
+      return f == "sadd" || f == "Pia.Math.Cost.sadd";
+    }
+    return false;
+  }
+
+  static bool sameNode(const Node &a, const Node &b) {
+    if (a.kind != b.kind || a.text != b.text || a.flags != b.flags ||
+        a.kids.size() != b.kids.size())
+      return false;
+    for (size_t i = 0; i < a.kids.size(); ++i)
+      if (bool(a.kids[i]) != bool(b.kids[i]) ||
+          (a.kids[i] && !sameNode(*a.kids[i], *b.kids[i])))
+        return false;
+    return true;
+  }
+
+  // The inputs of a named cost: the largest parts of the bound outside its
+  // arithmetic that read a parameter, each once, in the order met.
+  static void costInputs(const Node &e, const sema::FuncSig &sig,
+                         std::vector<const Node *> &inputs) {
+    if (costArithmetic(e)) {
+      for (size_t i = e.kind == NodeKind::Apply ? 1 : 0; i < e.kids.size(); ++i)
+        if (e.kids[i])
+          costInputs(*e.kids[i], sig, inputs);
+      return;
+    }
+    if (llvm::none_of(sig.params, [&](const sema::Param &p) {
+          return mentions(e, p.name);
+        }))
+      return;
+    if (llvm::none_of(inputs, [&](const Node *k) { return sameNode(*k, e); }))
+      inputs.push_back(&e);
+  }
+
+  // `e` with each input replaced by its parameter's name, `cost#j`.
+  static void renameInputs(Node &e, const std::vector<const Node *> &inputs) {
+    for (size_t j = 0; j < inputs.size(); ++j)
+      if (sameNode(e, *inputs[j])) {
+        e.kind = NodeKind::Name;
+        e.text = "cost#" + std::to_string(j);
+        e.flags.clear();
+        e.kids.clear();
+        return;
+      }
+    for (NodePtr &k : e.kids)
+      if (k)
+        renameInputs(*k, inputs);
+  }
+
+  // `cost of g x` (ADR 0128, rung A): g's bound on the clause's counter at
+  // the arguments x, as a call of the spec function that names it. Its
+  // definition is g's bound, which g's own proof checks; a function whose
+  // bound names it reasons by the name alone, and every other function
+  // sees the definition (the verifier's pia.names_cost). The name keeps
+  // the bound's arithmetic and takes, as scalars, the parts of it that read
+  // g's parameters, such as `heft ...` or `weight x`, read where the cost
+  // is: so two places agree on a cost when they agree on those values,
+  // without comparing the buffers or records they come from (the
+  // calculus's footprints). At a call they are read before the call, over
+  // the state the call began in, as boundAt reads a bound.
+  std::optional<Value> namedCost(const Node &n, const sema::FuncSig &sig,
+                                 const std::string &counter,
+                                 llvm::ArrayRef<Value> operands,
+                                 mlir::Operation *at = nullptr) {
+    const Node *clause = costClause(sig, counter);
+    if (!clause) {
+      fail(n, "'cost of' names the bound of '" + sig.source() + "' on " +
+                  counter + ", which it does not have; give it a 'costs " +
+                  counter + " <= ...' clause");
+      return std::nullopt;
+    }
+    const Node &bound = *clause->kids[0];
+    for (size_t i : threaded(sig))
+      if (mentionsOutsideOld(bound, sig.params[i].name)) {
+        fail(n, "'cost of' names the bound of '" + sig.source() + "' on " +
+                    counter + ", which reads '" + sig.params[i].name +
+                    "' after the call; only a bound read before the call, "
+                    "with 'old' on what the call writes, has a name yet");
+        return std::nullopt;
+      }
+    if (operands.size() != sig.params.size()) {
+      fail(n, "'cost of' needs every argument of '" + sig.source() + "'");
+      return std::nullopt;
+    }
+    std::vector<const Node *> inputs;
+    costInputs(bound, sig, inputs);
+    llvm::SmallVector<Value> read;
+    for (const Node *input : inputs) {
+      std::optional<Value> v =
+          boundAt(n, *clause, sig, operands, at, input, nullptr, true);
+      if (!v)
+        return std::nullopt;
+      read.push_back(*v);
+    }
+    std::string symbol = sig.name + ".cost." + counter;
+    auto spec = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
+    if (!spec) {
+      llvm::SmallVector<Type> types;
+      for (Value o : read)
+        types.push_back(o.getType());
+      // Over a generic's stand-ins, it is one of a proof's functions, which
+      // passes convert apart from the others.
+      bool proof =
+          llvm::any_of(
+              sig.typeArgs,
+              [&](const auto &a) { return mentionsStandIn(a.second); }) ||
+          llvm::any_of(types, [&](Type t) { return mentionsStandIn(t); });
+      Location cl = loc(*clause);
+      mlir::OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPointToEnd(module_.getBody());
+      spec = create<mlir::func::FuncOp>(
+          cl, symbol, b_.getFunctionType(types, {counterType()}));
+      spec.setPrivate();
+      spec->setAttr(PiaDialect::getSpecAttrName(), b_.getUnitAttr());
+      spec->setAttr("pia.cost_name", b_.getStringAttr(sig.name));
+      if (proof)
+        spec->setAttr("pia.generic_proof",
+                      b_.getStringAttr("cost of " + sig.source()));
+      mlir::Block *entry = spec.addEntryBlock();
+      b_.setInsertionPointToStart(entry);
+      // The body is the bound's arithmetic over its inputs.
+      syntax::NodePtr renamed = syntax::clone(bound);
+      renameInputs(*renamed, inputs);
+      std::vector<std::pair<std::string, Value>> named;
+      named.reserve(inputs.size());
+      for (size_t j = 0; j < inputs.size(); ++j)
+        named.emplace_back("cost#" + std::to_string(j), entry->getArgument(j));
+      llvm::SmallVector<Value> none(operands.size());
+      bool savedContract = std::exchange(contract_, true);
+      std::vector<Counter> savedCosts = std::exchange(costs_, {});
+      std::optional<Value> def = boundAt(n, *clause, sig, none, nullptr,
+                                         keep(std::move(renamed)), &named);
+      costs_ = std::move(savedCosts);
+      contract_ = savedContract;
+      if (!def) {
+        spec.erase();
+        return std::nullopt;
+      }
+      create<mlir::func::ReturnOp>(cl, mlir::ValueRange{*def});
+    }
+    mlir::OpBuilder::InsertionGuard atCall(b_);
+    if (at)
+      b_.setInsertionPoint(at);
+    auto call = create<mlir::func::CallOp>(
+        loc(n), symbol, mlir::TypeRange{counterType()}, read);
+    call->setAttr("pia.in_contract", b_.getUnitAttr());
+    markCostBound(call.getResult(0));
+    // The function being made reasons about this cost by its name.
+    if (!calleeBound_)
+      if (auto f = call->getParentOfType<mlir::func::FuncOp>()) {
+        llvm::SmallVector<mlir::Attribute> names;
+        if (auto a = f->getAttrOfType<mlir::ArrayAttr>("pia.names_cost"))
+          names.append(a.begin(), a.end());
+        mlir::Attribute sym = b_.getStringAttr(symbol);
+        if (!llvm::is_contained(names, sym)) {
+          names.push_back(sym);
+          f->setAttr("pia.names_cost", b_.getArrayAttr(names));
+        }
+      }
+    return call.getResult(0);
   }
 
   // Marks every call the callee's bound is read through: it reads the
@@ -8318,6 +8549,27 @@ class Gen {
         return TV{create<RecMeasureOp>(l, t, b_.getStringAttr(fn.text),
                                        v->value),
                   t};
+      }
+      if (fn.text == "cost of") {
+        if (costCounter_.empty())
+          return fail(n, "'cost of g' names g's bound on the counter of the "
+                         "cost clause it is in, so it goes in a 'costs' "
+                         "clause (ADR 0128)");
+        const Node &target = *n.kids[1];
+        if (target.kind != NodeKind::Apply)
+          return fail(n, "'cost of' takes a call, as in 'cost of g x'");
+        const Node *savedTarget = std::exchange(costOfTarget_, &target);
+        bool savedMade = std::exchange(costOfMade_, false);
+        R v = genExpr(target, Type());
+        bool made = costOfMade_;
+        costOfTarget_ = savedTarget;
+        costOfMade_ = savedMade;
+        if (!v)
+          return v;
+        if (!made)
+          return fail(n, "'cost of' takes a call of a named function, as in "
+                         "'cost of g x'");
+        return v;
       }
       if (fn.text == "old") {
         // A lemma's arguments are spec too: `occurrences_swapped (old xs)
@@ -15528,6 +15780,15 @@ class Gen {
 
   R emitCall(const Node &n, const sema::FuncSig &sig,
              llvm::ArrayRef<Value> operands) {
+    // `cost of g x`: the call names g's cost, and g does not run.
+    if (costOfTarget_ == &n) {
+      costOfTarget_ = nullptr;
+      costOfMade_ = true;
+      std::optional<Value> v = namedCost(n, sig, costCounter_, operands);
+      if (!v)
+        return std::nullopt;
+      return TV{*v, counterType()};
+    }
     llvm::SmallVector<Type> results;
     if (!isUnit(sig.result)) results.push_back(sig.result);
     std::vector<size_t> through = threaded(sig);
@@ -25955,6 +26216,13 @@ class Gen {
   // `old` in its own syntax reads the call's operands; a generic body it
   // makes the generator instantiate keeps its own `old`.
   const Node *calleeBound_ = nullptr;
+  // The counter of the cost clause whose bound is being made, which
+  // `cost of g x` names g's bound on (ADR 0128, rung A).
+  std::string costCounter_;
+  // The call `cost of` names, made as a call of the named cost in place of
+  // one of the function, and whether it was.
+  const Node *costOfTarget_ = nullptr;
+  bool costOfMade_ = false;
   // The call whose callee's bound is being made, before which its `old`
   // parts are read.
   mlir::Operation *boundCall_ = nullptr;
