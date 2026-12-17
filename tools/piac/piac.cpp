@@ -1451,7 +1451,10 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
     return 1;
   }
   if (mode == "--emit=llvm") {
-    llvmModule->print(out, nullptr);
+    if (!pia::codegen::printIR(*llvmModule, out, error)) {
+      std::cerr << "piac: " << error << "\n";
+      return 1;
+    }
     return 0;
   }
   // ThinLTO bitcode for a C or C++ link with `-flto=thin` (#490).

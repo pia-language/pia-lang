@@ -39,14 +39,14 @@ let ones (s : [u8]) : int{0..1000}
 // CHECK: define {{.*}} @"__pia$DebugLines$total"({{.*}} !dbg [[TOTAL:![0-9]+]]
 // CHECK: call {{.*}} @bump({{.*}} !dbg [[CALL:![0-9]+]]
 // CHECK: define {{.*}} @total({{.*}} !dbg [[ENTRY:![0-9]+]]
-// CHECK: [[FILE:![0-9]+]] = !DIFile(filename: "{{.*}}lines.pia"
-// CHECK: distinct !DICompileUnit(language: DW_LANG_C11, file: [[FILE]], producer: "clang LLVM (piac)", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)
-// CHECK: [[BUMP]] = distinct !DISubprogram(name: "bump", {{.*}}line: 14,
-// CHECK: [[TOTAL]] = distinct !DISubprogram(name: "total", linkageName: "__pia$DebugLines$total", {{.*}}line: 17,
-// CHECK: [[ENTRY]] = distinct !DISubprogram(name: "total", {{.*}}line: 17,
-// CHECK: [[CALL]] = !DILocation(line: 22, column: 10
-// CHECK: !{i32 2, !"Debug Info Version", i32 3}
-// CHECK: !{i32 7, !"Dwarf Version", i32 4}
+// CHECK-DAG: [[FILE:![0-9]+]] = !DIFile(filename: "{{.*}}lines.pia"
+// CHECK-DAG: distinct !DICompileUnit(language: DW_LANG_C11, file: [[FILE]], producer: "clang LLVM (piac)", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)
+// CHECK-DAG: [[BUMP]] = distinct !DISubprogram(name: "bump", {{.*}}line: 14,
+// CHECK-DAG: [[TOTAL]] = distinct !DISubprogram(name: "total", linkageName: "__pia$DebugLines$total", {{.*}}line: 17,
+// CHECK-DAG: [[ENTRY]] = distinct !DISubprogram(name: "total", {{.*}}line: 17,
+// CHECK-DAG: [[CALL]] = !DILocation(line: 22, column: 10
+// CHECK-DAG: !{i32 2, !"Debug Info Version", i32 3}
+// CHECK-DAG: !{i32 7, !"Dwarf Version", i32 4}
 // Variables (step 2): at -O0 each parameter and local has a stack slot,
 // named with its Pia type; optimised, each value is described where it is.
 // RUN: piac --emit=llvm --no-lint -g -O0 %s | FileCheck --check-prefix=VARS %s
