@@ -9,6 +9,7 @@
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "syntax/Cat.h"
 #include "llvm/Config/llvm-config.h"
 
 namespace pia::codegen {
@@ -159,9 +160,7 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
     unsigned n = splitCount(op.getType());
     llvm::SmallVector<Value> parts;
     for (unsigned j = 0; j < n; ++j) {
-      std::string part = j + 1 == n ? "$l"
-                         : n == 2   ? "$a"
-                                    : "$a" + std::to_string(j);
+      std::string part = j + 1 == n ? "$l" : n == 2 ? "$a" : cat("$a", j);
       parts.push_back(make<StateOp>(
           rw, op.getLoc(), t, rw.getStringAttr(op.getSymbol() + part),
           rw.getArrayAttr({rw.getI64IntegerAttr(0)})));

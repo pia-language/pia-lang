@@ -17,6 +17,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "syntax/Cat.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
@@ -658,7 +659,7 @@ private:
       mlir::func::FuncOp g = work.pop_back_val();
       if (g.isExternal()) {
         touches = owner.empty() ||
-                  g.getSymName().starts_with(("__pia$" + owner + "$"));
+                  g.getSymName().starts_with((cat("__pia$", owner, "$")));
         continue;
       }
       g.walk([&](mlir::Operation *op) {

@@ -45,6 +45,7 @@
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
+#include "syntax/Cat.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SHA256.h"
@@ -79,8 +80,7 @@ std::string where(mlir::Location loc) {
     auto f = mlir::dyn_cast<mlir::FileLineColLoc>(l);
     if (!f)
       return mlir::WalkResult::advance();
-    out = f.getFilename().str() + ":" + std::to_string(f.getLine()) + ":" +
-          std::to_string(f.getColumn());
+    out = cat(f.getFilename().str(), ":", f.getLine(), ":", f.getColumn());
     return mlir::WalkResult::interrupt();
   });
   return out;
@@ -157,7 +157,7 @@ mlir::FailureOr<View> memrefViewOf(mlir::func::FuncOp f, unsigned i,
   int64_t count = 1;
   for (int64_t e : shape)
     count *= e;
-  std::string arg = "%pia_arg" + std::to_string(i);
+  std::string arg = cat("%pia_arg", i);
   std::string name = std::to_string(i);
   View v;
   // A vector is a value (ADR 0087): loaded whole from its lanes, which
@@ -168,11 +168,11 @@ mlir::FailureOr<View> memrefViewOf(mlir::func::FuncOp f, unsigned i,
              << "the @lower of '" << type << "' names '" << text << "', of "
              << count << " lanes, but its buffer is " << printed(src);
     v.type = mlir::VectorType::get(shape, elem);
-    std::string zero = "%pia_zero" + name;
-    v.value = "%pia_vector" + name;
-    v.ops = zero + " = arith.constant 0 : index " + v.value +
-            " = vector.load " + arg + "[" + zero + "] : " + printed(src) +
-            ", " + printed(v.type) + " ";
+    std::string zero = cat("%pia_zero", name);
+    v.value = cat("%pia_vector", name);
+    v.ops =
+        cat(zero, " = arith.constant 0 : index ", v.value, " = vector.load ",
+            arg, "[", zero, "] : ", printed(src), ", ", printed(v.type), " ");
     return v;
   }
   mlir::MemRefType from = src;
@@ -190,9 +190,9 @@ mlir::FailureOr<View> memrefViewOf(mlir::func::FuncOp f, unsigned i,
       return mlir::emitError(at) << "the @lower of '" << type
                                  << "' views a buffer that is not contiguous";
     from = mlir::MemRefType::get({count}, elem, strided);
-    v.value = "%pia_cast" + name;
-    v.ops = v.value + " = memref.cast " + arg + " : " + printed(src) + " to " +
-            printed(from) + " ";
+    v.value = cat("%pia_cast", name);
+    v.ops = cat(v.value, " = memref.cast ", arg, " : ", printed(src), " to ",
+                printed(from), " ");
     llvm::SmallVector<int64_t> strides(shape.size(), 1);
     for (size_t k = shape.size() - 1; k > 0; --k)
       strides[k - 1] = strides[k] * shape[k];
@@ -211,10 +211,10 @@ mlir::FailureOr<View> memrefViewOf(mlir::func::FuncOp f, unsigned i,
     extents += (k ? ", " : "") + std::to_string(shape[k]);
   }
   std::string source = v.value;
-  v.value = "%pia_view" + name;
-  v.ops += v.value + " = memref.expand_shape " + source + " [[" + group +
-           "]] output_shape [" + extents + "] : " + printed(from) + " into " +
-           printed(v.type) + " ";
+  v.value = cat("%pia_view", name);
+  v.ops += cat(v.value, " = memref.expand_shape ", source, " [[", group,
+               "]] output_shape [", extents, "] : ", printed(from), " into ",
+               printed(v.type), " ");
   return v;
 }
 
@@ -232,10 +232,10 @@ mlir::FailureOr<View> viewOf(mlir::func::FuncOp f, unsigned i,
   v->memref = v->value;
   v->memrefType = v->type;
   v->type = mlir::RankedTensorType::get(m.getShape(), m.getElementType());
-  v->value = "%pia_tensor" + std::to_string(i);
-  v->ops += v->value + " = bufferization.to_tensor " + v->memref + " restrict" +
-            (f.getArgAttr(i, kDest) ? " writable" : "") + " : " +
-            printed(v->memrefType) + " to " + printed(v->type) + " ";
+  v->value = cat("%pia_tensor", i);
+  v->ops += cat(v->value, " = bufferization.to_tensor ", v->memref, " restrict",
+                (f.getArgAttr(i, kDest) ? " writable" : ""), " : ",
+                printed(v->memrefType), " to ", printed(v->type), " ");
   return v;
 }
 
@@ -280,11 +280,11 @@ vectorResult(mlir::func::FuncOp f, mlir::Location at, Spliced &out) {
       printed(mlir::VectorType::get(shape, buf.getElementType()));
   if (!out.resultBuffer) {
     out.resultBuffer = n - 1;
-    std::string arg = "%pia_arg" + std::to_string(n - 1);
-    out.store = "%pia_result_zero = arith.constant 0 : index\nvector.store "
-                "%pia_result, " +
-                arg + "[%pia_result_zero] : " + printed(buf) + ", " + vector +
-                "\n";
+    std::string arg = cat("%pia_arg", n - 1);
+    out.store =
+        cat("%pia_result_zero = arith.constant 0 : index\nvector.store "
+            "%pia_result, ",
+            arg, "[%pia_result_zero] : ", printed(buf), ", ", vector, "\n");
   }
   return std::make_pair(n - 1, vector);
 }
@@ -377,8 +377,7 @@ mlir::FailureOr<Spliced> splice(mlir::func::FuncOp f, llvm::StringRef text,
       out.text += type ? printed((*v)->second.type) : (*v)->second.value;
       continue;
     }
-    out.text += type ? printed(f.getArgument(a).getType())
-                     : "%pia_arg" + std::to_string(a);
+    out.text += type ? printed(f.getArgument(a).getType()) : cat("%pia_arg", a);
   }
   return out;
 }
@@ -390,11 +389,11 @@ mlir::FailureOr<Spliced> splice(mlir::func::FuncOp f, llvm::StringRef text,
 // the lowering wrote through their buffers.
 mlir::FailureOr<std::string> wrap(mlir::func::FuncOp f, const Spliced &s,
                                   mlir::Location at) {
-  std::string out = "func.func @" + kTmp.str() + "(";
+  std::string out = cat("func.func @", kTmp.str(), "(");
   mlir::FunctionType ft = f.getFunctionType();
   for (unsigned i = 0; i < ft.getNumInputs(); ++i)
-    out += (i ? ", %pia_arg" : "%pia_arg") + std::to_string(i) + ": " +
-           printed(ft.getInput(i));
+    out +=
+        cat((i ? ", %pia_arg" : "%pia_arg"), i, ": ", printed(ft.getInput(i)));
   out += ")";
   if (ft.getNumResults()) {
     out += " -> (";
@@ -402,7 +401,7 @@ mlir::FailureOr<std::string> wrap(mlir::func::FuncOp f, const Spliced &s,
       out += (i ? ", " : "") + printed(ft.getResult(i));
     out += ")";
   }
-  out += " { " + s.views + "\n" + s.text + "\n";
+  out += cat(" { ", s.views, "\n", s.text, "\n");
   // A value of a lowered type is returned in its destination: a tensor
   // `$result` is written into the destination's buffer, and a memref
   // lowering wrote it already (ADR 0074, section 4).
@@ -414,14 +413,13 @@ mlir::FailureOr<std::string> wrap(mlir::func::FuncOp f, const Spliced &s,
              << "' returns its destination, which codegen cannot return "
                 "as it came in";
     if (s.result)
-      out += "%pia_written = bufferization.materialize_in_destination "
-             "%pia_result in " +
-             s.destView.value + " : (" + printed(s.destView.type) + ", " +
-             printed(s.destView.type) + ") -> " + printed(s.destView.type) +
-             "\n";
-    out += "return %pia_arg" + std::to_string(d) + " : " +
-           printed(ft.getResult(0)) + "\n";
-    return out + "}\n";
+      out += cat("%pia_written = bufferization.materialize_in_destination "
+                 "%pia_result in ",
+                 s.destView.value, " : (", printed(s.destView.type), ", ",
+                 printed(s.destView.type), ") -> ", printed(s.destView.type),
+                 "\n");
+    out += cat("return %pia_arg", d, " : ", printed(ft.getResult(0)), "\n");
+    return cat(out, "}\n");
   }
   llvm::SmallVector<unsigned> threaded;
   for (unsigned i = 0; i < ft.getNumInputs(); ++i)
@@ -441,19 +439,19 @@ mlir::FailureOr<std::string> wrap(mlir::func::FuncOp f, const Spliced &s,
       values += (k ? ", %pia_arg" : "%pia_arg") + std::to_string(threaded[k]);
       types += (k ? ", " : "") + printed(ft.getResult(k));
     }
-    out += "return " + values + " : " + types + "\n";
+    out += cat("return ", values, " : ", types, "\n");
   } else if (s.resultBuffer) {
     // A vector result goes into its buffer (ADR 0087).
-    out += s.store + "return\n";
+    out += cat(s.store, "return\n");
   } else if (s.result) {
     // `$result` is the value (ADR 0078, section 2).
-    out += "return %pia_result : " + printed(ft.getResult(0)) + "\n";
+    out += cat("return %pia_result : ", printed(ft.getResult(0)), "\n");
   } else if (!ft.getNumResults()) {
     // A function that returns a value says what with its own `return`, or
     // defines `$result`.
     out += "return\n";
   }
-  return out + "}\n";
+  return cat(out, "}\n");
 }
 
 // The ops a lowering uses, for the trust report. A named linalg op's body
@@ -536,7 +534,7 @@ mlir::LogicalResult checkEffects(mlir::func::FuncOp f, mlir::func::FuncOp tmp,
                                  mlir::Location at, bool resultOnly) {
   auto param = [&](unsigned i) {
     auto n = f.getArgAttrOfType<mlir::StringAttr>(i, kName);
-    return n ? n.getValue().str() : "#" + std::to_string(i);
+    return n ? n.getValue().str() : cat("#", i);
   };
   auto readOnly = [&](mlir::Value v) -> std::optional<unsigned> {
     if (!mlir::isa<mlir::BaseMemRefType>(v.getType()))
@@ -669,15 +667,15 @@ mlir::FailureOr<Lowering> lowerOne(mlir::func::FuncOp f) {
     // mistake is goes in the message itself.
     std::string context;
     if (line > 1 && line - 1 <= lines) {
-      context = " (line " + std::to_string(line - 1) + ", column " +
-                std::to_string(column) + " of the MLIR after splicing: '" +
-                spliceLine(*spliced, line - 1) + "')";
+      context = cat(" (line ", line - 1, ", column ", column,
+                    " of the MLIR after splicing: '",
+                    spliceLine(*spliced, line - 1), "')");
     } else {
-      context = " (the MLIR is the body of a function with the signature "
-                "of '" +
-                f.getSymName().str() +
-                "', followed by 'return' when it returns nothing; one that "
-                "returns a value ends with its own 'return')";
+      context = cat(" (the MLIR is the body of a function with the signature "
+                    "of '",
+                    f.getSymName().str(),
+                    "', followed by 'return' when it returns nothing; one that "
+                    "returns a value ends with its own 'return')");
     }
     mlir::emitError(at) << "the @lower of '" << f.getSymName()
                         << "' is not valid MLIR: " << message << context;
@@ -726,11 +724,12 @@ mlir::FailureOr<Lowering> lowerOne(mlir::func::FuncOp f) {
     });
     if (stats.numBufferAlloc || copies) {
       auto count = [](int64_t n, llvm::StringRef one, llvm::StringRef many) {
-        return std::to_string(n) + " " + (n == 1 ? one : many).str();
+        return cat(n, " ", (n == 1 ? one : many).str());
       };
       std::string what =
           stats.numBufferAlloc
-              ? count(stats.numBufferAlloc, "buffer", "buffers") + " of its own"
+              ? cat(count(stats.numBufferAlloc, "buffer", "buffers"),
+                    " of its own")
               : std::string();
       if (copies)
         what += (what.empty() ? "" : " and ") + count(copies, "copy", "copies");
@@ -747,7 +746,8 @@ mlir::FailureOr<Lowering> lowerOne(mlir::func::FuncOp f) {
     return mlir::failure();
 
   // The views are part of the code, so the hash covers them.
-  std::string code = s->views.empty() ? *spliced : s->views + "\n" + *spliced;
+  std::string code =
+      s->views.empty() ? *spliced : cat(s->views, "\n", *spliced);
   Lowering l{f.getSymName().str(),
              where(at),
              code,

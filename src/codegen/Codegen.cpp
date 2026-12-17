@@ -68,6 +68,7 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
+#include "syntax/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/BitVector.h"
@@ -1172,8 +1173,9 @@ struct ConstArrayLowering : mlir::OpConversionPattern<ConstArrayOp> {
         mlir::RankedTensorType::get({type.getDimSize(0)}, elem), values);
 
     auto module = op->getParentOfType<mlir::ModuleOp>();
-    std::string base = "__pia_const_" +
-                       (op.getLabel() ? op.getLabel()->str() : std::string("lit"));
+    std::string base =
+        cat("__pia_const_",
+            (op.getLabel() ? op.getLabel()->str() : std::string("lit")));
     // Reuse a global with this name and these values; otherwise pick a
     // fresh name.
     std::string name = base;
@@ -1188,7 +1190,7 @@ struct ConstArrayLowering : mlir::OpConversionPattern<ConstArrayOp> {
         break;
       }
       if (g.getType() == type && g.getInitialValueAttr() == init) break;
-      name = base + "_" + std::to_string(n);
+      name = cat(base, "_", n);
     }
     rw.replaceOpWithNewOp<mlir::memref::GetGlobalOp>(op, type, name);
     return mlir::success();
@@ -2398,11 +2400,10 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
           return op.emitOpError("a cast to a recursive variant without its "
                                 "layout from IRGen");
         if (layoutOf(st).first != want.getInt())
-          return op.emitOpError("a cast lays out " +
-                                std::to_string(want.getInt()) +
-                                " bytes per element, but codegen lays the "
-                                "element out in " +
-                                std::to_string(layoutOf(st).first));
+          return op.emitOpError(cat("a cast lays out ", want.getInt(),
+                                    " bytes per element, but codegen lays the "
+                                    "element out in ",
+                                    layoutOf(st).first));
         // The first constructor, its integers at their defaults, its
         // slices empty: every field zero but those.
         value = make<mlir::LLVM::ZeroOp>(rw, loc, st);
@@ -2726,8 +2727,7 @@ constexpr llvm::StringLiteral kTsoAttr = "pia.tso";
 // The source location an access is tagged with: file:line:col.
 std::string sourceOf(Location loc) {
   if (auto f = mlir::dyn_cast<mlir::FileLineColLoc>(loc))
-    return f.getFilename().str() + ":" + std::to_string(f.getLine()) + ":" +
-           std::to_string(f.getColumn());
+    return cat(f.getFilename().str(), ":", f.getLine(), ":", f.getColumn());
   if (auto n = mlir::dyn_cast<mlir::NameLoc>(loc))
     return sourceOf(n.getChildLoc());
   return "?";
@@ -3074,7 +3074,7 @@ std::string cName(llvm::StringRef name);
 std::string linkSymbol(llvm::StringRef path, llvm::StringRef name) {
   std::string p = path.str();
   std::replace(p.begin(), p.end(), '.', '$');
-  return "__pia$" + p + "$" + cName(name);
+  return cat("__pia$", p, "$", cName(name));
 }
 
 // An imported overload's name as its own module spells it (#447). The
@@ -4244,7 +4244,7 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
         if (!own->hasAttr("pia.extern"))
           return own.emitError() << "the C symbol '" << sym
                                  << "' is also the name of a Pia function";
-        std::string renamed = "pia$ffi$" + sym;
+        std::string renamed = cat("pia$ffi$", sym);
         if (mlir::failed(mlir::SymbolTable::replaceAllSymbolUses(
                 own, mlir::StringAttr::get(ctx, renamed), module)))
           return mlir::failure();
@@ -4737,8 +4737,8 @@ struct Goals {
     auto fn = op->getParentOfType<mlir::func::FuncOp>();
     auto i = op->getAttrOfType<mlir::IntegerAttr>("pia.goal");
     return mlir::StringAttr::get(
-        ctx, (fn ? fn.getSymName().str() : std::string("?")) + "/" +
-                 std::to_string(i.getInt()));
+        ctx,
+        cat((fn ? fn.getSymName().str() : std::string("?")), "/", i.getInt()));
   }
 
   // What the goals `op` raised rest on (ADR 0098, section 2). An op that
@@ -5486,13 +5486,13 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
       Class c = Class::Proved;
       if (callee->hasAttr("pia.extern")) {
         c = Class::Trusted;
-        items.push_back(b.getStringAttr("the contract of the extern '" +
-                                        callee.getSymName().str() + "'"));
+        items.push_back(b.getStringAttr(cat("the contract of the extern '",
+                                            callee.getSymName().str(), "'")));
       } else if (callee->hasAttr("pia.trusted_contract")) {
         c = Class::Trusted;
-        items.push_back(b.getStringAttr("the contract of '" +
-                                        callee.getSymName().str() +
-                                        "', trusted in its module"));
+        items.push_back(
+            b.getStringAttr(cat("the contract of '", callee.getSymName().str(),
+                                "', trusted in its module")));
       }
       auto caller = call->getParentOfType<mlir::func::FuncOp>();
       mlir::OpBuilder at(call);
@@ -5811,7 +5811,7 @@ static LogicalResult nameSpreads(mlir::ModuleOp module,
   for (auto &[f, name] : renames) {
     std::string unique = name;
     for (unsigned k = 1; symbols.lookup(unique); ++k)
-      unique = name + "." + std::to_string(k);
+      unique = cat(name, ".", k);
     if (mlir::failed(symbols.rename(
             f, mlir::StringAttr::get(module.getContext(), unique))))
       return mlir::failure();
@@ -5892,7 +5892,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
       if (!f->hasAttr(PiaDialect::getAbiCAttrName())) {
         std::string path = exported.getValue().str();
         std::replace(path.begin(), path.end(), '.', '$');
-        e.cname = "pia$" + path + "$" + e.cname;
+        e.cname = cat("pia$", path, "$", e.cname);
       }
     }
     if (exported) f->removeAttr(PiaDialect::getExportAttrName());
@@ -6214,17 +6214,17 @@ std::unique_ptr<llvm::TargetMachine> targetMachine(const Options &options,
   std::unique_ptr<llvm::MCSubtargetInfo> probe(
       target->createMCSubtargetInfo(triple, "", ""));
   if (probe && !probe->isCPUStringValid(options.cpu)) {
-    error = "'" + options.cpu + "' is not a CPU of " + options.triple +
-            " (name one with --cpu, or leave --cpu out for the target's "
-            "default, " +
-            defaultCpu(options.triple) + ")";
+    error = cat("'", options.cpu, "' is not a CPU of ", options.triple,
+                " (name one with --cpu, or leave --cpu out for the target's "
+                "default, ",
+                defaultCpu(options.triple), ")");
     return nullptr;
   }
   std::unique_ptr<llvm::TargetMachine> tm(target->createTargetMachine(
       triple, options.cpu, options.features, llvm::TargetOptions(),
       llvm::Reloc::PIC_, std::nullopt, level));
   if (!tm) {
-    error = "cannot create a target machine for " + options.triple;
+    error = cat("cannot create a target machine for ", options.triple);
     return nullptr;
   }
   // x86-64-v3 is the oldest x86_64 CPU Pia supports (ADR 0049): the
@@ -6233,9 +6233,9 @@ std::unique_ptr<llvm::TargetMachine> targetMachine(const Options &options,
   // compiled for.
   if (triple.getArch() == llvm::Triple::x86_64 &&
       !tm->getMCSubtargetInfo().checkFeatures(kX86V3Features)) {
-    error = "the x86_64 CPU '" + options.cpu +
-            "' is older than x86-64-v3, the oldest Pia supports (it needs "
-            "AVX2, BMI1, BMI2, F16C, FMA, LZCNT and MOVBE)";
+    error = cat("the x86_64 CPU '", options.cpu,
+                "' is older than x86-64-v3, the oldest Pia supports (it needs "
+                "AVX2, BMI1, BMI2, F16C, FMA, LZCNT and MOVBE)");
     return nullptr;
   }
   return tm;
@@ -6262,7 +6262,7 @@ std::string witnessSymbol(const std::string &module, const std::string &iface,
   // Dots become '$', as in link symbols (`__pia$Image$Pixels$mix`).
   std::string path = module;
   std::replace(path.begin(), path.end(), '.', '$');
-  return "pia$w$" + path + "$" + iface + "$" + code;
+  return cat("pia$w$", path, "$", iface, "$", code);
 }
 
 namespace {
@@ -6290,7 +6290,7 @@ void addWitnesses(llvm::Module &m, const Options &options) {
                                    name);
     auto *ref = new llvm::GlobalVariable(
         m, llvm::PointerType::getUnqual(m.getContext()), /*isConstant=*/true,
-        llvm::GlobalValue::PrivateLinkage, w, "pia$uses$" + name.substr(6));
+        llvm::GlobalValue::PrivateLinkage, w, cat("pia$uses$", name.substr(6)));
     used.push_back(ref);
   }
   // The certificate, read by `pia-cert` from the object, never by code.
@@ -6337,7 +6337,7 @@ void addEmbeds(llvm::Module &m, const Options &options) {
       used.push_back(g);
     }
     if (blob.emitLenSymbol) {
-      std::string lenName = blob.symbol + "_len";
+      std::string lenName = cat(blob.symbol, "_len");
       if (!m.getNamedGlobal(lenName)) {
         llvm::Type *i64 = llvm::Type::getInt64Ty(ctx);
         auto *lenVar = new llvm::GlobalVariable(
@@ -6452,18 +6452,19 @@ bool checkTso(llvm::Module &m, const std::set<std::string> &tagged,
                     o == llvm::AtomicOrdering::AcquireRelease ||
                     o == llvm::AtomicOrdering::SequentiallyConsistent;
       if (!strong) {
-        error = where + ": error: the optimiser weakened an atomic access "
-                        "that this @target(x86_64_linux) item's proof relies "
-                        "on (ADR 0052, section 6)";
+        error =
+            cat(where, ": error: the optimiser weakened an atomic access "
+                       "that this @target(x86_64_linux) item's proof relies "
+                       "on (ADR 0052, section 6)");
         return false;
       }
       seen.insert(where);
     }
   for (const std::string &where : tagged)
     if (!seen.count(where)) {
-      error = where + ": error: the optimiser removed or merged away an "
-                      "atomic access that this @target(x86_64_linux) "
-                      "item's proof relies on (ADR 0052, section 6)";
+      error = cat(where, ": error: the optimiser removed or merged away an "
+                         "atomic access that this @target(x86_64_linux) "
+                         "item's proof relies on (ADR 0052, section 6)");
       return false;
     }
   return true;
@@ -6815,7 +6816,7 @@ bool writeBitcode(const llvm::Module &module, const std::string &path,
   std::error_code ec;
   llvm::raw_fd_ostream out(path, ec, llvm::sys::fs::OF_None);
   if (ec) {
-    error = "cannot write " + path + ": " + ec.message();
+    error = cat("cannot write ", path, ": ", ec.message());
     return false;
   }
   llvm::WriteBitcodeToFile(module, out);
@@ -6848,10 +6849,11 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
   // check the accesses a TSO proof relies on (ADR 0052, section 6), so
   // such a module goes through `piac --link`, which checks them.
   if (std::set<std::string> tags = tsoTags(module); !tags.empty()) {
-    error = *tags.begin() +
+    error =
+        cat(*tags.begin(),
             ": error: this @target(x86_64_linux) item's proof relies on TSO, "
             "which piac cannot check after a ThinLTO link; link it with "
-            "`piac --link` (ADR 0052, section 6)";
+            "`piac --link` (ADR 0052, section 6)");
     return false;
   }
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
@@ -6957,17 +6959,17 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
     llvm::SMDiagnostic diag;
     std::unique_ptr<llvm::Module> m = llvm::parseIRFile(path, diag, llvmCtx);
     if (!m) {
-      error = path + ": " + diag.getMessage().str();
+      error = cat(path, ": ", diag.getMessage().str());
       return nullptr;
     }
     // Each module was written for the same target by the same piac.
     if (m->getTargetTriple() != unit->getTargetTriple()) {
-      error = path + " was compiled for " + m->getTargetTriple().str() +
-              ", not " + unit->getTargetTriple().str();
+      error = cat(path, " was compiled for ", m->getTargetTriple().str(),
+                  ", not ", unit->getTargetTriple().str());
       return nullptr;
     }
     if (linker.linkInModule(std::move(m))) {
-      error = "cannot link " + path;
+      error = cat("cannot link ", path);
       return nullptr;
     }
   }

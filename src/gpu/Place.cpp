@@ -22,6 +22,7 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/RegionUtils.h"
+#include "syntax/Cat.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Config/llvm-config.h"
@@ -424,7 +425,7 @@ public:
     std::vector<Capture> captures;
     if (mlir::failed(capturesOf(f, captures)))
       return mlir::failure();
-    std::string name = "pia_kernel_" + std::to_string(count_++);
+    std::string name = cat("pia_kernel_", count_++);
     std::vector<uint8_t> metallib;
     if (mlir::failed(compileKernel(f, captures, name, metallib)))
       return mlir::failure();
@@ -596,7 +597,7 @@ private:
     // `piac --emit=msl` stops here, so the kernel can be read, and tested
     // on a host without Metal. The byte stands in for the library.
     if (mslSink) {
-      *mslSink += "// kernel " + name + "\n" + msl;
+      *mslSink += cat("// kernel ", name, "\n", msl);
       metallib.assign(1, 0);
       return mlir::success();
     }
@@ -679,12 +680,12 @@ private:
                                        const std::string &name,
                                        const std::vector<uint8_t> &metallib) {
     auto i64 = b.getI64Type();
-    std::string sym = "__pia_gpu_" + std::to_string(id);
+    std::string sym = cat("__pia_gpu_", id);
     Value lib = constantBytes(
-        b, module_, loc, sym + "_lib",
+        b, module_, loc, cat(sym, "_lib"),
         llvm::ArrayRef<char>(reinterpret_cast<const char *>(metallib.data()),
                              metallib.size()));
-    Value kname = constantBytes(b, module_, loc, sym + "_name",
+    Value kname = constantBytes(b, module_, loc, cat(sym, "_name"),
                                 llvm::ArrayRef<char>(name.data(), name.size()));
     kernels_.push_back({sym, static_cast<int64_t>(metallib.size()),
                         static_cast<int64_t>(name.size())});
@@ -795,7 +796,7 @@ public:
         std::vector<uint8_t> metallib;
         if (mlir::failed(checkBody(f)) || mlir::failed(capturesOf(f, captures)))
           return mlir::failure();
-        std::string name = "pia_kernel_" + std::to_string(count_++);
+        std::string name = cat("pia_kernel_", count_++);
         if (mlir::failed(compileKernel(f, captures, name, metallib)))
           return mlir::failure();
       }
@@ -828,7 +829,7 @@ public:
       if (mlir::failed(capturesOf(f, captures)))
         return mlir::failure();
       unsigned id = count_++;
-      std::string name = "pia_kernel_" + std::to_string(id);
+      std::string name = cat("pia_kernel_", id);
       std::vector<uint8_t> metallib;
       if (mlir::failed(compileKernel(f, captures, name, metallib)))
         return mlir::failure();
@@ -934,8 +935,8 @@ public:
       make<mlir::func::CallOp>(
           b, loc, "pia_gpu_warm", mlir::TypeRange{},
           mlir::ValueRange{
-              address(k.sym + "_lib", k.libBytes), word(k.libBytes),
-              address(k.sym + "_name", k.nameBytes), word(k.nameBytes)});
+              address(cat(k.sym, "_lib"), k.libBytes), word(k.libBytes),
+              address(cat(k.sym, "_name"), k.nameBytes), word(k.nameBytes)});
     make<mlir::func::ReturnOp>(b, loc);
   }
 
@@ -1033,7 +1034,7 @@ bool compileMetal(const std::string &msl, std::vector<uint8_t> &metallib,
     std::error_code ec;
     llvm::raw_fd_ostream out(metal, ec);
     if (ec) {
-      error = "cannot write " + metal + ": " + ec.message();
+      error = cat("cannot write ", metal, ": ", ec.message());
     } else {
       out << msl;
       out.close();
@@ -1051,7 +1052,7 @@ bool compileMetal(const std::string &msl, std::vector<uint8_t> &metallib,
   if (ok) {
     auto buf = llvm::MemoryBuffer::getFile(lib, /*IsText=*/false);
     if (!buf) {
-      error = "cannot read " + lib;
+      error = cat("cannot read ", lib);
       ok = false;
     } else {
       llvm::StringRef bytes = (*buf)->getBuffer();
