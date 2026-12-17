@@ -8,6 +8,7 @@
 
 #include "dialect/PiaDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "syntax/Cat.h"
 #include "syntax/Embeds.h"
 #include "syntax/RecTypes.h"
 #include "llvm/ADT/SmallString.h"
@@ -22,9 +23,10 @@ using syntax::NodeKind;
 
 // Why a `let rec` type cannot be used yet.
 static std::string recursiveNotYet(const std::string &name) {
-  return "'" + name + "' is a recursive record, which is not supported "
-         "yet: only a recursive variant is (ADR 0047, step 2); make it one "
-         "with a single constructor";
+  return cat("'", name,
+             "' is a recursive record, which is not supported "
+             "yet: only a recursive variant is (ADR 0047, step 2); make it one "
+             "with a single constructor");
 }
 
 namespace {
@@ -128,7 +130,7 @@ std::string floatText(const llvm::APFloat &value) {
   std::string exponent = e == std::string::npos ? "" : out.substr(e + 1);
   if (mantissa.find('.') == std::string::npos)
     mantissa += ".0";
-  return exponent.empty() ? mantissa : mantissa + "e" + exponent;
+  return exponent.empty() ? mantissa : cat(mantissa, "e", exponent);
 }
 
 bool isBuiltinTypeName(std::string_view name) {
@@ -201,25 +203,24 @@ std::string typeName(mlir::Type t) {
     llvm::APInt hi = it.getHi().sextOrTrunc(kWidth);
     for (unsigned bits : {8u, 16u, 32u, 64u}) {
       if (lo.isZero() && hi == unsignedMax(bits))
-        return bits == 64 ? "usize" : "u" + std::to_string(bits);
+        return bits == 64 ? "usize" : cat("u", bits);
       if (lo == signedMin(bits) && hi == signedMax(bits))
-        return "i" + std::to_string(bits);
+        return cat("i", bits);
     }
-    return "int{" + llvm::toString(lo, 10, true) + ".." +
-           llvm::toString(hi, 10, true) + "}";
+    return cat("int{", llvm::toString(lo, 10, true), "..",
+               llvm::toString(hi, 10, true), "}");
   }
   if (auto a = mlir::dyn_cast<ArrayType>(t))
-    return "[" + typeName(a.getElementType()) + "; " +
-           std::to_string(a.getLength()) + "]";
+    return cat("[", typeName(a.getElementType()), "; ", a.getLength(), "]");
   if (auto s = mlir::dyn_cast<SliceType>(t))
-    return "[" + typeName(s.getElementType()) + "]";
+    return cat("[", typeName(s.getElementType()), "]");
   if (auto r = mlir::dyn_cast<RecordType>(t)) {
     if (r.getName().contains("__pia_tuple"))
       return spellTuples(r.getName());
     return r.getName().str();
   }
   if (auto a = mlir::dyn_cast<AtomicType>(t))
-    return "atomic " + typeName(a.getElementType());
+    return cat("atomic ", typeName(a.getElementType()));
   if (mlir::isa<UnboundedIntType>(t)) return "int";
   if (mlir::isa<RealType>(t)) return "real";
   if (auto so = mlir::dyn_cast<SortType>(t)) return so.getName().str();
@@ -263,10 +264,20 @@ mlir::Type TypeResolver::builtin(std::string_view name) {
   };
   if (name == "usize") return make(llvm::APInt(kWidth, 0), unsignedMax(64));
   if (name == "isize") return make(signedMin(64), signedMax(64));
-  for (unsigned bits : {8u, 16u, 32u, 64u}) {
-    std::string b = std::to_string(bits);
-    if (name == "u" + b) return make(llvm::APInt(kWidth, 0), unsignedMax(bits));
-    if (name == "i" + b) return make(signedMin(bits), signedMax(bits));
+  // `u8` to `i64` read in place: building each candidate name to compare
+  // made eight strings for every type name resolved.
+  if (name.size() >= 2 && (name[0] == 'u' || name[0] == 'i')) {
+    std::string_view digits = name.substr(1);
+    for (unsigned bits : {8u, 16u, 32u, 64u}) {
+      if (digits != (bits == 8    ? "8"
+                     : bits == 16 ? "16"
+                     : bits == 32 ? "32"
+                                  : "64"))
+        continue;
+      if (name[0] == 'u')
+        return make(llvm::APInt(kWidth, 0), unsignedMax(bits));
+      return make(signedMin(bits), signedMax(bits));
+    }
   }
   if (name == "bool") return boolType();
   if (name == "unit") return unitType();
@@ -354,8 +365,8 @@ std::optional<llvm::APInt> TypeResolver::valueArg(const Node &n,
     return std::nullopt;
   }
   if (!range.contains(*v)) {
-    diags_.error(n.loc, llvm::toString(*v, 10, true) + " does not fit in " +
-                            typeName(want));
+    diags_.error(n.loc, cat(llvm::toString(*v, 10, true), " does not fit in ",
+                            typeName(want)));
     return std::nullopt;
   }
   return v->sextOrTrunc(kWidth);
@@ -392,7 +403,7 @@ std::optional<std::string> spellShape(mlir::Type t) {
     out += (i ? "; " : "") +
            llvm::toString(single.getLo().sextOrTrunc(kWidth), 10, true);
   }
-  return out + "]";
+  return cat(out, "]");
 }
 
 mlir::Type TypeResolver::shapeArg(const Node &n) {
@@ -449,9 +460,9 @@ mlir::Type TypeResolver::resolve(const Node &type) {
       return resolveAnnot(type);
     case NodeKind::TypeName: {
       if (values_.count(type.text)) {
-        diags_.error(type.loc, "'" + type.text +
+        diags_.error(type.loc, cat("'", type.text,
                                    "' is a value parameter, "
-                                   "not a type");
+                                   "not a type"));
         return {};
       }
       for (auto it = typeScopes_.rbegin(); it != typeScopes_.rend(); ++it)
@@ -461,24 +472,24 @@ mlir::Type TypeResolver::resolve(const Node &type) {
       if (type.text == "range")
         return rangeType();
       if (isTypeFunction(type.text)) {
-        diags_.error(type.loc, "'" + type.text + "' is a type-level "
-                               "metaprogram: apply it to types, as in '" +
-                               type.text + " u8'");
+        diags_.error(type.loc, cat("'", type.text,
+                                   "' is a type-level "
+                                   "metaprogram: apply it to types, as in '",
+                                   type.text, " u8'"));
         return {};
       }
       if (const Generic *g = generic(type.text)) {
-        diags_.error(type.loc, "'" + type.text + "' is generic: it takes " +
-                                   std::to_string(g->params.size()) +
-                                   " type argument" +
-                                   (g->params.size() == 1 ? "" : "s") +
-                                   ", as in '" + type.text + " u8'");
+        diags_.error(type.loc, cat("'", type.text, "' is generic: it takes ",
+                                   g->params.size(), " type argument",
+                                   (g->params.size() == 1 ? "" : "s"),
+                                   ", as in '", type.text, " u8'"));
         return {};
       }
       if (isRecursive(type.text)) {
         diags_.error(type.loc, recursiveNotYet(type.text));
         return {};
       }
-      diags_.error(type.loc, "unknown type '" + type.text + "'");
+      diags_.error(type.loc, cat("unknown type '", type.text, "'"));
       return {};
     }
     case NodeKind::TypeApp: {
@@ -593,8 +604,8 @@ mlir::Type TypeResolver::resolve(const Node &type) {
           if (v->second.value.isNegative() ||
               v->second.value.ugt(unsignedMax(64))) {
             diags_.error(len.loc,
-                         "an array's length cannot be " +
-                             llvm::toString(v->second.value, 10, true));
+                         cat("an array's length cannot be ",
+                             llvm::toString(v->second.value, 10, true)));
             return {};
           }
           return ArrayType::get(&ctx_, v->second.value.getZExtValue(), elem);
@@ -674,24 +685,25 @@ mlir::Type TypeResolver::resolve(const Node &type) {
           }
           args += (i ? ", " : "") + piece;
         }
-        std::string suffix = "<" + args + ">." + type.text;
+        std::string suffix = cat("<", args, ">.", type.text);
         if (mlir::Type found = named(inst.text + suffix))
           return found;
         if (inst.text.find('.') == std::string::npos && !moduleName_.empty())
-          if (mlir::Type found = named(moduleName_ + "." + inst.text + suffix))
+          if (mlir::Type found =
+                  named(cat(moduleName_, ".", inst.text, suffix)))
             return found;
-        diags_.error(type.loc, "unknown type '" + inst.text + suffix + "'");
+        diags_.error(type.loc, cat("unknown type '", inst.text, suffix, "'"));
         return {};
       }
-      diags_.error(type.loc, std::string("the type form '") +
-                                 syntax::nodeKindName(type.kind) +
-                                 "' is not supported yet");
+      diags_.error(type.loc, cat(std::string("the type form '"),
+                                 syntax::nodeKindName(type.kind),
+                                 "' is not supported yet"));
       return {};
     }
     default:
-      diags_.error(type.loc, std::string("the type form '") +
-                                 syntax::nodeKindName(type.kind) +
-                                 "' is not supported yet");
+      diags_.error(type.loc, cat(std::string("the type form '"),
+                                 syntax::nodeKindName(type.kind),
+                                 "' is not supported yet"));
       return {};
   }
 }
@@ -706,13 +718,14 @@ mlir::Type TypeResolver::unionOf(llvm::ArrayRef<mlir::Type> in,
       continue;
     }
     if (!isVariant(m)) {
-      diags_.error(at, "an error set is a union of variants, but " +
-                           typeName(m) + " is not one");
+      diags_.error(at, cat("an error set is a union of variants, but ",
+                           typeName(m), " is not one"));
       return {};
     }
     if (mlir::isa<RecType>(m) && in.size() > 1) {
-      diags_.error(at, "'" + typeName(m) + "' is a recursive variant, which "
-                       "cannot be in an error set yet (ADR 0047)");
+      diags_.error(at, cat("'", typeName(m),
+                           "' is a recursive variant, which "
+                           "cannot be in an error set yet (ADR 0047)"));
       return {};
     }
     members.push_back(m);
@@ -729,9 +742,9 @@ mlir::Type TypeResolver::unionOf(llvm::ArrayRef<mlir::Type> in,
     name += (name.empty() ? "" : " | ") + typeName(m);
     for (const Ctor *c : ctorsOf(m)) {
       if (auto o = owner.find(c->name); o != owner.end()) {
-        diags_.error(at, "'" + c->name + "' is a constructor of both " +
-                             typeName(o->second) + " and " + typeName(m) +
-                             ", so their union cannot tell them apart");
+        diags_.error(at, cat("'", c->name, "' is a constructor of both ",
+                             typeName(o->second), " and ", typeName(m),
+                             ", so their union cannot tell them apart"));
         return {};
       }
       owner[c->name] = m;
@@ -767,9 +780,9 @@ mlir::Type TypeResolver::resolveAtomic(const Node &type) {
   if (!elem)
     return {};
   if (!mlir::isa<IntType>(elem) && !elem.isInteger(1)) {
-    diags_.error(type.kids[1]->loc,
-                 "an atomic cell holds an integer or bool, not " +
-                     typeName(elem));
+    diags_.error(
+        type.kids[1]->loc,
+        cat("an atomic cell holds an integer or bool, not ", typeName(elem)));
     return {};
   }
   return AtomicType::get(&ctx_, elem);
@@ -931,14 +944,14 @@ mlir::Type buildVariant(const std::string &name, const Node &body,
   std::vector<std::pair<std::string, mlir::Type>> ctors;
   for (const syntax::NodePtr &c : body.kids) {
     if (!instance && types.isCtorName(c->text)) {
-      diags.error(c->loc, "the constructor '" + c->text +
-                              "' is already defined by another type");
+      diags.error(c->loc, cat("the constructor '", c->text,
+                              "' is already defined by another type"));
       return {};
     }
     for (auto &[name, t] : ctors)
       if (name == c->text) {
-        diags.error(c->loc, "the constructor '" + c->text +
-                                "' is already declared");
+        diags.error(c->loc,
+                    cat("the constructor '", c->text, "' is already declared"));
         return {};
       }
     mlir::Type payload;
@@ -952,8 +965,8 @@ mlir::Type buildVariant(const std::string &name, const Node &body,
         syntax::SourceLoc at = c->kids[0]->loc;
         if (instance && types.formedAt().line)
           at = types.formedAt();
-        diags.error(at, "a constructor's payload of type " + typeName(payload) +
-                            " is not supported yet");
+        diags.error(at, cat("a constructor's payload of type ",
+                            typeName(payload), " is not supported yet"));
         return {};
       }
     }
@@ -1012,7 +1025,7 @@ bool lowerRecord(const std::string &name, const Node &attr,
       names, [&](mlir::StringAttr n) { return n.getValue() == field; });
   if (at == names.end()) {
     diags.error(attr.kids[1]->loc,
-                "'" + name + "' has no field '" + field + "' to lower");
+                cat("'", name, "' has no field '", field, "' to lower"));
     return false;
   }
   unsigned index = at - names.begin();
@@ -1025,10 +1038,10 @@ bool lowerRecord(const std::string &name, const Node &attr,
       !(mlir::isa<IntType>(element) || element == types.boolType() ||
         mlir::isa<mlir::FloatType>(element))) {
     diags.error(attr.kids[1]->loc,
-                "the field '" + field + "' of '" + name + "' is " +
-                    typeName(buffer) +
+                cat("the field '", field, "' of '", name, "' is ",
+                    typeName(buffer),
                     "; a lowered type's elements are an array or a slice "
-                    "of integers, bools or floats");
+                    "of integers, bools or floats"));
     return false;
   }
 
@@ -1065,21 +1078,21 @@ bool lowerRecord(const std::string &name, const Node &attr,
     }
     if (mlir::Type t = types.typeParam(splice)) {
       if (t != element) {
-        diags.error(attr.loc, "@lower on '" + name + "' splices '$" + splice +
-                                  "', which is " + typeName(t) +
-                                  ", not the element type of '" + field +
+        diags.error(attr.loc, cat("@lower on '", name, "' splices '$", splice,
+                                  "', which is ", typeName(t),
+                                  ", not the element type of '", field,
                                   "'; a type's lowering splices only its "
-                                  "elements' type, for now");
+                                  "elements' type, for now"));
         return false;
       }
       spliced += kElement;
-      shown += "$" + splice;
+      shown += cat("$", splice);
       continue;
     }
-    diags.error(attr.loc, "@lower on '" + name + "' splices '$" + splice +
+    diags.error(attr.loc, cat("@lower on '", name, "' splices '$", splice,
                               "', which is not a value or type parameter "
-                              "of '" +
-                              name + "'");
+                              "of '",
+                              name, "'"));
     return false;
   }
 
@@ -1088,11 +1101,11 @@ bool lowerRecord(const std::string &name, const Node &attr,
   // are an array, never a loan.
   bool vector = rest.consume_front("vector<");
   if (vector && !mlir::isa<ArrayType>(buffer)) {
-    diags.error(attr.kids[1]->loc, "'" + name + "' lowers to '" + shown +
-                                       "', a value, so its "
-                                       "lanes '" +
-                                       field + "' are an array, not " +
-                                       typeName(buffer));
+    diags.error(attr.kids[1]->loc,
+                cat("'", name, "' lowers to '", shown,
+                    "', a value, so its "
+                    "lanes '",
+                    field, "' are an array, not ", typeName(buffer)));
     return false;
   }
   // A tensor is a value, which a lowering reads as a tensor of its
@@ -1100,10 +1113,10 @@ bool lowerRecord(const std::string &name, const Node &attr,
   bool tensor = !vector && rest.consume_front("tensor<");
   if ((!vector && !tensor && !rest.consume_front("memref<")) ||
       !rest.consume_back(">")) {
-    diags.error(attr.loc, "@lower on '" + name + "' names '" + shown +
+    diags.error(attr.loc, cat("@lower on '", name, "' names '", shown,
                               "'; a type lowers to a ranked memref or "
                               "tensor, as in 'memref<4x4xi8>', or to a "
-                              "vector, as in 'vector<4xf32>'");
+                              "vector, as in 'vector<4xf32>'"));
     return false;
   }
   TypeResolver::TypeLowering l;
@@ -1124,9 +1137,9 @@ bool lowerRecord(const std::string &name, const Node &attr,
     uint64_t extent = 0;
     if (rest.substr(0, digits).getAsInteger(10, extent) || extent == 0 ||
         count > (uint64_t(1) << 48) / extent) {
-      diags.error(attr.loc, "@lower on '" + name + "' names '" + shown +
+      diags.error(attr.loc, cat("@lower on '", name, "' names '", shown,
                                 "', whose extents are not each between 1 "
-                                "and 2^48 in all");
+                                "and 2^48 in all"));
       return false;
     }
     count *= extent;
@@ -1134,32 +1147,31 @@ bool lowerRecord(const std::string &name, const Node &attr,
     rest = rest.drop_front(digits + 1);
   }
   if (rest.starts_with("?")) {
-    diags.error(attr.loc, "@lower on '" + name + "' names '" + shown +
+    diags.error(attr.loc, cat("@lower on '", name, "' names '", shown,
                               "'; a '?' extent, fixed at run time, is not "
-                              "built yet");
+                              "built yet"));
     return false;
   }
   if (l.extents.empty() || rest.empty() || rest.contains(',')) {
     diags.error(attr.loc,
-                "@lower on '" + name + "' names '" + shown +
+                cat("@lower on '", name, "' names '", shown,
                     "'; a type lowers to a ranked memref or tensor of static "
                     "extents with the identity layout, as in "
-                    "'memref<4x4xi8>'");
+                    "'memref<4x4xi8>'"));
     return false;
   }
   if (vector && l.extents.size() != 1) {
-    diags.error(attr.loc, "@lower on '" + name + "' names '" + shown +
+    diags.error(attr.loc, cat("@lower on '", name, "' names '", shown,
                               "'; a type lowers to a vector of one "
-                              "dimension, as in 'vector<4xf32>'");
+                              "dimension, as in 'vector<4xf32>'"));
     return false;
   }
   if (rest != kElement)
     l.element = rest.str();
   if (auto a = mlir::dyn_cast<ArrayType>(buffer); a && a.getLength() != count) {
-    diags.error(attr.loc, "@lower on '" + name + "' names '" + shown +
-                              "', of " + std::to_string(count) +
-                              " elements, but '" + field + "' holds " +
-                              std::to_string(a.getLength()));
+    diags.error(attr.loc,
+                cat("@lower on '", name, "' names '", shown, "', of ", count,
+                    " elements, but '", field, "' holds ", a.getLength()));
     return false;
   }
   types.lowerType(name, std::move(l));
@@ -1198,10 +1210,11 @@ static bool licenseRecord(const std::string &name, const Node &attr,
       return true;
     }
   }
-  diags.error(attr.loc, "@fp on a type licenses the arithmetic of one float, "
-                        "as in 'let fast = let (t : type) => type t "
-                        "@fp(reassoc, contract)'; '" +
-                            name + "' is not a type of one f32 or f64");
+  diags.error(attr.loc,
+              cat("@fp on a type licenses the arithmetic of one float, "
+                  "as in 'let fast = let (t : type) => type t "
+                  "@fp(reassoc, contract)'; '",
+                  name, "' is not a type of one f32 or f64"));
   return false;
 }
 
@@ -1283,8 +1296,8 @@ static mlir::Type buildType(const std::string &name, const Node &value,
                              "holds its elements, as in 'type { data : "
                              "[i8; 16] } @lower(\"memref<4x4xi8>\", data)'");
     else if (attr->text != "linear" && attr->text != "sealed")
-      diags.error(attr->loc, "the attribute @" + attr->text +
-                                 " on a type is not supported yet");
+      diags.error(attr->loc, cat("the attribute @", attr->text,
+                                 " on a type is not supported yet"));
   }
   // `type { ... } where p` on a record is its invariant over all its
   // fields (ADR 0074, step 1); on any other type it is not built yet.
@@ -1332,10 +1345,10 @@ static mlir::Type buildType(const std::string &name, const Node &value,
     bool lentField = mods == "borrowed";
     if (!mods.empty() && !lentField) {
       diags.error(f->loc, mods.rfind("borrowed", 0) == 0
-                              ? "a field holds a loan only as 'borrowed', "
-                                "read-only, with no lender named, as in "
-                                "'src : borrowed c'; '" +
-                                    mods + "' is not supported"
+                              ? cat("a field holds a loan only as 'borrowed', "
+                                    "read-only, with no lender named, as in "
+                                    "'src : borrowed c'; '",
+                                    mods, "' is not supported")
                               : "a field cannot have modifiers other than "
                                 "'borrowed', as in 'src : borrowed c'");
       return {};
@@ -1346,9 +1359,10 @@ static mlir::Type buildType(const std::string &name, const Node &value,
     }
     if (lentField && (mlir::isa<mlir::FunctionType, ArrayType, AtomicType>(t) ||
                       ftype.kind == NodeKind::ArrowType)) {
-      diags.error(f->loc, "a field holds a loan of a value, such as a record "
-                          "or a container, not of " +
-                              typeName(t));
+      diags.error(f->loc,
+                  cat("a field holds a loan of a value, such as a record "
+                      "or a container, not of ",
+                      typeName(t)));
       return {};
     }
     if (types.isUnit(t)) {
@@ -1363,7 +1377,8 @@ static mlir::Type buildType(const std::string &name, const Node &value,
     }
     for (mlir::StringAttr n : names)
       if (n.getValue() == f->text) {
-        diags.error(f->loc, "the field '" + f->text + "' is already declared");
+        diags.error(f->loc,
+                    cat("the field '", f->text, "' is already declared"));
         return {};
       }
     if (f->flags == "spec")
@@ -1440,7 +1455,7 @@ const Node *TypeResolver::checkTypeConstraints(const std::string &instance,
             checkTypePredicate_(*c, bound, valueNames)) {
       // At the use that forms the instance, which is what is wrong.
       diags_.error(formedAt_.line ? formedAt_ : c->loc,
-                   "'" + instance + "' cannot be formed: " + *why);
+                   cat("'", instance, "' cannot be formed: ", *why));
       ok = false;
     }
   }
@@ -1468,16 +1483,15 @@ mlir::Type TypeResolver::instantiate(const std::string &name,
   bool hasValues = std::any_of(g->valueTypes.begin(), g->valueTypes.end(),
                                [](const Node *v) { return v != nullptr; });
   if (args.size() != g->params.size()) {
-    diags_.error(at, "'" + name + "' takes " +
-                         std::to_string(g->params.size()) +
-                         (hasValues ? " argument" : " type argument") +
-                         (g->params.size() == 1 ? "" : "s") + ", given " +
-                         std::to_string(args.size()));
+    diags_.error(at, cat("'", name, "' takes ", g->params.size(),
+                         (hasValues ? " argument" : " type argument"),
+                         (g->params.size() == 1 ? "" : "s"), ", given ",
+                         args.size()));
     return {};
   }
   // A value argument is int{v..v}, and is spelled v: `vec<u8, 4>`.
   ValueArgs values;
-  std::string key = name + "<";
+  std::string key = cat(name, "<");
   for (size_t i = 0; i < args.size(); ++i) {
     const Node *valueType =
         i < g->valueTypes.size() ? g->valueTypes[i] : nullptr;
@@ -1488,8 +1502,8 @@ mlir::Type TypeResolver::instantiate(const std::string &name,
     if (valueType->text == "shape") {
       std::optional<std::string> spelled = spellShape(args[i]);
       if (!spelled) {
-        diags_.error(at, "'" + g->params[i] + "' of '" + name +
-                             "' is a shape: give its extents, as in '[4; 4]'");
+        diags_.error(at, cat("'", g->params[i], "' of '", name,
+                             "' is a shape: give its extents, as in '[4; 4]'"));
         return {};
       }
       key += (i ? ", " : "") + *spelled;
@@ -1503,9 +1517,9 @@ mlir::Type TypeResolver::instantiate(const std::string &name,
     }
     auto single = mlir::dyn_cast<IntType>(args[i]);
     if (!single || single.getLo() != single.getHi()) {
-      diags_.error(at, "'" + g->params[i] + "' of '" + name +
-                           "' is a value: give an integer, not " +
-                           typeName(args[i]));
+      diags_.error(at, cat("'", g->params[i], "' of '", name,
+                           "' is a value: give an integer, not ",
+                           typeName(args[i])));
       return {};
     }
     mlir::Type want = resolve(*valueType);
@@ -1518,8 +1532,9 @@ mlir::Type TypeResolver::instantiate(const std::string &name,
   key += ">";
   if (auto it = instances_.find(key); it != instances_.end()) return it->second;
   if (instantiating_.count(key)) {
-    diags_.error(at, "the generic type '" + name + "' contains itself; "
-                     "recursive types are not supported yet");
+    diags_.error(at, cat("the generic type '", name,
+                         "' contains itself; "
+                         "recursive types are not supported yet"));
     return {};
   }
   instantiating_.insert(key);
@@ -1581,7 +1596,7 @@ void defineType(const Node &item, TypeResolver &types,
                 syntax::Diagnostics &diags) {
   if (types.named(item.text) || types.builtin(item.text) ||
       types.generic(item.text)) {
-    diags.error(item.loc, "the type '" + item.text + "' is already defined");
+    diags.error(item.loc, cat("the type '", item.text, "' is already defined"));
     return;
   }
   // A theory's `let sort s` (ADR 0036): an uninterpreted sort, which the
@@ -1602,7 +1617,7 @@ void defineGenericType(const Node &item, TypeResolver &types,
                        syntax::Diagnostics &diags) {
   if (types.named(item.text) || types.builtin(item.text) ||
       types.generic(item.text)) {
-    diags.error(item.loc, "the type '" + item.text + "' is already defined");
+    diags.error(item.loc, cat("the type '", item.text, "' is already defined"));
     return;
   }
   const Node &value = *item.kids[3]->kids.back();
@@ -1624,9 +1639,9 @@ void defineGenericType(const Node &item, TypeResolver &types,
     }
     mlir::Type t = types.builtin(annot.kids[1]->text);
     if (!t || !mlir::isa<IntType>(t)) {
-      diags.error(annot.loc, "the value parameter '" + g.params[i] +
+      diags.error(annot.loc, cat("the value parameter '", g.params[i],
                                  "' must have an integer type, such as "
-                                 "usize, or be a shape, for now");
+                                 "usize, or be a shape, for now"));
       return;
     }
     g.valueTypes.push_back(annot.kids[1].get());
@@ -1634,7 +1649,8 @@ void defineGenericType(const Node &item, TypeResolver &types,
   std::set<std::string> seen;
   for (const std::string &p : g.params)
     if (!seen.insert(p).second) {
-      diags.error(item.loc, "the type parameter '" + p + "' is declared twice");
+      diags.error(item.loc,
+                  cat("the type parameter '", p, "' is declared twice"));
       return;
     }
   const Node &body = *value.kids[0];
@@ -1642,8 +1658,8 @@ void defineGenericType(const Node &item, TypeResolver &types,
     for (size_t i = 0; i < body.kids.size(); ++i) {
       const Node &c = *body.kids[i];
       if (types.isCtorName(c.text)) {
-        diags.error(c.loc, "the constructor '" + c.text +
-                               "' is already defined by another type");
+        diags.error(c.loc, cat("the constructor '", c.text,
+                               "' is already defined by another type"));
         return;
       }
       const Node *payload = !c.kids.empty() && c.kids[0]->kind != NodeKind::None
@@ -1697,7 +1713,7 @@ std::set<std::string> checkRecursion(const Node &program,
       for (size_t i = 0; i < group.size(); ++i)
         s += (i == 0 ? "'" : i + 1 == group.size() ? "' and '" : "', '") +
              group[i]->item->text;
-      return s + "'";
+      return cat(s, "'");
     };
     bool ok = true;
     // 1. Explicit: every type in the cycle is marked.
@@ -1705,14 +1721,16 @@ std::set<std::string> checkRecursion(const Node &program,
       if (!t->rec) {
         ok = false;
         if (group.size() == 1)
-          diags.error(t->item->loc,
-                      "'" + t->item->text + "' refers to itself; declare it "
-                      "'let rec " + t->item->text + " = ...' (ADR 0047)");
+          diags.error(t->item->loc, cat("'", t->item->text,
+                                        "' refers to itself; declare it "
+                                        "'let rec ",
+                                        t->item->text, " = ...' (ADR 0047)"));
         else
           diags.error(t->item->loc,
-                      list() + " refer to each other; declare '" +
-                          t->item->text + "' with 'let rec' too, as every "
-                          "type in the cycle must be (ADR 0047)");
+                      cat(list(), " refer to each other; declare '",
+                          t->item->text,
+                          "' with 'let rec' too, as every "
+                          "type in the cycle must be (ADR 0047)"));
       }
     // 2. Guarded and regular: every cycle goes through an indirection, so
     // each type has a size, and a generic occurrence applies the type to
@@ -1738,11 +1756,12 @@ std::set<std::string> checkRecursion(const Node &program,
             if (!regular) {
               ok = false;
               std::string own = head;
-              for (const std::string &p : t->params) own += " " + p;
-              diags.error(n.loc, "the recursive occurrence of '" + head +
+              for (const std::string &p : t->params)
+                own += cat(" ", p);
+              diags.error(n.loc, cat("the recursive occurrence of '", head,
                                      "' must apply it to its own parameters "
-                                     "in order, as '" + own +
-                                     "' (regular recursion, ADR 0047)");
+                                     "in order, as '",
+                                     own, "' (regular recursion, ADR 0047)"));
             }
             for (size_t i = 1; i < n.kids.size(); ++i) walk(*n.kids[i], guarded);
             return;
@@ -1755,11 +1774,12 @@ std::set<std::string> checkRecursion(const Node &program,
           if (!t->params.empty()) {
             ok = false;
             std::string own = n.text;
-            for (const std::string &p : t->params) own += " " + p;
-            diags.error(n.loc, "the recursive occurrence of '" + n.text +
+            for (const std::string &p : t->params)
+              own += cat(" ", p);
+            diags.error(n.loc, cat("the recursive occurrence of '", n.text,
                                    "' must apply it to its own parameters "
-                                   "in order, as '" + own +
-                                   "' (regular recursion, ADR 0047)");
+                                   "in order, as '",
+                                   own, "' (regular recursion, ADR 0047)"));
           } else if (!guarded) {
             direct.push_back({t->item->text, n.text, n.loc});
           }
@@ -1787,17 +1807,19 @@ std::set<std::string> checkRecursion(const Node &program,
       if (reaches(d.to, d.from)) {
         ok = false;
         if (d.from == d.to)
-          diags.error(d.at, "'" + d.from + "' holds '" + d.to +
+          diags.error(d.at, cat("'", d.from, "' holds '", d.to,
                                 "' directly here, so it would have no size; "
                                 "a recursive occurrence must be inside an "
-                                "indirection, such as 'box " + d.to +
-                                "' or 'vec " + d.to + "' (ADR 0047)");
+                                "indirection, such as 'box ",
+                                d.to, "' or 'vec ", d.to, "' (ADR 0047)"));
         else
-          diags.error(d.at, "'" + d.from + "' holds '" + d.to +
-                                "' directly here, and '" + d.to + "' holds '" +
-                                d.from + "' the same way, so neither would "
-                                "have a size; put one inside an indirection, "
-                                "such as 'box " + d.to + "' (ADR 0047)");
+          diags.error(d.at,
+                      cat("'", d.from, "' holds '", d.to,
+                          "' directly here, and '", d.to, "' holds '", d.from,
+                          "' the same way, so neither would "
+                          "have a size; put one inside an indirection, "
+                          "such as 'box ",
+                          d.to, "' (ADR 0047)"));
       }
     // 3. Inhabited: some value can be built without already having one.
     // A least fixed point over the group; outside types are inhabited.
@@ -1843,11 +1865,13 @@ std::set<std::string> checkRecursion(const Node &program,
         ok = false;
         // A lifted payload record's variant says it.
         if (t->item->flags.find("payload") != std::string::npos) continue;
-        diags.error(t->item->loc,
-                    "'" + t->item->text + "' has no values: each of its "
-                    "constructors needs a value of a recursive type to build "
-                    "one, and a box is never empty; add a constructor without "
-                    "one, or hold it in 'option' or 'vec' (ADR 0047)");
+        diags.error(
+            t->item->loc,
+            cat("'", t->item->text,
+                "' has no values: each of its "
+                "constructors needs a value of a recursive type to build "
+                "one, and a box is never empty; add a constructor without "
+                "one, or hold it in 'option' or 'vec' (ADR 0047)"));
       }
     if (ok)
       for (const std::string &n : names) out.insert(n);
@@ -1894,7 +1918,7 @@ void defineTypes(const Node &program, TypeResolver &types,
       if (types.named(item->text) || types.builtin(item->text) ||
           types.generic(item->text)) {
         diags.error(item->loc,
-                    "the type '" + item->text + "' is already defined");
+                    cat("the type '", item->text, "' is already defined"));
         continue;
       }
       types.define(item->text, RecType::get(types.context(), item->text));
@@ -2036,7 +2060,7 @@ mlir::Type TypeResolver::borrowedReference(mlir::Type ref, const Node *arrow) {
   // share one borrowed type.
   if (name.empty()) {
     for (mlir::Type in : ft.getInputs())
-      name += typeName(in) + " -> ";
+      name += cat(typeName(in), " -> ");
     name += ft.getNumResults() ? typeName(ft.getResult(0)) : "unit";
   }
   llvm::SmallVector<mlir::Type> inputs{usize()};
@@ -2046,7 +2070,8 @@ mlir::Type TypeResolver::borrowedReference(mlir::Type ref, const Node *arrow) {
   llvm::SmallVector<mlir::StringAttr> names{mlir::StringAttr::get(ctx, "code"),
                                             mlir::StringAttr::get(ctx, "env")};
   llvm::SmallVector<mlir::Type> fieldTypes{code, usize()};
-  mlir::Type t = RecordType::get(ctx, "borrowed#" + name, names, fieldTypes);
+  mlir::Type t =
+      RecordType::get(ctx, cat("borrowed#", name), names, fieldTypes);
   borrowedArrows_.emplace(t.getAsOpaquePointer(), arrow);
   return t;
 }
@@ -2088,8 +2113,8 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       continue;
     }
     if (p->kids.empty() || p->kids[0]->kind == NodeKind::None) {
-      diags.error(p->loc, "parameter '" + p->text +
-                              "' needs a type annotation for now");
+      diags.error(p->loc, cat("parameter '", p->text,
+                              "' needs a type annotation for now"));
       ok = false;
       continue;
     }
@@ -2099,18 +2124,20 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     param.spec = p->flags == "spec";
     param.keeps = llvm::StringRef(p->flags).starts_with("keeps");
     if (param.keeps && !sema::hasModifier(annot.kids[0]->text, "inout")) {
-      diags.error(p->loc, "'@keeps' is for an 'inout' parameter, whose "
-                          "loans it promises survive the call; '" +
-                              p->text + "' is not 'inout' (ADR 0103)");
+      diags.error(p->loc, cat("'@keeps' is for an 'inout' parameter, whose "
+                              "loans it promises survive the call; '",
+                              p->text, "' is not 'inout' (ADR 0103)"));
       ok = false;
     }
     // `(w : borrowed(r) [u8])` says a read-only parameter's slices are in
     // the region `r`, as a field's `borrowed(r)` does (#1469).
     if (const Node *l = findLender(annot); l && l->flags == "region") {
       if (findLentAnnot(annot) != &annot) {
-        diags.error(l->loc, "'borrowed(" + l->text + ")' on a parameter says "
-                            "what the new value of an 'inout' or 'out' "
-                            "parameter borrows; this one is just 'borrowed'");
+        diags.error(l->loc,
+                    cat("'borrowed(", l->text,
+                        ")' on a parameter says "
+                        "what the new value of an 'inout' or 'out' "
+                        "parameter borrows; this one is just 'borrowed'"));
         ok = false;
         continue;
       }
@@ -2118,9 +2145,11 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       const std::string &mods = annot.kids[0]->text;
       if (findLentAnnot(annot) != &annot ||
           !(hasModifier(mods, "inout") || hasModifier(mods, "out"))) {
-        diags.error(l->loc, "'borrowed(" + l->text + ")' on a parameter says "
-                            "what the new value of an 'inout' or 'out' "
-                            "parameter borrows; this one is just 'borrowed'");
+        diags.error(l->loc,
+                    cat("'borrowed(", l->text,
+                        ")' on a parameter says "
+                        "what the new value of an 'inout' or 'out' "
+                        "parameter borrows; this one is just 'borrowed'"));
         ok = false;
         continue;
       }
@@ -2151,13 +2180,13 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
     auto p = std::find_if(sig.params.begin(), sig.params.end(),
                           [&](const Param &r) { return r.name == q.lender; });
     if (p == sig.params.end() || p->name == q.name) {
-      diags.error(q.loc, "'borrowed(" + q.lender + ")' on '" + q.name +
-                             "': '" + item.text + "' has no other parameter '" +
-                             q.lender + "'");
+      diags.error(q.loc,
+                  cat("'borrowed(", q.lender, ")' on '", q.name, "': '",
+                      item.text, "' has no other parameter '", q.lender, "'"));
       ok = false;
     } else if (hasModifier(p->modifiers, "moved")) {
-      diags.error(q.loc, "'" + q.lender + "' is moved into '" + item.text +
-                             "', so '" + q.name + "' cannot borrow from it");
+      diags.error(q.loc, cat("'", q.lender, "' is moved into '", item.text,
+                             "', so '", q.name, "' cannot borrow from it"));
       ok = false;
     }
   }
@@ -2224,14 +2253,16 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       auto p = std::find_if(sig.params.begin(), sig.params.end(),
                             [&](const Param &q) { return q.name == l->text; });
       if (p == sig.params.end()) {
-        diags.error(l->loc, "'borrowed(" + l->text + ")': the result is "
-                            "borrowed from a parameter, and '" + item.text +
-                            "' has no parameter '" + l->text + "'");
+        diags.error(l->loc,
+                    cat("'borrowed(", l->text,
+                        ")': the result is "
+                        "borrowed from a parameter, and '",
+                        item.text, "' has no parameter '", l->text, "'"));
         ok = false;
       } else if (hasModifier(p->modifiers, "moved")) {
-        diags.error(l->loc, "'" + l->text + "' is moved into '" + item.text +
-                            "', so it ends there and the result cannot "
-                            "borrow from it; take it 'borrowed'");
+        diags.error(l->loc, cat("'", l->text, "' is moved into '", item.text,
+                                "', so it ends there and the result cannot "
+                                "borrow from it; take it 'borrowed'"));
         ok = false;
       } else {
         sig.resultLender = l->text;
@@ -2274,8 +2305,9 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
         adapter.empty())
       continue;
     if (item->kind != NodeKind::LetItem) {
-      diags.error(item->loc, std::string("'") + syntax::nodeKindName(item->kind) +
-                                 "' items are not supported yet");
+      diags.error(item->loc,
+                  cat(std::string("'"), syntax::nodeKindName(item->kind),
+                      "' items are not supported yet"));
       continue;
     }
     // Concepts are checked by IRGen, at each use (ADR 0034).
@@ -2328,7 +2360,7 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
       }
       if (!mods.empty() && mods != "fixed") {
         diags.error(ret.kids[0]->loc,
-                    "an @embed binding cannot have modifier '" + mods + "'");
+                    cat("an @embed binding cannot have modifier '", mods, "'"));
         continue;
       }
     }
@@ -2337,15 +2369,15 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
       continue;
     }
     FuncSig sig;
-    sig.name = adapter.empty() ? item->text : adapter + "." + item->text;
+    sig.name = adapter.empty() ? item->text : cat(adapter, ".", item->text);
     sig.item = item;
     sig.adapter = adapter;
     for (const syntax::NodePtr &p : item->kids[0]->kids)
       if (isTypeParam(*p)) {
         if (std::find(sig.typeParams.begin(), sig.typeParams.end(), p->text) !=
             sig.typeParams.end())
-          diags.error(p->loc, "the type parameter '" + p->text +
-                                  "' is declared twice");
+          diags.error(p->loc, cat("the type parameter '", p->text,
+                                  "' is declared twice"));
         sig.typeParams.push_back(p->text);
       }
     for (const syntax::NodePtr &p : item->kids[0]->kids)
@@ -2360,20 +2392,23 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
       auto elem =
           slice ? mlir::dyn_cast<IntType>(slice.getElementType()) : IntType();
       if (!slice || !elem || elem.getLo() != 0 || elem.getHi() != 255) {
-        diags.error(item->kids[1]->loc,
-                    "an @embed binding must have type '[u8]', found " +
-                        (sig.result ? typeName(sig.result) : std::string("?")));
+        diags.error(
+            item->kids[1]->loc,
+            cat("an @embed binding must have type '[u8]', found ",
+                (sig.result ? typeName(sig.result) : std::string("?"))));
         ok = false;
       }
     }
     if (isCoreBuiltin(sig.name)) {
-      diags.error(item->loc, "'" + sig.name + "' is a core builtin; Pia does "
-                             "not allow shadowing (ADR 0022), so rename it "
-                             "to " + sig.name + "'");
+      diags.error(item->loc, cat("'", sig.name,
+                                 "' is a core builtin; Pia does "
+                                 "not allow shadowing (ADR 0022), so rename it "
+                                 "to ",
+                                 sig.name, "'"));
       continue;
     }
     if (types.named(sig.name) || types.generic(sig.name)) {
-      diags.error(item->loc, "'" + sig.name + "' is already defined");
+      diags.error(item->loc, cat("'", sig.name, "' is already defined"));
       continue;
     }
     if (ok) all.push_back(std::move(sig));
@@ -2413,14 +2448,14 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
                  !other.isGeneric() && other.result == sig.result;
         }
         if (twin) {
-          error(item.loc, "'" + name +
+          error(item.loc, cat("'", name,
                               "' is already defined; values "
                               "with no parameters are told apart only "
-                              "by their types");
+                              "by their types"));
           drop[group[k]] = true;
           continue;
         }
-        sig.name = name + ":" + typeName(sig.result);
+        sig.name = cat(name, ":", typeName(sig.result));
         continue;
       }
       // A higher-order overload is chosen by which arguments are functions
@@ -2428,17 +2463,18 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
       // of an imported module all sit at its import, so a second one on a
       // line is numbered too, `find#line3#2`.
       if (sig.isHigherOrder()) {
-        std::string base = name + "#line" + std::to_string(item.loc.line);
+        std::string base = cat(name, "#line", item.loc.line);
         sig.name = base;
         for (unsigned n = 2; !hofNames.insert(sig.name).second; ++n)
-          sig.name = base + "#" + std::to_string(n);
+          sig.name = cat(base, "#", n);
         continue;
       }
       // Generic overloads are told apart by their parameter patterns and
       // constraints (ADR 0034); the first keeps the name, the others are
       // numbered, `sort#2`, and their instances are named after that.
       if (sig.isGeneric()) {
-        if (++generics > 1) sig.name = name + "#" + std::to_string(generics);
+        if (++generics > 1)
+          sig.name = cat(name, "#", generics);
         continue;
       }
       // Overloads with the same parameter types are told apart by their
@@ -2461,19 +2497,21 @@ std::map<std::string, FuncSig> collectSignatures(const Node &program,
           return false;
         };
         if (same && !hasRequires(item) && !hasRequires(*other.item)) {
-          error(item.loc, "'" + name + "' is already defined with these "
-                                "parameter types, and neither has a "
-                                "precondition to tell them apart");
+          error(item.loc, cat("'", name,
+                              "' is already defined with these "
+                              "parameter types, and neither has a "
+                              "precondition to tell them apart"));
           drop[group[k]] = true;
           break;
         }
       }
       if (drop[group[k]]) continue;
-      std::string symbol = name + "(";
+      std::string symbol = cat(name, "(");
       for (size_t i = 0; i < sig.params.size(); ++i)
         symbol += (i ? ", " : "") + typeName(sig.params[i].type);
-      sig.name = symbol + ")";
-      if (twins) sig.name += "#" + std::to_string(twins + 1);
+      sig.name = cat(symbol, ")");
+      if (twins)
+        sig.name += cat("#", twins + 1);
     }
     for (size_t k : group) all[k].overloaded = true;
   }
