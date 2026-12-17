@@ -187,9 +187,10 @@ struct Certificate {
   std::optional<InitDeps> init; // none when the module has no init
   // Format 7 (ADR 0115, amendment 1): an object compiled before its SMT
   // goals were solved records the SHA-256 of the signed manifest that lists
-  // them, `manifest pending <hash>`. `piac --check-proofs` finds a signed
-  // proof of every goal in it and only then rewrites the line in place as
-  // `manifest checked <hash>` (the two words are the same length, so the
+  // them, `manifest pending <hash>`, the SHA-256 of its text without the seal
+  // (a hedged seal differs from run to run, #1525). `piac --check-proofs` finds
+  // a signed proof of every goal in it and only then rewrites the line in place
+  // as `manifest checked <hash>` (the two words are the same length, so the
   // object keeps its size). The link check refuses a pending object.
   std::string manifest;
   bool manifestChecked = false;
