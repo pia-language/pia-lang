@@ -117,7 +117,13 @@
 //                                   the module's manifest, sealed with
 //                                   --signer=ID's key from PIA_BUILDER_KEY;
 //                                   --as-obj lists the goals --emit=obj
-//                                   would, for a build that compiles it
+//                                   would, for a build that compiles it;
+//                                   with --obj=F it also compiles F now,
+//                                   its goals assumed: `manifest pending`
+//   piac --check-proofs F --goals=D --proofs=V -o OUT
+//                                   F, marked `manifest checked`, if every
+//                                   goal its manifest lists has a signed
+//                                   proof (ADR 0115, amendment 1)
 //   piac --solve -o DIR GOALS...    decide goal files as pia-solve does,
 //                                   writing a .verdict for each to DIR
 //   piac --solve --show GOALS...    print each goal file's text, unpacked
@@ -204,6 +210,7 @@
 #include "pia-solve/Signature.h"
 #include "security/builders/Builders.h"
 #include "sema/State.h"
+#include "sign/Sign.h"
 #include "verify/GoalFile.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
@@ -211,6 +218,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/SourceMgr.h"
@@ -247,11 +255,14 @@ int usage() {
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
-         "       piac --emit=goals [--signer=<key id>] [--as-obj] "
+         "       piac --emit=goals [--signer=<key id>] [--as-obj "
+         "[--obj=<out.o>]] "
          "[--goals=<dir>] "
          "-o <dir> "
          "<file.pia>, "
          "with --verify's options\n"
+         "       piac --check-proofs <object> --goals=<dir> --proofs=<dir> "
+         "[--report-from=<file> --report=<file>] -o <out.o>\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
          "<file.goal | dir>...\n"
@@ -1171,6 +1182,7 @@ std::vector<std::string>
 proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
              const pia::verify::Stats &stats, bool lean) {
   bool intervals = false, presburger = false, smt = false, generic = false;
+  bool signedGoals = false;
   std::set<std::string> theories;
   for (const pia::verify::Outcome &o : outcomes) {
     if (o.status != pia::verify::Status::Proved)
@@ -1178,6 +1190,11 @@ proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
     intervals |= o.method == "intervals";
     presburger |= o.method == "presburger";
     smt |= o.method == "smt";
+    // Compiled before it was solved (#1522): any engine pia-solve runs may
+    // prove it, so the certificate names them all, and an advisory against
+    // any of them revokes the object.
+    if (llvm::StringRef(o.method).starts_with(pia::verify::kSignedMethod))
+      presburger = smt = signedGoals = true;
     generic |= o.method == "generic";
     lean |= o.method == "lean";
     // A theory's axiom is named `Theory.axiom`, so its theory is what
@@ -1199,9 +1216,9 @@ proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
     engines.push_back("intervals");
   if (presburger)
     engines.push_back("presburger");
-  if (smt && stats.solved > 0)
+  if (smt && (stats.solved > 0 || signedGoals))
     engines.push_back("z3");
-  if (stats.intBlasted > 0)
+  if (stats.intBlasted > 0 || signedGoals)
     engines.push_back("int-blast");
   if (stats.cached > 0)
     engines.push_back("proof-cache");
@@ -1368,6 +1385,10 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
     // 0098, section 5), so whoever links the object can see it.
     cert->optimiseFrom = options.trustedFacts ? "trusted" : "proved";
     cert->trustedFacts = std::move(usedTrusted);
+    // Compiled before its goals were solved: pending until --check-proofs
+    // finds a signed proof of each (ADR 0115, amendment 1).
+    if (verifyOptions.assumeEncoded)
+      cert->manifest = stats.manifestHash;
     // Each obligation accepted unproved, which flags the module (#1150).
     // The line and column only, as for a trusted fact.
     for (const pia::verify::Outcome *o :
@@ -1598,6 +1619,147 @@ std::string selfHash(const char *argv0) {
   if (!buf)
     return "";
   return pia::verify::solve::sha256((*buf)->getBuffer());
+}
+
+// `piac --check-proofs <object> --goals=<dir> --proofs=<dir> -o <file>`
+// (ADR 0115, amendment 1): the object `--emit=goals --as-obj --obj=` wrote,
+// copied to `output` with its certificate's `manifest pending` line made
+// `manifest checked`, if the manifest that line names is in `manifestsDir`
+// and every goal it lists has a signed proof in `proofsDir`
+// (solve::checkProofs). No front end runs and no solver: it takes seconds.
+// 1 when a goal has no proof, 2 when the files cannot be used.
+int checkProofsMain(const char *argv0, const std::string &object,
+                    const std::string &manifestsDir,
+                    const std::string &proofsDir, const std::string &output,
+                    const std::string &reportIn, const std::string &reportOut) {
+  namespace solve = pia::verify::solve;
+  pia::cert::Read read = pia::cert::readObject(object);
+  if (!read.cert) {
+    std::cerr << "piac: " << object << ": "
+              << (read.error.empty() ? "has no Pia certificate" : read.error)
+              << "\n";
+    return 2;
+  }
+  const pia::cert::Certificate &cert = *read.cert;
+  if (cert.manifest.empty() || cert.manifestChecked) {
+    std::cerr << "piac: " << object << ": "
+              << (cert.manifest.empty()
+                      ? "was not compiled before its goals were solved"
+                      : "was checked already")
+              << "\n";
+    return 2;
+  }
+  // The manifest is found by its bytes' hash, which the object records.
+  std::optional<std::string> manifest;
+  std::error_code ec;
+  for (llvm::sys::fs::directory_iterator it(manifestsDir, ec), end;
+       !ec && it != end; it.increment(ec)) {
+    if (llvm::sys::path::extension(it->path()) != ".manifest")
+      continue;
+    auto buf = llvm::MemoryBuffer::getFile(it->path(), /*IsText=*/false,
+                                           /*RequiresNullTerminator=*/false);
+    if (!buf)
+      continue;
+    // Named by its text, whichever seal it carries (#1525).
+    llvm::StringRef bytes = (*buf)->getBuffer();
+    std::optional<std::string_view> text = pia::sign::unseal(
+        solve::kManifestKind, std::string_view(bytes.data(), bytes.size()),
+        pia::builders::trusted());
+    if (text && solve::sha256(llvm::StringRef(text->data(), text->size())) ==
+                    cert.manifest) {
+      manifest = bytes.str();
+      break;
+    }
+  }
+  if (!manifest) {
+    std::cerr << "piac: " << object << ": its manifest " << cert.manifest
+              << " is not in " << manifestsDir << "\n";
+    return 2;
+  }
+  solve::ProofCheck check =
+      solve::checkProofs(*manifest, proofsDir, selfHash(argv0),
+                         pia::solver::signature(), pia::builders::trusted());
+  if (!check.error.empty()) {
+    std::cerr << "piac: " << object << ": " << check.error << "\n";
+    return 2;
+  }
+  if (!check.unproved.empty()) {
+    // A key is `fn \t goal \t width \t kind \t where \t claim`.
+    for (const std::string &key : check.unproved) {
+      llvm::SmallVector<llvm::StringRef, 6> parts;
+      llvm::StringRef(key).split(parts, '\t', 5);
+      if (parts.size() == 6)
+        std::cerr << parts[4].str() << ": unproved: " << parts[5].str()
+                  << " in '" << parts[0].str() << "'\n";
+      else
+        std::cerr << "unproved: " << key << "\n";
+    }
+    std::cerr << "piac: error: " << object << ": " << check.unproved.size()
+              << " of " << check.goals
+              << " goals have no signed proof, so the object is not "
+                 "checked; prove them with piac --verify\n";
+    return 1;
+  }
+  auto buf = llvm::MemoryBuffer::getFile(object, /*IsText=*/false,
+                                         /*RequiresNullTerminator=*/false);
+  if (!buf) {
+    std::cerr << "piac: " << object << ": cannot be read\n";
+    return 2;
+  }
+  std::string bytes = (*buf)->getBuffer().str();
+  std::string pending = pia::cert::manifestLine(cert.manifest, false);
+  size_t at = bytes.find(pending);
+  if (at == std::string::npos ||
+      bytes.find(pending, at + 1) != std::string::npos) {
+    std::cerr << "piac: " << object
+              << ": the certificate's manifest line is not found once\n";
+    return 2;
+  }
+  bytes.replace(at, pending.size(),
+                pia::cert::manifestLine(cert.manifest, true));
+  llvm::raw_fd_ostream out(output, ec, llvm::sys::fs::OF_None);
+  if (ec) {
+    std::cerr << "piac: " << output << ": " << ec.message() << "\n";
+    return 2;
+  }
+  out << bytes;
+  out.close();
+  if (out.has_error()) {
+    std::cerr << "piac: " << output << ": cannot be written\n";
+    return 2;
+  }
+  if (reportIn.empty())
+    return 0;
+  // The goal report the encode step wrote names each goal it assumed by
+  // its goal file; each gets the engine its verdict names (#1522).
+  auto in = llvm::MemoryBuffer::getFile(reportIn, /*IsText=*/true);
+  if (!in) {
+    std::cerr << "piac: " << reportIn << ": cannot be read\n";
+    return 2;
+  }
+  std::string text;
+  llvm::raw_string_ostream report(text);
+  llvm::StringRef rest = (*in)->getBuffer();
+  const llvm::StringRef mark = pia::verify::kSignedMethod;
+  for (size_t at; (at = rest.find(mark)) != llvm::StringRef::npos;) {
+    llvm::StringRef hash = rest.substr(at + mark.size(), 64);
+    auto m = check.methods.find(hash.str());
+    if (m == check.methods.end()) {
+      std::cerr << "piac: " << reportIn << ": goal " << hash.str()
+                << " has no signed proof\n";
+      return 2;
+    }
+    report << rest.take_front(at) << m->second;
+    rest = rest.drop_front(at + mark.size() + hash.size());
+  }
+  report << rest;
+  llvm::raw_fd_ostream ros(reportOut, ec, llvm::sys::fs::OF_Text);
+  if (ec) {
+    std::cerr << "piac: " << reportOut << ": " << ec.message() << "\n";
+    return 2;
+  }
+  ros << text;
+  return 0;
 }
 
 int migrateMain(int argc, char **argv) {
@@ -1886,6 +2048,14 @@ int main(int argc, char **argv) {
   // with the same flags would, so the build that compiles the module can
   // read the manifest (ADR 0115).
   bool asObject = false;
+  // `--emit=goals --as-obj --obj=<file>`: also compile the object, before
+  // the goals are solved (ADR 0115, amendment 1).
+  std::string objPath;
+  // `--check-proofs <object> --goals=<dir> --proofs=<dir> -o <file>`.
+  bool checkProofs = false;
+  // `--check-proofs --report-from=<file> --report=<file>`: the encode
+  // step's goal report, with each assumed goal's engine filled in.
+  std::string reportFrom;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -2014,6 +2184,9 @@ int main(int argc, char **argv) {
       {"--goals=", text(manifestsDir)},
       {"--signer=", text(signer)},
       {"--as-obj", act([&] { asObject = true; })},
+      {"--obj=", text(objPath)},
+      {"--check-proofs", act([&] { checkProofs = true; })},
+      {"--report-from=", text(reportFrom)},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -2130,6 +2303,14 @@ int main(int argc, char **argv) {
     }
     file = arg;
   }
+  if (checkProofs) {
+    if (file.empty() || output.empty() || manifestsDir.empty() ||
+        proofsDir.empty() || !mode.empty() ||
+        reportFrom.empty() != reportPath.empty())
+      return usage();
+    return checkProofsMain(argv[0], file, manifestsDir, proofsDir, output,
+                           reportFrom, reportPath);
+  }
   // From here every return writes the --stats file, failed runs included:
   // a run that ran out of memory or steps is when the numbers matter.
   pia::piac::stats::Writer statsWriter;
@@ -2151,6 +2332,15 @@ int main(int argc, char **argv) {
   }
   if (asObject && goalsDir.empty())
     return usage();
+  // The object is compiled as --emit=obj would, with each goal written to
+  // its file instead of solved.
+  if (!objPath.empty()) {
+    if (!asObject || !verifyOnly.empty())
+      return usage();
+    mode = "--emit=obj";
+    output = objPath;
+    verify = false;
+  }
   if (verify && mode.empty()) mode = "--verify";
   if (verify && mode != "--verify" && mode != "--emit=mlir") return usage();
   if (mode.empty() || file.empty()) return usage();
@@ -2619,6 +2809,7 @@ int main(int argc, char **argv) {
         options.manifestKey = manifestKey ? &*manifestKey : nullptr;
       }
       options.manifestsDir = manifestsDir;
+      options.assumeEncoded = !goalsDir.empty() && codegen;
       // A manifest names the piac that wrote it, and is read only by that
       // piac (ADR 0115, decision 8, C1).
       if (!goalsDir.empty() || !manifestsDir.empty())

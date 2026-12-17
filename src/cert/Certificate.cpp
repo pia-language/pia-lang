@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Object/ObjectFile.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/SHA256.h"
@@ -168,6 +169,13 @@ std::string interfaceHash(std::string_view text) {
   return llvm::toHex(digest, /*LowerCase=*/true);
 }
 
+std::string manifestLine(std::string_view manifest, bool checked) {
+  // A Twine joins the pieces lazily and fills one buffer in str().
+  return (llvm::Twine("manifest ") + (checked ? "checked " : "pending ") +
+          llvm::StringRef(manifest) + "\n")
+      .str();
+}
+
 std::string encode(const Certificate &c) {
   std::string body = "module";
   if (!c.module.empty())
@@ -218,6 +226,8 @@ std::string encode(const Certificate &c) {
     body +=
         "init after " + (list.empty() ? "-" : list) + " error " + type + "\n";
   }
+  if (!c.manifest.empty())
+    body += manifestLine(c.manifest, c.manifestChecked);
   // One line each, so a newline in a claim would end it early.
   for (const Unproved &u : c.unproved) {
     std::string claim = u.claim;
@@ -308,6 +318,11 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
           c.init->after.push_back(m.str());
       if (type != "-")
         c.init->error = type;
+    } else if (kind == "manifest" && format >= 7 &&
+               (name == "pending" || name == "checked") && hash.size() == 64 &&
+               c.manifest.empty()) {
+      c.manifest = hash;
+      c.manifestChecked = name == "checked";
     } else if (kind == "proved" && name == "lean" && format >= 3 &&
                readLean(words, hash, c)) {
       continue;
@@ -388,6 +403,14 @@ checkLink(const std::vector<std::pair<std::string, Certificate>> &objects) {
                          ", but '" + first->first + "' for " +
                          first->second.target);
   }
+  // An object compiled before its goals were solved is linked only once
+  // a signed proof of each was found (ADR 0115, amendment 1).
+  for (const auto &[path, cert] : objects)
+    if (!cert.manifest.empty() && !cert.manifestChecked)
+      problems.push_back("'" + path +
+                         "' was compiled before its goals were proved, and "
+                         "no proof of them was checked: run piac "
+                         "--check-proofs on it");
   // Each interface, by name, the hash provided and the object providing it.
   std::map<std::string, std::pair<std::string, std::string>> provided;
   for (const auto &[path, cert] : objects)

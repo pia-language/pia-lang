@@ -121,7 +121,10 @@ let dot (xs : [f32]) (ys : [f32]) : f32
   s
 
 (* A float function is a value: two calls on the same argument agree.
-// CHECK: floats.pia:[[@LINE+5]]:{{[0-9]+}}: proved: the postcondition holds [smt]
+   The verifier names each call by a constant it defines as the call, and
+   the Presburger stage reads the constant as the call, so the four calls
+   here are one term and the goal never reaches Z3.
+// CHECK: floats.pia:[[@LINE+5]]:{{[0-9]+}}: proved: the postcondition holds [presburger]
 *)
 let half (x : f64) : f64 = x * 0.5
 

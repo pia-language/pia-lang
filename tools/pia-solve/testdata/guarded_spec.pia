@@ -1,0 +1,10 @@
+(* A spec function's goal that holds only under its guard: `a - d` cannot
+   wrap because `d <= a` comes first. piac --verify asks it without the
+   guard first and again with it (#973); --emit=goals, which solves
+   nothing, must encode it with the guard (ADR 0115, amendment 1). *)
+let spec fits (a : usize) (d : usize) : bool = d <= a && a - d <= a
+
+let keep (a : usize) (d : usize) : usize
+  requires fits a d
+  ensures result <= a =
+  a - d

@@ -123,18 +123,27 @@ def _dep_interfaces(ctx, imported):
     every = depset(transitive = [dep[PiaInfo].all_interfaces for dep in ctx.attr.deps])
     return [d for d in every.to_list() if d.path not in direct]
 
-def _signed_proofs(ctx, piac, common, inputs, src):
-    """With //tools/piac:builder_key set, the actions that prove the module
-    before PiaCompile does (ADR 0115, decision 8): PiaEncode writes its goal
-    files and its manifest, signed, and PiaSolve decides the goal files and
-    signs the verdicts. PiaSolve's key is the goal files and pia-solve, so a
-    compiler change that leaves the goals byte-identical finds its verdicts
-    in the cache. Returns PiaCompile's extra arguments and inputs."""
+def _signed_proofs(ctx, piac, common, inputs, src, obj, bc, goals):
+    """With //tools/piac:builder_key set, the actions that prove and compile
+    the module (ADR 0115, decision 8 and amendment 1), in place of
+    PiaCompile. PiaEncode runs the front end once: it writes the goal files,
+    the signed manifest, and the object, bitcode and goal report compiled
+    as if every goal held. PiaSolve decides the goal files and signs the
+    verdicts; its key is the goal files and pia-solve, so a compiler change
+    that leaves the goals byte-identical finds its verdicts in the cache.
+    PiaCheck (`piac --check-proofs`, seconds, no front end, no solver)
+    gives the object only if every goal the manifest lists has a signed
+    proof, and the bitcode and report are released only after it. Returns
+    False when there is no builder key, and PiaCompile runs instead."""
     key = ctx.attr._builder_key[BuildSettingInfo].value
     if not key:
-        return struct(args = [], inputs = [])
-    goal_files = ctx.actions.declare_directory(ctx.label.name + ".goal_files")
-    manifests = ctx.actions.declare_directory(ctx.label.name + ".manifests")
+        return False
+    name = ctx.label.name
+    goal_files = ctx.actions.declare_directory(name + ".goal_files")
+    manifests = ctx.actions.declare_directory(name + ".manifests")
+    encoded_obj = ctx.actions.declare_file(name + ".encoded.o")
+    encoded_bc = ctx.actions.declare_file(name + ".encoded.bc")
+    encoded_goals = ctx.actions.declare_file(name + ".encoded.goals")
     ctx.actions.run(
         executable = piac,
         arguments = [
@@ -142,16 +151,19 @@ def _signed_proofs(ctx, piac, common, inputs, src):
             "--as-obj",
             "--signer=" + key,
             "--goals=" + manifests.path,
+            "--obj=" + encoded_obj.path,
+            "--bitcode=" + encoded_bc.path,
+            "--report=" + encoded_goals.path,
             "-o",
             goal_files.path,
         ] + common + [src.path],
         inputs = inputs,
-        outputs = [goal_files, manifests],
+        outputs = [goal_files, manifests, encoded_obj, encoded_bc, encoded_goals],
         mnemonic = "PiaEncode",
         resource_set = _piac_resources,
-        progress_message = "Encoding the goals of %s" % src.short_path,
+        progress_message = "Encoding and compiling %s" % src.short_path,
     )
-    verdicts = ctx.actions.declare_directory(ctx.label.name + ".verdicts")
+    verdicts = ctx.actions.declare_directory(name + ".verdicts")
     ctx.actions.run(
         executable = ctx.executable._pia_solve,
         arguments = [
@@ -168,10 +180,35 @@ def _signed_proofs(ctx, piac, common, inputs, src):
         resource_set = _piac_resources,
         progress_message = "Solving the goals of %s" % src.short_path,
     )
-    return struct(
-        args = ["--goals=" + manifests.path, "--proofs=" + verdicts.path],
-        inputs = [manifests, verdicts],
+    ctx.actions.run(
+        executable = piac,
+        arguments = [
+            "--check-proofs",
+            encoded_obj.path,
+            "--goals=" + manifests.path,
+            "--proofs=" + verdicts.path,
+            "--report-from=" + encoded_goals.path,
+            "--report=" + goals.path,
+            "-o",
+            obj.path,
+        ],
+        inputs = [encoded_obj, encoded_goals, manifests, verdicts],
+        outputs = [obj, goals],
+        mnemonic = "PiaCheck",
+        progress_message = "Checking the proofs of %s" % src.short_path,
     )
+    # PiaCheck writes the report with each goal's engine from its verdict
+    # (#1522). The checked object is an input, so the bitcode comes out
+    # only if it did.
+    ctx.actions.run_shell(
+        command = "cp \"$1\" \"$2\"",
+        arguments = [encoded_bc.path, bc.path],
+        inputs = [encoded_bc, obj],
+        outputs = [bc],
+        mnemonic = "PiaChecked",
+        progress_message = "Releasing the checked bitcode of %s" % src.short_path,
+    )
+    return True
 
 def _pia_library_impl(ctx):
     src = ctx.file.src
@@ -237,18 +274,17 @@ def _pia_library_impl(ctx):
         "--jobs=%d" % PIAC_JOBS,
     ]
     inputs = [src] + imported + deeper + embed_files + ctx.files.lean_receipts
-    proofs = _signed_proofs(ctx, piac, common, inputs, src)
-    args = ["--emit=obj", "-o", obj.path, "--bitcode=" + bc.path, "--report=" + goals.path]
-    args += common + proofs.args + [src.path]
-    ctx.actions.run(
-        executable = piac,
-        arguments = args,
-        inputs = inputs + proofs.inputs,
-        outputs = [obj, bc, goals],
-        mnemonic = "PiaCompile",
-        resource_set = _piac_resources,
-        progress_message = "Proving and compiling %s" % src.short_path,
-    )
+    if not _signed_proofs(ctx, piac, common, inputs, src, obj, bc, goals):
+        args = ["--emit=obj", "-o", obj.path, "--bitcode=" + bc.path, "--report=" + goals.path]
+        ctx.actions.run(
+            executable = piac,
+            arguments = args + common + [src.path],
+            inputs = inputs,
+            outputs = [obj, bc, goals],
+            mnemonic = "PiaCompile",
+            resource_set = _piac_resources,
+            progress_message = "Proving and compiling %s" % src.short_path,
+        )
     objects = depset([obj], transitive = [dep[PiaInfo].objects for dep in ctx.attr.deps])
     bitcode = depset([bc], transitive = [dep[PiaInfo].bitcode for dep in ctx.attr.deps])
 

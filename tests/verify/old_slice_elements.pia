@@ -1,0 +1,27 @@
+(* `old` of a buffer element that is or holds a slice, inside a `forall`,
+   reads the element's contents and length as they were, at each index
+   (#1500). A frame that keeps every element proves, and a caller that
+   assumes it learns nothing about two elements' slices being alike:
+   before the fix the old slice was one value for every index, so `touch`
+   failed and `wrong` proved.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+// CHECK: old_slice_elements.pia:17:3: proved: the postcondition holds
+// CHECK: old_slice_elements.pia:21:3: proved: the postcondition holds
+// CHECK: old_slice_elements.pia:26:3: failed: the postcondition holds
+// CHECK: 3 proved, 1 failed, 0 skipped
+*)
+let item = type { n : u8; s : [u8] }
+
+let touch (xs : inout mutable [item]) : unit
+  ensures len xs = old (len xs)
+  ensures forall (i in 0 .. len xs). xs.[i] = old (xs.[i])
+= ()
+
+let keep (xs : inout mutable [[u8]]) : unit
+  ensures forall (i in 0 .. len xs). len xs.[i] = len (old (xs.[i]))
+= ()
+
+let wrong (xs : inout mutable [item]) : unit
+  requires len xs >= 2
+  ensures len xs.[0].s = len xs.[1].s
+= touch xs

@@ -77,6 +77,11 @@ struct Outcome {
   int64_t goal = -1;
 };
 
+// The method of a goal assumed by Options::assumeEncoded, followed by its
+// goal file's SHA-256; `piac --check-proofs` replaces it with the engine the
+// goal's signed verdict names (#1522).
+inline constexpr const char *kSignedMethod = "signed:";
+
 struct Options {
   unsigned timeoutMs = 10000;  // per obligation, wall clock
   // Z3's deterministic resource limit per obligation; 0 for none. Unlike
@@ -125,6 +130,13 @@ struct Options {
   // SHA-256 of this piac, and sealed with `manifestKey` when there is one.
   std::string compilerHash;
   const sign::SecretKey *manifestKey = nullptr;
+  // `piac --emit=goals --as-obj --obj=<file>` (ADR 0115, amendment 1): the
+  // object is compiled in the same run, before the goals are solved, so each
+  // goal written to its file and listed in the manifest counts as proved,
+  // and the probes run. The object's certificate names the manifest
+  // (Stats::manifestHash) as pending, and only `piac --check-proofs`, given
+  // a signed proof of every goal it lists, makes the object linkable.
+  bool assumeEncoded = false;
   // `piac --goals=<dir> --proofs=<dir>`: the module's manifest in this
   // directory, if one of `trustedKeys` sealed it, this piac (by
   // `compilerHash`) wrote it with these options, and it lists the module
@@ -203,6 +215,9 @@ struct TheoryCheck {
 
 struct Stats {
   unsigned goals = 0;        // selected goals
+  // The SHA-256 of the manifest file written, sealed if it was; empty when
+  // none was written.
+  std::string manifestHash;
   // Goals --verify-only left out. A function none of whose goals it can
   // select counts once: its goals are never built (#1423).
   unsigned unselected = 0;

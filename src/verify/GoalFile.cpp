@@ -729,4 +729,41 @@ std::string sha256(llvm::StringRef bytes) {
   return llvm::toHex(digest, /*LowerCase=*/true);
 }
 
+ProofCheck checkProofs(llvm::StringRef bytes, llvm::StringRef proofsDir,
+                       llvm::StringRef compilerHash,
+                       llvm::StringRef solverSignature,
+                       const std::vector<sign::PublicKey> &keys) {
+  ProofCheck out;
+  std::optional<std::string_view> text = sign::unseal(
+      kManifestKind, std::string_view(bytes.data(), bytes.size()), keys);
+  if (!text) {
+    out.error = "the manifest is not sealed by a builder key piac trusts";
+    return out;
+  }
+  std::optional<Manifest> m =
+      readManifest(llvm::StringRef(text->data(), text->size()));
+  if (!m) {
+    out.error = "the manifest cannot be read";
+    return out;
+  }
+  if (m->compiler != compilerHash) {
+    out.error = "the manifest was written by another piac";
+    return out;
+  }
+  if (m->solver != solverSignature) {
+    out.error = "the manifest names another solver";
+    return out;
+  }
+  out.goals = m->goals.size();
+  for (const auto &[key, e] : m->goals) {
+    std::optional<Verdict> v =
+        trustedVerdict(proofsDir, e.goal, solverSignature, keys);
+    if (!v || !v->proved || (v->fallback && !e.fallbackAxioms))
+      out.unproved.push_back(key);
+    else
+      out.methods[e.goal] = v->method;
+  }
+  return out;
+}
+
 } // namespace pia::verify::solve
