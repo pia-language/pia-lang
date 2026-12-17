@@ -7,7 +7,9 @@
 #include <climits>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -402,13 +404,45 @@ bool contractOnly(mlir::func::FuncOp f) {
   return true;
 }
 
+// The module's functions by name, made once. ModuleOp::lookupSymbol scans
+// every operation, and the encoder asks for callees at every call of every
+// function it reads in every query, which made the lookups over a third of
+// encoding a large module (#1529). A name not in the index, such as one
+// added after it was made, falls back to the module's own lookup.
+class FunctionIndex {
+public:
+  explicit FunctionIndex(mlir::ModuleOp module) {
+    for (auto f : module.getOps<mlir::func::FuncOp>())
+      functions_.try_emplace(f.getSymNameAttr(), f);
+  }
+  // Only a name in the index, never a scan.
+  mlir::func::FuncOp find(mlir::StringAttr name) const {
+    return functions_.lookup(name);
+  }
+  // The function `call` calls, through `index` when there is one.
+  static mlir::func::FuncOp callee(const FunctionIndex *index,
+                                   mlir::func::CallOp call) {
+    mlir::StringAttr name = call.getCalleeAttr().getAttr();
+    if (index)
+      if (auto f = index->find(name))
+        return f;
+    auto module = call->getParentOfType<mlir::ModuleOp>();
+    return module ? module.lookupSymbol<mlir::func::FuncOp>(name)
+                  : mlir::func::FuncOp();
+  }
+
+private:
+  llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> functions_;
+};
+
 // An ordinary function whose body is a definition: one scalar result,
 // scalar parameters, and a body of arithmetic, comparisons, pure `if`s and
 // calls of such functions, with no loop, buffer or abort and no recursion.
 // It always returns, with exactly the value its body computes. A lambda
 // passed to a higher-order function is usually one (ADR 0044), and so is
 // the wrapper that gives a named function an arrow's contract.
-bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo) {
+bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo,
+                const FunctionIndex *index = nullptr) {
   // An imported function's body is in its module: here it is an
   // arbitrary value with the interface's contract, which is not a
   // definition (ADR 0039).
@@ -429,14 +463,13 @@ bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo) {
       return false;
   if (auto it = memo.find(f.getOperation()); it != memo.end())
     return it->second;
-  memo[f.getOperation()] = false;  // a cycle is recursion
-  auto module = f->getParentOfType<mlir::ModuleOp>();
+  memo[f.getOperation()] = false; // a cycle is recursion
   bool ok = true;
   f.walk([&](Operation *op) {
     if (auto c = mlir::dyn_cast<mlir::func::CallOp>(op)) {
-      auto callee = module ? module.lookupSymbol<mlir::func::FuncOp>(c.getCallee())
-                           : mlir::func::FuncOp();
-      if (!contractOnly(callee) && !pureScalar(callee, memo)) ok = false;
+      auto callee = FunctionIndex::callee(index, c);
+      if (!contractOnly(callee) && !pureScalar(callee, memo, index))
+        ok = false;
     } else if (mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp, AbortOp, LoadOp,
                          StoreOp>(op) ||
                isAtomicOp(op)) {
@@ -453,15 +486,14 @@ bool pureScalar(mlir::func::FuncOp f, llvm::DenseMap<Operation *, bool> &memo) {
 // no goal, so it is specification like the arithmetic around it, and its
 // arguments may be guarded: `result < len xs ==> p xs.[result]`.
 bool specCall(mlir::func::CallOp call, mlir::func::FuncOp caller,
-              llvm::DenseMap<Operation *, bool> &memo) {
-  auto module = call->getParentOfType<mlir::ModuleOp>();
-  auto callee =
-      module ? module.lookupSymbol<mlir::func::FuncOp>(call.getCallee())
-             : mlir::func::FuncOp();
+              llvm::DenseMap<Operation *, bool> &memo,
+              const FunctionIndex *index = nullptr) {
+  auto callee = FunctionIndex::callee(index, call);
   if (!callee || callee == caller) return false;
   // A theory's or a generic proof's abstract function is a term too.
   bool abstract = callee->hasAttr(PiaDialect::getAbstractAttrName());
-  if (!abstract && !pureScalar(callee, memo)) return false;
+  if (!abstract && !pureScalar(callee, memo, index))
+    return false;
   if (!abstract &&
       !callee.getBody().front().getOps<contract::RequiresOp>().empty())
     return false;
@@ -484,12 +516,10 @@ bool specCall(mlir::func::CallOp call, mlir::func::FuncOp caller,
 // function of scalars (no loop, call, buffer or abort). In a contract such
 // a call is specification like any other op, so a guarded `less xs.[i] v`
 // reads xs.[i] only where the guard holds.
-static bool pureCallUncached(Operation *op) {
+static bool pureCallUncached(Operation *op, const FunctionIndex *index) {
   auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
   if (!call) return false;
-  auto module = op->getParentOfType<mlir::ModuleOp>();
-  auto f = module ? module.lookupSymbol<mlir::func::FuncOp>(call.getCallee())
-                  : mlir::func::FuncOp();
+  auto f = FunctionIndex::callee(index, call);
   if (!f || f->hasAttr(PiaDialect::getLemmaAttrName())) return false;
   if (f->hasAttr(PiaDialect::getSpecAttrName()) ||
       f->hasAttr(PiaDialect::getAbstractAttrName()) ||
@@ -512,15 +542,17 @@ static bool pureCallUncached(Operation *op) {
 
 // specOps asks once per call per round, and a symbol lookup scans the
 // module, so the answer is kept per call.
-static bool pureCall(Operation *op, llvm::DenseMap<Operation *, bool> &memo) {
+static bool pureCall(Operation *op, llvm::DenseMap<Operation *, bool> &memo,
+                     const FunctionIndex *index) {
   auto it = memo.find(op);
   if (it != memo.end()) return it->second;
-  bool r = pureCallUncached(op);
+  bool r = pureCallUncached(op, index);
   memo[op] = r;
   return r;
 }
 
-llvm::DenseSet<Operation *> specOps(mlir::func::FuncOp fn) {
+llvm::DenseSet<Operation *> specOps(mlir::func::FuncOp fn,
+                                    const FunctionIndex *index = nullptr) {
   llvm::DenseSet<Operation *> spec;
   llvm::DenseMap<Operation *, bool> pure, pureCalls;
   bool changed = true;
@@ -541,8 +573,10 @@ llvm::DenseSet<Operation *> specOps(mlir::func::FuncOp fn) {
                  spec.contains(y->getParentOp());
       } else if (op->getNumResults() > 0 &&
                  !mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp>(op) &&
-                 (!mlir::isa<mlir::func::CallOp>(op) || pureCall(op, pureCalls) ||
-                  specCall(mlir::cast<mlir::func::CallOp>(op), fn, pure))) {
+                 (!mlir::isa<mlir::func::CallOp>(op) ||
+                  pureCall(op, pureCalls, index) ||
+                  specCall(mlir::cast<mlir::func::CallOp>(op), fn, pure,
+                           index))) {
         isSpec = true;
         bool anyUser = false;
         for (Value r : op->getResults())
@@ -575,12 +609,7 @@ llvm::DenseSet<Operation *> specOps(mlir::func::FuncOp fn) {
 // than solving (#1146). They are found once, before the goals are listed,
 // and again only after the module's calls or functions change.
 struct ModuleScan {
-  explicit ModuleScan(mlir::ModuleOp module) {
-    // The module's functions by name, once. ModuleOp::lookupSymbol scans
-    // every operation, and each query asks for every callee of every spec
-    // function, which made the lookups over a third of encoding (#1529).
-    for (auto f : module.getOps<mlir::func::FuncOp>())
-      functions.try_emplace(f.getSymNameAttr(), f);
+  explicit ModuleScan(mlir::ModuleOp module) : functions(module) {
     // A float's real value (ADR 0038) costs real arithmetic in every query
     // that sees a float operation, so the facts that give floats their
     // real meaning are added only where some contract in the module asks
@@ -618,12 +647,26 @@ struct ModuleScan {
 
   // The module's function named `name`, or null.
   mlir::func::FuncOp function(mlir::StringAttr name) const {
-    return functions.lookup(name);
+    return functions.find(name);
   }
 
+  // An axiom's triggers depend only on the module, so they are found once
+  // here rather than for every axiom in every query that uses a theory.
+  const AxiomTriggers &triggersOf(mlir::ModuleOp module,
+                                  mlir::func::FuncOp axiom) const {
+    std::lock_guard<std::mutex> lock(triggersMutex);
+    auto [it, fresh] = triggers.try_emplace(axiom.getOperation());
+    if (fresh)
+      it->second = axiomTriggers(module, axiom);
+    return it->second;
+  }
+
+  FunctionIndex functions;
   bool floatReals = false;
   llvm::DenseSet<Operation *> deviceFns;
-  llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> functions;
+  // std::map: queries on other threads hold references into it.
+  mutable std::map<Operation *, AxiomTriggers> triggers;
+  mutable std::mutex triggersMutex;
 };
 
 // The function at the heart of the verifier: a symbolic walk of one
@@ -748,7 +791,7 @@ public:
           std::vector<Goal> &goals)
       : module_(module), scan_(scan), fn_(fn), width_(width), target_(target),
         b_(builder), goals_(goals), ctx_(builder.getContext()),
-        loc_(builder.getUnknownLoc()), spec_(specOps(fn)),
+        loc_(builder.getUnknownLoc()), spec_(specOps(fn, &scan.functions)),
         solverBlock_(builder.getInsertionBlock()) {
     // `@fuel(n)` on a lemma, written or from a tactic's fuel hint,
     // unfolds every spec function at least n levels in its proof.
@@ -879,7 +922,7 @@ public:
         f.walk([&](mlir::func::CallOp c) {
           if (auto callee = calleeOf(c)) noteTheoryUse(callee);
         });
-        assertAxiom(f, axiomTriggers(module_, f));
+        assertAxiom(f, scan_.triggersOf(module_, f));
       }
     addAxioms(false);
   }
@@ -909,8 +952,9 @@ public:
     std::vector<mlir::func::FuncOp> axioms;
     for (auto f : module_.getOps<mlir::func::FuncOp>())
       if (f->hasAttr(PiaDialect::getAxiomAttrName())) axioms.push_back(f);
-    std::vector<AxiomTriggers> triggers;
-    for (auto f : axioms) triggers.push_back(axiomTriggers(module_, f));
+    std::vector<const AxiomTriggers *> triggers;
+    for (auto f : axioms)
+      triggers.push_back(&scan_.triggersOf(module_, f));
     std::vector<bool> sent(axioms.size(), false);
     for (size_t i = 0; i < axioms.size(); ++i)
       sent[i] = llvm::is_contained(sentAxioms_, axioms[i].getSymName().str());
@@ -940,14 +984,14 @@ public:
         bool fire = false;
         if (all) {
           fire = theories.count(theoryOf(axioms[i])) > 0;
-        } else if (triggers[i].triggers.empty()) {
+        } else if (triggers[i]->triggers.empty()) {
           // No parameters: it is a plain fact about its functions.
           fire = true;
           axioms[i].walk([&](mlir::func::CallOp c) {
             if (!theoryFuns_.count(c.getCallee().str())) fire = false;
           });
         } else {
-          for (const Trigger &t : triggers[i].triggers) {
+          for (const Trigger &t : triggers[i]->triggers) {
             bool covered = true;
             for (const std::string &f : t.functions)
               covered &= theoryFuns_.count(f) > 0;
@@ -957,7 +1001,7 @@ public:
         if (!fire) continue;
         sent[i] = true;
         changed = true;
-        assertAxiom(axioms[i], triggers[i]);
+        assertAxiom(axioms[i], *triggers[i]);
       }
     }
   }
@@ -6839,7 +6883,7 @@ public:
       if (!scalar(t) && !mlir::isa<mlir::FloatType>(t) &&
           !(i == 0 && closureParam(f, t)))
         return false;
-    return pureScalar(f, definesValue_);
+    return pureScalar(f, definesValue_, &scan_.functions);
   }
 
   // A function with a spec-only result whose body only computes on its
@@ -8271,7 +8315,7 @@ public:
     if (!f || f == fn_) return spec_.contains(op);
     auto it = calleeSpec_.find(f);
     if (it == calleeSpec_.end())
-      it = calleeSpec_.try_emplace(f, specOps(f)).first;
+      it = calleeSpec_.try_emplace(f, specOps(f, &scan_.functions)).first;
     return it->second.contains(op);
   }
   mlir::Block *solverBlock_;  // where interpreted functions are declared
