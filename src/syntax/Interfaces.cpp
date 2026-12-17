@@ -1,4 +1,5 @@
 #include "syntax/Interfaces.h"
+#include "syntax/Cat.h"
 #include "syntax/Init.h"
 
 #include "syntax/Tolerance.h"
@@ -59,7 +60,7 @@ canonical(const std::vector<Token> &tokens, size_t first,
     if (t.kind == K::Sig || t.kind == K::Struct) ++depth;
     if (t.kind == K::End && --depth == 0) break;
   }
-  return out + "\n";
+  return cat(out, "\n");
 }
 
 void relocate(Node &root, SourceLoc at) {
@@ -75,7 +76,7 @@ std::optional<std::string> dotted(const Node &n) {
   if (n.kind != N::Field || n.kids.size() != 1) return std::nullopt;
   auto head = dotted(*n.kids[0]);
   if (!head) return std::nullopt;
-  return *head + "." + n.text;
+  return cat(*head, ".", n.text);
 }
 
 struct Imported {
@@ -110,7 +111,7 @@ void collectCtors(const Node &root, const std::string &module,
                   std::set<std::string> &out) {
   preorder(root, [&](const Node &n) {
     if (n.kind == N::Ctor)
-      out.insert(module + "." + n.text);
+      out.insert(cat(module, ".", n.text));
     return true;
   });
 }
@@ -180,9 +181,9 @@ void rewrite(Node &root, const Imported &imp, Diagnostics &diags) {
         size_t dot = d->rfind('.');
         std::string mod = d->substr(0, dot);
         if (imp.modules.count(mod)) {
-          diags.error(n.loc, "the module '" + mod + "' has no '" +
-                                 d->substr(dot + 1) +
-                                 "' in the interfaces this file imports");
+          diags.error(n.loc,
+                      cat("the module '", mod, "' has no '", d->substr(dot + 1),
+                          "' in the interfaces this file imports"));
           return false;
         }
       }
@@ -249,20 +250,20 @@ void qualify(Node &root, const std::string &module,
     } else {
       if (n.kind == N::Name && n.flags.empty() && members.count(n.text) &&
           !params->count(n.text))
-        n.text = module + "." + n.text;
+        n.text = cat(module, ".", n.text);
       // An exported theory's function in an inlined body, `T.g x`, is the
       // module's, `M.T.g`, as it is in contracts (#964).
       // The parser reads `T.g` as a field of the name `T`.
       if (n.kind == N::Name && n.flags.empty() && theories.count(n.text) &&
           !params->count(n.text))
-        n.text = module + "." + n.text;
+        n.text = cat(module, ".", n.text);
       // An exported theory's sort, `T.s`, is the module's too, as
       // `M.T.s` (ADR 0088), as its functions are in contracts.
       std::string head = n.text.substr(0, n.text.find('.'));
       if ((n.kind == N::TypeName || n.kind == N::TypeInst ||
            n.kind == N::SigInclude) &&
           members.count(head) && !typeParams->count(head))
-        n.text = module + "." + n.text;
+        n.text = cat(module, ".", n.text);
     }
     for (auto k = n.kids.rbegin(); k != n.kids.rend(); ++k)
       todo.push_back({k->get(), params, typeParams});
@@ -275,7 +276,7 @@ void qualify(Node &root, const std::string &module,
 // any two constructors (ADR 0039).
 NodePtr importedType(const Node &shown, const std::string &module,
                      const std::set<std::string> &members, SourceLoc at) {
-  auto item = makeNode(N::LetItem, at, module + "." + shown.text);
+  auto item = makeNode(N::LetItem, at, cat(module, ".", shown.text));
   item->flags = shown.flags;  // `rec` (ADR 0047)
   item->add(makeNode(N::Params, at));
   item->add(makeNode(N::None, at));
@@ -303,14 +304,14 @@ NodePtr importedFunction(const Node &val, const std::string &module,
   if (const Node *embedAttr = findSigEmbedAttr(val)) {
     if (!val.flags.empty() || !val.kids[2]->kids.empty() ||
         val.kids.size() > 3) {
-      diags.error(at, "'" + val.text + "' in " + where +
-                          " has an invalid @embed interface entry");
+      diags.error(at, cat("'", val.text, "' in ", where,
+                          " has an invalid @embed interface entry"));
       return nullptr;
     }
     if (!parseInterfaceEmbedAttr(*embedAttr, diags))
       return nullptr;
-    auto item = makeNode(N::LetItem, at, module + "." + val.text);
-    item->flags = "import from:" + module;
+    auto item = makeNode(N::LetItem, at, cat(module, ".", val.text));
+    item->flags = cat("import from:", module);
     item->add(makeNode(N::Params, at));
     Node *ret = item->add(makeNode(N::RetAnnot, at));
     ret->add(clone(*val.kids[0]));
@@ -321,11 +322,11 @@ NodePtr importedFunction(const Node &val, const std::string &module,
     relocate(*item, at);
     return item;
   }
-  auto item = makeNode(N::LetItem, at, module + "." + val.text);
-  item->flags = "import from:" + module;
+  auto item = makeNode(N::LetItem, at, cat(module, ".", val.text));
+  item->flags = cat("import from:", module);
   // A lemma stays one: a call to it is a fact, proved in its module (#305).
   if (val.flags == "lemma")
-    item->flags = "lemma " + item->flags;
+    item->flags = cat("lemma ", item->flags);
   Node *params = item->add(makeNode(N::Params, at));
   const Node *type = val.kids[0]->kids[1].get();
   std::set<std::string> names;
@@ -340,9 +341,9 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       continue;
     }
     if (dom.text.empty()) {
-      diags.error(at, "'" + val.text + "' in " + where +
+      diags.error(at, cat("'", val.text, "' in ", where,
                           " has an unnamed parameter; an interface names "
-                          "its parameters, as in '(x : t) -> r'");
+                          "its parameters, as in '(x : t) -> r'"));
       return nullptr;
     }
     names.insert(dom.text);
@@ -355,9 +356,9 @@ NodePtr importedFunction(const Node &val, const std::string &module,
   // A value, `let n : u32`, is a function of no parameters to its
   // importers. State, `let count : fixed u32`, comes with step 5.
   if (params->kids.empty() && !val.kids[0]->kids[0]->text.empty()) {
-    diags.error(at, "'" + val.text + "' in " + where +
+    diags.error(at, cat("'", val.text, "' in ", where,
                         " is module state; importing state is not supported "
-                        "yet (ADR 0039, step 5)");
+                        "yet (ADR 0039, step 5)"));
     return nullptr;
   }
   Node *ret = item->add(makeNode(N::RetAnnot, at));
@@ -385,7 +386,7 @@ NodePtr importedFunction(const Node &val, const std::string &module,
   // A shown value, `let n : u32 = 4096`, comes with its definition, which
   // importers' proofs and code use; there is nothing to link.
   if (params->kids.empty() && val.kids.size() > 3) {
-    item->flags = "from:" + module;
+    item->flags = cat("from:", module);
     NodePtr value = clone(*val.kids[3]);
     qualify(*value, module, members, names);
     item->add(std::move(value));
@@ -411,7 +412,7 @@ std::string shape(const Node &root) {
         s += ",";
       continue;
     }
-    s += std::to_string(static_cast<int>(n->kind)) + ":" + n->text + "(";
+    s += cat(static_cast<int>(n->kind), ":", n->text, "(");
     todo.push_back(nullptr);
     for (auto k = n->kids.rbegin(); k != n->kids.rend(); ++k)
       todo.push_back(k->get());
@@ -545,7 +546,7 @@ void qualifyCalls(Node &n, const std::string &module,
     quoted = false;
   else if (!quoted && n.kind == N::Name && n.flags.empty() &&
            names.count(n.text) && !params.count(n.text))
-    n.text = module + "." + n.text;
+    n.text = cat(module, ".", n.text);
   for (const NodePtr &k : n.kids)
     if (k)
       qualifyCalls(*k, module, names, params, quoted);
@@ -707,10 +708,9 @@ sourcePositions(std::string_view file,
     const auto &[offset, loc] = positions[i];
     if (i)
       out += ' ';
-    out += std::to_string(offset) + ":" + std::to_string(loc.line) + ":" +
-           std::to_string(loc.column);
+    out += cat(offset, ":", loc.line, ":", loc.column);
   }
-  return out + "\"\n";
+  return cat(out, "\"\n");
 }
 
 // The file and positions of an `@source` item, as sourcePositions writes
@@ -833,7 +833,7 @@ canonicalItem(const std::vector<Token> &tokens, uint32_t start, uint32_t end,
     sawSep = false;
     prev = &t;
   }
-  return out + "\n";
+  return cat(out, "\n");
 }
 
 // The names this file's imports bring in, written as importers can read
@@ -862,7 +862,7 @@ ImportNames importNames(const Node &program) {
       if (k->flags == "as")
         names.aliases[k->text] = module;
       else
-        names.unqualified[k->text] = module + "." + k->text;
+        names.unqualified[k->text] = cat(module, ".", k->text);
     }
   }
   return names;
@@ -997,8 +997,8 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
   // proved on their own: `f<>`. A use of `f` may be either.
   auto keyOf = [](const Node &item) {
     if (item.text[0] == '$')
-      return "$" + std::to_string(item.loc.offset);
-    return genericItem(item) ? item.text + "<>" : item.text;
+      return cat("$", item.loc.offset);
+    return genericItem(item) ? cat(item.text, "<>") : item.text;
   };
   std::map<std::string, std::string> why;
   std::map<std::string, std::set<std::string>> uses;
@@ -1007,12 +1007,12 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
   for (const Node *item : defs) {
     std::string &w = why[keyOf(*item)];
     if (w.empty() && hasWord(item->flags, "trusted"))
-      w = "the contract of '" + item->text + "', which its module trusts";
+      w = cat("the contract of '", item->text, "', which its module trusts");
     if (w.empty() && item->kids.size() > 3) {
       const Node &body = *item->kids[3];
       if (body.kind == N::Apply && !body.kids.empty() &&
           body.kids[0]->kind == N::Name && body.kids[0]->text == "extern")
-        w = "the extern '" + item->text + "'";
+        w = cat("the extern '", item->text, "'");
     }
     // A generic's proof over sorts takes its concepts' laws and
     // requirement contracts as axioms, which the use check proves at each
@@ -1031,16 +1031,16 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
         return false;
       // A lowering may not be proved to refine the body (ADR 0065).
       if (n.kind == N::Attribute && n.text == "lower") {
-        w = "the lowering of '" + item->text + "'";
+        w = cat("the lowering of '", item->text, "'");
         return false;
       }
       if (n.kind == N::Assume) {
-        w = "the 'assume' at line " + std::to_string(n.loc.line);
+        w = cat("the 'assume' at line ", n.loc.line);
         return false;
       }
       if (auto d = dotted(n))
         if (const std::string *t = ofTheory(*d)) {
-          w = "the theory '" + *t + "', which no model proved";
+          w = cat("the theory '", *t, "', which no model proved");
           return false;
         }
       return true;
@@ -1118,7 +1118,7 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
         if (n.kind == N::Apply && !n.kids.empty() &&
             n.kids[0]->kind == N::Name && n.kids[0]->flags.empty() &&
             !why.count(n.kids[0]->text))
-          w = "'" + n.kids[0]->text + "', which a metaprogram may make";
+          w = cat("'", n.kids[0]->text, "', which a metaprogram may make");
         return true;
       });
     }
@@ -1129,12 +1129,12 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
       if (!w.empty())
         continue;
       for (const std::string &u : used)
-        for (const std::string &key : {u, u + "<>"}) {
+        for (const std::string &key : {u, cat(u, "<>")}) {
           auto it = why.find(key);
           if (!w.empty() || key == name || it == why.end() ||
               it->second.empty())
             continue;
-          w = "the contract of '" + u + "'";
+          w = cat("the contract of '", u, "'");
           changed = true;
         }
     }
@@ -1158,7 +1158,7 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
     for (const NodePtr &k : item->kids) {
       if (k->kind != N::SigVal || !k->flags.empty() || why.count(k->text))
         continue;
-      auto generic = why.find(k->text + "<>");
+      auto generic = why.find(cat(k->text, "<>"));
       if (generic != why.end()) {
         if (!generic->second.empty())
           out.emplace(k->text, generic->second);
@@ -1249,10 +1249,10 @@ std::string importsLine(const Node &program) {
     if (item->kind != N::Import || theories.count(item->text) ||
         item->text.find('.') == std::string::npos)
       continue;
-    out += " \"" + item->text + (item->flags == "trusting" ? " trusting" : "") +
-           "\"";
+    out += cat(" \"", item->text,
+               (item->flags == "trusting" ? " trusting" : ""), "\"");
   }
-  return out.empty() ? out : "@imports" + out + "\n";
+  return out.empty() ? out : cat("@imports", out, "\n");
 }
 
 } // namespace
@@ -1300,9 +1300,10 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
   for (const NodePtr &item : program.kids) {
     if (item->kind != N::Interface) continue;
     if (!header) {
-      diags.error(item->loc, "the interface '" + item->text +
+      diags.error(item->loc, cat("the interface '", item->text,
                                  "' belongs to no module: give the file a "
-                                 "header, 'module M : " + item->text + "'");
+                                 "header, 'module M : ",
+                                 item->text, "'"));
       continue;
     }
     size_t first = 0;
@@ -1311,9 +1312,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
              tokens[first].loc.offset == item->loc.offset))
       ++first;
     if (first == tokens.size()) {
-      diags.error(item->loc, "the interface '" + item->text +
+      diags.error(item->loc, cat("the interface '", item->text,
                                  "' was made by a metaprogram, so it has no "
-                                 "source to publish");
+                                 "source to publish"));
       continue;
     }
     // Explicitly exported `@embed` bindings record exact byte length and
@@ -1328,9 +1329,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         continue;
       if (!sigAttr->kids.empty()) {
         diags.error(sigAttr->loc,
-                    "in an interface, write 'let " + k->text +
+                    cat("in an interface, write 'let ", k->text,
                         " : [u8] @embed' without arguments; "
-                        "piac --emit=interface fills in len and sha256");
+                        "piac --emit=interface fills in len and sha256"));
         continue;
       }
       const Node *def = nullptr;
@@ -1342,10 +1343,10 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         }
       if (!def) {
         diags.error(k->loc,
-                    "the interface '" + item->text +
-                        "' exports '@embed' binding '" + k->text +
+                    cat("the interface '", item->text,
+                        "' exports '@embed' binding '", k->text,
                         "', which is not defined as an @embed binding in this "
-                        "module");
+                        "module"));
         continue;
       }
       const Node *defAttr = findEmbedAttr(*def);
@@ -1357,10 +1358,10 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                                     defAttr->loc, diags);
       if (!bytes)
         continue;
-      std::string rep = "@embed(len = " + std::to_string(bytes->size()) +
-                        ", sha256 = \"" + sha256Hex(*bytes) + "\"";
+      std::string rep = cat("@embed(len = ", bytes->size(), ", sha256 = \"",
+                            sha256Hex(*bytes), "\"");
       if (spec->hasExplicitSymbol)
-        rep += ", symbol = \"" + spec->symbol + "\"";
+        rep += cat(", symbol = \"", spec->symbol, "\"");
       rep += ")";
       embedReplacements[sigAttr->loc.offset] = std::move(rep);
     }
@@ -1388,23 +1389,23 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           head = head->kids[0].get();
         if (head->kind != N::TypeName || head->text != "view" ||
             !head->kids.empty())
-          diags.error(k->loc, "'" + k->text +
+          diags.error(k->loc, cat("'", k->text,
                                   "' is @inline, which exports a function "
                                   "returning a view with its definition; its "
                                   "result is not written ': borrowed(m) "
-                                  "view'");
+                                  "view'"));
         continue;
       }
       // `view e`, naming its entries' type, is exported as a box over
       // Pia.Range's View at e (ADR 0105, views as boxes), which an
       // importer can form.
       if (t->kind == N::TypeName && t->text == "view" && t->kids.empty())
-        diags.error(k->loc, "'" + k->text +
+        diags.error(k->loc, cat("'", k->text,
                                 "' returns a view, whose type comes from its "
                                 "body, and an importer does not see the "
                                 "body; name its entries' type, as in "
                                 "'view u8', to export it as a box, or export "
-                                "a function that walks or consumes the view");
+                                "a function that walks or consumes the view"));
     }
     // An exported function whose contract may rest on a trusted item is
     // marked `@trusted`, after its type, so an importer optimises from its
@@ -1419,9 +1420,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         for (const NodePtr &a : k->kids[1]->kids)
           if (a->kind == N::Attribute &&
               (a->text == "trusted" || a->text == "initialised"))
-            diags.error(a->loc, "in an interface, write 'let " + k->text +
-                                    "' without @" + a->text +
-                                    "; piac --emit=interface records it");
+            diags.error(a->loc, cat("in an interface, write 'let ", k->text,
+                                    "' without @", a->text,
+                                    "; piac --emit=interface records it"));
       std::string marks;
       if (trusted && trusted->count(k->text))
         marks += " @trusted";
@@ -1429,7 +1430,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       // that calls it is ordered after them.
       if (init)
         if (auto n = init->needs.find(k->text); n != init->needs.end())
-          marks += " " + initialisedMark(n->second);
+          marks += cat(" ", initialisedMark(n->second));
       if (marks.empty())
         continue;
       // The mark goes after the last token of the type and its attributes:
@@ -1466,9 +1467,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         continue;
       if (!k->kids.empty() && !k->kids[0]->kids.empty()) {
         diags.error(k->kids[0]->kids[0]->loc,
-                    "in an interface, write 'let theory " + k->text +
+                    cat("in an interface, write 'let theory ", k->text,
                         "' without a status; piac --emit=interface records "
-                        "whether it is modelled or trusted");
+                        "whether it is modelled or trusted"));
         continue;
       }
       const Node *decl = nullptr;
@@ -1481,20 +1482,20 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           modelled = true;
       }
       if (!decl) {
-        diags.error(k->loc, "the interface '" + item->text +
+        diags.error(k->loc, cat("the interface '", item->text,
                                 "' lists the "
-                                "theory '" +
-                                k->text +
+                                "theory '",
+                                k->text,
                                 "', which this module "
-                                "does not declare");
+                                "does not declare"));
         continue;
       }
       if (decl->flags == "call" || decl->flags == "alias") {
-        diags.error(k->loc, "the theory '" + k->text +
+        diags.error(k->loc, cat("the theory '", k->text,
                                 "' is built by a "
                                 "metaprogram, so it has no declaration to "
                                 "export yet: export the metaprogram, which "
-                                "importers apply (ADR 0088, section 3)");
+                                "importers apply (ADR 0088, section 3)"));
         continue;
       }
       for (const NodePtr &m : decl->kids)
@@ -1514,9 +1515,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                tokens[start].loc.offset == decl->loc.offset))
         ++start;
       if (start == tokens.size()) {
-        diags.error(k->loc, "the theory '" + k->text +
+        diags.error(k->loc, cat("the theory '", k->text,
                                 "' was made by a "
-                                "metaprogram, so it has no source to publish");
+                                "metaprogram, so it has no source to publish"));
         continue;
       }
       theoryStarts.push_back(start);
@@ -1585,15 +1586,15 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           continue; // deriveTolerances has said why
         const Token &last = tokens[j - 1];
         embedReplacements[last.loc.offset] =
-            written(last) + " within " + *bound;
+            cat(written(last), " within ", *bound);
       }
     }
     InterfaceArtifact a;
     a.module = header->text;
     a.name = item->text;
-    a.text = "module " + header->text +
-             (init ? initHeaderText(init->graph()) : std::string()) + "\n" +
-             canonical(tokens, first, embedReplacements);
+    a.text = cat("module ", header->text,
+                 (init ? initHeaderText(init->graph()) : std::string()), "\n",
+                 canonical(tokens, first, embedReplacements));
     // The interfaces the module imports, so that an importer checks the
     // definitions below with the names they were written with, whatever it
     // imports itself (#1383).
@@ -1634,9 +1635,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       for (const std::string &u : uses)
         if (topLevel.count(u) && !listed.count(u))
           diags.error(k->loc,
-                      "the type '" + k->text + "' uses '" + u +
-                          "' in its 'with' clause, which the interface '" +
-                          item->text + "' does not list");
+                      cat("the type '", k->text, "' uses '", u,
+                          "' in its 'with' clause, which the interface '",
+                          item->text, "' does not list"));
     }
     // A theory may name only what the interface lists, as an inlined
     // definition may: its importers form its types.
@@ -1651,12 +1652,12 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       for (const std::string &u : uses)
         if (topLevel.count(u) && !listed.count(u))
           diags.error(decl->loc,
-                      "the theory '" + decl->text +
+                      cat("the theory '", decl->text,
                           "' is "
                           "exported with its declaration, which uses "
-                          "'" +
-                          u + "', which the interface '" + item->text +
-                          "' does not list");
+                          "'",
+                          u, "', which the interface '", item->text,
+                          "' does not list"));
       a.text += canonical(tokens, start, qualified);
     }
     std::vector<const Node *> exported;
@@ -1667,10 +1668,13 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       namesIn(def, uses);
       for (const std::string &u : uses)
         if (u != def.text && topLevel.count(u) && !listed.count(u))
-          diags.error(def.loc, "'" + def.text + "' is exported with its "
-                               "definition, which uses '" + u + "', which "
-                               "the interface '" + item->text +
-                               "' does not list");
+          diags.error(def.loc, cat("'", def.text,
+                                   "' is exported with its "
+                                   "definition, which uses '",
+                                   u,
+                                   "', which "
+                                   "the interface '",
+                                   item->text, "' does not list"));
       uint32_t end = i + 1 < program.kids.size()
                          ? program.kids[i + 1]->loc.offset
                          : static_cast<uint32_t>(source.size());
@@ -1765,8 +1769,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                          ? program.kids[i + 1]->loc.offset
                          : static_cast<uint32_t>(source.size());
       a.text +=
-          "@comptime " + canonicalItem(tokens, def.loc.offset, end,
-                                       bodyStart(def), nullptr, qualified);
+          cat("@comptime ", canonicalItem(tokens, def.loc.offset, end,
+                                          bodyStart(def), nullptr, qualified));
     }
     // Each exported definition must read back as it was written: importers
     // instantiate and run what they parse, and a body read into a contract
@@ -1775,14 +1779,14 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     Diagnostics reread;
     NodePtr back = parseProgram(a.text, reread);
     if (reread.hasErrors() || !back) {
-      diags.error(item->loc, "the interface '" + item->text + "' does not "
-                             "parse back from its text" +
-                             (reread.errors().empty()
-                                  ? std::string()
-                                  : ": " + reread.errors()[0].message +
-                                        " at line " +
-                                        std::to_string(reread.errors()[0].loc.line) +
-                                        " of it"));
+      diags.error(item->loc,
+                  cat("the interface '", item->text,
+                      "' does not "
+                      "parse back from its text",
+                      (reread.errors().empty()
+                           ? std::string()
+                           : cat(": ", reread.errors()[0].message, " at line ",
+                                 reread.errors()[0].loc.line, " of it"))));
     } else {
       std::map<std::string, size_t> seen;
       for (const Node *def : exported) {
@@ -1802,9 +1806,12 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           same = sameShape(*ours, *theirs);
         }
         if (!same)
-          diags.error(def->loc, "'" + def->text + "' would read back from "
-                                "the interface '" + item->text + "' as a "
-                                "different definition (#259)");
+          diags.error(def->loc, cat("'", def->text,
+                                    "' would read back from "
+                                    "the interface '",
+                                    item->text,
+                                    "' as a "
+                                    "different definition (#259)"));
       }
     }
     out.push_back(std::move(a));
@@ -1878,9 +1885,10 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
     Imported &imp = item ? visible : hid;
     size_t dot = path.rfind('.');
     if (dot == std::string::npos) {
-      diags.error(at, "'import " + path + "' names no interface: an import "
-                      "names one interface of a module, as in 'import " +
-                      path + ".I'");
+      diags.error(at, cat("'import ", path,
+                          "' names no interface: an import "
+                          "names one interface of a module, as in 'import ",
+                          path, ".I'"));
       return;
     }
     if (!item) {
@@ -1888,17 +1896,17 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       if (seen.count(path) || !hidden.insert(path).second)
         return;
     } else if (!seen.insert(path).second) {
-      diags.error(at, "'" + path + "' is already imported");
+      diags.error(at, cat("'", path, "' is already imported"));
       return;
     }
     std::string module = path.substr(0, dot), name = path.substr(dot + 1);
-    std::string file = path + ".piai", found;
+    std::string file = cat(path, ".piai"), found;
     std::optional<std::string> text;
     std::vector<std::string> dirs = paths;
     if (!item)
       dirs.insert(dirs.end(), depPaths.begin(), depPaths.end());
     for (const std::string &dir : dirs) {
-      found = dir.empty() ? file : dir + "/" + file;
+      found = dir.empty() ? file : cat(dir, "/", file);
       if ((text = readFile(found)))
         break;
     }
@@ -1906,10 +1914,10 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       // A module's own imports need not be on this file's path: its
       // definitions are then checked with what this file imports.
       if (item)
-        diags.error(at, "no interface artifact '" + file +
+        diags.error(at, cat("no interface artifact '", file,
                             "' on the interface path; make it with 'piac "
                             "--emit=interface' and pass its directory with "
-                            "--iface-path");
+                            "--iface-path"));
       return;
     }
     Diagnostics parsed;
@@ -1921,19 +1929,19 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
     }
     if (!header || header->kind != N::ModuleHeader ||
         iface->kind != N::Interface) {
-      std::string why = parsed.hasErrors() ? ": " + parsed.errors()[0].message
-                                           : "";
-      diags.error(at, "'" + found + "' is not an interface artifact" + why);
+      std::string why =
+          parsed.hasErrors() ? cat(": ", parsed.errors()[0].message) : "";
+      diags.error(at, cat("'", found, "' is not an interface artifact", why));
       return;
     }
     if (loaded && item)
       loaded->push_back({module, name, *text});
     if (header->text != module || iface->text != name) {
-      diags.error(at, "'" + found + "' holds '" + header->text + "." +
-                      iface->text + "', not '" + path + "'");
+      diags.error(at, cat("'", found, "' holds '", header->text, ".",
+                          iface->text, "', not '", path, "'"));
       return;
     }
-    std::string where = "'" + path + "'";
+    std::string where = cat("'", path, "'");
     // An exported theory is a member too, so a contract that names its
     // items, `T.f x`, names them through the module (ADR 0088).
     std::set<std::string> members;
@@ -1967,12 +1975,12 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       if (!k->kids.empty() && !k->kids[0]->kids.empty())
         status = k->kids[0]->kids[0]->text;
       if (status != "modelled" && status != "trusted") {
-        diags.error(at, "'" + found +
+        diags.error(at, cat("'", found,
                             "' is not an interface artifact: its "
-                            "theory '" +
-                            k->text +
+                            "theory '",
+                            k->text,
                             "' has no status, @modelled "
-                            "or @trusted");
+                            "or @trusted"));
         continue;
       }
       theoriesListed[k->text] = status == "modelled";
@@ -1987,11 +1995,11 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       // name, such as iota at u8 beside a generic iota, still comes in as
       // a declaration.
       if (k->kind == N::SigVal && inlinedSig(*k)) {
-        imp.items.insert(module + "." + k->text);
+        imp.items.insert(cat(module, ".", k->text));
         continue;
       }
       if (k->kind == N::SigType) {
-        std::string qualified = module + "." + k->text;
+        std::string qualified = cat(module, ".", k->text);
         // Two interfaces of one module may show the same type.
         if (!imp.types.insert(qualified).second)
           continue;
@@ -2000,26 +2008,27 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         continue;
       }
       if (k->kind != N::SigVal) {
-        diags.error(at, "importing '" + k->text + "' from " + where +
-                        " is not supported yet");
+        diags.error(at, cat("importing '", k->text, "' from ", where,
+                            " is not supported yet"));
         continue;
       }
       if (k->kids[0]->kids[1]->kind == N::TypeKind) {
-        diags.error(at, "importing the abstract type '" + k->text +
-                        "' from " + where + " is not supported yet: show "
-                        "its definition with '=' (ADR 0039, step 3)");
+        diags.error(at, cat("importing the abstract type '", k->text, "' from ",
+                            where,
+                            " is not supported yet: show "
+                            "its definition with '=' (ADR 0039, step 3)"));
         continue;
       }
       // An overload set comes in whole: each overload is its own bodyless
       // item, told apart by its parameter types (ADR 0034), so the calls
       // resolve and link as they do in the defining module.
       std::string sig = shape(*k->kids[0]);
-      if (!listed.insert(k->text + " : " + sig).second) {
-        diags.error(at, "'" + k->text + "' is listed twice in " + where +
-                        " with the same type");
+      if (!listed.insert(cat(k->text, " : ", sig)).second) {
+        diags.error(at, cat("'", k->text, "' is listed twice in ", where,
+                            " with the same type"));
         continue;
       }
-      std::string qualified = module + "." + k->text;
+      std::string qualified = cat(module, ".", k->text);
       // Two interfaces of one module may list the same function.
       std::string key = qualified;
       key += " : ";
@@ -2057,13 +2066,13 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         continue;
       if (def.kind == N::FileAttr && def.text == "comptime") {
         if (def.kids.empty() || def.kids[0]->kind != N::LetItem) {
-          diags.error(at, "'" + found +
+          diags.error(at, cat("'", found,
                               "' is not an interface artifact: "
-                              "'@comptime' holds no definition");
+                              "'@comptime' holds no definition"));
           continue;
         }
         NodePtr copy = clone(*def.kids[0]);
-        copy->text = module + "." + copy->text;
+        copy->text = cat(module, ".", copy->text);
         std::set<std::string> params;
         for (const NodePtr &p : copy->kids[0]->kids)
           if (p->kind == N::Param)
@@ -2095,19 +2104,19 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       // An `@source` item is for the definition right after it.
       Positions here = std::exchange(positions, {});
       if (def.kind == N::Theory && theoriesListed.count(def.text)) {
-        std::string qualified = module + "." + def.text;
-        if (!imported.insert(qualified + " = theory").second)
+        std::string qualified = cat(module, ".", def.text);
+        if (!imported.insert(cat(qualified, " = theory")).second)
           continue;
         bool modelled = theoriesListed.at(def.text);
         std::vector<std::string> axioms;
         for (const NodePtr &m : def.kids) {
           if (m->kind == N::SortItem) {
-            imp.types.insert(qualified + "." + m->text);
+            imp.types.insert(cat(qualified, ".", m->text));
             continue;
           }
           if (m->kind != N::LetItem)
             continue;
-          imp.items.insert(qualified + "." + m->text);
+          imp.items.insert(cat(qualified, ".", m->text));
           if (hasWord(m->flags, "axiom"))
             axioms.push_back(m->text);
         }
@@ -2117,15 +2126,15 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         if (!modelled && !trusting) {
           std::string list;
           for (const std::string &x : axioms)
-            list += (list.empty() ? "'" : ", '") + qualified + "." + x + "'";
-          diags.error(
-              at, where + " exports the theory '" + qualified + "', whose " +
-                      (axioms.size() == 1 ? "axiom " : "axioms ") + list +
-                      " no model proved; "
-                      "write 'import " +
-                      path +
-                      " trusting' to trust "
-                      "them (ADR 0088)");
+            list += cat((list.empty() ? "'" : ", '"), qualified, ".", x, "'");
+          diags.error(at, cat(where, " exports the theory '", qualified,
+                              "', whose ",
+                              (axioms.size() == 1 ? "axiom " : "axioms "), list,
+                              " no model proved; "
+                              "write 'import ",
+                              path,
+                              " trusting' to trust "
+                              "them (ADR 0088)"));
           continue;
         }
         NodePtr copy = clone(def);
@@ -2160,22 +2169,26 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
           typesAndConcepts.count(def.text.substr(0, def.text.find('.')));
       if (!isStatic && (def.kind != N::LetItem || !inlined.count(def.text) ||
                         !inlinedItem(def))) {
-        diags.error(at, "'" + found + "' is not an interface artifact: it "
-                        "defines '" + def.text + "', which is not a generic "
-                        "function, spec function or concept the interface "
-                        "lists");
+        diags.error(at, cat("'", found,
+                            "' is not an interface artifact: it "
+                            "defines '",
+                            def.text,
+                            "', which is not a generic "
+                            "function, spec function or concept the interface "
+                            "lists"));
         continue;
       }
       uint32_t end = i + 1 < artifact->kids.size()
                          ? artifact->kids[i + 1]->loc.offset
                          : static_cast<uint32_t>(text->size());
       if (def.loc.offset < end)
-        definitionTexts()[module + "." + def.text] =
+        definitionTexts()[cat(module, ".", def.text)] =
             text->substr(def.loc.offset, end - def.loc.offset);
       NodePtr copy = clone(def);
-      copy->text = module + "." + def.text;
-      copy->flags += copy->flags.empty() ? "from:" + module : " from:" + module;
-      if (!imported.insert(copy->text + " = " + shape(*copy)).second)
+      copy->text = cat(module, ".", def.text);
+      copy->flags +=
+          copy->flags.empty() ? cat("from:", module) : cat(" from:", module);
+      if (!imported.insert(cat(copy->text, " = ", shape(*copy))).second)
         continue;
       // Parameters keep their names; no binding shadows a member, since
       // Pia has no shadowing.
@@ -2199,29 +2212,32 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       if (k->flags == "as") {
         if (binders.count(k->text) || imp.aliases.count(k->text) ||
             imp.unqualified.count(k->text))
-          diags.error(k->loc, "'" + k->text + "' is already a name in this "
-                              "file, so it cannot also name the module '" +
-                              module + "'");
+          diags.error(k->loc, cat("'", k->text,
+                                  "' is already a name in this "
+                                  "file, so it cannot also name the module '",
+                                  module, "'"));
         else
           imp.aliases[k->text] = module;
         continue;
       }
       if (!members.count(k->text)) {
-        diags.error(k->loc, "the interface " + where + " has no '" +
-                            k->text + "'");
+        diags.error(k->loc,
+                    cat("the interface ", where, " has no '", k->text, "'"));
         continue;
       }
-      std::string qualified = module + "." + k->text;
+      std::string qualified = cat(module, ".", k->text);
       auto prior = imp.unqualified.find(k->text);
       if (prior != imp.unqualified.end() && prior->second == qualified)
         continue;  // two interfaces of one module may list it
       if (binders.count(k->text) || prior != imp.unqualified.end() ||
           imp.aliases.count(k->text))
-        diags.error(k->loc, "importing '" + k->text + "' unqualified would "
-                            "shadow " + (prior != imp.unqualified.end()
-                                             ? "'" + prior->second + "'"
-                                             : "a name this file binds") +
-                            "; use '" + qualified + "' instead (ADR 0022)");
+        diags.error(k->loc, cat("importing '", k->text,
+                                "' unqualified would "
+                                "shadow ",
+                                (prior != imp.unqualified.end()
+                                     ? cat("'", prior->second, "'")
+                                     : "a name this file binds"),
+                                "; use '", qualified, "' instead (ADR 0022)"));
       else
         imp.unqualified[k->text] = qualified;
     }
@@ -2399,12 +2415,12 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
       if (same)
         continue;
       diags.error(item->loc,
-                  "'" + item->text +
+                  cat("'", item->text,
                       "' states no contract, and the "
-                      "interfaces '" +
-                      mine[0].iface->text + "' and '" + mine[i].iface->text +
+                      "interfaces '",
+                      mine[0].iface->text, "' and '", mine[i].iface->text,
                       "' give it different ones; state "
-                      "the contract that meets both on the definition");
+                      "the contract that meets both on the definition"));
       mine.clear();
       break;
     }
@@ -2431,12 +2447,12 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
           clash = b;
     if (!clash.empty()) {
       diags.error(item->loc,
-                  "'" + item->text +
+                  cat("'", item->text,
                       "' takes its contract from the "
-                      "interface '" +
-                      mine[0].iface->text + "', which binds '" + clash +
+                      "interface '",
+                      mine[0].iface->text, "', which binds '", clash,
                       "', the name of one of its parameters; rename the "
-                      "parameter or the binder");
+                      "parameter or the binder"));
       continue;
     }
     out.push_back({index, mine[0].iface, mine[0].val, std::move(rename)});
@@ -2518,10 +2534,9 @@ bool inheritInterfaceTypes(Node &program, Diagnostics &diags) {
         const Node &first = *prev->second.sigType;
         if (first.flags != k->flags ||
             !sameShape(*first.kids[0], *k->kids[0])) {
-          diags.error(k->loc, "the interfaces '" + prev->second.ifaceName +
-                                  "' and '" + iface.text +
-                                  "' define the type '" + k->text +
-                                  "' differently");
+          diags.error(k->loc, cat("the interfaces '", prev->second.ifaceName,
+                                  "' and '", iface.text, "' define the type '",
+                                  k->text, "' differently"));
           conflicting.insert(k->text);
         }
       }

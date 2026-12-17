@@ -1,4 +1,5 @@
 #include "syntax/Syntax.h"
+#include "syntax/Cat.h"
 
 #include <deque>
 #include <map>
@@ -112,7 +113,7 @@ void renameBindersApart(Node &root, const std::string &tag) {
                  n.kind == NodeKind::RangeBinder || n.kind == NodeKind::LetIn ||
                  n.kind == NodeKind::Param;
     if (binds && !n.text.empty() && n.text.find('#') == std::string::npos)
-      to.emplace(n.text, n.text + "#" + tag);
+      to.emplace(n.text, cat(n.text, "#", tag));
     return n.kind != NodeKind::Quote;
   });
   if (to.empty())

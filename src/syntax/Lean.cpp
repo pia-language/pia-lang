@@ -2,6 +2,7 @@
 // Lean.h for what is translated and why.
 
 #include "syntax/Lean.h"
+#include "syntax/Cat.h"
 
 #include <algorithm>
 #include <cctype>
@@ -44,7 +45,7 @@ std::string ident(const std::string &name) {
       plain = false;
   if (plain && !leanReserved().count(name))
     return name;
-  return "«" + name + "»";
+  return cat("«", name, "»");
 }
 
 bool hasWord(const std::string &flags, const std::string &word) {
@@ -118,16 +119,16 @@ public:
         visiting_.end()) {
       if (name == visiting_.back())
         return true; // its own recursion
-      return fail(at, "'" + name + "' and '" + visiting_.back() +
+      return fail(at, cat("'", name, "' and '", visiting_.back(),
                           "' call each other, which the Lean translation "
-                          "does not support yet (ADR 0061)");
+                          "does not support yet (ADR 0061)"));
     }
     auto it = items_.find(name);
     if (it == items_.end())
-      return fail(at, "'" + name +
+      return fail(at, cat("'", name,
                           "' has no Lean translation: only spec "
                           "functions, record types and lemmas of "
-                          "this file are translated (ADR 0061)");
+                          "this file are translated (ADR 0061)"));
     const Node &item = *it->second;
     visiting_.push_back(name);
     deps_[name];
@@ -154,10 +155,10 @@ public:
     else if (hasWord(item.flags, "spec") && !hasWord(item.flags, "abstract"))
       text = definition(item);
     else
-      fail(item.loc, "'" + name +
+      fail(item.loc, cat("'", name,
                          "' has no Lean translation: only spec "
                          "functions, record types and lemmas are "
-                         "translated (ADR 0061)");
+                         "translated (ADR 0061)"));
     bool good = ok_;
     ok_ = saved && good;
     locals_ = std::move(savedLocals);
@@ -304,7 +305,7 @@ private:
   }
 
   static std::string intLit(const std::string &digits) {
-    return "(" + digits + " : Int)";
+    return cat("(", digits, " : Int)");
   }
 
   // The hypothesis that `x` has the type `t`, or "" when every value of
@@ -319,22 +320,22 @@ private:
       // A fixed array's length is its type's.
       std::string out =
           t.kind == N::ArrayType
-              ? "(" + x + ".len = " + expr(*t.kids[1], Mode::Value) + ")"
-              : "(" + intLit("0") + " ≤ " + x + ".len ∧ " + x + ".len ≤ " +
-                    intLit("18446744073709551615") + ")";
+              ? cat("(", x, ".len = ", expr(*t.kids[1], Mode::Value), ")")
+              : cat("(", intLit("0"), " ≤ ", x, ".len ∧ ", x, ".len ≤ ",
+                    intLit("18446744073709551615"), ")");
       if (decidable)
         return out;
       // `i'` is a name no program writes, so it captures none of `x`.
-      std::string elem = range(*t.kids[0], "(" + x + ".get i')");
+      std::string elem = range(*t.kids[0], cat("(", x, ".get i')"));
       if (!elem.empty())
-        out += " ∧ (∀ (i' : Int), " + intLit("0") + " ≤ i' ∧ i' < " + x +
-               ".len → " + elem + ")";
+        out += cat(" ∧ (∀ (i' : Int), ", intLit("0"), " ≤ i' ∧ i' < ", x,
+                   ".len → ", elem, ")");
       return out;
     }
     if (t.kind == N::TypeName && machineRange(t.text)) {
       auto r = machineRange(t.text);
-      return "(" + intLit(r->first) + " ≤ " + x + " ∧ " + x + " ≤ " +
-             intLit(r->second) + ")";
+      return cat("(", intLit(r->first), " ≤ ", x, " ∧ ", x, " ≤ ",
+                 intLit(r->second), ")");
     }
     if (t.kind == N::TypeName) {
       auto it = items_.find(t.text);
@@ -345,19 +346,19 @@ private:
         return "";
       // The payload's range, for the constructor that built `x`. `p'` is
       // a name no program writes.
-      std::string out = "(match " + x + " with";
+      std::string out = cat("(match ", x, " with");
       for (const NodePtr &c : it->second->kids[3]->kids[0]->kids) {
         const Node *pay = payload(*c);
         std::string r = pay ? range(*pay, "p'") : "";
         if (r.empty())
           continue;
-        out += " | " + ident(t.text) + "." + ident(c->text) + " p' => " + r;
+        out += cat(" | ", ident(t.text), ".", ident(c->text), " p' => ", r);
       }
-      return out + " | _ => True)";
+      return cat(out, " | _ => True)");
     }
     if (t.kind == N::RangeType && t.kids.size() == 2)
-      return "(" + expr(*t.kids[0], Mode::Value) + " ≤ " + x + " ∧ " + x +
-             " ≤ " + expr(*t.kids[1], Mode::Value) + ")";
+      return cat("(", expr(*t.kids[0], Mode::Value), " ≤ ", x, " ∧ ", x, " ≤ ",
+                 expr(*t.kids[1], Mode::Value), ")");
     return "";
   }
 
@@ -419,7 +420,7 @@ private:
       }
       std::string elem = type(*t.kids[0]);
       useSlice();
-      return "(Slice' " + elem + ")";
+      return cat("(Slice' ", elem, ")");
     }
     if (t.kind == N::RangeType && !field && t.kids.size() == 2 &&
         (t.text == "int" || machineRange(t.text)))
@@ -435,11 +436,11 @@ private:
                   "Lean translation yet (ADR 0061, step 3)");
       return "Int";
     }
-    std::string what =
-        t.kind == N::TypeName ? "'" + t.text + "'" : std::string("this type");
-    fail(t.loc, "the Lean translation supports int, bool, machine integers "
-                "and records of int and bool, not " +
-                    what + " yet (ADR 0061, step 3)");
+    std::string what = t.kind == N::TypeName ? cat("'", t.text, "'")
+                                             : std::string("this type");
+    fail(t.loc, cat("the Lean translation supports int, bool, machine integers "
+                    "and records of int and bool, not ",
+                    what, " yet (ADR 0061, step 3)"));
     return "Int";
   }
 
@@ -458,8 +459,8 @@ private:
       locals_[p->text] = ident(p->text);
       if (isRealType(*p->kids[0]))
         realLocals_.insert(p->text);
-      out += (binders ? "" : " ") + std::string("(") + ident(p->text) + " : " +
-             type(*p->kids[0]) + ")";
+      out += cat((binders ? "" : " "), std::string("("), ident(p->text), " : ",
+                 type(*p->kids[0]), ")");
       if (binders)
         out += " ";
       if (std::string r = range(*p->kids[0], ident(p->text)); !r.empty())
@@ -473,10 +474,10 @@ private:
   // --- items ---------------------------------------------------------
 
   std::string structure(const Node &item) {
-    std::string out = "structure " + ident(item.text) + " where\n";
+    std::string out = cat("structure ", ident(item.text), " where\n");
     for (const NodePtr &f : item.kids[3]->kids[0]->kids)
-      out += "  " + ident(f->text) + " : " + type(*f->kids[0], true) + "\n";
-    return out + "  deriving DecidableEq, Inhabited\n\n";
+      out += cat("  ", ident(f->text), " : ", type(*f->kids[0], true), "\n");
+    return cat(out, "  deriving DecidableEq, Inhabited\n\n");
   }
 
   // Whether a payload has a range, which only a hypothesis can carry.
@@ -498,10 +499,10 @@ private:
   // writes for each value of the type.
   std::string variant(const Node &item) {
     std::string name = ident(item.text);
-    std::string out = "inductive " + name + " where\n";
+    std::string out = cat("inductive ", name, " where\n");
     for (const NodePtr &c : item.kids[3]->kids[0]->kids) {
       const Node *pay = payload(*c);
-      out += "  | " + ident(c->text) + " : ";
+      out += cat("  | ", ident(c->text), " : ");
       if (pay) {
         const Node &t = pay->kind == N::Annot ? *pay->kids[1] : *pay;
         if (t.kind == N::TypeName && t.text == item.text) {
@@ -511,11 +512,11 @@ private:
         }
         bool machine = t.kind == N::RangeType ||
                        (t.kind == N::TypeName && machineRange(t.text));
-        out += (machine ? std::string("Int") : type(*pay, true)) + " → ";
+        out += cat((machine ? std::string("Int") : type(*pay, true)), " → ");
       }
-      out += name + "\n";
+      out += cat(name, "\n");
     }
-    return out + "  deriving DecidableEq, Inhabited\n\n";
+    return cat(out, "  deriving DecidableEq, Inhabited\n\n");
   }
 
   // `let spec f (a : t) : r requires p decreases m = e`. Lean functions are
@@ -530,9 +531,9 @@ private:
     const Node &ret = *item.kids[1];
     if (ret.kind != N::RetAnnot || ret.kids.empty() ||
         ret.kids[0]->kind == N::None) {
-      fail(item.loc, "'" + item.text +
+      fail(item.loc, cat("'", item.text,
                          "' needs a result type for the Lean "
-                         "translation");
+                         "translation"));
       return "";
     }
     std::string result = type(*ret.kids[0]);
@@ -564,42 +565,42 @@ private:
       auto width =
           rt->kind == N::TypeName ? machineWidth(rt->text) : std::nullopt;
       if (mode != "wrap" || !width || !ringOnly(*item.kids[3])) {
-        fail(item.loc, "'" + item.text + "' is @overflow(" + mode +
+        fail(item.loc, cat("'", item.text, "' is @overflow(", mode,
                            "); only a body of + - * on a machine integer "
                            "under @overflow(wrap) has a Lean translation "
-                           "yet (ADR 0061, step 3)");
+                           "yet (ADR 0061, step 3)"));
         return "";
       }
-      std::string pow = "(2 ^ " + std::to_string(width->first);
-      body = width->second ? "Int.bmod " + body + " " + pow + ")"
-                           : "(" + body + " % " + pow + " : Int))";
+      std::string pow = cat("(2 ^ ", width->first);
+      body = width->second ? cat("Int.bmod ", body, " ", pow, ")")
+                           : cat("(", body, " % ", pow, " : Int))");
     }
     std::string out;
     if (!pre.empty()) {
       // No name a program writes has a `'`, so this one is free.
-      std::string outside = ident(item.text + "'outside"), arrow, args;
+      std::string outside = ident(cat(item.text, "'outside")), arrow, args;
       for (const NodePtr &p : item.kids[0]->kids)
         if (p->kind == N::Param && !p->kids.empty() &&
             p->kids[0]->kind != N::None) {
-          arrow += type(*p->kids[0]) + " → ";
-          args += " " + ident(p->text);
+          arrow += cat(type(*p->kids[0]), " → ");
+          args += cat(" ", ident(p->text));
         }
-      out = "opaque " + outside + " : " + arrow + result + "\n\n";
-      body = "if h_req : " + conj(pre) + " then\n    " + body + "\n  else " +
-             outside + args;
+      out = cat("opaque ", outside, " : ", arrow, result, "\n\n");
+      body = cat("if h_req : ", conj(pre), " then\n    ", body, "\n  else ",
+                 outside, args);
     }
-    out += "def " + ident(item.text) + ps + " : " + result + " :=\n  " + body +
-           "\n";
+    out +=
+        cat("def ", ident(item.text), ps, " : ", result, " :=\n  ", body, "\n");
     bool recursive = hasWord(item.flags, "rec");
     if (recursive && !measure)
-      fail(item.loc, "the recursive '" + item.text +
+      fail(item.loc, cat("the recursive '", item.text,
                          "' needs a 'decreases' "
-                         "measure for the Lean translation");
+                         "measure for the Lean translation"));
     if (recursive && measure)
-      out += "termination_by (" + expr(*measure, Mode::Value) +
-             ").toNat\ndecreasing_by all_goals first | omega | "
-             "(simp_wf; omega)\n";
-    return out + "\n";
+      out += cat("termination_by (", expr(*measure, Mode::Value),
+                 ").toNat\ndecreasing_by all_goals first | omega | "
+                 "(simp_wf; omega)\n");
+    return cat(out, "\n");
   }
 
   // `let lemma l (a : t) requires p ensures q = by lean T`, as the
@@ -618,17 +619,17 @@ private:
         fail(c->loc, "a lemma proved in Lean states only 'requires' and "
                      "'ensures'");
     if (ensures.empty())
-      fail(item.loc, "the lemma '" + item.text +
+      fail(item.loc, cat("the lemma '", item.text,
                          "' states nothing: give it "
-                         "an 'ensures'");
+                         "an 'ensures'"));
     std::string prop = conj(ensures);
     if (!pre.empty())
-      prop = conj(pre) + " → " + prop;
+      prop = cat(conj(pre), " → ", prop);
     if (!binders.empty())
-      prop = "∀ " + binders.substr(0, binders.size() - 1) + ",\n    " + prop;
-    return "/-- The Pia lemma `" + item.text + "`, proved by `" +
-           item.kids[3]->text + "`. -/\n@[reducible] def " + ident(item.text) +
-           " : Prop :=\n  " + prop + "\n\n";
+      prop = cat("∀ ", binders.substr(0, binders.size() - 1), ",\n    ", prop);
+    return cat("/-- The Pia lemma `", item.text, "`, proved by `",
+               item.kids[3]->text, "`. -/\n@[reducible] def ", ident(item.text),
+               " : Prop :=\n  ", prop, "\n\n");
   }
 
   // `let model m : T = by lean N`, as a structure with a field for each
@@ -640,9 +641,9 @@ private:
     const std::string &name = item.kids[0]->text;
     auto it = theories_.find(name);
     if (it == theories_.end()) {
-      fail(item.loc, "the theory '" + name +
+      fail(item.loc, cat("the theory '", name,
                          "' of a Lean model must be in "
-                         "the same file (ADR 0061)");
+                         "the same file (ADR 0061)"));
       return "";
     }
     const Node &theory = *it->second;
@@ -677,8 +678,8 @@ private:
       for (const NodePtr &p : theory.kids[0]->kids) {
         std::string t = ident(p->text);
         sorts_[p->text] = t;
-        binders += " (" + t + " : Type)";
-        args += " " + t;
+        binders += cat(" (", t, " : Type)");
+        args += cat(" ", t);
         // Every SMT sort has a value, so the model need only exist for
         // types that do: a spec function into a parameter, such as a map's
         // `get`, has no value at an empty type.
@@ -744,9 +745,9 @@ private:
           laws += " →\n    ";
         }
       }
-    std::string out = "/-- The Pia theory `" + theory.text +
-                      "`: its sorts, functions and axioms. -/\nstructure " +
-                      ident(theory.text) + binders + " where\n";
+    std::string out = cat("/-- The Pia theory `", theory.text,
+                          "`: its sorts, functions and axioms. -/\nstructure ",
+                          ident(theory.text), binders, " where\n");
     for (const NodePtr &k : theory.kids) {
       if (k->kind == N::Params)
         continue;
@@ -755,7 +756,7 @@ private:
           fail(k->loc, "a sort abbreviation in a theory modelled in Lean has "
                        "no translation yet (ADR 0061, section 2)");
         sorts_[k->text] = ident(k->text);
-        out += "  " + ident(k->text) + " : Type\n";
+        out += cat("  ", ident(k->text), " : Type\n");
         continue;
       }
       if (k->kind != N::LetItem) {
@@ -772,12 +773,12 @@ private:
           t = t->kids[1].get();
         std::string arrow;
         while (t->kind == N::ArrowType) {
-          arrow += plain(*t->kids[0]->kids[1], true) + " → ";
+          arrow += cat(plain(*t->kids[0]->kids[1], true), " → ");
           t = t->kids[1].get();
         }
         if (isRealType(*t))
           realFns_.insert(k->text);
-        out += "  " + ident(k->text) + " : " + arrow + plain(*t, false) + "\n";
+        out += cat("  ", ident(k->text), " : ", arrow, plain(*t, false), "\n");
         fields_[k->text] = ident(k->text);
         continue;
       }
@@ -793,10 +794,10 @@ private:
             ensures.push_back(expr(*c->kids[0], Mode::Prop));
         std::string prop = ensures.empty() ? "True" : conj(ensures);
         if (!pre.empty())
-          prop = conj(pre) + " → " + prop;
+          prop = cat(conj(pre), " → ", prop);
         if (!binders.empty())
-          prop = "∀ " + binders.substr(0, binders.size() - 1) + ", " + prop;
-        out += "  " + ident(k->text) + " : " + prop + "\n";
+          prop = cat("∀ ", binders.substr(0, binders.size() - 1), ", ", prop);
+        out += cat("  ", ident(k->text), " : ", prop, "\n");
         continue;
       }
       fail(k->loc, "a spec function with a body in a theory modelled in Lean "
@@ -805,15 +806,16 @@ private:
     sorts_.clear();
     fields_.clear();
     realFns_.clear();
-    return out + "\n/-- The Pia model `" + item.text + "` of `" + theory.text +
-           "`, proved by `" + item.kids[1]->text + "`. -/\n@[reducible] def " +
-           ident(item.text) + " : Prop :=\n  " +
-           (binders.empty() ? std::string()
-                            : "∀" + binders + inhabited + ",\n    " + laws) +
-           "Nonempty " +
-           (args.empty() ? ident(theory.text)
-                         : "(" + ident(theory.text) + args + ")") +
-           "\n\n";
+    return cat(out, "\n/-- The Pia model `", item.text, "` of `", theory.text,
+               "`, proved by `", item.kids[1]->text, "`. -/\n@[reducible] def ",
+               ident(item.text), " : Prop :=\n  ",
+               (binders.empty()
+                    ? std::string()
+                    : cat("∀", binders, inhabited, ",\n    ", laws)),
+               "Nonempty ",
+               (args.empty() ? ident(theory.text)
+                             : cat("(", ident(theory.text), args, ")")),
+               "\n\n");
   }
 
   static std::string conj(const std::vector<std::string> &ps) {
@@ -827,11 +829,11 @@ private:
 
   // A `Bool` in a statement is the proposition that it is true.
   static std::string asProp(const std::string &value, Mode m) {
-    return m == Mode::Prop ? "(" + value + " = true)" : value;
+    return m == Mode::Prop ? cat("(", value, " = true)") : value;
   }
 
   std::string unsupported(const Node &n, const std::string &what) {
-    fail(n.loc, what + " has no Lean translation yet (ADR 0061, step 3)");
+    fail(n.loc, cat(what, " has no Lean translation yet (ADR 0061, step 3)"));
     return "default";
   }
 
@@ -852,8 +854,8 @@ private:
       // A suffix such as `u8` names the literal's type, and the checker
       // has made sure the value fits it, so the value is the same `Int`.
       if (end < digits.size() && !machineRange(digits.substr(end)))
-        return unsupported(n, "a literal with the suffix '" +
-                                  digits.substr(end) + "'");
+        return unsupported(
+            n, cat("a literal with the suffix '", digits.substr(end), "'"));
       // Typed, since a term of literals alone would otherwise be a `Nat`,
       // where `0 - 1 = 0` holds and Pia's `int` says it does not.
       return intLit(digits.substr(0, end));
@@ -867,15 +869,15 @@ private:
     case N::Name:
       return asProp(name(n), m);
     case N::Neg:
-      return "(-" + expr(*n.kids[0], Mode::Value) + ")";
+      return cat("(-", expr(*n.kids[0], Mode::Value), ")");
     case N::Apply:
       return apply(n, m);
     case N::If: {
       if (n.kids.size() < 3 || n.kids[2]->kind == N::None)
         return unsupported(n, "an 'if' with no 'else'");
-      std::string h = "h_" + std::to_string(++hyps_);
-      return "(if " + h + " : " + expr(*n.kids[0], Mode::Prop) + " then " +
-             expr(*n.kids[1], m) + " else " + expr(*n.kids[2], m) + ")";
+      std::string h = cat("h_", ++hyps_);
+      return cat("(if ", h, " : ", expr(*n.kids[0], Mode::Prop), " then ",
+                 expr(*n.kids[1], m), " else ", expr(*n.kids[2], m), ")");
     }
     case N::LetIn: {
       if (!n.kids[0]->kids.empty() || hasWord(n.flags, "rec") ||
@@ -885,13 +887,13 @@ private:
       const Node &ret = *n.kids[1];
       if (ret.kind == N::RetAnnot && !ret.kids.empty() &&
           ret.kids[0]->kind != N::None)
-        t = " : " + type(*ret.kids[0]);
+        t = cat(" : ", type(*ret.kids[0]));
       // The value is put in place of the name, which keeps it in sight of
       // `omega` when it proves that a recursion ends. Hygiene means no
       // name is shadowed (ADR 0022), so the substitution captures nothing.
       std::string value = expr(*n.kids[3], Mode::Value);
       if (!t.empty())
-        value = "(" + value + t + ")";
+        value = cat("(", value, t, ")");
       auto saved = locals_.find(n.text) == locals_.end()
                        ? std::optional<std::string>()
                        : std::optional<std::string>(locals_[n.text]);
@@ -906,25 +908,25 @@ private:
     case N::Index:
       if (n.kids.size() != 2)
         return unsupported(n, "this index");
-      return asProp("((" + expr(*n.kids[0], Mode::Value) + ").get " +
-                        expr(*n.kids[1], Mode::Value) + ")",
+      return asProp(cat("((", expr(*n.kids[0], Mode::Value), ").get ",
+                        expr(*n.kids[1], Mode::Value), ")"),
                     m);
     case N::Field:
       if (!n.text.empty() && n.text[0] == '$')
         return unsupported(n, "a spliced field");
-      return asProp("(" + expr(*n.kids[0], Mode::Value) + ")." + ident(n.text),
-                    m);
+      return asProp(
+          cat("(", expr(*n.kids[0], Mode::Value), ").", ident(n.text)), m);
     case N::RecordLit:
-      return "{ " + fields(n, 0) + " }";
+      return cat("{ ", fields(n, 0), " }");
     case N::RecordUpdate:
-      return "{ " + expr(*n.kids[0], Mode::Value) + " with " + fields(n, 1) +
-             " }";
+      return cat("{ ", expr(*n.kids[0], Mode::Value), " with ", fields(n, 1),
+                 " }");
     case N::Quantifier:
       return quantifier(n, m);
     case N::Match:
       return match(n, m);
     default:
-      return unsupported(n, std::string("'") + nodeKindName(n.kind) + "'");
+      return unsupported(n, cat(std::string("'"), nodeKindName(n.kind), "'"));
     }
   }
 
@@ -932,8 +934,8 @@ private:
     std::string out;
     for (size_t i = from; i < n.kids.size(); ++i) {
       const Node &f = *n.kids[i];
-      out += (out.empty() ? "" : ", ") + ident(f.text) +
-             " := " + expr(*f.kids[0], Mode::Value);
+      out += cat((out.empty() ? "" : ", "), ident(f.text),
+                 " := ", expr(*f.kids[0], Mode::Value));
     }
     return out;
   }
@@ -969,16 +971,16 @@ private:
       const std::string &op = head.text;
       const Node &a = *n.kids[1], &b = *n.kids[2];
       if (auto it = arith.find(op); it != arith.end())
-        return "(" + expr(a, Mode::Value) + " " + it->second + " " +
-               expr(b, Mode::Value) + ")";
+        return cat("(", expr(a, Mode::Value), " ", it->second, " ",
+                   expr(b, Mode::Value), ")");
       // Division is exact on reals, as ℝ's is; on integers Pia truncates
       // and Lean's `Int` division floors, so it is not translated yet.
       if (op == "div" && (isReal(a) || isReal(b)))
-        return "(" + expr(a, Mode::Value) + " / " + expr(b, Mode::Value) + ")";
+        return cat("(", expr(a, Mode::Value), " / ", expr(b, Mode::Value), ")");
       if (auto it = cmp.find(op); it != cmp.end()) {
-        std::string p = "(" + expr(a, Mode::Value) + " " + it->second + " " +
-                        expr(b, Mode::Value) + ")";
-        return m == Mode::Prop ? p : "(decide " + p + ")";
+        std::string p = cat("(", expr(a, Mode::Value), " ", it->second, " ",
+                            expr(b, Mode::Value), ")");
+        return m == Mode::Prop ? p : cat("(decide ", p, ")");
       }
       if (op == "and" || op == "or" || op == "implies" || op == "iff") {
         std::string x = expr(a, m), y = expr(b, m);
@@ -987,33 +989,33 @@ private:
                             : op == "or"      ? " ∨ "
                             : op == "implies" ? " → "
                                               : " ↔ ";
-          return "(" + x + sym + y + ")";
+          return cat("(", x, sym, y, ")");
         }
         if (op == "and")
-          return "(" + x + " && " + y + ")";
+          return cat("(", x, " && ", y, ")");
         if (op == "or")
-          return "(" + x + " || " + y + ")";
+          return cat("(", x, " || ", y, ")");
         if (op == "implies")
-          return "(!" + x + " || " + y + ")";
-        return "(" + x + " == " + y + ")";
+          return cat("(!", x, " || ", y, ")");
+        return cat("(", x, " == ", y, ")");
       }
-      return unsupported(n, "the operator '" + op + "'");
+      return unsupported(n, cat("the operator '", op, "'"));
     }
     if (locals_.count(head.text))
       return unsupported(n, "a call of a parameter");
     // A function of the theory a Lean model gives, which is the
     // structure's field of that name.
     if (auto it = fields_.find(head.text); it != fields_.end()) {
-      std::string call = "(" + it->second;
+      std::string call = cat("(", it->second);
       for (size_t i = 1; i < n.kids.size(); ++i)
-        call += " " + expr(*n.kids[i], Mode::Value);
-      return asProp(call + ")", m);
+        call += cat(" ", expr(*n.kids[i], Mode::Value));
+      return asProp(cat(call, ")"), m);
     }
     if (n.kids.size() == 2 && ctors_.count(head.text)) {
       auto c = ctor(head.text, head.loc);
       if (!c)
         return "default";
-      return "(" + *c + " " + expr(*n.kids[1], Mode::Value) + ")";
+      return cat("(", *c, " ", expr(*n.kids[1], Mode::Value), ")");
     }
     // A conversion to `int` is exact (docs/verifier.md), so it is its
     // operand. An integer meets a machine type without one, where the
@@ -1025,19 +1027,19 @@ private:
       // `real n` of an integer is exact.
       if (head.text == "real" && !isReal(*n.kids[1])) {
         real_ = true;
-        return "((" + expr(*n.kids[1], Mode::Value) + " : Int) : ℝ)";
+        return cat("((", expr(*n.kids[1], Mode::Value), " : Int) : ℝ)");
       }
       if (head.text == "real")
         return expr(*n.kids[1], Mode::Value);
       if (head.text == "len")
-        return "(" + expr(*n.kids[1], Mode::Value) + ").len";
+        return cat("(", expr(*n.kids[1], Mode::Value), ").len");
       if (machineRange(head.text))
-        return unsupported(n, "a conversion to '" + head.text + "'");
+        return unsupported(n, cat("a conversion to '", head.text, "'"));
     }
-    std::string call = "(" + name(head);
+    std::string call = cat("(", name(head));
     for (size_t i = 1; i < n.kids.size(); ++i)
-      call += " " + expr(*n.kids[i], Mode::Value);
-    return asProp(call + ")", m);
+      call += cat(" ", expr(*n.kids[i], Mode::Value));
+    return asProp(cat(call, ")"), m);
   }
 
   static bool isRealType(const Node &t) {
@@ -1105,7 +1107,7 @@ private:
         if (afterPoint)
           --scale;
       } else {
-        return unsupported(n, "the literal '" + n.text + "'");
+        return unsupported(n, cat("the literal '", n.text, "'"));
       }
     }
     if (!exponent.empty())
@@ -1122,8 +1124,8 @@ private:
       scale = 0;
     real_ = true;
     if (scale >= 0)
-      return "(" + digits + std::string(scale, '0') + " : ℝ)";
-    return "(" + digits + "/1" + std::string(-scale, '0') + " : ℝ)";
+      return cat("(", digits, std::string(scale, '0'), " : ℝ)");
+    return cat("(", digits, "/1", std::string(-scale, '0'), " : ℝ)");
   }
 
   // A constructor of a variant type, by its full Lean name.
@@ -1135,13 +1137,13 @@ private:
     if (!need(type.text, at))
       return std::string("default");
     use(type.text);
-    return ident(type.text) + "." + ident(name);
+    return cat(ident(type.text), ".", ident(name));
   }
 
   // `match e with | C x -> a | _ -> b`. The verifier has proved it
   // exhaustive, and Lean checks it is too.
   std::string match(const Node &n, Mode m) {
-    std::string out = "(match " + expr(*n.kids[0], Mode::Value) + " with";
+    std::string out = cat("(match ", expr(*n.kids[0], Mode::Value), " with");
     for (size_t i = 1; i < n.kids.size(); ++i) {
       const Node &arm = *n.kids[i];
       if (arm.kind != N::Arm || arm.kids.size() < 2)
@@ -1175,16 +1177,16 @@ private:
           std::string x = bind(*k);
           if (x.empty())
             return unsupported(*k, "a nested pattern");
-          pat += " " + x;
+          pat += cat(" ", x);
         }
       }
       if (pat.empty())
         return unsupported(p, "this pattern");
-      out += " | " + pat + " => " + expr(*arm.kids[1], m);
+      out += cat(" | ", pat, " => ", expr(*arm.kids[1], m));
       for (const std::string &x : bound)
         locals_.erase(x);
     }
-    return out + ")";
+    return cat(out, ")");
   }
 
   std::string quantifier(const Node &n, Mode m) {
@@ -1201,7 +1203,7 @@ private:
           unsupported(b, "a bound variable with no type");
           continue;
         }
-        out += (all ? "∀ (" : "∃ (") + x + " : " + type(*b.kids[0]) + "), ";
+        out += cat((all ? "∀ (" : "∃ ("), x, " : ", type(*b.kids[0]), "), ");
         if (isRealType(*b.kids[0]))
           realLocals_.insert(b.text);
         if (std::string r = range(*b.kids[0], x); !r.empty())
@@ -1209,8 +1211,8 @@ private:
       } else if (b.kind == N::RangeBinder && b.kids[0]->kind == N::Range) {
         std::string lo = expr(*b.kids[0]->kids[0], Mode::Value);
         std::string hi = expr(*b.kids[0]->kids[1], Mode::Value);
-        out += (all ? "∀ (" : "∃ (") + x + " : Int), " + lo + " ≤ " + x +
-               (all ? " → " : " ∧ ") + x + " < " + hi + (all ? " → " : " ∧ ");
+        out += cat((all ? "∀ (" : "∃ ("), x, " : Int), ", lo, " ≤ ", x,
+                   (all ? " → " : " ∧ "), x, " < ", hi, (all ? " → " : " ∧ "));
       } else {
         unsupported(b, "this bound variable");
         continue;
@@ -1218,7 +1220,7 @@ private:
       if (locals_.emplace(b.text, x).second)
         added.push_back(b.text);
     }
-    out += expr(*n.kids.back(), Mode::Prop) + ")";
+    out += cat(expr(*n.kids.back(), Mode::Prop), ")");
     for (const std::string &x : added)
       locals_.erase(x);
     return out;
@@ -1283,8 +1285,8 @@ LeanFile emitLean(const Node &program, const std::string &ns,
     // it; the statements are only checked, never run.
     std::string body = e.text();
     if (file.real)
-      body = "noncomputable section\n\n" + body + "end\n\n";
-    file.text = "namespace " + ns + "\n\n" + body + "end " + ns + "\n";
+      body = cat("noncomputable section\n\n", body, "end\n\n");
+    file.text = cat("namespace ", ns, "\n\n", body, "end ", ns, "\n");
   }
   return file;
 }

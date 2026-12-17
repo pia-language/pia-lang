@@ -9,6 +9,7 @@
 // `piac --emit=interface` publishes the same text (Interfaces.cpp).
 
 #include "syntax/Tolerance.h"
+#include "syntax/Cat.h"
 
 #include "syntax/Parser.h"
 
@@ -105,14 +106,14 @@ public:
         return it->second;
       auto it = params_.find(n.text);
       if (it == params_.end()) {
-        why = "it names '" + n.text + "', which is not a parameter";
+        why = cat("it names '", n.text, "', which is not a parameter");
         return std::nullopt;
       }
       if (!it->second) {
-        why = "the parameter '" + n.text +
-              "' has no bound; give it one in "
-              "a precondition, '" +
-              n.text + " ~= c within r'";
+        why = cat("the parameter '", n.text,
+                  "' has no bound; give it one in "
+                  "a precondition, '",
+                  n.text, " ~= c within r'");
         return std::nullopt;
       }
       return Term{*it->second, 0};
@@ -192,7 +193,7 @@ std::string literalAbove(long double v) {
     ++e;
   }
   std::string d = std::to_string(digits);
-  return d.substr(0, 1) + "." + d.substr(1) + "e" + std::to_string(e + 2);
+  return cat(d.substr(0, 1), ".", d.substr(1), "e", e + 2);
 }
 
 // A numeric literal's value: `0.5`, `-2.0`, `3`.
@@ -272,10 +273,10 @@ std::string resultWidth(const Node &fn) {
 
 NodePtr parseBound(const std::string &text, SourceLoc at, Diagnostics &diags) {
   Diagnostics local;
-  NodePtr c = parseContractFragment("ensures " + text, local);
+  NodePtr c = parseContractFragment(cat("ensures ", text), local);
   if (local.hasErrors() || c->kids.empty() || c->kids[0]->kids.empty()) {
-    diags.error(at, "internal error: the derived bound '" + text +
-                        "' does not parse");
+    diags.error(at, cat("internal error: the derived bound '", text,
+                        "' does not parse"));
     return nullptr;
   }
   NodePtr b = std::move(c->kids[0]->kids[0]);
@@ -311,8 +312,8 @@ void fill(NodePtr &root, const Node *fn, const std::vector<std::string> &names,
     else
       bound = deriveBound(*fn, names, sig, why);
     if (!bound) {
-      diags.error(slot->loc, "cannot derive a bound for '~=': " + why +
-                                 "; write 'within' and a bound (ADR 0038)");
+      diags.error(slot->loc, cat("cannot derive a bound for '~=': ", why,
+                                 "; write 'within' and a bound (ADR 0038)"));
       continue;
     }
     NodePtr b = parseBound(*bound, slot->loc, diags);
@@ -398,11 +399,11 @@ std::optional<std::string> deriveBound(const Node &fn,
                                        std::string &why) {
   std::string width = resultWidth(fn);
   if (width.empty()) {
-    why = "'" + fn.text + "' does not return f32 or f64";
+    why = cat("'", fn.text, "' does not return f32 or f64");
     return std::nullopt;
   }
   if (fn.kids.size() < 4 || fn.kids[0]->kind != N::Params) {
-    why = "'" + fn.text + "' has no body to follow";
+    why = cat("'", fn.text, "' has no body to follow");
     return std::nullopt;
   }
   // The bounds the clause's preconditions give, by the clause's names.
@@ -460,7 +461,7 @@ void deriveTolerances(Node &program, Diagnostics &diags) {
       fillContracts(
           *item->kids[2],
           f != functions.end() && f->second == item.get() ? f->second : nullptr,
-          {}, false, "'" + item->text + "' has no body to follow", diags);
+          {}, false, cat("'", item->text, "' has no body to follow"), diags);
       for (size_t k = 3; k < item->kids.size(); ++k)
         reportPending(*item->kids[k], diags);
       continue;
@@ -475,7 +476,7 @@ void deriveTolerances(Node &program, Diagnostics &diags) {
         for (NodePtr &part : k->kids)
           if (part->kind == N::Contracts)
             fillContracts(*part, fn, names, true,
-                          "this module does not define '" + k->text + "'",
+                          cat("this module does not define '", k->text, "'"),
                           diags);
       }
       continue;

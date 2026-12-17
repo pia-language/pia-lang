@@ -2,6 +2,7 @@
 // (ADR 0070).
 
 #include "syntax/Embeds.h"
+#include "syntax/Cat.h"
 
 #include <array>
 #include <cctype>
@@ -259,7 +260,7 @@ std::optional<EmbedSpec> parseEmbedAttr(const Node &attr, Diagnostics &diags) {
     }
     const std::string &key = arg->text;
     if (!seen.insert(key).second) {
-      diags.error(arg->loc, "duplicate @embed argument '" + key + "'");
+      diags.error(arg->loc, cat("duplicate @embed argument '", key, "'"));
       ok = false;
       continue;
     }
@@ -277,7 +278,7 @@ std::optional<EmbedSpec> parseEmbedAttr(const Node &attr, Diagnostics &diags) {
         continue;
       }
       if (auto why = validateEmbedPath(*s)) {
-        diags.error(val.loc, "@embed(file = \"" + *s + "\"): " + *why);
+        diags.error(val.loc, cat("@embed(file = \"", *s, "\"): ", *why));
         ok = false;
         continue;
       }
@@ -333,8 +334,8 @@ std::optional<EmbedSpec> parseEmbedAttr(const Node &attr, Diagnostics &diags) {
       spec.align = *n;
     } else {
       diags.error(arg->loc,
-                  "unknown @embed argument '" + key +
-                      "'; expected 'file', 'symbol', 'section' or 'align'");
+                  cat("unknown @embed argument '", key,
+                      "'; expected 'file', 'symbol', 'section' or 'align'"));
       ok = false;
     }
   }
@@ -367,7 +368,7 @@ std::optional<EmbedInterfaceMeta> parseInterfaceEmbedAttr(const Node &attr,
     }
     const std::string &key = arg->text;
     if (!seen.insert(key).second) {
-      diags.error(arg->loc, "duplicate @embed argument '" + key + "'");
+      diags.error(arg->loc, cat("duplicate @embed argument '", key, "'"));
       ok = false;
       continue;
     }
@@ -421,7 +422,8 @@ std::optional<EmbedInterfaceMeta> parseInterfaceEmbedAttr(const Node &attr,
       }
       meta.symbol = std::move(*s);
     } else {
-      diags.error(arg->loc, "unknown interface @embed argument '" + key + "'");
+      diags.error(arg->loc,
+                  cat("unknown interface @embed argument '", key, "'"));
       ok = false;
     }
   }
@@ -529,7 +531,7 @@ std::optional<std::vector<uint8_t>>
 resolveEmbedFile(const std::string &logicalPath, const EmbedOptions &options,
                  SourceLoc loc, Diagnostics &diags) {
   if (auto why = validateEmbedPath(logicalPath)) {
-    diags.error(loc, "@embed(file = \"" + logicalPath + "\"): " + *why);
+    diags.error(loc, cat("@embed(file = \"", logicalPath, "\"): ", *why));
     return std::nullopt;
   }
 
@@ -539,8 +541,8 @@ resolveEmbedFile(const std::string &logicalPath, const EmbedOptions &options,
     std::string err;
     auto bytes = readBinaryFile(it->second, err);
     if (!bytes) {
-      diags.error(loc, "embedded file '" + logicalPath + "' (mapped to '" +
-                           it->second + "') " + err);
+      diags.error(loc, cat("embedded file '", logicalPath, "' (mapped to '",
+                           it->second, "') ", err));
       return std::nullopt;
     }
     return bytes;
@@ -555,21 +557,21 @@ resolveEmbedFile(const std::string &logicalPath, const EmbedOptions &options,
     std::string err;
     auto bytes = readBinaryFile(candidate, err);
     if (!bytes) {
-      diags.error(loc, "embedded file '" + logicalPath + "' at '" +
-                           candidate.string() + "' " + err);
+      diags.error(loc, cat("embedded file '", logicalPath, "' at '",
+                           candidate.string(), "' ", err));
       return std::nullopt;
     }
     return bytes;
   }
 
   // Not found under any declared mapping or root.
-  std::string msg = "embedded file '" + logicalPath + "' was not found";
+  std::string msg = cat("embedded file '", logicalPath, "' was not found");
   if (options.searchPaths.empty() && options.explicitMaps.empty()) {
-    msg += "; pass --embed-path=<dir> or --embed=" + logicalPath + "=<path>";
+    msg += cat("; pass --embed-path=<dir> or --embed=", logicalPath, "=<path>");
   } else if (!options.searchPaths.empty()) {
     msg += "; searched --embed-path roots:";
     for (size_t i = 0; i < options.searchPaths.size(); ++i)
-      msg += (i ? ", '" : " '") + options.searchPaths[i] + "'";
+      msg += cat((i ? ", '" : " '"), options.searchPaths[i], "'");
   } else {
     msg += "; no matching --embed=<logical>=<physical> mapping was given";
   }

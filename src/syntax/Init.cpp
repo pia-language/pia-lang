@@ -1,4 +1,5 @@
 #include "syntax/Init.h"
+#include "syntax/Cat.h"
 
 #include <algorithm>
 #include <functional>
@@ -91,7 +92,7 @@ void namesIn(const Node &n, std::set<std::string> &out) {
     out.insert(n.text);
   if (n.kind == N::Field && n.kids.size() == 1 && n.kids[0]->kind == N::Name &&
       n.kids[0]->flags.empty())
-    out.insert(n.kids[0]->text + "." + n.text);
+    out.insert(cat(n.kids[0]->text, ".", n.text));
   for (const NodePtr &k : n.kids)
     namesIn(*k, out);
 }
@@ -211,15 +212,15 @@ initOrder(const std::vector<InitEntry> &graph,
 std::string initHeaderText(const std::vector<InitEntry> &graph) {
   std::string s;
   for (const InitEntry &e : graph) {
-    s += " @init(\"" + e.module + "\"";
+    s += cat(" @init(\"", e.module, "\"");
     if (!e.after.empty()) {
       std::string list;
       for (const std::string &a : e.after)
         list += (list.empty() ? "" : " ") + a;
-      s += ", after = \"" + list + "\"";
+      s += cat(", after = \"", list, "\"");
     }
     if (!e.error.empty())
-      s += ", error = \"" + e.error + "\"";
+      s += cat(", error = \"", e.error, "\"");
     if (e.drops)
       s += ", drops = \"true\"";
     s += ")";
@@ -230,8 +231,8 @@ std::string initHeaderText(const std::vector<InitEntry> &graph) {
 std::string initialisedMark(const std::vector<std::string> &modules) {
   std::string s = "@initialised(";
   for (size_t i = 0; i < modules.size(); ++i)
-    s += (i ? ", \"" : "\"") + modules[i] + "\"";
-  return s + ")";
+    s += cat((i ? ", \"" : "\""), modules[i], "\"");
+  return cat(s, ")");
 }
 
 ModuleInit moduleInit(const Node &resolved,
@@ -258,11 +259,12 @@ ModuleInit moduleInit(const Node &resolved,
       // Two artifacts that disagree on one module were made from
       // different versions of it.
       if (!fresh && !(at->second == e))
-        diags.error(resolved.loc,
-                    "the imported interfaces disagree on the init of module '" +
-                        e.module +
-                        "': they were made from different "
-                        "versions of it; make them again");
+        diags.error(
+            resolved.loc,
+            cat("the imported interfaces disagree on the init of module '",
+                e.module,
+                "': they were made from different "
+                "versions of it; make them again"));
     }
     for (const NodePtr &k : artifact->kids[1]->kids) {
       if (k->kind != N::SigVal || k->kids.size() < 2 ||
@@ -270,7 +272,7 @@ ModuleInit moduleInit(const Node &resolved,
         continue;
       if (const Node *m = findAttr(k->kids[1].get(), "initialised"))
         for (const NodePtr &arg : m->kids)
-          marks[a.module + "." + k->text].push_back(unquote(*arg));
+          marks[cat(a.module, ".", k->text)].push_back(unquote(*arg));
     }
   }
   for (auto &[name, e] : below)
@@ -323,8 +325,8 @@ ModuleInit moduleInit(const Node &resolved,
                   "the states it writes, as every function of the module "
                   "does");
     if (setup) {
-      diags.error(k->loc, "a module has one @init, and '" + setup->text +
-                              "' is already it (ADR 0033)");
+      diags.error(k->loc, cat("a module has one @init, and '", setup->text,
+                              "' is already it (ADR 0033)"));
       continue;
     }
     setup = k.get();
@@ -423,12 +425,12 @@ ModuleInit moduleInit(const Node &resolved,
     for (const NodePtr &sig : k->kids)
       if (sig->kind == N::SigVal && out.needs.count(sig->text))
         diags.error(sig->loc,
-                    "'" + sig->text +
+                    cat("'", sig->text,
                         "' is called from C through @abi(c), "
-                        "but needs module '" +
-                        out.needs[sig->text][0] +
+                        "but needs module '",
+                        out.needs[sig->text][0],
                         "' initialised, and a C host does not run the launch "
-                        "that runs inits (ADR 0033)");
+                        "that runs inits (ADR 0033)"));
   }
 
   if (!out.has)
@@ -436,14 +438,14 @@ ModuleInit moduleInit(const Node &resolved,
 
   // The call chain from `from` to where it needs `mod`.
   auto chain = [&](std::string from, const std::string &mod) {
-    std::string s = "'" + from + "'";
+    std::string s = cat("'", from, "'");
     std::set<std::string> seen{from};
     for (bool first = true;; first = false) {
       auto v = via.find(from);
       if (v == via.end() || !v->second.count(mod))
         break;
       from = v->second.at(mod);
-      s += (first ? " calls '" : ", which calls '") + from + "'";
+      s += cat((first ? " calls '" : ", which calls '"), from, "'");
       if (!local.count(from) || !seen.insert(from).second)
         break;
     }
@@ -462,11 +464,11 @@ ModuleInit moduleInit(const Node &resolved,
       return;
     }
     diags.error(
-        at, what + ", which needs module '" + mod + "' initialised, but '" +
-                (out.module.empty() ? std::string("this file") : out.module) +
+        at, cat(what, ", which needs module '", mod, "' initialised, but '",
+                (out.module.empty() ? std::string("this file") : out.module),
                 "' does not import it, so nothing orders its init "
-                "before this one; import an interface of '" +
-                mod + "' (ADR 0033)");
+                "before this one; import an interface of '",
+                mod, "' (ADR 0033)"));
   };
   for (const auto &[state, value] : dynamicValue) {
     std::set<std::string> used;
@@ -484,14 +486,15 @@ ModuleInit moduleInit(const Node &resolved,
         if (mod == out.module)
           continue; // rewriteState reports an initial value that uses state
         if (needs.count(n) && local.count(n))
-          what = "the initial value of '" + state + "' calls " + chain(n, mod);
+          what =
+              cat("the initial value of '", state, "' calls ", chain(n, mod));
         need(mod, what, value->loc);
       }
     }
   }
   if (setup)
     for (const std::string &mod : needs[setup->text])
-      need(mod, "the @init " + chain(setup->text, mod), setup->loc);
+      need(mod, cat("the @init ", chain(setup->text, mod)), setup->loc);
   after.erase(out.module);
   out.after.assign(after.begin(), after.end());
 
@@ -501,9 +504,9 @@ ModuleInit moduleInit(const Node &resolved,
     for (const std::string &m : cycle)
       path += (path.empty() ? "" : " -> ") + m;
     diags.error(out.loc,
-                "the inits of these modules wait on each other: " + path +
+                cat("the inits of these modules wait on each other: ", path,
                     ", where each needs the next initialised first; no "
-                    "order can run them (ADR 0033)");
+                    "order can run them (ADR 0033)"));
   }
   return out;
 }
