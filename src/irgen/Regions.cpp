@@ -5,6 +5,7 @@
 #include <set>
 #include <vector>
 
+#include "syntax/Cat.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -346,7 +347,7 @@ class Eraser {
         if (d.flags == "spec")
           continue;
         if (d.kids.size() > 1 && namesAny(*d.kids[1], holding)) {
-          d.flags = "regions:" + join(regions);
+          d.flags = cat("regions:", join(regions));
           any = true;
         } else if (d.kids.size() > 1 && namesAny(*d.kids[1], typeParams)) {
           // Of type parameters the requirements only read: an instance
@@ -361,10 +362,10 @@ class Eraser {
         lender.flags = "region";
         if (!any)
           diags_.error(lender.loc,
-                       "'borrowed(" + lender.text + ")': no parameter of '" +
-                           r->text + "' has a type of '" + item.text +
-                           "', so nothing can lend from the region '" +
-                           lender.text + "'");
+                       cat("'borrowed(", lender.text, ")': no parameter of '",
+                           r->text, "' has a type of '", item.text,
+                           "', so nothing can lend from the region '",
+                           lender.text, "'"));
       });
     }
     strip(item, regions);
@@ -389,8 +390,8 @@ class Eraser {
       if (isRegionParam(p)) {
         if (std::find(names.begin(), names.end(), paramName(p)) !=
             names.end())
-          diags_.error(p.loc, "the region '" + paramName(p) +
-                                  "' is declared twice");
+          diags_.error(
+              p.loc, cat("the region '", paramName(p), "' is declared twice"));
         names.push_back(paramName(p));
       } else if (p.kind == NodeKind::Param || p.kind == NodeKind::LParam) {
         others.push_back(paramName(p));
@@ -401,8 +402,8 @@ class Eraser {
       if (isRegionParam(p) &&
           std::find(others.begin(), others.end(), paramName(p)) !=
               others.end())
-        diags_.error(p.loc, "the region '" + paramName(p) +
-                                "' has the name of another parameter");
+        diags_.error(p.loc, cat("the region '", paramName(p),
+                                "' has the name of another parameter"));
     }
     auto &k = params.kids;
     k.erase(std::remove_if(k.begin() + first, k.begin() + end,
@@ -432,11 +433,11 @@ class Eraser {
         const std::string &lender = mods.kids[0]->text;
         if (std::find(regions.begin(), regions.end(), lender) ==
             regions.end()) {
-          diags_.error(mods.kids[0]->loc, "'borrowed(" + lender +
-                                              ")' on a field names a region "
-                                              "parameter of its type, and '" +
-                                              name + "' has no region '" +
-                                              lender + "'");
+          diags_.error(mods.kids[0]->loc,
+                       cat("'borrowed(", lender,
+                           ")' on a field names a region "
+                           "parameter of its type, and '",
+                           name, "' has no region '", lender, "'"));
           continue;
         }
         llvm::SmallVector<llvm::StringRef> words;
@@ -445,12 +446,13 @@ class Eraser {
         for (llvm::StringRef w : words)
           ok &= w == "borrowed" || w == "mutable";
         if (!ok) {
-          diags_.error(f->loc, "a field that borrows from a region may be "
-                               "'borrowed(" + lender + ")' or 'borrowed(" +
-                               lender + ") mutable', and nothing else");
+          diags_.error(f->loc, cat("a field that borrows from a region may be "
+                                   "'borrowed(",
+                                   lender, ")' or 'borrowed(", lender,
+                                   ") mutable', and nothing else"));
           continue;
         }
-        info_.lentFields.insert(name + "." + f->text);
+        info_.lentFields.insert(cat(name, ".", f->text));
         mods.text.clear();
         mods.kids.clear();
       }
@@ -522,11 +524,13 @@ class Eraser {
         lender.flags = "region";
         addUnique(m, lender.text);
         if (from(lender.text).empty())
-          diags_.error(lender.loc,
-                       "'borrowed(" + lender.text + ")': no parameter of '" +
-                           item.text + "' has a type that mentions the "
-                           "region '" + lender.text + "', so nothing can "
-                           "lend from it");
+          diags_.error(lender.loc, cat("'borrowed(", lender.text,
+                                       ")': no parameter of '", item.text,
+                                       "' has a type that mentions the "
+                                       "region '",
+                                       lender.text,
+                                       "', so nothing can "
+                                       "lend from it"));
       });
     };
     for (NodePtr &p : params.kids) {
@@ -548,7 +552,8 @@ class Eraser {
       std::vector<std::string> m;
       mentionsOf(*ret.kids[0], m);
       markLenders(*ret.kids[0], m);
-      if (!m.empty()) ret.flags = "regions:" + join(m);
+      if (!m.empty())
+        ret.flags = cat("regions:", join(m));
     }
     strip(item, regions);
   }
@@ -624,9 +629,10 @@ class Eraser {
           const Node &a = *n.kids[i + 1];
           if ((a.kind != NodeKind::Name && a.kind != NodeKind::TypeName) ||
               !inScope(a.text, scope))
-            diags_.error(a.loc, "'" + n.kids[0]->text + "' takes a region "
-                                "here, and this is not one: name a region "
-                                "parameter, as in '(r : region)'");
+            diags_.error(a.loc, cat("'", n.kids[0]->text,
+                                    "' takes a region "
+                                    "here, and this is not one: name a region "
+                                    "parameter, as in '(r : region)'"));
           n.kids.erase(n.kids.begin() + i + 1);
         }
     // A type application inside a constraint, `Freeing a (string r) r`,
@@ -665,10 +671,11 @@ class Eraser {
             if (!shape.region[i]) continue;
             const Node &a = *n.kids[i + 1];
             if (a.kind != NodeKind::TypeName || !inScope(a.text, scope))
-              diags_.error(a.loc,
-                           "'" + n.kids[0]->text + "' takes a region here, "
-                           "and this is not one: name a region parameter, "
-                           "as in '(r : region)', or leave the regions out");
+              diags_.error(
+                  a.loc, cat("'", n.kids[0]->text,
+                             "' takes a region here, "
+                             "and this is not one: name a region parameter, "
+                             "as in '(r : region)', or leave the regions out"));
             n.kids.erase(n.kids.begin() + i + 1);
           }
           if (n.kids.size() == 1) {

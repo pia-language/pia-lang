@@ -6,8 +6,9 @@
 #include <string>
 #include <vector>
 
-#include "llvm/ADT/StringRef.h"
 #include "sema/Sema.h"
+#include "syntax/Cat.h"
+#include "llvm/ADT/StringRef.h"
 
 namespace pia::irgen {
 
@@ -30,9 +31,9 @@ struct Theory {
 };
 
 std::string shadowMessage(const std::string &name, const std::string &what) {
-  return "'" + name + "' shadows " + what +
-         "; Pia does not allow shadowing (ADR 0022), so rename it to " +
-         name + "'";
+  return cat("'", name, "' shadows ", what,
+             "; Pia does not allow shadowing (ADR 0022), so rename it to ",
+             name, "'");
 }
 
 // `let spec f : (a : t) -> (b : u) -> r` as `let spec f (a : t) (b : u) : r`.
@@ -40,9 +41,9 @@ bool unfoldArrow(Node &item, syntax::Diagnostics &diags) {
   Node &ret = *item.kids[1];
   if (ret.kind != NodeKind::RetAnnot || ret.kids.empty() ||
       ret.kids[0]->kind != NodeKind::Annot) {
-    diags.error(item.loc, "the abstract spec function '" + item.text +
-                              "' needs a type, as in 'let spec " + item.text +
-                              " : (x : t) -> r'");
+    diags.error(item.loc, cat("the abstract spec function '", item.text,
+                              "' needs a type, as in 'let spec ", item.text,
+                              " : (x : t) -> r'"));
     return false;
   }
   Node &annot = *ret.kids[0];
@@ -73,16 +74,16 @@ void qualify(Node &n, const Theory &t, syntax::Diagnostics &diags) {
   bool binds = n.kind == NodeKind::Param || n.kind == NodeKind::Binder ||
                n.kind == NodeKind::RangeBinder || n.kind == NodeKind::LetIn;
   if (binds && t.members.count(n.text))
-    diags.error(n.loc, shadowMessage(n.text, "'" + t.name + "." + n.text +
-                                                 "' in the " + t.kind + " '" +
-                                                 t.name + "'"));
+    diags.error(n.loc,
+                shadowMessage(n.text, cat("'", t.name, ".", n.text, "' in the ",
+                                          t.kind, " '", t.name, "'")));
   // A name a quote left free is marked `toplevel`; inside a theory a
   // generator built, it still means the theory's member (ADR 0036).
   if ((n.kind == NodeKind::Name &&
        (n.flags.empty() || n.flags == "toplevel")) ||
       n.kind == NodeKind::TypeName)
     if (t.members.count(n.text)) {
-      n.text = t.name + "." + n.text;
+      n.text = cat(t.name, ".", n.text);
       n.flags.clear();
     }
   for (NodePtr &k : n.kids) qualify(*k, t, diags);
@@ -95,11 +96,11 @@ void resolveQualified(Node &n, const std::map<std::string, Theory> &theories,
                       syntax::Diagnostics &diags) {
   auto lookupInstance = [&](const std::string &gen,
                             const std::string &args) -> const Theory * {
-    std::string direct = gen + "<" + args + ">";
+    std::string direct = cat(gen, "<", args, ">");
     if (auto it = theories.find(direct); it != theories.end())
       return &it->second;
     if (gen.find('.') == std::string::npos && !moduleName.empty()) {
-      auto it = theories.find(moduleName + "." + direct);
+      auto it = theories.find(cat(moduleName, ".", direct));
       if (it != theories.end())
         return &it->second;
     }
@@ -124,7 +125,7 @@ void resolveQualified(Node &n, const std::map<std::string, Theory> &theories,
       return e.text;
     if (e.kind == NodeKind::Field && e.kids.size() == 1) {
       std::string b = dotted(*e.kids[0]);
-      return b.empty() ? "" : b + "." + e.text;
+      return b.empty() ? "" : cat(b, ".", e.text);
     }
     return "";
   };
@@ -135,9 +136,9 @@ void resolveQualified(Node &n, const std::map<std::string, Theory> &theories,
       if (const Theory *t = lookupInstance(n.kids[0]->text, args)) {
         if (!t->members.count(n.text))
           diags.error(n.loc,
-                      "the theory '" + t->name + "' has no '" + n.text + "'");
+                      cat("the theory '", t->name, "' has no '", n.text, "'"));
         n.kind = NodeKind::TypeName;
-        n.text = t->name + "." + n.text;
+        n.text = cat(t->name, ".", n.text);
         n.kids.clear();
         return;
       }
@@ -150,9 +151,9 @@ void resolveQualified(Node &n, const std::map<std::string, Theory> &theories,
       if (const Theory *t = lookupInstance(gen, args)) {
         if (!t->members.count(n.text))
           diags.error(n.loc,
-                      "the theory '" + t->name + "' has no '" + n.text + "'");
+                      cat("the theory '", t->name, "' has no '", n.text, "'"));
         n.kind = NodeKind::Name;
-        n.text = t->name + "." + n.text;
+        n.text = cat(t->name, ".", n.text);
         n.kids.clear();
         return;
       }
@@ -162,10 +163,10 @@ void resolveQualified(Node &n, const std::map<std::string, Theory> &theories,
     auto it = theories.find(n.kids[0]->text);
     if (it != theories.end()) {
       if (!it->second.members.count(n.text))
-        diags.error(n.loc, "the theory '" + it->first + "' has no '" +
-                               n.text + "'");
+        diags.error(n.loc,
+                    cat("the theory '", it->first, "' has no '", n.text, "'"));
       n.kind = NodeKind::Name;
-      n.text = it->second.name + "." + n.text;  // an alias's target
+      n.text = cat(it->second.name, ".", n.text); // an alias's target
       n.kids.clear();
       return;
     }
@@ -176,10 +177,10 @@ void resolveQualified(Node &n, const std::map<std::string, Theory> &theories,
       auto it = theories.find(n.text.substr(0, dot));
       std::string member = n.text.substr(dot + 1);
       if (it != theories.end() && !it->second.members.count(member))
-        diags.error(n.loc, "the theory '" + it->first + "' has no '" +
-                               member + "'");
+        diags.error(n.loc,
+                    cat("the theory '", it->first, "' has no '", member, "'"));
       else if (it != theories.end())
-        n.text = it->second.name + "." + member;  // an alias's target
+        n.text = cat(it->second.name, ".", member); // an alias's target
     }
   }
   for (NodePtr &k : n.kids)
@@ -382,22 +383,25 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
   for (const NodePtr &item : program.kids) {
     if (item->kind == NodeKind::FileAttr) {
       if (item->text != "trusted")
-        diags.error(item->loc, "only '@trusted' can mark a whole file; "
-                               "@" + item->text + " is not a file attribute");
+        diags.error(item->loc, cat("only '@trusted' can mark a whole file; "
+                                   "@",
+                                   item->text, " is not a file attribute"));
       continue;
     }
     if (item->kind == NodeKind::Theory && item->flags == "alias") continue;
     if (item->kind == NodeKind::Theory) {
       if (theories.count(item->text) || topLevel.count(item->text))
-        diags.error(item->loc, "'" + item->text + "' is already defined");
+        diags.error(item->loc, cat("'", item->text, "' is already defined"));
       Theory t;
       t.name = item->text;
       for (const NodePtr &m : item->kids) {
         if (m->kind == NodeKind::Params)
           continue;
         if (!t.members.insert(m->text).second)
-          diags.error(m->loc, "'" + m->text + "' is already declared in the "
-                              "theory '" + t.name + "'");
+          diags.error(m->loc, cat("'", m->text,
+                                  "' is already declared in the "
+                                  "theory '",
+                                  t.name, "'"));
       }
       theories[t.name] = std::move(t);
       continue;
@@ -412,7 +416,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       auto target = theories.find(item->kids[0]->text);
       if (target == theories.end()) continue;
       if (theories.count(item->text) || topLevel.count(item->text)) {
-        diags.error(item->loc, "'" + item->text + "' is already defined");
+        diags.error(item->loc, cat("'", item->text, "' is already defined"));
         continue;
       }
       Theory alias;
@@ -427,8 +431,9 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     if (item->kind != NodeKind::Model) continue;
     const std::string &theory = item->kids[0]->text;
     if (!theories.count(theory)) {
-      diags.error(item->kids[0]->loc, "'" + theory + "' is not a theory in "
-                                      "this program");
+      diags.error(item->kids[0]->loc, cat("'", theory,
+                                          "' is not a theory in "
+                                          "this program"));
       continue;
     }
     modelled.insert(theory);
@@ -459,11 +464,11 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
         break;
       std::string what;
       if (topLevel.count(m->text) || theories.count(m->text))
-        what = "the item '" + m->text + "'";
+        what = cat("the item '", m->text, "'");
       else if (sema::isCoreBuiltin(m->text))
         what = "a core builtin";
       else if (sema::isBuiltinTypeName(m->text))
-        what = "the type '" + m->text + "'";
+        what = cat("the type '", m->text, "'");
       if (!what.empty()) diags.error(m->loc, shadowMessage(m->text, what));
     }
     bool axioms = false;
@@ -475,10 +480,12 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       info->boxModelled.insert(t.name);
     if (axioms && !trusted && !modelled.count(t.name) && !box && !imported)
       diags.error(item->loc,
-                  "the theory '" + t.name + "' has axioms and no model, so its "
-                  "axioms are trusted: give it a model, 'let model m : " +
-                  t.name + " = struct ... end', or mark the file '@trusted' "
-                  "on a line of its own");
+                  cat("the theory '", t.name,
+                      "' has axioms and no model, so its "
+                      "axioms are trusted: give it a model, 'let model m : ",
+                      t.name,
+                      " = struct ... end', or mark the file '@trusted' "
+                      "on a line of its own"));
   }
   if (diags.hasErrors()) return;
 
@@ -517,27 +524,29 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
         t.paramNames.push_back(p->text);
       for (const NodePtr &m : item->kids)
         (m->kind == NodeKind::SortItem ? genericTypes : genericFns)
-            .insert(t.name + "." + m->text);
+            .insert(cat(t.name, ".", m->text));
     }
     bool generic = !t.paramNames.empty();
     for (NodePtr &m : item->kids) {
       if (m->kind == NodeKind::SortItem) {
         // Only a new sort is the model's to choose; an abbreviation is
         // already a type.
-        if (m->kids.empty()) t.sorts.insert(t.name + "." + m->text);
+        if (m->kids.empty())
+          t.sorts.insert(cat(t.name, ".", m->text));
         m = sortItem(*m, m->text, m->kids.empty());
       } else if (hasFlag(*m, "abstract")) {
-        t.abstracts.insert(t.name + "." + m->text);
+        t.abstracts.insert(cat(t.name, ".", m->text));
         if (!unfoldArrow(*m, diags)) continue;
       } else if (hasFlag(*m, "axiom") && hasFlag(*m, "rec")) {
         diags.error(m->loc, "an axiom is not recursive");
       } else if (!hasFlag(*m, "spec") && !hasFlag(*m, "lemma") &&
                  !hasFlag(*m, "axiom")) {
-        diags.error(m->loc, "a theory holds sorts, spec functions, axioms "
-                            "and lemmas; '" + m->text + "' is none of these");
+        diags.error(m->loc, cat("a theory holds sorts, spec functions, axioms "
+                                "and lemmas; '",
+                                m->text, "' is none of these"));
       }
       qualify(*m, t, diags);
-      m->text = t.name + "." + m->text;
+      m->text = cat(t.name, ".", m->text);
       m->flags += m->flags.empty() ? "theory" : " theory";
       if (generic) {
         makeGeneric(*m, t);
@@ -596,7 +605,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     if (generic)
       for (size_t i = 1; i < model->kids.size(); ++i)
         (model->kids[i]->kind == NodeKind::SortItem ? modelTypes : modelFns)
-            .insert(model->text + "." + model->kids[i]->text);
+            .insert(cat(model->text, ".", model->kids[i]->text));
     std::set<std::string> defined;
     // The model's sorts, each with its `@witness(e)` if it names one, for
     // the obligation that its type has a value (ADR 0102, section 1).
@@ -610,15 +619,17 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     std::vector<Carrier> carriers;
     for (size_t i = 1; i < model->kids.size(); ++i) {
       NodePtr &m = model->kids[i];
-      std::string qualified = t.name + "." + m->text;
+      std::string qualified = cat(t.name, ".", m->text);
       if (!defined.insert(qualified).second)
-        diags.error(m->loc, "'" + m->text + "' is already defined in the "
-                            "model '" + model->text + "'");
+        diags.error(m->loc, cat("'", m->text,
+                                "' is already defined in the "
+                                "model '",
+                                model->text, "'"));
       if (m->kind == NodeKind::SortItem) {
         if (!t.sorts.count(qualified))
-          diags.error(m->loc, "the theory '" + t.name + "' has no sort '" +
-                                  m->text + "' for the model to define");
-        Carrier c{qualified, model->text + "." + m->text, m->loc,
+          diags.error(m->loc, cat("the theory '", t.name, "' has no sort '",
+                                  m->text, "' for the model to define"));
+        Carrier c{qualified, cat(model->text, ".", m->text), m->loc,
                   !m->kids.empty() && inhabitedByConstruction(*m->kids[0]),
                   nullptr};
         if (m->kids.size() > 1)
@@ -630,25 +641,29 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
               continue;
             }
             if (c.witness)
-              diags.error(a->loc,
-                          "the sort '" + m->text + "' already names a witness");
+              diags.error(a->loc, cat("the sort '", m->text,
+                                      "' already names a witness"));
             c.witness = std::move(a->kids[0]);
             qualify(*c.witness, scope, diags);
           }
         carriers.push_back(std::move(c));
         m = sortItem(*m, m->text, false);
       } else if (!t.abstracts.count(qualified)) {
-        diags.error(m->loc, "the theory '" + t.name + "' has no abstract "
-                            "function '" + m->text + "' for the model to "
-                            "define");
+        diags.error(m->loc, cat("the theory '", t.name,
+                                "' has no abstract "
+                                "function '",
+                                m->text,
+                                "' for the model to "
+                                "define"));
       } else if (!hasFlag(*m, "spec") || hasFlag(*m, "abstract") ||
                  m->kids[3]->kind == NodeKind::None) {
-        diags.error(m->loc, "a model defines '" + m->text + "' as a spec "
-                            "function with a body, 'let spec " + m->text +
-                            " ... = ...'");
+        diags.error(m->loc, cat("a model defines '", m->text,
+                                "' as a spec "
+                                "function with a body, 'let spec ",
+                                m->text, " ... = ...'"));
       }
       qualify(*m, scope, diags);
-      m->text = model->text + "." + m->text;
+      m->text = cat(model->text, ".", m->text);
       m->flags += m->flags.empty() ? "model" : " model";
       if (generic) {
         makeGeneric(*m, t);
@@ -659,12 +674,16 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     }
     for (const std::string &need : t.sorts)
       if (!defined.count(need))
-        diags.error(model->loc, "the model '" + model->text + "' does not "
-                                "define the sort '" + need + "'");
+        diags.error(model->loc, cat("the model '", model->text,
+                                    "' does not "
+                                    "define the sort '",
+                                    need, "'"));
     for (const std::string &need : t.abstracts)
       if (!defined.count(need))
-        diags.error(model->loc, "the model '" + model->text + "' does not "
-                                "define '" + need + "'");
+        diags.error(model->loc, cat("the model '", model->text,
+                                    "' does not "
+                                    "define '",
+                                    need, "'"));
     // A built-in model is proved to meet the axioms once, when the
     // compiler is tested (tests/verify/target_theory.pia), not again in
     // every program that uses it.
@@ -693,7 +712,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       if (builtin || (c.byConstruction && !c.witness))
         continue;
       std::string name =
-          model->text + ".carrier" + c.sort.substr(t.name.size());
+          cat(model->text, ".carrier", c.sort.substr(t.name.size()));
       auto item = syntax::makeNode(NodeKind::LetItem, c.loc, name);
       auto params = syntax::makeNode(NodeKind::Params, c.loc);
       auto contracts = syntax::makeNode(NodeKind::Contracts, c.loc);
@@ -765,7 +784,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // generic, and a copy would be a second generic proof to report.
     if (!t.paramNames.empty())
       continue;
-    std::string prefix = t.name + ".";
+    std::string prefix = cat(t.name, ".");
     std::map<std::string, Node *> users;
     std::function<bool(const Node &)> mentions = [&](const Node &n) {
       if ((n.kind == NodeKind::Name || n.kind == NodeKind::TypeName) &&
@@ -848,7 +867,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
         }
       }
     }
-    std::string wprefix = modelName + ".witness.";
+    std::string wprefix = cat(modelName, ".witness.");
     std::function<void(Node &)> rename = [&](Node &n) {
       if (n.kind == NodeKind::Name && n.flags.empty() && ok.count(n.text))
         n.text = wprefix + n.text;

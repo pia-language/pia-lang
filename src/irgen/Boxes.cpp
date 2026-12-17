@@ -8,6 +8,7 @@
 #include <tuple>
 #include <vector>
 
+#include "syntax/Cat.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
@@ -84,7 +85,7 @@ const char *const kViewConcept = "Pia.Range.View";
 // which the parser would read as a field of `M`, so it is spelled as one
 // identifier and named back by renameConcept once parsed.
 std::string conceptRef(const std::string &c) {
-  return c.find('.') == std::string::npos ? c : "pia_concept_" + mangle(c);
+  return c.find('.') == std::string::npos ? c : cat("pia_concept_", mangle(c));
 }
 
 void renameConcept(Node &n, const std::string &c) {
@@ -103,9 +104,9 @@ std::string typeText(const Node &t, std::string *why) {
     case NodeKind::UnitType:
       return "unit";
     case NodeKind::SliceType:
-      return "[" + typeText(*t.kids[0], why) + "]";
+      return cat("[", typeText(*t.kids[0], why), "]");
     case NodeKind::ArrayType:
-      return "[" + typeText(*t.kids[0], why) + "; " + t.kids[1]->text + "]";
+      return cat("[", typeText(*t.kids[0], why), "; ", t.kids[1]->text, "]");
     case NodeKind::TypeApp: {
       // A tuple type is spelled as written, `(u8, u16)` (ADR 0112).
       if (t.flags.empty() && !t.kids.empty() &&
@@ -114,12 +115,12 @@ std::string typeText(const Node &t, std::string *why) {
         std::string out = "(";
         for (size_t i = 1; i < t.kids.size(); ++i)
           out += (i > 1 ? ", " : "") + typeText(*t.kids[i], why);
-        return out + ")";
+        return cat(out, ")");
       }
       std::string out = "(";
       for (size_t i = 0; i < t.kids.size(); ++i)
         out += (i ? " " : "") + typeText(*t.kids[i], why);
-      return out + ")";
+      return cat(out, ")");
     }
     case NodeKind::Annot:
       return typeText(*t.kids[1], why);
@@ -275,11 +276,11 @@ std::string sharedSource(
     std::map<std::string, BoxOp> &ops, int words, const SharedNames &sh,
     const std::function<std::string(const Requirement &, const std::string &)>
         &requires) {
-  const std::string held = "box_in_" + boxType.substr(4);
-  std::string lease = conceptRef(sh.pool + ".Lease");
+  const std::string held = cat("box_in_", boxType.substr(4));
+  std::string lease = conceptRef(cat(sh.pool, ".Lease"));
   lease += " a u64 r";
-  const std::string freeBlock = conceptRef(sh.shared + ".free_block");
-  const std::string blockIn = conceptRef(sh.shared + ".block_in");
+  const std::string freeBlock = conceptRef(cat(sh.shared, ".free_block"));
+  const std::string blockIn = conceptRef(cat(sh.shared, ".block_in"));
   std::string src;
   append(src, "let ", held,
          " = let (a : type) (r : region) => type { b : ", boxType,
@@ -368,8 +369,8 @@ std::string erasedSource(const std::string &cname, const Node &concept,
                          const LeaseNames &lease, const SharedNames &shared,
                          syntax::Diagnostics &diags) {
   const std::string m = mangle(cname);
-  const std::string theory = "erased_" + m;
-  const std::string boxType = "box_" + m;
+  const std::string theory = cat("erased_", m);
+  const std::string boxType = cat("box_", m);
   // A box owns its object, so a box that may hold one with a drop has a
   // drop of its own, through its descriptor; it is then not copied, and
   // the functions that only read it borrow it.
@@ -378,7 +379,7 @@ std::string erasedSource(const std::string &cname, const Node &concept,
   if (closed)
     for (const std::string &t : *closed)
       owning |= drops.count(t) != 0;
-  const std::string lent = owning ? "borrowed " + boxType : boxType;
+  const std::string lent = owning ? cat("borrowed ", boxType) : boxType;
   std::string tparam;
   for (const NodePtr &p : concept.kids[0]->kids)
     if (p->kind == NodeKind::Param) {
@@ -404,8 +405,9 @@ std::string erasedSource(const std::string &cname, const Node &concept,
           ++receivers;
         } else {
           if (mentionsName(*d.kids[1], tparam))
-            q.why = "its parameter '" + p.name + "' holds a value of the "
-                    "concept's type inside another type";
+            q.why = cat("its parameter '", p.name,
+                        "' holds a value of the "
+                        "concept's type inside another type");
           p.type = typeText(*d.kids[1], &q.why);
         }
         q.params.push_back(p);
@@ -418,14 +420,15 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       if (q.why.empty() && receivers != 1)
         q.why = receivers == 0
                     ? "it takes no value of the concept's type to call it on"
-                    : "it takes " + std::to_string(receivers) +
+                    : cat("it takes ", receivers,
                           " values of the concept's type, and two boxes may "
-                          "hold values of different types";
+                          "hold values of different types");
       if (q.why.empty())
         for (const Param &p : q.params)
           if (p.receiver && !p.mods.empty())
-            q.why = "its receiver is '" + p.mods + "', and a box forwards "
-                    "only a receiver it lends for now";
+            q.why = cat("its receiver is '", p.mods,
+                        "', and a box forwards "
+                        "only a receiver it lends for now");
       for (const NodePtr &c : r->kids[2]->kids) q.contracts.push_back(c.get());
       reqs.push_back(std::move(q));
     } else if (r->kind == NodeKind::SigLemma) {
@@ -439,8 +442,9 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       for (const NodePtr &c : r->kids[1]->kids) l.contracts.push_back(c.get());
       laws.push_back(std::move(l));
     } else if (r->kind == NodeKind::SigInclude) {
-      diags.error(r->loc, "a box over '" + cname + "' cannot forward the "
-                          "concepts it includes yet (ADR 0046, step 4)");
+      diags.error(r->loc, cat("a box over '", cname,
+                              "' cannot forward the "
+                              "concepts it includes yet (ADR 0046, step 4)"));
     }
   }
   // The callable requirements, as the theory's functions.
@@ -448,12 +452,13 @@ std::string erasedSource(const std::string &cname, const Node &concept,
   std::map<std::string, std::string> outside;    // req -> theory.req_of
   for (const Requirement &q : reqs)
     if (q.why.empty()) {
-      inTheory[q.name] = q.name + "_of";
-      outside[q.name] = theory + "." + q.name + "_of";
+      inTheory[q.name] = cat(q.name, "_of");
+      outside[q.name] = cat(theory, ".", q.name, "_of");
     }
   auto args = [](const Requirement &q, const std::string &recv) {
     std::string out;
-    for (const Param &p : q.params) out += " " + (p.receiver ? recv : p.name);
+    for (const Param &p : q.params)
+      out += cat(" ", (p.receiver ? recv : p.name));
     return out;
   };
   auto rewritten = [&](const std::vector<const Node *> &cs,
@@ -461,7 +466,7 @@ std::string erasedSource(const std::string &cname, const Node &concept,
     std::string out;
     std::vector<uint32_t> ends = contractEnds(cs, text);
     for (size_t i = 0; i < cs.size(); ++i)
-      out += "\n  " + text.contract(*cs[i], ends[i], rename);
+      out += cat("\n  ", text.contract(*cs[i], ends[i], rename));
     return out;
   };
   // The receiver is the box itself, `b`, a value of box_C: in the
@@ -471,43 +476,42 @@ std::string erasedSource(const std::string &cname, const Node &concept,
   auto params = [&](const Requirement &q, const std::string &recvType) {
     std::string ps;
     for (const Param &p : q.params)
-      ps += " (" + (p.receiver ? self : p.name) + " : " +
-            (p.receiver ? recvType : p.type) + ")";
+      ps += cat(" (", (p.receiver ? self : p.name), " : ",
+                (p.receiver ? recvType : p.type), ")");
     return ps;
   };
   // The theory of the box's erased requirements, over `recvType`: the
   // box's own, and a copy over a one-byte shape for the consistency check.
   auto theorySource = [&](const std::string &name,
                           const std::string &recvType) {
-    std::string out = "let theory " + name + " = sig\n";
+    std::string out = cat("let theory ", name, " = sig\n");
     for (const Requirement &q : reqs) {
       if (!q.why.empty())
         continue;
       std::string sig;
       for (const Param &p : q.params)
-        sig += "(" + (p.receiver ? self : p.name) + " : " +
-               (p.receiver ? recvType : p.type) + ") -> ";
-      out += "  let spec " + q.name + "_of : " + sig + q.result + "\n";
+        sig += cat("(", (p.receiver ? self : p.name), " : ",
+                   (p.receiver ? recvType : p.type), ") -> ");
+      out += cat("  let spec ", q.name, "_of : ", sig, q.result, "\n");
     }
     // A box's state (the amendment's theory of a box's state): whether it
     // holds an object, and which of this module's widened types that is.
     // Spec only: nothing at run time.
-    const std::string arg = "(" + self + " : " + recvType + ")";
-    out += "  let spec full_box : " + arg + " -> bool\n";
+    const std::string arg = cat("(", self, " : ", recvType, ")");
+    out += cat("  let spec full_box : ", arg, " -> bool\n");
     if (closed)
       for (const std::string &t : *closed)
-        out += "  let spec holds_" + t + " : " + arg + " -> bool\n";
+        out += cat("  let spec holds_", t, " : ", arg, " -> bool\n");
     // A box that holds a type is full, and holds at most one type.
     if (closed)
       for (size_t i = 0; i < closed->size(); ++i) {
         const std::string &t = (*closed)[i];
-        out += "  let axiom holds_" + t + "_full " + arg +
-               "\n  ensures holds_" + t + " " + self + " ==> full_box " + self +
-               "\n";
+        out += cat("  let axiom holds_", t, "_full ", arg, "\n  ensures holds_",
+                   t, " ", self, " ==> full_box ", self, "\n");
         for (size_t j = i + 1; j < closed->size(); ++j)
-          out += "  let axiom holds_" + t + "_" + (*closed)[j] + " " + arg +
-                 "\n  ensures holds_" + t + " " + self + " ==> holds_" +
-                 (*closed)[j] + " " + self + " = false\n";
+          out += cat("  let axiom holds_", t, "_", (*closed)[j], " ", arg,
+                     "\n  ensures holds_", t, " ", self, " ==> holds_",
+                     (*closed)[j], " ", self, " = false\n");
       }
     for (const Requirement &q : reqs) {
       bool ensures = false;
@@ -521,48 +525,48 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         if (p.receiver)
           recv = p.name;
       rename[recv] = self;
-      rename["result"] = "(" + q.name + "_of" + args(q, self) + ")";
-      out += "  let axiom " + q.name + "_contract" + params(q, recvType) +
-             rewritten(q.contracts, rename) + "\n";
+      rename["result"] = cat("(", q.name, "_of", args(q, self), ")");
+      out += cat("  let axiom ", q.name, "_contract", params(q, recvType),
+                 rewritten(q.contracts, rename), "\n");
     }
     for (const Law &l : laws) {
       std::map<std::string, std::string> rename = inTheory;
-      out += "  let axiom " + l.name + "_law (" + l.param + " : " + recvType +
-             ")" + rewritten(l.contracts, rename) + "\n";
+      out += cat("  let axiom ", l.name, "_law (", l.param, " : ", recvType,
+                 ")", rewritten(l.contracts, rename), "\n");
     }
-    return out + "end\n\n";
+    return cat(out, "end\n\n");
   };
-  std::string src = "@trusted\n" + theorySource(theory, boxType);
+  std::string src = cat("@trusted\n", theorySource(theory, boxType));
   // Its axioms speak of one box at a time and never of the box's words, so
   // they are consistent over the box exactly when they are over any other
   // inhabited type: the check runs over a one-byte shape, whose cost does
   // not grow with the box (#563).
   if (closed)
-    src += "let " + boxType + "_shape = type { tag : u8 }\n\n" +
-           theorySource(theory + "_shape", boxType + "_shape");
+    src += cat("let ", boxType, "_shape = type { tag : u8 }\n\n",
+               theorySource(cat(theory, "_shape"), cat(boxType, "_shape")));
   // The box: before the module's widened types are known, a stand-in; then
   // one cache line of words (the cache-line amendment): the descriptor's
   // address, then the object.
   if (!closed) {
-    src += "let " + boxType + " = type { tag : u8 }\n\n";
+    src += cat("let ", boxType, " = type { tag : u8 }\n\n");
   } else {
-    src += "let " + boxType + " = type {";
+    src += cat("let ", boxType, " = type {");
     for (int w = 0; w < words; ++w)
-      src += std::string(w ? ";" : "") + " w" + std::to_string(w) + " : u64";
+      src += cat(std::string(w ? ";" : ""), " w", w, " : u64");
     src += " }\n\n";
   }
   // A box's state as contracts name it: `requires full b`, `ensures
   // unknown b` (every contract states it, the amendment's theory).
-  src += "let spec full (b : " + boxType + ") : bool = " + theory +
-         ".full_box b\n";
+  src += cat("let spec full (b : ", boxType, ") : bool = ", theory,
+             ".full_box b\n");
   // `unknown` is true of every box: it only says a contract states that
   // the caller cannot know the state, so it gives the solver nothing to
   // instantiate, even under a `forall` over a slice.
-  src += "let spec unknown (b : " + boxType + ") : bool = true\n\n";
+  src += cat("let spec unknown (b : ", boxType, ") : bool = true\n\n");
   if (!closed)
-    src += "let is_full (b : " + boxType +
-           ") : bool\n  ensures result = " + theory +
-           ".full_box b\n= false\n\n";
+    src += cat("let is_full (b : ", boxType,
+               ") : bool\n  ensures result = ", theory,
+               ".full_box b\n= false\n\n");
   // The requirements a box can call, in the concept's order: the
   // descriptor's entries.
   std::vector<const Requirement *> callable;
@@ -580,9 +584,9 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       if (!q.result.empty()) {
         std::string ps;
         for (const Param &p : q.params)
-          ps += " (" + p.name + " : " + (p.receiver ? boxType : p.type) + ")";
-        src += "let " + q.name + ps + " : " + q.result +
-               "\n  requires false\n= abort ()\n\n";
+          ps += cat(" (", p.name, " : ", (p.receiver ? boxType : p.type), ")");
+        src += cat("let ", q.name, ps, " : ", q.result,
+                   "\n  requires false\n= abort ()\n\n");
       }
       continue;
     }
@@ -591,7 +595,7 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       std::string out;
       for (size_t i = 0; i < q.contracts.size(); ++i)
         if (q.contracts[i]->kind == NodeKind::Requires)
-          out += "\n  " + text.contract(*q.contracts[i], ends[i], rename);
+          out += cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
       return out;
     };
     std::map<std::string, std::string> onSelf = outside;
@@ -600,11 +604,11 @@ std::string erasedSource(const std::string &cname, const Node &concept,
     // verifier, a proxy whose result is the erased requirement's, so a
     // caller is told the contract and no more. The use check at widen
     // justifies it. Before the widened types are known, a stand-in.
-    const std::string call = theory + "_call_" + q.name;
-    src += "let " + call + params(q, lent) + " : " + q.result +
-           requires(onSelf) + "\n  requires " + theory + ".full_box " + self +
-           "\n  ensures result = " + theory + "." + q.name + "_of" +
-           args(q, self) + "\n= abort ()\n\n";
+    const std::string call = cat(theory, "_call_", q.name);
+    src += cat("let ", call, params(q, lent), " : ", q.result, requires(onSelf),
+               "\n  requires ", theory, ".full_box ", self,
+               "\n  ensures result = ", theory, ".", q.name, "_of",
+               args(q, self), "\n= abort ()\n\n");
     if (closed) {
       BoxOp op;
       op.kind = BoxOp::Call;
@@ -619,24 +623,24 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         onValue[recv] = self;
         std::string ps;
         for (const Param &p : q.params)
-          ps += " (" + (p.receiver ? self : p.name) + " : " +
-                (p.receiver ? t : p.type) + ")";
-        src += "let " + theory + "_thunk_" + q.name + "_" + t + ps + " : " +
-               q.result + requires(onValue) + "\n= " + q.name + args(q, self) +
-               "\n\n";
+          ps += cat(" (", (p.receiver ? self : p.name), " : ",
+                    (p.receiver ? t : p.type), ")");
+        src +=
+            cat("let ", theory, "_thunk_", q.name, "_", t, ps, " : ", q.result,
+                requires(onValue), "\n= ", q.name, args(q, self), "\n\n");
       }
     }
     std::map<std::string, std::string> onBox = outside;
     std::string ps;
     for (const Param &p : q.params)
-      ps += " (" + p.name + " : " + (p.receiver ? lent : p.type) + ")";
+      ps += cat(" (", p.name, " : ", (p.receiver ? lent : p.type), ")");
     // Only a full box has an object to call: a goal at each call, proved
     // from the state the caller's contract or its own code gives the box.
-    src += "let " + q.name + ps + " : " + q.result + requires(onBox) +
-           "\n  requires " + theory + ".full_box " + recv +
-           "\n  ensures result = " + theory + "." + q.name + "_of" +
-           args(q, recv) + "\n= " + theory + "_call_" + q.name + args(q, recv) +
-           "\n\n";
+    src +=
+        cat("let ", q.name, ps, " : ", q.result, requires(onBox),
+            "\n  requires ", theory, ".full_box ", recv,
+            "\n  ensures result = ", theory, ".", q.name, "_of", args(q, recv),
+            "\n= ", theory, "_call_", q.name, args(q, recv), "\n\n");
     // A call whose box is proved to hold a `t` costs nothing (Dean,
     // 2026-11-30): an overload for each type, told apart by its
     // precondition, `holds_t`, calls that type's entry by name. The
@@ -644,116 +648,117 @@ std::string erasedSource(const std::string &cname, const Node &concept,
     // through the descriptor is left only where it cannot.
     if (closed)
       for (const std::string &t : *closed) {
-        const std::string direct = theory + "_direct_" + q.name + "_" + t;
+        const std::string direct = cat(theory, "_direct_", q.name, "_", t);
         BoxOp d;
         d.kind = BoxOp::Call;
         d.entry = ops[call].entry;
         d.words = words;
-        d.direct = "pia$t$" + t + "$" + m + "$" + std::to_string(d.entry);
+        d.direct = cat("pia$t$", t, "$", m, "$", d.entry);
         ops[direct] = d;
-        const std::string holds = theory + ".holds_" + t;
-        src += "let " + direct + params(q, lent) + " : " + q.result +
-               requires(onSelf) + "\n  requires " + holds + " " + self +
-               "\n  ensures result = " + theory + "." + q.name + "_of" +
-               args(q, self) + "\n= abort ()\n\n";
-        src += "let " + q.name + ps + " : " + q.result + requires(onBox) +
-               "\n  requires " + theory + ".full_box " + recv +
-               "\n  requires " + holds + " " + recv +
-               "\n  ensures result = " + theory + "." + q.name + "_of" +
-               args(q, recv) + "\n= " + direct + args(q, recv) + "\n\n";
+        const std::string holds = cat(theory, ".holds_", t);
+        src += cat("let ", direct, params(q, lent), " : ", q.result,
+                   requires(onSelf), "\n  requires ", holds, " ", self,
+                   "\n  ensures result = ", theory, ".", q.name, "_of",
+                   args(q, self), "\n= abort ()\n\n");
+        src +=
+            cat("let ", q.name, ps, " : ", q.result, requires(onBox),
+                "\n  requires ", theory, ".full_box ", recv, "\n  requires ",
+                holds, " ", recv, "\n  ensures result = ", theory, ".", q.name,
+                "_of", args(q, recv), "\n= ", direct, args(q, recv), "\n\n");
         directs.insert(q.name);
       }
   }
   // The use check, the constraint `C t`, at each instance of widen.
   std::string full = "\n  requires len b.slot = 1 && b.state = 1";
   if (!closed) {
-    src += "let widen (t : type where " + conceptRef(cname) +
-           " t) (b : " + box + " t) : " + boxType + full + "\n  ensures " +
-           theory + ".full_box result\n= { tag = 0 }\n";
-    src += "let take (t : type where " + conceptRef(cname) +
-           " t) (b : inout "
-           "mutable " +
-           boxType + ") (d : inout mutable " + box +
-           " t) : "
-           "result unit box_mismatch\n  requires len d.slot = 1 && d.state = "
-           "0\n= Err Mismatch\n";
-    src += "let consume (t : type where " + conceptRef(cname) +
-           " t) (b : "
-           "inout mutable " +
-           boxType +
-           ") : result t box_mismatch\n= Err "
-           "Mismatch\n";
-    src += "let is (t : type where " + conceptRef(cname) +
-           " t) (b : " + boxType + ") : bool\n= false\n";
+    src += cat("let widen (t : type where ", conceptRef(cname),
+               " t) (b : ", box, " t) : ", boxType, full, "\n  ensures ",
+               theory, ".full_box result\n= { tag = 0 }\n");
+    src +=
+        cat("let take (t : type where ", conceptRef(cname),
+            " t) (b : inout "
+            "mutable ",
+            boxType, ") (d : inout mutable ", box,
+            " t) : "
+            "result unit box_mismatch\n  requires len d.slot = 1 && d.state = "
+            "0\n= Err Mismatch\n");
+    src += cat("let consume (t : type where ", conceptRef(cname),
+               " t) (b : "
+               "inout mutable ",
+               boxType,
+               ") : result t box_mismatch\n= Err "
+               "Mismatch\n");
+    src += cat("let is (t : type where ", conceptRef(cname),
+               " t) (b : ", boxType, ") : bool\n= false\n");
     if (!lease.heap.empty())
-      src += "let make (t : type where " + conceptRef(cname) +
-             " t) (h : " + lease.heap + ") (v : t) : result " + boxType + " " +
-             lease.oom + "\n= Err OutOfMemory\n";
+      src += cat("let make (t : type where ", conceptRef(cname),
+                 " t) (h : ", lease.heap, ") (v : t) : result ", boxType, " ",
+                 lease.oom, "\n= Err OutOfMemory\n");
   } else {
-    src += "let " + theory + "_check (t : type where " + conceptRef(cname) +
-           " t) (b : borrowed " + box + " t) : unit = ()\n\n";
+    src += cat("let ", theory, "_check (t : type where ", conceptRef(cname),
+               " t) (b : borrowed ", box, " t) : unit = ()\n\n");
     // Dropping a box drops its object through the descriptor's drop entry,
     // which for a type with no drop, and for the empty box, does nothing.
     if (owning) {
-      const std::string dropThrough = theory + "_drop";
+      const std::string dropThrough = cat(theory, "_drop");
       BoxOp d;
       d.kind = BoxOp::Drop;
       ops[dropThrough] = d;
-      src += "let " + dropThrough + " (b : moved " + boxType +
-             ") : unit = abort ()\n\n";
-      src += "let drop (b : moved " + boxType + ") : unit = " + dropThrough +
-             " b\n\n";
+      src += cat("let ", dropThrough, " (b : moved ", boxType,
+                 ") : unit = abort ()\n\n");
+      src += cat("let drop (b : moved ", boxType, ") : unit = ", dropThrough,
+                 " b\n\n");
     }
     // The empty box `take` and `consume` leave: the concept's one static
     // control block.
-    const std::string empty = theory + "_empty";
+    const std::string empty = cat(theory, "_empty");
     BoxOp e;
     e.kind = BoxOp::Empty;
-    e.descriptor = "pia$e$" + m;
+    e.descriptor = cat("pia$e$", m);
     e.entry = static_cast<int>(callable.size());
     ops[empty] = e;
-    src += "let " + empty + " (b : " + lent + ") : " + boxType +
-           "\n  ensures " + theory + ".full_box result = false\n= abort ()\n\n";
+    src += cat("let ", empty, " (b : ", lent, ") : ", boxType, "\n  ensures ",
+               theory, ".full_box result = false\n= abort ()\n\n");
     // Whether a box is full, read at run time (an indeterminate state's
     // query): its first word is not the empty control block's address.
-    const std::string isEmpty = theory + "_is_empty";
+    const std::string isEmpty = cat(theory, "_is_empty");
     BoxOp ie;
     ie.kind = BoxOp::Holds;
     ie.descriptor = e.descriptor;
     ie.entry = e.entry;
     ie.emptyBlock = true;
     ops[isEmpty] = ie;
-    src += "let " + isEmpty + " (b : " + lent +
-           ") : bool\n  ensures result = (" + theory +
-           ".full_box b = false)\n= abort ()\n\n";
-    src += "let is_full (b : " + lent +
-           ") : bool\n  ensures result = " + theory + ".full_box b\n= if " +
-           isEmpty + " b then false else true\n\n";
+    src +=
+        cat("let ", isEmpty, " (b : ", lent, ") : bool\n  ensures result = (",
+            theory, ".full_box b = false)\n= abort ()\n\n");
+    src +=
+        cat("let is_full (b : ", lent, ") : bool\n  ensures result = ", theory,
+            ".full_box b\n= if ", isEmpty, " b then false else true\n\n");
     for (const std::string &t : *closed) {
       // The object, packed into the box with its descriptor.
-      const std::string pack = theory + "_pack_" + t;
+      const std::string pack = cat(theory, "_pack_", t);
       BoxOp op;
       op.kind = BoxOp::Pack;
-      op.descriptor = "pia$t$" + t + "$" + m;
+      op.descriptor = cat("pia$t$", t, "$", m);
       for (const Requirement *q : callable)
-        op.thunks.push_back(theory + "_thunk_" + q->name + "_" + t);
+        op.thunks.push_back(cat(theory, "_thunk_", q->name, "_", t));
       const bool dropped = drops.count(t) != 0;
       if (dropped) {
         // The descriptor's drop entry: the type's drop, called on the
         // object the box holds.
-        op.drop = theory + "_dropthunk_" + t;
-        src += "let " + op.drop + " (" + self + " : moved " + t +
-               ") : unit = drop " + self + "\n\n";
+        op.drop = cat(theory, "_dropthunk_", t);
+        src += cat("let ", op.drop, " (", self, " : moved ", t,
+                   ") : unit = drop ", self, "\n\n");
       }
       ops[pack] = op;
-      const std::string holdsT = theory + ".holds_" + t;
-      src += "let " + pack + " (v : " + (dropped ? "moved " : "") + t +
-             ") : " + boxType + "\n  ensures " + holdsT +
-             " result\n= abort ()\n\n";
+      const std::string holdsT = cat(theory, ".holds_", t);
+      src += cat("let ", pack, " (v : ", (dropped ? "moved " : ""), t,
+                 ") : ", boxType, "\n  ensures ", holdsT,
+                 " result\n= abort ()\n\n");
       if (!dropped) {
-        src += "let widen (b : " + box + " " + t + ") : " + boxType + full +
-               "\n  ensures " + holdsT + " result\n= " + theory +
-               "_check b;\n  " + pack + " b.slot.[0]\n\n";
+        src += cat("let widen (b : ", box, " ", t, ") : ", boxType, full,
+                   "\n  ensures ", holdsT, " result\n= ", theory,
+                   "_check b;\n  ", pack, " b.slot.[0]\n\n");
       } else {
         // An object with a drop has one owner: widen moves it out of the
         // `box t` into the new box and leaves the `box t` empty, as `take`
@@ -782,8 +787,8 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       // codegen knows, or none; and `Err` when the heap has no room, which
       // drops `v`.
       if (!lease.heap.empty()) {
-        const std::string give = theory + "_give_" + t;
-        const std::string place = theory + "_place_" + t;
+        const std::string give = cat(theory, "_give_", t);
+        const std::string place = cat(theory, "_place_", t);
         BoxOp g;
         g.kind = BoxOp::Give;
         g.lease = "pia$l$heap";
@@ -793,25 +798,25 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         pl.lease = g.lease;
         ops[place] = pl;
         src +=
-            "let " + give + " (v : borrowed " + t + ") : u64\n= abort ()\n\n";
-        src += "let " + place +
-               " (blk : u64) (v : " + (dropped ? "moved " : "") + t +
-               ") : " + boxType + "\n  requires blk > 0\n  ensures " + holdsT +
-               " result\n= abort ()\n\n";
-        src += "let make (h : " + lease.heap + ") (v : moved " + t +
-               ") : result " + boxType + " " + lease.oom +
-               "\n  ensures (match result with | Ok b -> " + holdsT +
-               " b | Err _ -> true)\n= let blk = " + give +
-               " v in\n  if blk = 0 then Err OutOfMemory else Ok (" + place +
-               " blk v)\n\n";
+            cat("let ", give, " (v : borrowed ", t, ") : u64\n= abort ()\n\n");
+        src +=
+            cat("let ", place, " (blk : u64) (v : ", (dropped ? "moved " : ""),
+                t, ") : ", boxType, "\n  requires blk > 0\n  ensures ", holdsT,
+                " result\n= abort ()\n\n");
+        src += cat("let make (h : ", lease.heap, ") (v : moved ", t,
+                   ") : result ", boxType, " ", lease.oom,
+                   "\n  ensures (match result with | Ok b -> ", holdsT,
+                   " b | Err _ -> true)\n= let blk = ", give,
+                   " v in\n  if blk = 0 then Err OutOfMemory else Ok (", place,
+                   " blk v)\n\n");
       }
       // Taking it out (Dean, 2026-11-28): when the box's descriptor is
       // `t`'s, `take b d` copies its object into the caller's empty box
       // `d`, and `consume<t> b` returns it, and both leave `b` empty. IRGen
       // treats `b` as moved from then, and only then: a mismatch is an
       // `Err` that leaves it as it was.
-      const std::string holds = theory + "_holds_" + t;
-      const std::string unpack = theory + "_unpack_" + t;
+      const std::string holds = cat(theory, "_holds_", t);
+      const std::string unpack = cat(theory, "_unpack_", t);
       BoxOp h;
       h.kind = BoxOp::Holds;
       h.descriptor = op.descriptor;
@@ -819,19 +824,19 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       BoxOp u;
       u.kind = BoxOp::Unpack;
       ops[unpack] = u;
-      src += "let " + holds + " (b : " + lent +
-             ") : bool\n  ensures result "
-             "= " +
-             theory + ".holds_" + t + " b\n= abort ()\n\n";
-      src += "let " + unpack + " (b : " + lent + ") : " + t + "\n  requires " +
-             theory + ".holds_" + t + " b\n= abort ()\n\n";
+      src += cat("let ", holds, " (b : ", lent,
+                 ") : bool\n  ensures result "
+                 "= ",
+                 theory, ".holds_", t, " b\n= abort ()\n\n");
+      src += cat("let ", unpack, " (b : ", lent, ") : ", t, "\n  requires ",
+                 theory, ".holds_", t, " b\n= abort ()\n\n");
       // On `Ok` the box is empty; on `Err`, its state is as it was.
       std::string unchanged =
-          theory + ".full_box b = old (" + theory + ".full_box b)";
+          cat(theory, ".full_box b = old (", theory, ".full_box b)");
       for (const std::string &u : *closed)
-        unchanged += " && " + theory + ".holds_" + u + " b = old (" + theory +
-                     ".holds_" + u + " b)";
-      const std::string emptied = theory + ".full_box b = false";
+        unchanged += cat(" && ", theory, ".holds_", u, " b = old (", theory,
+                         ".holds_", u, " b)");
+      const std::string emptied = cat(theory, ".full_box b = false");
       // An object with a drop goes into a slot it was moved out of, and
       // fills it (#1227).
       const std::string slotEmpty = dropped ? " && moved d.slot.[0]" : "";
@@ -881,12 +886,13 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         boxType, theory, conceptRef(cname), closed, drops, callable, ops, words,
         shared, [&](const Requirement &q, const std::string &recv) {
           std::map<std::string, std::string> inner = outside;
-          inner[recv] = "(" + recv + ".b)";
+          inner[recv] = cat("(", recv, ".b)");
           std::string out;
           std::vector<uint32_t> ends = contractEnds(q.contracts, text);
           for (size_t i = 0; i < q.contracts.size(); ++i)
             if (q.contracts[i]->kind == NodeKind::Requires)
-              out += "\n  " + text.contract(*q.contracts[i], ends[i], inner);
+              out +=
+                  cat("\n  ", text.contract(*q.contracts[i], ends[i], inner));
           return out;
         });
   return src;
@@ -906,7 +912,7 @@ void rewriteTypes(Node &n, bool inType, const std::set<std::string> &unsized,
       n.kids[1]->kind == NodeKind::TypeName && cs.count(n.kids[1]->text)) {
     std::string c = n.kids[1]->text;
     used.emplace(c, n.loc);
-    n.kids[0]->text = "box_in_" + mangle(c);
+    n.kids[0]->text = cat("box_in_", mangle(c));
     n.kids.erase(n.kids.begin() + 1);
     for (NodePtr &k : n.kids)
       rewriteTypes(*k, true, unsized, cs, used, diags, sharedBox);
@@ -919,7 +925,7 @@ void rewriteTypes(Node &n, bool inType, const std::set<std::string> &unsized,
     std::string c = n.kids[1]->text;
     used.emplace(c, n.loc);
     n.kind = NodeKind::TypeName;
-    n.text = "box_" + mangle(c);
+    n.text = cat("box_", mangle(c));
     n.kids.clear();
     return;
   }
@@ -928,10 +934,11 @@ void rewriteTypes(Node &n, bool inType, const std::set<std::string> &unsized,
                   n.kids[0]->kind == NodeKind::TypeName &&
                   cs.count(n.kids[0]->text)))) {
     std::string c = n.kind == NodeKind::TypeName ? n.text : n.kids[0]->text;
-    diags.error(n.loc, "the concept '" + c + "' is not a type: a value of "
-                       "some type that meets it has no size known here, so "
-                       "it can only be held in a box, as in 'box " + c +
-                       "' (ADR 0046)");
+    diags.error(n.loc, cat("the concept '", c,
+                           "' is not a type: a value of "
+                           "some type that meets it has no size known here, so "
+                           "it can only be held in a box, as in 'box ",
+                           c, "' (ADR 0046)"));
     return;
   }
   if (n.kind == NodeKind::Annot || n.kind == NodeKind::Domain) {
@@ -986,17 +993,17 @@ void rewriteViews(Node &n, bool inResult, bool haveConcept,
       return;
     }
     if (!haveConcept) {
-      diags.error(n.loc, "'view " + entry +
+      diags.error(n.loc, cat("'view ", entry,
                              "' is a box over Pia.Range's "
                              "View concept: import Pia.Range.Laws (ADR 0105, "
-                             "views as boxes)");
+                             "views as boxes)"));
       return;
     }
     const std::string id = identOf(entry);
     views[id] = entry;
     firstAt.emplace(id, n.loc);
     n.kind = NodeKind::TypeName;
-    n.text = "box_view_" + id;
+    n.text = cat("box_view_", id);
     n.kids.clear();
     return;
   }
@@ -1081,17 +1088,17 @@ void boxExportedViews(Node &program, bool haveConcept,
     if (!why.empty())
       return false;
     if (!haveConcept) {
-      diags.error(v.loc, "'view " + entry +
+      diags.error(v.loc, cat("'view ", entry,
                              "' is a box over Pia.Range's View concept: "
                              "import Pia.Range.Laws (ADR 0105, views as "
-                             "boxes)");
+                             "boxes)"));
       return false;
     }
     const std::string id = identOf(entry);
     views[id] = entry;
     firstAt.emplace(id, v.loc);
     v.kind = NodeKind::TypeName;
-    v.text = "box_view_" + id;
+    v.text = cat("box_view_", id);
     v.kids.clear();
     return true;
   };
@@ -1205,18 +1212,18 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
            std::map<std::string, BoxOp> &ops, std::set<std::string> &directs,
            std::set<std::string> &inoutThunks, syntax::Diagnostics &diags,
            syntax::SourceLoc at) {
-  const std::string m = "view_" + identOf(entry);
-  const std::string theory = "erased_" + m;
-  const std::string boxType = "box_" + m;
+  const std::string m = cat("view_", identOf(entry));
+  const std::string theory = cat("erased_", m);
+  const std::string boxType = cat("box_", m);
   const std::string self = "self_";
   const bool owning = closed && !spills.empty();
   if (owning && oom.empty()) {
-    diags.error(at, "a view of " + *spills.begin() +
-                        " is too large for a 'view " + entry +
+    diags.error(at, cat("a view of ", *spills.begin(),
+                        " is too large for a 'view ", entry,
                         "' box's line, so boxing it takes a block from the "
                         "heap and can fail: import Pia.Mem.Alloc, whose "
                         "'oom' its 'widen' returns (ADR 0105, views as "
-                        "boxes)");
+                        "boxes)"));
     return "";
   }
   // A requirement that reads the box takes it as written, which lends a
@@ -1276,17 +1283,17 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
                !q.spec)
         q.inout = true;
       else if (!p.mods.empty())
-        q.why = "its receiver is '" + p.mods + "'";
+        q.why = cat("its receiver is '", p.mods, "'");
       q.params.push_back(p);
     }
     q.result = spell(*cur, &q.why);
     for (const NodePtr &c : r->kids[2]->kids)
       q.contracts.push_back(c.get());
     if (!q.why.empty()) {
-      diags.error(at, "'view " + entry + "' cannot be a box over '" +
-                          std::string(kViewConcept) + "': its requirement '" +
-                          q.name + "' cannot be called through one, since " +
-                          q.why);
+      diags.error(at,
+                  cat("'view ", entry, "' cannot be a box over '",
+                      std::string(kViewConcept), "': its requirement '", q.name,
+                      "' cannot be called through one, since ", q.why));
       return "";
     }
     reqs.push_back(std::move(q));
@@ -1296,8 +1303,8 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
   std::map<std::string, std::string> inTheory;
   for (const ViewReq &q : reqs)
     if (!q.inout) {
-      inTheory[q.name] = q.name + "_of";
-      outside[q.name] = theory + "." + q.name + "_of";
+      inTheory[q.name] = cat(q.name, "_of");
+      outside[q.name] = cat(theory, ".", q.name, "_of");
     }
   auto receiver = [](const Requirement &q) {
     for (const Param &p : q.params)
@@ -1316,7 +1323,7 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
   auto args = [](const Requirement &q, const std::string &recv) {
     std::string out;
     for (const Param &p : q.params)
-      out += " " + (p.receiver ? recv : p.name);
+      out += cat(" ", (p.receiver ? recv : p.name));
     return out;
   };
   auto contracts = [&](const Requirement &q, NodeKind kind,
@@ -1325,13 +1332,13 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     std::vector<uint32_t> ends = contractEnds(q.contracts, text);
     for (size_t i = 0; i < q.contracts.size(); ++i)
       if (q.contracts[i]->kind == kind)
-        out += "\n  " + text.contract(*q.contracts[i], ends[i], rename);
+        out += cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
     return out;
   };
   auto theorySource = [&](const std::string &name,
                           const std::string &recvType) {
-    std::string out = "let theory " + name + " = sig\n";
-    const std::string arg = "(" + self + " : " + recvType + ")";
+    std::string out = cat("let theory ", name, " = sig\n");
+    const std::string arg = cat("(", self, " : ", recvType, ")");
     for (const ViewReq &q : reqs) {
       if (q.inout)
         continue;
@@ -1363,11 +1370,11 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
         continue;
       std::map<std::string, std::string> rename = inTheory;
       rename[receiver(q)] = self;
-      rename["result"] = "(" + q.name + "_of" + args(q, self) + ")";
+      rename["result"] = cat("(", q.name, "_of", args(q, self), ")");
       std::string cs;
       std::vector<uint32_t> ends = contractEnds(q.contracts, text);
       for (size_t i = 0; i < q.contracts.size(); ++i)
-        cs += "\n  " + text.contract(*q.contracts[i], ends[i], rename);
+        cs += cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
       append(out, "  let axiom ", q.name, "_contract",
              params(q, self, recvType, ""), cs, "\n");
     }
@@ -1375,19 +1382,19 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
       std::string cs;
       std::vector<uint32_t> ends = contractEnds(l.contracts, text);
       for (size_t i = 0; i < l.contracts.size(); ++i)
-        cs += "\n  " + text.contract(*l.contracts[i], ends[i], inTheory);
+        cs += cat("\n  ", text.contract(*l.contracts[i], ends[i], inTheory));
       append(out, "  let axiom ", l.name, "_law (", l.param, " : ", recvType,
              ")", cs, "\n");
     }
-    return out + "end\n\n";
+    return cat(out, "end\n\n");
   };
-  std::string src = "@trusted\n" + theorySource(theory, boxType);
+  std::string src = cat("@trusted\n", theorySource(theory, boxType));
   if (closed) {
     append(src, "let ", boxType, "_shape = type { tag : u8 }\n\n");
-    src += theorySource(theory + "_shape", boxType + "_shape");
-    src += "let " + boxType + " = type {";
+    src += theorySource(cat(theory, "_shape"), cat(boxType, "_shape"));
+    src += cat("let ", boxType, " = type {");
     for (int w = 0; w < words; ++w)
-      src += std::string(w ? ";" : "") + " w" + std::to_string(w) + " : u64";
+      src += cat(std::string(w ? ";" : ""), " w", w, " : u64");
     src += " }\n\n";
   } else {
     append(src, "let ", boxType, " = type { tag : u8 }\n\n");
@@ -1433,8 +1440,8 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     auto post = [&](const std::string &b,
                     const std::map<std::string, std::string> &rename) {
       if (!q.inout) {
-        std::string out = "\n  ensures result = " + theory + "." + q.name +
-                          "_of" + args(q, b);
+        std::string out = cat("\n  ensures result = ", theory, ".", q.name,
+                              "_of", args(q, b));
         return out;
       }
       std::string out = contracts(q, NodeKind::Ensures, rename);
@@ -1444,7 +1451,7 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
                  theory, ".holds_", id, " ", b, ")");
       return out;
     };
-    const std::string call = theory + "_call_" + q.name;
+    const std::string call = cat(theory, "_call_", q.name);
     append(src, "let ", call, params(q, self, boxType, boxMods), " : ",
            q.result, contracts(q, NodeKind::Requires, onSelf),
            post(self, onSelf), "\n= abort ()\n\n");
@@ -1507,7 +1514,7 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
   // A box that may own a block gives it back when dropped, through its
   // descriptor's drop entry, which for a view held inline does nothing.
   if (owning) {
-    const std::string dropThrough = theory + "_drop";
+    const std::string dropThrough = cat(theory, "_drop");
     BoxOp d;
     d.kind = BoxOp::Drop;
     ops[dropThrough] = d;
@@ -1518,9 +1525,9 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     // Its consumers: Pia.Range's count_view, every_view and any_view walk
     // a copy of the view they lend, and a box that owns a block is not
     // copied, so these take it moved and walk it, dropping it at the end.
-    const std::string bx = "(b : moved " + boxType + ")";
+    const std::string bx = cat("(b : moved ", boxType, ")");
     const std::string fq =
-        "(f : type where Function f " + entry + " bool) (q : f) ";
+        cat("(f : type where Function f ", entry, " bool) (q : f) ");
     append(src, "let ", theory, "_count ", bx,
            " : usize\n  requires ok b\n  ensures result = old (rest_len b)\n"
            "= let y : mutable = b in\n  let n : mutable usize = 0 in\n"
@@ -1572,7 +1579,7 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
       for (const Param &p : q.params)
         if (!p.receiver) {
           append(bound, "(", p.name, " : ", p.type, ") ");
-          extra += " " + p.name;
+          extra += cat(" ", p.name);
         }
       std::string fact;
       if (!bound.empty())
@@ -1609,13 +1616,13 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     ops[give] = g;
     op.lease = g.lease;
     ops[pack] = op;
-    std::string inOk = holds + " b";
+    std::string inOk = cat(holds, " b");
     for (const std::string &c : model) {
       std::string onB = c;
       for (size_t at = onB.find("_of result"); at != std::string::npos;
            at = onB.find("_of result", at))
         onB.replace(at, 10, "_of b");
-      inOk += " && (" + onB + ")";
+      inOk += cat(" && (", onB, ")");
     }
     append(src, "let ", give, " (v : borrowed ", t, ") : u64\n= abort ()\n\n");
     append(src, "let ", pack, " (blk : u64) (v : ", t, ") : ", loan, boxType,
@@ -1772,10 +1779,10 @@ void checkStated(const std::string &fn, syntax::SourceLoc at,
     }
   }
   if (isBox(result) && !statedIn(contracts, NodeKind::Ensures, "result"))
-    diags.error(at, "'" + fn +
+    diags.error(at, cat("'", fn,
                         "' returns a box and states no state for it: "
                         "add 'ensures full result' or 'ensures unknown result' "
-                        "(ADR 0046: every contract states a box's state)");
+                        "(ADR 0046: every contract states a box's state)"));
 }
 
 // The state check over the program's own functions and the functions its
@@ -1889,19 +1896,20 @@ bool expandView(Node &program, const std::string &id, const std::string &entry,
   std::set<std::string> spills, lent;
   syntax::SourceLoc at = program.loc;
   if (facts) {
-    if (auto sp = facts->spills.find("view_" + id); sp != facts->spills.end())
+    if (auto sp = facts->spills.find(cat("view_", id));
+        sp != facts->spills.end())
       for (const auto &[t, where] : sp->second) {
         if (spills.empty())
           at = where;
         spills.insert(t);
       }
-    if (auto l = facts->lent.find("view_" + id); l != facts->lent.end())
+    if (auto l = facts->lent.find(cat("view_", id)); l != facts->lent.end())
       lent = l->second;
   }
   std::vector<std::pair<std::string, std::string>> types;
   const std::vector<std::pair<std::string, std::string>> *closed = nullptr;
   if (widened) {
-    if (auto w = widened->find("view_" + id); w != widened->end())
+    if (auto w = widened->find(cat("view_", id)); w != widened->end())
       for (const std::string &t : w->second)
         types.emplace_back(t, identOf(t));
     closed = &types;
@@ -1921,9 +1929,9 @@ bool expandView(Node &program, const std::string &id, const std::string &entry,
       from = &imported;
     }
   }
-  const std::string m = "view_" + id;
-  const std::string theory = "erased_" + m;
-  conceptBoxes().insert("box_" + m);
+  const std::string m = cat("view_", id);
+  const std::string theory = cat("erased_", m);
+  conceptBoxes().insert(cat("box_", m));
   std::map<std::string, BoxOp> ops;
   std::set<std::string> directs, inoutThunks;
   std::string src =
@@ -1986,7 +1994,7 @@ void expandErasedBoxes(
   // for here.
   std::set<std::string> sharedBox;
   if (!shared.shared.empty())
-    sharedBox.insert(shared.shared + ".box_in");
+    sharedBox.insert(cat(shared.shared, ".box_in"));
   // `view e`, a box over Pia.Range's View at e (ADR 0105, views as
   // boxes), by the name e is spelled by.
   std::map<std::string, std::string> views;
@@ -2009,7 +2017,7 @@ void expandErasedBoxes(
   if (!widened && !used.empty()) {
     std::set<std::string> boxes;
     for (const auto &[c, at] : used)
-      boxes.insert("box_" + mangle(c));
+      boxes.insert(cat("box_", mangle(c)));
     checkStates(program, boxes, diags);
     if (diags.hasErrors())
       return;
@@ -2027,17 +2035,17 @@ void expandErasedBoxes(
     for (const NodePtr &k : item->kids)
       if (k->kind == NodeKind::SigVal || k->kind == NodeKind::SigType)
         for (const auto &[u, at] : used)
-          if (mentionsName(*k, "box_" + mangle(u)))
-            shown.insert("box_" + mangle(u));
+          if (mentionsName(*k, cat("box_", mangle(u))))
+            shown.insert(cat("box_", mangle(u)));
     for (const NodePtr &k : item->kids)
       if (k->kind == NodeKind::SigVal || k->kind == NodeKind::SigType)
         for (const auto &[id, entry] : views)
-          if (mentionsName(*k, "box_view_" + id))
-            shown.insert("box_view_" + id);
+          if (mentionsName(*k, cat("box_view_", id)))
+            shown.insert(cat("box_view_", id));
     for (const std::string &b : shown) {
       syntax::Diagnostics local;
       NodePtr sig = syntax::parseProgram(
-          "interface I = sig\n  let " + b + " : type\nend\n", local);
+          cat("interface I = sig\n  let ", b, " : type\nend\n"), local);
       if (!sig || sig->kids.empty()) continue;
       for (NodePtr &k : sig->kids[0]->kids)
         if (k->kind == NodeKind::SigVal || k->kind == NodeKind::SigType)
@@ -2124,7 +2132,7 @@ void expandErasedBoxes(
         from = &imported;
       }
     }
-    conceptBoxes().insert("box_" + mangle(c));
+    conceptBoxes().insert(cat("box_", mangle(c)));
     std::string src =
         erasedSource(c, *concept, box, *from, whyNot, closed, words, drops, ops,
                      directs, lease, shared, diags);
@@ -2172,8 +2180,8 @@ void expandErasedBoxes(
       if (k->kind == NodeKind::LetItem)
         if (auto w = whyNot.find(k->text); w != whyNot.end()) {
           uncallable()[k->text] =
-              "'" + k->text + "' cannot be called through a box over '" + c +
-              "': " + w->second + " (ADR 0046, section 4)";
+              cat("'", k->text, "' cannot be called through a box over '", c,
+                  "': ", w->second, " (ADR 0046, section 4)");
           k->flags += k->flags.empty() ? "box_uncallable" : " box_uncallable";
         }
       // Its goals and errors are at the first `box C` the program writes,
