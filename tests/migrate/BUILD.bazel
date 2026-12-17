@@ -18,6 +18,8 @@ lit_tests(
         "//lib/Pia/Mem:Slab.pia",
         "//lib/Pia/Sys:Pages.pia",
         "//lib/Pia/Sys/Gen:arm64_macos.pia",
+        "//lib/Pia/Theory:Assoc.pia",
+        "//lib/Pia/Theory:Sorted.pia",
     ],
     tools = ["//tools/piac"],
 )

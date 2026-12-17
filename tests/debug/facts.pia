@@ -48,12 +48,12 @@ let halves (xs : inout mutable [i32]) : unit
 // CHECK: "\09.ascii \22__pia$DebugFacts$drain\\t{{.*}}facts.pia:23:25\\top\\tnowrap; proved; kept; goals drain/0\\n\22"
 // CHECK: "\09.ascii \22__pia$DebugFacts$inc\\t{{.*}}facts.pia:26:29\\top\\tnowrap; proved; kept; goals inc/0\\n\22"
 // CHECK: "\09.popsection"
-// CHECK: !{!"pia.fact", !"ends; unproved; dropped: it rests on a goal that was not proved; goals drain/{{[0-9]+}} drain/{{[0-9]+}}"}
-// CHECK: distinct !DISubprogram(name: "drain", linkageName: "__pia$DebugFacts$drain", {{.*}}annotations:
-// CHECK: !{!"pia.fact", !"ends; proved; kept; goals inc/0"}
-// CHECK: distinct !DISubprogram(name: "inc", linkageName: "__pia$DebugFacts$inc", {{.*}}annotations:
-// CHECK: [[APART:![0-9]+]] = !{!"pia.fact", !"apart; proved; kept; goals halves/{{[0-9]+}}"}
-// CHECK: [[NOTES:![0-9]+]] = !{[[APART]]}
+// CHECK-DAG: !{!"pia.fact", !"ends; unproved; dropped: it rests on a goal that was not proved; goals drain/{{[0-9]+}} drain/{{[0-9]+}}"}
+// CHECK-DAG: distinct !DISubprogram(name: "drain", linkageName: "__pia$DebugFacts$drain", {{.*}}annotations:
+// CHECK-DAG: !{!"pia.fact", !"ends; proved; kept; goals inc/0"}
+// CHECK-DAG: distinct !DISubprogram(name: "inc", linkageName: "__pia$DebugFacts$inc", {{.*}}annotations:
+// CHECK-DAG: [[APART:![0-9]+]] = !{!"pia.fact", !"apart; proved; kept; goals halves/{{[0-9]+}}"}
+// CHECK-DAG: [[NOTES:![0-9]+]] = !{[[APART]]}
 // CHECK-DAG: !DILocalVariable(name: "dst", arg: 3, scope: {{.*}}annotations: [[NOTES]])
 // CHECK-DAG: !DILocalVariable(name: "src", arg: 1, scope: {{.*}}annotations: [[NOTES]])
 

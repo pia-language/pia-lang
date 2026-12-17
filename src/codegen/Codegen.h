@@ -142,6 +142,16 @@ translate(mlir::ModuleOp module, llvm::LLVMContext &llvmCtx,
 bool writeBitcode(const llvm::Module &module, const std::string &path,
                   std::string &error);
 
+// Prints the module as LLVM IR text, numbering its metadata by the
+// module's contents (#1535). The printer numbers a node by when the
+// context made it, and LLVM's inliner makes alias scope lists while
+// iterating a map keyed by pointers, so printing the module itself
+// numbers them differently from run to run. A round trip through bitcode,
+// whose writer orders metadata by use, makes them in a fixed order.
+// Returns false and sets `error` on failure.
+bool printIR(const llvm::Module &module, llvm::raw_ostream &out,
+             std::string &error);
+
 // Writes the module as ThinLTO bitcode to `out` (#490): LLVM's ThinLTO
 // pre-link pipeline at `options.optLevel`, then the bitcode with its
 // module summary, as `clang -flto=thin -c` writes it, so a C program

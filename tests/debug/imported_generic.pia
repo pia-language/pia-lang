@@ -19,15 +19,15 @@ let first (xs : [u32]) : u32
 // RUN: piac --emit=interface -o %t %S/Inputs/twice.pia
 // RUN: piac --emit=llvm --no-lint -g -O0 --iface-path=%t %s | FileCheck %s
 // CHECK: define internal {{.*}} @"DebugTwice.pick<u32>"({{.*}} !dbg [[PICK:![0-9]+]]
-// CHECK: [[TWICE:![0-9]+]] = !DIFile(filename: "{{.*}}Inputs/twice.pia"
-// CHECK: [[PICK]] = distinct !DISubprogram(name: "DebugTwice.pick<u32>", {{.*}}file: [[TWICE]], line: 10,
-// CHECK: !DILocation(line: 11, column: {{[0-9]+}}, scope: [[PICK]])
-// CHECK: !DILocation(line: 12, column: 11, scope: [[PICK]])
+// CHECK-DAG: [[TWICE:![0-9]+]] = !DIFile(filename: "{{.*}}Inputs/twice.pia"
+// CHECK-DAG: [[PICK]] = distinct !DISubprogram(name: "DebugTwice.pick<u32>", {{.*}}file: [[TWICE]], line: 10,
+// CHECK-DAG: !DILocation(line: 11, column: {{[0-9]+}}, scope: [[PICK]])
+// CHECK-DAG: !DILocation(line: 12, column: 11, scope: [[PICK]])
 
 // Inlined at -O2, the generic's lines are still its own, at the call here.
 // RUN: piac --emit=llvm --no-lint -g -O2 --iface-path=%t %s | FileCheck --check-prefix=OPT %s
-// OPT: [[TWICE:![0-9]+]] = !DIFile(filename: "{{.*}}Inputs/twice.pia"
-// OPT: [[PICK:![0-9]+]] = distinct !DISubprogram(name: "DebugTwice.pick<u32>", {{.*}}file: [[TWICE]], line: 10,
-// OPT: [[CALL:![0-9]+]] = distinct !DILocation(line: 15, column: 3,
-// OPT: !DILocation(line: 12, column: 11, scope: [[PICK]], inlinedAt: [[CALL]])
+// OPT-DAG: [[TWICE:![0-9]+]] = !DIFile(filename: "{{.*}}Inputs/twice.pia"
+// OPT-DAG: [[PICK:![0-9]+]] = distinct !DISubprogram(name: "DebugTwice.pick<u32>", {{.*}}file: [[TWICE]], line: 10,
+// OPT-DAG: [[CALL:![0-9]+]] = distinct !DILocation(line: 15, column: 3,
+// OPT-DAG: !DILocation(line: 12, column: 11, scope: [[PICK]], inlinedAt: [[CALL]])
 *)

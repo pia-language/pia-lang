@@ -187,20 +187,24 @@ def _signed_proofs(ctx, piac, common, inputs, src, obj, bc, goals):
             encoded_obj.path,
             "--goals=" + manifests.path,
             "--proofs=" + verdicts.path,
+            "--report-from=" + encoded_goals.path,
+            "--report=" + goals.path,
             "-o",
             obj.path,
         ],
-        inputs = [encoded_obj, manifests, verdicts],
-        outputs = [obj],
+        inputs = [encoded_obj, encoded_goals, manifests, verdicts],
+        outputs = [obj, goals],
         mnemonic = "PiaCheck",
         progress_message = "Checking the proofs of %s" % src.short_path,
     )
-    # The checked object is an input, so neither comes out unless it did.
+    # PiaCheck writes the report with each goal's engine from its verdict
+    # (#1522). The checked object is an input, so the bitcode comes out
+    # only if it did.
     ctx.actions.run_shell(
-        command = "cp \"$1\" \"$2\" && cp \"$3\" \"$4\"",
-        arguments = [encoded_bc.path, bc.path, encoded_goals.path, goals.path],
-        inputs = [encoded_bc, encoded_goals, obj],
-        outputs = [bc, goals],
+        command = "cp \"$1\" \"$2\"",
+        arguments = [encoded_bc.path, bc.path],
+        inputs = [encoded_bc, obj],
+        outputs = [bc],
         mnemonic = "PiaChecked",
         progress_message = "Releasing the checked bitcode of %s" % src.short_path,
     )

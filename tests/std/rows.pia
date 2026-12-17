@@ -10,6 +10,8 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Assoc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Sorted.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
 // RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Mem.Rows.RowStore.piai
 *)
