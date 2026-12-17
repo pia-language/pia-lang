@@ -1,0 +1,30 @@
+(* Generics over a type parameter's size an interface exports, for
+   exported_size_of.pia: `count` holds at every size, `ragged` only at
+   sizes that divide 6, and `quiet`, which no interface lists, likewise
+   only at some, here u16. *)
+module Demo.Sized : Sizes
+interface Sizes = sig
+  let count : (t : type) -> (b : inout mutable [u8]) -> usize
+  let ragged : (t : type) -> (b : inout mutable [u8]) -> usize
+    requires len b = 6
+end
+
+(* Elements of t over the bytes, whatever they are: a whole number, since
+   the bytes are cut to one first. *)
+let count (t : type) (b : inout mutable [u8]) : usize
+= let k = len b / size_of t in
+  let c : mutable = b.[0 .. k * size_of t] in
+  let w : [t] = cast c in
+  len w
+
+let ragged (t : type) (b : inout mutable [u8]) : usize
+  requires len b = 6
+= let w : [t] = cast b in len w
+
+let quiet (t : type) (b : inout mutable [u8]) : usize
+  requires len b = 6
+= let w : [t] = cast b in len w
+
+let use (b : inout mutable [u8]) : usize
+  requires len b = 6
+= quiet<u16> b
