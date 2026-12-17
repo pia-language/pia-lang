@@ -367,6 +367,7 @@ std::string writeVerdict(const Verdict &v, llvm::StringRef signature,
                                                   : "goal");
   w.number("undecided", v.undecided);
   w.number("own-axioms", v.ownAxioms);
+  w.number("without-axioms", v.withoutAxioms);
   for (const std::string &value : v.values)
     w.blob("value", value);
   return std::move(w.out);
@@ -446,6 +447,8 @@ std::optional<VerdictFile> readVerdict(llvm::StringRef text) {
       v.undecided = r.number<unsigned>(value);
     else if (key == "own-axioms")
       v.ownAxioms = r.number<unsigned>(value);
+    else if (key == "without-axioms")
+      v.withoutAxioms = r.number<unsigned>(value);
     else if (key == "value")
       v.values.push_back(r.blob(value));
     else
