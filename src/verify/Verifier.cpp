@@ -576,6 +576,11 @@ llvm::DenseSet<Operation *> specOps(mlir::func::FuncOp fn) {
 // and again only after the module's calls or functions change.
 struct ModuleScan {
   explicit ModuleScan(mlir::ModuleOp module) {
+    // The module's functions by name, once. ModuleOp::lookupSymbol scans
+    // every operation, and each query asks for every callee of every spec
+    // function, which made the lookups over a third of encoding (#1529).
+    for (auto f : module.getOps<mlir::func::FuncOp>())
+      functions.try_emplace(f.getSymNameAttr(), f);
     // A float's real value (ADR 0038) costs real arithmetic in every query
     // that sees a float operation, so the facts that give floats their
     // real meaning are added only where some contract in the module asks
@@ -594,7 +599,7 @@ struct ModuleScan {
     llvm::SmallVector<mlir::func::FuncOp> work;
     auto callees = [&](Operation *root) {
       root->walk([&](mlir::func::CallOp call) {
-        auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+        auto callee = function(call.getCalleeAttr().getAttr());
         if (callee && deviceFns.insert(callee.getOperation()).second)
           work.push_back(callee);
       });
@@ -611,8 +616,14 @@ struct ModuleScan {
     return deviceFns.contains(fn.getOperation());
   }
 
+  // The module's function named `name`, or null.
+  mlir::func::FuncOp function(mlir::StringAttr name) const {
+    return functions.lookup(name);
+  }
+
   bool floatReals = false;
   llvm::DenseSet<Operation *> deviceFns;
+  llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> functions;
 };
 
 // The function at the heart of the verifier: a symbolic walk of one
@@ -735,8 +746,8 @@ public:
   Encoder(mlir::ModuleOp module, const ModuleScan &scan, mlir::func::FuncOp fn,
           unsigned width, int target, OpBuilder &builder,
           std::vector<Goal> &goals)
-      : module_(module), fn_(fn), width_(width), target_(target), b_(builder),
-        goals_(goals), ctx_(builder.getContext()),
+      : module_(module), scan_(scan), fn_(fn), width_(width), target_(target),
+        b_(builder), goals_(goals), ctx_(builder.getContext()),
         loc_(builder.getUnknownLoc()), spec_(specOps(fn)),
         solverBlock_(builder.getInsertionBlock()) {
     // `@fuel(n)` on a lemma, written or from a tactic's fuel hint,
@@ -915,7 +926,7 @@ public:
       std::set<std::string> theories;
       for (const std::string &f : theoryFuns_) {
         theories.insert(llvm::StringRef(f).split('.').first.str());
-        if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(f))
+        if (auto g = funcNamed(f))
           if (!theoryOf(g).empty()) theories.insert(theoryOf(g));
       }
       for (size_t i = 0; i < axioms.size(); ++i) {
@@ -1255,10 +1266,7 @@ public:
       for (const std::string &h : ri->holds) work.push_back(h);
     }
     std::sort(order.begin(), order.end());
-    std::string w = std::to_string(width_);
-    auto bvLit = [&](unsigned v) {
-      return "(_ bv" + std::to_string(v) + " " + w + ")";
-    };
+    unsigned w = width_;
     // The buffer handles the fields of these datatypes use.
     std::vector<Type> bufs;
     for (const std::string &n : order)
@@ -1266,57 +1274,77 @@ public:
         for (Type wide : c.wide)
           if (wide && !llvm::is_contained(bufs, wide)) bufs.push_back(wide);
     std::string out;
+    llvm::raw_string_ostream os(out);
     for (Type wide : bufs)
-      out += "(declare-sort " + bufSort(wide) + " 0)\n";
-    out += "(declare-datatypes (";
-    for (const std::string &n : order) out += "(" + recSort(n) + " 0) ";
-    out += ") (";
+      os << "(declare-sort " << bufSort(wide) << " 0)\n";
+    os << "(declare-datatypes (";
+    for (const std::string &n : order)
+      os << "(" << recSort(n) << " 0) ";
+    os << ") (";
     for (const std::string &n : order) {
-      out += "(";
+      os << "(";
       for (const RecCtor &c : recs_.at(n).ctors) {
-        out += "(" + c.name;
-        for (auto [k, so] : llvm::enumerate(c.sorts))
-          out += " (" + c.name + "." + std::to_string(k) + " " + sortText(so) + ")";
-        out += ")";
+        os << "(" << c.name;
+        for (auto [k, so] : llvm::enumerate(c.sorts)) {
+          os << " (" << c.name << "." << k << " ";
+          printSort(os, so);
+          os << ")";
+        }
+        os << ")";
       }
-      out += ")";
+      os << ")";
     }
-    out += "))\n";
+    os << "))\n";
     for (Type wide : bufs) {
-      std::string so = bufSort(wide), ws = sortText(wide);
-      out += "(declare-fun " + so + ".at (" + so + ") " + ws + ")\n";
-      out += "(declare-fun " + so + ".of (" + ws + ") " + so + ")\n";
+      std::string so = bufSort(wide);
+      os << "(declare-fun " << so << ".at (" << so << ") ";
+      printSort(os, wide);
+      os << ")\n(declare-fun " << so << ".of (";
+      printSort(os, wide);
+      os << ") " << so << ")\n";
     }
     for (const std::string &n : order) {
       const RecInfo &ri = recs_.at(n);
-      std::string body = bvLit(ri.ctors.size() - 1);
-      for (size_t i = ri.ctors.size() - 1; i-- > 0;)
-        body = "(ite ((_ is " + ri.ctors[i].name + ") x) " + bvLit(i) + " " +
-               body + ")";
-      out += "(define-fun " + ri.sort + ".tag ((x " + ri.sort + ")) (_ BitVec " +
-             w + ") " + body + ")\n";
+      // The tag as nested `ite`s, opened left to right and closed at the
+      // end, so the body is written once rather than rebuilt per ctor.
+      size_t last = ri.ctors.size() - 1;
+      os << "(define-fun " << ri.sort << ".tag ((x " << ri.sort
+         << ")) (_ BitVec " << w << ") ";
+      for (size_t i = 0; i < last; ++i)
+        os << "(ite ((_ is " << ri.ctors[i].name << ") x) (_ bv" << i << " "
+           << w << ") ";
+      os << "(_ bv" << last << " " << w << ")";
+      for (size_t i = 0; i < last; ++i)
+        os << ")";
+      os << ")\n";
     }
     // The measures, whose facts the walk asserts (recSmaller).
-    for (const char *kind : {"depth", "size"}) {
-      if (std::string(kind) == "depth" ? !recDepth_ : !recSize_) continue;
+    for (llvm::StringRef kind : {"depth", "size"}) {
+      if (kind == "depth" ? !recDepth_ : !recSize_)
+        continue;
       for (const std::string &n : order)
-        out += "(declare-fun " + recs_.at(n).sort + "." + kind + " (" +
-               recs_.at(n).sort + ") Int)\n";
+        os << "(declare-fun " << recs_.at(n).sort << "." << kind << " ("
+           << recs_.at(n).sort << ") Int)\n";
     }
     return out;
   }
 
-  static std::string sortText(Type so) {
-    if (mlir::isa<mlir::smt::BoolType>(so)) return "Bool";
-    if (mlir::isa<mlir::smt::IntType>(so)) return "Int";
-    if (auto b = mlir::dyn_cast<mlir::smt::BitVectorType>(so))
-      return "(_ BitVec " + std::to_string(b.getWidth()) + ")";
-    if (auto a = mlir::dyn_cast<mlir::smt::ArrayType>(so))
-      return "(Array " + sortText(a.getDomainType()) + " " +
-             sortText(a.getRangeType()) + ")";
-    if (auto u = mlir::dyn_cast<mlir::smt::SortType>(so))
-      return u.getIdentifier().getValue().str();
-    return "Bool";
+  static void printSort(llvm::raw_ostream &os, Type so) {
+    if (mlir::isa<mlir::smt::IntType>(so)) {
+      os << "Int";
+    } else if (auto b = mlir::dyn_cast<mlir::smt::BitVectorType>(so)) {
+      os << "(_ BitVec " << b.getWidth() << ")";
+    } else if (auto a = mlir::dyn_cast<mlir::smt::ArrayType>(so)) {
+      os << "(Array ";
+      printSort(os, a.getDomainType());
+      os << " ";
+      printSort(os, a.getRangeType());
+      os << ")";
+    } else if (auto u = mlir::dyn_cast<mlir::smt::SortType>(so)) {
+      os << u.getIdentifier().getValue();
+    } else {
+      os << "Bool";
+    }
   }
 
   Value bv(const APInt &v) {
@@ -2026,9 +2054,9 @@ public:
       auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
       if (!call)
         return mlir::WalkResult::advance();
-      auto g = mlir::dyn_cast_or_null<mlir::func::FuncOp>(
-          mlir::SymbolTable::lookupNearestSymbolFrom(call,
-                                                     call.getCalleeAttr()));
+      // calleeOf, not lookupNearestSymbolFrom: the module's lookup scans
+      // every operation, and this walk meets every call of every callee.
+      auto g = calleeOf(call);
       if (g && g->hasAttr("pia.spec") && testsAnySlot(g)) {
         found = true;
         return mlir::WalkResult::interrupt();
@@ -2066,9 +2094,10 @@ public:
           auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
           if (!call)
             return;
-          auto g = mlir::dyn_cast_or_null<mlir::func::FuncOp>(
-              mlir::SymbolTable::lookupNearestSymbolFrom(call,
-                                                         call.getCalleeAttr()));
+          // calleeOf: a module lookup scans every operation, and
+          // declareSpecFunctions asks this of every spec function in
+          // every query, which made it over a third of BtreeMap's encode.
+          auto g = calleeOf(call);
           if (!g || g.isExternal() || !g->hasAttr("pia.spec"))
             return;
           for (auto [j, operand] : llvm::enumerate(call.getOperands()))
@@ -6475,12 +6504,20 @@ public:
   // A module's lookupSymbol scans its operations, and a query asks for
   // the same callees again and again, so each encoder remembers them.
   mlir::func::FuncOp calleeOf(mlir::func::CallOp call) {
-    mlir::StringAttr name = call.getCalleeAttr().getAttr();
+    return funcNamed(call.getCalleeAttr().getAttr());
+  }
+  mlir::func::FuncOp funcNamed(llvm::StringRef name) {
+    return funcNamed(b_.getStringAttr(name));
+  }
+  mlir::func::FuncOp funcNamed(mlir::StringAttr name) {
+    if (auto f = scan_.function(name))
+      return f;
+    // Not in the scan's index, which was made before this query: look in
+    // the module itself, once per name.
     if (auto hit = callees_.find(name); hit != callees_.end())
       return hit->second;
     auto f = module_.lookupSymbol<mlir::func::FuncOp>(name);
-    if (f)
-      callees_[name] = f;
+    callees_[name] = f;
     return f;
   }
   llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> callees_;
@@ -8215,6 +8252,7 @@ public:
   }
 
   mlir::ModuleOp module_;
+  const ModuleScan &scan_;
   mlir::func::FuncOp fn_;
   unsigned width_;
   int target_;
@@ -8473,14 +8511,34 @@ struct Query : solve::Query {
 // `label : tag -> u8`, is declared here, at the top of the query.
 std::string declareSorts(const std::string &smtlib,
                          const std::set<std::string> &sorts) {
+  if (sorts.empty())
+    return smtlib;
+  // One pass over the query for the sorts it declares, rather than a
+  // search of the whole query for each sort: on big modules that search
+  // was a sixth of encoding.
+  constexpr llvm::StringLiteral kDecl = "(declare-sort ";
+  llvm::StringSet<> declared;
+  llvm::StringRef rest(smtlib);
+  for (size_t at = rest.find(kDecl); at != llvm::StringRef::npos;
+       at = rest.find(kDecl)) {
+    rest = rest.drop_front(at + kDecl.size());
+    // A quoted symbol, |a b|, may hold spaces.
+    size_t end = rest.starts_with("|") ? rest.find('|', 1) + 1 : rest.find(' ');
+    llvm::StringRef name = rest.take_front(end);
+    if (rest.drop_front(name.size()).starts_with(" 0)"))
+      declared.insert(name);
+  }
   std::string missing;
   for (const std::string &so : sorts)
-    if (smtlib.find("(declare-sort " + so + " 0)") == std::string::npos)
-      missing += "(declare-sort " + so + " 0)\n";
+    if (!declared.contains(so))
+      missing.append("(declare-sort ").append(so).append(" 0)\n");
   if (missing.empty()) return smtlib;
   size_t at = 0;
   if (llvm::StringRef(smtlib).starts_with(";")) at = smtlib.find('\n') + 1;
-  return smtlib.substr(0, at) + missing + smtlib.substr(at);
+  std::string out;
+  out.reserve(smtlib.size() + missing.size());
+  out.append(smtlib, 0, at).append(missing).append(smtlib, at);
+  return out;
 }
 
 // The query with the declarations of its datatypes (ADR 0047) after its
@@ -8494,7 +8552,10 @@ std::string withDatatypes(const std::string &smtlib, const std::string &decls) {
     size_t end = smtlib.find('\n', at);
     at = end == std::string::npos ? smtlib.size() : end + 1;
   }
-  return smtlib.substr(0, at) + decls + smtlib.substr(at);
+  std::string out;
+  out.reserve(smtlib.size() + decls.size());
+  out.append(smtlib, 0, at).append(decls).append(smtlib, at);
+  return out;
 }
 
 // Each axiom's assertion as `(assert (! <fact> :named |T.a|))`: the
