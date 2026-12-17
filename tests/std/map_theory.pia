@@ -1,10 +1,12 @@
-(* A flat map meets OrderedAssociative and a flat set OrderedSet (ADR
-   0129, #1405): generic code over each concept proves from
-   Pia.Theory.Sorted's laws alone, and the same code runs on a flat map of
-   u16 keys and u8 values and a flat set of u16 keys, whose contracts piac
-   checks against the concept's at the instance.
+(* A flat map meets OrderedAssociative, a flat set OrderedSet, a flat
+   hash map HashedAssociative and a flat hash set HashedSet (ADR 0129,
+   #1405): generic code over each concept proves from Pia.Theory.Sorted's
+   or Pia.Theory.Assoc's laws alone, and the same code runs on maps of u16
+   keys and u8 values and sets of u16 keys, whose contracts piac checks
+   against the concept's at the instance.
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
@@ -16,10 +18,17 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Assoc.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Sorted.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/SparseHash.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Nodes.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/NodeHash.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/NodeSparse.pia
 // RUN: piac --verify --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
@@ -28,13 +37,20 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Theory.Sorted.Theory
+import Pia.Theory.Assoc.Theory
 import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
+import Pia.Mem.HashMap.HashMaps
+import Pia.Mem.SparseHash.SparseHashes
+import Pia.Mem.Nodes.NodeStore
+import Pia.Mem.NodeHash.NodeHashes
+import Pia.Mem.NodeSparse.NodeSparses
 
 (* x put, then z, which is greater, erased: x stays, z is gone, and get
    finds x's value. *)
 let round (k : type where Pia.Core.Order.Ord k) (v : type) (c : type where Pia.Mem.Map.OrderedAssociative c k v) (m : inout mutable c) (x : k) (z : k) (y : v) : result bool Pia.Mem.Alloc.oom
-  requires valid m && agree m && less x z
-  ensures valid m && agree m
+  requires intact m && agree m && less x z
+  ensures intact m && agree m
   ensures (match result with
            | Ok b -> b && Pia.Theory.Sorted.Sorted.has (view m) x && Pia.Theory.Sorted.Sorted.has (view m) z = false
                      && (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false ==> Pia.Theory.Sorted.Sorted.get (view m) x = y)
@@ -47,10 +63,35 @@ let round (k : type where Pia.Core.Order.Ord k) (v : type) (c : type where Pia.M
 
 (* The same over OrderedSet. *)
 let once (k : type where Pia.Core.Order.Ord k) (c : type where Pia.Mem.Map.OrderedSet c k) (s : inout mutable c) (x : k) (z : k) : result bool Pia.Mem.Alloc.oom
-  requires valid s && agree s && less x z
-  ensures valid s && agree s
+  requires intact s && agree s && less x z
+  ensures intact s && agree s
   ensures (match result with
            | Ok b -> b && Pia.Theory.Sorted.Sorted.has (view s) x && Pia.Theory.Sorted.Sorted.has (view s) z = false
+           | Err _ -> view s = view (old s))
+= let _ = insert s x? in
+  let _gone = erase s z in
+  Ok (contains s x)
+
+(* The same over HashedAssociative, with z not the same as x. *)
+let hround (k : type where Pia.Core.Order.Eq k) (v : type) (c : type where Pia.Mem.Map.HashedAssociative c k v) (m : inout mutable c) (x : k) (z : k) (y : v) : result bool Pia.Mem.Alloc.oom
+  requires intact m && agree m && same x z = false
+  ensures intact m && agree m
+  ensures (match result with
+           | Ok b -> b && Pia.Theory.Assoc.Assoc.has (view m) x && Pia.Theory.Assoc.Assoc.has (view m) z = false
+                     && (Pia.Theory.Assoc.Assoc.has (view (old m)) x = false ==> Pia.Theory.Assoc.Assoc.get (view m) x = y)
+           | Err _ -> view m = view (old m))
+= let _, _ = insert m x y? in
+  let _ = erase m z in
+  match get m x with
+  | Some _ -> Ok true
+  | None -> Ok false
+
+(* The same over HashedSet. *)
+let honce (k : type where Pia.Core.Order.Eq k) (c : type where Pia.Mem.Map.HashedSet c k) (s : inout mutable c) (x : k) (z : k) : result bool Pia.Mem.Alloc.oom
+  requires intact s && agree s && same x z = false
+  ensures intact s && agree s
+  ensures (match result with
+           | Ok b -> b && Pia.Theory.Assoc.Assoc.has (view s) x && Pia.Theory.Assoc.Assoc.has (view s) z = false
            | Err _ -> view s = view (old s))
 = let _ = insert s x? in
   let _gone = erase s z in
@@ -71,6 +112,72 @@ let run_set (r : region) (km : moved Pia.Mem.Heap.typed u16 r) : result bool Pia
   let a = once<k = u16> s 5 7? in
   let b = once<k = u16> s 6 9? in
   Ok (a && b && Pia.Mem.Map.size s = 2)
+
+let run_hash (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready gm
+= let m : mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.HashMap.with_capacity<u16, u8> km vm gm 1? in
+  defer Pia.Mem.HashMap.free m;
+  let a = hround<k = u16, v = u8> m 5 7 50? in
+  let b = hround<k = u16, v = u8> m 5 9 60? in
+  Ok (a && b && Pia.Mem.HashMap.size m = 1)
+
+let run_hset (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready gm
+= let s : mutable Pia.Mem.HashMap.flat_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.HashMap.with_capacity<u16> km gm 1? in
+  defer Pia.Mem.HashMap.free s;
+  let a = honce<k = u16> s 5 7? in
+  let b = honce<k = u16> s 6 9? in
+  Ok (a && b && Pia.Mem.HashMap.size s = 2)
+
+
+let run_sparse (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (wm : moved Pia.Mem.Heap.typed u64 r) (um : moved Pia.Mem.Heap.typed u32 r) (cm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready wm && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready cm
+= let m : mutable Pia.Mem.SparseHash.flat_sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.SparseHash.with_capacity<u16, u8> km vm wm um cm 1? in
+  defer Pia.Mem.SparseHash.free m;
+  let a = hround<k = u16, v = u8> m 5 7 50? in
+  let b = hround<k = u16, v = u8> m 5 9 60? in
+  Ok (a && b && Pia.Mem.SparseHash.size m = 1)
+
+let run_sset (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (wm : moved Pia.Mem.Heap.typed u64 r) (um : moved Pia.Mem.Heap.typed u32 r) (cm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready wm && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready cm
+= let s : mutable Pia.Mem.SparseHash.flat_sparse_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.SparseHash.with_capacity<u16> km vm wm um cm 1? in
+  defer Pia.Mem.SparseHash.free s;
+  let a = honce<k = u16> s 5 7? in
+  let b = honce<k = u16> s 6 9? in
+  Ok (a && b && Pia.Mem.SparseHash.size s = 2)
+
+
+let run_node (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let m : mutable Pia.Mem.NodeHash.hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16, u8> km vm im gm 1? in
+  defer Pia.Mem.NodeHash.free m;
+  let a = hround<k = u16, v = u8> m 5 7 50? in
+  let b = hround<k = u16, v = u8> m 5 9 60? in
+  Ok (a && b && Pia.Mem.NodeHash.size m = 1)
+
+let run_nset (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (im : moved Pia.Mem.Heap.typed u32 r) (gm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready gm
+= let s : mutable Pia.Mem.NodeHash.hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeHash.with_capacity<u16> km im gm 1? in
+  defer Pia.Mem.NodeHash.free s;
+  let a = honce<k = u16> s 5 7? in
+  let b = honce<k = u16> s 6 9? in
+  Ok (a && b && Pia.Mem.NodeHash.size s = 2)
+
+let run_nsparse (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (wm : moved Pia.Mem.Heap.typed u64 r) (um : moved Pia.Mem.Heap.typed u32 r) (cm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready wm && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready cm
+= let m : mutable Pia.Mem.NodeSparse.sparse_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeSparse.with_capacity<u16, u8> km vm im wm um cm 1? in
+  defer Pia.Mem.NodeSparse.free m;
+  let a = hround<k = u16, v = u8> m 5 7 50? in
+  let b = hround<k = u16, v = u8> m 5 9 60? in
+  Ok (a && b && Pia.Mem.NodeSparse.size m = 1)
+
+let run_nsset (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) (im : moved Pia.Mem.Heap.typed u32 r) (wm : moved Pia.Mem.Heap.typed u64 r) (um : moved Pia.Mem.Heap.typed u32 r) (cm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm && Pia.Mem.Heap.ready im && Pia.Mem.Heap.ready wm && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready cm
+= let s : mutable Pia.Mem.NodeSparse.sparse_hash_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.NodeSparse.with_capacity<u16> km vm im wm um cm 1? in
+  defer Pia.Mem.NodeSparse.free s;
+  let a = honce<k = u16> s 5 7? in
+  let b = honce<k = u16> s 6 9? in
+  Ok (a && b && Pia.Mem.NodeSparse.size s = 2)
 
 (*
 // CHECK-NOT: failed

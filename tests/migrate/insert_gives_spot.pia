@@ -49,9 +49,9 @@ let added (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem
 
 (* Expected: three rewrites, for a's insert, the match arm, and the one
    read in place.
-// CHECK: old.pia:45:3: [insert-gives-spot] a map's 'insert m k v' gives k's spot and whether it added k, '(e, inserted)', since ADR 0112, not that bool alone (piac migrate rewrites it)
-// CHECK: old.pia:47:54: [insert-gives-spot]
-// CHECK: old.pia:48:12: [insert-gives-spot]
+// CHECK: old.pia:43:3: [insert-gives-spot] a map's 'insert m k v' gives k's spot and whether it added k, '(e, inserted)', since ADR 0112, not that bool alone (piac migrate rewrites it)
+// CHECK: old.pia:45:54: [insert-gives-spot]
+// CHECK: old.pia:46:12: [insert-gives-spot]
 // CHECK-NOT: insert-gives-spot
 // REJECTED: error:
 // NONE-NOT: {{.}}

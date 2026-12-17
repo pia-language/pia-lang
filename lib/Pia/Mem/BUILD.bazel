@@ -968,6 +968,7 @@ pia_library(
         "//lib/Pia/Core:order",
         "//lib/Pia/Math:cost",
         "//lib/Pia/Sys:pages",
+        "//lib/Pia/Theory:assoc",
     ],
 )
 
@@ -1019,6 +1020,7 @@ pia_library(
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
         "//lib/Pia/Sys:pages",
+        "//lib/Pia/Theory:assoc",
     ],
 )
 
@@ -1043,6 +1045,7 @@ pia_library(
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
         "//lib/Pia/Math:cost",
+        "//lib/Pia/Theory:assoc",
         "//lib/Pia/Sys:pages",
     ],
 )
@@ -1070,6 +1073,7 @@ pia_library(
         "//lib/Pia/Core:order",
         "//lib/Pia/Math:cost",
         "//lib/Pia/Sys:pages",
+        "//lib/Pia/Theory:assoc",
     ],
 )
 
