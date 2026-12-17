@@ -2768,6 +2768,7 @@ let spec left (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
 let begin (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) : (usize, usize, usize)
 = let s = walk_start m in
   valid_open m;
+  Pia.Mem.BtreeNodeWalk.hint_none m.p (s / 8);
   if m.some && s < 4294967296 then (s, 4294967296, Pia.Mem.BtreeNodeWalk.end_of m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy s)
   else (s, 4294967296, 0)
 
@@ -2785,6 +2786,9 @@ let advance (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pi
   if m.some then (
     let x = key_of m c.0 in
     let r = Pia.Mem.BtreeNodeWalk.succ_end m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy c.0 c.1 c.2 in
+    Pia.Mem.BtreeNodeWalk.stepped_end_at m.p c.0 r.0 r.1 r.2;
+    Pia.Mem.BtreeNodeWalk.stepped_at m.p c.0 r.0 r.1;
+    Pia.Mem.BtreeWalk.is_next_at m.p.lf.keys.v m.p.lf.cnt.v m.p.lf.llive.v x r.0;
     (if r.0 < 4294967296 then Pia.Mem.BtreeWalk.fewer m.p.lf.keys.v m.p.lf.cnt.v m.p.lf.llive.v x r.0 4294967296 else ());
     r)
   else (4294967296, 4294967296, 0)
@@ -2858,6 +2862,7 @@ let begin (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
 = valid_open m;
   if m.some then (
     let s = Pia.Mem.BtreeNodeRange.pool_ceil m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy lo.at in
+    Pia.Mem.BtreeNodeWalk.hint_none m.p (s / 8);
     if s < 4294967296 then (s, 4294967296, Pia.Mem.BtreeNodeWalk.end_of m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc m.rt m.lfy s) else (s, 4294967296, 0))
   else (4294967296, 4294967296, 0)
 
