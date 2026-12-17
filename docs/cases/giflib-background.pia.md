@@ -47,7 +47,7 @@ let background_red (colors : [u8]) (bg : u8) : u8 =
 $ piac --verify colours.pia
 colours.pia:3:13: proved: '*' does not overflow usize [intervals]
 colours.pia:3:3: failed: the index is within bounds
-  counterexample: len colors = 1, bg = 239, index = 717, length = 1
+  counterexample: len colors = 0, bg = 192, index = 576, length = 0
 1 proved, 1 failed, 0 skipped
 ```
 
