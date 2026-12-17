@@ -1253,7 +1253,11 @@ let lemma pop_rows (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia
   requires popped a b c bb S && m <= c.top
   ensures forall (i in 0 .. m) (j in 0 .. c.top). dj2 c i j
   decreases m
-= if m = 0 then () else (pop_rows a b c bb S (m - 1); pop_row a b c bb S (m - 1) c.top)
+= if m = 0 then ()
+  else
+    (pop_rows a b c bb S (m - 1);
+     pop_row a b c bb S (m - 1) c.top;
+     assert (forall (i in m - 1 .. m) (j in 0 .. c.top). dj2 c i j))
 
 (* The lists after a pop. *)
 let lemma fl_pop (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (c : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (S : u32) : unit
@@ -1275,10 +1279,11 @@ let lemma gr_one (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.M
   ensures ((Pia.Mem.RbTree.nd b i).live = false && i <> 0 ==> lnk b bb i) && (Pia.Mem.Segments.off bb i = 1 ==> (Pia.Mem.RbTree.nd b i).live = false)
   ensures forall (j in 0 .. b.top). dj2 b i j
   with dj2, fl_inj
-= if i < a.top then
-    ((if Pia.Mem.Segments.off bb i = 1 then bk_dead a bb i else ());
-     if (Pia.Mem.RbTree.nd a i).live = false && i <> 0 then lk_at a bb i else ())
-  else ()
+= (if i < a.top then
+     ((if Pia.Mem.Segments.off bb i = 1 then bk_dead a bb i else ());
+      if (Pia.Mem.RbTree.nd a i).live = false && i <> 0 then lk_at a bb i else ())
+   else ());
+  assert (forall (j in a.top .. a.top + 1). dj2 b i j)
 
 let lemma gr_upto (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia.Mem.RbTree.shape k v) (bb : int{0..16}) (m : u32) : unit
   requires Pia.Mem.RbTree.ids a && Pia.Mem.RbTree.ids b

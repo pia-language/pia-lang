@@ -5165,6 +5165,9 @@ public:
     // The arrays are memory before a call (`old`): a face not among them
     // is unknown, not the walk's current one.
     bool before = false;
+    // A spec call's parameters whose arguments are elements read from a
+    // buffer, which meet their type's invariant (#1504).
+    llvm::DenseSet<Value> loaded;
   };
   Demand *cur_ = nullptr; // the demand being encoded, for faceKey and rootOf
 
@@ -6141,6 +6144,13 @@ public:
         } else if (byPre) {
           preHolds = preHolds ? andOf(preHolds, p) : p;
         }
+        // A record's invariant (ADR 0074) of an element read from a
+        // buffer: a buffer holds only values of its element type, each
+        // proved to meet the invariant where it was built, as a load
+        // assumes an element's range. Assumed, so a contract may apply a
+        // spec function to `xs.[k]` (#1504).
+        if (r->hasAttr("pia.invariant") && readsOnlyLoads(r, call, entry))
+          assertTerm(guard ? implies(guard, p) : p);
         if (guard) p = implies(guard, p);
         goal(ObligationKind::requires_, call,
              "the precondition of '" + shownCallee(call.getCallee()) +
@@ -7227,6 +7237,10 @@ public:
     });
     Value pre = argsInRange(entry, args);
     for (auto r : entry.getOps<contract::RequiresOp>()) {
+      // An invariant of an element read from a buffer holds: it does not
+      // guard the definition (#1504).
+      if (r->hasAttr("pia.invariant") && readsOnly(r, entry, args.loaded))
+        continue;
       Value p = demand(r.getPredicate(), body);
       if (!p) def = Value();
       else pre = andOf(pre, p);
@@ -7517,6 +7531,13 @@ public:
           return Value();
         args.arrays[formal] = arr;
         args.lengths[formal] = len;
+        {
+          Value a = actual;
+          while (auto o = a.getDefiningOp<contract::OldOp>())
+            a = o.getValue();
+          if (a.getDefiningOp<LoadOp>())
+            args.loaded.insert(formal);
+        }
         if (auto at = bytesAt(actual, d.views); at.first)
           args.alias[formal] = at;
         // `old xs` of a buffer of slices passes its elements' lengths as
@@ -7588,6 +7609,13 @@ public:
           if (auto it = mlir::dyn_cast<IntType>(formal.getType()))
             through.push_back({formal, root, it});
         args.values[formal] = t;
+        {
+          Value a = actual;
+          while (auto o = a.getDefiningOp<contract::OldOp>())
+            a = o.getValue();
+          if (a.getDefiningOp<LoadOp>())
+            args.loaded.insert(formal);
+        }
       }
     }
     // A parameter of the call being unfolded whose own argument was
@@ -7725,6 +7753,22 @@ public:
         inner.before = true;
       }
       result = demand(old.getValue(), inner);
+      // `old xs.[i]` of a slice element: its contents and length, as the
+      // load found them in the entry memory, are the old value's. They
+      // were recorded in `inner`, a copy, so without this the old slice
+      // had none, and each read of it became an unknown that did not
+      // depend on i (#1500).
+      if (result && mlir::isa<ArrayType, SliceType>(v.getType())) {
+        Value in = old.getValue();
+        if (Value arr = inner.arrays.lookup(in))
+          d.arrays[v] = arr;
+        if (Value len = inner.lengths.lookup(in))
+          d.lengths[v] = len;
+        if (Value lens = inner.inner.lookup(in))
+          d.inner[v] = lens;
+        if (Value off = inner.views.lookup(in))
+          d.views[v] = off;
+      }
     } else if (mlir::isa<contract::ForallOp, contract::ExistsOp>(op)) {
       result = quantifier(op, d);
     } else if (auto ifOp = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
@@ -7835,6 +7879,62 @@ public:
     return result;
   }
 
+  // Whether every parameter that the precondition `r` reads is in
+  // `loaded` (#1504).
+  static bool readsOnly(contract::RequiresOp r, mlir::Block &entry,
+                        const llvm::DenseSet<Value> &loaded) {
+    llvm::SmallVector<Value> work{r.getPredicate()};
+    llvm::SmallPtrSet<Operation *, 16> seen;
+    bool any = false;
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+        if (arg.getOwner() != &entry)
+          continue;
+        if (!loaded.contains(arg))
+          return false;
+        any = true;
+        continue;
+      }
+      Operation *def = v.getDefiningOp();
+      if (!def || !seen.insert(def).second)
+        continue;
+      for (Value o : def->getOperands())
+        work.push_back(o);
+    }
+    return any;
+  }
+
+  // Whether every argument that the precondition `r` of the callee reads
+  // is an element loaded from a buffer, now or on entry (`old`): the
+  // values a record invariant may be assumed of (#1504).
+  static bool readsOnlyLoads(contract::RequiresOp r, mlir::func::CallOp call,
+                             mlir::Block &entry) {
+    llvm::SmallVector<Value> work{r.getPredicate()};
+    llvm::SmallPtrSet<Operation *, 16> seen;
+    bool any = false;
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+        if (arg.getOwner() != &entry)
+          continue;
+        Value actual = call.getOperand(arg.getArgNumber());
+        while (auto o = actual.getDefiningOp<contract::OldOp>())
+          actual = o.getValue();
+        if (!actual.getDefiningOp<LoadOp>())
+          return false;
+        any = true;
+        continue;
+      }
+      Operation *def = v.getDefiningOp();
+      if (!def || !seen.insert(def).second)
+        continue;
+      for (Value o : def->getOperands())
+        work.push_back(o);
+    }
+    return any;
+  }
+
   // An op the verifier does not model, inside a quantifier's body, whose
   // operands read the bound variables: a fresh function of every bound
   // variable in scope that it reads, so each instance has a value of its
@@ -7855,10 +7955,31 @@ public:
     llvm::DenseSet<Value> read;
     llvm::SmallPtrSet<Operation *, 32> seen;
     llvm::SmallVector<Value> work;
-    for (Value o : op->getOperands())
-      if (!mlir::isa<ArrayType, SliceType>(o.getType()))
-        if (Value t = demand(o, d))
+    // A buffer operand reads the bound variables that pick it: `xs.[i]`,
+    // a slice element, is a different buffer at each i, so a read of it
+    // is a function of i too. Leaving them out made every instance one
+    // value, as for an unknown slice under `old` (#1500).
+    llvm::SmallVector<Value> buffers;
+    llvm::SmallPtrSet<Operation *, 16> picked;
+    for (Value o : op->getOperands()) {
+      if (mlir::isa<ArrayType, SliceType>(o.getType())) {
+        buffers.push_back(o);
+        continue;
+      }
+      if (Value t = demand(o, d))
+        work.push_back(t);
+    }
+    while (!buffers.empty()) {
+      Operation *def = buffers.pop_back_val().getDefiningOp();
+      if (!def || !picked.insert(def).second)
+        continue;
+      for (Value o : def->getOperands()) {
+        if (mlir::isa<ArrayType, SliceType>(o.getType()))
+          buffers.push_back(o);
+        else if (Value t = demand(o, d))
           work.push_back(t);
+      }
+    }
     while (!work.empty()) {
       Value t = work.pop_back_val();
       if (mlir::isa<mlir::BlockArgument>(t)) {
@@ -8404,6 +8525,16 @@ unsigned productBits(Type lhs, Type rhs) {
   return bits;
 }
 
+// The type whose bounds hold v's values: the source of a widening
+// conversion, else v's own.
+IntType sourceType(Value v) {
+  if (auto c = v.getDefiningOp<ConvertOp>())
+    if (c.isWidening())
+      if (auto from = mlir::dyn_cast<IntType>(c.getInput().getType()))
+        return from;
+  return mlir::dyn_cast<IntType>(v.getType());
+}
+
 // `symbols`, when given, indexes the module's functions; verifyModule
 // makes it once for all of them.
 unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
@@ -8429,15 +8560,25 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
       if (auto m = mlir::dyn_cast<MulOp>(op))
         need = std::max(need, productBits(m.getLhs().getType(),
                                           m.getRhs().getType()));
-      // `a << b` is a product with 2^b, b below a's storage width.
+      // `a << b` is a product with 2^b, b below a's storage width. The
+      // operands are often widened to the result's type first, as in
+      // `1usize << s` or a `k : int{0..2^24}` shifted where a usize is
+      // expected; the values are still those of the constant or of the
+      // narrower source, so their bounds decide the width (#1507).
       if (auto s = mlir::dyn_cast<ShlOp>(op)) {
         auto a = mlir::cast<IntType>(s.getLhs().getType());
         unsigned shift = a.getStorageWidth() - 1;
-        if (auto b = mlir::dyn_cast<IntType>(s.getRhs().getType()))
+        if (auto b = sourceType(s.getRhs()))
           if (!b.getHi().isNegative() && b.getHi().ult(shift))
             shift = b.getHi().getZExtValue();
-        unsigned bits = std::max(a.getLo().getSignificantBits(),
-                                 a.getHi().getSignificantBits());
+        unsigned bits;
+        if (auto c = s.getLhs().getDefiningOp<ConstantOp>()) {
+          bits = c.getValue().getSignificantBits();
+        } else {
+          IntType from = sourceType(s.getLhs());
+          bits = std::max(from.getLo().getSignificantBits(),
+                          from.getHi().getSignificantBits());
+        }
         need = std::max(need, bits + shift);
       }
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
