@@ -122,6 +122,36 @@ sh_test(
         "$(rootpath //tests/verify:loops.pia)",
         "$(rootpath //tests/verify:arena.pia)",
         "$(rootpath //tests/verify:generic_calls.pia)",
+    ],
+    data = [
+        ":pia-solve",
+        "//security/builders:test/test-builder.pub",
+        "//security/builders:test/test-builder.secret",
+        "//tests/verify:arena.pia",
+        "//tests/verify:generic_calls.pia",
+        "//tests/verify:loops.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+        "//tools/piac:piac_test_builders",
+    ],
+)
+
+# piac --check-proofs (ADR 0115, amendment 1): the object the encode step
+# compiles stays pending until every goal its manifest lists has a proof
+# the trusted test key sealed. Apart from proofs_test so that each runs well
+# inside a small test's 60 s on macOS (#1523).
+sh_test(
+    name = "check_proofs_test",
+    size = "small",
+    srcs = ["check_proofs_test.sh"],
+    args = [
+        "$(rootpath //tools/piac:piac_test_builders)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath :pia-solve)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //security/builders:test/test-builder.secret)",
+        "$(rootpath //tests/verify:arena.pia)",
+        "$(rootpath //tests/verify:generic_calls.pia)",
         "$(rootpath :testdata/guarded_spec.pia)",
     ],
     data = [
@@ -131,7 +161,6 @@ sh_test(
         "//security/builders:test/test-builder.secret",
         "//tests/verify:arena.pia",
         "//tests/verify:generic_calls.pia",
-        "//tests/verify:loops.pia",
         "//tools/pia-cert",
         "//tools/piac",
         "//tools/piac:piac_test_builders",
