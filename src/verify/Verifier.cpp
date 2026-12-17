@@ -1669,6 +1669,79 @@ public:
     }
   }
 
+  // Values in program order, for a loop over a pointer-keyed map or set
+  // whose body declares fresh constants: the constants are numbered in
+  // the order the loop makes them, and a goal file must not depend on where
+  // the heap put each value (#1531). A value's place is its path of
+  // indices from the outermost block, the face keys' block first.
+  using Path = llvm::SmallVector<unsigned, 8>;
+  const Path &pathOf(mlir::Block *block) {
+    auto [it, fresh] = blockPaths_.try_emplace(block);
+    if (!fresh)
+      return it->second;
+    Path path;
+    if (Operation *parent = block->getParentOp()) {
+      path = pathOf(parent);
+      mlir::Region *region = block->getParent();
+      path.push_back(region->getRegionNumber());
+      unsigned i = 0;
+      for (mlir::Block &b : *region) {
+        if (&b == block)
+          break;
+        ++i;
+      }
+      path.push_back(i);
+    } else {
+      path.push_back(block == &faceKeys_ ? 0 : 1);
+    }
+    // try_emplace's iterator may have moved while the parents were added.
+    return blockPaths_[block] = std::move(path);
+  }
+  Path pathOf(Operation *op) {
+    mlir::Block *block = op->getBlock();
+    if (!block)
+      return {2};
+    if (!opIndex_.count(op)) {
+      unsigned i = 0;
+      for (Operation &o : *block)
+        opIndex_[&o] = i++;
+    }
+    Path path = pathOf(block);
+    path.push_back(1 + opIndex_.lookup(op));
+    return path;
+  }
+  Path pathOf(Value v) {
+    if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+      Path path = pathOf(arg.getOwner());
+      path.push_back(0);
+      path.push_back(arg.getArgNumber());
+      return path;
+    }
+    Path path = pathOf(v.getDefiningOp());
+    path.push_back(mlir::cast<mlir::OpResult>(v).getResultNumber());
+    return path;
+  }
+  template <typename Keys>
+  llvm::SmallVector<Value> inProgramOrder(const Keys &keys) {
+    llvm::SmallVector<std::pair<Path, Value>> keyed;
+    for (const auto &k : keys) {
+      Value v;
+      if constexpr (std::is_same_v<std::decay_t<decltype(k)>, Value>)
+        v = k;
+      else
+        v = k.first;
+      keyed.push_back({pathOf(v), v});
+    }
+    llvm::stable_sort(
+        keyed, [](const auto &a, const auto &b) { return a.first < b.first; });
+    llvm::SmallVector<Value> out;
+    for (auto &[path, v] : keyed)
+      out.push_back(v);
+    return out;
+  }
+  llvm::DenseMap<mlir::Block *, Path> blockPaths_;
+  llvm::DenseMap<Operation *, unsigned> opIndex_;
+
   // Replaces a root buffer's contents with unknown ones, and its elements'
   // lengths too when it holds slices.
   void havocArray(Value root) {
@@ -5025,7 +5098,8 @@ public:
     auto heldOnly = [&](Value buffer) {
       return !holdsSlices(buffer.getType()) && !innerBefore.count(buffer);
     };
-    for (auto &[buffer, lens] : innerLengths_) {
+    for (Value buffer : inProgramOrder(innerLengths_)) {
+      Value &lens = innerLengths_[buffer];
       Value t = thenInner.lookup(buffer);
       if (!t && heldOnly(buffer))
         t = heldBaseline(buffer, writtenBefore);
@@ -5034,8 +5108,9 @@ public:
     // A buffer the then branch made, such as a cast's view or an `out`
     // result, keeps its element lengths, which only that branch reaches,
     // so the branch's yield still says its elements are empty.
-    for (auto &[buffer, t] : thenInner)
-      if (!innerBefore.count(buffer) && !innerLengths_.count(buffer))
+    for (Value buffer : inProgramOrder(thenInner))
+      if (Value t = thenInner.lookup(buffer);
+          !innerBefore.count(buffer) && !innerLengths_.count(buffer))
         innerLengths_[buffer] =
             heldOnly(buffer) ? ite(c, t, heldBaseline(buffer, writtenBefore))
                              : t;
@@ -5165,6 +5240,9 @@ public:
     // The arrays are memory before a call (`old`): a face not among them
     // is unknown, not the walk's current one.
     bool before = false;
+    // A spec call's parameters whose arguments are elements read from a
+    // buffer, which meet their type's invariant (#1504).
+    llvm::DenseSet<Value> loaded;
   };
   Demand *cur_ = nullptr; // the demand being encoded, for faceKey and rootOf
 
@@ -5287,7 +5365,7 @@ public:
                     const llvm::DenseSet<Value> &heldOnly = {}) {
     for (Value b : buffers) havocArray(b);
     // Their contents stay; which slots are full is any.
-    for (Value b : heldOnly) {
+    for (Value b : inProgramOrder(heldOnly)) {
       Value held = heldOf(b);
       innerLengths_[b] = declare(held.getType(), "", false);
     }
@@ -6141,6 +6219,13 @@ public:
         } else if (byPre) {
           preHolds = preHolds ? andOf(preHolds, p) : p;
         }
+        // A record's invariant (ADR 0074) of an element read from a
+        // buffer: a buffer holds only values of its element type, each
+        // proved to meet the invariant where it was built, as a load
+        // assumes an element's range. Assumed, so a contract may apply a
+        // spec function to `xs.[k]` (#1504).
+        if (r->hasAttr("pia.invariant") && readsOnlyLoads(r, call, entry))
+          assertTerm(guard ? implies(guard, p) : p);
         if (guard) p = implies(guard, p);
         goal(ObligationKind::requires_, call,
              "the precondition of '" + shownCallee(call.getCallee()) +
@@ -7227,6 +7312,10 @@ public:
     });
     Value pre = argsInRange(entry, args);
     for (auto r : entry.getOps<contract::RequiresOp>()) {
+      // An invariant of an element read from a buffer holds: it does not
+      // guard the definition (#1504).
+      if (r->hasAttr("pia.invariant") && readsOnly(r, entry, args.loaded))
+        continue;
       Value p = demand(r.getPredicate(), body);
       if (!p) def = Value();
       else pre = andOf(pre, p);
@@ -7517,6 +7606,13 @@ public:
           return Value();
         args.arrays[formal] = arr;
         args.lengths[formal] = len;
+        {
+          Value a = actual;
+          while (auto o = a.getDefiningOp<contract::OldOp>())
+            a = o.getValue();
+          if (a.getDefiningOp<LoadOp>())
+            args.loaded.insert(formal);
+        }
         if (auto at = bytesAt(actual, d.views); at.first)
           args.alias[formal] = at;
         // `old xs` of a buffer of slices passes its elements' lengths as
@@ -7588,6 +7684,13 @@ public:
           if (auto it = mlir::dyn_cast<IntType>(formal.getType()))
             through.push_back({formal, root, it});
         args.values[formal] = t;
+        {
+          Value a = actual;
+          while (auto o = a.getDefiningOp<contract::OldOp>())
+            a = o.getValue();
+          if (a.getDefiningOp<LoadOp>())
+            args.loaded.insert(formal);
+        }
       }
     }
     // A parameter of the call being unfolded whose own argument was
@@ -7725,6 +7828,22 @@ public:
         inner.before = true;
       }
       result = demand(old.getValue(), inner);
+      // `old xs.[i]` of a slice element: its contents and length, as the
+      // load found them in the entry memory, are the old value's. They
+      // were recorded in `inner`, a copy, so without this the old slice
+      // had none, and each read of it became an unknown that did not
+      // depend on i (#1500).
+      if (result && mlir::isa<ArrayType, SliceType>(v.getType())) {
+        Value in = old.getValue();
+        if (Value arr = inner.arrays.lookup(in))
+          d.arrays[v] = arr;
+        if (Value len = inner.lengths.lookup(in))
+          d.lengths[v] = len;
+        if (Value lens = inner.inner.lookup(in))
+          d.inner[v] = lens;
+        if (Value off = inner.views.lookup(in))
+          d.views[v] = off;
+      }
     } else if (mlir::isa<contract::ForallOp, contract::ExistsOp>(op)) {
       result = quantifier(op, d);
     } else if (auto ifOp = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
@@ -7835,6 +7954,62 @@ public:
     return result;
   }
 
+  // Whether every parameter that the precondition `r` reads is in
+  // `loaded` (#1504).
+  static bool readsOnly(contract::RequiresOp r, mlir::Block &entry,
+                        const llvm::DenseSet<Value> &loaded) {
+    llvm::SmallVector<Value> work{r.getPredicate()};
+    llvm::SmallPtrSet<Operation *, 16> seen;
+    bool any = false;
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+        if (arg.getOwner() != &entry)
+          continue;
+        if (!loaded.contains(arg))
+          return false;
+        any = true;
+        continue;
+      }
+      Operation *def = v.getDefiningOp();
+      if (!def || !seen.insert(def).second)
+        continue;
+      for (Value o : def->getOperands())
+        work.push_back(o);
+    }
+    return any;
+  }
+
+  // Whether every argument that the precondition `r` of the callee reads
+  // is an element loaded from a buffer, now or on entry (`old`): the
+  // values a record invariant may be assumed of (#1504).
+  static bool readsOnlyLoads(contract::RequiresOp r, mlir::func::CallOp call,
+                             mlir::Block &entry) {
+    llvm::SmallVector<Value> work{r.getPredicate()};
+    llvm::SmallPtrSet<Operation *, 16> seen;
+    bool any = false;
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+        if (arg.getOwner() != &entry)
+          continue;
+        Value actual = call.getOperand(arg.getArgNumber());
+        while (auto o = actual.getDefiningOp<contract::OldOp>())
+          actual = o.getValue();
+        if (!actual.getDefiningOp<LoadOp>())
+          return false;
+        any = true;
+        continue;
+      }
+      Operation *def = v.getDefiningOp();
+      if (!def || !seen.insert(def).second)
+        continue;
+      for (Value o : def->getOperands())
+        work.push_back(o);
+    }
+    return any;
+  }
+
   // An op the verifier does not model, inside a quantifier's body, whose
   // operands read the bound variables: a fresh function of every bound
   // variable in scope that it reads, so each instance has a value of its
@@ -7855,10 +8030,31 @@ public:
     llvm::DenseSet<Value> read;
     llvm::SmallPtrSet<Operation *, 32> seen;
     llvm::SmallVector<Value> work;
-    for (Value o : op->getOperands())
-      if (!mlir::isa<ArrayType, SliceType>(o.getType()))
-        if (Value t = demand(o, d))
+    // A buffer operand reads the bound variables that pick it: `xs.[i]`,
+    // a slice element, is a different buffer at each i, so a read of it
+    // is a function of i too. Leaving them out made every instance one
+    // value, as for an unknown slice under `old` (#1500).
+    llvm::SmallVector<Value> buffers;
+    llvm::SmallPtrSet<Operation *, 16> picked;
+    for (Value o : op->getOperands()) {
+      if (mlir::isa<ArrayType, SliceType>(o.getType())) {
+        buffers.push_back(o);
+        continue;
+      }
+      if (Value t = demand(o, d))
+        work.push_back(t);
+    }
+    while (!buffers.empty()) {
+      Operation *def = buffers.pop_back_val().getDefiningOp();
+      if (!def || !picked.insert(def).second)
+        continue;
+      for (Value o : def->getOperands()) {
+        if (mlir::isa<ArrayType, SliceType>(o.getType()))
+          buffers.push_back(o);
+        else if (Value t = demand(o, d))
           work.push_back(t);
+      }
+    }
     while (!work.empty()) {
       Value t = work.pop_back_val();
       if (mlir::isa<mlir::BlockArgument>(t)) {
@@ -8404,6 +8600,16 @@ unsigned productBits(Type lhs, Type rhs) {
   return bits;
 }
 
+// The type whose bounds hold v's values: the source of a widening
+// conversion, else v's own.
+IntType sourceType(Value v) {
+  if (auto c = v.getDefiningOp<ConvertOp>())
+    if (c.isWidening())
+      if (auto from = mlir::dyn_cast<IntType>(c.getInput().getType()))
+        return from;
+  return mlir::dyn_cast<IntType>(v.getType());
+}
+
 // `symbols`, when given, indexes the module's functions; verifyModule
 // makes it once for all of them.
 unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
@@ -8429,15 +8635,25 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
       if (auto m = mlir::dyn_cast<MulOp>(op))
         need = std::max(need, productBits(m.getLhs().getType(),
                                           m.getRhs().getType()));
-      // `a << b` is a product with 2^b, b below a's storage width.
+      // `a << b` is a product with 2^b, b below a's storage width. The
+      // operands are often widened to the result's type first, as in
+      // `1usize << s` or a `k : int{0..2^24}` shifted where a usize is
+      // expected; the values are still those of the constant or of the
+      // narrower source, so their bounds decide the width (#1507).
       if (auto s = mlir::dyn_cast<ShlOp>(op)) {
         auto a = mlir::cast<IntType>(s.getLhs().getType());
         unsigned shift = a.getStorageWidth() - 1;
-        if (auto b = mlir::dyn_cast<IntType>(s.getRhs().getType()))
+        if (auto b = sourceType(s.getRhs()))
           if (!b.getHi().isNegative() && b.getHi().ult(shift))
             shift = b.getHi().getZExtValue();
-        unsigned bits = std::max(a.getLo().getSignificantBits(),
-                                 a.getHi().getSignificantBits());
+        unsigned bits;
+        if (auto c = s.getLhs().getDefiningOp<ConstantOp>()) {
+          bits = c.getValue().getSignificantBits();
+        } else {
+          IntType from = sourceType(s.getLhs());
+          bits = std::max(from.getLo().getSignificantBits(),
+                          from.getHi().getSignificantBits());
+        }
         need = std::max(need, bits + shift);
       }
       if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
@@ -9056,8 +9272,9 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
     };
     job.query = buildQuery(
         module, scan, p.fn, p.width, static_cast<int>(p.goal), unused,
-        /*allAxioms=*/false, /*vacuity=*/false, options.presburger, known,
-        p.trackPremises, p.guards);
+        /*allAxioms=*/false, /*vacuity=*/false,
+        // askGuarded's query, which this is, has no Presburger stage.
+        options.presburger && !p.guards, known, p.trackPremises, p.guards);
     job.script = scriptOf(job.query.smtlib);
     job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (!job.query.theories)
@@ -11070,9 +11287,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     std::vector<Goal> goals;
     buildQuery(module, scan, fn, width, -1, goals);
     bool encodeGuarded =
-        !options.goalsDir.empty() &&
-        fn->hasAttr(PiaDialect::getSpecAttrName()) &&
-        llvm::any_of(goals, [](const Goal &g) { return g.guarded; });
+        !options.goalsDir.empty() && fn->hasAttr(PiaDialect::getSpecAttrName());
     if (options.narrowTrust) {
       std::vector<Operation *> &ops = goalOps[fn.getOperation()];
       for (const Goal &g : goals)
@@ -11144,7 +11359,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         PendingJob p{jobs.size(), fn, i, width};
         p.trackPremises = options.narrowTrust && narrowsFact(g.kind);
         p.guardedSpec = g.guarded && fn->hasAttr(PiaDialect::getSpecAttrName());
-        p.guards = encodeGuarded;
+        p.guards = encodeGuarded && g.guarded;
         if (auto w = witnessOf.find(fn.getSymName().str());
             w != witnessOf.end()) {
           mlir::func::FuncOp wf = w->second;
@@ -11200,6 +11415,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       written.goals.emplace(key, std::move(e->second));
     }
     std::string text = solve::writeManifest(written);
+    // The object names the manifest by its text, not by its sealed bytes:
+    // the seal is hedged, so two runs seal the same text differently, and
+    // a cache may pair the object of one with the manifest of another
+    // (#1525).
+    std::string textHash = solve::sha256(text);
     if (options.manifestKey) {
       std::optional<std::string> sealed =
           sign::seal(solve::kManifestKind, text, *options.manifestKey);
@@ -11215,7 +11435,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       llvm::errs() << "piac: the manifest " << path
                    << " could not be written\n";
     } else {
-      st.manifestHash = solve::sha256(text);
+      st.manifestHash = textHash;
       // The object compiled in this run counts the goals the manifest
       // lists as proved: --check-proofs holds it to that. A goal written
       // but not listed stays unproved, so no code is generated.
@@ -11224,8 +11444,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           if (written.goals.count(key) &&
               written.goals.at(key).goal == outcomes[o].goalFile &&
               outcomes[o].status == Status::Skipped) {
+            // Which engine proves it is the verdict's to say: the report
+            // names the goal file until --check-proofs puts the engine in
+            // (#1522). Every axiom it was given counts as used, so a goal
+            // given a trusted item is never taken to rest on none.
             outcomes[o].status = Status::Proved;
-            outcomes[o].method = "smt";
+            outcomes[o].method =
+                std::string(kSignedMethod) + outcomes[o].goalFile;
+            outcomes[o].axiomsUsed = outcomes[o].axioms;
           }
     }
   }
