@@ -24,6 +24,7 @@
 #include "syntax/Interfaces.h"
 #include "llvm/Support/Error.h"
 
+#include "syntax/Cat.h"
 #include <sys/mman.h>
 
 namespace pia::comptime {
@@ -94,11 +95,11 @@ struct Shape {
     case Kind::Bool:
       return "bool";
     case Kind::Slice:
-      return "[" + parts[0].spelling() + "]";
+      return cat("[", parts[0].spelling(), "]");
     case Kind::Arena:
-      return "mutable [" + parts[0].spelling() + "]";
+      return cat("mutable [", parts[0].spelling(), "]");
     case Kind::Array:
-      return "[" + parts[0].spelling() + "; " + std::to_string(length) + "]";
+      return cat("[", parts[0].spelling(), "; ", length, "]");
     case Kind::Record:
       return record;
     case Kind::Int:
@@ -107,11 +108,11 @@ struct Shape {
     for (unsigned bits : {8u, 16u, 32u, 64u}) {
       MetaInt top = (MetaInt(1) << bits) - 1, half = MetaInt(1) << (bits - 1);
       if (lo == 0 && hi == top)
-        return "u" + std::to_string(bits);
+        return cat("u", bits);
       if (lo == -half && hi == half - 1)
-        return "i" + std::to_string(bits);
+        return cat("i", bits);
     }
-    return "int{" + meta::decimal(lo) + ".." + meta::decimal(hi) + "}";
+    return cat("int{", meta::decimal(lo), "..", meta::decimal(hi), "}");
   }
 };
 
@@ -142,8 +143,8 @@ std::optional<Shape> shapeOf(mlir::Type t, bool isMutable, std::string &why) {
       if (!f)
         return std::nullopt;
       if (!f->scalar() && f->kind != Shape::Kind::Record) {
-        why = "the record " + c.record + " holds " + f->spelling() +
-              ", and only records of integers, bools and records cross";
+        why = cat("the record ", c.record, " holds ", f->spelling(),
+                  ", and only records of integers, bools and records cross");
         return std::nullopt;
       }
       c.parts.push_back(*f);
@@ -159,8 +160,8 @@ std::optional<Shape> shapeOf(mlir::Type t, bool isMutable, std::string &why) {
     if (!el)
       return std::nullopt;
     if (!el->scalar()) {
-      why = "a buffer of " + el->spelling() +
-            " is passed as one buffer per field, which does not cross yet";
+      why = cat("a buffer of ", el->spelling(),
+                " is passed as one buffer per field, which does not cross yet");
       return std::nullopt;
     }
     c.parts.push_back(*el);
@@ -172,9 +173,9 @@ std::optional<Shape> shapeOf(mlir::Type t, bool isMutable, std::string &why) {
     }
     return c;
   }
-  why = typeText(t) + " does not cross between a metaprogram and compiled "
-                      "code: integers, bool, slices, arrays and records of "
-                      "them do";
+  why = cat(typeText(t), " does not cross between a metaprogram and compiled "
+                         "code: integers, bool, slices, arrays and records of "
+                         "them do");
   return std::nullopt;
 }
 
@@ -267,9 +268,9 @@ public:
     auto found = compiled_.find(name);
     if (found == compiled_.end()) {
       if (building_.count(name))
-        throw MetaError{in.site(), "'" + name +
+        throw MetaError{in.site(), cat("'", name,
                                        "' is called at compile time while "
-                                       "it is being compiled"};
+                                       "it is being compiled")};
       building_.insert(name);
       uint64_t start = nowNs();
       std::string error;
@@ -466,10 +467,10 @@ private:
       if (t.kind == Shape::Kind::Arena) {
         usesArena = true;
         if (a->kind != K::Arena)
-          throw MetaError{in.site(), "'" + name + "' takes " + f.params[i] +
-                                         " : " + t.spelling() +
+          throw MetaError{in.site(), cat("'", name, "' takes ", f.params[i],
+                                         " : ", t.spelling(),
                                          ", which only 'arena', the "
-                                         "expansion's memory, is passed for"};
+                                         "expansion's memory, is passed for")};
         meta::Value n;
         n.kind = K::Arena;
         n.i = static_cast<MetaInt>(arenaBytes_ / t.parts[0].bytes);
@@ -479,7 +480,7 @@ private:
       if (t.kind == Shape::Kind::Record && a->kind == K::List &&
           a->list.size() == t.parts.size())
         for (size_t k = 0; k < t.parts.size(); ++k)
-          vars[f.params[i] + "." + t.names[k]] = a->list[k];
+          vars[cat(f.params[i], ".", t.names[k])] = a->list[k];
     }
 
     // A call inside a contract runs compiled too.
@@ -487,11 +488,11 @@ private:
                                 const std::vector<ValuePtr> &xs) {
       const Node *item = itemNamed(in, callee);
       if (!item || !Interpreter::isOrdinaryFunction(*item))
-        throw meta::PureUnknown{"it calls '" + callee +
-                                "', which is not an ordinary function of "
-                                "the program"};
+        throw meta::PureUnknown{cat("it calls '", callee,
+                                    "', which is not an ordinary function of "
+                                    "the program")};
       if (xs.size() != item->kids[0]->kids.size())
-        throw meta::PureUnknown{"it calls '" + callee + "' partially"};
+        throw meta::PureUnknown{cat("it calls '", callee, "' partially")};
       return call(in, *item, xs, cost);
     };
     auto pure = [&](const Node &e, const std::string &what) {
@@ -499,8 +500,8 @@ private:
         return meta::evalPure(e, vars, nested);
       } catch (const meta::PureUnknown &u) {
         throw MetaError{in.site(),
-                        what + " of '" + name +
-                            "' has no value at compile time: " + u.why};
+                        cat(what, " of '", name,
+                            "' has no value at compile time: ", u.why)};
       }
     };
 
@@ -508,16 +509,16 @@ private:
     // one rather than as a precondition that has no value.
     ArenaScope scope(*this, usesArena);
     if (usesArena && !arena_)
-      throw MetaError{in.site(), "cannot map the arena of " +
-                                     std::to_string(arenaBytes_ >> 20) +
-                                     " MiB (--meta-memory) for '" + name + "'"};
+      throw MetaError{in.site(),
+                      cat("cannot map the arena of ", arenaBytes_ >> 20,
+                          " MiB (--meta-memory) for '", name, "'")};
     CArgs cargs;
     for (size_t i = 0; i < args.size(); ++i)
       if (!pass(f.paramTypes[i], args[i], cargs))
-        throw MetaError{in.site(), "'" + name + "' takes " + f.params[i] +
-                                       " : " + f.paramTypes[i].spelling() +
-                                       ", which " + describe(args[i]) +
-                                       " is not"};
+        throw MetaError{in.site(),
+                        cat("'", name, "' takes ", f.params[i], " : ",
+                            f.paramTypes[i].spelling(), ", which ",
+                            describe(args[i]), " is not")};
 
     for (const NodePtr &k : f.item->kids[2]->kids) {
       if (k->kind != NodeKind::Requires)
@@ -525,19 +526,19 @@ private:
       ValuePtr holds = pure(*k->kids[0], "the precondition");
       if (holds->kind != K::Bool || !holds->b)
         throw MetaError{in.site(),
-                        "'" + name + "' is called with " + listArgs(f, args) +
-                            ", where its precondition at line " +
-                            std::to_string(k->loc.line) + " does not hold"};
+                        cat("'", name, "' is called with ", listArgs(f, args),
+                            ", where its precondition at line ", k->loc.line,
+                            " does not hold")};
     }
 
     // The bound is charged before anything runs, so a call that could
     // exceed the budget fails here, with the bound (ADR 0097, section 2).
     uint64_t charge = 1;
     auto addBound = [&](const Node *bound, const std::string &counter) {
-      ValuePtr v = pure(*bound, "the bound 'costs " + counter + "'");
+      ValuePtr v = pure(*bound, cat("the bound 'costs ", counter, "'"));
       if (v->kind != K::Int || v->i < 0)
-        throw MetaError{in.site(), "the bound 'costs " + counter + "' of '" +
-                                       name + "' is not a count"};
+        throw MetaError{in.site(), cat("the bound 'costs ", counter, "' of '",
+                                       name, "' is not a count")};
       if (v->i > static_cast<MetaInt>(Interpreter::kStepBudget))
         charge += Interpreter::kStepBudget + 1;
       else
@@ -549,8 +550,8 @@ private:
       addBound(f.calls, "calls");
     else if (f.staticCalls)
       charge += *f.staticCalls;
-    in.charge(charge, "the call of '" + name + "' at " + listArgs(f, args) +
-                          ", by its cost bound,");
+    in.charge(charge, cat("the call of '", name, "' at ", listArgs(f, args),
+                          ", by its cost bound,"));
 
     // A scalar result, or a record that flattens to one, comes back in the
     // result slot; any other record through a pointer, the last argument.
@@ -617,10 +618,10 @@ private:
         }
         s += (i ? "; " : "") + describe(v->list[i]);
       }
-      return s + "]";
+      return cat(s, "]");
     }
     case K::Str:
-      return "\"" + v->s + "\"";
+      return cat("\"", v->s, "\"");
     default:
       return Interpreter::kindName(v->kind);
     }
@@ -630,7 +631,7 @@ private:
                               const std::vector<ValuePtr> &args) {
     std::string s;
     for (size_t i = 0; i < args.size(); ++i)
-      s += (i ? ", " : "") + f.params[i] + " = " + describe(args[i]);
+      s += cat((i ? ", " : ""), f.params[i], " = ", describe(args[i]));
     return s;
   }
 
@@ -729,7 +730,7 @@ private:
         expanded.emplace(item->text, item.get());
     auto rootItem = expanded.find(root);
     if (rootItem == expanded.end())
-      return fail("'" + root + "' is not a function of the program");
+      return fail(cat("'", root, "' is not a function of the program"));
     auto bodies = [&](const std::string &n,
                       const std::function<void(const Node &)> &fn) {
       auto [from, to] = expanded.equal_range(n);
@@ -764,7 +765,7 @@ private:
       std::string bad;
       bodies(n, [&](const Node &x) {
         if (x.kind == NodeKind::Assume && bad.empty())
-          bad = "an 'assume' at line " + std::to_string(x.loc.line);
+          bad = cat("an 'assume' at line ", x.loc.line);
         if (x.kind == NodeKind::Apply && x.kids[0]->kind == NodeKind::Name) {
           auto callee = expanded.find(x.kids[0]->text);
           if (callee != expanded.end() && !isLemma(*callee->second) &&
@@ -776,9 +777,9 @@ private:
       });
       if (!bad.empty())
         return fail(reaches(root, n,
-                            "trusted: it has " + bad +
+                            cat("trusted: it has ", bad,
                                 ", and a compile-time call runs only proved "
-                                "code (ADR 0097)"));
+                                "code (ADR 0097)")));
     }
 
     // Loops and recursion need a stated bound; otherwise the bound is the
@@ -849,22 +850,22 @@ private:
     if (diags.hasErrors())
       return fail(firstError(root, diags));
     if (!module)
-      return fail("'" + root +
-                  "' cannot be compiled at compile time: " + mlirError);
+      return fail(
+          cat("'", root, "' cannot be compiled at compile time: ", mlirError));
 
     // Its signature, before codegen turns it into machine types.
     auto func = module->lookupSymbol<mlir::func::FuncOp>(root);
     if (!func)
-      return fail("'" + root +
-                  "' is generic or overloaded, and a "
-                  "compile-time call takes a function of one signature");
+      return fail(cat("'", root,
+                      "' is generic or overloaded, and a "
+                      "compile-time call takes a function of one signature"));
     f.symbol = root;
     mlir::FunctionType ft = func.getFunctionType();
     const Node &params = *rootItem->second->kids[0];
     if (ft.getNumInputs() != params.kids.size())
-      return fail("'" + root +
-                  "' takes parameters that a compile-time call "
-                  "cannot pass yet, such as a function or a type");
+      return fail(cat("'", root,
+                      "' takes parameters that a compile-time call "
+                      "cannot pass yet, such as a function or a type"));
     // A variant is a record of its tag and payloads to codegen, but its
     // tags' numbering is not something a metaprogram should depend on.
     std::set<std::string> variants;
@@ -887,8 +888,8 @@ private:
       return nullptr;
     };
     auto variantWhy = [](const Shape &v) {
-      return v.record + " is a variant, and variants do not cross between "
-                        "a metaprogram and compiled code yet";
+      return cat(v.record, " is a variant, and variants do not cross between "
+                           "a metaprogram and compiled code yet");
     };
     for (size_t i = 0; i < ft.getNumInputs(); ++i) {
       const Node &p = *params.kids[i];
@@ -906,12 +907,12 @@ private:
           t.reset();
         }
       if (!t)
-        return fail("'" + root + "' takes " + p.text + ", and " + why);
+        return fail(cat("'", root, "' takes ", p.text, ", and ", why));
       f.params.push_back(p.text);
       f.paramTypes.push_back(*t);
     }
     if (ft.getNumResults() > 1)
-      return fail("'" + root + "' returns several values");
+      return fail(cat("'", root, "' returns several values"));
     if (ft.getNumResults() == 1) {
       std::string why;
       std::optional<Shape> result = shapeOf(ft.getResult(0), false, why);
@@ -922,13 +923,13 @@ private:
         }
       if (result && !result->scalar() && result->kind != Shape::Kind::Record &&
           result->kind != Shape::Kind::Array)
-        why = "a " + result->spelling() +
-              " result does not cross back to a metaprogram yet: return a "
-              "record, an array or a scalar";
+        why = cat("a ", result->spelling(),
+                  " result does not cross back to a metaprogram yet: return a "
+                  "record, an array or a scalar");
       else if (result)
         f.result = *result;
       if (!f.result)
-        return fail("'" + root + "' returns a value, and " + why);
+        return fail(cat("'", root, "' returns a value, and ", why));
     }
 
     // Proved first: every goal of what it reaches. A carried definition
@@ -936,8 +937,8 @@ private:
     // only the importer's own functions are proved here.
     verify::Options vo = options_.verify;
     if (mlir::failed(verify::resolveOverloads(*module, vo)))
-      return fail("'" + root +
-                  "' cannot be compiled at compile time: " + mlirError);
+      return fail(
+          cat("'", root, "' cannot be compiled at compile time: ", mlirError));
     std::vector<std::string> own;
     for (const std::string &n : keep)
       if (!carried.count(n) && lets.count(n))
@@ -949,11 +950,11 @@ private:
         continue;
       return fail(reaches(
           root, o.function,
-          std::string(o.status == verify::Status::Failed
-                          ? "not proved"
-                          : "not proved (skipped)") +
-              ": " + o.where + ": " + o.claim +
-              "; a compile-time call runs only proved code (ADR 0097)"));
+          cat(std::string(o.status == verify::Status::Failed
+                              ? "not proved"
+                              : "not proved (skipped)"),
+              ": ", o.where, ": ", o.claim,
+              "; a compile-time call runs only proved code (ADR 0097)")));
     }
 
     // The proved Pia bodies run, never a lowering's MLIR.
@@ -961,21 +962,21 @@ private:
     if (mlir::failed(codegen::lowerToCore(*module)) ||
         mlir::failed(codegen::applyLowerings(*module, /*enabled=*/false)) ||
         mlir::failed(codegen::lowerToLLVM(*module)))
-      return fail("'" + root +
-                  "' cannot be compiled at compile time: " + mlirError);
+      return fail(
+          cat("'", root, "' cannot be compiled at compile time: ", mlirError));
     std::string jitError;
     c->code = cachedHostCode(*module, std::move(embeds),
                              options_.verify.cacheDir, jitError, cached);
     if (!c->code)
-      return fail("'" + root +
-                  "' cannot be compiled at compile time: " + jitError);
+      return fail(
+          cat("'", root, "' cannot be compiled at compile time: ", jitError));
     // ORC compiles on the first lookup; do it now, so the time counts as
     // compiling.
     llvm::Expected<void (*)(void **)> fn =
         c->code->lookupPacked(entryName(root));
     if (!fn)
-      return fail("'" + root + "' cannot be compiled at compile time: " +
-                  llvm::toString(fn.takeError()));
+      return fail(cat("'", root, "' cannot be compiled at compile time: ",
+                      llvm::toString(fn.takeError())));
     c->entry = *fn;
     f.item = syntax::clone(*rootItem->second);
     // The bounds point into the clone.
@@ -1012,25 +1013,26 @@ private:
   // 'g', which is <what>".
   static std::string reaches(const std::string &root, const std::string &n,
                              const std::string &what) {
-    return "'" + root + "' is called at compile time, but " +
-           (n == root ? "it is " : "it reaches '" + n + "', which is ") + what;
+    return cat("'", root, "' is called at compile time, but ",
+               (n == root ? "it is " : cat("it reaches '", n, "', which is ")),
+               what);
   }
 
   static std::string needsBound(const std::string &root, const std::string &n,
                                 const std::string &what,
                                 const std::string &counter) {
-    return "'" + root + "' is called at compile time, and " +
-           (n == root ? "it " : "'" + n + "', which it reaches, ") + what +
-           ", so it needs a proved bound 'costs " + counter +
-           " <= e' to be charged to the expansion's step budget before it "
-           "runs (ADR 0097, section 2)";
+    return cat("'", root, "' is called at compile time, and ",
+               (n == root ? "it " : cat("'", n, "', which it reaches, ")), what,
+               ", so it needs a proved bound 'costs ", counter,
+               " <= e' to be charged to the expansion's step budget before it "
+               "runs (ADR 0097, section 2)");
   }
 
   static std::string firstError(const std::string &root,
                                 const syntax::Diagnostics &diags) {
     const syntax::Diagnostic &d = diags.errors()[0];
-    return "'" + root + "' cannot be compiled at compile time: line " +
-           std::to_string(d.loc.line) + ": " + d.message;
+    return cat("'", root, "' cannot be compiled at compile time: line ",
+               d.loc.line, ": ", d.message);
   }
 
   Options options_;

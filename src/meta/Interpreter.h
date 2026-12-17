@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "meta/Stats.h"
+#include "syntax/Cat.h"
 #include "syntax/Diagnostics.h"
 #include "syntax/Embeds.h"
 #include "syntax/Syntax.h"
@@ -218,7 +219,7 @@ class Interpreter {
   // return it, for another type's derive that reads this one's members.
   void settleAttr(const std::string &owner, const std::string &member,
                   syntax::NodePtr attr) {
-    settled_[owner + "." + member].push_back(std::move(attr));
+    settled_[cat(owner, ".", member)].push_back(std::move(attr));
   }
 
   // Makes the REPL-only builtins of Pia.Live available (ADR 0031).

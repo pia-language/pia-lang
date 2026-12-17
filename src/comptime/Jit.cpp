@@ -4,6 +4,7 @@
 #include <mutex>
 
 #include "codegen/Codegen.h"
+#include "syntax/Cat.h"
 #include "version/Version.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/ExecutionEngine/Orc/CompileUtils.h"
@@ -63,7 +64,7 @@ hostEngine(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
       mlir::ExecutionEngine::create(module, eo);
   if (!created) {
     std::string why = llvm::toString(created.takeError());
-    error = "JIT: " + (translateError.empty() ? why : translateError);
+    error = cat("JIT: ", (translateError.empty() ? why : translateError));
     return nullptr;
   }
   return std::move(*created);
@@ -84,22 +85,20 @@ std::string codeKey(mlir::ModuleOp module,
         nullptr, reinterpret_cast<void *>(&initHostTarget));
     llvm::sys::fs::file_status st;
     if (!llvm::sys::fs::status(exe, st))
-      h.update(" " + exe + " " + std::to_string(st.getSize()) + " " +
-               std::to_string(
+      h.update(cat(" ", exe, " ", st.getSize(), " ",
                    st.getLastModificationTime().time_since_epoch().count()));
   }
   h.update("\nllvm " LLVM_VERSION_STRING "\n");
-  h.update(llvm::sys::getProcessTriple() + "\n");
-  h.update(llvm::sys::getHostCPUName().str() + "\n");
-  h.update(codegen::hostFeatures() + "\n");
+  h.update(cat(llvm::sys::getProcessTriple(), "\n"));
+  h.update(cat(llvm::sys::getHostCPUName().str(), "\n"));
+  h.update(cat(codegen::hostFeatures(), "\n"));
   std::string text;
   llvm::raw_string_ostream os(text);
   module.print(os);
   h.update(text);
   for (const syntax::EmbeddedBlob &b : embeds) {
-    h.update("\nembed " + b.name + " " + b.symbol + " " + b.section + " " +
-             std::to_string(b.align) + " " + std::to_string(b.bytes.size()) +
-             "\n");
+    h.update(cat("\nembed ", b.name, " ", b.symbol, " ", b.section, " ",
+                 b.align, " ", b.bytes.size(), "\n"));
     h.update(llvm::ArrayRef<uint8_t>(b.bytes));
   }
   std::array<uint8_t, 32> digest = h.final();
@@ -153,7 +152,7 @@ void packFunctionArguments(llvm::Module &module) {
     auto *type =
         llvm::FunctionType::get(builder.getVoidTy(), builder.getPtrTy(), false);
     auto *packed = llvm::cast<llvm::Function>(
-        module.getOrInsertFunction("_mlir_" + func->getName().str(), type)
+        module.getOrInsertFunction(cat("_mlir_", func->getName().str()), type)
             .getCallee());
     builder.SetInsertPoint(llvm::BasicBlock::Create(ctx, "", packed));
     llvm::Value *list = packed->arg_begin();
@@ -224,7 +223,7 @@ cachedHostCode(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
     llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>> jit =
         loadObject(std::move(object));
     if (!jit) {
-      error = "JIT: " + llvm::toString(jit.takeError());
+      error = cat("JIT: ", llvm::toString(jit.takeError()));
       return false;
     }
     code->jit_ = std::move(*jit);
@@ -234,7 +233,7 @@ cachedHostCode(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
   if (!cacheDir.empty()) {
     std::string key = codeKey(module, embeds);
     path = cacheDir;
-    llvm::sys::path::append(path, "compiled", key.substr(0, 2), key + ".o");
+    llvm::sys::path::append(path, "compiled", key.substr(0, 2), cat(key, ".o"));
     // A missing entry is a miss; one that does not load is compiled again
     // and replaced.
     if (auto object = llvm::MemoryBuffer::getFile(path))
@@ -246,7 +245,7 @@ cachedHostCode(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
   llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> object =
       compileObject(module, std::move(embeds));
   if (!object) {
-    error = "JIT: " + llvm::toString(object.takeError());
+    error = cat("JIT: ", llvm::toString(object.takeError()));
     return nullptr;
   }
   if (!path.empty()) {
@@ -255,7 +254,7 @@ cachedHostCode(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
     llvm::SmallString<256> dir = path;
     llvm::sys::path::remove_filename(dir);
     llvm::SmallString<256> tmp = path;
-    tmp += ".tmp" + std::to_string(llvm::sys::Process::getProcessId());
+    tmp += cat(".tmp", llvm::sys::Process::getProcessId());
     std::error_code ec = llvm::sys::fs::create_directories(dir);
     if (!ec) {
       llvm::raw_fd_ostream os(tmp, ec);

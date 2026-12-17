@@ -1,5 +1,6 @@
 #include "meta/Reflect.h"
 
+#include "syntax/Cat.h"
 #include <functional>
 #include <set>
 #include <unordered_map>
@@ -51,7 +52,7 @@ struct Call {
   syntax::SourceLoc site;
 
   [[noreturn]] void fail(const std::string &why) const {
-    throw MetaError{site, "'" + name + "' " + why};
+    throw MetaError{site, cat("'", name, "' ", why)};
   }
 
   const Node &needSyntax(const ValuePtr &v) const {
@@ -80,19 +81,19 @@ struct Call {
           return *item;
       if (const Node *c = conceptNamed(n))
         return *c;
-      fail("needs a theory or a concept, and '" + n + "' is neither");
+      fail(cat("needs a theory or a concept, and '", n, "' is neither"));
     }
     const Node &n = needSyntax(v);
     if (n.kind == NodeKind::Theory || syntax::isConceptItem(n))
       return n;
-    fail("needs a theory or a concept, found " +
-         std::string(syntax::nodeKindName(n.kind)));
+    fail(cat("needs a theory or a concept, found ",
+             std::string(syntax::nodeKindName(n.kind))));
   }
 
   const Node &needTheory(const ValuePtr &v) const {
     const Node &n = needTheoryOrConcept(v);
     if (n.kind != NodeKind::Theory)
-      fail("needs a theory, and '" + n.text + "' is a concept");
+      fail(cat("needs a theory, and '", n.text, "' is a concept"));
     return n;
   }
 };
@@ -147,9 +148,9 @@ ValuePtr memberKind(const Call &c) {
   default:
     break;
   }
-  c.fail("needs a member of a theory or a concept, found " +
-         std::string(syntax::nodeKindName(m.kind)) +
-         (m.text.empty() ? "" : " '" + m.text + "'"));
+  c.fail(cat("needs a member of a theory or a concept, found ",
+             std::string(syntax::nodeKindName(m.kind)),
+             (m.text.empty() ? "" : cat(" '", m.text, "'"))));
 }
 
 // The type an annotation gives, or nothing.
@@ -189,8 +190,9 @@ ValuePtr signature(const Call &c) {
       (s.kind == NodeKind::LetItem || s.kind == NodeKind::SigLemma) &&
       !s.kids.empty() && s.kids[0]->kind == NodeKind::Params;
   if (!hasParams)
-    c.fail("needs a spec function, an axiom, a law or an arrow type, found " +
-           std::string(syntax::nodeKindName(s.kind)));
+    c.fail(
+        cat("needs a spec function, an axiom, a law or an arrow type, found ",
+            std::string(syntax::nodeKindName(s.kind))));
   // An abstract spec, `let spec value : (r : reading) -> u8`, has no
   // parameters of its own: its type is the arrow its annotation gives.
   const Node *ret = s.kind == NodeKind::LetItem && s.kids.size() > 1 &&
@@ -206,7 +208,7 @@ ValuePtr signature(const Call &c) {
       continue;
     const Node *t = annotType(p->kids.empty() ? nullptr : p->kids[0].get());
     if (!t)
-      c.fail("needs typed parameters, and '" + p->text + "' has no type");
+      c.fail(cat("needs typed parameters, and '", p->text, "' has no type"));
     params.push_back(syntaxOf(*t));
   }
   // An axiom, a lemma or a law is a proposition: its result is `unit`, as
