@@ -1454,9 +1454,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
           if (!atTop) {
             rung.emplace(solverFor(ctx, job.strategy));
             rung->set(p);
-            z3::expr_vector as = s.assertions();
-            for (unsigned i = 0; i < as.size(); ++i)
-              rung->add(as[i]);
+            for (const z3::expr &a : s.assertions())
+              rung->add(a);
           }
           z3::solver &t = rung ? *rung : s;
           t.set("rlimit", static_cast<unsigned>(budget));
