@@ -1669,6 +1669,79 @@ public:
     }
   }
 
+  // Values in program order, for a loop over a pointer-keyed map or set
+  // whose body declares fresh constants: the constants are numbered in
+  // the order the loop makes them, and a goal file must not depend on where
+  // the heap put each value (#1531). A value's place is its path of
+  // indices from the outermost block, the face keys' block first.
+  using Path = llvm::SmallVector<unsigned, 8>;
+  const Path &pathOf(mlir::Block *block) {
+    auto [it, fresh] = blockPaths_.try_emplace(block);
+    if (!fresh)
+      return it->second;
+    Path path;
+    if (Operation *parent = block->getParentOp()) {
+      path = pathOf(parent);
+      mlir::Region *region = block->getParent();
+      path.push_back(region->getRegionNumber());
+      unsigned i = 0;
+      for (mlir::Block &b : *region) {
+        if (&b == block)
+          break;
+        ++i;
+      }
+      path.push_back(i);
+    } else {
+      path.push_back(block == &faceKeys_ ? 0 : 1);
+    }
+    // try_emplace's iterator may have moved while the parents were added.
+    return blockPaths_[block] = std::move(path);
+  }
+  Path pathOf(Operation *op) {
+    mlir::Block *block = op->getBlock();
+    if (!block)
+      return {2};
+    if (!opIndex_.count(op)) {
+      unsigned i = 0;
+      for (Operation &o : *block)
+        opIndex_[&o] = i++;
+    }
+    Path path = pathOf(block);
+    path.push_back(1 + opIndex_.lookup(op));
+    return path;
+  }
+  Path pathOf(Value v) {
+    if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+      Path path = pathOf(arg.getOwner());
+      path.push_back(0);
+      path.push_back(arg.getArgNumber());
+      return path;
+    }
+    Path path = pathOf(v.getDefiningOp());
+    path.push_back(mlir::cast<mlir::OpResult>(v).getResultNumber());
+    return path;
+  }
+  template <typename Keys>
+  llvm::SmallVector<Value> inProgramOrder(const Keys &keys) {
+    llvm::SmallVector<std::pair<Path, Value>> keyed;
+    for (const auto &k : keys) {
+      Value v;
+      if constexpr (std::is_same_v<std::decay_t<decltype(k)>, Value>)
+        v = k;
+      else
+        v = k.first;
+      keyed.push_back({pathOf(v), v});
+    }
+    llvm::stable_sort(
+        keyed, [](const auto &a, const auto &b) { return a.first < b.first; });
+    llvm::SmallVector<Value> out;
+    for (auto &[path, v] : keyed)
+      out.push_back(v);
+    return out;
+  }
+  llvm::DenseMap<mlir::Block *, Path> blockPaths_;
+  llvm::DenseMap<Operation *, unsigned> opIndex_;
+
   // Replaces a root buffer's contents with unknown ones, and its elements'
   // lengths too when it holds slices.
   void havocArray(Value root) {
@@ -5025,7 +5098,8 @@ public:
     auto heldOnly = [&](Value buffer) {
       return !holdsSlices(buffer.getType()) && !innerBefore.count(buffer);
     };
-    for (auto &[buffer, lens] : innerLengths_) {
+    for (Value buffer : inProgramOrder(innerLengths_)) {
+      Value &lens = innerLengths_[buffer];
       Value t = thenInner.lookup(buffer);
       if (!t && heldOnly(buffer))
         t = heldBaseline(buffer, writtenBefore);
@@ -5034,8 +5108,9 @@ public:
     // A buffer the then branch made, such as a cast's view or an `out`
     // result, keeps its element lengths, which only that branch reaches,
     // so the branch's yield still says its elements are empty.
-    for (auto &[buffer, t] : thenInner)
-      if (!innerBefore.count(buffer) && !innerLengths_.count(buffer))
+    for (Value buffer : inProgramOrder(thenInner))
+      if (Value t = thenInner.lookup(buffer);
+          !innerBefore.count(buffer) && !innerLengths_.count(buffer))
         innerLengths_[buffer] =
             heldOnly(buffer) ? ite(c, t, heldBaseline(buffer, writtenBefore))
                              : t;
@@ -5290,7 +5365,7 @@ public:
                     const llvm::DenseSet<Value> &heldOnly = {}) {
     for (Value b : buffers) havocArray(b);
     // Their contents stay; which slots are full is any.
-    for (Value b : heldOnly) {
+    for (Value b : inProgramOrder(heldOnly)) {
       Value held = heldOf(b);
       innerLengths_[b] = declare(held.getType(), "", false);
     }

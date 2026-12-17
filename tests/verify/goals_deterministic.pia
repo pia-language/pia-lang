@@ -1,0 +1,46 @@
+(* The same file encodes to the same goal files on every run (#1531).
+   Goal files are named by their contents, so the proof cache and signed
+   verdicts reuse a goal only when its query is byte for byte the same.
+   A loop that moves elements out of several buffers declares a fresh
+   state for each buffer's slots; those used to be declared in the order
+   of a set keyed by pointers, so the constants' numbers, and the goal
+   files, changed from run to run.
+// RUN: rm -rf "$TEST_TMPDIR/a" "$TEST_TMPDIR/b" "$TEST_TMPDIR/c"
+// RUN: piac --emit=goals --no-lint -o "$TEST_TMPDIR/a" %s
+// RUN: piac --emit=goals --no-lint -o "$TEST_TMPDIR/b" %s
+// RUN: piac --emit=goals --no-lint --jobs=1 -o "$TEST_TMPDIR/c" %s
+// RUN: ls "$TEST_TMPDIR/a" > "$TEST_TMPDIR/a.txt"
+// RUN: ls "$TEST_TMPDIR/b" | diff "$TEST_TMPDIR/a.txt" -
+// RUN: ls "$TEST_TMPDIR/c" | diff "$TEST_TMPDIR/a.txt" -
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let al = type { n : u32 } @linear
+let eat (x : moved al) : unit = match x with | { n } -> ()
+
+let drain (a : inout mutable [al]) (b : inout mutable [al])
+          (c : inout mutable [al]) (d : inout mutable [al])
+          (e : inout mutable [al]) (f : inout mutable [al]) : unit
+  requires len a = 1 && len b = 1 && len c = 1
+  requires len d = 1 && len e = 1 && len f = 1
+  requires moved a.[0] = false && moved b.[0] = false && moved c.[0] = false
+  requires moved d.[0] = false && moved e.[0] = false && moved f.[0] = false
+  ensures moved a.[0] && moved b.[0] && moved c.[0]
+  ensures moved d.[0] && moved e.[0] && moved f.[0]
+=
+  let i : mutable u32 = 0 in
+  while i < 1
+    invariant i <= 1
+    invariant i = 0 ==> (moved a.[0] = false && moved b.[0] = false &&
+                         moved c.[0] = false && moved d.[0] = false &&
+                         moved e.[0] = false && moved f.[0] = false)
+    invariant i = 1 ==> (moved a.[0] && moved b.[0] && moved c.[0] &&
+                         moved d.[0] && moved e.[0] && moved f.[0])
+    decreases 1 - i
+  do
+    eat a.[0]; eat b.[0]; eat c.[0]; eat d.[0]; eat e.[0]; eat f.[0];
+    i <- i + 1
+  done
+
+(* CHECK: 0 failed
+*)
