@@ -19,8 +19,8 @@ let main () : i32 =
   if life xs = 8 then 0 else 1
 
 (*
-// CHECK: generic_per_instance_callee.pia:9:3: proved: the postcondition holds [generic]
-// CHECK: generic_per_instance_callee.pia:13:3: failed: the postcondition holds
+// CHECK: generic_per_instance_callee.pia:10:3: proved: the postcondition holds [generic]
+// CHECK: generic_per_instance_callee.pia:14:3: failed: the postcondition holds
 // CHECK: 'make<usize>' is an instance of the generic proof of 'make' [generic]
 // CHECK: not proved generically: 'life' is proved at each instance, since its proof over any size of a type parameter did not hold here
 // CHECK: 1 failed
