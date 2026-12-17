@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Object/ObjectFile.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/SHA256.h"
@@ -169,8 +170,10 @@ std::string interfaceHash(std::string_view text) {
 }
 
 std::string manifestLine(std::string_view manifest, bool checked) {
-  return std::string("manifest ") + (checked ? "checked " : "pending ") +
-         std::string(manifest) + "\n";
+  // A Twine joins the pieces lazily and fills one buffer in str().
+  return (llvm::Twine("manifest ") + (checked ? "checked " : "pending ") +
+          llvm::StringRef(manifest) + "\n")
+      .str();
 }
 
 std::string encode(const Certificate &c) {

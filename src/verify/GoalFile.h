@@ -168,6 +168,8 @@ struct ProofCheck {
   // The keys (Manifest::goals) of the goals with no trusted proof.
   std::vector<std::string> unproved;
   size_t goals = 0; // the goals the manifest lists
+  // The engine each proved goal's verdict names, by its goal file's SHA-256.
+  std::map<std::string, std::string> methods;
 };
 
 // Checks the manifest file `bytes` that an object's certificate names, with

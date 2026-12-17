@@ -1,0 +1,21 @@
+(* A buffer holds only values of its element type, so a record invariant
+   (ADR 0074) is known of an element read from one: a spec function
+   applied to `xs.[k]` in a contract needs no proof of it (#1504). A
+   value that is not read from a buffer still must meet it.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+// CHECK: element_invariants.pia:16:11: proved: the precondition of 'room' holds
+// CHECK: element_invariants.pia:20:11: failed: the precondition of 'room' holds
+// CHECK: 4 proved, 1 failed, 0 skipped
+*)
+let box = type { n : u8; cap : u8 } where n <= cap
+
+let spec room (b : box) : u8 = b.cap - b.n
+
+let lemma rooms (xs : [box]) (k : usize) : unit
+  requires k < len xs
+  ensures room xs.[k] <= xs.[k].cap
+= ()
+
+let lemma made (a : u8) (c : u8) : unit
+  ensures room { n = a; cap = c } <= c
+= ()

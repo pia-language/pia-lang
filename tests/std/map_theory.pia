@@ -1,0 +1,78 @@
+(* A flat map meets OrderedAssociative and a flat set OrderedSet (ADR
+   0129, #1405): generic code over each concept proves from
+   Pia.Theory.Sorted's laws alone, and the same code runs on a flat map of
+   u16 keys and u8 values and a flat set of u16 keys, whose contracts piac
+   checks against the concept's at the instance.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Assoc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Sorted.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Theory.Sorted.Theory
+import Pia.Mem.Map.Maps
+
+(* x put, then z, which is greater, erased: x stays, z is gone, and get
+   finds x's value. *)
+let round (k : type where Pia.Core.Order.Ord k) (v : type) (c : type where Pia.Mem.Map.OrderedAssociative c k v) (m : inout mutable c) (x : k) (z : k) (y : v) : result bool Pia.Mem.Alloc.oom
+  requires valid m && agree m && less x z
+  ensures valid m && agree m
+  ensures (match result with
+           | Ok b -> b && Pia.Theory.Sorted.Sorted.has (view m) x && Pia.Theory.Sorted.Sorted.has (view m) z = false
+                     && (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false ==> Pia.Theory.Sorted.Sorted.get (view m) x = y)
+           | Err _ -> view m = view (old m))
+= let _, _ = insert m x y? in
+  let _ = erase m z in
+  match get m x with
+  | Some _ -> Ok true
+  | None -> Ok false
+
+(* The same over OrderedSet. *)
+let once (k : type where Pia.Core.Order.Ord k) (c : type where Pia.Mem.Map.OrderedSet c k) (s : inout mutable c) (x : k) (z : k) : result bool Pia.Mem.Alloc.oom
+  requires valid s && agree s && less x z
+  ensures valid s && agree s
+  ensures (match result with
+           | Ok b -> b && Pia.Theory.Sorted.Sorted.has (view s) x && Pia.Theory.Sorted.Sorted.has (view s) z = false
+           | Err _ -> view s = view (old s))
+= let _ = insert s x? in
+  let _gone = erase s z in
+  Ok (contains s x)
+
+let run (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (vm : moved Pia.Mem.Heap.typed u8 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready vm
+= let m : mutable Pia.Mem.Map.flat_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) r = Pia.Mem.Map.with_capacity<u16, u8> km vm 1? in
+  defer Pia.Mem.Map.free m;
+  let a = round<k = u16, v = u8> m 5 7 50? in
+  let b = round<k = u16, v = u8> m 5 9 60? in
+  Ok (a && b && Pia.Mem.Map.size m = 1)
+
+let run_set (r : region) (km : moved Pia.Mem.Heap.typed u16 r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km
+= let s : mutable Pia.Mem.Map.flat_set u16 (Pia.Mem.Heap.typed u16 r) r = Pia.Mem.Map.with_capacity<u16> km 1? in
+  defer Pia.Mem.Map.free s;
+  let a = once<k = u16> s 5 7? in
+  let b = once<k = u16> s 6 9? in
+  Ok (a && b && Pia.Mem.Map.size s = 2)
+
+(*
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

@@ -1,0 +1,38 @@
+(* A fact quantified over an offset index, `forall (q in 0 .. k). f (n0 + i
+   + q) = ...`, is used at a cell the goal names another way, `f (n0 + j)`
+   (#1511). The solver folds `n0 + i + (j - i)` to `n0 + j` before it
+   matches triggers, so the verifier states such a fact over the absolute
+   index, `x = n0 + i + q`, whose trigger `f x` matches any `f`.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let spec f (x : usize) : u8 @opaque = 0
+
+(* The instance spelled out in an assert, and then named another way. *)
+let lemma spelled (w : [u8]) (n0 : usize) (i : usize) (k : usize) (j : usize) : unit
+  requires i + k <= len w && n0 + i + k <= 281474976710656 && i <= j && j < i + k
+  requires forall (q in 0 .. k). f (n0 + i + q) = w.[i + q]
+  ensures f (n0 + j) = w.[j]
+= assert (f (n0 + i + (j - i)) = w.[i + (j - i)])
+
+(* With no assert at all. *)
+let lemma named (w : [u8]) (n0 : usize) (i : usize) (k : usize) (j : usize) : unit
+  requires i + k <= len w && n0 + i + k <= 281474976710656 && i <= j && j < i + k
+  requires forall (q in 0 .. k). f (n0 + i + q) = w.[i + q]
+  ensures f (n0 + j) = w.[j]
+= ()
+
+(* Still checked: the fact says nothing of the cell past the range. *)
+let lemma past (w : [u8]) (n0 : usize) (i : usize) (k : usize) (j : usize) : unit
+  requires i + k < len w && n0 + i + k <= 281474976710656 && i <= j && j <= i + k
+  requires forall (q in 0 .. k). f (n0 + i + q) = w.[i + q]
+  ensures f (n0 + j) = w.[j]
+= ()
+
+(*
+// CHECK-DAG: offset_index_facts.pia:16:3: proved: the assertion holds
+// CHECK-DAG: offset_index_facts.pia:15:3: proved: the postcondition holds
+// CHECK-DAG: offset_index_facts.pia:22:3: proved: the postcondition holds
+// CHECK-DAG: offset_index_facts.pia:29:3: failed: the postcondition holds
+// CHECK: 3 proved, 1 failed, 0 skipped
+*)

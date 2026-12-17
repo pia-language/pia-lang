@@ -165,6 +165,8 @@ pia_library(
         ":release",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Theory:assoc",
+        "//lib/Pia/Theory:sorted",
     ],
 )
 
