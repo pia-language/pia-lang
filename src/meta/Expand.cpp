@@ -11,7 +11,7 @@
 
 #include "meta/Interpreter.h"
 #include "meta/Totality.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Parser.h"
 

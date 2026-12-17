@@ -5,7 +5,7 @@
 #include <map>
 #include <sstream>
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Object/ObjectFile.h"

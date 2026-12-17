@@ -68,7 +68,7 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/BitVector.h"

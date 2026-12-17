@@ -3,7 +3,7 @@
 #include <termios.h>
 #include <unistd.h>
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include <cstdio>
 #include <fstream>
 #include <iostream>

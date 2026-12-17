@@ -6,7 +6,7 @@
 #include <map>
 
 #include "migrate/Migrate.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Comments.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Lexer.h"

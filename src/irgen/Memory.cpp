@@ -4,7 +4,7 @@
 #include <vector>
 
 #include "meta/Expand.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Parser.h"
 
 namespace pia::irgen {

@@ -1,5 +1,5 @@
 #include "meta/Pure.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 namespace pia::meta {
 

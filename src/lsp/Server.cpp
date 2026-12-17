@@ -11,7 +11,7 @@
 #include <thread>
 
 #include "lsp/Analysis.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Lexer.h"
 
 namespace pia::lsp {

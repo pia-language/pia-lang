@@ -4,7 +4,7 @@
 #include <mutex>
 
 #include "codegen/Codegen.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "version/Version.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/ExecutionEngine/Orc/CompileUtils.h"

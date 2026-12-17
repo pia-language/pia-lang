@@ -211,7 +211,7 @@
 #include "security/builders/Builders.h"
 #include "sema/State.h"
 #include "sign/Sign.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "verify/GoalFile.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"

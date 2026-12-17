@@ -2,7 +2,7 @@
 // (ADR 0070).
 
 #include "syntax/Embeds.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 #include <array>
 #include <cctype>

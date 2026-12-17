@@ -8,7 +8,7 @@
 
 #include "dialect/PiaDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Embeds.h"
 #include "syntax/RecTypes.h"
 #include "llvm/ADT/SmallString.h"

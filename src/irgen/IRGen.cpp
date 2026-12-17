@@ -34,7 +34,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Verifier.h"
 #include "sema/Sema.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Init.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Parser.h"

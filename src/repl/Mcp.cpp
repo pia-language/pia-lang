@@ -2,7 +2,7 @@
 
 #include "repl/Guide.h"
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include <chrono>
 #include <cstring>
 #include <string>

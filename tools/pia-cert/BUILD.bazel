@@ -11,7 +11,7 @@ cc_binary(
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = [
-        "//src/syntax:cat",
+        "//src/support:cat",
         "//src/cert",
         "//src/sign",
     ],

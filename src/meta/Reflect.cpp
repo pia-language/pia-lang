@@ -1,6 +1,6 @@
 #include "meta/Reflect.h"
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include <functional>
 #include <set>
 #include <unordered_map>

@@ -1,5 +1,5 @@
 #include "sign/Sign.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 #include <cstring>
 #include <unistd.h>

@@ -3,7 +3,7 @@
 
 #include "TestMode.h"
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include <cstdint>
 #include <map>
 #include <set>

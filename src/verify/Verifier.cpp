@@ -31,7 +31,7 @@
 #include "mlir/Target/SMTLIB/ExportSMTLIB.h"
 #include "pia-solve/Signature.h"
 #include "sema/Sema.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Accesses.h"
 #include "verify/GoalFile.h"

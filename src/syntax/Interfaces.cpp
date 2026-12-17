@@ -1,5 +1,5 @@
 #include "syntax/Interfaces.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Init.h"
 
 #include "syntax/Tolerance.h"

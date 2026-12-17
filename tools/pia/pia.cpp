@@ -35,7 +35,7 @@
 #include "repl/LineEditor.h"
 #include "repl/Mcp.h"
 #include "repl/Session.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 namespace {
 

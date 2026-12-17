@@ -1,5 +1,5 @@
 #include "repl/Guide.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 #include <algorithm>
 #include <iterator>

@@ -1,5 +1,5 @@
 #include "syntax/Syntax.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 #include <deque>
 #include <map>

@@ -4,7 +4,7 @@
 #include <memory>
 #include <tuple>
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/DebugInfo/DWARF/DWARFContext.h"
 #include "llvm/DebugInfo/DWARF/DWARFDebugLine.h"

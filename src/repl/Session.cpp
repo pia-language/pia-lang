@@ -31,7 +31,7 @@
 #include "repl/Guide.h"
 #include "sema/Sema.h"
 #include "sema/State.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
 #include "verify/Verifier.h"

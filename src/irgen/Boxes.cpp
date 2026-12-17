@@ -8,7 +8,7 @@
 #include <tuple>
 #include <vector>
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"

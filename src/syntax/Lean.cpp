@@ -2,7 +2,7 @@
 // Lean.h for what is translated and why.
 
 #include "syntax/Lean.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 #include <algorithm>
 #include <cctype>

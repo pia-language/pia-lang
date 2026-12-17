@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "meta/Stats.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Diagnostics.h"
 #include "syntax/Embeds.h"
 #include "syntax/Syntax.h"

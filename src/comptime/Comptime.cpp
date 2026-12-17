@@ -24,7 +24,7 @@
 #include "syntax/Interfaces.h"
 #include "llvm/Support/Error.h"
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include <sys/mman.h>
 
 namespace pia::comptime {

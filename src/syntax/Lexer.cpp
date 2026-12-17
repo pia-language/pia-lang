@@ -1,5 +1,5 @@
 #include "syntax/Lexer.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 #include <algorithm>
 #include <cctype>

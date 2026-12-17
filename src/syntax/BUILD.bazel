@@ -37,14 +37,6 @@ cc_library(
     copts = PIA_COPTS,
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
-    deps = [":cat"],
+    deps = ["//src/support:cat"],
 )
 
-# pia::cat, joining strings in one buffer (docs/style.md). Header only and
-# standard library only, so any part of the compiler can depend on it.
-cc_library(
-    name = "cat",
-    hdrs = ["Cat.h"],
-    strip_include_prefix = "/src",
-    visibility = ["//visibility:public"],
-)

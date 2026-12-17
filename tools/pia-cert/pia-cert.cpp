@@ -54,7 +54,7 @@
 #include "cert/Certificate.h"
 #include "cert/Facts.h"
 #include "sign/Sign.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 namespace {
 

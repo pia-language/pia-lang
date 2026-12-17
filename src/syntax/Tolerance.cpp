@@ -9,7 +9,7 @@
 // `piac --emit=interface` publishes the same text (Interfaces.cpp).
 
 #include "syntax/Tolerance.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 #include "syntax/Parser.h"
 

@@ -8,7 +8,7 @@
 #include <sstream>
 
 #include "meta/Reflect.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Comments.h"
 
 namespace pia::meta {

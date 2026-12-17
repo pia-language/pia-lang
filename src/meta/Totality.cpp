@@ -1,6 +1,6 @@
 #include "meta/Totality.h"
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include <map>
 #include <vector>
 

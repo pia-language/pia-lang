@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "sema/Sema.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "llvm/ADT/StringRef.h"
 
 namespace pia::irgen {

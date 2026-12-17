@@ -9,7 +9,7 @@
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/Transforms/DialectConversion.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "llvm/Config/llvm-config.h"
 
 namespace pia::codegen {

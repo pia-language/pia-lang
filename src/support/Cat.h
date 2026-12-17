@@ -14,8 +14,9 @@ namespace pia {
 // and may grow the buffer at each; this does neither. A piece is anything
 // a std::string_view can be made from (std::string, llvm::StringRef, a
 // literal), a char, or an integer, which is written in decimal. It needs
-// only the standard library, so src/syntax, which does not link LLVM, can
-// use it, and it is in namespace pia so the rest of the compiler can too.
+// only the standard library and sits in no stage of the compiler, so
+// src/syntax, which does not link LLVM, and the solving library, which may
+// not depend on the front end (ADR 0115), can both use it.
 namespace cat_detail {
 
 // An integer in decimal, held in place so its view outlives the call.

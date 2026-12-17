@@ -10,7 +10,7 @@
 #include <string_view>
 
 #include "migrate/rules/Rules.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 
 namespace pia::migrate {
 

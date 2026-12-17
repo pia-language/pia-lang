@@ -5,7 +5,7 @@
 #include <map>
 #include <optional>
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Diagnostics.h"
 #include "syntax/Lexer.h"
 #include "llvm/ADT/StringRef.h"

@@ -1,7 +1,7 @@
 // Lints for idiomatic Pia (ADR 0037). See Lint.h and docs/idioms.md.
 
 #include "syntax/Lint.h"
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "syntax/Interfaces.h"
 #include "syntax/RecTypes.h"
 

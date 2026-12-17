@@ -6,7 +6,7 @@
 #include <fstream>
 #include <sstream>
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 

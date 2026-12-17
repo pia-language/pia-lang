@@ -2,7 +2,7 @@
 
 #include <optional>
 
-#include "syntax/Cat.h"
+#include "support/Cat.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Analysis/InstructionSimplify.h"
 #include "llvm/Analysis/LoopInfo.h"

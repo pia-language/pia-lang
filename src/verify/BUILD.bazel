@@ -26,7 +26,7 @@ cc_library(
         ":triggers",
         "//src/dialect",
         "//src/sema",
-        "//src/syntax:cat",
+        "//src/support:cat",
         "//src/sign",
         "//src/transforms",
         "//tools/pia-solve:signature",
