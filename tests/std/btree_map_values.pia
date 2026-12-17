@@ -83,8 +83,8 @@ import Pia.Theory.Sorted.Theory
    value. Into a map that holds neither key; false when memory ran out.
    The keys are typed lets, so the solver sees u32 keys that are apart. *)
 let two (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeMap.valid m
-  requires Pia.Mem.BtreeMap.holds m 10 = false && Pia.Mem.BtreeMap.holds m 20 = false
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
+  requires Pia.Theory.Sorted.Sorted.has (Pia.Mem.BtreeMap.view m) 10 = false && Pia.Theory.Sorted.Sorted.has (Pia.Mem.BtreeMap.view m) 20 = false
   ensures Pia.Mem.BtreeMap.valid m
 = let a : u32 = 10 in
   let b : u32 = 20 in
@@ -92,38 +92,39 @@ let two (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.M
   match Pia.Mem.BtreeMap.insert m a 1 with
   | Err _ -> false
   | Ok _ -> (
-    assert (Pia.Mem.BtreeMap.holds_value m a 1);
+    assert (Pia.Theory.Sorted.Sorted.get (Pia.Mem.BtreeMap.view m) a = 1);
     match Pia.Mem.BtreeMap.insert m b 2 with
     | Err _ -> false
     | Ok _ -> (
-      assert (Pia.Mem.BtreeMap.holds_value m a 1);
+      assert (Pia.Theory.Sorted.Sorted.get (Pia.Mem.BtreeMap.view m) a = 1);
       match Pia.Mem.BtreeMap.get m a with
       | Some y -> (assert (y = 1); true)
       | None -> (assert false; false)))
 
 (* Erasing b, and assigning to b, leave a's value: get a = Some 1 still. *)
 let others (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 10 && Pia.Mem.BtreeMap.holds_value m 10 1
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
+  requires Pia.Theory.Sorted.Sorted.has (Pia.Mem.BtreeMap.view m) 10 && Pia.Theory.Sorted.Sorted.get (Pia.Mem.BtreeMap.view m) 10 = 1
   ensures Pia.Mem.BtreeMap.valid m
 = let a : u32 = 10 in
   let b : u32 = 20 in
   assert (Pia.Mem.Map.equiv b a = false);
   let _ = Pia.Mem.BtreeMap.erase m b in
-  assert (Pia.Mem.BtreeMap.holds m a && Pia.Mem.BtreeMap.holds_value m a 1);
+  assert (Pia.Theory.Sorted.Sorted.has (Pia.Mem.BtreeMap.view m) a && Pia.Theory.Sorted.Sorted.get (Pia.Mem.BtreeMap.view m) a = 1);
   (match Pia.Mem.BtreeMap.get m a with
    | Some y -> assert (y = 1)
    | None -> assert false);
   match Pia.Mem.BtreeMap.assign m b 7 with
   | Err _ -> false
   | Ok _ -> (
-    assert (Pia.Mem.BtreeMap.holds_value m a 1);
+    assert (Pia.Theory.Sorted.Sorted.get (Pia.Mem.BtreeMap.view m) a = 1);
     match Pia.Mem.BtreeMap.get m a with
     | Some y -> (assert (y = 1); true)
     | None -> (assert false; false))
 
 (* Erasing a takes its value with it: get a = None. *)
 let gone (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeMap.valid m
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
   ensures Pia.Mem.BtreeMap.valid m
 = let a : u32 = 10 in
   let _ = Pia.Mem.BtreeMap.erase m a in
@@ -133,7 +134,8 @@ let gone (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.
 
 (* insert a 2 into a map where a has 1 keeps 1: insert never overwrites. *)
 let again (r : region) (m : inout mutable Pia.Mem.BtreeMap.btree_map u32 u8 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r)) : bool
-  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.holds m 10 && Pia.Mem.BtreeMap.holds_value m 10 1
+  requires Pia.Mem.BtreeMap.valid m && Pia.Mem.BtreeMap.agree m
+  requires Pia.Theory.Sorted.Sorted.has (Pia.Mem.BtreeMap.view m) 10 && Pia.Theory.Sorted.Sorted.get (Pia.Mem.BtreeMap.view m) 10 = 1
   ensures Pia.Mem.BtreeMap.valid m
 = let a : u32 = 10 in
   match Pia.Mem.BtreeMap.insert m a 2 with

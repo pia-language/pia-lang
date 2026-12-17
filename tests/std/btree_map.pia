@@ -47,7 +47,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 3704 proved, 0 failed, 0 skipped
+// CHECK: 3740 proved, 0 failed, 0 skipped
 *)
 
 (* The map's invariant is valid_core, which a keys-only set has too, and
@@ -57,11 +57,11 @@
 // IFACE: let get :
 // IFACE-SAME: requires valid m
 // IFACE: let insert :
-// IFACE: requires valid_core m
-// IFACE: ensures valid_core m
-// IFACE: ensures has_vals m = old (has_vals m)
+// IFACE-SAME: requires valid_core m
+// IFACE-SAME: ensures valid_core m && has_vals m = old (has_vals m)
+// IFACE-SAME: view m = (if b then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m))
 // IFACE: let erase :
-// IFACE: ensures valid_core m && holds m x = false
+// IFACE-SAME: ensures view m = Pia.Theory.Sorted.Sorted.del (view (old m)) x
 *)
 
 (* reserve makes the next n inserts infallible: it reserves segments of
