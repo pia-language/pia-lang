@@ -28,9 +28,9 @@ let lanes (a : [f32; 4]) (x : f32) : f32
 // RUN: piac --emit=llvm --no-lint -g -O0 --iface-path=%t %s | FileCheck %s
 
 // CHECK: #dbg_declare(ptr {{%[0-9]+}}, [[V:![0-9]+]], !DIExpression(DW_OP_deref),
-// CHECK: [[LANES:![0-9]+]] = !DICompositeType(tag: DW_TAG_array_type, baseType: {{![0-9]+}}, size: 128, flags: DIFlagVector, elements:
-// CHECK: [[MEMBER:![0-9]+]] = !DIDerivedType(tag: DW_TAG_member, name: "lanes", baseType: [[LANES]], size: 128)
-// CHECK: [[SIMD:![0-9]+]] = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "Pia.Simd.simd<f32, 4>", size: 128,
+// CHECK-DAG: [[LANES:![0-9]+]] = !DICompositeType(tag: DW_TAG_array_type, baseType: {{![0-9]+}}, size: 128, flags: DIFlagVector, elements:
+// CHECK-DAG: [[MEMBER:![0-9]+]] = !DIDerivedType(tag: DW_TAG_member, name: "lanes", baseType: [[LANES]], size: 128)
+// CHECK-DAG: [[SIMD:![0-9]+]] = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "Pia.Simd.simd<f32, 4>", size: 128,
 // CHECK-DAG: [[V]] = !DILocalVariable(name: "v", scope: {{.*}}line: 21, type: [[SIMD]])
 // CHECK-DAG: !DILocalVariable(name: "w", scope: {{.*}}line: 22, type: [[SIMD]])
 *)
