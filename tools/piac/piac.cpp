@@ -210,6 +210,7 @@
 #include "pia-solve/Signature.h"
 #include "security/builders/Builders.h"
 #include "sema/State.h"
+#include "sign/Sign.h"
 #include "verify/GoalFile.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
@@ -261,7 +262,7 @@ int usage() {
          "<file.pia>, "
          "with --verify's options\n"
          "       piac --check-proofs <object> --goals=<dir> --proofs=<dir> "
-         "-o <out.o>\n"
+         "[--report-from=<file> --report=<file>] -o <out.o>\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
          "<file.goal | dir>...\n"
@@ -1181,6 +1182,7 @@ std::vector<std::string>
 proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
              const pia::verify::Stats &stats, bool lean) {
   bool intervals = false, presburger = false, smt = false, generic = false;
+  bool signedGoals = false;
   std::set<std::string> theories;
   for (const pia::verify::Outcome &o : outcomes) {
     if (o.status != pia::verify::Status::Proved)
@@ -1188,6 +1190,11 @@ proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
     intervals |= o.method == "intervals";
     presburger |= o.method == "presburger";
     smt |= o.method == "smt";
+    // Compiled before it was solved (#1522): any engine pia-solve runs may
+    // prove it, so the certificate names them all, and an advisory against
+    // any of them revokes the object.
+    if (llvm::StringRef(o.method).starts_with(pia::verify::kSignedMethod))
+      presburger = smt = signedGoals = true;
     generic |= o.method == "generic";
     lean |= o.method == "lean";
     // A theory's axiom is named `Theory.axiom`, so its theory is what
@@ -1209,9 +1216,9 @@ proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
     engines.push_back("intervals");
   if (presburger)
     engines.push_back("presburger");
-  if (smt && stats.solved > 0)
+  if (smt && (stats.solved > 0 || signedGoals))
     engines.push_back("z3");
-  if (stats.intBlasted > 0)
+  if (stats.intBlasted > 0 || signedGoals)
     engines.push_back("int-blast");
   if (stats.cached > 0)
     engines.push_back("proof-cache");
@@ -1623,7 +1630,8 @@ std::string selfHash(const char *argv0) {
 // 1 when a goal has no proof, 2 when the files cannot be used.
 int checkProofsMain(const char *argv0, const std::string &object,
                     const std::string &manifestsDir,
-                    const std::string &proofsDir, const std::string &output) {
+                    const std::string &proofsDir, const std::string &output,
+                    const std::string &reportIn, const std::string &reportOut) {
   namespace solve = pia::verify::solve;
   pia::cert::Read read = pia::cert::readObject(object);
   if (!read.cert) {
@@ -1650,8 +1658,16 @@ int checkProofsMain(const char *argv0, const std::string &object,
       continue;
     auto buf = llvm::MemoryBuffer::getFile(it->path(), /*IsText=*/false,
                                            /*RequiresNullTerminator=*/false);
-    if (buf && solve::sha256((*buf)->getBuffer()) == cert.manifest) {
-      manifest = (*buf)->getBuffer().str();
+    if (!buf)
+      continue;
+    // Named by its text, whichever seal it carries (#1525).
+    llvm::StringRef bytes = (*buf)->getBuffer();
+    std::optional<std::string_view> text = pia::sign::unseal(
+        solve::kManifestKind, std::string_view(bytes.data(), bytes.size()),
+        pia::builders::trusted());
+    if (text && solve::sha256(llvm::StringRef(text->data(), text->size())) ==
+                    cert.manifest) {
+      manifest = bytes.str();
       break;
     }
   }
@@ -1712,6 +1728,37 @@ int checkProofsMain(const char *argv0, const std::string &object,
     std::cerr << "piac: " << output << ": cannot be written\n";
     return 2;
   }
+  if (reportIn.empty())
+    return 0;
+  // The goal report the encode step wrote names each goal it assumed by
+  // its goal file; each gets the engine its verdict names (#1522).
+  auto in = llvm::MemoryBuffer::getFile(reportIn, /*IsText=*/true);
+  if (!in) {
+    std::cerr << "piac: " << reportIn << ": cannot be read\n";
+    return 2;
+  }
+  std::string text;
+  llvm::raw_string_ostream report(text);
+  llvm::StringRef rest = (*in)->getBuffer();
+  const llvm::StringRef mark = pia::verify::kSignedMethod;
+  for (size_t at; (at = rest.find(mark)) != llvm::StringRef::npos;) {
+    llvm::StringRef hash = rest.substr(at + mark.size(), 64);
+    auto m = check.methods.find(hash.str());
+    if (m == check.methods.end()) {
+      std::cerr << "piac: " << reportIn << ": goal " << hash.str()
+                << " has no signed proof\n";
+      return 2;
+    }
+    report << rest.take_front(at) << m->second;
+    rest = rest.drop_front(at + mark.size() + hash.size());
+  }
+  report << rest;
+  llvm::raw_fd_ostream ros(reportOut, ec, llvm::sys::fs::OF_Text);
+  if (ec) {
+    std::cerr << "piac: " << reportOut << ": " << ec.message() << "\n";
+    return 2;
+  }
+  ros << text;
   return 0;
 }
 
@@ -2006,6 +2053,9 @@ int main(int argc, char **argv) {
   std::string objPath;
   // `--check-proofs <object> --goals=<dir> --proofs=<dir> -o <file>`.
   bool checkProofs = false;
+  // `--check-proofs --report-from=<file> --report=<file>`: the encode
+  // step's goal report, with each assumed goal's engine filled in.
+  std::string reportFrom;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -2136,6 +2186,7 @@ int main(int argc, char **argv) {
       {"--as-obj", act([&] { asObject = true; })},
       {"--obj=", text(objPath)},
       {"--check-proofs", act([&] { checkProofs = true; })},
+      {"--report-from=", text(reportFrom)},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -2254,9 +2305,11 @@ int main(int argc, char **argv) {
   }
   if (checkProofs) {
     if (file.empty() || output.empty() || manifestsDir.empty() ||
-        proofsDir.empty() || !mode.empty())
+        proofsDir.empty() || !mode.empty() ||
+        reportFrom.empty() != reportPath.empty())
       return usage();
-    return checkProofsMain(argv[0], file, manifestsDir, proofsDir, output);
+    return checkProofsMain(argv[0], file, manifestsDir, proofsDir, output,
+                           reportFrom, reportPath);
   }
   // From here every return writes the --stats file, failed runs included:
   // a run that ran out of memory or steps is when the numbers matter.

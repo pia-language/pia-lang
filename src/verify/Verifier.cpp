@@ -9161,8 +9161,9 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
     };
     job.query = buildQuery(
         module, scan, p.fn, p.width, static_cast<int>(p.goal), unused,
-        /*allAxioms=*/false, /*vacuity=*/false, options.presburger, known,
-        p.trackPremises, p.guards);
+        /*allAxioms=*/false, /*vacuity=*/false,
+        // askGuarded's query, which this is, has no Presburger stage.
+        options.presburger && !p.guards, known, p.trackPremises, p.guards);
     job.script = scriptOf(job.query.smtlib);
     job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (!job.query.theories)
@@ -11175,9 +11176,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     std::vector<Goal> goals;
     buildQuery(module, scan, fn, width, -1, goals);
     bool encodeGuarded =
-        !options.goalsDir.empty() &&
-        fn->hasAttr(PiaDialect::getSpecAttrName()) &&
-        llvm::any_of(goals, [](const Goal &g) { return g.guarded; });
+        !options.goalsDir.empty() && fn->hasAttr(PiaDialect::getSpecAttrName());
     if (options.narrowTrust) {
       std::vector<Operation *> &ops = goalOps[fn.getOperation()];
       for (const Goal &g : goals)
@@ -11249,7 +11248,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         PendingJob p{jobs.size(), fn, i, width};
         p.trackPremises = options.narrowTrust && narrowsFact(g.kind);
         p.guardedSpec = g.guarded && fn->hasAttr(PiaDialect::getSpecAttrName());
-        p.guards = encodeGuarded;
+        p.guards = encodeGuarded && g.guarded;
         if (auto w = witnessOf.find(fn.getSymName().str());
             w != witnessOf.end()) {
           mlir::func::FuncOp wf = w->second;
@@ -11305,6 +11304,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       written.goals.emplace(key, std::move(e->second));
     }
     std::string text = solve::writeManifest(written);
+    // The object names the manifest by its text, not by its sealed bytes:
+    // the seal is hedged, so two runs seal the same text differently, and
+    // a cache may pair the object of one with the manifest of another
+    // (#1525).
+    std::string textHash = solve::sha256(text);
     if (options.manifestKey) {
       std::optional<std::string> sealed =
           sign::seal(solve::kManifestKind, text, *options.manifestKey);
@@ -11320,7 +11324,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       llvm::errs() << "piac: the manifest " << path
                    << " could not be written\n";
     } else {
-      st.manifestHash = solve::sha256(text);
+      st.manifestHash = textHash;
       // The object compiled in this run counts the goals the manifest
       // lists as proved: --check-proofs holds it to that. A goal written
       // but not listed stays unproved, so no code is generated.
@@ -11329,8 +11333,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           if (written.goals.count(key) &&
               written.goals.at(key).goal == outcomes[o].goalFile &&
               outcomes[o].status == Status::Skipped) {
+            // Which engine proves it is the verdict's to say: the report
+            // names the goal file until --check-proofs puts the engine in
+            // (#1522). Every axiom it was given counts as used, so a goal
+            // given a trusted item is never taken to rest on none.
             outcomes[o].status = Status::Proved;
-            outcomes[o].method = "smt";
+            outcomes[o].method =
+                std::string(kSignedMethod) + outcomes[o].goalFile;
+            outcomes[o].axiomsUsed = outcomes[o].axioms;
           }
     }
   }
