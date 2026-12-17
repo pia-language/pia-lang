@@ -760,6 +760,8 @@ ProofCheck checkProofs(llvm::StringRef bytes, llvm::StringRef proofsDir,
         trustedVerdict(proofsDir, e.goal, solverSignature, keys);
     if (!v || !v->proved || (v->fallback && !e.fallbackAxioms))
       out.unproved.push_back(key);
+    else
+      out.methods[e.goal] = v->method;
   }
   return out;
 }

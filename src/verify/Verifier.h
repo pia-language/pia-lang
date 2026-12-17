@@ -77,6 +77,11 @@ struct Outcome {
   int64_t goal = -1;
 };
 
+// The method of a goal assumed by Options::assumeEncoded, followed by its
+// goal file's SHA-256; `piac --check-proofs` replaces it with the engine the
+// goal's signed verdict names (#1522).
+inline constexpr const char *kSignedMethod = "signed:";
+
 struct Options {
   unsigned timeoutMs = 10000;  // per obligation, wall clock
   // Z3's deterministic resource limit per obligation; 0 for none. Unlike
