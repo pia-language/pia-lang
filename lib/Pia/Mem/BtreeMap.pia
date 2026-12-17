@@ -3760,7 +3760,7 @@ let move (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
     spare_less d (ahead m hi c) 1;
     holds_at m c x;
     assert (ahead m hi w <= ahead m hi c - 1);
-    match assign d x y with
+    match assign_tree d x y with
     | Ok _ -> (
         holds_same d;
         carried m d c x y;
@@ -4045,7 +4045,7 @@ let extend_where (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type whe
     entry_same m c;
     let e = entry_at m c in
     (if p e then
-       (match insert d e.key e.value with
+       (match insert_tree d e.key e.value with
         | Ok _ -> ()
         | Err _ -> fine <- false)
      else ());
