@@ -2,17 +2,19 @@
 # piac --check-proofs (ADR 0115, amendment 1). The encode step also compiles
 # the object, pending until --check-proofs finds a signed proof of every goal
 # its manifest lists; no verdicts, unsigned verdicts, a piac that does not
-# trust the key or a changed manifest leave it pending. Kept apart from
-# proofs_test.sh so neither runs near its time budget on macOS (#1523).
+# trust the key or a changed manifest leave it pending. One test per file,
+# apart from proofs_test.sh, so none runs near its time budget on macOS
+# (#1523).
 set -eu
 piac=$1          # //tools/piac:piac_test_builders
 plain_piac=$2    # //tools/piac:piac, which does not trust the test key
 solve=$3
 cert=$4
 secret=$5        # security/builders/test/test-builder.secret
-compiled=$6      # a file that proves
-generic=$7       # one whose generics are proved once, not per instance
-guarded=$8       # a spec function whose goal holds only under its guard
+name=$6          # compiled, generic or guarded: the case BUILD.bazel names
+file=$7          # a file that proves; for generic, one whose generics are
+                 # proved once; for guarded, a spec goal held only under its
+                 # guard
 work=${TEST_TMPDIR:-$(mktemp -d)}
 fail() {
   echo "FAIL: $*"
@@ -71,10 +73,9 @@ checked() { # $1: name, $2: file
     fail "$1: --check-proofs took a changed manifest"
   fi
 }
-checked compiled "$compiled"
-checked generic "$generic"
-checked guarded "$guarded"
-if "$piac" --emit=goals --obj="$work/x.o" -o "$work/x" "$compiled" >/dev/null 2>&1; then
+checked "$name" "$file"
+if [ "$name" = compiled ] &&
+  "$piac" --emit=goals --obj="$work/x.o" -o "$work/x" "$file" >/dev/null 2>&1; then
   fail "--obj without --as-obj was accepted"
 fi
-echo "ok: --check-proofs checked $compiled, $generic and $guarded"
+echo "ok: --check-proofs checked $file"

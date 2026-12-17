@@ -138,10 +138,10 @@ sh_test(
 
 # piac --check-proofs (ADR 0115, amendment 1): the object the encode step
 # compiles stays pending until every goal its manifest lists has a proof
-# the trusted test key sealed. Apart from proofs_test so that each runs well
-# inside a small test's 60 s on macOS (#1523).
-sh_test(
-    name = "check_proofs_test",
+# the trusted test key sealed. One test per file, apart from proofs_test,
+# so that each runs well inside a small test's 60 s on macOS (#1523).
+[sh_test(
+    name = "check_proofs_%s_test" % name,
     size = "small",
     srcs = ["check_proofs_test.sh"],
     args = [
@@ -150,19 +150,20 @@ sh_test(
         "$(rootpath :pia-solve)",
         "$(rootpath //tools/pia-cert)",
         "$(rootpath //security/builders:test/test-builder.secret)",
-        "$(rootpath //tests/verify:arena.pia)",
-        "$(rootpath //tests/verify:generic_calls.pia)",
-        "$(rootpath :testdata/guarded_spec.pia)",
+        name,
+        "$(rootpath %s)" % src,
     ],
     data = [
         ":pia-solve",
-        ":testdata/guarded_spec.pia",
         "//security/builders:test/test-builder.pub",
         "//security/builders:test/test-builder.secret",
-        "//tests/verify:arena.pia",
-        "//tests/verify:generic_calls.pia",
         "//tools/pia-cert",
         "//tools/piac",
         "//tools/piac:piac_test_builders",
+        src,
     ],
-)
+) for name, src in [
+    ("compiled", "//tests/verify:arena.pia"),
+    ("generic", "//tests/verify:generic_calls.pia"),
+    ("guarded", ":testdata/guarded_spec.pia"),
+]]
