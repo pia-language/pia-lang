@@ -334,9 +334,10 @@ int main(int argc, char **argv) {
   for (const auto &[path, cert] : objects) {
     std::string name = nameOf(path, cert);
     if (requireReleased && (cert.prover.empty() || cert.prover == "dev"))
-      problems.push_back(pia::cat("'", path, "' was built by an unstamped piac (",
-                             (cert.prover.empty() ? "unknown" : cert.prover),
-                             "), and --require-released refuses those"));
+      problems.push_back(
+          pia::cat("'", path, "' was built by an unstamped piac (",
+                   (cert.prover.empty() ? "unknown" : cert.prover),
+                   "), and --require-released refuses those"));
     // Code optimised from a trusted fact is only as sound as the trusted
     // items under it, so the check says so, and can refuse it (ADR 0098,
     // section 5).
@@ -345,19 +346,19 @@ int main(int argc, char **argv) {
       if (requireProvedFacts)
         problems.push_back(
             pia::cat("'", path, "' was optimised from ", n,
-                (n == 1 ? " fact that rests" : " facts that rest"),
-                " on a trusted item (--optimise-from=trusted), and "
-                "--require-proved-facts refuses those"));
+                     (n == 1 ? " fact that rests" : " facts that rest"),
+                     " on a trusted item (--optimise-from=trusted), and "
+                     "--require-proved-facts refuses those"));
       else
         trusted.push_back(pia::cat("trusted facts ", name, " (", n,
-                              ", by --optimise-from=trusted)"));
+                                   ", by --optimise-from=trusted)"));
     }
     // An obligation accepted unproved is a trusted item, which a policy of
     // proofs only refuses (docs/abi.md, "Trusted items"; #1150).
     if (cert.allowedUnproved()) {
       size_t n = cert.unproved.size();
       std::string count = pia::cat(n, (n == 1 ? " obligation" : " obligations"),
-                              " accepted by --allow-unproved");
+                                   " accepted by --allow-unproved");
       std::string line;
       if (requireProved) {
         line = pia::cat("'", path, "' has ");
@@ -407,8 +408,9 @@ int main(int argc, char **argv) {
   std::string result;
   for (const std::string &t : trusted)
     result += pia::cat("pia-cert: ", t, "\n");
-  result += pia::cat("pia-cert: ", objects.size(),
-                (objects.size() == 1 ? " object links\n" : " objects link\n"));
+  result +=
+      pia::cat("pia-cert: ", objects.size(),
+               (objects.size() == 1 ? " object links\n" : " objects link\n"));
   std::cout << result;
   if (!stamp.empty()) {
     std::ofstream out(stamp);

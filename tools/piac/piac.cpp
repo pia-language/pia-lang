@@ -364,8 +364,9 @@ std::string leanFileText(const pia::syntax::LeanFile &lean,
       "-- statement by the SHA-256 of its text and the definitions it uses.\n");
   for (const pia::syntax::LeanStatement &s : lean.statements)
     out += pia::cat("-- pia-lean-statement ", s.lemma, " ", s.theorem, " ",
-               statementHash(s.closure), "\n");
-  return pia::cat(out, "set_option linter.unusedVariables false\n\n", lean.text);
+                    statementHash(s.closure), "\n");
+  return pia::cat(out, "set_option linter.unusedVariables false\n\n",
+                  lean.text);
 }
 
 // A receipt, which the pia_lean_proof rule writes once Lean has checked a
@@ -458,7 +459,7 @@ checkLean(const pia::syntax::LeanFile &lean,
     if (best->theorem != s.theorem) {
       p.why = "receipt for another theorem";
       p.hint = pia::cat("the receipt is for the Lean theorem '", best->theorem,
-                   "', and the lemma names '", s.theorem, "'");
+                        "', and the lemma names '", s.theorem, "'");
     } else if (best->statement != hash) {
       p.why = "stale receipt";
       p.hint = "the statement or a definition it uses changed since the "
@@ -477,7 +478,7 @@ checkLean(const pia::syntax::LeanFile &lean,
         if (!trustsCompiler(x)) {
           p.why = pia::cat("axiom ", x);
           p.hint = pia::cat("the Lean proof depends on the axiom '", x,
-                       "', so it proves nothing");
+                            "', so it proves nothing");
           break;
         }
         p.trustsCompiler = true;
@@ -2531,7 +2532,7 @@ int main(int argc, char **argv) {
       for (pia::syntax::Lint l :
            pia::migrate::find(*tree, source, "", /*builds=*/true)) {
         l.message += pia::cat(" (deprecated by migration rule ", l.name,
-                         "; `piac migrate` rewrites it)");
+                              "; `piac migrate` rewrites it)");
         l.name = "deprecated";
         pia::syntax::printLint(std::cerr, l, file, source);
       }
@@ -2868,9 +2869,10 @@ int main(int argc, char **argv) {
           o.status = pia::verify::Status::Failed;
           o.where = l.where;
           o.function = l.function;
-          o.claim = pia::cat("the lowering of '", l.function,
-                        "' meets its contract: it is proved, since only a file "
-                        "marked '@trusted' may have a trusted lowering");
+          o.claim =
+              pia::cat("the lowering of '", l.function,
+                       "' meets its contract: it is proved, since only a file "
+                       "marked '@trusted' may have a trusted lowering");
           o.method = why;
           o.hint = pia::cat(hint, " (ADR 0065)");
           outcomes.push_back(std::move(o));
@@ -2936,7 +2938,7 @@ int main(int argc, char **argv) {
             continue;
           out.where = g->second->where;
           out.claim = pia::cat("the lowering of '", g->second->function,
-                          "' meets its contract: ", out.claim);
+                               "' meets its contract: ", out.claim);
           stated.insert(g->second->function);
           outcomes.push_back(std::move(out));
         }
@@ -2946,7 +2948,8 @@ int main(int argc, char **argv) {
               !std::count_if(
                   rs.trusted.begin(), rs.trusted.end(),
                   [&](const auto &t) { return t.first == l.function; })) {
-            untrusted(l, pia::cat("'", l.function, "' has no 'ensures' to meet"),
+            untrusted(l,
+                      pia::cat("'", l.function, "' has no 'ensures' to meet"),
                       "give it an 'ensures', or mark the file '@trusted' to "
                       "keep the lowering as a trusted item");
           }
