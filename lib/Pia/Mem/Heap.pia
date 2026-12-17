@@ -907,10 +907,13 @@ let spec closing (t : type) (r : region) (m : typed t r) : usize @opaque
 (* n * size_of t bytes from the byte heap, cast to n elements of t. A cast
    whose bytes are not aligned for t gives no elements; heap blocks are
    aligned to their unit, at least 8 bytes, so that does not happen, but
-   if it did the bytes go back and the take fails. *)
+   if it did the bytes go back and the take fails. An element over 64 KiB
+   is more than a heap block is for, and the take fails too. The body is
+   proved once, over any size of t (#1513), so importers do not prove it
+   again at their element types. *)
 let take (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : result (Pia.Mem.Pool.lease t r) Pia.Mem.Alloc.oom
   with ready, closing
-= if n > 1099511627776 then Err Pia.Mem.Alloc.OutOfMemory
+= if n > 1099511627776 || size_of t > 65536 then Err Pia.Mem.Alloc.OutOfMemory
   else
     (let k : int{0..1099511627776} = n in
      let z : usize = k * size_of t in
@@ -942,7 +945,7 @@ let give (t : type) (r : region) (@keeps m : inout mutable typed t r) (b : moved
    its number; of records, an address and length per field. *)
 let take_leases (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : result (Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) Pia.Mem.Alloc.oom
   with ready, closing
-= if n > 268435456 then Err Pia.Mem.Alloc.OutOfMemory
+= if n > 268435456 || size_of (Pia.Mem.Pool.lease t r) > 65536 then Err Pia.Mem.Alloc.OutOfMemory
   else
     (let k : int{0..268435456} = n in
      let z : usize = k * size_of (Pia.Mem.Pool.lease t r) in
@@ -1059,7 +1062,7 @@ let take (t : type) (g : inout mutable global t) (n : usize) : result (Pia.Mem.P
   match d with
   | Made hm ->
     let h : mutable = hm in
-    if n > 1099511627776 then (typed.default t <- Made h; Err Pia.Mem.Alloc.OutOfMemory)
+    if n > 1099511627776 || size_of t > 65536 then (typed.default t <- Made h; Err Pia.Mem.Alloc.OutOfMemory)
     else
       (let k : int{0..1099511627776} = n in
        let z : usize = k * size_of t in

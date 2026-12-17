@@ -86,5 +86,5 @@ let life (r : region) (a : moved Pia.Mem.Heap.typed u64 r) : result u64 Pia.Mem.
           Ok (x + y)
 
 (* CHECK-NOT: failed
-// CHECK: 219 proved, 0 failed, 0 skipped
+// CHECK: 177 proved, 0 failed, 0 skipped
 *)
