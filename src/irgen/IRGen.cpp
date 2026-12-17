@@ -14327,8 +14327,13 @@ class Gen {
     check.result = Type();
     std::map<std::string, std::optional<std::string>> savedMet = met_;
     size_t pending = pendingInstances_.size();
-    std::set<std::string> before;
-    for (auto &[k, v] : sigs_) before.insert(k);
+    // The signatures that were here before the check, in sigs_'s order, so
+    // telling them apart below is one merge walk rather than a tree of every
+    // name built for every generic checked.
+    std::vector<std::string> before;
+    before.reserve(sigs_.size());
+    for (auto &[k, v] : sigs_)
+      before.push_back(k);
     checking_ = true;
     opaqueStandIn_ = false;
     perInstance_.clear();
@@ -14360,8 +14365,12 @@ class Gen {
     // Nothing else the check made survives it.
     if (!kept.count(key))
       if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(key)) f.erase();
+    auto was = before.begin();
     for (auto it = sigs_.begin(); it != sigs_.end();) {
-      if (before.count(it->first) || kept.count(it->first)) {
+      while (was != before.end() && *was < it->first)
+        ++was;
+      bool existed = was != before.end() && *was == it->first;
+      if (existed || kept.count(it->first)) {
         ++it;
         continue;
       }
@@ -14428,6 +14437,13 @@ class Gen {
     // other stand-ins, a map's values, stay copies.
     llvm::DenseSet<Type> tested;
     llvm::DenseSet<mlir::Operation *> seen;
+    // The module's functions by name, once: lookupSymbol scans the module,
+    // and the walk below meets every call of every spec function reached,
+    // for every generic kept, which made it most of generating a large
+    // module such as BtreeMap.
+    llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> functions;
+    for (auto g : module_.getOps<mlir::func::FuncOp>())
+      functions.try_emplace(g.getSymNameAttr(), g);
     std::function<void(mlir::func::FuncOp)> collect =
         [&](mlir::func::FuncOp g) {
           if (!g || !seen.insert(g).second)
@@ -14442,8 +14458,8 @@ class Gen {
               return;
             }
             if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
-              if (auto callee = module_.lookupSymbol<mlir::func::FuncOp>(
-                      call.getCallee()))
+              if (auto callee =
+                      functions.lookup(call.getCalleeAttr().getAttr()))
                 if (callee->hasAttr("pia.spec"))
                   collect(callee);
           });
