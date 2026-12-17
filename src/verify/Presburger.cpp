@@ -243,9 +243,25 @@ public:
   // The first of the values computed the same way: the encoder builds a
   // term again in each assertion that uses it, such as `select a i`, and
   // they must be one variable for the facts about them to meet.
+  // A declared constant the query defines as an application of an
+  // uninterpreted function, `(= c (f a b))`, as the verifier names a spec
+  // call's result: read as the application, so two constants defined by
+  // the same function of the same arguments are one variable. Without
+  // that, `scan (full tags n) w` at a call and in a bound are two unknowns
+  // that FPL cannot relate (congruence).
+  void defineAs(Value c, Value app) { definedAs_.try_emplace(c, app); }
+
   Value canon(Value v) {
     if (auto it = canon_.find(v); it != canon_.end())
       return it->second;
+    if (auto d = definedAs_.find(v);
+        d != definedAs_.end() && !unfolding_.count(v)) {
+      unfolding_.insert(v);
+      Value rep = canon(d->second);
+      unfolding_.erase(v);
+      canon_[v] = rep;
+      return rep;
+    }
     Deeper guard(depth_);
     Operation *op = v.getDefiningOp();
     Value rep = v;
@@ -753,6 +769,8 @@ private:
   const Limits &limits_;
   std::vector<Atom> bounds_;
   llvm::DenseMap<Value, Value> canon_;
+  llvm::DenseMap<Value, Value> definedAs_;
+  llvm::DenseSet<Value> unfolding_;
   std::map<std::vector<const void *>, Value> shapes_;
   std::map<std::pair<void *, bool>, Dnf> formulas_;
   llvm::DenseMap<Value, Lin> terms_;
@@ -808,6 +826,23 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
   for (Operation &op : block)
     if (auto a = mlir::dyn_cast<smt::AssertOp>(op))
       asserts.push_back(a);
+  // Constants defined as applications, before any term is read.
+  for (smt::AssertOp a : asserts) {
+    if (a == goal)
+      continue;
+    auto eq = a.getInput().getDefiningOp<smt::EqOp>();
+    if (!eq || eq.getInputs().size() != 2)
+      continue;
+    for (unsigned i = 0; i < 2; ++i) {
+      Value c = eq.getInputs()[i], t = eq.getInputs()[1 - i];
+      if (c.getDefiningOp<smt::DeclareFunOp>() &&
+          t.getDefiningOp<smt::ApplyFuncOp>() &&
+          mlir::isa<smt::BitVectorType, smt::IntType>(c.getType())) {
+        tr.defineAs(c, t);
+        break;
+      }
+    }
+  }
   // Ranges first, from the top-level facts between symbols, so a sum that
   // cannot wrap gets no wrap-around variable.
   for (smt::AssertOp a : asserts) {
@@ -872,6 +907,32 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
   if (cone.empty() && !facts[goalAt].empty()) {
     res.why = "the goal has no affine variable";
     return nullptr;
+  }
+  // Past the limit, the cone keeps the facts nearest the goal, layer by
+  // layer, while their variables fit: fewer facts only weaken the query,
+  // so an empty set still proves the goal. A cost goal needs little more
+  // than its own sums, whose callee costs are named (ADR 0128), while the
+  // path conditions around them reach the whole body.
+  if (cone.size() > limits.variables) {
+    std::set<unsigned> kept = varsOfFact[goalAt];
+    unsigned depth = 0;
+    for (unsigned d = 1;; ++d) {
+      std::set<unsigned> next = kept;
+      bool any = false;
+      for (size_t i = 0; i < facts.size(); ++i)
+        if (dist[i] == d) {
+          any = true;
+          next.insert(varsOfFact[i].begin(), varsOfFact[i].end());
+        }
+      if (!any || next.size() > limits.variables)
+        break;
+      kept = std::move(next);
+      depth = d;
+    }
+    for (size_t i = 0; i < facts.size(); ++i)
+      if (dist[i] != kOut && dist[i] > depth)
+        dist[i] = kOut;
+    cone = std::move(kept);
   }
   res.variables = cone.size();
   if (cone.size() > limits.variables) {

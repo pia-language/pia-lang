@@ -95,6 +95,12 @@ interface Walks = sig
     ensures s < len keys ==> llive.[s / 8] && s % 8 < cnt.[s / 8] && less x keys.[s]
     ensures s < len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less x keys.[t] ==> less keys.[t] keys.[s] = false)
     ensures s = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less x keys.[t] = false)
+  (** The slot is_next names is live: the quantifier-free half of is_next_at, for callers that only read it. *)
+  let lemma next_live : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (s : usize) -> unit
+    requires len keys = 8 * len cnt && len llive = len cnt
+    requires is_next keys cnt llive x s
+    ensures s <= len keys
+    ensures s < len keys ==> llive.[s / 8] && s % 8 < cnt.[s / 8] && less x keys.[s]
   (** What is_prev says. *)
   let lemma is_prev_at : (k : type where Pia.Core.Order.Ord k) -> (keys : [k]) -> (cnt : [usize]) -> (llive : [bool]) -> (x : k) -> (s : usize) -> unit
     requires len keys = 8 * len cnt && len llive = len cnt
@@ -608,6 +614,15 @@ let lemma is_next_at (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [
   ensures s < len keys ==> llive.[s / 8] && s % 8 < cnt.[s / 8] && less x keys.[s]
   ensures s < len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] && less x keys.[t] ==> less keys.[t] keys.[s] = false)
   ensures s = len keys ==> (forall (t in 0 .. len keys). llive.[t / 8] && t % 8 < cnt.[t / 8] ==> less x keys.[t] = false)
+  with is_next
+= ()
+
+(* The slot is_next names is live: the quantifier-free half of is_next_at, for callers that only read it. *)
+let lemma next_live (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [usize]) (llive : [bool]) (x : k) (s : usize) : unit
+  requires len keys = 8 * len cnt && len llive = len cnt
+  requires is_next keys cnt llive x s
+  ensures s <= len keys
+  ensures s < len keys ==> llive.[s / 8] && s % 8 < cnt.[s / 8] && less x keys.[s]
   with is_next
 = ()
 
