@@ -516,7 +516,7 @@ bool specCall(mlir::func::CallOp call, mlir::func::FuncOp caller,
 // function of scalars (no loop, call, buffer or abort). In a contract such
 // a call is specification like any other op, so a guarded `less xs.[i] v`
 // reads xs.[i] only where the guard holds.
-static bool pureCallUncached(Operation *op, const FunctionIndex *index) {
+bool pureCallUncached(Operation *op, const FunctionIndex *index) {
   auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
   if (!call) return false;
   auto f = FunctionIndex::callee(index, call);
@@ -542,8 +542,8 @@ static bool pureCallUncached(Operation *op, const FunctionIndex *index) {
 
 // specOps asks once per call per round, and a symbol lookup scans the
 // module, so the answer is kept per call.
-static bool pureCall(Operation *op, llvm::DenseMap<Operation *, bool> &memo,
-                     const FunctionIndex *index) {
+bool pureCall(Operation *op, llvm::DenseMap<Operation *, bool> &memo,
+              const FunctionIndex *index) {
   auto it = memo.find(op);
   if (it != memo.end()) return it->second;
   bool r = pureCallUncached(op, index);
@@ -953,6 +953,7 @@ public:
     for (auto f : module_.getOps<mlir::func::FuncOp>())
       if (f->hasAttr(PiaDialect::getAxiomAttrName())) axioms.push_back(f);
     std::vector<const AxiomTriggers *> triggers;
+    triggers.reserve(axioms.size());
     for (auto f : axioms)
       triggers.push_back(&scan_.triggersOf(module_, f));
     std::vector<bool> sent(axioms.size(), false);
