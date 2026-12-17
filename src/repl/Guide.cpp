@@ -1,4 +1,5 @@
 #include "repl/Guide.h"
+#include "syntax/Cat.h"
 
 #include <algorithm>
 #include <iterator>
@@ -86,8 +87,8 @@ std::string guideTopicList() {
   std::string out;
   for (const GuideTopic &t : guideTopics()) {
     std::string name = t.name;
-    out += "  " + name + std::string(width + 2 - name.size(), ' ') + t.summary +
-           "\n";
+    out += cat("  ", name, std::string(width + 2 - name.size(), ' '), t.summary,
+               "\n");
   }
   return out;
 }
@@ -107,7 +108,7 @@ std::string guideHints(std::string_view failure) {
     // One hint per topic: two overflows in a cell need one reminder.
     if (!topics.insert(h.topic).second)
       continue;
-    out += std::string("hint: ") + h.text + " (:help " + h.topic + ")\n";
+    out += cat(std::string("hint: "), h.text, " (:help ", h.topic, ")\n");
   }
   return out;
 }

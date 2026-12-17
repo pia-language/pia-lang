@@ -3,6 +3,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "syntax/Cat.h"
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -161,10 +162,10 @@ std::optional<std::string> LineEditor::readRaw(const std::string &prompt) {
     for (char &c : shown)
       if (c == '\n')
         c = ' ';
-    std::string out = "\r" + prompt + shown + "\x1b[K";
+    std::string out = cat("\r", prompt, shown, "\x1b[K");
     size_t back = buf.size() - pos;
     if (back)
-      out += "\x1b[" + std::to_string(back) + "D";
+      out += cat("\x1b[", back, "D");
     write(out);
   };
   auto setLine = [&](const std::string &s) {

@@ -2,6 +2,7 @@
 
 #include "repl/Guide.h"
 
+#include "syntax/Cat.h"
 #include <chrono>
 #include <cstring>
 #include <string>
@@ -157,10 +158,10 @@ lsp::Json McpServer::jobResult(const Kernel::Status &s, bool json) {
     // environment that has grown costly before it becomes a timeout.
     text += renderStats(s.result->stats);
   } else if (s.state == Kernel::State::Unknown) {
-    text = "there is no job " + std::to_string(s.job) + "\n";
+    text = cat("there is no job ", s.job, "\n");
   } else {
-    text = "job " + std::to_string(s.job) + " is " + stateName(s.state) +
-           "; call poll with this job number\n";
+    text = cat("job ", s.job, " is ", stateName(s.state),
+               "; call poll with this job number\n");
   }
   lsp::Json result;
   result["content"] = textContent(text);
@@ -188,7 +189,7 @@ lsp::Json McpServer::callTool(const std::string &name, const lsp::Json &args) {
         wantsJson(args));
   }
   lsp::Json r;
-  r["content"] = textContent("unknown tool " + name + "\n");
+  r["content"] = textContent(cat("unknown tool ", name, "\n"));
   r["isError"] = true;
   return r;
 }
@@ -234,7 +235,7 @@ lsp::Json McpServer::handle(const lsp::Json &message) {
             ? findGuideTopic(std::string_view(u).substr(strlen(kGuideScheme)))
             : nullptr;
     if (!topic)
-      return errorReply(id, -32002, "resource not found: " + u);
+      return errorReply(id, -32002, cat("resource not found: ", u));
     lsp::Json c;
     c["uri"] = u;
     c["mimeType"] = "text/markdown";
@@ -249,7 +250,7 @@ lsp::Json McpServer::handle(const lsp::Json &message) {
       return errorReply(id, -32602, "tools/call needs a tool name");
     return reply(id, callTool(params["name"].asString(), params["arguments"]));
   }
-  return errorReply(id, -32601, "method not found: " + method);
+  return errorReply(id, -32601, cat("method not found: ", method));
 }
 
 void McpServer::serve(std::istream &in, std::ostream &out) {

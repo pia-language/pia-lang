@@ -6,6 +6,7 @@
 #include <map>
 
 #include "migrate/Migrate.h"
+#include "syntax/Cat.h"
 #include "syntax/Comments.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Lexer.h"
@@ -182,7 +183,7 @@ std::string capLines(std::string_view s, int maxLines) {
   int lines = 0;
   for (size_t i = 0; i < s.size(); ++i) {
     if (s[i] == '\n' && ++lines == maxLines)
-      return std::string(rtrim(s.substr(0, i))) + "\n  ...";
+      return cat(std::string(rtrim(s.substr(0, i))), "\n  ...");
   }
   return std::string(s);
 }
@@ -230,7 +231,7 @@ std::string letHeader(std::string_view text, const Node &let) {
   uint32_t begin = let.loc.offset;
   uint32_t end = body ? startOf(*body) : begin;
   if (end <= begin || end > text.size())
-    return "let " + let.text;
+    return cat("let ", let.text);
   std::string_view s = rtrim(text.substr(begin, end - begin));
   if (!s.empty() && s.back() == '=')
     s = rtrim(s.substr(0, s.size() - 1));
@@ -259,7 +260,7 @@ std::string paramText(std::string_view text, const Node &p) {
 }
 
 std::string fence(std::string_view code) {
-  return "```pia\n" + std::string(code) + "\n```";
+  return cat("```pia\n", std::string(code), "\n```");
 }
 
 // ------------------------------------------------------------ resolution
@@ -305,7 +306,7 @@ std::map<const Node *, std::string> inheritedText(std::string_view text,
         clauses.push_back(c.get());
     if (clauses.empty())
       continue;
-    std::string s = "  (* from interface " + h.iface->text + " *)";
+    std::string s = cat("  (* from interface ", h.iface->text, " *)");
     for (const Node *c : clauses) {
       // A clause runs to the end of its line, or to the next clause on it.
       uint32_t begin = c->loc.offset;
@@ -315,8 +316,8 @@ std::map<const Node *, std::string> inheritedText(std::string_view text,
       for (const Node *d : clauses)
         if (d->loc.offset > begin && d->loc.offset < end)
           end = d->loc.offset;
-      s += "\n  " +
-           renamedText(rtrim(text.substr(begin, end - begin)), h.rename);
+      s += cat("\n  ",
+               renamedText(rtrim(text.substr(begin, end - begin)), h.rename));
     }
     out[program.kids[h.item].get()] = s;
   }
@@ -399,14 +400,14 @@ private:
         end = static_cast<uint32_t>(next);
       b.snippet = fence(capLines(rtrim(text_.substr(begin, end - begin)), 15));
     } else if (auto it = inherited_.find(&let); it != inherited_.end()) {
-      b.snippet = fence(letHeader(text_, let) + "\n" + it->second);
+      b.snippet = fence(cat(letHeader(text_, let), "\n", it->second));
     } else {
       b.snippet = fence(letHeader(text_, let));
     }
     // Its doc comment, or the literate prose before it (ADR 0029).
     std::string doc = syntax::docText(let);
     if (!doc.empty())
-      b.snippet += "\n" + doc;
+      b.snippet += cat("\n", doc);
     return b;
   }
 
@@ -416,7 +417,7 @@ private:
     b.role = "parameter";
     b.nameRange = {p.loc.offset,
                    p.loc.offset + static_cast<uint32_t>(p.text.size())};
-    b.snippet = fence("(parameter) " + paramText(text_, p));
+    b.snippet = fence(cat("(parameter) ", paramText(text_, p)));
     return b;
   }
 
@@ -429,8 +430,8 @@ private:
     r.nameRange = {ret.loc.offset, ret.loc.offset};
     uint32_t end = std::max(contracts.loc.offset, ret.loc.offset);
     r.snippet = fence(
-        "(result) result " +
-        std::string(rtrim(text_.substr(ret.loc.offset, end - ret.loc.offset))));
+        cat("(result) result ", std::string(rtrim(text_.substr(
+                                    ret.loc.offset, end - ret.loc.offset)))));
     return r;
   }
 
@@ -440,7 +441,7 @@ private:
     b.role = role;
     b.nameRange = {n.loc.offset,
                    n.loc.offset + static_cast<uint32_t>(n.text.size())};
-    b.snippet = fence("(" + role + ") " + n.text);
+    b.snippet = fence(cat("(", role, ") ", n.text));
     return b;
   }
 
@@ -789,7 +790,7 @@ Analysis::Analysis(std::string text, bool literate)
   // as piac reports it (ADR 0073, section 5).
   if (!diags_.hasErrors())
     for (syntax::Lint l : migrate::find(*tree_, text_, "", /*builds=*/true)) {
-      l.message += " (deprecated by migration rule " + l.name + ")";
+      l.message += cat(" (deprecated by migration rule ", l.name, ")");
       l.name = "deprecated";
       lints_.push_back(std::move(l));
     }
