@@ -73,6 +73,7 @@ $ piac --emit=interface -o . lib/Pia/Core/Option.pia
 $ piac --emit=interface -o . lib/Pia/Mem/Alloc.pia
 $ piac --emit=interface -o . lib/Pia/Mem/Release.pia
 $ piac --emit=interface -o . lib/Pia/Mem/Map.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Theory/Assoc.pia
 $ piac --emit=interface -o . lib/Pia/Mem/Blocks.pia
 $ piac --emit=interface -o . lib/Pia/Mem/Pool.pia
 $ piac --emit=interface -o . lib/Pia/Mem/Slab.pia

@@ -11,6 +11,7 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Assoc.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
