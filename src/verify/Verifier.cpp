@@ -8682,20 +8682,6 @@ public:
 constexpr unsigned kBaseWidth = 68;
 constexpr unsigned kWideWidth = 132;
 
-// The signed bits an exact product of values of these types can need.
-unsigned productBits(Type lhs, Type rhs) {
-  auto a = mlir::dyn_cast<IntType>(lhs), c = mlir::dyn_cast<IntType>(rhs);
-  if (!a || !c) return kWideWidth;  // index operands: up to 2^64 - 1
-  constexpr unsigned w = 2 * kBoundWidth + 2;
-  APInt corners[2][2] = {{a.getLo().sextOrTrunc(w), a.getHi().sextOrTrunc(w)},
-                         {c.getLo().sextOrTrunc(w), c.getHi().sextOrTrunc(w)}};
-  unsigned bits = 0;
-  for (const APInt &x : corners[0])
-    for (const APInt &y : corners[1])
-      bits = std::max(bits, (x * y).getSignificantBits());
-  return bits;
-}
-
 // The type whose bounds hold v's values: the source of a widening
 // conversion, else v's own.
 IntType sourceType(Value v) {
@@ -8704,6 +8690,34 @@ IntType sourceType(Value v) {
       if (auto from = mlir::dyn_cast<IntType>(c.getInput().getType()))
         return from;
   return mlir::dyn_cast<IntType>(v.getType());
+}
+
+// The least and greatest values v can take, at the bounds' width: a
+// constant's own value, else the bounds of its type, or of the narrower
+// source a widening conversion made it from. Null when v is no integer.
+std::optional<std::pair<APInt, APInt>> valueBounds(Value v) {
+  constexpr unsigned w = 2 * kBoundWidth + 2;
+  if (auto c = v.getDefiningOp<ConstantOp>()) {
+    APInt x = c.getValue().sextOrTrunc(w);
+    return std::make_pair(x, x);
+  }
+  if (auto t = sourceType(v))
+    return std::make_pair(t.getLo().sextOrTrunc(w), t.getHi().sextOrTrunc(w));
+  return std::nullopt;
+}
+
+// The signed bits an exact product of these values can need. A literal
+// factor counts by its value, not its type: `2 * n` of a usize needs 66
+// bits, not 130 (#1507).
+unsigned productBits(Value lhs, Value rhs) {
+  auto a = valueBounds(lhs), c = valueBounds(rhs);
+  if (!a || !c)
+    return kWideWidth; // index operands: up to 2^64 - 1
+  unsigned bits = 0;
+  for (const APInt &x : {a->first, a->second})
+    for (const APInt &y : {c->first, c->second})
+      bits = std::max(bits, (x * y).getSignificantBits());
+  return bits;
 }
 
 // `symbols`, when given, indexes the module's functions; verifyModule
@@ -8729,8 +8743,7 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
     if (!seen.insert(f.getOperation()).second) continue;
     f.walk([&](Operation *op) {
       if (auto m = mlir::dyn_cast<MulOp>(op))
-        need = std::max(need, productBits(m.getLhs().getType(),
-                                          m.getRhs().getType()));
+        need = std::max(need, productBits(m.getLhs(), m.getRhs()));
       // `a << b` is a product with 2^b, b below a's storage width. The
       // operands are often widened to the result's type first, as in
       // `1usize << s` or a `k : int{0..2^24}` shifted where a usize is

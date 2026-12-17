@@ -122,6 +122,7 @@ filegroup(
         "//lib/Pia/Text/Json:spec",
         "//lib/Pia/Text/Json:write",
         "//lib/Pia/Text:string",
+        "//lib/Pia/Text:rope",
         "//lib/Pia/Mem:keyed",
         "//lib/Pia/Mem:hash_keyed",
         "//lib/Pia:exec",
@@ -152,6 +153,7 @@ lit_tests(
     srcs = glob(["*.pia"]),
     data = [
         "Inputs/hof_overloads.pia",
+        "Inputs/qualified_concept_args.pia",
         "Inputs/ratio_errors.pia",
         "Inputs/view_box_run.pia",
         "Inputs/view_box_spill_run.pia",
@@ -296,6 +298,7 @@ lit_tests(
         "//lib/Pia/Text/Json:Read.pia",
         "//lib/Pia/Text/Json:Spec.pia",
         "//lib/Pia/Text/Json:Write.pia",
+        "//lib/Pia/Text:Rope.pia",
         "//lib/Pia/Text:String.pia",
         "//lib/Pia/Mem:Keyed.pia",
         "//lib/Pia/Mem:HashKeyed.pia",

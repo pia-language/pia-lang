@@ -7,7 +7,10 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 package(default_visibility = ["//visibility:public"])
 
 # Its tests read the source, to prove it and to write its interfaces.
-exports_files(["String.pia"])
+exports_files([
+    "Rope.pia",
+    "String.pia",
+])
 
 # Pia.Text.string, 32 bytes, inline up to 30 or a lease on a buffer, with
 # Release, Eq, Hash, and Keyed and Make by a borrowed [u8]:
@@ -24,5 +27,29 @@ pia_library(
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:capacity",
         "//lib/Pia/Mem:pool",
+    ],
+)
+
+# Pia.Text.Rope: text in same-size leaves that never move, an OwnedVec of
+# strings on one byte heap (ADR 0133): tests/std/text_rope.pia checks its
+# goals and appends, reads, truncates and frees one through the interface.
+pia_library(
+    name = "rope",
+    src = "Rope.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":string",
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:capacity",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:owned_vec",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
     ],
 )

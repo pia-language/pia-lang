@@ -28,6 +28,7 @@ let theory Target = sig
   let spec l1d_bytes : usize    \ one core's level 1 data cache, on the target's smallest part
   let spec l2_bytes : usize     \ the level 2 cache one core sees, on the target's smallest part
   let spec heap_bytes : usize   \ the address space one default heap may reserve (piac --heap-bytes)
+  let spec rope_shift : usize   \ a Pia.Text.Rope leaf holds 2^rope_shift bytes
 
   let spec is_pow2 (n : usize) : bool = popcount n = 1
 
@@ -61,6 +62,10 @@ let theory Target = sig
      then proved to meet this axiom in that build. *)
   let axiom heap_range ensures
     heap_bytes >= 268435456 && heap_bytes <= 549755813888
+  (* A rope's leaves are all one power-of-two size (ADR 0133), at least
+     4 KiB and at most 1 GiB. Each model gives its base page; the pattern
+     suite measures it with huge pages on and off. *)
+  let axiom rope_range ensures rope_shift >= 12 && rope_shift <= 30
   (* rmw_flags has no axiom: the targets differ, and no proof may depend
      on it. Codegen reads it to lower an atomic add's overflow check
      (ADR 0052, section 2). store_releases and load_acquires differ too:
@@ -91,6 +96,7 @@ let model arm64_macos : Target = struct
   let spec l1d_bytes : usize = 131072
   let spec l2_bytes : usize = 12582912
   let spec heap_bytes : usize = 34359738368
+  let spec rope_shift : usize = 14
 end
 
 (* x86_64 Linux at x86-64-v3: 4 KiB pages, 64-byte lines, 256-bit AVX2,
@@ -112,4 +118,5 @@ let model x86_64_linux : Target = struct
   let spec l1d_bytes : usize = 32768
   let spec l2_bytes : usize = 262144
   let spec heap_bytes : usize = 34359738368
+  let spec rope_shift : usize = 12
 end
