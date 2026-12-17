@@ -1,4 +1,5 @@
 #include "sign/Sign.h"
+#include "syntax/Cat.h"
 
 #include <cstring>
 #include <unistd.h>
@@ -211,8 +212,8 @@ bool verify(const PublicKey &key, std::string_view kind,
 }
 
 std::string SecretKey::write() const {
-  return "pia-secret-key 1\nalgorithm " + std::string(kAlgorithm) + "\nseed " +
-         toHex(seed.data(), seed.size()) + "\nid " + pub.id() + "\n";
+  return cat("pia-secret-key 1\nalgorithm ", std::string(kAlgorithm), "\nseed ",
+             toHex(seed.data(), seed.size()), "\nid ", pub.id(), "\n");
 }
 
 std::optional<SecretKey> SecretKey::read(std::string_view text) {
@@ -233,11 +234,11 @@ std::optional<SecretKey> SecretKey::read(std::string_view text) {
 }
 
 std::string writePublicKey(const PublicKey &key, std::string_view name) {
-  std::string out = "pia-public-key 1\nalgorithm " + std::string(kAlgorithm) +
-                    "\nkey " + toHex(key.bytes.data(), key.bytes.size()) +
-                    "\nid " + key.id() + "\n";
+  std::string out =
+      cat("pia-public-key 1\nalgorithm ", std::string(kAlgorithm), "\nkey ",
+          toHex(key.bytes.data(), key.bytes.size()), "\nid ", key.id(), "\n");
   if (!name.empty())
-    out += "name " + std::string(name) + "\n";
+    out += cat("name ", std::string(name), "\n");
   return out;
 }
 

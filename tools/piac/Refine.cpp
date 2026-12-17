@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 
+#include "syntax/Cat.h"
 #include "syntax/Diagnostics.h"
 #include "syntax/Lexer.h"
 #include "llvm/ADT/StringRef.h"
@@ -223,19 +224,19 @@ refinementSource(const std::vector<codegen::Lowering> &lowerings,
     for (const Param &p : r.params) {
       byName[p.name] = &p;
       if (p.generic)
-        generics += " (" + p.name + " : " + p.type + ")";
+        generics += cat(" (", p.name, " : ", p.type, ")");
     }
     std::string text;
     auto substitute = [&](std::string s) {
       s = replaceAll(s, "${f}", name);
       s = replaceAll(s, "${generics}", generics);
       for (const Param &p : r.params)
-        s = replaceAll(s, "${" + p.name + "}",
-                       "(" + p.name + " : " + p.type + ")");
+        s = replaceAll(s, cat("${", p.name, "}"),
+                       cat("(", p.name, " : ", p.type, ")"));
       return s;
     };
     for (const std::string &s : m.specs)
-      text += substitute(s) + "\n";
+      text += cat(substitute(s), "\n");
     std::string calls;
     bool ok = true;
     std::vector<std::string> lemmas;
@@ -248,7 +249,7 @@ refinementSource(const std::vector<codegen::Lowering> &lowerings,
     };
     for (size_t k = 0; k < m.ops.size(); ++k) {
       const codegen::OpMeaning &op = m.ops[k];
-      std::string fn = name + "'op" + std::to_string(k);
+      std::string fn = cat(name, "'op", k);
       std::string ensures = op.ensures;
       // A reduction's fold is the user's own spec when they have one of
       // the same parameters that the contract calls: a lemma, proved by
@@ -301,23 +302,24 @@ refinementSource(const std::vector<codegen::Lowering> &lowerings,
           }
         }
         if (!spec.empty()) {
-          std::string lemma = name + "'same" + std::to_string(k);
+          std::string lemma = cat(name, "'same", k);
           std::string decls = generics, args, step;
           for (const auto &[pn, pt] : op.foldParams) {
             std::string t = pt;
             if (t.compare(0, 2, "${") == 0)
               t = byName[t.substr(2, t.size() - 3)]->type;
-            decls += " (" + pn + " : " + t + ")";
-            args += " " + pn;
-            step += " " + (pn == op.foldMeasure ? "(" + pn + " - 1)" : pn);
+            decls += cat(" (", pn, " : ", t, ")");
+            args += cat(" ", pn);
+            step +=
+                cat(" ", (pn == op.foldMeasure ? cat("(", pn, " - 1)") : pn));
           }
           text += substitute(
-              "(* The fold of '" + op.op + "' is '" + spec +
-              "'. *)\nlet lemma " + lemma + decls + " : unit\n  requires " +
-              op.foldRequires + "\n  ensures " + op.fold + args + " = " + spec +
-              args + "\n  decreases " + op.foldMeasure + "\n  with " + op.fold +
-              ", " + spec + "\n= if " + op.foldMeasure + " > 0 then " + lemma +
-              step + "\n");
+              cat("(* The fold of '", op.op, "' is '", spec,
+                  "'. *)\nlet lemma ", lemma, decls, " : unit\n  requires ",
+                  op.foldRequires, "\n  ensures ", op.fold, args, " = ", spec,
+                  args, "\n  decreases ", op.foldMeasure, "\n  with ", op.fold,
+                  ", ", spec, "\n= if ", op.foldMeasure, " > 0 then ", lemma,
+                  step, "\n"));
           lemmas.push_back(lemma);
           // Both sides opaque, revealed only in the lemma: the goal then
           // composes the ops' meanings as atoms, where unfolding the
@@ -325,7 +327,7 @@ refinementSource(const std::vector<codegen::Lowering> &lowerings,
           hidden.push_back(op.fold);
           if (specAttrAt)
             out.inserts.emplace_back(*specAttrAt, "@opaque ");
-          ensures = replaceAll(ensures, op.fold + " ", spec + " ");
+          ensures = replaceAll(ensures, cat(op.fold, " "), cat(spec, " "));
         }
       }
       std::string decls = generics, args;
@@ -334,19 +336,19 @@ refinementSource(const std::vector<codegen::Lowering> &lowerings,
           ok = false;
           break;
         }
-        decls += " (" + p + " : " + byName[p]->type + ")";
-        args += " " + p;
+        decls += cat(" (", p, " : ", byName[p]->type, ")");
+        args += cat(" ", p);
       }
       if (!ok || !byName.count(op.writes)) {
         ok = false;
         break;
       }
-      decls += " (" + op.writes + " : inout mutable " +
-               byName[op.writes]->type + ")";
-      args += " " + op.writes;
-      text += "(* What '" + op.op + "' in the lowering of '" + name +
-              "' does. *)\nlet " + fn + decls + " : unit\n  ensures " +
-              substitute(ensures) + "\n= ()\n";
+      decls += cat(" (", op.writes, " : inout mutable ",
+                   byName[op.writes]->type, ")");
+      args += cat(" ", op.writes);
+      text += cat("(* What '", op.op, "' in the lowering of '", name,
+                  "' does. *)\nlet ", fn, decls, " : unit\n  ensures ",
+                  substitute(ensures), "\n= ()\n");
       calls += (calls.empty() ? "" : ";\n  ") + fn + args;
     }
     if (!ok) {
@@ -355,23 +357,23 @@ refinementSource(const std::vector<codegen::Lowering> &lowerings,
       continue;
     }
     for (const std::string &fold : hidden) {
-      std::string head = "let spec " + substitute(fold) + " ";
+      std::string head = cat("let spec ", substitute(fold), " ");
       size_t at = text.find(head);
       size_t fuel = at == std::string::npos ? at : text.find("@fuel(1)", at);
       if (fuel != std::string::npos)
         text.insert(fuel + 8, " @opaque");
     }
-    std::string goal = name + "'lowered";
-    text += "(* The refinement goal of the lowering of '" + name +
-            "' (ADR 0065). *)\nlet " + goal + r.header + "= " +
-            (calls.empty() ? "()" : calls) + "\n";
+    std::string goal = cat(name, "'lowered");
+    text += cat("(* The refinement goal of the lowering of '", name,
+                "' (ADR 0065). *)\nlet ", goal, r.header, "= ",
+                (calls.empty() ? "()" : calls), "\n");
     out.text += text;
     out.refinements.push_back({l.function, goal, l.where});
     for (const std::string &lemma : lemmas)
       out.refinements.push_back({l.function, lemma, l.where});
   }
   if (!out.text.empty())
-    out.text = "\n" + out.text;
+    out.text = cat("\n", out.text);
   return out;
 }
 

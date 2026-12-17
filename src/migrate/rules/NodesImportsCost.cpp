@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "migrate/rules/Rules.h"
+#include "syntax/Cat.h"
 
 namespace pia::migrate {
 
@@ -34,9 +35,9 @@ void find(const Rule &rule, const Node &program, std::string_view source,
   l.name = rule.id;
   l.loc = nodes->loc;
   l.end = nodes->loc.offset;
-  l.message = "Pia.Mem.Nodes's operations state their costs with "
-              "Pia.Math.Cost's 'scan' since " +
-              rule.adr + ", so its importer imports Pia.Math.Cost.Scan too";
+  l.message = cat("Pia.Mem.Nodes's operations state their costs with "
+                  "Pia.Math.Cost's 'scan' since ",
+                  rule.adr, ", so its importer imports Pia.Math.Cost.Scan too");
   l.preferred = true;
   l.fixTitle = "Import Pia.Math.Cost.Scan";
   size_t eol = source.find('\n', nodes->loc.offset);

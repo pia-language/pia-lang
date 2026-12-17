@@ -14,6 +14,7 @@
 #include <string>
 
 #include "migrate/rules/Rules.h"
+#include "syntax/Cat.h"
 
 namespace pia::migrate {
 
@@ -60,11 +61,11 @@ void report(const Rule &rule, const std::string &fn, const std::string &param,
   l.name = rule.id;
   l.loc = loc;
   l.end = loc.offset;
-  l.message = "'" + fn + "' lends from its 'inout' parameter '" + param +
-              "', so callers pass it while a loan from it is live; since " +
-              rule.adr + ", that needs '@keeps " + param +
-              "', which piac checks the body keeps";
-  l.fixTitle = "Mark '" + param + "' '@keeps'";
+  l.message = cat("'", fn, "' lends from its 'inout' parameter '", param,
+                  "', so callers pass it while a loan from it is live; since ",
+                  rule.adr, ", that needs '@keeps ", param,
+                  "', which piac checks the body keeps");
+  l.fixTitle = cat("Mark '", param, "' '@keeps'");
   l.edits.push_back(
       {static_cast<uint32_t>(at), static_cast<uint32_t>(at), "@keeps "});
   l.preferred = true;

@@ -18,6 +18,7 @@
 #include <string_view>
 
 #include "migrate/rules/Rules.h"
+#include "syntax/Cat.h"
 
 namespace pia::migrate {
 
@@ -46,9 +47,10 @@ void find(const Rule &rule, const Node &program, std::string_view source,
     l.name = rule.id;
     l.loc = hashMaps->loc;
     l.end = hashMaps->loc.offset;
-    l.message = "Pia.Mem.HashMap's keys and values meet "
-                "'Pia.Mem.Release.Release' since " +
-                rule.adr + ", so import 'Pia.Mem.Release.Releases' before it";
+    l.message =
+        cat("Pia.Mem.HashMap's keys and values meet "
+            "'Pia.Mem.Release.Release' since ",
+            rule.adr, ", so import 'Pia.Mem.Release.Releases' before it");
     l.preferred = true;
     l.fixTitle = "Import Pia.Mem.Release.Releases";
     l.edits.push_back({hashMaps->loc.offset, hashMaps->loc.offset,
@@ -83,13 +85,13 @@ void find(const Rule &rule, const Node &program, std::string_view source,
     l.name = rule.id;
     l.loc = item.loc;
     l.end = item.loc.offset;
-    l.message = "'" + item.text +
-                "' is generic over a Pia.Mem.HashMap map or set, whose key "
-                "and value types meet 'Pia.Mem.Release.Release' since " +
-                rule.adr +
-                ": add '&& Pia.Mem.Release.Release k r' to the key type's "
-                "'where', and 'where Pia.Mem.Release.Release v r' to the "
-                "value type's, with the map's region r";
+    l.message = cat("'", item.text,
+                    "' is generic over a Pia.Mem.HashMap map or set, whose key "
+                    "and value types meet 'Pia.Mem.Release.Release' since ",
+                    rule.adr,
+                    ": add '&& Pia.Mem.Release.Release k r' to the key type's "
+                    "'where', and 'where Pia.Mem.Release.Release v r' to the "
+                    "value type's, with the map's region r");
     l.preferred = false;
     out.push_back(std::move(l));
   }

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "migrate/rules/Rules.h"
+#include "syntax/Cat.h"
 
 namespace pia::migrate {
 
@@ -62,7 +63,7 @@ void writers(const Node &n, Writers &out) {
       bool buffer = a->kids[1]->kind == NodeKind::SliceType ||
                     a->kids[1]->kind == NodeKind::ArrayType;
       bool written = mods.find("inout") != std::string::npos ||
-                     (" " + mods + " ").find(" out ") != std::string::npos;
+                     (cat(" ", mods, " ")).find(" out ") != std::string::npos;
       args.push_back(buffer && written);
     }
     out[n.text] = std::move(args);
@@ -146,9 +147,10 @@ void lets(const Rule &rule, const Node &n, std::string_view source,
   l.name = rule.id;
   l.loc = n.loc;
   l.end = n.loc.offset + 3;
-  l.message = "'" + n.text +
-              "' is written, so it is declared 'mutable', since " + rule.adr;
-  l.fixTitle = "Declare '" + n.text + "' mutable";
+  l.message =
+      cat("'", n.text, "' is written, so it is declared 'mutable', since ",
+          rule.adr);
+  l.fixTitle = cat("Declare '", n.text, "' mutable");
   l.edits.push_back(std::move(edit));
   l.preferred = true;
   out.push_back(std::move(l));

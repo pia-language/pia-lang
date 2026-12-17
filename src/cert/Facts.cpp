@@ -4,6 +4,7 @@
 #include <memory>
 #include <tuple>
 
+#include "syntax/Cat.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/DebugInfo/DWARF/DWARFContext.h"
 #include "llvm/DebugInfo/DWARF/DWARFDebugLine.h"
@@ -52,8 +53,8 @@ bool readSection(llvm::StringRef text, std::vector<DebugFact> &facts,
       continue;
     if (line.consume_front(kVersionPrefix)) {
       if (line != kVersion) {
-        error = "facts section of version " + line.str() +
-                ", which this pia-cert does not read";
+        error = cat("facts section of version ", line.str(),
+                    ", which this pia-cert does not read");
         return false;
       }
       continue;
@@ -62,7 +63,7 @@ bool readSection(llvm::StringRef text, std::vector<DebugFact> &facts,
     line.split(fields, '\t');
     DebugFact f;
     if (fields.size() != 4 || !parsePlace(fields[1], f)) {
-      error = "malformed facts record: " + line.str();
+      error = cat("malformed facts record: ", line.str());
       return false;
     }
     f.function = fields[0].str();

@@ -22,6 +22,7 @@
 #include <string_view>
 
 #include "migrate/rules/Rules.h"
+#include "syntax/Cat.h"
 
 namespace pia::migrate {
 
@@ -37,14 +38,15 @@ std::string instanceType(std::string_view sig, bool &generic) {
   // may come first.
   static const std::string params =
       R"((?:\(\s*\w+\s*:\s*(?:type|region)[^()]*\)\s*)*)";
-  static const std::regex same(
-      R"(^let\s+same\s*)" + params +
-      R"(\(\s*\w+\s*:\s*([^()]+?)\s*\)\s*\(\s*\w+\s*:\s*\1\s*\)\s*:\s*bool)");
-  static const std::regex hash(R"(^let\s+hash\s*)" + params +
-                               R"(\(\s*\w+\s*:\s*([^()]+?)\s*\)\s*:\s*u64)");
-  static const std::regex release(R"(^let\s+release\s*)" + params +
-                                  R"(\(\s*\w+\s*:\s*region\s*\)\s*)" + params +
-                                  R"(\(\s*\w+\s*:\s*moved\s+([^()]+?)\s*\))");
+  static const std::regex same(cat(
+      R"(^let\s+same\s*)", params,
+      R"(\(\s*\w+\s*:\s*([^()]+?)\s*\)\s*\(\s*\w+\s*:\s*\1\s*\)\s*:\s*bool)"));
+  static const std::regex hash(
+      cat(R"(^let\s+hash\s*)", params,
+          R"(\(\s*\w+\s*:\s*([^()]+?)\s*\)\s*:\s*u64)"));
+  static const std::regex release(
+      cat(R"(^let\s+release\s*)", params, R"(\(\s*\w+\s*:\s*region\s*\)\s*)",
+          params, R"(\(\s*\w+\s*:\s*moved\s+([^()]+?)\s*\))"));
   std::string text(sig);
   generic = text.find("type where") != std::string::npos ||
             text.find(": type)") != std::string::npos;
@@ -117,25 +119,25 @@ void find(const Rule &rule, const Node &program, std::string_view source,
     l.loc = it.node->loc;
     l.end = it.node->loc.offset;
     if (generic) {
-      l.message = "'" + it.node->text + "' is an instance at '" + t +
-                  "' of Eq, Hash or Release, which require 'weight' since " +
-                  rule.adr +
-                  ": add a generic 'weight' that bounds what it costs, from "
-                  "its type parameters' weights";
+      l.message = cat(
+          "'", it.node->text, "' is an instance at '", t,
+          "' of Eq, Hash or Release, which require 'weight' since ", rule.adr,
+          ": add a generic 'weight' that bounds what it costs, from "
+          "its type parameters' weights");
       l.preferred = false;
       out.push_back(std::move(l));
       continue;
     }
-    l.message = "'" + t +
-                "' meets Eq, Hash or Release only with a 'weight' since " +
-                rule.adr + ", which bounds the calls and iterations of its '" +
-                it.node->text +
-                "'; 0 fits one that calls nothing and has no loop, and its "
-                "proof says when it needs more";
+    l.message =
+        cat("'", t, "' meets Eq, Hash or Release only with a 'weight' since ",
+            rule.adr, ", which bounds the calls and iterations of its '",
+            it.node->text,
+            "'; 0 fits one that calls nothing and has no loop, and its "
+            "proof says when it needs more");
     l.preferred = true;
-    l.fixTitle = "Add 'weight' for " + t;
+    l.fixTitle = cat("Add 'weight' for ", t);
     l.edits.push_back({it.node->loc.offset, it.node->loc.offset,
-                       "let weight (a : " + t + ") : usize = 0\n\n"});
+                       cat("let weight (a : ", t, ") : usize = 0\n\n")});
     out.push_back(std::move(l));
   }
 }

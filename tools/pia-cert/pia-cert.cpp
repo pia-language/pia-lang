@@ -54,6 +54,7 @@
 #include "cert/Certificate.h"
 #include "cert/Facts.h"
 #include "sign/Sign.h"
+#include "syntax/Cat.h"
 
 namespace {
 
@@ -188,7 +189,7 @@ void dump(const Certificate &c) {
 }
 
 std::string range(const pia::cert::Range &r) {
-  return r.introduced + " to " + (r.fixed.empty() ? "now" : r.fixed);
+  return pia::cat(r.introduced, " to ", (r.fixed.empty() ? "now" : r.fixed));
 }
 
 void list(const std::vector<Advisory> &advisories) {
@@ -333,39 +334,38 @@ int main(int argc, char **argv) {
   for (const auto &[path, cert] : objects) {
     std::string name = nameOf(path, cert);
     if (requireReleased && (cert.prover.empty() || cert.prover == "dev"))
-      problems.push_back("'" + path + "' was built by an unstamped piac (" +
-                         (cert.prover.empty() ? "unknown" : cert.prover) +
-                         "), and --require-released refuses those");
+      problems.push_back(pia::cat("'", path, "' was built by an unstamped piac (",
+                             (cert.prover.empty() ? "unknown" : cert.prover),
+                             "), and --require-released refuses those"));
     // Code optimised from a trusted fact is only as sound as the trusted
     // items under it, so the check says so, and can refuse it (ADR 0098,
     // section 5).
     if (!cert.trustedFacts.empty()) {
       size_t n = cert.trustedFacts.size();
       if (requireProvedFacts)
-        problems.push_back("'" + path + "' was optimised from " +
-                           std::to_string(n) +
-                           (n == 1 ? " fact that rests" : " facts that rest") +
-                           " on a trusted item (--optimise-from=trusted), and "
-                           "--require-proved-facts refuses those");
+        problems.push_back(
+            pia::cat("'", path, "' was optimised from ", n,
+                (n == 1 ? " fact that rests" : " facts that rest"),
+                " on a trusted item (--optimise-from=trusted), and "
+                "--require-proved-facts refuses those"));
       else
-        trusted.push_back("trusted facts " + name + " (" + std::to_string(n) +
-                          ", by --optimise-from=trusted)");
+        trusted.push_back(pia::cat("trusted facts ", name, " (", n,
+                              ", by --optimise-from=trusted)"));
     }
     // An obligation accepted unproved is a trusted item, which a policy of
     // proofs only refuses (docs/abi.md, "Trusted items"; #1150).
     if (cert.allowedUnproved()) {
       size_t n = cert.unproved.size();
-      std::string count = std::to_string(n) +
-                          (n == 1 ? " obligation" : " obligations") +
-                          " accepted by --allow-unproved";
+      std::string count = pia::cat(n, (n == 1 ? " obligation" : " obligations"),
+                              " accepted by --allow-unproved");
       std::string line;
       if (requireProved) {
-        line = "'" + path + "' has ";
+        line = pia::cat("'", path, "' has ");
         line += count;
         line += ", and --require-proved refuses those";
         problems.push_back(std::move(line));
       } else {
-        line = "trusted unproved " + name + " (";
+        line = pia::cat("trusted unproved ", name, " (");
         line += count;
         line += ")";
         trusted.push_back(std::move(line));
@@ -381,20 +381,19 @@ int main(int argc, char **argv) {
           });
       if (accept != accepted.end()) {
         accept->second = true;
-        trusted.push_back("trusted advisory " + a.id + " " + name);
+        trusted.push_back(pia::cat("trusted advisory ", a.id, " ", name));
         continue;
       }
       std::string fix =
           a.piac && !a.piac->fixed.empty()
-              ? "rebuild it with piac " + a.piac->fixed + " or later"
+              ? pia::cat("rebuild it with piac ", a.piac->fixed, " or later")
               : "rebuild it with a piac that fixes it";
       if (!a.fixedBy.empty())
-        fix += " (" + a.fixedBy + ")";
-      problems.push_back(
-          "'" + path +
-          "': " + (cert.module.empty() ? "the program" : cert.module) + " " +
-          *why + ", which " + a.id + " revokes (" + a.summary + "): " + fix +
-          ", or accept it with --accept-advisory=" + a.id + ":" + name);
+        fix += pia::cat(" (", a.fixedBy, ")");
+      problems.push_back(pia::cat(
+          "'", path, "': ", (cert.module.empty() ? "the program" : cert.module),
+          " ", *why, ", which ", a.id, " revokes (", a.summary, "): ", fix,
+          ", or accept it with --accept-advisory=", a.id, ":", name));
     }
   }
   for (const auto &[pair, used] : accepted)
@@ -407,9 +406,9 @@ int main(int argc, char **argv) {
     return 1;
   std::string result;
   for (const std::string &t : trusted)
-    result += "pia-cert: " + t + "\n";
-  result += "pia-cert: " + std::to_string(objects.size()) +
-            (objects.size() == 1 ? " object links\n" : " objects link\n");
+    result += pia::cat("pia-cert: ", t, "\n");
+  result += pia::cat("pia-cert: ", objects.size(),
+                (objects.size() == 1 ? " object links\n" : " objects link\n"));
   std::cout << result;
   if (!stamp.empty()) {
     std::ofstream out(stamp);

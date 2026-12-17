@@ -22,6 +22,7 @@ cc_library(
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
     deps = [
+        "//src/syntax:cat",
         "@llvm-project//llvm:BinaryFormat",
         "@llvm-project//llvm:DebugInfoDWARF",
         "@llvm-project//llvm:Object",

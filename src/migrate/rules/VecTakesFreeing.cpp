@@ -19,6 +19,7 @@
 #include <string_view>
 
 #include "migrate/rules/Rules.h"
+#include "syntax/Cat.h"
 
 namespace pia::migrate {
 
@@ -50,16 +51,16 @@ void find(const Rule &rule, const Node &program, std::string_view source,
   std::string missing;
   for (std::string_view m : kNeeded)
     if (std::find(imported.begin(), imported.end(), m) == imported.end())
-      missing += "import " + std::string(m) + "\n";
+      missing += cat("import ", std::string(m), "\n");
   if (!missing.empty()) {
     syntax::Lint l;
     l.name = rule.id;
     l.loc = vectors->loc;
     l.end = vectors->loc.offset;
-    l.message = "Pia.Mem.Vec's vector holds a 'Pia.Mem.Pool.Freeing' "
-                "allocator and its elements meet 'Pia.Mem.Release.Release' "
-                "since " +
-                rule.adr + ", so import what its interface names before it";
+    l.message = cat("Pia.Mem.Vec's vector holds a 'Pia.Mem.Pool.Freeing' "
+                    "allocator and its elements meet 'Pia.Mem.Release.Release' "
+                    "since ",
+                    rule.adr, ", so import what its interface names before it");
     l.preferred = true;
     l.fixTitle = "Import what Pia.Mem.Vec's interface names";
     l.edits.push_back({vectors->loc.offset, vectors->loc.offset, missing});
@@ -83,15 +84,15 @@ void find(const Rule &rule, const Node &program, std::string_view source,
     l.name = rule.id;
     l.loc = item.loc;
     l.end = item.loc.offset;
-    l.message = "'" + item.text +
-                "' makes a Pia.Mem.Vec vector over a bump, which never "
-                "gives memory back; since " +
-                rule.adr +
-                " a vector takes a 'Pia.Mem.Pool.Freeing' allocator by "
-                "move, such as 'Pia.Mem.Heap.of_heap<t> h', gives its old "
-                "buffer back when it grows, reads its buffer as "
-                "'v.buf.slot', and is ended by 'Pia.Mem.Vec.free v' or "
-                "'Pia.Mem.Vec.reclaim v'";
+    l.message = cat("'", item.text,
+                    "' makes a Pia.Mem.Vec vector over a bump, which never "
+                    "gives memory back; since ",
+                    rule.adr,
+                    " a vector takes a 'Pia.Mem.Pool.Freeing' allocator by "
+                    "move, such as 'Pia.Mem.Heap.of_heap<t> h', gives its old "
+                    "buffer back when it grows, reads its buffer as "
+                    "'v.buf.slot', and is ended by 'Pia.Mem.Vec.free v' or "
+                    "'Pia.Mem.Vec.reclaim v'");
     l.preferred = false;
     out.push_back(std::move(l));
   }

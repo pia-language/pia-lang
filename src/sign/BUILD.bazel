@@ -12,6 +12,7 @@ cc_library(
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
     deps = [
+        "//src/syntax:cat",
         "@hacl_star//:ed25519",
         "@mldsa_native//:mldsa65",
     ],

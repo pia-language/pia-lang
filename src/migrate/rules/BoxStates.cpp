@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "migrate/rules/Rules.h"
+#include "syntax/Cat.h"
 
 namespace pia::migrate {
 
@@ -129,25 +130,25 @@ missing(const std::vector<std::tuple<std::string, std::string, const Node *>>
     if (isConceptBoxes(type, s)) {
       std::string i = "i";
       for (int n = 1; mentions(item, i); ++n)
-        i = "i" + std::to_string(n);
-      std::string each = "forall (" + i + " in 0 .. len " + name + "). full " +
-                         name + ".[" + i + "]";
+        i = cat("i", n);
+      std::string each = cat("forall (", i, " in 0 .. len ", name, "). full ",
+                             name, ".[", i, "]");
       bool out = hasWord(mods, "out");
       if (!out && !stated(contracts, NodeKind::Requires, name))
-        pre.push_back("requires " + each);
+        pre.push_back(cat("requires ", each));
       if ((out || hasWord(mods, "inout") || hasWord(mods, "mutable")) &&
           !stated(contracts, NodeKind::Ensures, name))
-        post.push_back("ensures " + each);
+        post.push_back(cat("ensures ", each));
       continue;
     }
     if (!isConceptBox(type, s))
       continue;
     bool out = hasWord(mods, "out");
     if (!out && !stated(contracts, NodeKind::Requires, name))
-      pre.push_back("requires full " + name);
+      pre.push_back(cat("requires full ", name));
     if ((out || hasWord(mods, "inout")) &&
         !stated(contracts, NodeKind::Ensures, name))
-      post.push_back("ensures full " + name);
+      post.push_back(cat("ensures full ", name));
   }
   if (isConceptBox(result, s) &&
       !stated(contracts, NodeKind::Ensures, "result"))
@@ -170,10 +171,10 @@ void find(const Rule &rule, const syntax::Node &program,
                      const std::vector<std::string> &clauses) {
     std::string list;
     for (size_t i = 0; i < clauses.size(); ++i)
-      list += (i ? ", '" : "'") + clauses[i] + "'";
-    return "'" + fn + "' states no state for a box over a concept, which " +
-           rule.adr + " requires of every contract; before, a box was full " +
-           "by its type. Add " + list;
+      list += cat((i ? ", '" : "'"), clauses[i], "'");
+    return cat("'", fn, "' states no state for a box over a concept, which ",
+               rule.adr, " requires of every contract; before, a box was full ",
+               "by its type. Add ", list);
   };
   std::set<std::string> declared;
   for (const NodePtr &item : program.kids) {
@@ -243,7 +244,7 @@ void find(const Rule &rule, const syntax::Node &program,
         std::string_view::npos;
     std::string lines;
     for (const std::string &c : clauses)
-      lines += "  " + c + "\n";
+      lines += cat("  ", c, "\n");
     syntax::TextEdit e;
     if (alone) {
       e.begin = e.end = static_cast<uint32_t>(lineStart);
@@ -255,7 +256,7 @@ void find(const Rule &rule, const syntax::Node &program,
         --keep;
       e.begin = static_cast<uint32_t>(keep);
       e.end = static_cast<uint32_t>(eq);
-      e.text = "\n" + lines;
+      e.text = cat("\n", lines);
     }
     syntax::Lint l;
     l.name = rule.id;
