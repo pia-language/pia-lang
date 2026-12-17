@@ -145,7 +145,8 @@ fi
 checked() { # $1: name, $2: file
   d="$work/$1-split"
   PIA_BUILDER_KEY=$(cat "$secret") "$piac" --emit=goals --as-obj \
-    --signer="$id" --goals="$d/m" --obj="$d/pending.o" -o "$d/g" "$2" \
+    --signer="$id" --goals="$d/m" --obj="$d/pending.o" \
+    --report="$d/pending.goals" -o "$d/g" "$2" \
     >/dev/null 2>&1 || fail "$1: piac --emit=goals --obj failed"
   "$cert" dump "$d/pending.o" | grep -q '^manifest pending ' ||
     fail "$1: the encoded object is not pending"
@@ -172,7 +173,14 @@ checked() { # $1: name, $2: file
     fail "$1: a piac that does not trust the key checked the object"
   fi
   "$piac" --check-proofs "$d/pending.o" --goals="$d/m" --proofs="$d/v" \
+    --report-from="$d/pending.goals" --report="$d/checked.goals" \
     -o "$d/checked.o" || fail "$1: --check-proofs failed"
+  # The released report names each goal's engine as --verify does (#1522).
+  "$piac" --verify "$2" 2>/dev/null >"$d/verify.goals" || true
+  sort "$d/verify.goals" >"$d/a"
+  sort "$d/checked.goals" >"$d/b"
+  cmp -s "$d/a" "$d/b" ||
+    fail "$1: the checked report differs from --verify's: $(diff "$d/a" "$d/b" | head -5)"
   "$cert" dump "$d/checked.o" | grep -q '^manifest checked ' ||
     fail "$1: the checked object is not marked checked"
   "$cert" check "$d/checked.o" >/dev/null || fail "$1: pia-cert check refused it"
