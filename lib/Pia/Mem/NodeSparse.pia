@@ -56,6 +56,7 @@ import Pia.Mem.Heap.Heaps
 import Pia.Mem.SparseHash.SparseHashes
 import Pia.Math.Cost.Scan
 import Pia.Mem.Nodes.NodeStore
+import Pia.Theory.Assoc.Theory
 
 interface NodeSparses = sig
   let spec tvalid : (k : type where Pia.Core.Hash.Hash k) -> (r : region) -> (t : Pia.Mem.SparseHash.table k u32 r) -> (b : usize) -> (n : usize) -> bool
@@ -173,6 +174,32 @@ interface NodeSparses = sig
     requires len bs <= 1099511627776 && len ids = len ks && len bs0 <= 1099511627776 && len ids0 = len ks0
     requires Pia.Mem.SparseHash.cut_pairs ks ids bs blk ks0 ids0 bs0 blk0 x
     ensures forall (z : k) (y : v). same x z = false ==> valued ks ids bs blk g z y = valued ks0 ids0 bs0 blk0 g z y
+  (** Each pair's entry is used and holds s's value for its key (ADR 0129, #1405). Opaque. *)
+  let spec vals_agree : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (g : Pia.Mem.Nodes.nodes k v ka va ia r) -> (s : Pia.Theory.Assoc.Assoc.map k v) -> bool
+  (** A table and store whose pairs and their values are among another's agree with what it did. *)
+  let lemma vals_same : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks0 : [k]) -> (ids0 : [u32]) -> (bs0 : [u64]) -> (blk0 : [u32]) -> (g0 : Pia.Mem.Nodes.nodes k v ka va ia r) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (g : Pia.Mem.Nodes.nodes k v ka va ia r) -> (s : Pia.Theory.Assoc.Assoc.map k v) -> unit
+    requires len bs0 <= 1099511627776 && len ids0 = len ks0 && len bs <= 1099511627776 && len ids = len ks && Pia.Mem.Nodes.ok g
+    requires forall (z : k) (w : u32). Pia.Mem.SparseHash.pairs ks ids bs blk z w ==> (Pia.Mem.SparseHash.pairs ks0 ids0 bs0 blk0 z w && Pia.Mem.Nodes.used g0 w && Pia.Mem.Nodes.used g w && Pia.Mem.Nodes.value g w = Pia.Mem.Nodes.value g0 w)
+    ensures vals_agree ks0 ids0 bs0 blk0 g0 s ==> vals_agree ks ids bs blk g s
+  (** A table and store that gained x with y, or set x's value to y, agree with put s x y. *)
+  let lemma vals_grew : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks0 : [k]) -> (ids0 : [u32]) -> (bs0 : [u64]) -> (blk0 : [u32]) -> (g0 : Pia.Mem.Nodes.nodes k v ka va ia r) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (g : Pia.Mem.Nodes.nodes k v ka va ia r) -> (s : Pia.Theory.Assoc.Assoc.map k v) -> (x : k) -> (y : v) -> unit
+    requires len bs0 <= 1099511627776 && len ids0 = len ks0 && len bs <= 1099511627776 && len ids = len ks && Pia.Mem.Nodes.ok g
+    requires forall (z : k) (w : u32). Pia.Mem.SparseHash.pairs ks ids bs blk z w ==> ((Pia.Mem.SparseHash.pairs ks0 ids0 bs0 blk0 z w && same x z = false && Pia.Mem.Nodes.used g0 w && Pia.Mem.Nodes.used g w && Pia.Mem.Nodes.value g w = Pia.Mem.Nodes.value g0 w) || (same x z && Pia.Mem.Nodes.used g w && Pia.Mem.Nodes.value g w = y))
+    ensures vals_agree ks0 ids0 bs0 blk0 g0 s ==> vals_agree ks ids bs blk g (Pia.Theory.Assoc.Assoc.put s x y)
+  (** A table and store that lost x, keeping every other pair and its value, agree with del s x. *)
+  let lemma vals_lost : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks0 : [k]) -> (ids0 : [u32]) -> (bs0 : [u64]) -> (blk0 : [u32]) -> (g0 : Pia.Mem.Nodes.nodes k v ka va ia r) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (g : Pia.Mem.Nodes.nodes k v ka va ia r) -> (s : Pia.Theory.Assoc.Assoc.map k v) -> (x : k) -> unit
+    requires len bs0 <= 1099511627776 && len ids0 = len ks0 && len bs <= 1099511627776 && len ids = len ks && Pia.Mem.Nodes.ok g
+    requires forall (z : k) (w : u32). Pia.Mem.SparseHash.pairs ks ids bs blk z w ==> (Pia.Mem.SparseHash.pairs ks0 ids0 bs0 blk0 z w && same x z = false && Pia.Mem.Nodes.used g0 w && Pia.Mem.Nodes.used g w && Pia.Mem.Nodes.value g w = Pia.Mem.Nodes.value g0 w)
+    ensures vals_agree ks0 ids0 bs0 blk0 g0 s ==> vals_agree ks ids bs blk g (Pia.Theory.Assoc.Assoc.del s x)
+  (** A table with no pairs agrees with any map. *)
+  let lemma vals_blank : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (g : Pia.Mem.Nodes.nodes k v ka va ia r) -> (s : Pia.Theory.Assoc.Assoc.map k v) -> unit
+    requires len bs <= 1099511627776 && len ids = len ks && Pia.Mem.Nodes.ok g
+    requires forall (z : k) (w : u32). Pia.Mem.SparseHash.pairs ks ids bs blk z w = false
+    ensures vals_agree ks ids bs blk g s
+  (** What vals_agree says of one pair. *)
+  let lemma vals_at : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (g : Pia.Mem.Nodes.nodes k v ka va ia r) -> (s : Pia.Theory.Assoc.Assoc.map k v) -> (z : k) -> (w : u32) -> unit
+    requires len bs <= 1099511627776 && len ids = len ks && Pia.Mem.SparseHash.pairs ks ids bs blk z w
+    ensures vals_agree ks ids bs blk g s ==> (Pia.Mem.Nodes.used g w && Pia.Mem.Nodes.value g w = Pia.Theory.Assoc.Assoc.get s z)
   (** The table's shape and the store's links: a valid sparse table of distinct keys holding n, its slab lending every nonempty group's block, every pair linked to its entry. Opaque, so a map's functions reason about it through shaped_open and shaped_close. *)
   let spec shaped : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (t : Pia.Mem.SparseHash.table k u32 r) -> (g : Pia.Mem.Nodes.nodes k v ka va ia r) -> (b : usize) -> (n : usize) -> bool @opaque
   let lemma shaped_open : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (t : Pia.Mem.SparseHash.table k u32 r) -> (g : Pia.Mem.Nodes.nodes k v ka va ia r) -> (b : usize) -> (n : usize) -> unit
@@ -184,22 +211,24 @@ interface NodeSparses = sig
     requires tvalid t b n && tlent t && linked t.kl.slot t.vl.slot t.bl.slot t.il.slot g
     ensures shaped t g b n
   (** Makes a slot of the store ready for place_entry; the links stay. *)
-  let ready_up : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) -> result unit Pia.Mem.Alloc.oom
+  let ready_up : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) -> (spec s : Pia.Theory.Assoc.Assoc.map k v) -> result unit Pia.Mem.Alloc.oom
     requires len bs <= 1099511627776 && len ids = len ks && Pia.Mem.Nodes.ok g && linked ks ids bs blk g
     ensures Pia.Mem.Nodes.ok g && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures linked ks ids bs blk g
     ensures (match result with | Ok () -> Pia.Mem.Nodes.open_slot g | Err _ -> true)
+    ensures vals_agree ks ids bs blk (old g) s ==> vals_agree ks ids bs blk g s
     costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 243)))) 1)
     costs iterations <= (Pia.Math.Cost.sadd (old g.nopen) (Pia.Math.Cost.sadd (old g.nholes) (Pia.Mem.Nodes.books_steps (len (old g.kd.slot)))))
   (** Writes y as the value of x's entry w; the links stay. *)
-  let write_value : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) -> (x : k) -> (w : u32) -> (y : v) -> unit
-    requires len bs <= 1099511627776 && len ids = len ks && Pia.Mem.Nodes.ok g && linked ks ids bs blk g && Pia.Mem.SparseHash.pairs ks ids bs blk x w
+  let write_value : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks : [k]) -> (ids : [u32]) -> (bs : [u64]) -> (blk : [u32]) -> (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) -> (x : k) -> (w : u32) -> (y : v) -> (spec s : Pia.Theory.Assoc.Assoc.map k v) -> unit
+    requires len bs <= 1099511627776 && len ids = len ks && Pia.Mem.Nodes.ok g && linked ks ids bs blk g && Pia.Mem.SparseHash.pairs ks ids bs blk x w && Pia.Mem.SparseHash.distinct ks bs blk
     ensures Pia.Mem.Nodes.ok g && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures linked ks ids bs blk g && valued ks ids bs blk g x y
+    ensures vals_agree ks ids bs blk (old g) s ==> vals_agree ks ids bs blk g (Pia.Theory.Assoc.Assoc.put s x y)
     costs calls <= 1
     costs iterations <= 0
   (** Stores x and y in the store's ready slot and puts x, which the table lacks, in the vacant slot q, with the new entry's id. *)
-  let place_entry : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (@keeps t : inout mutable Pia.Mem.SparseHash.table k u32 r) -> (b : usize) -> (n : inout mutable usize) -> (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) -> (q : usize) -> (x : k) -> (y : v) -> unit
+  let place_entry : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (@keeps t : inout mutable Pia.Mem.SparseHash.table k u32 r) -> (b : usize) -> (n : inout mutable usize) -> (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) -> (q : usize) -> (x : k) -> (y : v) -> (spec s : Pia.Theory.Assoc.Assoc.map k v) -> unit
     requires len t.bl.slot <= 1099511627776 && len t.vl.slot = len t.kl.slot
     requires tvalid t b n && tlent t && vacant t b n q x
     requires Pia.Mem.Nodes.ok g && Pia.Mem.Nodes.open_slot g && linked t.kl.slot t.vl.slot t.bl.slot t.il.slot g
@@ -210,10 +239,12 @@ interface NodeSparses = sig
     ensures Pia.Mem.Nodes.ok g && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures linked t.kl.slot t.vl.slot t.bl.slot t.il.slot g && valued t.kl.slot t.vl.slot t.bl.slot t.il.slot g x y
     ensures t.kl.i = old t.kl.i && t.kl.owner = old t.kl.owner && t.vl.i = old t.vl.i && t.vl.owner = old t.vl.owner && t.bl.i = old t.bl.i && t.bl.owner = old t.bl.owner && t.il.i = old t.il.i && t.il.owner = old t.il.owner && t.nl.i = old t.nl.i && t.nl.owner = old t.nl.owner && t.sb.mt.i = old t.sb.mt.i && t.sb.mt.owner = old t.sb.mt.owner && t.sb.st.i = old t.sb.st.i && t.sb.st.owner = old t.sb.st.owner && t.sb.ct.i = old t.sb.ct.i && t.sb.ct.owner = old t.sb.ct.owner && t.sb.pt.i = old t.sb.pt.i && t.sb.pt.owner = old t.sb.pt.owner && t.sb.qt.i = old t.sb.qt.i && t.sb.qt.owner = old t.sb.qt.owner && t.sb.tt.i = old t.sb.tt.i && t.sb.tt.owner = old t.sb.tt.owner && t.sb.nt.i = old t.sb.nt.i && t.sb.nt.owner = old t.sb.nt.owner
+    ensures vals_agree (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) (old g) s ==> vals_agree t.kl.slot t.vl.slot t.bl.slot t.il.slot g (Pia.Theory.Assoc.Assoc.put s x y)
+    ensures Pia.Mem.SparseHash.has_agree<k, v> (old t.kl.slot) (old t.bl.slot) (old t.il.slot) s ==> Pia.Mem.SparseHash.has_agree<k, v> t.kl.slot t.bl.slot t.il.slot (Pia.Theory.Assoc.Assoc.put s x y)
     costs calls <= 32
     costs iterations <= 64
   (** Removes x's pair, which names d, from the table and d's entry from the store, which gives d's segment back when that empties it. *)
-  let unplace : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (t : inout mutable Pia.Mem.SparseHash.table k u32 r) -> (b : usize) -> (n : inout mutable usize) -> (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) -> (x : k) -> (d : u32) -> unit
+  let unplace : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (t : inout mutable Pia.Mem.SparseHash.table k u32 r) -> (b : usize) -> (n : inout mutable usize) -> (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) -> (x : k) -> (d : u32) -> (spec s : Pia.Theory.Assoc.Assoc.map k v) -> unit
     requires len t.bl.slot <= 1099511627776 && len t.vl.slot = len t.kl.slot
     requires tvalid t b n && tlent t && Pia.Mem.SparseHash.pairs t.kl.slot t.vl.slot t.bl.slot t.il.slot x d
     requires Pia.Mem.Nodes.ok g && linked t.kl.slot t.vl.slot t.bl.slot t.il.slot g
@@ -224,6 +255,8 @@ interface NodeSparses = sig
     ensures Pia.Mem.Nodes.ok g && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures linked t.kl.slot t.vl.slot t.bl.slot t.il.slot g
     ensures t.kl.i = old t.kl.i && t.kl.owner = old t.kl.owner && t.vl.i = old t.vl.i && t.vl.owner = old t.vl.owner && t.bl.i = old t.bl.i && t.bl.owner = old t.bl.owner && t.il.i = old t.il.i && t.il.owner = old t.il.owner && t.nl.i = old t.nl.i && t.nl.owner = old t.nl.owner && t.sb.mt.i = old t.sb.mt.i && t.sb.mt.owner = old t.sb.mt.owner && t.sb.st.i = old t.sb.st.i && t.sb.st.owner = old t.sb.st.owner && t.sb.ct.i = old t.sb.ct.i && t.sb.ct.owner = old t.sb.ct.owner && t.sb.pt.i = old t.sb.pt.i && t.sb.pt.owner = old t.sb.pt.owner && t.sb.qt.i = old t.sb.qt.i && t.sb.qt.owner = old t.sb.qt.owner && t.sb.tt.i = old t.sb.tt.i && t.sb.tt.owner = old t.sb.tt.owner && t.sb.nt.i = old t.sb.nt.i && t.sb.nt.owner = old t.sb.nt.owner
+    ensures vals_agree (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) (old g) s ==> vals_agree t.kl.slot t.vl.slot t.bl.slot t.il.slot g (Pia.Theory.Assoc.Assoc.del s x)
+    ensures Pia.Mem.SparseHash.has_agree<k, v> (old t.kl.slot) (old t.bl.slot) (old t.il.slot) s ==> Pia.Mem.SparseHash.has_agree<k, v> t.kl.slot t.bl.slot t.il.slot (Pia.Theory.Assoc.Assoc.del s x)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old n + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 8 (Pia.Mem.SparseHash.heft (old t.kl.slot) (old t.bl.slot) (old t.il.slot) 0 14 0 (64 * len (old t.bl.slot))))) 7))) 36
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old n + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.heft (old t.kl.slot) (old t.bl.slot) (old t.il.slot) 0 0 0 (64 * len (old t.bl.slot))) 64)
   (** ready_for, keeping the links: it may move a group's block, but the table keeps the same pairs. *)
@@ -239,10 +272,11 @@ interface NodeSparses = sig
     ensures result ==> vacant t b n q x
     ensures t.kl.i = old t.kl.i && t.kl.owner = old t.kl.owner && t.vl.i = old t.vl.i && t.vl.owner = old t.vl.owner && t.bl.i = old t.bl.i && t.bl.owner = old t.bl.owner && t.il.i = old t.il.i && t.il.owner = old t.il.owner && t.nl.i = old t.nl.i && t.nl.owner = old t.nl.owner && t.sb.mt.i = old t.sb.mt.i && t.sb.mt.owner = old t.sb.mt.owner && t.sb.st.i = old t.sb.st.i && t.sb.st.owner = old t.sb.st.owner && t.sb.ct.i = old t.sb.ct.i && t.sb.ct.owner = old t.sb.ct.owner && t.sb.pt.i = old t.sb.pt.i && t.sb.pt.owner = old t.sb.pt.owner && t.sb.qt.i = old t.sb.qt.i && t.sb.qt.owner = old t.sb.qt.owner && t.sb.tt.i = old t.sb.tt.i && t.sb.tt.owner = old t.sb.tt.owner && t.sb.nt.i = old t.sb.nt.i && t.sb.nt.owner = old t.sb.nt.owner
     ensures len t.bl.slot <= 1099511627776 && len t.il.slot = len t.bl.slot && len t.bl.slot = len (old t.bl.slot) && (forall (e : usize). Pia.Mem.SparseHash.heft t.kl.slot t.bl.slot t.il.slot 0 e 0 (64 * len t.bl.slot) = Pia.Mem.SparseHash.heft (old t.kl.slot) (old t.bl.slot) (old t.il.slot) 0 e 0 (64 * len (old t.bl.slot)))
+    ensures Pia.Mem.SparseHash.same_pairs t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot)
     costs calls <= 9
     costs iterations <= 0
   (** A node sparse hash map: a sparse table from keys to entry ids, t, and the entries in a node store, g, whose segments of 64 entries go back to the allocators as soon as erases empty them. An entry stays where it is while it is in the map. The table's keys and ids come from the store's key and id allocators, which keep them as held blocks; its bitmaps, block ids and slab come from walloc, ualloc and calloc. *)
-  let sparse_hash_map = let (k : type) (v : type) (ka : type) (va : type) (ia : type) (wa : type) (ua : type) (ca : type) (r : region) => type { g : Pia.Mem.Nodes.nodes k v ka va ia r; walloc : wa; ualloc : ua; calloc : ca; t : Pia.Mem.SparseHash.table k u32 r; buckets : usize; len : usize }
+  let sparse_hash_map = let (k : type) (v : type) (ka : type) (va : type) (ia : type) (wa : type) (ua : type) (ca : type) (r : region) => type { g : Pia.Mem.Nodes.nodes k v ka va ia r; walloc : wa; ualloc : ua; calloc : ca; t : Pia.Mem.SparseHash.table k u32 r; buckets : usize; len : usize; spec abs : Pia.Theory.Assoc.Assoc.map k v }
   (** Ends a table's bitmap, block-id and slab allocators. *)
   let close_parts : (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : moved wa) -> (u : moved ua) -> (c : moved ca) -> unit
     requires ready w && ready u && ready c
@@ -267,25 +301,56 @@ interface NodeSparses = sig
   (** The map's model of values: x's key has the value y. *)
   let spec binds : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> (y : v) -> bool
     requires valid m
+  (** The map as an associative map (Pia.Theory.Assoc, ADR 0129, #1405): its entries in the theory's terms. *)
+  let spec view : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> Pia.Theory.Assoc.Assoc.map k v
+  (** What the associative concepts require of the map besides agree. *)
+  let spec intact : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> bool
+  (** The table holds the view's keys, each pair names an entry with the view's value for its key, and len is the view's size. Opaque. *)
+  let spec agree : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> bool
+  (** Puts agree together. *)
+  let lemma agree_by : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> unit
+    ensures Pia.Mem.SparseHash.has_agree<k, v> m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs && vals_agree m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs && Pia.Mem.SparseHash.len_ok<k, v> m.len m.abs ==> agree m
+  (** Takes agree apart. *)
+  let lemma agree_parts : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> unit
+    ensures agree m ==> Pia.Mem.SparseHash.has_agree<k, v> m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs && vals_agree m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs && Pia.Mem.SparseHash.len_ok<k, v> m.len m.abs
+  (** What agree says, at x. *)
+  let lemma agree_at : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> unit
+    requires valid m
+    ensures agree m ==> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = Pia.Theory.Assoc.Assoc.has (view m) x && int m.len = Pia.Theory.Assoc.Assoc.size (view m)
+  (** What agree says of x's pair with the entry w. *)
+  let lemma agree_get : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> (w : u32) -> unit
+    requires valid m && len m.t.vl.slot = len m.t.kl.slot && Pia.Mem.SparseHash.pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot x w
+    ensures agree m ==> Pia.Mem.Nodes.used m.g w && Pia.Mem.Nodes.value m.g w = Pia.Theory.Assoc.Assoc.get (view m) x
+  (** What agree says of len. *)
+  let lemma agree_len : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> unit
+    ensures agree m ==> int m.len = Pia.Theory.Assoc.Assoc.size (view m)
+  (** A map that lacks x agrees with del x of its view as with its view. *)
+  let lemma agree_absent : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> unit
+    requires valid m && Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
+    ensures agree m ==> Pia.Mem.SparseHash.has_agree<k, v> m.t.kl.slot m.t.bl.slot m.t.il.slot (Pia.Theory.Assoc.Assoc.del m.abs x) && vals_agree m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g (Pia.Theory.Assoc.Assoc.del m.abs x) && Pia.Mem.SparseHash.len_ok<k, v> m.len (Pia.Theory.Assoc.Assoc.del m.abs x)
   (** An empty map with room for n entries before its table grows: n + n / 3 + 8 buckets and n / 32 + 8 spans; the entries take 64-entry segments as they come. *)
   let with_capacity : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (km : moved ka) -> (vm : moved va) -> (im : moved ia) -> (wm : moved wa) -> (um : moved ua) -> (cm : moved ca) -> (n : usize) -> result (sparse_hash_map k v ka va ia wa ua ca r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready im && ready wm && ready um && ready cm
     ensures (match result with
              | Ok m -> valid m && m.len = 0 && (forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = false)
              | Err _ -> true)
+    ensures (match result with | Ok m -> agree m && view m = Pia.Theory.Assoc.Assoc.empty<k = k, v = v> | Err _ -> true)
   (** An empty sparse hash map on its types' default heaps (ADR 0120, section 7), which this makes if nothing has taken from them yet; OutOfMemory when their pages cannot be mapped. *)
   let empty : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) -> (v : type where Pia.Mem.Release.Release v program) -> result (sparse_hash_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
     ensures (match result with | Ok m -> valid m && m.len = 0 | Err _ -> true)
+    ensures (match result with | Ok m -> agree m && view m = Pia.Theory.Assoc.Assoc.empty<k = k, v = v> | Err _ -> true)
   (** Gives the table back, then the store's segments, and ends the allocators. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : moved sparse_hash_map k v ka va ia wa ua ca r) -> unit
     requires valid m
   (** How many entries the map holds. *)
   let size : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : borrowed sparse_hash_map k v ka va ia wa ua ca r) -> usize
     ensures result = m.len
+    ensures agree m ==> int result = Pia.Theory.Assoc.Assoc.size (view m)
   (** The map has a key the same as x. *)
   let contains : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : borrowed sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> bool
     requires valid m
     ensures result = Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x
+    ensures agree m ==> result = Pia.Theory.Assoc.Assoc.has (view m) x
     costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 5 (weight x)))
     costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (weight x)) (weight x))
   (** The value of x's key, if the map has one the same as x. *)
@@ -294,6 +359,9 @@ interface NodeSparses = sig
     ensures (match result with
              | Some y -> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x && valued m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x y
              | None -> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false)
+    ensures agree m ==> (match result with
+                         | Some y -> Pia.Theory.Assoc.Assoc.has (view m) x && Pia.Theory.Assoc.Assoc.get (view m) x = y
+                         | None -> Pia.Theory.Assoc.Assoc.has (view m) x = false)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 8 (weight x)))) 1
     costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (weight x)) (weight x))
   (** Moves every pair to a table of nb buckets, which holds them at most three quarters full, and a slab of n spans, giving the old table back; the map as it was when an allocation fails. No entry moves. *)
@@ -306,6 +374,7 @@ interface NodeSparses = sig
     ensures (match result with | Ok -> len m.t.bl.slot = Pia.Mem.SparseHash.groups nb && Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)) && Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)) | Err _ -> true)
     ensures len m.t.bl.slot <= 1099511627776 && len m.t.il.slot = len m.t.bl.slot
     ensures m.g.nopen = old m.g.nopen && m.g.nholes = old m.g.nholes && len m.g.kd.slot = len (old m.g.kd.slot)
+    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups nb)) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))
   (** Grows the map to twice the buckets, into a slab twice the size when its slab is full; the map as it was when an allocation fails. g is the new table's groups, so the cost reads without old. *)
@@ -318,6 +387,7 @@ interface NodeSparses = sig
     ensures len m.t.bl.slot <= 1099511627776 && len m.t.il.slot = len m.t.bl.slot && Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))
     ensures len m.t.bl.slot <= 1099511627776 && len m.t.il.slot = len m.t.bl.slot && Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))
     ensures m.g.nopen = old m.g.nopen && m.g.nholes = old m.g.nholes && len m.g.kd.slot = len (old m.g.kd.slot)
+    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))))))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 g) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 g) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))
   (** The empty slot where x, which the map lacks, goes, in a map with room for one more entry: a search from x's bucket, which compares x with each entry on the way. *)
@@ -344,6 +414,7 @@ interface NodeSparses = sig
     ensures 64 * len m.t.bl.slot <= Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))
     ensures m.buckets = old m.buckets || m.buckets = Pia.Mem.SparseHash.doubled (old m.buckets)
     ensures m.g.nopen = old m.g.nopen && m.g.nholes = old m.g.nholes && len m.g.kd.slot = len (old m.g.kd.slot)
+    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x))
   (** ready_slot at the map level: makes x's group ready for the vacant slot q that room found. *)
@@ -359,6 +430,7 @@ interface NodeSparses = sig
     ensures len m.t.bl.slot <= 1099511627776 && len m.t.il.slot = len m.t.bl.slot && Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 37) 0 (64 * len m.t.bl.slot) = Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))
     ensures len m.t.bl.slot <= 1099511627776 && len m.t.il.slot = len m.t.bl.slot && Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))
     ensures m.g.nopen = old m.g.nopen && m.g.nholes = old m.g.nholes && len m.g.kd.slot = len (old m.g.kd.slot)
+    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= 10
     costs iterations <= 0
   (** The vacant slot where x, which the map lacks, goes: room, then a group block with room for x's key, growing the slab when it is full. *)
@@ -368,6 +440,7 @@ interface NodeSparses = sig
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures (match result with | Ok q -> vacant m.t m.buckets m.len q x | Err _ -> true)
     ensures m.g.nopen = old m.g.nopen && m.g.nholes = old m.g.nholes && len m.g.kd.slot = len (old m.g.kd.slot)
+    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) 11)))))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of (old m.buckets)) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)))
   (** After ready_room found x's group block full and the slab out of room: moves the map to a slab twice the size and finds x's vacant slot there, ready. sl, gs, h37 and h62 bound the rebuild's slots, groups and heft, so the cost reads without old. *)
@@ -379,6 +452,7 @@ interface NodeSparses = sig
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures (match result with | Ok q -> vacant m.t m.buckets m.len q x | Err _ -> true)
     ensures m.g.nopen = old m.g.nopen && m.g.nholes = old m.g.nholes && len m.g.kd.slot = len (old m.g.kd.slot)
+    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd sl h37))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) 11)
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 gs) (Pia.Math.Cost.sadd sl h62)) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x))
   (** ready_room for the slot q that room found, and when x's group block is full and the slab out of room, respot. One call, so spot_for sums two costs. *)
@@ -393,6 +467,7 @@ interface NodeSparses = sig
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures (match result with | Ok q2 -> vacant m.t m.buckets m.len q2 x | Err _ -> true)
     ensures m.g.nopen = old m.g.nopen && m.g.nholes = old m.g.nholes && len m.g.kd.slot = len (old m.g.kd.slot)
+    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd sl h37))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) 11)))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 gs) (Pia.Math.Cost.sadd sl h62)) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x))
   (** entry's miss: spot_for, then a slot of the store made ready. One call, so entry sums two costs. *)
@@ -401,6 +476,7 @@ interface NodeSparses = sig
     ensures valid m && m.len = old m.len
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures (match result with | Ok q -> vacant m.t m.buckets m.len q x && Pia.Mem.Nodes.open_slot m.g | Err _ -> true)
+    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) 11))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nholes) 2) 2)) 243)))) 1))))
     costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of (old m.buckets)) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)))) (Pia.Math.Cost.sadd (old m.g.nopen) (Pia.Math.Cost.sadd (old m.g.nholes) (Pia.Mem.Nodes.books_steps (len (old m.g.kd.slot))))))
   (** x's slot, or the vacant one where x goes, made with room for x's key in the table and a slot ready in the store: `let e = entry m x ?` then `e <- y` writes or inserts with no second search and no failure (put_at). No key moves after it, so the slot stays x's. *)
@@ -411,6 +487,7 @@ interface NodeSparses = sig
     ensures (match result with
              | Ok e -> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = e.found && (if e.found then Pia.Mem.SparseHash.at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x else vacant m.t m.buckets m.len e.at x && Pia.Mem.Nodes.open_slot m.g)
              | Err _ -> true)
+    ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) 11))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nholes) 2) 2)) 243)))) 1))))))
     costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of (old m.buckets)) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)))) (Pia.Math.Cost.sadd (old m.g.nopen) (Pia.Math.Cost.sadd (old m.g.nholes) (Pia.Mem.Nodes.books_steps (len (old m.g.kd.slot)))))))
   (** `e <- y` for `let e = entry m x ?` or `let e, inserted = insert m x y0 ?`: writes y as x's value at the slot found or made, inserting x if it is not there. No entry moves, so every loan is kept. *)
@@ -420,6 +497,7 @@ interface NodeSparses = sig
     ensures valid m && Pia.Mem.SparseHash.at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x && valued m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x y
     ensures m.len = (if Pia.Mem.SparseHash.at_key (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) e.at x then old m.len else old m.len + 1)
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z)
+    ensures m.abs = Pia.Theory.Assoc.Assoc.put (old m.abs) x y && (agree (old m) ==> agree m)
     costs calls <= 34
     costs iterations <= 64
   let put_at : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> (e : Pia.Mem.Map.spot) -> (y : v) -> unit
@@ -428,6 +506,7 @@ interface NodeSparses = sig
     ensures valid m && Pia.Mem.SparseHash.at_key m.t.kl.slot m.t.bl.slot m.t.il.slot e.at x && valued m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x y
     ensures m.len = (if Pia.Mem.SparseHash.at_key (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) e.at x then old m.len else old m.len + 1)
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z)
+    ensures m.abs = Pia.Theory.Assoc.Assoc.put (old m.abs) x y && (agree (old m) ==> agree m)
     costs calls <= 35
     costs iterations <= 64
   (** Adds x with value y, unless the map has a key the same as x, and gives x's slot and whether it added x: `let e, inserted = insert m x y ?` (ADR 0112, section 8). x's entry, when added, takes a free slot of the store, and stays where it is until x is erased. *)
@@ -439,6 +518,8 @@ interface NodeSparses = sig
                        && (forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z || same x z))
                        && (if inserted then m.len = old m.len + 1 && valued m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x y else m.len = old m.len)
              | Err _ -> m.len = old m.len && (forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z))
+    ensures (match result with | Ok (_, b) -> m.abs = (if b then Pia.Theory.Assoc.Assoc.put (old m.abs) x y else old m.abs) | Err _ -> m.abs = old m.abs)
+    ensures agree (old m) ==> agree m && (match result with | Ok (_, b) -> b = (Pia.Theory.Assoc.Assoc.has (view (old m)) x = false) | Err _ -> true)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) 11))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nholes) 2) 2)) 243)))) 1))))))) 35
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of (old m.buckets)) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)))) (Pia.Math.Cost.sadd (old m.g.nopen) (Pia.Math.Cost.sadd (old m.g.nholes) (Pia.Mem.Nodes.books_steps (len (old m.g.kd.slot))))))) 64
   (** Removes x's key and its entry; true when the map had one. The store gives the entry's segment back when that empties it. *)
@@ -448,6 +529,7 @@ interface NodeSparses = sig
     ensures result = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) x
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z && same x z = false)
     ensures if result then m.len + 1 = old m.len else m.len = old m.len
+    ensures m.abs = Pia.Theory.Assoc.Assoc.del (old m.abs) x && (agree (old m) ==> agree m && result = Pia.Theory.Assoc.Assoc.has (view (old m)) x)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 8 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 8 (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 14 0 (64 * len (old m.t.bl.slot))))) 7))) 36))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 0 0 (64 * len (old m.t.bl.slot))) 64))
   (** Moves the value of x's key out and erases its entry. The key must be there, so a second take of it, with no insert between, is a failed precondition: a compile error (ADR 0103). *)
@@ -457,6 +539,7 @@ interface NodeSparses = sig
     ensures valued (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) (old m.g) x result
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z && same x z = false)
     ensures m.len + 1 = old m.len
+    ensures m.abs = Pia.Theory.Assoc.Assoc.del (old m.abs) x && (agree (old m) ==> agree m && Pia.Theory.Assoc.Assoc.get (view (old m)) x = result)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 6) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 8 (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 14 0 (64 * len (old m.t.bl.slot))))) 7))) 36))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 0 0 (64 * len (old m.t.bl.slot))) 64))
   (** take, for a key not proved present: None, and the map as it was, when it has no key the same as x. *)
@@ -467,6 +550,7 @@ interface NodeSparses = sig
              | Some y -> Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) x && valued (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) (old m.g) x y && m.len + 1 = old m.len
              | None -> Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) x = false && m.len = old m.len)
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = (Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z && same x z = false)
+    ensures m.abs = Pia.Theory.Assoc.Assoc.del (old m.abs) x && (agree (old m) ==> agree m)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 8 (weight x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 8 (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 14 0 (64 * len (old m.t.bl.slot))))) 7))) 36))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 0 0 (64 * len (old m.t.bl.slot))) 64))
   (** insert, false when an allocation failed. *)
@@ -476,34 +560,58 @@ interface NodeSparses = sig
     ensures result ==> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x && m.len = (if Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) x then old m.len else old m.len + 1)
     ensures result = false ==> m.len = old m.len
     ensures forall (z : k). Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z ==> Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z
+    ensures (m.abs = old m.abs || m.abs = Pia.Theory.Assoc.Assoc.put (old m.abs) x y) && (agree (old m) ==> agree m)
     costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) 11))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nholes) 2) 2)) 243)))) 1))))))) 35)
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of (old m.buckets)) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x)))) (Pia.Math.Cost.sadd (old m.g.nopen) (Pia.Math.Cost.sadd (old m.g.nholes) (Pia.Mem.Nodes.books_steps (len (old m.g.kd.slot))))))) 64
   (** A node sparse hash set: a node sparse map whose values are unused bytes, which the store keeps in va as it keeps the keys in ka. *)
-  let sparse_hash_set = let (k : type) (ka : type) (va : type) (ia : type) (wa : type) (ua : type) (ca : type) (r : region) => type { map : sparse_hash_map k u8 ka va ia wa ua ca r }
+  let sparse_hash_set = let (k : type) (ka : type) (va : type) (ia : type) (wa : type) (ua : type) (ca : type) (r : region) => type { map : sparse_hash_map k u8 ka va ia wa ua ca r; spec abs : Pia.Theory.Assoc.Assoc.map k bool }
   (** The set's invariant: its map's. *)
   let spec valid : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : sparse_hash_set k ka va ia wa ua ca r) -> bool
   (** The set's model: it has a key the same as x. *)
   let spec holds : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : sparse_hash_set k ka va ia wa ua ca r) -> (x : k) -> bool
     requires valid s
+  (** The set as an associative map to true (Pia.Theory.Assoc, ADR 0129, #1405). *)
+  let spec view : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : sparse_hash_set k ka va ia wa ua ca r) -> Pia.Theory.Assoc.Assoc.map k bool
+  (** What the associative concepts require of the set besides agree. *)
+  let spec intact : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : sparse_hash_set k ka va ia wa ua ca r) -> bool
+  (** The table holds the view's keys, and its map's len is the view's size. Opaque. *)
+  let spec agree : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : sparse_hash_set k ka va ia wa ua ca r) -> bool
+  (** Puts agree together. *)
+  let lemma agree_by : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : sparse_hash_set k ka va ia wa ua ca r) -> unit
+    ensures Pia.Mem.SparseHash.has_agree<k, bool> s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot s.abs && Pia.Mem.SparseHash.len_ok<k, bool> s.map.len s.abs ==> agree s
+  (** Takes agree apart. *)
+  let lemma agree_parts : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : sparse_hash_set k ka va ia wa ua ca r) -> unit
+    ensures agree s ==> Pia.Mem.SparseHash.has_agree<k, bool> s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot s.abs && Pia.Mem.SparseHash.len_ok<k, bool> s.map.len s.abs
+  (** What agree says, at x. *)
+  let lemma agree_at : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : sparse_hash_set k ka va ia wa ua ca r) -> (x : k) -> unit
+    requires valid s
+    ensures agree s ==> Pia.Mem.SparseHash.keyed s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot x = Pia.Theory.Assoc.Assoc.has (view s) x && int s.map.len = Pia.Theory.Assoc.Assoc.size (view s)
+  (** What agree says of len. *)
+  let lemma agree_len : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : sparse_hash_set k ka va ia wa ua ca r) -> unit
+    ensures agree s ==> int s.map.len = Pia.Theory.Assoc.Assoc.size (view s)
   (** An empty set with room for n keys before its table grows. *)
   let with_capacity : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (km : moved ka) -> (vm : moved va) -> (im : moved ia) -> (wm : moved wa) -> (um : moved ua) -> (cm : moved ca) -> (n : usize) -> result (sparse_hash_set k ka va ia wa ua ca r) Pia.Mem.Alloc.oom
     requires ready km && ready vm && ready im && ready wm && ready um && ready cm
     ensures (match result with
              | Ok s -> valid s && s.map.len = 0 && (forall (z : k). Pia.Mem.SparseHash.keyed s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot z = false)
              | Err _ -> true)
+    ensures (match result with | Ok s -> agree s && view s = Pia.Theory.Assoc.Assoc.empty<k = k, v = bool> | Err _ -> true)
   (** An empty sparse hash set on its types' default heaps (ADR 0120, section 7), which this makes if nothing has taken from them yet; OutOfMemory when their pages cannot be mapped. *)
   let empty : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) -> result (sparse_hash_set k (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global u8) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
     ensures (match result with | Ok m -> valid m | Err _ -> true)
+    ensures (match result with | Ok s -> agree s && view s = Pia.Theory.Assoc.Assoc.empty<k = k, v = bool> | Err _ -> true)
   (** Gives the table back, then the store's segments, and ends the allocators. *)
   let free : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : moved sparse_hash_set k ka va ia wa ua ca r) -> unit
     requires valid s
   (** How many keys the set holds. *)
   let size : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : borrowed sparse_hash_set k ka va ia wa ua ca r) -> usize
     ensures result = s.map.len
+    ensures agree s ==> int result = Pia.Theory.Assoc.Assoc.size (view s)
   (** The set has a key the same as x. *)
   let contains : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : borrowed sparse_hash_set k ka va ia wa ua ca r) -> (x : k) -> bool
     requires valid s
     ensures result = Pia.Mem.SparseHash.keyed s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot x
+    ensures agree s ==> result = Pia.Theory.Assoc.Assoc.has (view s) x
     costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 5 (weight x))))
     costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (s.map.len + 1) (weight x)) (weight x))
   (** Adds x, unless the set has a key the same as x; true when it added one. Every key stays, and a failed allocation leaves the keys as they were. *)
@@ -515,6 +623,8 @@ interface NodeSparses = sig
                        && (forall (z : k). Pia.Mem.SparseHash.keyed s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot z = (Pia.Mem.SparseHash.keyed (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) z || same x z))
                        && (if b then s.map.len = old s.map.len + 1 else s.map.len = old s.map.len)
              | Err _ -> s.map.len = old s.map.len && (forall (z : k). Pia.Mem.SparseHash.keyed s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot z = Pia.Mem.SparseHash.keyed (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) z))
+    ensures (match result with | Ok b -> s.abs = (if b then Pia.Theory.Assoc.Assoc.put (old s.abs) x true else old s.abs) | Err _ -> s.abs = old s.abs)
+    ensures agree (old s) ==> agree s && (match result with | Ok b -> b = (Pia.Theory.Assoc.Assoc.has (view (old s)) x = false) | Err _ -> true)
     costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (Pia.Mem.SparseHash.heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 37) 0 (64 * len (old s.map.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (Pia.Mem.SparseHash.heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 37) 0 (64 * len (old s.map.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old s.map.buckets))) (Pia.Mem.SparseHash.heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 37) 0 (64 * len (old s.map.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) 11))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.g.nholes) 2) 2)) 243)))) 1))))))) 35)
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old s.map.buckets)))) (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (Pia.Mem.SparseHash.heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 62) 0 (64 * len (old s.map.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old s.map.buckets)))) (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (Pia.Mem.SparseHash.heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 62) 0 (64 * len (old s.map.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (weight x)) (weight x))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of (old s.map.buckets)) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old s.map.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old s.map.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old s.map.buckets))) (Pia.Mem.SparseHash.heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 (old s.map.len + 62) 0 (64 * len (old s.map.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (weight x)) (weight x)))) (Pia.Math.Cost.sadd (old s.map.g.nopen) (Pia.Math.Cost.sadd (old s.map.g.nholes) (Pia.Mem.Nodes.books_steps (len (old s.map.g.kd.slot))))))) 64
   (** Removes x's key, if the set has one; true when it did. The store gives the key's segment back when that empties it. *)
@@ -525,6 +635,7 @@ interface NodeSparses = sig
     ensures result = Pia.Mem.SparseHash.keyed (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) x
     ensures forall (z : k). Pia.Mem.SparseHash.keyed s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot z = (Pia.Mem.SparseHash.keyed (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) z && same x z = false)
     ensures if result then s.map.len + 1 = old s.map.len else s.map.len = old s.map.len
+    ensures s.abs = Pia.Theory.Assoc.Assoc.del (old s.abs) x && (agree (old s) ==> agree s && result = Pia.Theory.Assoc.Assoc.has (view (old s)) x)
     costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 8 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 8 (Pia.Mem.SparseHash.heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 14 0 (64 * len (old s.map.t.bl.slot))))) 7))) 36)))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.map.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.heft (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) 0 0 0 (64 * len (old s.map.t.bl.slot))) 64))
 
@@ -691,6 +802,39 @@ let lemma cut_valued (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type
   with valued
 = Pia.Mem.SparseHash.cut_pairs_open ks ids bs blk ks0 ids0 bs0 blk0 x
 
+(* Each pair's entry is used and holds s's value for its key (ADR 0129,
+   #1405). *)
+let spec vals_agree (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (s : Pia.Theory.Assoc.Assoc.map k v) : bool @opaque
+= if len bs <= 1099511627776 && len ids = len ks && Pia.Mem.Nodes.ok g then (forall (z : k) (w : u32). Pia.Mem.SparseHash.pairs ks ids bs blk z w ==> (if Pia.Mem.Nodes.used g w then Pia.Mem.Nodes.value g w = Pia.Theory.Assoc.Assoc.get s z else false)) else false
+
+(* A table and store whose pairs and their values are among another's
+   agree with what it did. *)
+let lemma vals_same (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks0 : [k]) (ids0 : [u32]) (bs0 : [u64]) (blk0 : [u32]) (g0 : Pia.Mem.Nodes.nodes k v ka va ia r) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (s : Pia.Theory.Assoc.Assoc.map k v) : unit
+  with vals_agree
+= ()
+
+(* A table and store that gained x with y, or set x's value to y, agree
+   with put s x y. *)
+let lemma vals_grew (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks0 : [k]) (ids0 : [u32]) (bs0 : [u64]) (blk0 : [u32]) (g0 : Pia.Mem.Nodes.nodes k v ka va ia r) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (s : Pia.Theory.Assoc.Assoc.map k v) (x : k) (y : v) : unit
+  with vals_agree
+= ()
+
+(* A table and store that lost x, keeping every other pair and its
+   value, agree with del s x. *)
+let lemma vals_lost (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks0 : [k]) (ids0 : [u32]) (bs0 : [u64]) (blk0 : [u32]) (g0 : Pia.Mem.Nodes.nodes k v ka va ia r) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (s : Pia.Theory.Assoc.Assoc.map k v) (x : k) : unit
+  with vals_agree
+= ()
+
+(* A table with no pairs agrees with any map. *)
+let lemma vals_blank (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (s : Pia.Theory.Assoc.Assoc.map k v) : unit
+  with vals_agree
+= ()
+
+(* What vals_agree says of one pair. *)
+let lemma vals_at (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (g : Pia.Mem.Nodes.nodes k v ka va ia r) (s : Pia.Theory.Assoc.Assoc.map k v) (z : k) (w : u32) : unit
+  with vals_agree
+= ()
+
 (* The table's shape and the store's links: a valid sparse table of
    distinct keys holding n, its slab lending every nonempty group's
    block, every pair linked to its entry. Opaque, so a map's functions
@@ -709,25 +853,31 @@ let lemma shaped_close (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : ty
 = ()
 
 (* Makes a slot of the store ready for place_entry; the links stay. *)
-let ready_up (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) : result unit Pia.Mem.Alloc.oom
+let ready_up (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (spec s : Pia.Theory.Assoc.Assoc.map k v) : result unit Pia.Mem.Alloc.oom
 = linked_open ks ids bs blk g;
   let r0 = Pia.Mem.Nodes.prepare g in
   assert (forall (z : k) (w : u32). Pia.Mem.SparseHash.pairs ks ids bs blk z w ==> (Pia.Mem.Nodes.used g w && same (Pia.Mem.Nodes.key g w) z));
   linked_close ks ids bs blk g;
+  vals_same ks ids bs blk (old g) ks ids bs blk g s;
   r0
 
 (* Writes y as the value of x's entry w; the links stay. *)
-let write_value (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (x : k) (w : u32) (y : v) : unit
+let write_value (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (ks : [k]) (ids : [u32]) (bs : [u64]) (blk : [u32]) (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (x : k) (w : u32) (y : v) (spec s : Pia.Theory.Assoc.Assoc.map k v) : unit
 = link_of ks ids bs blk g x w;
   linked_open ks ids bs blk g;
+  assert (same (Pia.Mem.Nodes.key g w) x);
+  assert (same x (Pia.Mem.Nodes.key g w));
+  assert (forall (z : k). Pia.Mem.SparseHash.pairs ks ids bs blk z w ==> same x z);
+  Pia.Mem.SparseHash.pairs_one ks ids bs blk x w;
   Pia.Mem.Nodes.set_value g w y;
   assert (forall (z : k) (w2 : u32). Pia.Mem.SparseHash.pairs ks ids bs blk z w2 ==> (Pia.Mem.Nodes.used g w2 && same (Pia.Mem.Nodes.key g w2) z));
   linked_close ks ids bs blk g;
-  valued_at ks ids bs blk g x w
+  valued_at ks ids bs blk g x w;
+  vals_grew ks ids bs blk (old g) ks ids bs blk g s x y
 
 (* Stores x and y in the store's ready slot and puts x, which the table
    lacks, in the vacant slot q, with the new entry's id. *)
-let place_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (@keeps t : inout mutable Pia.Mem.SparseHash.table k u32 r) (b : usize) (n : inout mutable usize) (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (q : usize) (x : k) (y : v) : unit
+let place_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (@keeps t : inout mutable Pia.Mem.SparseHash.table k u32 r) (b : usize) (n : inout mutable usize) (@keeps g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (q : usize) (x : k) (y : v) (spec s : Pia.Theory.Assoc.Assoc.map k v) : unit
 = linked_open t.kl.slot t.vl.slot t.bl.slot t.il.slot g;
   let w = Pia.Mem.Nodes.place g x y in
   let i : u32 = w in
@@ -739,12 +889,17 @@ let place_entry (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type wher
      assert (Pia.Mem.Nodes.used g i && Pia.Mem.Nodes.key g i = x && same x x);
      assert (forall (z : k) (w2 : u32). Pia.Mem.SparseHash.pairs t.kl.slot t.vl.slot t.bl.slot t.il.slot z w2 ==> (Pia.Mem.Nodes.used g w2 && same (Pia.Mem.Nodes.key g w2) z));
      linked_close t.kl.slot t.vl.slot t.bl.slot t.il.slot g;
-     valued_at t.kl.slot t.vl.slot t.bl.slot t.il.slot g x i)
+     valued_at t.kl.slot t.vl.slot t.bl.slot t.il.slot g x i;
+     Pia.Mem.SparseHash.pairs_keyed (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot);
+     Pia.Mem.SparseHash.keyed_same (old t.kl.slot) (old t.bl.slot) (old t.il.slot);
+     linked_open (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) (old g);
+     vals_grew (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) (old g) t.kl.slot t.vl.slot t.bl.slot t.il.slot g s x y;
+     Pia.Mem.SparseHash.has_grew (old t.kl.slot) (old t.bl.slot) (old t.il.slot) t.kl.slot t.bl.slot t.il.slot s x y)
   | Err _ -> assert false
 
 (* Removes x's pair, which names d, from the table and d's entry from the
    store, which gives d's segment back when that empties it. *)
-let unplace (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (t : inout mutable Pia.Mem.SparseHash.table k u32 r) (b : usize) (n : inout mutable usize) (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (x : k) (d : u32) : unit
+let unplace (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (t : inout mutable Pia.Mem.SparseHash.table k u32 r) (b : usize) (n : inout mutable usize) (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) (x : k) (d : u32) (spec s : Pia.Theory.Assoc.Assoc.map k v) : unit
 = Pia.Mem.SparseHash.pairs_keyed t.kl.slot t.vl.slot t.bl.slot t.il.slot;
   link_of t.kl.slot t.vl.slot t.bl.slot t.il.slot g x d;
   let gone = tcut t b n x in
@@ -754,7 +909,11 @@ let unplace (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pi
   linked_open t.kl.slot t.vl.slot t.bl.slot t.il.slot g;
   Pia.Mem.Nodes.remove g d;
   assert (forall (z : k) (w : u32). Pia.Mem.SparseHash.pairs t.kl.slot t.vl.slot t.bl.slot t.il.slot z w ==> (Pia.Mem.Nodes.used g w && same (Pia.Mem.Nodes.key g w) z));
-  linked_close t.kl.slot t.vl.slot t.bl.slot t.il.slot g
+  linked_close t.kl.slot t.vl.slot t.bl.slot t.il.slot g;
+  Pia.Mem.SparseHash.cut_pairs_open t.kl.slot t.vl.slot t.bl.slot t.il.slot (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) x;
+  linked_open (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) (old g);
+  vals_lost (old t.kl.slot) (old t.vl.slot) (old t.bl.slot) (old t.il.slot) (old g) t.kl.slot t.vl.slot t.bl.slot t.il.slot g s x;
+  Pia.Mem.SparseHash.has_lost (old t.kl.slot) (old t.bl.slot) (old t.il.slot) t.kl.slot t.bl.slot t.il.slot s x
 
 (* ready_for, keeping the links: it may move a group's block, but the
    table keeps the same pairs. *)
@@ -771,7 +930,7 @@ let ready_slot (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where
    it is while it is in the map. The table's keys and ids come from the
    store's key and id allocators, which keep them as held blocks; its
    bitmaps, block ids and slab come from walloc, ualloc and calloc. *)
-let sparse_hash_map = let (k : type) (v : type) (ka : type) (va : type) (ia : type) (wa : type) (ua : type) (ca : type) (r : region) => type { g : Pia.Mem.Nodes.nodes k v ka va ia r; walloc : wa; ualloc : ua; calloc : ca; t : Pia.Mem.SparseHash.table k u32 r; buckets : usize; len : usize }
+let sparse_hash_map = let (k : type) (v : type) (ka : type) (va : type) (ia : type) (wa : type) (ua : type) (ca : type) (r : region) => type { g : Pia.Mem.Nodes.nodes k v ka va ia r; walloc : wa; ualloc : ua; calloc : ca; t : Pia.Mem.SparseHash.table k u32 r; buckets : usize; len : usize; spec abs : Pia.Theory.Assoc.Assoc.map k v }
 
 (* Ends a table's bitmap, block-id and slab allocators. *)
 let close_parts (r : region) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (w : moved wa) (u : moved ua) (c : moved ca) : unit
@@ -815,9 +974,62 @@ let spec holds (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
 let spec binds (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) (x : k) (y : v) : bool
 = valued m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x y
 
+(* The map as an associative map (Pia.Theory.Assoc, ADR 0129, #1405): its
+   entries in the theory's terms. *)
+let spec view (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) : Pia.Theory.Assoc.Assoc.map k v
+= m.abs
+
+(* What the associative concepts require of the map besides agree. *)
+let spec intact (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) : bool
+= valid m
+
+(* The table holds the view's keys, each pair names an entry with the
+   view's value for its key, and len is the view's size. *)
+let spec agree (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) : bool @opaque
+= Pia.Mem.SparseHash.has_agree<k, v> m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs && vals_agree m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs && Pia.Mem.SparseHash.len_ok<k, v> m.len m.abs
+
+(* Puts agree together. *)
+let lemma agree_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) : unit
+  with agree
+= ()
+
+(* Takes agree apart. *)
+let lemma agree_parts (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) : unit
+  with agree
+= ()
+
+(* What agree says, at x. *)
+let lemma agree_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) (x : k) : unit
+  with agree, Pia.Mem.SparseHash.has_agree, Pia.Mem.SparseHash.len_ok
+= ()
+
+(* What agree says of x's pair with the entry w. *)
+let lemma agree_get (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) (x : k) (w : u32) : unit
+= agree_parts m;
+  shaped_open m.t m.g m.buckets m.len;
+  vals_at m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs x w
+
+(* What agree says of len. *)
+let lemma agree_len (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) : unit
+  with agree, Pia.Mem.SparseHash.len_ok
+= ()
+
+(* A map that lacks x agrees with del x of its view as with its view. *)
+let lemma agree_absent (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : sparse_hash_map k v ka va ia wa ua ca r) (x : k) : unit
+= agree_parts m;
+  agree_at m x;
+  shaped_open m.t m.g m.buckets m.len;
+  linked_open m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g;
+  Pia.Mem.SparseHash.pairs_keyed m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot;
+  Pia.Mem.SparseHash.keyed_same m.t.kl.slot m.t.bl.slot m.t.il.slot;
+  Pia.Mem.SparseHash.has_lost m.t.kl.slot m.t.bl.slot m.t.il.slot m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs x;
+  vals_lost m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs x;
+  Pia.Mem.SparseHash.len_del<k, v> m.len m.abs x
+
 (* An empty sparse hash map on its types' default heaps: a handle on each. *)
 let empty (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) (v : type where Pia.Mem.Release.Release v program) : result (sparse_hash_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
   ensures (match result with | Ok m -> valid m && m.len = 0 | Err _ -> true)
+  ensures (match result with | Ok m -> agree m && view m = Pia.Theory.Assoc.Assoc.empty<k = k, v = v> | Err _ -> true)
 = let km = Pia.Mem.Heap.share<k>? in
   match Pia.Mem.Heap.share<v> with
   | Err e -> (Pia.Mem.Heap.close km; Err e)
@@ -863,7 +1075,11 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
            none_linked t.kl.slot t.vl.slot t.bl.slot t.il.slot g;
            shaped_close t g b 0;
            parts_close w u c t;
-           Ok { g = g; walloc = w; ualloc = u; calloc = c; t = t; buckets = b; len = 0 })
+           let m0 : sparse_hash_map k v ka va ia wa ua ca r = { g = g; walloc = w; ualloc = u; calloc = c; t = t; buckets = b; len = 0; abs = Pia.Theory.Assoc.Assoc.empty<k = k, v = v> } in
+           Pia.Mem.SparseHash.has_blank m0.t.kl.slot m0.t.bl.slot m0.t.il.slot m0.abs;
+           vals_blank m0.t.kl.slot m0.t.vl.slot m0.t.bl.slot m0.t.il.slot m0.g m0.abs;
+           agree_by m0;
+           Ok m0)
 
 (* Gives the table back, then the store's segments, and ends the
    allocators. *)
@@ -882,20 +1098,24 @@ let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
 
 (* How many entries the map holds. *)
 let size (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : borrowed sparse_hash_map k v ka va ia wa ua ca r) : usize
-= m.len
+= agree_len m;
+  m.len
 
 (* The map has a key the same as x. *)
 let contains (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : borrowed sparse_hash_map k v ka va ia wa ua ca r) (x : k) : bool
 = shaped_open m.t m.g m.buckets m.len;
+  agree_at m x;
   tcontains m.t m.buckets m.len x
 
 (* The value of x's key, if the map has one the same as x. *)
 let get (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : borrowed sparse_hash_map k v ka va ia wa ua ca r) (x : k) : Pia.Core.Option.option v
 = shaped_open m.t m.g m.buckets m.len;
+  agree_at m x;
   match tget m.t m.buckets m.len x with
   | Some w ->
     (link_of m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x w;
      valued_at m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x w;
+     agree_get m x w;
      Some (Pia.Mem.Nodes.get_value m.g w))
   | None -> None
 
@@ -915,21 +1135,29 @@ let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
     let c : mutable ca = c0 in
     match Pia.Mem.SparseHash.take_parts w u c nb n with
     | Err e ->
-      (m <- { g = g; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln };
+      (m <- { g = g; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln; abs = old m.abs };
        assert (forall (z : k) (w2 : u32). Pia.Mem.SparseHash.pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot z w2 ==> (Pia.Mem.Nodes.used m.g w2 && same (Pia.Mem.Nodes.key m.g w2) z));
        linked_close m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g;
        shaped_close m.t m.g m.buckets m.len;
        parts_close m.walloc m.ualloc m.calloc m.t;
+       agree_parts (old m);
+       Pia.Mem.SparseHash.has_same (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs;
+       vals_same (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) (old m.g) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs;
+       agree_by m;
        Err e)
     | Ok p ->
       match Pia.Mem.Nodes.lend_table g (64 * n) with
       | Err e ->
         (Pia.Mem.SparseHash.drop_parts w u c p;
-         m <- { g = g; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln };
+         m <- { g = g; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln; abs = old m.abs };
          assert (forall (z : k) (w2 : u32). Pia.Mem.SparseHash.pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot z w2 ==> (Pia.Mem.Nodes.used m.g w2 && same (Pia.Mem.Nodes.key m.g w2) z));
          linked_close m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g;
          shaped_close m.t m.g m.buckets m.len;
          parts_close m.walloc m.ualloc m.calloc m.t;
+         agree_parts (old m);
+         Pia.Mem.SparseHash.has_same (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs;
+         vals_same (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) (old m.g) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs;
+         agree_by m;
          Err e)
       | Ok (k1, i1) ->
         let tn : mutable Pia.Mem.SparseHash.table k u32 r = Pia.Mem.SparseHash.assemble<k, u32> w u c k1 i1 p nb n in
@@ -938,21 +1166,29 @@ let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
         if ok then
           (let ko, io = Pia.Mem.SparseHash.drop_rest<k, u32> w u c ot in
            Pia.Mem.Nodes.swap_table g tn.kl.i tn.kl.owner tn.vl.i tn.vl.owner ko io;
-           m <- { g = g; walloc = w; ualloc = u; calloc = c; t = tn; buckets = nb; len = ln };
+           m <- { g = g; walloc = w; ualloc = u; calloc = c; t = tn; buckets = nb; len = ln; abs = old m.abs };
            Pia.Mem.SparseHash.same_pairs_open m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot);
            assert (forall (z : k) (w2 : u32). Pia.Mem.SparseHash.pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot z w2 ==> (Pia.Mem.Nodes.used m.g w2 && same (Pia.Mem.Nodes.key m.g w2) z));
            linked_close m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g;
            shaped_close m.t m.g m.buckets m.len;
            parts_close m.walloc m.ualloc m.calloc m.t;
+           agree_parts (old m);
+           Pia.Mem.SparseHash.has_same (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs;
+           vals_same (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) (old m.g) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs;
+           agree_by m;
            Ok ())
         else
           (let kn, iN = Pia.Mem.SparseHash.drop_rest<k, u32> w u c tn in
            Pia.Mem.Nodes.return_table g kn iN;
-           m <- { g = g; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln };
+           m <- { g = g; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln; abs = old m.abs };
            assert (forall (z : k) (w2 : u32). Pia.Mem.SparseHash.pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot z w2 ==> (Pia.Mem.Nodes.used m.g w2 && same (Pia.Mem.Nodes.key m.g w2) z));
            linked_close m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g;
            shaped_close m.t m.g m.buckets m.len;
            parts_close m.walloc m.ualloc m.calloc m.t;
+           agree_parts (old m);
+           Pia.Mem.SparseHash.has_same (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs;
+           vals_same (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) (old m.g) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs;
+           agree_by m;
            Err OutOfMemory)
 
 (* Grows the map to twice the buckets, into a slab twice the size when
@@ -994,17 +1230,31 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
     if (m.len + 1) * 4 <= m.buckets * 3 then Ok ()
     else if m.buckets > 549755813888 then Err OutOfMemory
     else widen m (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled m.buckets)) in
+  assert (spent calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))));
+  assert (spent iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))));
   match widened with
   | Err e -> Err e
-  | Ok -> (shaped_open m.t m.g m.buckets m.len; Ok (vacancy m x))
+  | Ok ->
+    (shaped_open m.t m.g m.buckets m.len;
+     assert (m.len = old m.len);
+     Pia.Mem.SparseHash.sadd_le (spent calls) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1));
+     Pia.Mem.SparseHash.sadd_le (spent iterations) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x));
+     Ok (vacancy m x))
 
 (* ready_slot at the map level: makes x's group ready for the vacant slot
    q that room found. *)
 let ready_room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (q : usize) (x : k) : bool
 = shaped_open m.t m.g m.buckets m.len;
+  linked_open m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g;
   let ok = ready_slot m.t m.buckets m.len m.g q x in
   parts_keep m.walloc m.ualloc m.calloc (old m.t) m.t;
   shaped_close m.t m.g m.buckets m.len;
+  Pia.Mem.SparseHash.same_pairs_open m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot);
+  Pia.Mem.SparseHash.keyed_same m.t.kl.slot m.t.bl.slot m.t.il.slot;
+  agree_parts (old m);
+  Pia.Mem.SparseHash.has_same (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs;
+  vals_same (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.g m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs;
+  agree_by m;
   ok
 
 (* The vacant slot where x, which the map lacks, goes: room, then a group
@@ -1048,11 +1298,13 @@ let make_spot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k 
   let q = spot_for m x? in
   shaped_open m.t m.g m.buckets m.len;
   assert (vacant m.t m.buckets m.len q x);
-  match ready_up m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g with
-  | Err e -> (shaped_close m.t m.g m.buckets m.len; Err e)
+  agree_parts m;
+  match ready_up m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs with
+  | Err e -> (shaped_close m.t m.g m.buckets m.len; agree_by m; Err e)
   | Ok () ->
     assert (vacant m.t m.buckets m.len q x);
     shaped_close m.t m.g m.buckets m.len;
+    agree_by m;
     Ok q
 
 (* x's slot, or the vacant one where x goes, made with room for x's key
@@ -1087,12 +1339,24 @@ let put_spot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r
      Pia.Mem.SparseHash.keyed_by m.t.kl.slot m.t.bl.slot m.t.il.slot e.at;
      Pia.Mem.SparseHash.keyed_same m.t.kl.slot m.t.bl.slot m.t.il.slot;
      let w = tread m.t m.buckets m.len x e.at in
-     write_value m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x w y;
-     shaped_close m.t m.g m.buckets m.len)
+     agree_parts m;
+     agree_at m x;
+     Pia.Mem.SparseHash.has_grew m.t.kl.slot m.t.bl.slot m.t.il.slot m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs x y;
+     Pia.Mem.SparseHash.len_put<k, v> m.len m.abs x y;
+     m.abs <- Pia.Theory.Assoc.Assoc.put m.abs x y;
+     write_value m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x w y (old m.abs);
+     shaped_close m.t m.g m.buckets m.len;
+     agree_by m)
   else
-    (place_entry m.t m.buckets m.len m.g e.at x y;
+    (agree_parts m;
+     agree_at m x;
+     Pia.Mem.SparseHash.keyed_none m.t.kl.slot m.t.bl.slot m.t.il.slot x;
+     Pia.Mem.SparseHash.len_put<k, v> m.len m.abs x y;
+     m.abs <- Pia.Theory.Assoc.Assoc.put m.abs x y;
+     place_entry m.t m.buckets m.len m.g e.at x y (old m.abs);
      parts_keep m.walloc m.ualloc m.calloc (old m.t) m.t;
-     shaped_close m.t m.g m.buckets m.len)
+     shaped_close m.t m.g m.buckets m.len;
+     agree_by m)
 
 let put_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (x : k) (e : Pia.Mem.Map.spot) (y : v) : unit
 = put_spot m e x y
@@ -1103,10 +1367,12 @@ let put_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
    store, and stays where it is until x is erased. *)
 let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (x : k) (y : v) : result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
 = shaped_open m.t m.g m.buckets m.len;
+  agree_at m x;
   let e = entry m x? in
   if e.found then
     (Pia.Mem.SparseHash.keyed_by m.t.kl.slot m.t.bl.slot m.t.il.slot e.at;
      Pia.Mem.SparseHash.keyed_same m.t.kl.slot m.t.bl.slot m.t.il.slot;
+     agree_at m x;
      Ok (e, false))
   else
     (shaped_open m.t m.g m.buckets m.len;
@@ -1119,13 +1385,18 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
    gives the entry's segment back when that empties it. *)
 let erase (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (x : k) : bool
 = shaped_open m.t m.g m.buckets m.len;
+  agree_parts m;
+  agree_at m x;
   match tget m.t m.buckets m.len x with
   | Some d ->
-    (unplace m.t m.buckets m.len m.g x d;
+    (m.abs <- Pia.Theory.Assoc.Assoc.del m.abs x;
+     unplace m.t m.buckets m.len m.g x d (old m.abs);
+     Pia.Mem.SparseHash.len_del<k, v> (old m.len) (old m.abs) x;
      parts_keep m.walloc m.ualloc m.calloc (old m.t) m.t;
      shaped_close m.t m.g m.buckets m.len;
+     agree_by m;
      true)
-  | None -> (Pia.Mem.SparseHash.keyed_same m.t.kl.slot m.t.bl.slot m.t.il.slot; false)
+  | None -> (Pia.Mem.SparseHash.keyed_same m.t.kl.slot m.t.bl.slot m.t.il.slot; agree_absent m x; m.abs <- Pia.Theory.Assoc.Assoc.del m.abs x; agree_by m; false)
 
 (* Moves the value of x's key out and erases its entry. The key must be
    there, so a second take of it, with no insert between, is a failed
@@ -1143,9 +1414,15 @@ let take (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
   link_of m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x w;
   valued_at m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x w;
   let y = Pia.Mem.Nodes.get_value m.g w in
-  unplace m.t m.buckets m.len m.g x w;
+  agree_parts m;
+  agree_at m x;
+  agree_get m x w;
+  m.abs <- Pia.Theory.Assoc.Assoc.del m.abs x;
+  unplace m.t m.buckets m.len m.g x w (old m.abs);
+  Pia.Mem.SparseHash.len_del<k, v> (old m.len) (old m.abs) x;
   parts_keep m.walloc m.ualloc m.calloc (old m.t) m.t;
   shaped_close m.t m.g m.buckets m.len;
+  agree_by m;
   y
 
 (* take, for a key not proved present: None, and the map as it was, when
@@ -1157,11 +1434,16 @@ let consume (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
     (link_of m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x w;
      valued_at m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g x w;
      let y = Pia.Mem.Nodes.get_value m.g w in
-     unplace m.t m.buckets m.len m.g x w;
+     agree_parts m;
+     agree_at m x;
+     m.abs <- Pia.Theory.Assoc.Assoc.del m.abs x;
+     unplace m.t m.buckets m.len m.g x w (old m.abs);
+     Pia.Mem.SparseHash.len_del<k, v> (old m.len) (old m.abs) x;
      parts_keep m.walloc m.ualloc m.calloc (old m.t) m.t;
      shaped_close m.t m.g m.buckets m.len;
+     agree_by m;
      Some y)
-  | None -> (Pia.Mem.SparseHash.keyed_same m.t.kl.slot m.t.bl.slot m.t.il.slot; None)
+  | None -> (Pia.Mem.SparseHash.keyed_same m.t.kl.slot m.t.bl.slot m.t.il.slot; agree_absent m x; m.abs <- Pia.Theory.Assoc.Assoc.del m.abs x; agree_by m; None)
 
 (* insert, false when an allocation failed. *)
 let put (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (x : k) (y : v) : bool
@@ -1173,7 +1455,7 @@ let put (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v 
 
 (* A node sparse hash set: a node sparse map whose values are unused
    bytes, which the store keeps in va as it keeps the keys in ka. *)
-let sparse_hash_set = let (k : type) (ka : type) (va : type) (ia : type) (wa : type) (ua : type) (ca : type) (r : region) => type { map : sparse_hash_map k u8 ka va ia wa ua ca r }
+let sparse_hash_set = let (k : type) (ka : type) (va : type) (ia : type) (wa : type) (ua : type) (ca : type) (r : region) => type { map : sparse_hash_map k u8 ka va ia wa ua ca r; spec abs : Pia.Theory.Assoc.Assoc.map k bool }
 
 (* The set's invariant: its map's. *)
 let spec valid (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) : bool =
@@ -1183,9 +1465,44 @@ let spec valid (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
 let spec holds (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) (x : k) : bool
 = Pia.Mem.SparseHash.keyed s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot x
 
+(* The set as an associative map to true (Pia.Theory.Assoc, ADR 0129,
+   #1405). *)
+let spec view (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) : Pia.Theory.Assoc.Assoc.map k bool
+= s.abs
+
+(* What the associative concepts require of the set besides agree. *)
+let spec intact (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) : bool
+= valid s
+
+(* The table holds the view's keys, and its map's len is the view's
+   size. *)
+let spec agree (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) : bool @opaque
+= Pia.Mem.SparseHash.has_agree<k, bool> s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot s.abs && Pia.Mem.SparseHash.len_ok<k, bool> s.map.len s.abs
+
+(* Puts agree together. *)
+let lemma agree_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) : unit
+  with agree
+= ()
+
+(* Takes agree apart. *)
+let lemma agree_parts (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) : unit
+  with agree
+= ()
+
+(* What agree says, at x. *)
+let lemma agree_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) (x : k) : unit
+  with agree, Pia.Mem.SparseHash.has_agree, Pia.Mem.SparseHash.len_ok
+= ()
+
+(* What agree says of len. *)
+let lemma agree_len (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : sparse_hash_set k ka va ia wa ua ca r) : unit
+  with agree, Pia.Mem.SparseHash.len_ok
+= ()
+
 (* An empty sparse hash set on its types' default heaps: a handle on each. *)
 let empty (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) : result (sparse_hash_set k (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global u8) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
   ensures (match result with | Ok m -> valid m | Err _ -> true)
+  ensures (match result with | Ok s -> agree s && view s = Pia.Theory.Assoc.Assoc.empty<k = k, v = bool> | Err _ -> true)
 = let km = Pia.Mem.Heap.share<k>? in
   match Pia.Mem.Heap.share<u8> with
   | Err e -> (Pia.Mem.Heap.close km; Err e)
@@ -1207,7 +1524,10 @@ let empty (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k prog
 (* An empty set with room for n keys before its table grows. *)
 let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (km : moved ka) (vm : moved va) (im : moved ia) (wm : moved wa) (um : moved ua) (cm : moved ca) (n : usize) : result (sparse_hash_set k ka va ia wa ua ca r) Pia.Mem.Alloc.oom
 = let m = with_capacity<k, u8> km vm im wm um cm n? in
-  Ok { map = m }
+  let s0 : sparse_hash_set k ka va ia wa ua ca r = { map = m; abs = Pia.Theory.Assoc.Assoc.empty<k = k, v = bool> } in
+  Pia.Mem.SparseHash.has_blank s0.map.t.kl.slot s0.map.t.bl.slot s0.map.t.il.slot s0.abs;
+  agree_by s0;
+  Ok s0
 
 (* Gives the table back, then the store's segments, and ends the
    allocators. *)
@@ -1217,24 +1537,46 @@ let free (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
 
 (* How many keys the set holds. *)
 let size (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : borrowed sparse_hash_set k ka va ia wa ua ca r) : usize
-= s.map.len
+= agree_len s;
+  s.map.len
 
 (* The set has a key the same as x. *)
 let contains (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : borrowed sparse_hash_set k ka va ia wa ua ca r) (x : k) : bool
-= contains s.map x
+= agree_at s x;
+  contains s.map x
 
 (* Adds x, unless the set has a key the same as x; true when it added
    one. Every key stays, and a failed allocation leaves the keys as they
    were. *)
 let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : inout mutable sparse_hash_set k ka va ia wa ua ca r) (x : k) : result bool Pia.Mem.Alloc.oom
 = shaped_open s.map.t s.map.g s.map.buckets s.map.len;
+  agree_parts s;
+  agree_at s x;
+  Pia.Mem.SparseHash.keyed_same s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot;
   match insert s.map x 0 with
-  | Ok (e, inserted) -> Ok inserted
-  | Err e -> Err e
+  | Ok (e, inserted) ->
+    if inserted then
+      (Pia.Mem.SparseHash.has_grew (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot s.abs x true;
+       Pia.Mem.SparseHash.len_put<k, bool> (old s.map.len) s.abs x true;
+       s.abs <- Pia.Theory.Assoc.Assoc.put s.abs x true;
+       agree_by s;
+       Ok true)
+    else
+      (Pia.Mem.SparseHash.has_same (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot s.abs;
+       agree_by s;
+       Ok false)
+  | Err e -> (Pia.Mem.SparseHash.has_same (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot s.abs; agree_by s; Err e)
 
 (* Removes x's key, if the set has one; true when it did. The store
    gives the key's segment back when that empties it. *)
 let erase (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va u8 r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (s : inout mutable sparse_hash_set k ka va ia wa ua ca r) (x : k) : bool
 = shaped_open s.map.t s.map.g s.map.buckets s.map.len;
-  erase s.map x
+  agree_parts s;
+  agree_at s x;
+  let gone = erase s.map x in
+  Pia.Mem.SparseHash.has_lost (old s.map.t.kl.slot) (old s.map.t.bl.slot) (old s.map.t.il.slot) s.map.t.kl.slot s.map.t.bl.slot s.map.t.il.slot s.abs x;
+  Pia.Mem.SparseHash.len_del<k, bool> (old s.map.len) s.abs x;
+  s.abs <- Pia.Theory.Assoc.Assoc.del s.abs x;
+  agree_by s;
+  gone
 

@@ -4262,10 +4262,14 @@ class Gen {
       R p = genPredicate(*pred);
       scopes_.pop_back();
       if (!p) return false;
-      if (ensures)
+      if (ensures) {
         create<contract::EnsuresOp>(l, p->value);
-      else
-        create<contract::RequiresOp>(l, p->value);
+      } else {
+        // Marked, so a caller passing an element read from a buffer, which
+        // holds only values of its type, assumes it (#1504).
+        auto req = create<contract::RequiresOp>(l, p->value);
+        req->setAttr("pia.invariant", b_.getUnitAttr());
+      }
     }
     return true;
   }
@@ -14323,10 +14327,16 @@ class Gen {
     check.result = Type();
     std::map<std::string, std::optional<std::string>> savedMet = met_;
     size_t pending = pendingInstances_.size();
-    std::set<std::string> before;
-    for (auto &[k, v] : sigs_) before.insert(k);
+    // The signatures that were here before the check, in sigs_'s order, so
+    // telling them apart below is one merge walk rather than a tree of every
+    // name built for every generic checked.
+    std::vector<std::string> before;
+    before.reserve(sigs_.size());
+    for (auto &[k, v] : sigs_)
+      before.push_back(k);
     checking_ = true;
     opaqueStandIn_ = false;
+    sized_ = false;
     perInstance_.clear();
     // A signature that applies a type-level metaprogram to a type
     // parameter, as in `: widen t`, has a type that is only known for
@@ -14356,8 +14366,12 @@ class Gen {
     // Nothing else the check made survives it.
     if (!kept.count(key))
       if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(key)) f.erase();
+    auto was = before.begin();
     for (auto it = sigs_.begin(); it != sigs_.end();) {
-      if (before.count(it->first) || kept.count(it->first)) {
+      while (was != before.end() && *was < it->first)
+        ++was;
+      bool existed = was != before.end() && *was == it->first;
+      if (existed || kept.count(it->first)) {
         ++it;
         continue;
       }
@@ -14401,6 +14415,36 @@ class Gen {
         .getResult(0);
   }
 
+  // `size_of t` for a type that is or holds a stand-in, in a proof over
+  // sorts: a call of `pia.size_of<t>`, a constant of t's theory that the
+  // verifier leaves unknown, so what is proved holds for every size an
+  // instance can have (#1513). Every type a buffer can hold takes at least
+  // a byte (elementBytes is 0 only for types `size_of` rejects), a fact of
+  // the compiler.
+  Value standInSize(Location l, Type t) {
+    std::string name = "pia.size_of<" + typeName(t) + ">";
+    Type usize = types_.usize();
+    if (!module_.lookupSymbol<mlir::func::FuncOp>(name)) {
+      OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPointToEnd(module_.getBody());
+      auto f =
+          create<mlir::func::FuncOp>(l, name, b_.getFunctionType({}, {usize}));
+      f.setPrivate();
+      f->setAttr(PiaDialect::getSpecAttrName(), b_.getUnitAttr());
+      f->setAttr(PiaDialect::getAbstractAttrName(), b_.getUnitAttr());
+      f->setAttr("pia.theory", b_.getStringAttr("size_of"));
+      f->setAttr("pia.generic_proof", b_.getStringAttr("size_of"));
+      f->setAttr("pia.generic_size", b_.getUnitAttr());
+    }
+    sized_ = true;
+    Value s = create<mlir::func::CallOp>(l, name, mlir::TypeRange{usize},
+                                         mlir::ValueRange{})
+                  .getResult(0);
+    if (!contract_ && !ghost_)
+      derivedAssume(l, cmp(l, CmpPredicate::ge, s, counterConst(l, 1)));
+    return s;
+  }
+
   // Records why `generic` is proved only at its instances, for the report.
   void notParametric(const sema::FuncSig &generic, const std::string &why) {
     for (const NotParametric &n : notParametric_)
@@ -14424,6 +14468,13 @@ class Gen {
     // other stand-ins, a map's values, stay copies.
     llvm::DenseSet<Type> tested;
     llvm::DenseSet<mlir::Operation *> seen;
+    // The module's functions by name, once: lookupSymbol scans the module,
+    // and the walk below meets every call of every spec function reached,
+    // for every generic kept, which made it most of generating a large
+    // module such as BtreeMap.
+    llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> functions;
+    for (auto g : module_.getOps<mlir::func::FuncOp>())
+      functions.try_emplace(g.getSymNameAttr(), g);
     std::function<void(mlir::func::FuncOp)> collect =
         [&](mlir::func::FuncOp g) {
           if (!g || !seen.insert(g).second)
@@ -14438,8 +14489,8 @@ class Gen {
               return;
             }
             if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
-              if (auto callee = module_.lookupSymbol<mlir::func::FuncOp>(
-                      call.getCallee()))
+              if (auto callee =
+                      functions.lookup(call.getCalleeAttr().getAttr()))
                 if (callee->hasAttr("pia.spec"))
                   collect(callee);
           });
@@ -14514,7 +14565,7 @@ class Gen {
                     mlir::scf::YieldOp, mlir::scf::WhileOp,
                     mlir::scf::ConditionOp, mlir::scf::ForOp, LoadOp, StoreOp,
                     SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp,
-                    MovedOp>(op))
+                    MovedOp, ViewOp, AddressOp>(op))
         return;
       if (op->getDialect() &&
           op->getDialect()->getNamespace() == "pia_contract")
@@ -14839,6 +14890,12 @@ class Gen {
       auto f = module_.lookupSymbol<mlir::func::FuncOp>(m);
       if (!f->hasAttr("pia.generic_proof"))
         f->setAttr("pia.generic_proof", b_.getStringAttr(generic.name));
+      // A proof over an unknown size may fail where every instance holds,
+      // as a cast of 64 bytes to `[t]` does at sizes that divide 64: the
+      // verifier then proves the instances of a generic no interface
+      // exports, as it did before sizes were unknowns (#1513).
+      if (sized_ && !f.isExternal())
+        f->setAttr("pia.sized", b_.getUnitAttr());
       if (imported && !f.isExternal() &&
           !f->hasAttr(PiaDialect::getAxiomAttrName()))
         f->setAttr("pia.generic_imported", b_.getUnitAttr());
@@ -18900,13 +18957,11 @@ class Gen {
       return fail(a, "'size_of' takes a type, as in 'size_of u32'");
     uint64_t bytes = elementBytes(t);
     // Checked over a stand-in, or a record that holds one, such as
-    // `Pia.Mem.Pool.lease t r`, the size is known only at each instance,
-    // which is where the generic is then proved.
-    if (checking_ && (standIns_.contains(t) || mentionsStandIn(t))) {
-      perInstance_ =
-          "'size_of " + typeName(t) + "' is known only at each instance";
-      bytes = 1;
-    }
+    // `Pia.Mem.Pool.lease t r`, the size is a constant of the type that is
+    // known only at each instance: the proof over sorts takes it as an
+    // unknown, so it holds at every size (#1513).
+    if (checking_ && (standIns_.contains(t) || mentionsStandIn(t)))
+      return TV{standInSize(loc(n), t), Type(types_.usize())};
     if (bytes == 0)
       return fail(a, "'size_of " + a.text +
                          "' is known only for integer, "
@@ -18931,12 +18986,16 @@ class Gen {
   R genCast(const Node &n, Type expected) {
     auto sl = mlir::dyn_cast_or_null<SliceType>(expected);
     uint64_t size = sl ? elementBytes(sl.getElementType()) : 0;
-    if (size == 0 && checking_ && sl &&
-        standIns_.contains(sl.getElementType())) {
-      perInstance_ =
-          "a 'cast' to " + typeName(sl) + " is made at each instance";
+    // In a proof over sorts, a cast between bytes and elements of a type
+    // that is or holds a stand-in counts its elements by the stand-in's
+    // unknown size (standInSize, #1513). Any other cast of one is made at
+    // each instance.
+    auto abstract = [&](Type t) {
+      return checking_ && (standIns_.contains(t) || mentionsStandIn(t));
+    };
+    bool abstractTo = sl && abstract(sl.getElementType());
+    if (abstractTo)
       size = 1;
-    }
     if (size == 0)
       return fail(n, "'cast' needs its slice type from the context, a slice "
                      "of integers, floats, bools, records or variants of "
@@ -18960,11 +19019,14 @@ class Gen {
       return b;
     auto bs = mlir::dyn_cast<SliceType>(b->type);
     uint64_t from = bs ? elementBytes(bs.getElementType()) : 0;
-    if (from == 0 && checking_ && bs &&
-        standIns_.contains(bs.getElementType())) {
-      perInstance_ =
-          "a 'cast' of " + typeName(b->type) + " is made at each instance";
+    bool abstractFrom = bs && abstract(bs.getElementType());
+    if (abstractFrom)
       from = 1;
+    if ((abstractTo && (abstractFrom || from != 1)) ||
+        (abstractFrom && size != 1)) {
+      perInstance_ = "a 'cast' of " + typeName(b->type) + " to " +
+                     typeName(sl) + " is made at each instance";
+      abstractTo = abstractFrom = false;
     }
     if (from == 0)
       return fail(arg, "'cast' views a slice of integers, floats or bools, "
@@ -18980,7 +19042,8 @@ class Gen {
     bool toRecord = recordBytes(sl.getElementType()) != 0 || recLay;
     bool fromRecord = recordBytes(bs.getElementType()) != 0 ||
                       mlir::isa<RecType>(bs.getElementType());
-    if ((toRecord && from != 1) || (fromRecord && size != 1))
+    if (!abstractTo && !abstractFrom &&
+        ((toRecord && from != 1) || (fromRecord && size != 1)))
       return fail(n, "a buffer of records is cast from bytes and back to "
                      "bytes, '[u8]', as in 'let w : [lease u64] = cast b'");
     if (fill && !contract_ && !ghost_ && !writable(arg))
@@ -18999,7 +19062,34 @@ class Gen {
     // Sizes are powers of two, so one divides the other: k old elements
     // make a new one, or one old element makes k new ones.
     Value count;
-    if (from <= size) {
+    if (abstractTo || abstractFrom) {
+      Value s = standInSize(l, abstractTo ? sl.getElementType()
+                                          : bs.getElementType());
+      if (abstractTo) {
+        if (!contract_ && !ghost_) {
+          auto whole = create<contract::AssertOp>(
+              l,
+              cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, s, mode),
+                  counterConst(l, 0)));
+          whole->setAttr("pia.claim",
+                         b_.getStringAttr("the slice is a whole number of '" +
+                                          what + "' (size_of " + what +
+                                          " bytes each)"));
+        }
+        count = create<DivOp>(l, usize, have, s, mode);
+      } else {
+        // As below: a slice's bytes fit in the address space.
+        auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+        if (!contract_ && !ghost_) {
+          llvm::APInt top =
+              mlir::cast<IntType>(usize).getHi().zextOrTrunc(kWidth);
+          Value most = exactWrap(create<DivOp>(
+              l, usize, counterConst(l, top.getZExtValue()), s, wrap));
+          derivedAssume(l, cmp(l, CmpPredicate::le, have, most));
+        }
+        count = exactWrap(create<MulOp>(l, usize, have, s, wrap));
+      }
+    } else if (from <= size) {
       Value k = counterConst(l, size / from);
       if (!contract_ && !ghost_) {
         auto whole = create<contract::AssertOp>(
@@ -19032,7 +19122,8 @@ class Gen {
     // A record's fields are laid out largest first, each aligned to its
     // own size, at most a word.
     op->setAttr("pia.align", b_.getI64IntegerAttr(
-                                 recLay     ? recLay->align
+                                 abstractTo ? 1
+                                 : recLay   ? recLay->align
                                  : toRecord ? recordAlign(sl.getElementType())
                                             : size));
     if (fill)
@@ -26413,6 +26504,9 @@ class Gen {
   // `size_of t` or a `cast` to `[t]`, found while checking it over stand-ins;
   // empty when it is parametric so far.
   std::string perInstance_;
+  // Whether the generic being checked takes the unknown size of a stand-in
+  // (standInSize).
+  bool sized_ = false;
   // Module name from ModuleHeader (ADR 0088), for resolving canonical
   // generated theory names inside the defining module.
   std::string moduleName_;

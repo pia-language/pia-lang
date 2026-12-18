@@ -669,9 +669,21 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     // contents, which codegen erases.
     llvm::SmallVector<bool> spec;
     leafSpec(op.getType(), false, spec);
+    // In a proof over sorts, a field of a type parameter's stand-in, a
+    // record with no fields, has a size known only at each instance
+    // (#1513). The proof is never compiled, and the verifier reads each
+    // field's view as a buffer of the view's length, so any size serves.
+    auto fn = op->getParentOfType<mlir::func::FuncOp>();
+    bool overSorts = fn && fn->hasAttr("pia.generic_proof");
+    auto standIn = [&](Type leaf) {
+      auto r = mlir::dyn_cast<RecordType>(elementOf(leaf));
+      return overSorts && r && r.getFieldTypes().empty();
+    };
     llvm::SmallVector<uint64_t> bytes;
     for (auto [i, t] : llvm::enumerate(leafTypes)) {
       uint64_t b = spec[i] ? 0 : castLeafBytes(t);
+      if (b == 0 && !spec[i] && standIn(t))
+        b = 1;
       if (b == 0 && !spec[i] && !specOnlyLeaf(t))
         return mlir::failure();
       bytes.push_back(b);
@@ -791,6 +803,30 @@ struct MovedLowering : mlir::OpConversionPattern<MovedOp> {
         make<MovedOp>(rw, op.getLoc(), rw.getI1Type(),
                       adaptor.getBuffer().front(), adaptor.getIndex().front());
     rw.replaceOp(op, moved);
+    return mlir::success();
+  }
+};
+
+// A theory axiom's trigger whose term is a record (#1537): the call that
+// computes it is now one result per leaf, and one of them names the same
+// application, so the pattern keeps the first leaf of each term. A term
+// with no leaves cannot be matched, so the trigger goes and Z3 picks its
+// own patterns for the axiom.
+struct TriggerLowering : mlir::OpConversionPattern<contract::TriggerOp> {
+  using mlir::OpConversionPattern<contract::TriggerOp>::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(contract::TriggerOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    llvm::SmallVector<Value> terms;
+    for (mlir::ValueRange leaves : adaptor.getTerms()) {
+      if (leaves.empty()) {
+        rw.eraseOp(op);
+        return mlir::success();
+      }
+      terms.push_back(leaves.front());
+    }
+    contract::TriggerOp::create(rw, op.getLoc(), terms);
+    rw.eraseOp(op);
     return mlir::success();
   }
 };
@@ -1101,12 +1137,12 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
       HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
       SliceLowering, LenLowering, MovedLowering, ViewLowering, AddressLowering,
       RecMakeLowering, RecPayloadLowering, RegionLowering, StateLowering,
-      CopyLowering, FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
-      FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
-      FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
-      FlattenLowering<BoxGiveOp>, FlattenLowering<ClosureEnvOp>,
-      FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
-      QuantifierLowering<contract::ForallOp>,
+      CopyLowering, TriggerLowering, FlattenLowering<BoxPackOp>,
+      FlattenLowering<BoxCallOp>, FlattenLowering<BoxHoldsOp>,
+      FlattenLowering<BoxUnpackOp>, FlattenLowering<BoxEmptyOp>,
+      FlattenLowering<BoxDropOp>, FlattenLowering<BoxGiveOp>,
+      FlattenLowering<ClosureEnvOp>, FlattenLowering<ClosureUnpackOp>,
+      FlattenLowering<ClosureStoreOp>, QuantifierLowering<contract::ForallOp>,
       QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);

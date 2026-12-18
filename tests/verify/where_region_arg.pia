@@ -1,0 +1,24 @@
+(* A constraint may pass a type applied to a region, `Holds a (cell r) r`:
+   the region argument is erased as it is in a parameter's type, so the
+   generic takes a holder of cells of any region (#1499).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK-NOT: error
+// CHECK: proved: the postcondition holds
+// CHECK: 0 failed
+*)
+let meta Holds (a : type) (t : type) (r : region) : concept = sig
+  let get : (m : a) -> t
+end
+
+let cell = let (r : region) => type { x : u8 }
+
+let jar = type { c : u8 }
+
+let get (j : jar) : cell program = { x = j.c }
+
+let peek (r : region) (a : type where Holds a (cell r) r) (m : a) : u8 =
+  let c = get m in c.x
+
+let use (j : jar) : u8
+  ensures result = j.c
+= peek j

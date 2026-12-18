@@ -1,0 +1,26 @@
+(* A generic that takes `size_of` a type parameter, or casts bytes to its
+   elements, is proved once over an unknown size (#1513), and importers
+   trust that proof, so they do not prove their instances again. One that
+   holds only at some sizes is proved at each instance only when no
+   interface exports it; an exported one fails in its own module, or an
+   importer would take a ragged cast as proved.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: not piac --verify %S/Inputs/sized_exported.pia | FileCheck --check-prefix=DEF %s
+// RUN: piac --emit=interface -o %t %S/Inputs/sized_exported.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Sized.Sizes
+
+let words (b : inout mutable [u8]) : usize
+= Demo.Sized.count<u32> b
+
+(*
+// DEF: sized_exported.pia:17:17: proved: the slice is a whole number of 't' (size_of t bytes each) [generic]
+// DEF: sized_exported.pia:22:17: failed: the slice is a whole number of 't' (size_of t bytes each) [generic]
+// DEF: hint: 'ragged' is exported, so it must hold at every size of its type parameters
+// DEF: not proved generically: 'quiet' is proved at each instance, since its proof over any size of a type parameter did not hold here
+// DEF: 1 failed
+// CHECK: 'Demo.Sized.count<u32>' is an instance of the generic proof of 'Demo.Sized.count' [generic]
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)

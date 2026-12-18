@@ -629,6 +629,32 @@ class Eraser {
                                 "parameter, as in '(r : region)'");
           n.kids.erase(n.kids.begin() + i + 1);
         }
+    // A type application inside a constraint, `Freeing a (string r) r`,
+    // is an expression there: its region arguments go as a TypeApp's do,
+    // when each names a region in scope (#1499).
+    if (n.kind == NodeKind::Apply && !n.kids.empty() &&
+        n.kids[0]->kind == NodeKind::Name)
+      if (auto s = shapes_.find(n.kids[0]->text);
+          s != shapes_.end() && n.kids.size() - 1 == s->second.region.size() &&
+          !concepts_.count(n.kids[0]->text)) {
+        const Shape &shape = s->second;
+        bool regions = true;
+        for (size_t i = 0; i < shape.region.size(); ++i)
+          if (shape.region[i] && ((n.kids[i + 1]->kind != NodeKind::Name &&
+                                   n.kids[i + 1]->kind != NodeKind::TypeName) ||
+                                  !inScope(n.kids[i + 1]->text, scope)))
+            regions = false;
+        if (regions && llvm::is_contained(shape.region, true)) {
+          for (size_t i = shape.region.size(); i-- > 0;)
+            if (shape.region[i])
+              n.kids.erase(n.kids.begin() + i + 1);
+          if (n.kids.size() == 1) {
+            NodePtr head = std::move(n.kids[0]);
+            n = std::move(*head);
+            return;
+          }
+        }
+      }
     if (n.kind == NodeKind::TypeApp && !n.kids.empty() &&
         n.kids[0]->kind == NodeKind::TypeName)
       if (auto s = shapes_.find(n.kids[0]->text); s != shapes_.end()) {
