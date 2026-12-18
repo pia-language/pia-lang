@@ -10588,8 +10588,11 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   proof.walk([&](mlir::func::CallOp c) {
     if (c->hasAttr("pia.requirement_pre") || c->hasAttr("pia.cost_bound"))
       return;
+    // `size_of t` over sorts is a call of `pia.size_of<t>`, at the instance
+    // a constant (#1513).
     auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
-    if (!callee || !callee->hasAttr("pia.generic_eq"))
+    if (!callee || (!callee->hasAttr("pia.generic_eq") &&
+                    !callee->hasAttr("pia.generic_size")))
       theirs.push_back(c);
   });
   if (mine.size() != theirs.size()) return false;
@@ -11249,14 +11252,18 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     // Where each kept outcome moves, for the proofs that name it.
     std::vector<size_t> movedTo(outcomes.size(), SIZE_MAX);
     for (size_t i = 0; i < outcomes.size(); ++i) {
-      bool drop = false;
+      bool drop = false, sized = false;
       if (auto f = module.lookupSymbol<mlir::func::FuncOp>(outcomes[i].function))
-        if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+        if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof")) {
           // An exported proof's goals stay, failures and all: importers
           // take it as proved and do not prove their instances (#1338).
-          drop = g.getValue().ends_with("#proof") &&
+          // So does one over a type parameter's unknown size (#1513); a
+          // private one that fails is proved at each instance instead.
+          sized = f->hasAttr("pia.sized");
+          drop = (g.getValue().ends_with("#proof") || sized) &&
                  !provedOnce.count(g.getValue().str()) &&
                  !exported.count(g.getValue().str());
+        }
       llvm::StringRef name = outcomes[i].function;
       name.consume_front("definition of ");
       name.consume_back("#proof");
@@ -11264,7 +11271,10 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       if (drop && outcomes[i].status != Status::Proved && !name.contains('[')) {
         st.notParametric.push_back(
             {outcomes[i].where, name.str(),
-             "its proof over any function argument did not hold here: " +
+             std::string(sized ? "its proof over any size of a type "
+                                 "parameter did not hold here: "
+                               : "its proof over any function argument did "
+                                 "not hold here: ") +
                  outcomes[i].claim + " is " +
                  (outcomes[i].status == Status::Failed ? "false or unknown"
                                                        : "unchecked")});
@@ -11275,15 +11285,23 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           !name.contains('['))
         if (auto f =
                 module.lookupSymbol<mlir::func::FuncOp>(outcomes[i].function))
-          if (auto g = f->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
-            if (g.getValue().ends_with("#proof") &&
-                exported.count(g.getValue().str()))
+          if (auto g =
+                  f->getAttrOfType<mlir::StringAttr>("pia.generic_proof")) {
+            if (f->hasAttr("pia.sized") && exported.count(g.getValue().str()))
+              outcomes[i].hint =
+                  "'" + name.str() +
+                  "' is exported, so it must hold at every size of its type "
+                  "parameters: importers do not prove their instances; guard "
+                  "on 'size_of', or keep the function out of the interface";
+            else if (g.getValue().ends_with("#proof") &&
+                     exported.count(g.getValue().str()))
               outcomes[i].hint =
                   "'" + name.str() +
                   "' is exported, so its contract must hold "
                   "for any function argument: importers do not prove their "
                   "instances; strengthen the parameter's contract, or keep "
                   "the function out of the interface";
+          }
       movedTo[i] = keptOutcomes.size();
       keptOutcomes.push_back(std::move(outcomes[i]));
       keptOps.push_back(opOf[i]);

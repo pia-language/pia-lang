@@ -1,8 +1,9 @@
-(* A generic whose callee is proved only at each instance, here because
-   it takes `size_of` its type parameter, is proved at each instance too.
-   Proved over sorts, the callee's copy at the stand-in had a made-up size
-   of 1, so `life` was proved to return 1 although `life<u64>` returns 8
-   (#1292).
+(* A generic that takes `size_of` its type parameter is proved over an
+   unknown size, not a made-up one. Once the stand-in's size was 1, so
+   `life` was proved to return 1 although `life<u64>` returns 8 (#1292).
+   Now `make` is proved once for every size (#1513). `life`'s proof over
+   sorts, where the size is any size, does not hold, so `life`, which no
+   interface exports, is proved at u64, where it fails, since the size is 8.
 // RUN: not piac --verify %s | FileCheck %s
 *)
 let make (k : type) (a : [k]) : usize
@@ -18,7 +19,9 @@ let main () : i32 =
   if life xs = 8 then 0 else 1
 
 (*
-// CHECK: generic_per_instance_callee.pia:13:3: failed: the postcondition holds
-// CHECK: not proved generically: 'life' is proved at each instance, since it calls 'make<k>', and 'size_of k' is known only at each instance [generic]
+// CHECK: generic_per_instance_callee.pia:10:3: proved: the postcondition holds [generic]
+// CHECK: generic_per_instance_callee.pia:14:3: failed: the postcondition holds
+// CHECK: 'make<usize>' is an instance of the generic proof of 'make' [generic]
+// CHECK: not proved generically: 'life' is proved at each instance, since its proof over any size of a type parameter did not hold here
 // CHECK: 1 failed
 *)
