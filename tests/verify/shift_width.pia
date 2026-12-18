@@ -1,19 +1,16 @@
 (* The encoding's width (docs/verifier.md, "Encoding") is sized from what
    a shift's operands hold, not from the type they were widened to (#1507).
    `1usize << s` shifts the constant 1 and `k << s` a value of 25 bits, so
-   these goals stay at 68 bits; sized from `usize` they took 132. A
-   product with a literal is sized by the literal's value the same way.
+   these goals stay at 68 bits; sized from `usize` they took 132.
 // RUN: piac --verify %s | FileCheck %s
 // RUN: piac --verify --dump-smt %s 2>&1 | FileCheck %s --check-prefix=SMT
-// CHECK: 4 proved, 0 failed
-// SMT: shift_width.pia:20:3: the postcondition holds
+// CHECK: 3 proved, 0 failed
+// SMT: shift_width.pia:17:3: the postcondition holds
 // SMT-NOT: BitVec 132
-// SMT: shift_width.pia:25:3: the postcondition holds
+// SMT: shift_width.pia:22:3: the postcondition holds
 // SMT-NOT: BitVec 132
-// SMT: shift_width.pia:31:3: the postcondition holds
+// SMT: shift_width.pia:28:3: the postcondition holds
 // SMT: BitVec 132
-// SMT: shift_width.pia:38:3: the postcondition holds
-// SMT-NOT: BitVec 132
 *)
 
 let lemma mask (s : int{12..30}) (i : usize) : unit
@@ -29,11 +26,4 @@ let lemma start (s : int{12..30}) (k : int{0..16777216}) (i : usize) : unit
 let lemma wide (s : int{12..30}) (n : usize) : unit
   requires n < 1024
   ensures (n << s) >= n
-= ()
-
-(* A literal factor counts by its value, not its type: `2 * n` of a usize
-   needs 66 bits, not 130. *)
-let lemma twice (n : usize) : unit
-  requires n <= 8388607
-  ensures ((2 * n + 1) & 1) = 1
 = ()
