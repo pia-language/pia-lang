@@ -51,9 +51,15 @@ mlir::LogicalResult arrayResultsToBuffers(mlir::ModuleOp module) {
         unused.push_back(f);
         return;
       }
-      f.emitError("a foreign function cannot return an array yet");
-      failed = true;
-      return;
+      // A function of another Pia module, by its link symbol: its module
+      // compiled the definition through this same pass, so it is called
+      // the same way, with the buffers after its parameters (#1562).
+      if (!f.getSymName().starts_with("__pia$")) {
+        f.emitError("a foreign function cannot return an array yet: '")
+            << f.getSymName() << "'";
+        failed = true;
+        return;
+      }
     }
     changed[f.getSymName().str()] = at;
   });
@@ -69,6 +75,40 @@ mlir::LogicalResult arrayResultsToBuffers(mlir::ModuleOp module) {
     if (it == changed.end()) return;
     const std::vector<unsigned> &at = it->second;
     mlir::FunctionType ft = f.getFunctionType();
+    llvm::SmallVector<int64_t> where(at.begin(), at.end());
+    if (f.isExternal()) {
+      // A declaration: only its type changes.
+      llvm::SmallVector<Type> inputs(ft.getInputs().begin(),
+                                     ft.getInputs().end());
+      llvm::SmallVector<Type> results;
+      for (unsigned i = 0; i < ft.getNumResults(); ++i) {
+        bool isArray = false;
+        for (unsigned r : at) isArray |= r == i;
+        if (isArray)
+          continue;
+        results.push_back(ft.getResult(i));
+      }
+      for (unsigned r : at) inputs.push_back(ft.getResult(r));
+      llvm::SmallVector<mlir::DictionaryAttr> argAttrs;
+      for (unsigned i = 0; i < ft.getNumInputs(); ++i)
+        argAttrs.push_back(f.getArgAttrDict(i));
+      llvm::SmallVector<mlir::DictionaryAttr> resAttrs;
+      for (unsigned i = 0; i < ft.getNumResults(); ++i) {
+        bool isArray = false;
+        for (unsigned r : at) isArray |= r == i;
+        if (!isArray)
+          resAttrs.push_back(f.getResultAttrDict(i));
+      }
+      for (unsigned k = 0; k < at.size(); ++k)
+        argAttrs.push_back(mlir::DictionaryAttr::get(f.getContext()));
+      f.setFunctionType(
+          mlir::FunctionType::get(f.getContext(), inputs, results));
+      f.setAllArgAttrs(argAttrs);
+      f.setAllResultAttrs(resAttrs);
+      f->setAttr("pia.array_results",
+                 mlir::DenseI64ArrayAttr::get(f.getContext(), where));
+      return;
+    }
     mlir::Block &entry = f.getBody().front();
     std::vector<Value> outs;
     llvm::SmallVector<unsigned> argIndices;
@@ -104,7 +144,6 @@ mlir::LogicalResult arrayResultsToBuffers(mlir::ModuleOp module) {
     (void)f.eraseResults(drop);
     // Where the arrays were among the results, for a box's entry, which
     // calls the function through its new convention (Codegen.cpp).
-    llvm::SmallVector<int64_t> where(at.begin(), at.end());
     f->setAttr("pia.array_results",
                mlir::DenseI64ArrayAttr::get(f.getContext(), where));
   });

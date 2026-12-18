@@ -1,0 +1,183 @@
+(* Rope micro benchmark cases (ADR 0117, section 6; ADR 0133 step 4;
+   #1141): text that arrives in pieces, kept in a Pia.Text.Rope of 4 KiB
+   leaves, against absl::Cord (rope.cpp) and a rope of 4 KiB leaves in
+   Rust (rope.rs). The text is n bytes in 64-byte pieces, letters but for
+   a 16-byte needle of digits at the very end. The driver's clock runs
+   between `resume` and `pause` (bench/micro/driver.cc), and `fail` says
+   memory ran out. *)
+module RopeBench : Api
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Capacity.Capacities
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Text.String.Strings
+import Pia.Mem.OwnedVec.OwnedVectors
+import Pia.Text.Rope.Ropes
+
+interface Api @abi(c) = sig
+  let mb_build : (n : int{64..16777216}) -> (iters : int{1..1000000000}) -> u64
+  let mb_read : (n : int{64..16777216}) -> (iters : int{1..1000000000}) -> u64
+  let mb_find : (n : int{64..16777216}) -> (iters : int{1..1000000000}) -> u64
+  let mb_copy : (n : int{64..16777216}) -> (iters : int{1..1000000000}) -> u64
+end
+
+let resume (u : i32) : i32
+  ensures true
+= extern "micro_resume"
+
+let pause (u : i32) : i32
+  ensures true
+= extern "micro_pause"
+
+let fail (code : i32) : i32
+  ensures true
+= extern "micro_fail"
+
+let text = let (r : region) => Pia.Text.Rope.rope (Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (Pia.Mem.Heap.typed u8 r) r
+
+(* Piece k of the text: 64 letters, or for the last piece 48 letters then
+   the needle, the digits 0 to 9 then 0 to 5. *)
+let spell (k : int{0..262144}) (last : bool) (w : inout mutable [u8; 64]) : unit
+= for j in 0 .. 64 do
+    if last && j >= 48 then w.[j] <- 48 + (j - 48) % 10
+    else (let c : usize = k * 31 + j * 7 in w.[j] <- 97 + c % 26)
+  done
+
+(* An empty rope of 4 KiB leaves on fresh heaps. *)
+let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (text r) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok t -> Pia.Text.Rope.fine t && Pia.Text.Rope.size t = 0 | Err _ -> true)
+= match Pia.Mem.Heap.make sp 16 16 64 16 with
+  | Err e -> Err e
+  | Ok hl ->
+  match Pia.Mem.Heap.make sp 16 1024 16 16 with
+  | Err e -> (Pia.Mem.Heap.close hl; Err e)
+  | Ok hb ->
+  Pia.Text.Rope.empty_with (Pia.Mem.Heap.of_heap<Pia.Text.String.string r> hl) (Pia.Mem.Heap.of_heap<u8> hb) 12
+
+(* The text appended to t a piece at a time: true when every piece went in. *)
+let fill (r : region) (t : inout mutable text r) (n : int{64..16777216}) : bool
+  requires Pia.Text.Rope.fine t && Pia.Text.Rope.size t = 0
+  ensures Pia.Text.Rope.fine t && Pia.Text.Rope.size t <= n
+  ensures result ==> Pia.Text.Rope.size t = (n / 64) * 64
+= let w : mutable [u8; 64] = zeros in
+  let pieces : usize = n / 64 in
+  let ok : mutable bool = true in
+  for k in 0 .. pieces
+    invariant Pia.Text.Rope.fine t
+    invariant Pia.Text.Rope.size t <= k * 64
+    invariant ok ==> Pia.Text.Rope.size t = k * 64
+  do
+    if ok then
+      (spell k (k + 1 = pieces) w;
+       match Pia.Text.Rope.append t w with
+       | Ok () -> ()
+       | Err _ -> ok <- false)
+    else ()
+  done;
+  ok
+
+(* build: n bytes appended into an empty rope in 64-byte pieces, then the
+   rope is freed, all timed. Returns the bytes appended. *)
+let mb_build (n : int{64..16777216}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let total : mutable u64 = 0 in
+  let r0 = resume 0 in
+  for it in 0 .. iters do
+    match made sp with
+    | Err _ -> (let f = fail 1 in ())
+    | Ok fresh ->
+      let t : mutable = fresh in
+      if fill t n then total <- total +| Pia.Text.Rope.length t else (let f = fail 1 in ());
+      Pia.Text.Rope.free t
+  done;
+  let p0 = pause 0 in
+  total
+
+(* read: n reads of the rope at scattered offsets. Returns their xor. *)
+let reads (r : region) (t : text r) (n : int{64..16777216}) : u64
+  requires Pia.Text.Rope.fine t && Pia.Text.Rope.size t = (n / 64) * 64
+= let m : usize = Pia.Text.Rope.length t in
+  let x : mutable u64 = 0 in
+  for i in 0 .. n do
+    let at : u64 = i in
+    x <- x ^ Pia.Text.Rope.at t ((at * 2654435761) % m)
+  done;
+  x
+
+let mb_read (n : int{64..16777216}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  match made sp with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok fresh ->
+    let t : mutable = fresh in
+    if fill t n then
+      (let total : mutable u64 = 0 in
+       let r0 = resume 0 in
+       for it in 0 .. iters do total <- total ^ reads t n done;
+       let p0 = pause 0 in
+       Pia.Text.Rope.free t;
+       total)
+    else (Pia.Text.Rope.free t; let f = fail 1 in 0)
+
+(* find: the needle, which only the end holds, searched from the start.
+   Returns where it was found, summed. *)
+let mb_find (n : int{64..16777216}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let needle : [u8; 16] = [48u8; 49u8; 50u8; 51u8; 52u8; 53u8; 54u8; 55u8; 56u8; 57u8; 48u8; 49u8; 50u8; 51u8; 52u8; 53u8] in
+  match made sp with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok fresh ->
+    let t : mutable = fresh in
+    if fill t n then
+      (let total : mutable u64 = 0 in
+       let r0 = resume 0 in
+       for it in 0 .. iters do
+         match Pia.Text.Rope.find t needle 0 with
+         | Some s -> total <- total +| s.lo
+         | None -> (let f = fail 2 in ())
+       done;
+       let p0 = pause 0 in
+       Pia.Text.Rope.free t;
+       total)
+    else (Pia.Text.Rope.free t; let f = fail 1 in 0)
+
+(* The rope copied out in 64 KiB windows; the xor of each window's first byte. *)
+let copies (r : region) (t : text r) (w : inout mutable [u8; 65536]) : u64
+  requires Pia.Text.Rope.fine t && Pia.Text.Rope.size t > 0
+= let m : usize = Pia.Text.Rope.length t in
+  let x : mutable u64 = 0 in
+  let lo : mutable usize = 0 in
+  while lo < m
+    invariant lo <= m && len w = 65536
+    decreases m - lo
+  do
+    let hi : usize = if m - lo > 65536 then lo + 65536 else m in
+    Pia.Text.Rope.copy t lo hi w;
+    x <- x ^ w.[0];
+    lo <- hi
+  done;
+  x
+
+let mb_copy (n : int{64..16777216}) (iters : int{1..1000000000}) : u64
+= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
+  let w : mutable [u8; 65536] = zeros in
+  match made sp with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok fresh ->
+    let t : mutable = fresh in
+    if fill t n then
+      (let total : mutable u64 = 0 in
+       let r0 = resume 0 in
+       for it in 0 .. iters do total <- total ^ copies t w done;
+       let p0 = pause 0 in
+       Pia.Text.Rope.free t;
+       total)
+    else (Pia.Text.Rope.free t; let f = fail 1 in 0)

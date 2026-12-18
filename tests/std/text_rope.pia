@@ -21,6 +21,8 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Text/Rope.pia
 // RUN: FileCheck --check-prefix=LIB %s < %S/../../lib/Pia/Text/rope.goals
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// #1562: a call of an imported function with an array result (copy, String.append) compiles.
+// RUN: piac --emit=obj --no-lint -o %t/text_rope.o --iface-path=%t %s
 // LIB-NOT: failed
 // LIB: {{[0-9]+}} proved, 0 failed, 0 skipped
 // CHECK: proved: 'Pia.Text.Rope.append<

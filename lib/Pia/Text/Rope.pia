@@ -188,6 +188,20 @@ interface Ropes = sig
   let found_at : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (i : usize) -> (p : [u8]) -> bool
     requires fine t && i <= size t && len p <= size t - i
     ensures result = found t i p
+  (** No place in lo .. hi whose byte is not p's first holds p. *)
+  let lemma missed : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (lo : usize) -> (hi : usize) -> unit
+    requires len p > 0 && (forall (x in lo .. hi). byte t x <> p.[0])
+    ensures forall (k in lo .. hi). found t k p = false
+  (** The first place in lo .. hi, all in one leaf, whose byte is p's first, or hi. *)
+  let skim : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (lo : usize) -> (hi : usize) -> usize
+    requires fine t && lo < hi && hi <= size t && whole t lo hi && len p > 0
+    ensures lo <= result && result <= hi
+    ensures forall (k in lo .. result). found t k p = false
+  (** The next place after i, up to final + 1, that may hold p. *)
+  let hop : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (i : usize) -> (final : usize) -> usize
+    requires fine t && i <= final && final + len p = size t && found t i p = false
+    ensures i < result && result <= final + 1
+    ensures forall (k in i .. result). found t k p = false
   (** The first place from `from` up to `final` that holds p, or final + 1. *)
   let scan : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (from : usize) -> (final : usize) -> usize
     requires fine t && from <= final && final + len p = size t
@@ -608,13 +622,39 @@ let found_at (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.Strin
   do j <- j + 1 done;
   j = len p
 
+let lemma missed (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (lo : usize) (hi : usize) : unit
+  with found
+= ()
+
+let skim (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (lo : usize) (hi : usize) : usize
+= let v = piece t lo hi in
+  let c = p.[0] in
+  let j : mutable usize = 0 in
+  while j < len v && v.[j] <> c
+    invariant j <= len v && len v = hi - lo
+    invariant forall (x in lo .. lo + j). byte t x <> c
+    decreases len v - j
+  do j <- j + 1 done;
+  missed t p lo (lo + j);
+  lo + j
+
+let hop (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (i : usize) (final : usize) : usize
+= found_is t i p;
+  let s : usize = i + 1 in
+  if s > final then s
+  else
+    (let e0 = edge t s in
+     let e : usize = if e0 < final + 1 then e0 else final + 1 in
+     narrow t s e0 e;
+     skim t p s e)
+
 let scan (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (from : usize) (final : usize) : usize
 = let i : mutable usize = from in
   while i <= final && found_at t i p = false
     invariant from <= i && i <= final + 1
     invariant forall (k in from .. i). found t k p = false
     decreases final + 1 - i
-  do i <- i + 1 done;
+  do i <- hop t p i final done;
   i
 
 let find (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (from : usize) : Pia.Core.Option.option span
