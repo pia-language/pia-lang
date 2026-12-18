@@ -83,19 +83,22 @@ mlir::LogicalResult arrayResultsToBuffers(mlir::ModuleOp module) {
       llvm::SmallVector<Type> results;
       for (unsigned i = 0; i < ft.getNumResults(); ++i) {
         bool isArray = false;
-        for (unsigned r : at) isArray |= r == i;
+        for (unsigned r : at)
+          isArray |= r == i;
         if (isArray)
           continue;
         results.push_back(ft.getResult(i));
       }
-      for (unsigned r : at) inputs.push_back(ft.getResult(r));
+      for (unsigned r : at)
+        inputs.push_back(ft.getResult(r));
       llvm::SmallVector<mlir::DictionaryAttr> argAttrs;
       for (unsigned i = 0; i < ft.getNumInputs(); ++i)
         argAttrs.push_back(f.getArgAttrDict(i));
       llvm::SmallVector<mlir::DictionaryAttr> resAttrs;
       for (unsigned i = 0; i < ft.getNumResults(); ++i) {
         bool isArray = false;
-        for (unsigned r : at) isArray |= r == i;
+        for (unsigned r : at)
+          isArray |= r == i;
         if (!isArray)
           resAttrs.push_back(f.getResultAttrDict(i));
       }
