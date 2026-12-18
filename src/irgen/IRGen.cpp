@@ -47,6 +47,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Support/xxhash.h"
 
 namespace pia::irgen {
 
@@ -2163,6 +2164,14 @@ class Gen {
     auto it = sigs_.find(name);
     if (it == sigs_.end() || it->second.isGeneric()) return;
     sema::FuncSig &sig = it->second;
+    // A lambda lifted from a cost clause reads `cost of` on its counter.
+    std::string savedCounter = costCounter_;
+    if (auto c = lambdaCounter_.find(name); c != lambdaCounter_.end())
+      costCounter_ = c->second;
+    struct CounterScope {
+      std::string &s, saved;
+      ~CounterScope() { s = saved; }
+    } counterScope{costCounter_, savedCounter};
     ensureStaticParams(sig);
     struct ItemScope {
       sema::FuncSig &sig;
@@ -4907,8 +4916,29 @@ class Gen {
 
   // --- expressions ----------------------------------------------------
 
+  // The one counter a predicate reads `spent` of, or empty: a lambda in
+  // it that names `cost of g` names g's bound on that counter, as in
+  // `invariant spent calls <= total i (let ... => cost of same ...)`.
+  static void spentCounters(const Node &n, std::set<std::string> &out) {
+    if (n.kind == NodeKind::Apply && n.kids.size() == 2 &&
+        n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == "spent" &&
+        n.kids[1]->kind == NodeKind::Name)
+      out.insert(n.kids[1]->text);
+    for (const NodePtr &k : n.kids)
+      if (k)
+        spentCounters(*k, out);
+  }
+
   R genPredicate(const Node &n) {
+    std::string savedCounter = costCounter_;
+    if (costCounter_.empty()) {
+      std::set<std::string> counters;
+      spentCounters(n, counters);
+      if (counters.size() == 1)
+        costCounter_ = *counters.begin();
+    }
     R p = genContractExpr(n, boolType());
+    costCounter_ = savedCounter;
     if (!p) return p;
     if (!isBool(p->type))
       return fail(n,
@@ -5123,8 +5153,6 @@ class Gen {
         return genMatch(n, expected);
       case NodeKind::Lambda: {
         // A lambda as a value is its closure (ADR 0044, section 6).
-        if (contract_ || ghost_)
-          return fail(n, "a lambda cannot be a value in a contract yet");
         std::optional<Captures> caps = capturesOf(n);
         if (!caps) return std::nullopt;
         std::optional<Closure> c = closureOf(n, nullptr, {}, "", *caps);
@@ -9873,6 +9901,30 @@ class Gen {
                n.loc.line, ":", n.loc.column);
   }
 
+  // Where a lambda is, for its name. A lambda in a contract is named by
+  // what it says instead, so the same lambda written in a cost clause, a
+  // loop invariant and a lemma call is one closure type, and the spec
+  // functions over it, such as `Pia.Math.Cost.total n f`, are the same
+  // function at each (ADR 0128, rung A).
+  std::string lambdaPlace(const Node &lam) const {
+    if (!contract_ && !ghost_)
+      return placeOf(lam);
+    std::string text;
+    std::function<void(const Node &)> write = [&](const Node &n) {
+      text += cat("(", static_cast<int>(n.kind), " ", n.text, " ", n.flags);
+      for (const NodePtr &k : n.kids) {
+        if (k)
+          write(*k);
+        else
+          text += "_";
+      }
+      text += ")";
+    };
+    write(lam);
+    return cat(llvm::sys::path::filename(file_.getValue()).str(), ":",
+               llvm::utohexstr(llvm::xxh3_64bits(text)));
+  }
+
   static NodePtr annotOf(const Node &type, syntax::SourceLoc at) {
     if (type.kind == NodeKind::Annot) return syntax::clone(type);
     auto annot = syntax::makeNode(NodeKind::Annot, at);
@@ -9928,7 +9980,7 @@ class Gen {
                                         const std::map<std::string, Type> *bound = nullptr) {
     static const std::map<std::string, Type> none;
     if (!bound) bound = &none;
-    std::string symbol = cat("lambda@", placeOf(lam));
+    std::string symbol = cat("lambda@", lambdaPlace(lam));
     // A lambda that captures is the `apply` of its closure type, whose
     // first parameter holds the captures (ADR 0044, section 6).
     std::string closureType = closureName_.empty() ? symbol : closureName_;
@@ -10071,6 +10123,19 @@ class Gen {
       body = std::move(seq);
     }
     item->add(std::move(body));
+    // A lambda written in a contract is a spec function: it never runs,
+    // and `cost of g x` in its body names g's bound on the counter of the
+    // cost clause it is in, as in `total n (let ... => cost of same ...)`
+    // (ADR 0128, rung A).
+    if (contract_ || ghost_) {
+      item->flags = item->flags.empty() ? "spec" : cat(item->flags, " spec");
+      // Outside a cost clause or a predicate on one `spent`, as in a lemma
+      // call, the counter is the function's own when it bounds just one.
+      if (!costCounter_.empty())
+        lambdaCounter_[symbol] = costCounter_;
+      else if (costs_.size() == 1 && !costs_[0].param)
+        lambdaCounter_[symbol] = costs_[0].name;
+    }
     // A capture is a field of the closure.
     if (caps)
       for (size_t k = 2; k < item->kids.size(); ++k)
@@ -10407,7 +10472,7 @@ class Gen {
                                    const std::vector<std::string> &typeParams,
                                    const std::string &what, const Captures &caps,
                                    const std::map<std::string, Type> *bound = nullptr) {
-    std::string name = cat("lambda@", placeOf(lam));
+    std::string name = cat("lambda@", lambdaPlace(lam));
     Closure c;
     llvm::SmallVector<mlir::StringAttr> names;
     llvm::SmallVector<Type> fields;
@@ -10429,7 +10494,7 @@ class Gen {
       if (rt && rt.getFieldTypes() == llvm::ArrayRef<Type>(fields) &&
           rt.getFieldNames() == llvm::ArrayRef<mlir::StringAttr>(names))
         break;
-      name = cat("lambda@", placeOf(lam), "#", k);
+      name = cat("lambda@", lambdaPlace(lam), "#", k);
     }
     struct Restore {
       std::string &s, saved;
@@ -26579,6 +26644,8 @@ class Gen {
   // The counter of the cost clause whose bound is being made, which
   // `cost of g x` names g's bound on (ADR 0128, rung A).
   std::string costCounter_;
+  // The counter of the cost clause each lambda lifted from one was in.
+  std::map<std::string, std::string> lambdaCounter_;
   // The call `cost of` names, made as a call of the named cost in place of
   // one of the function, and whether it was.
   const Node *costOfTarget_ = nullptr;
