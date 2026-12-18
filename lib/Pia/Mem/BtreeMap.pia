@@ -1544,6 +1544,8 @@ interface BtreeMaps = sig
   let spec view : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (s : btree_set k ka ua za ba r) -> Pia.Theory.Sorted.Sorted.map k bool
   (** The set's keys are exactly its view's, and its count the view's size unless it saturated: the map's key_agree. *)
   let spec agree : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (s : btree_set k ka ua za ba r) -> bool
+  (** What the ordered set concept (Pia.Mem.Map.OrderedSet) requires beside agree: the set's invariant. *)
+  let spec intact : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (s : btree_set k ka ua za ba r) -> bool
   (** make's work over the zero views zk and zc of the key type: generic in every type, so proved once. *)
   let make_on : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (km : moved ka) -> (um : moved ua) -> (zm : moved za) -> (bm : moved ba) -> (spec zk : [k; 4294967296]) -> (spec zc : [k; 536870912]) -> result (btree_set k ka ua za ba r) Pia.Mem.Alloc.oom
     requires ready km && ready um && ready zm && ready bm
@@ -4205,6 +4207,10 @@ let spec view (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Poo
 (* The set's keys are exactly its view's, and its count the view's size unless it saturated: the map's key_agree. *)
 let spec agree (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (s : btree_set k ka ua za ba r) : bool
 = key_agree s.m
+
+(* What the ordered set concept (Pia.Mem.Map.OrderedSet) requires beside agree: the set's invariant. *)
+let spec intact (k : type where Pia.Core.Order.Ord k) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (s : btree_set k ka ua za ba r) : bool
+= valid s
 
 (* make's work over the zero views zk and zc of the key type: generic in every type, so proved once. *)
 let make_on (k : type where Pia.Core.Order.Ord k) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (km : moved ka) (um : moved ua) (zm : moved za) (bm : moved ba) (spec zk : [k; 4294967296]) (spec zc : [k; 536870912]) : result (btree_set k ka ua za ba r) Pia.Mem.Alloc.oom
