@@ -669,8 +669,10 @@ private:
     const std::string &to = params["newName"].asString();
     if (!doc)
       return reply(id, Json());
-    if (!isName(to))
-      return sendError(id, -32602, cat("'", to, "' is not a Pia name"));
+    if (!isName(to)) {
+      sendError(id, -32602, cat("'", to, "' is not a Pia name"));
+      return;
+    }
     const Analysis &a = *doc->analysis;
     Json::Array edits =
         renameEdits(a, offsetOf(a.index(), params["position"]), to);

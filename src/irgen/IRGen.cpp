@@ -14226,7 +14226,8 @@ class Gen {
       std::string why = diags_.errors()[errors].message;
       diags_.truncate(errors);
       notParametric_.resize(notes);
-      return unproved(cat("the check cannot be made: ", why));
+      unproved(cat("the check cannot be made: ", why));
+      return;
     }
     if (notParametric_.size() > notes ||
         !module_.lookupSymbol<mlir::func::FuncOp>(
