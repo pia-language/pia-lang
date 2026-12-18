@@ -6,6 +6,7 @@
 // meaning, is offered but never applied blindly.
 
 #include "migrate/rules/Rules.h"
+#include "support/Cat.h"
 
 namespace pia::migrate {
 
@@ -32,12 +33,12 @@ void find(const Rule &rule, const syntax::Node &program,
     l.name = rule.id;
     l.loc = value.loc;
     l.end = body.loc.offset;
-    l.message = "'" + item->text +
-                "' is a new type, distinct from what follows 'type', since " +
-                rule.adr +
-                "; before, it was another name for it. If you meant "
-                "another name, drop 'type'";
-    l.fixTitle = "Keep '" + item->text + "' another name: drop 'type'";
+    l.message = cat(
+        "'", item->text,
+        "' is a new type, distinct from what follows 'type', since ", rule.adr,
+        "; before, it was another name for it. If you meant "
+        "another name, drop 'type'");
+    l.fixTitle = cat("Keep '", item->text, "' another name: drop 'type'");
     l.edits.push_back({value.loc.offset, body.loc.offset, ""});
     l.preferred = false;
     out.push_back(std::move(l));

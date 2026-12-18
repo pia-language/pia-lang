@@ -137,6 +137,9 @@ struct Verdict {
   // The counterexample meets the axioms the goal uses, but the query with
   // every axiom was neither proved nor given a model (#1120).
   bool ownAxioms = false;
+  // The counterexample comes from the query without its theory axioms,
+  // since the solver gave up with them (#1539).
+  bool withoutAxioms = false;
   // A counterexample's values, one for each of the answer's symbols. A
   // float is its bits, as a decimal number, when the model gives them.
   std::vector<std::string> values;

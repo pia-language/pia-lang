@@ -1,4 +1,5 @@
 #include "meta/Pure.h"
+#include "support/Cat.h"
 
 namespace pia::meta {
 
@@ -10,22 +11,22 @@ namespace {
 
 MetaInt needInt(const ValuePtr &v, const std::string &op) {
   if (v->kind != K::Int)
-    throw PureUnknown{"'" + op + "' is given " +
-                      std::string(Interpreter::kindName(v->kind)) +
-                      ", not an integer"};
+    throw PureUnknown{cat("'", op, "' is given ",
+                          std::string(Interpreter::kindName(v->kind)),
+                          ", not an integer")};
   return v->i;
 }
 
 bool needBool(const ValuePtr &v, const std::string &op) {
   if (v->kind != K::Bool)
-    throw PureUnknown{"'" + op + "' is given " +
-                      std::string(Interpreter::kindName(v->kind)) +
-                      ", not a bool"};
+    throw PureUnknown{cat("'", op, "' is given ",
+                          std::string(Interpreter::kindName(v->kind)),
+                          ", not a bool")};
   return v->b;
 }
 
 ValuePtr overflow(const std::string &op) {
-  throw PureUnknown{"'" + op + "' leaves 128 bits"};
+  throw PureUnknown{cat("'", op, "' leaves 128 bits")};
 }
 
 // A builtin of the prelude's operators, or null when `name` is none.
@@ -82,9 +83,9 @@ ValuePtr builtin(const std::string &name, const std::vector<ValuePtr> &a) {
   // Division in a contract rounds as the solver's does, which agrees with
   // C's only when neither side is negative, so only that case has a value.
   if (y == 0)
-    throw PureUnknown{"'" + name + "' divides by zero"};
+    throw PureUnknown{cat("'", name, "' divides by zero")};
   if (x < 0 || y < 0)
-    throw PureUnknown{"'" + name + "' of a negative integer"};
+    throw PureUnknown{cat("'", name, "' of a negative integer")};
   return I(name == "div" ? x / y : x % y);
 }
 
@@ -105,7 +106,7 @@ ValuePtr evalPure(const Node &e, const std::map<std::string, ValuePtr> &vars,
     auto v = vars.find(e.text);
     if (v != vars.end())
       return v->second;
-    throw PureUnknown{"it names '" + e.text + "'"};
+    throw PureUnknown{cat("it names '", e.text, "'")};
   }
   case NodeKind::Neg: {
     MetaInt x = needInt(evalPure(*e.kids[0], vars, call), "-"), r = 0;
@@ -117,21 +118,21 @@ ValuePtr evalPure(const Node &e, const std::map<std::string, ValuePtr> &vars,
     ValuePtr xs = evalPure(*e.kids[0], vars, call);
     MetaInt i = needInt(evalPure(*e.kids[1], vars, call), ".[]");
     if (xs->kind != K::List)
-      throw PureUnknown{"it indexes " +
-                        std::string(Interpreter::kindName(xs->kind))};
+      throw PureUnknown{
+          cat("it indexes ", std::string(Interpreter::kindName(xs->kind)))};
     if (i < 0 || static_cast<size_t>(i) >= xs->list.size())
-      throw PureUnknown{"it indexes outside its slice, at " + decimal(i)};
+      throw PureUnknown{cat("it indexes outside its slice, at ", decimal(i))};
     return xs->list[static_cast<size_t>(i)];
   }
   // A record crosses as a list of its fields; `vars` also names each
   // field of a record parameter, as `p.x`.
   case NodeKind::Field: {
     if (e.kids[0]->kind == NodeKind::Name) {
-      auto v = vars.find(e.kids[0]->text + "." + e.text);
+      auto v = vars.find(cat(e.kids[0]->text, ".", e.text));
       if (v != vars.end())
         return v->second;
     }
-    throw PureUnknown{"it reads the field '" + e.text + "'"};
+    throw PureUnknown{cat("it reads the field '", e.text, "'")};
   }
   case NodeKind::If: {
     bool c = needBool(evalPure(*e.kids[0], vars, call), "if");
@@ -174,8 +175,8 @@ ValuePtr evalPure(const Node &e, const std::map<std::string, ValuePtr> &vars,
     return call(name, args);
   }
   default:
-    throw PureUnknown{std::string("it has ") + syntax::nodeKindName(e.kind) +
-                      " in it"};
+    throw PureUnknown{
+        cat(std::string("it has "), syntax::nodeKindName(e.kind), " in it")};
   }
 }
 

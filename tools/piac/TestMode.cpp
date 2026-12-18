@@ -3,6 +3,7 @@
 
 #include "TestMode.h"
 
+#include "support/Cat.h"
 #include <cstdint>
 #include <map>
 #include <set>
@@ -81,7 +82,7 @@ std::string text128(__int128 v) {
     s.insert(s.begin(), char('0' + int(u % 10)));
     u /= 10;
   }
-  return neg ? "-" + s : s;
+  return neg ? cat("-", s) : s;
 }
 
 // The storage of an integer range, as IntType::getStorageWidth chooses it:
@@ -94,8 +95,7 @@ CType storage(__int128 lo, __int128 hi) {
     __int128 max = t.isSigned ? (static_cast<__int128>(1) << (bits - 1)) - 1
                               : (static_cast<__int128>(1) << bits) - 1;
     if (min <= lo && hi <= max) {
-      t.name = std::string(t.isSigned ? "int" : "uint") + std::to_string(bits) +
-               "_t";
+      t.name = cat(std::string(t.isSigned ? "int" : "uint"), bits, "_t");
       return t;
     }
   }
@@ -186,7 +186,7 @@ std::string spelling(const Node *t) {
   if (t && t->kind == NodeKind::TypeName)
     return t->text;
   if (t && t->kind == NodeKind::RangeType && t->kids.size() == 2)
-    return "int{" + t->kids[0]->text + ".." + t->kids[1]->text + "}";
+    return cat("int{", t->kids[0]->text, "..", t->kids[1]->text, "}");
   return "?";
 }
 
@@ -230,7 +230,7 @@ bool cLiteral(const Node &v, const CType &t, std::string &out) {
   if (t.isSigned && x == -(static_cast<__int128>(1) << 63))
     out = "(-9223372036854775807LL - 1)";
   else
-    out = "(" + t.name + ")" + text128(x) + (t.isSigned ? "LL" : "ULL");
+    out = cat("(", t.name, ")", text128(x), (t.isSigned ? "LL" : "ULL"));
   return true;
 }
 
@@ -246,10 +246,10 @@ bool toC(const Node &e, const std::map<std::string, std::string> &vars,
   case NodeKind::IntLit: {
     __int128 v;
     if (!literal(e, v) || v > static_cast<__int128>(UINT64_MAX)) {
-      why = "the literal " + e.text + " does not fit in 64 bits";
+      why = cat("the literal ", e.text, " does not fit in 64 bits");
       return false;
     }
-    out = "((__int128)" + text128(v) + "ULL)";
+    out = cat("((__int128)", text128(v), "ULL)");
     return true;
   }
   case NodeKind::BoolLit:
@@ -258,7 +258,7 @@ bool toC(const Node &e, const std::map<std::string, std::string> &vars,
   case NodeKind::Name: {
     auto v = vars.find(e.text);
     if (v == vars.end()) {
-      why = "it names '" + e.text + "', which a run case cannot evaluate";
+      why = cat("it names '", e.text, "', which a run case cannot evaluate");
       return false;
     }
     out = v->second;
@@ -268,7 +268,7 @@ bool toC(const Node &e, const std::map<std::string, std::string> &vars,
     std::string a;
     if (e.kids.size() != 1 || !toC(*e.kids[0], vars, a, why, types))
       return false;
-    out = "pia_sub((__int128)0, " + a + ")";
+    out = cat("pia_sub((__int128)0, ", a, ")");
     return true;
   }
   case NodeKind::Apply: {
@@ -279,8 +279,8 @@ bool toC(const Node &e, const std::map<std::string, std::string> &vars,
     if ((f == "max" || f == "min") && e.kids.size() == 2 && types) {
       __int128 lo, hi;
       if (types->bounds(e.kids[1].get(), lo, hi)) {
-        out = "((__int128)" + text128(f == "max" ? hi : lo) +
-              (f == "max" ? "ULL" : "LL") + ")";
+        out = cat("((__int128)", text128(f == "max" ? hi : lo),
+                  (f == "max" ? "ULL" : "LL"), ")");
         if (f == "min" && lo == -(static_cast<__int128>(1) << 63))
           out = "((__int128)(-9223372036854775807LL - 1))";
         return true;
@@ -305,16 +305,16 @@ bool toC(const Node &e, const std::map<std::string, std::string> &vars,
     if (args.size() == 2) {
       auto b = binary.find(f);
       if (b != binary.end()) {
-        out = "(" + args[0] + " " + b->second + " " + args[1] + ")";
+        out = cat("(", args[0], " ", b->second, " ", args[1], ")");
         return true;
       }
       auto c = checked.find(f);
       if (c != checked.end()) {
-        out = c->second + "(" + args[0] + ", " + args[1] + ")";
+        out = cat(c->second, "(", args[0], ", ", args[1], ")");
         return true;
       }
       if (f == "implies") {
-        out = "(!(" + args[0] + ") || " + args[1] + ")";
+        out = cat("(!(", args[0], ") || ", args[1], ")");
         return true;
       }
     }
@@ -329,30 +329,30 @@ bool toC(const Node &e, const std::map<std::string, std::string> &vars,
     if (args.size() == 2) {
       auto b = bits.find(f);
       if (b != bits.end()) {
-        out = b->second + "(" + args[0] + ", " + args[1] + ")";
+        out = cat(b->second, "(", args[0], ", ", args[1], ")");
         return true;
       }
     }
     if (args.size() == 1 && f == "popcount") {
-      out = "pia_popcount(" + args[0] + ")";
+      out = cat("pia_popcount(", args[0], ")");
       return true;
     }
     if (args.size() == 1 && f == "not") {
-      out = "(!" + args[0] + ")";
+      out = cat("(!", args[0], ")");
       return true;
     }
     if (args.size() == 1 && f == "neg") {
-      out = "pia_sub((__int128)0, " + args[0] + ")";
+      out = cat("pia_sub((__int128)0, ", args[0], ")");
       return true;
     }
-    why = "it calls '" + f + "', which has no run-time check yet";
+    why = cat("it calls '", f, "', which has no run-time check yet");
     return false;
   }
   default:
     break;
   }
-  why = "a " + std::string(syntax::nodeKindName(e.kind)) +
-        " has no run-time check yet";
+  why = cat("a ", std::string(syntax::nodeKindName(e.kind)),
+            " has no run-time check yet");
   return false;
 }
 
@@ -401,7 +401,7 @@ std::map<std::string, ForeignModel> foreignModels(const Node &program) {
 // extern, with `ensures true`, since the theory's axioms are its contract
 // and they are what the run checks.
 std::string externName(const std::string &model, const std::string &f) {
-  return "pia_test_extern_" + model + "_" + f;
+  return cat("pia_test_extern_", model, "_", f);
 }
 
 // A type of the model's, with its sorts' names replaced by their carriers.
@@ -431,7 +431,7 @@ std::string specCalled(const Node &n, const std::string &theory,
   if (n.kind == NodeKind::Apply && !n.kids.empty())
     head = n.kids[0].get();
   if (head->kind != NodeKind::Name || head->text.size() <= theory.size() + 1 ||
-      head->text.compare(0, theory.size() + 1, theory + ".") != 0)
+      head->text.compare(0, theory.size() + 1, cat(theory, ".")) != 0)
     return "";
   std::string f = head->text.substr(theory.size() + 1);
   return m.functions.count(f) ? f : "";
@@ -460,7 +460,7 @@ std::string show(const Node &e) {
   case NodeKind::BoolLit:
     return e.text;
   case NodeKind::Neg:
-    return e.kids.empty() ? "-?" : "-" + show(*e.kids[0]);
+    return e.kids.empty() ? "-?" : cat("-", show(*e.kids[0]));
   case NodeKind::Apply: {
     static const std::map<std::string, std::string> infix = {
         {"eq", "="},  {"ne", "<>"},  {"lt", "<"},  {"le", "<="},
@@ -473,12 +473,12 @@ std::string show(const Node &e) {
       return show(*e.kids[2]);
     if (e.kids.size() == 3 && e.kids[0]->kind == NodeKind::Name)
       if (auto op = infix.find(e.kids[0]->text); op != infix.end())
-        return show(*e.kids[1]) + " " + op->second + " " + show(*e.kids[2]);
+        return cat(show(*e.kids[1]), " ", op->second, " ", show(*e.kids[2]));
     std::string out;
     for (size_t i = 0; i < e.kids.size(); ++i) {
       std::string a = show(*e.kids[i]);
       if (i > 0 && e.kids[i]->kind == NodeKind::Apply)
-        a = "(" + a + ")";
+        a = cat("(", a, ")");
       out += (i ? " " : "") + a;
     }
     return out;
@@ -502,18 +502,18 @@ bool probe(NodePtr &slot, const std::string &theory, const ForeignModel &m,
     std::string text = show(n);
     for (size_t j = 0; j < c.probes.size(); ++j)
       if (c.probes[j].text == text) {
-        slot = syntax::makeNode(NodeKind::Name, n.loc,
-                                "pia_probe_" + std::to_string(j + 1));
+        slot =
+            syntax::makeNode(NodeKind::Name, n.loc, cat("pia_probe_", j + 1));
         return;
       }
     Probe p;
-    p.caller = c.caller + "_" + std::to_string(c.probes.size() + 1);
+    p.caller = cat(c.caller, "_", c.probes.size() + 1);
     p.text = show(n);
     p.type = std::move(t);
     p.typeNode = std::move(typeNode);
     p.body = syntax::clone(n);
     toExterns(*p.body, theory, m);
-    std::string local = "pia_probe_" + std::to_string(c.probes.size() + 1);
+    std::string local = cat("pia_probe_", c.probes.size() + 1);
     c.probes.push_back(std::move(p));
     slot = syntax::makeNode(NodeKind::Name, n.loc, local);
   };
@@ -523,8 +523,8 @@ bool probe(NodePtr &slot, const std::string &theory, const ForeignModel &m,
     NodePtr type = r ? carried(*r, m) : nullptr;
     CType t;
     if (!type || !types.scalar(type.get(), t)) {
-      why = "'" + show(n) +
-            "' is not an integer or a bool, which is all a run reads yet";
+      why = cat("'", show(n),
+                "' is not an integer or a bool, which is all a run reads yet");
       return false;
     }
     t.pia = spelling(type.get());
@@ -542,14 +542,13 @@ bool probe(NodePtr &slot, const std::string &theory, const ForeignModel &m,
 void lawCase(const Node &item, RunCase &c, const Types &types,
              const std::map<std::string, ForeignModel> &models,
              syntax::Diagnostics &diags, std::vector<RunCase> &cases) {
-  std::string what =
-      "case " + std::to_string(c.number) + " of '" + c.function + "'";
+  std::string what = cat("case ", c.number, " of '", c.function, "'");
   std::string theory = c.function.substr(0, c.function.rfind('.'));
   auto fm = models.find(theory);
   if (fm == models.end()) {
-    diags.error(c.loc, what + " runs the theory '" + theory +
+    diags.error(c.loc, cat(what, " runs the theory '", theory,
                            "' against its foreign model, and there is none "
-                           "in this file");
+                           "in this file"));
     return;
   }
   const ForeignModel &m = fm->second;
@@ -565,15 +564,15 @@ void lawCase(const Node &item, RunCase &c, const Types &types,
       continue;
     CType t;
     if (!types.scalar(typeOf(p), t)) {
-      c.unrunnable = "the type of '" + p.text +
-                     "' is not an integer or a bool, which is all a run "
-                     "case passes yet";
+      c.unrunnable = cat("the type of '", p.text,
+                         "' is not an integer or a bool, which is all a run "
+                         "case passes yet");
       break;
     }
     auto v = pinned.find(p.text);
     std::string lit;
     if (v == pinned.end() || !cLiteral(*v->second, t, lit)) {
-      diags.error(c.loc, what + " does not pin '" + p.text + "' to a value");
+      diags.error(c.loc, cat(what, " does not pin '", p.text, "' to a value"));
       return;
     }
     t.pia = spelling(typeOf(p));
@@ -591,10 +590,10 @@ void lawCase(const Node &item, RunCase &c, const Types &types,
   // conclusion, and only the whole of it says whether the law holds.
   std::map<std::string, std::string> vars;
   for (const std::string &p : c.params)
-    vars[p] = "((__int128)v_" + p + ")";
+    vars[p] = cat("((__int128)v_", p, ")");
   // The probes' callers are named after the case's, which runCases gives
   // once every case is known.
-  c.caller = "pia_test_law_" + std::to_string(cases.size() + 1);
+  c.caller = cat("pia_test_law_", cases.size() + 1);
   for (const NodePtr &cl : contracts.kids) {
     if (cl->kind != NodeKind::Ensures || cl->kids.empty())
       continue;
@@ -607,8 +606,7 @@ void lawCase(const Node &item, RunCase &c, const Types &types,
       break;
     }
     for (size_t j = 0; j < c.probes.size(); ++j)
-      vars["pia_probe_" + std::to_string(j + 1)] =
-          "((__int128)v_probe_" + std::to_string(j + 1) + ")";
+      vars[cat("pia_probe_", j + 1)] = cat("((__int128)v_probe_", j + 1, ")");
     std::string check;
     if (!toC(*e, vars, check, why, &types)) {
       c.unrunnable = why;
@@ -657,7 +655,7 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     __int128 k;
     if (!literal(*a->kids[2], k)) {
       diags.error(a->loc,
-                  "@case(" + c.kind + ", f, k) needs the case's number");
+                  cat("@case(", c.kind, ", f, k) needs the case's number"));
       continue;
     }
     c.number = static_cast<int>(k);
@@ -668,13 +666,12 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
       lawCase(*item, c, types, models, diags, cases);
       continue;
     }
-    std::string what =
-        c.label() + " " + std::to_string(c.number) + " of '" + c.function + "'";
+    std::string what = cat(c.label(), " ", c.number, " of '", c.function, "'");
     // The lemma states the call: f's parameters with their types, then
     // f's result, and a requires that pins each parameter to its input.
     const Node &lps = *item->kids[0];
     if (lps.kids.empty()) {
-      diags.error(a->loc, what + " has no parameter for f's result");
+      diags.error(a->loc, cat(what, " has no parameter for f's result"));
       continue;
     }
     std::map<std::string, const Node *> pinned;
@@ -687,15 +684,16 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
       const Node &p = *lps.kids[i];
       CType t;
       if (!types.scalar(typeOf(p), t)) {
-        c.unrunnable = "the type of '" + p.text +
-                       "' is not an integer or a bool, which is all a run "
-                       "case passes yet";
+        c.unrunnable = cat("the type of '", p.text,
+                           "' is not an integer or a bool, which is all a run "
+                           "case passes yet");
         break;
       }
       auto v = pinned.find(p.text);
       std::string lit;
       if (v == pinned.end() || !cLiteral(*v->second, t, lit)) {
-        diags.error(a->loc, what + " does not pin '" + p.text + "' to a value");
+        diags.error(a->loc,
+                    cat(what, " does not pin '", p.text, "' to a value"));
         ok = false;
         break;
       }
@@ -720,7 +718,7 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     // run.
     std::map<std::string, std::string> vars;
     for (const std::string &p : c.params)
-      vars[p] = "((__int128)v_" + p + ")";
+      vars[p] = cat("((__int128)v_", p, ")");
     vars[lps.kids.back()->text] = "((__int128)v_result)";
     std::vector<std::string> clauses;
     std::string why;
@@ -749,7 +747,7 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
         if (e.kind == NodeKind::Apply && e.kids.size() == 3)
           c.expected =
               e.kids[2]->kind == NodeKind::Neg && !e.kids[2]->kids.empty()
-                  ? "-" + e.kids[2]->kids[0]->text
+                  ? cat("-", e.kids[2]->kids[0]->text)
                   : e.kids[2]->text;
       }
     c.lemma = item.get();
@@ -770,7 +768,7 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     RunCase &c = cases[i];
     if (c.law())
       continue;
-    c.caller = "pia_test_case_" + std::to_string(i + 1);
+    c.caller = cat("pia_test_case_", i + 1);
     if (shapes[c.function].size() > 1)
       c.overload = shape(c);
   }
@@ -969,7 +967,7 @@ std::string harness(const std::vector<RunCase> &cases) {
     if (!c.unrunnable.empty())
       continue;
     os << "  { /* " << c.label() << " " << c.number << " of " << c.function
-       << (c.overload.empty() ? "" : " (" + c.overload + ")") << " */\n";
+       << (c.overload.empty() ? "" : cat(" (", c.overload, ")")) << " */\n";
     for (size_t i = 0; i < c.params.size(); ++i)
       os << "    " << c.paramTypes[i].name << " v_" << c.params[i] << " = "
          << c.inputs[i] << ";\n";
@@ -1068,7 +1066,7 @@ std::string describe(const RunCase &c) {
       while (!v.empty() && (v.back() == 'L' || v.back() == 'U'))
         v.pop_back();
     }
-    s += (i ? ", " : "") + c.params[i] + " = " + v;
+    s += cat((i ? ", " : ""), c.params[i], " = ", v);
   }
   return s.empty() ? "no inputs" : s;
 }

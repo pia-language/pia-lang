@@ -211,6 +211,7 @@
 #include "security/builders/Builders.h"
 #include "sema/State.h"
 #include "sign/Sign.h"
+#include "support/Cat.h"
 #include "verify/GoalFile.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
@@ -346,7 +347,7 @@ std::string leanNamespace(const pia::syntax::Node &tree,
   for (char c : base)
     ns += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
   if (ns.empty() || std::isdigit(static_cast<unsigned char>(ns[0])))
-    ns = "Pia_" + ns;
+    ns = pia::cat("Pia_", ns);
   return ns;
 }
 
@@ -356,15 +357,16 @@ std::string leanFileText(const pia::syntax::LeanFile &lean,
                          const std::string &file) {
   // Mathlib's ℝ for `real` (ADR 0061); an import comes before anything.
   std::string out = lean.real ? "import Mathlib.Basic.Real.Basic\n\n" : "";
-  out +=
-      "-- The statements of the lemmas of " + file +
+  out += pia::cat(
+      "-- The statements of the lemmas of ", file,
       " proved in Lean, written by\n"
       "-- `piac --emit=lean` (ADR 0061). Do not edit: a receipt names each\n"
-      "-- statement by the SHA-256 of its text and the definitions it uses.\n";
+      "-- statement by the SHA-256 of its text and the definitions it uses.\n");
   for (const pia::syntax::LeanStatement &s : lean.statements)
-    out += "-- pia-lean-statement " + s.lemma + " " + s.theorem + " " +
-           statementHash(s.closure) + "\n";
-  return out + "set_option linter.unusedVariables false\n\n" + lean.text;
+    out += pia::cat("-- pia-lean-statement ", s.lemma, " ", s.theorem, " ",
+                    statementHash(s.closure), "\n");
+  return pia::cat(out, "set_option linter.unusedVariables false\n\n",
+                  lean.text);
 }
 
 // A receipt, which the pia_lean_proof rule writes once Lean has checked a
@@ -456,8 +458,8 @@ checkLean(const pia::syntax::LeanFile &lean,
     p.axioms = best->axioms;
     if (best->theorem != s.theorem) {
       p.why = "receipt for another theorem";
-      p.hint = "the receipt is for the Lean theorem '" + best->theorem +
-               "', and the lemma names '" + s.theorem + "'";
+      p.hint = pia::cat("the receipt is for the Lean theorem '", best->theorem,
+                        "', and the lemma names '", s.theorem, "'");
     } else if (best->statement != hash) {
       p.why = "stale receipt";
       p.hint = "the statement or a definition it uses changed since the "
@@ -474,9 +476,9 @@ checkLean(const pia::syntax::LeanFile &lean,
         if (allowed.count(x))
           continue;
         if (!trustsCompiler(x)) {
-          p.why = "axiom " + x;
-          p.hint = "the Lean proof depends on the axiom '" + x +
-                   "', so it proves nothing";
+          p.why = pia::cat("axiom ", x);
+          p.hint = pia::cat("the Lean proof depends on the axiom '", x,
+                            "', so it proves nothing");
           break;
         }
         p.trustsCompiler = true;
@@ -597,7 +599,7 @@ bool writeReport(const std::string &path,
 // "file:line" (any column) or "file:line:col".
 bool allows(const std::string &spec, const pia::verify::Outcome &o) {
   if (spec.find(':') == std::string::npos) return o.function == spec;
-  return o.where == spec || o.where.rfind(spec + ":", 0) == 0;
+  return o.where == spec || o.where.rfind(pia::cat(spec, ":"), 0) == 0;
 }
 
 // The unproved obligations that no `--allow-unproved` accepts. Counts the
@@ -753,7 +755,7 @@ bool chooseOverloads(mlir::ModuleOp module,
   if (gBoxDispatchLint)
     for (const pia::verify::Dispatch &d : dispatch) {
       if (!gSourceFile.empty() &&
-          !llvm::StringRef(d.where).starts_with(gSourceFile + ":"))
+          !llvm::StringRef(d.where).starts_with(pia::cat(gSourceFile, ":")))
         continue;
       std::cerr << d.where << ": warning: '" << d.function << "' calls '"
                 << d.callee
@@ -858,7 +860,7 @@ void printGoalAxioms(const std::vector<pia::verify::Outcome> &outcomes) {
 bool loweringProved(const pia::codegen::Lowering &l,
                     const std::vector<pia::verify::Outcome> &outcomes) {
   std::string prefix =
-      "the lowering of '" + l.function + "' meets its contract: ";
+      pia::cat("the lowering of '", l.function, "' meets its contract: ");
   bool stated = false;
   for (const pia::verify::Outcome &o : outcomes) {
     if (!llvm::StringRef(o.claim).starts_with(prefix))
@@ -888,7 +890,7 @@ void printTrustReport(
     else
       os << "unchecked: the solver could not decide whether its axioms are "
             "consistent"
-         << (c.reason.empty() ? "" : " (" + c.reason + ")");
+         << (c.reason.empty() ? "" : pia::cat(" (", c.reason, ")"));
     os << "\n";
   }
   // `import T trusting`: the grants.
@@ -920,9 +922,9 @@ void printTrustReport(
       continue;
     leanFacts.push_back({f, &it->second});
     std::string name = f.getSymName().str();
-    behind[name].insert("lean " + name);
+    behind[name].insert(pia::cat("lean ", name));
     if (it->second.trustsCompiler)
-      behind[name].insert("native_decide " + name);
+      behind[name].insert(pia::cat("native_decide ", name));
   }
   std::map<std::string, std::set<std::string>> calls;
   for (auto f : module.getOps<mlir::func::FuncOp>())
@@ -1032,7 +1034,7 @@ void printTrustReport(
       if (a->hasAttr("pia.derived"))
         return;
       std::string where = pia::verify::formatLoc(a.getLoc());
-      std::string name = "assume " + where;
+      std::string name = pia::cat("assume ", where);
       trustedAxioms.insert(name);
       ++assumes;
       os << where << ": trusted: the 'assume' in '" << f.getSymName().str()
@@ -1047,7 +1049,7 @@ void printTrustReport(
       auto it = leanProofs.find(lemma.getValue().str());
       if (it != leanProofs.end() && it->second.proved &&
           it->second.trustsCompiler) {
-        std::string name = "native_decide " + f.getSymName().str();
+        std::string name = pia::cat("native_decide ", f.getSymName().str());
         trustedAxioms.insert(name);
         os << pia::verify::formatLoc(f.getLoc())
            << ": trusted: Lean's compiler, which native_decide runs in the "
@@ -1132,7 +1134,7 @@ void printTrustReport(
     os << (p->axioms.empty() ? " none" : "") << "; statement sha256 "
        << p->statement << ")\n";
     if (why)
-      usedBy("lean " + f.getSymName().str());
+      usedBy(pia::cat("lean ", f.getSymName().str()));
   }
   if (!leanFacts.empty())
     os << leanFacts.size()
@@ -1229,7 +1231,7 @@ proofEngines(const std::vector<pia::verify::Outcome> &outcomes,
   if (lean)
     engines.push_back("lean");
   for (const std::string &t : theories)
-    engines.push_back("theory:" + t);
+    engines.push_back(pia::cat("theory:", t));
   return engines;
 }
 
@@ -2505,7 +2507,7 @@ int main(int argc, char **argv) {
            pia::syntax::interfaceArtifacts(*tree, source, literate, diags,
                                            &embedOptions, &trustedExports, file,
                                            &moduleInit)) {
-        std::string path = output + "/" + a.fileName();
+        std::string path = pia::cat(output, "/", a.fileName());
         std::ofstream out(path, std::ios::binary);
         out << a.text;
         if (!out) {
@@ -2529,8 +2531,8 @@ int main(int argc, char **argv) {
     if (!diags.hasErrors() && !contracts)
       for (pia::syntax::Lint l :
            pia::migrate::find(*tree, source, "", /*builds=*/true)) {
-        l.message += " (deprecated by migration rule " + l.name +
-                     "; `piac migrate` rewrites it)";
+        l.message += pia::cat(" (deprecated by migration rule ", l.name,
+                              "; `piac migrate` rewrites it)");
         l.name = "deprecated";
         pia::syntax::printLint(std::cerr, l, file, source);
       }
@@ -2578,11 +2580,11 @@ int main(int argc, char **argv) {
       cert.prover = std::string(pia::version::prover());
       cert.solvers.push_back({"z3", pia::verify::solverVersion()});
       for (const pia::syntax::InterfaceArtifact &a : provided)
-        cert.provides.push_back(
-            {a.module + "." + a.name, pia::cert::interfaceHash(a.identity())});
+        cert.provides.push_back({pia::cat(a.module, ".", a.name),
+                                 pia::cert::interfaceHash(a.identity())});
       for (const pia::syntax::InterfaceArtifact &a : imported)
-        cert.requires_.push_back(
-            {a.module + "." + a.name, pia::cert::interfaceHash(a.identity())});
+        cert.requires_.push_back({pia::cat(a.module, ".", a.name),
+                                  pia::cert::interfaceHash(a.identity())});
       // The init's dependency set, from which the program's init order is
       // computed (ADR 0033).
       if (moduleInit.has)
@@ -2867,11 +2869,12 @@ int main(int argc, char **argv) {
           o.status = pia::verify::Status::Failed;
           o.where = l.where;
           o.function = l.function;
-          o.claim = "the lowering of '" + l.function +
-                    "' meets its contract: it is proved, since only a file "
-                    "marked '@trusted' may have a trusted lowering";
+          o.claim =
+              pia::cat("the lowering of '", l.function,
+                       "' meets its contract: it is proved, since only a file "
+                       "marked '@trusted' may have a trusted lowering");
           o.method = why;
-          o.hint = hint + " (ADR 0065)";
+          o.hint = pia::cat(hint, " (ADR 0065)");
           outcomes.push_back(std::move(o));
         };
         for (const auto &[function, why] : rs.trusted)
@@ -2934,8 +2937,8 @@ int main(int argc, char **argv) {
           if (g == goals.end())
             continue;
           out.where = g->second->where;
-          out.claim = "the lowering of '" + g->second->function +
-                      "' meets its contract: " + out.claim;
+          out.claim = pia::cat("the lowering of '", g->second->function,
+                               "' meets its contract: ", out.claim);
           stated.insert(g->second->function);
           outcomes.push_back(std::move(out));
         }
@@ -2945,7 +2948,8 @@ int main(int argc, char **argv) {
               !std::count_if(
                   rs.trusted.begin(), rs.trusted.end(),
                   [&](const auto &t) { return t.first == l.function; })) {
-            untrusted(l, "'" + l.function + "' has no 'ensures' to meet",
+            untrusted(l,
+                      pia::cat("'", l.function, "' has no 'ensures' to meet"),
                       "give it an 'ensures', or mark the file '@trusted' to "
                       "keep the lowering as a trusted item");
           }

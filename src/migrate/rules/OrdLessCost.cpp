@@ -17,6 +17,7 @@
 #include <string_view>
 
 #include "migrate/rules/Rules.h"
+#include "support/Cat.h"
 
 namespace pia::migrate {
 
@@ -65,12 +66,12 @@ void find(const Rule &rule, const syntax::Node &, std::string_view source,
       lint.loc.line = lineNo;
       lint.loc.column = uint32_t(indent + 1);
       lint.end = uint32_t(at);
-      lint.message = "Ord's 'less' states 'costs calls <= weight b' since " +
-                     rule.adr +
-                     ", so an interface's 'less' states its bound too";
+      lint.message =
+          cat("Ord's 'less' states 'costs calls <= weight b' since ", rule.adr,
+              ", so an interface's 'less' states its bound too");
       lint.preferred = true;
       lint.fixTitle = "Add the concept's cost bounds";
-      std::string pad = m[1].str() + "  ";
+      std::string pad = cat(m[1].str(), "  ");
       std::string b = m[3].str();
       std::string text = pad;
       text += "costs calls <= weight ";

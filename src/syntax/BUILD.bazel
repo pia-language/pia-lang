@@ -37,4 +37,6 @@ cc_library(
     copts = PIA_COPTS,
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
+    deps = ["//src/support:cat"],
 )
+

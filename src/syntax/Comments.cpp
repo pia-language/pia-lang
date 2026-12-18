@@ -1,4 +1,5 @@
 #include "syntax/Comments.h"
+#include "support/Cat.h"
 
 #include <algorithm>
 #include <limits>
@@ -270,7 +271,7 @@ void attachComments(Node &root, const std::vector<Token> &tokens,
 NodePtr makeComment(SourceLoc loc, std::string text, std::string_view style,
                     std::string_view place) {
   auto n = makeNode(NodeKind::Comment, loc, std::move(text));
-  n->flags = std::string(style) + " " + std::string(place);
+  n->flags = cat(std::string(style), " ", std::string(place));
   return n;
 }
 

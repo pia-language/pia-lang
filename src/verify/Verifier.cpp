@@ -31,6 +31,7 @@
 #include "mlir/Target/SMTLIB/ExportSMTLIB.h"
 #include "pia-solve/Signature.h"
 #include "sema/Sema.h"
+#include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Accesses.h"
 #include "verify/GoalFile.h"
@@ -75,8 +76,7 @@ std::string formatLoc(Location loc) {
   std::string out = "?";
   loc->walk([&](Location l) {
     if (auto f = mlir::dyn_cast<mlir::FileLineColLoc>(l)) {
-      out = f.getFilename().str() + ":" + std::to_string(f.getLine()) + ":" +
-            std::to_string(f.getColumn());
+      out = cat(f.getFilename().str(), ":", f.getLine(), ":", f.getColumn());
       return mlir::WalkResult::interrupt();
     }
     return mlir::WalkResult::advance();
@@ -282,7 +282,7 @@ std::string opSpelling(Operation *op) {
   if (mlir::isa<BXorOp>(op)) return "'^'";
   if (mlir::isa<ShlOp>(op)) return "'<<'";
   if (mlir::isa<ShrOp>(op)) return "'>>'";
-  return "'" + op->getName().getStringRef().str() + "'";
+  return cat("'", op->getName().getStringRef().str(), "'");
 }
 
 template <typename T>
@@ -329,13 +329,13 @@ Value anchoredBuffer(Value buffer, const llvm::DenseMap<Value, Value> &arrays) {
 }
 
 std::string shiftClaim(Operation *op) {
-  return "the shift amount is less than " + std::to_string(shiftWidth(op));
+  return cat("the shift amount is less than ", shiftWidth(op));
 }
 
 // `i32 x` of a float: the claim of its goal (Encoder::floatFits).
 std::string floatFitsClaim(FloatToIntOp op) {
-  return "the float is a number that fits in " + sema::typeName(op.getType()) +
-         " when truncated";
+  return cat("the float is a number that fits in ",
+             sema::typeName(op.getType()), " when truncated");
 }
 
 bool isContractSink(Operation *op) {
@@ -852,14 +852,14 @@ public:
       if (!why)
         for (auto d : module_.getOps<DatatypeOp>())
           if (const RecInfo *ri = recInfo(d.getSymName()); !ri || !ri->ok) {
-            why = "the payload of a constructor of '" +
-                  d.getSymName().str() + "' cannot be encoded yet";
+            why = cat("the payload of a constructor of '", d.getSymName().str(),
+                      "' cannot be encoded yet");
             break;
           }
       if (why) {
         fn_.walk([&](Operation *op) {
           for (auto &[kind, claim] : describe(op))
-            skipped(kind, op, claim, "not verified: " + *why);
+            skipped(kind, op, claim, cat("not verified: ", *why));
         });
         return;
       }
@@ -1060,7 +1060,7 @@ public:
     // fields, which ScalarizeRecords leaves there: an uninterpreted sort.
     if (auto r = mlir::dyn_cast<RecordType>(t))
       if (r.getFieldTypes().empty() && fn_ && fn_->hasAttr("pia.generic_proof")) {
-        std::string name = "generic." + smtSymbol(r.getName());
+        std::string name = cat("generic.", smtSymbol(r.getName()));
         sorts_.insert(name);
         return mlir::smt::SortType::get(ctx_, name);
       }
@@ -1070,7 +1070,7 @@ public:
     // take it, and nothing is claimed about it.
     if (auto r = mlir::dyn_cast<RecordType>(t))
       if (r.getFieldTypes().empty()) {
-        std::string name = "unit." + smtSymbol(r.getName());
+        std::string name = cat("unit.", smtSymbol(r.getName()));
         sorts_.insert(name);
         return mlir::smt::SortType::get(ctx_, name);
       }
@@ -1178,7 +1178,7 @@ public:
     info.sort = recSort(name);
     for (auto [i, c] : llvm::enumerate(d.getCtors().getAsValueRange<mlir::StringAttr>())) {
       RecCtor rc;
-      rc.name = info.sort + "." + smtSymbol(c);
+      rc.name = cat(info.sort, ".", smtSymbol(c));
       if (Type p = d.payloadOf(i)) {
         if (mlir::isa<RecordType>(p))
           transforms::recordLeaves(p, rc.leaves);
@@ -1268,7 +1268,7 @@ public:
   // query as quick as a proved one's; quantified axioms did not.
   Value recMeasure(llvm::StringRef kind, Value v, RecType t) {
     (kind == "size" ? recSize_ : recDepth_) = true;
-    return recApply(recSort(t.getName()) + "." + kind.str(), {v}, intType());
+    return recApply(cat(recSort(t.getName()), ".", kind.str()), {v}, intType());
   }
 
   Value intCmp(mlir::smt::IntPredicate p, Value a, Value b) {
@@ -1449,14 +1449,14 @@ public:
   // counter would rename every later term whenever a module or an import
   // gained a function, and change the cost of proofs that never use it.
   std::string specSymbol(mlir::func::FuncOp f, size_t result) {
-    std::string name = "spec." + smtSymbol(f.getSymName());
+    std::string name = cat("spec.", smtSymbol(f.getSymName()));
     if (result > 0)
-      name += "!" + std::to_string(result);
+      name += cat("!", result);
     return name;
   }
 
   Value declare(Type sort, const std::string &display, bool record = true) {
-    std::string name = "pia_" + std::to_string(nextName_++);
+    std::string name = cat("pia_", nextName_++);
     Value v = create<mlir::smt::DeclareFunOp>(sort, b_.getStringAttr(name));
     if (record && !display.empty())
       decls_.push_back({name, display, sortKind(sort)});
@@ -1639,11 +1639,11 @@ public:
     mlir::BlockArgument arg = fn_.getArgument(index);
     if (auto n = mlir::dyn_cast<mlir::NameLoc>(arg.getLoc()))
       return n.getName().str();
-    return "arg" + std::to_string(index);
+    return cat("arg", index);
   }
 
   void declareParam(mlir::BlockArgument arg, unsigned index) {
-    std::string name = "arg" + std::to_string(index);
+    std::string name = cat("arg", index);
     if (auto n = mlir::dyn_cast<mlir::NameLoc>(arg.getLoc()))
       name = n.getName().str();
     Type t = arg.getType();
@@ -1658,7 +1658,7 @@ public:
             isWritable(arg) && !hasModifier(index, "inout")
                 ? emptyLengths()
                 : declare(mlir::smt::ArrayType::get(ctx_, bvType(), bvType()),
-                          "lens " + name);
+                          cat("lens ", name));
       auto shared = fn_.getArgAttrOfType<mlir::IntegerAttr>(
           index, PiaDialect::getLengthOfAttrName());
       if (auto a = mlir::dyn_cast<ArrayType>(t)) {
@@ -1671,7 +1671,7 @@ public:
         Value len = lengths_.lookup(fn_.getArgument(shared.getInt()));
         lengths_[arg] = len;
       } else {
-        Value len = declare(bvType(), "len " + name);
+        Value len = declare(bvType(), cat("len ", name));
         assertTerm(inRange(len, indexRange()));
         lengths_[arg] = len;
       }
@@ -2264,9 +2264,8 @@ public:
   void labelPremise(Operation *as, const std::string &premise) {
     if (!trackPremises_ || !as)
       return;
-    as->setAttr(
-        "pia.premise",
-        b_.getStringAttr(premise + "#" + std::to_string(++premiseLabels_)));
+    as->setAttr("pia.premise",
+                b_.getStringAttr(cat(premise, "#", ++premiseLabels_)));
   }
 
   // A loop invariant assumed in or after its loop rests on the goals that
@@ -2279,7 +2278,7 @@ public:
     if (invariantIds_.empty())
       for (auto [k, op] : llvm::enumerate(invariantOps(fn_)))
         invariantIds_[op] = k;
-    labelPremise(as, "invariant " + std::to_string(invariantIds_.lookup(inv)));
+    labelPremise(as, cat("invariant ", invariantIds_.lookup(inv)));
   }
 
   // What a goal before the target assumes, when not its own term: an
@@ -2432,8 +2431,7 @@ public:
     }
     if (index != target_) {
       if (!probe)
-        labelPremise(assume(assumeAs_ ? assumeAs_ : term),
-                     "goal " + std::to_string(index));
+        labelPremise(assume(assumeAs_ ? assumeAs_ : term), cat("goal ", index));
       return;
     }
     for (auto &[label, value] : witnesses) {
@@ -2579,15 +2577,15 @@ public:
         out.push_back({ObligationKind::shift, shiftClaim(op)});
       if (*m == OverflowMode::proof && !mlir::isa<RemOp>(op))
         out.push_back({ObligationKind::nooverflow,
-                       opSpelling(op) + " does not overflow " +
-                           sema::typeName(op->getResult(0).getType())});
+                       cat(opSpelling(op), " does not overflow ",
+                           sema::typeName(op->getResult(0).getType()))});
     }
     if (mlir::isa<RotlOp, RotrOp>(op))
       out.push_back({ObligationKind::shift, shiftClaim(op)});
     if (auto c = mlir::dyn_cast<ConvertOp>(op))
       if (c.getOverflow() == OverflowMode::proof && !c.isWidening())
         out.push_back({ObligationKind::nooverflow,
-                       "the value fits in " + sema::typeName(c.getType())});
+                       cat("the value fits in ", sema::typeName(c.getType()))});
     if (auto c = mlir::dyn_cast<FloatToIntOp>(op))
       out.push_back({ObligationKind::nooverflow, floatFitsClaim(c)});
     if (auto t = mlir::dyn_cast<ToIndexOp>(op))
@@ -2596,7 +2594,7 @@ public:
     if (auto f = mlir::dyn_cast<FromIndexOp>(op))
       if (!f.getType().contains(APInt::getMaxValue(64).zext(kBoundWidth)))
         out.push_back({ObligationKind::nooverflow,
-                       "the index fits in " + sema::typeName(f.getType())});
+                       cat("the index fits in ", sema::typeName(f.getType()))});
     if (mlir::isa<LoadOp, StoreOp>(op) && !boundsShared(op))
       out.push_back({ObligationKind::inbounds, "the index is within bounds"});
     if (auto store = mlir::dyn_cast<StoreOp>(op);
@@ -2629,8 +2627,8 @@ public:
           for (auto r : callee.getBody().front().getOps<contract::RequiresOp>()) {
             (void)r;
             out.push_back({ObligationKind::requires_,
-                           "the precondition of '" +
-                               shownCallee(call.getCallee()) + "' holds"});
+                           cat("the precondition of '",
+                               shownCallee(call.getCallee()), "' holds")});
           }
     return out;
   }
@@ -2907,9 +2905,9 @@ public:
       // an axiom's, `assume file:line:col`, so that the unsat core says
       // which goals rest on it; `#k` keeps two encodings of it apart.
       Operation *as = assume(term(a.getPredicate()));
-      std::string label = "assume " + formatLoc(op->getLoc());
+      std::string label = cat("assume ", formatLoc(op->getLoc()));
       sentAssumes_.push_back(label);
-      label += "#" + std::to_string(sentAssumes_.size());
+      label += cat("#", sentAssumes_.size());
       as->setAttr("pia.axiom", b_.getStringAttr(label));
       return true;
     }
@@ -3220,9 +3218,8 @@ public:
             Value exact = exactArith(op, a, c);
             auto rt = mlir::cast<IntType>(op->getResult(0).getType());
             goal(ObligationKind::nooverflow, op,
-                 opSpelling(op) + " does not overflow " + sema::typeName(rt),
-                 inRange(exact, rt), arithByIntervals(op),
-                 {{"result", exact}});
+                 cat(opSpelling(op), " does not overflow ", sema::typeName(rt)),
+                 inRange(exact, rt), arithByIntervals(op), {{"result", exact}});
           }
         }
       }
@@ -3250,7 +3247,7 @@ public:
         if (cv.getOverflow() == OverflowMode::proof && !cv.isWidening())
           if (Value x = term(cv.getInput()))
             goal(ObligationKind::nooverflow, op,
-                 "the value fits in " + sema::typeName(cv.getType()),
+                 cat("the value fits in ", sema::typeName(cv.getType())),
                  inRange(x, cv.getType()), false, {{"value", x}});
       }
       if (auto fi = mlir::dyn_cast<FloatToIntOp>(op)) {
@@ -3268,7 +3265,7 @@ public:
         if (!fi.getType().contains(APInt::getMaxValue(64).zext(kBoundWidth)))
           if (Value x = term(fi.getInput()))
             goal(ObligationKind::nooverflow, op,
-                 "the index fits in " + sema::typeName(fi.getType()),
+                 cat("the index fits in ", sema::typeName(fi.getType())),
                  inRange(x, fi.getType()), false, {{"index", x}});
       }
       if (auto ld = mlir::dyn_cast<LoadOp>(op)) {
@@ -3419,9 +3416,9 @@ public:
                                                : Value()})
             if (arr) {
               std::string so = bufSort(arr.getType());
-              Value h = recApply(so + ".of", {arr},
+              Value h = recApply(cat(so, ".of"), {arr},
                                  mlir::smt::SortType::get(ctx_, so));
-              assertTerm(eq(recApply(so + ".at", {h}, arr.getType()), arr));
+              assertTerm(eq(recApply(cat(so, ".at"), {h}, arr.getType()), arr));
             }
     } else {
       for (Value r : op->getResults())
@@ -4029,8 +4026,8 @@ public:
     if (k == 0)
       return sign + llvm::toString(m, 10, false);
     APInt d = APInt::getOneBitSet(m.getBitWidth(), unsigned(-k));
-    return sign + llvm::toString(m, 10, false) + "/" +
-           llvm::toString(d, 10, false);
+    return cat(sign, llvm::toString(m, 10, false), "/",
+               llvm::toString(d, 10, false));
   }
 
   Value realConst(llvm::StringRef text) {
@@ -4053,20 +4050,20 @@ public:
   // and the largest finite magnitude, of a float width (`eps`, `tiny`).
   Value floatEps(unsigned w) {
     return realConst(
-        ("1/" + llvm::toString(APInt::getOneBitSet(64, floatPrecision(w)), 10,
-                               false)));
+        (cat("1/", llvm::toString(APInt::getOneBitSet(64, floatPrecision(w)),
+                                  10, false))));
   }
   Value floatTiny(unsigned w) {
     unsigned k = floatBias(w) + floatPrecision(w) - 1;
-    return realConst("1/" +
-                     llvm::toString(APInt::getOneBitSet(k + 1, k), 10, false));
+    return realConst(
+        cat("1/", llvm::toString(APInt::getOneBitSet(k + 1, k), 10, false)));
   }
   // The smallest normal magnitude, 2^(1 - bias): below it the GPU may
   // read a value as zero (deviceOp).
   Value floatNormal(unsigned w) {
     unsigned k = floatBias(w) - 1;
-    return realConst("1/" +
-                     llvm::toString(APInt::getOneBitSet(k + 1, k), 10, false));
+    return realConst(
+        cat("1/", llvm::toString(APInt::getOneBitSet(k + 1, k), 10, false)));
   }
   // What flushing adds to the error of a sum or difference on the device:
   // each operand may be off by a smallest normal, and so may the result,
@@ -4173,15 +4170,14 @@ public:
     auto pow2 = [](unsigned k) {
       return llvm::toString(APInt::getOneBitSet(k + 1, k), 10, false);
     };
-    Value v = realConst("1/" + pow2(floatBias(w)));
+    Value v = realConst(cat("1/", pow2(floatBias(w))));
     for (unsigned i = 0; i < eb; ++i) {
       Value bit = create<mlir::smt::ExtractOp>(bvT(1), i, expo);
       std::string q = pow2(1u << i);
       // Named pia_pow2_*, so canIntBlast can keep the goal off
       // int-blasting.
       Value next = create<mlir::smt::DeclareFunOp>(
-          realType(),
-          b_.getStringAttr("pia_pow2_" + std::to_string(nextName_++)));
+          realType(), b_.getStringAttr(cat("pia_pow2_", nextName_++)));
       define(eq(next, ite(eq(bit, bvC(1, 1)), realMul(realConst(q), v), v)));
       v = next;
     }
@@ -4617,8 +4613,8 @@ public:
       for (unsigned k = 0; k < args.size(); ++k) {
         if (c->wide[k]) {
           if (args[k].getType() != c->wide[k]) return false;
-          args[k] = recApply(bufSort(c->wide[k]) + ".of", {args[k]},
-                             c->sorts[k]);
+          args[k] =
+              recApply(cat(bufSort(c->wide[k]), ".of"), {args[k]}, c->sorts[k]);
         }
         if (args[k].getType() != c->sorts[k]) return false;
       }
@@ -4626,8 +4622,9 @@ public:
       return true;
     }
     if (auto tg = mlir::dyn_cast<RecTagOp>(op)) {
-      out.push_back(recApply(recSort(tg.getInput().getType().getName()) + ".tag",
-                             {in[0]}, bvType()));
+      out.push_back(
+          recApply(cat(recSort(tg.getInput().getType().getName()), ".tag"),
+                   {in[0]}, bvType()));
       return true;
     }
     if (auto pl = mlir::dyn_cast<RecPayloadOp>(op)) {
@@ -4636,11 +4633,11 @@ public:
       if (!c || c->leaves.size() != pl.getNumResults()) return false;
       unsigned k = 0;
       auto field = [&](unsigned i) {
-        std::string sel = c->name + "." + std::to_string(i);
+        std::string sel = cat(c->name, ".", i);
         Value f = recApply(sel, {in[0]}, c->sorts[i]);
-        return c->wide[i] ? recApply(bufSort(c->wide[i]) + ".at", {f},
-                                     c->wide[i])
-                          : f;
+        return c->wide[i]
+                   ? recApply(cat(bufSort(c->wide[i]), ".at"), {f}, c->wide[i])
+                   : f;
       };
       for (auto [r, leaf] : llvm::zip(pl.getResults(), c->leaves)) {
         if (mlir::isa<ArrayType, SliceType>(leaf)) {
@@ -6303,8 +6300,8 @@ public:
           assertTerm(guard ? implies(guard, p) : p);
         if (guard) p = implies(guard, p);
         goal(ObligationKind::requires_, call,
-             "the precondition of '" + shownCallee(call.getCallee()) +
-                 "' holds",
+             cat("the precondition of '", shownCallee(call.getCallee()),
+                 "' holds"),
              p, false);
         if (done_) return false;
       }
@@ -6331,13 +6328,13 @@ public:
                                             recMeasure("depth", next, rt))
                             : Value();
       goal(ObligationKind::decreases, call,
-           "the recursion terminates: '" + argName(*structural) +
-               "' is smaller in each recursive call",
+           cat("the recursion terminates: '", argName(*structural),
+               "' is smaller in each recursive call"),
            t ? t : declare(boolType(), "", false), false);
       if (done_) return false;
     } else if (hasBody && callee == fn_ && !measureOf(fn_)) {
       skipped(ObligationKind::decreases, call, "the recursion terminates",
-              "'" + call.getCallee().str() + "' has no 'decreases' measure");
+              cat("'", call.getCallee().str(), "' has no 'decreases' measure"));
     }
     if (hasBody && callee == fn_)
       if (auto m = measureOf(fn_)) {
@@ -6346,7 +6343,7 @@ public:
         Value now = term(m->getMeasure());
         Value next = demand(m->getMeasure(), pre);
         goal(ObligationKind::decreases, call,
-             "the measure of '" + call.getCallee().str() + "' decreases",
+             cat("the measure of '", call.getCallee().str(), "' decreases"),
              decreasesTerm(now, next), false);
         if (done_) return false;
       }
@@ -6361,16 +6358,16 @@ public:
         std::string missing =
             (!mine ? fn_.getSymName() : callee.getSymName()).str();
         skipped(ObligationKind::decreases, call, "the recursion terminates",
-                "'" + fn_.getSymName().str() + "' and '" +
-                    callee.getSymName().str() + "' call each other, and '" +
-                    missing + "' has no 'decreases' measure");
+                cat("'", fn_.getSymName().str(), "' and '",
+                    callee.getSymName().str(), "' call each other, and '",
+                    missing, "' has no 'decreases' measure"));
       } else {
         Value now = term(mine->getMeasure());
         Value next = demand(theirs->getMeasure(), pre);
         goal(ObligationKind::decreases, call,
-             "the measure of '" + callee.getSymName().str() +
-                 "' at the call is below the measure of '" +
-                 fn_.getSymName().str() + "'",
+             cat("the measure of '", callee.getSymName().str(),
+                 "' at the call is below the measure of '",
+                 fn_.getSymName().str(), "'"),
              decreasesTerm(now, next), false);
         if (done_)
           return false;
@@ -6587,7 +6584,7 @@ public:
     callee.walk([&](contract::EnsuresOp e) {
       if (Value p = demand(e.getPredicate(), post)) {
         labelPremise(assume(factGuard ? implies(factGuard, p) : p),
-                     "contract " + callee.getSymName().str());
+                     cat("contract ", callee.getSymName().str()));
         assumed = true;
       }
     });
@@ -7131,7 +7128,7 @@ public:
         std::string name =
             theoryOf(f).empty() ? specSymbol(f, 0) : smtSymbol(f.getSymName());
         Value lenFun = create<mlir::smt::DeclareFunOp>(
-            ft, b_.getStringAttr(name + "!len"));
+            ft, b_.getStringAttr(cat(name, "!len")));
         lenFun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
         abstractLens_[f.getOperation()] = lenFun;
       }
@@ -8177,7 +8174,7 @@ public:
       b_.setInsertionPointToStart(solverBlock_);
       f = create<mlir::smt::DeclareFunOp>(
           mlir::smt::SMTFuncType::get(ctx_, domain, sort),
-          b_.getStringAttr("pia_" + std::to_string(nextName_++)));
+          b_.getStringAttr(cat("pia_", nextName_++)));
       if (range) {
         auto all = create<mlir::smt::ForallOp>(
             mlir::TypeRange(domain),
@@ -8385,7 +8382,8 @@ public:
     auto named = [&](Value t, unsigned k) {
       auto a = create<mlir::smt::AssertOp>(t);
       std::string label = name;
-      if (k > 0) label += "#" + std::to_string(k + 1);
+      if (k > 0)
+        label += cat("#", k + 1);
       a->setAttr("pia.axiom", b_.getStringAttr(label));
     };
     if (entry.getNumArguments() == 0) {
@@ -8414,7 +8412,7 @@ public:
       names.push_back(name);
       if (mlir::isa<ArrayType, SliceType>(a.getType())) {
         sorts.push_back(bvType());
-        names.push_back(name + "_len");
+        names.push_back(cat(name, "_len"));
         quantifiesBuffers_ = true;
       }
     }
@@ -8859,7 +8857,7 @@ std::string nameAxioms(const std::string &smtlib,
       if (it != names.end() && stmt.ends_with(")")) {
         out += "(assert (! ";
         out += stmt.drop_front(8).drop_back(1).str();
-        out += " :named |" + it->second + "|))\n";
+        out += cat(" :named |", it->second, "|))\n");
         continue;
       }
     }
@@ -9120,9 +9118,9 @@ std::string withStrategy(const std::string &smtlib, const std::string &strategy)
   std::string out = smtlib;
   size_t at = out.find("(check-sat)");
   if (at != std::string::npos)
-    out.replace(at, 11, "(check-sat-using " + strategy + ")");
+    out.replace(at, 11, cat("(check-sat-using ", strategy, ")"));
   else
-    out += "(check-sat-using " + strategy + ")\n";
+    out += cat("(check-sat-using ", strategy, ")\n");
   return out;
 }
 
@@ -9247,25 +9245,31 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
       // A named cost is seen by name where a bound names it (ADR 0128).
       llvm::StringRef named(f);
       if (size_t at = named.rfind(".cost."); at != llvm::StringRef::npos)
-        out.hint = "this function's bound names 'cost of " +
-                   named.take_front(at).str() +
-                   "', so its goals see that cost by name only; add up the "
-                   "calls of it the body makes, as in 'cost of g x + cost of "
-                   "g y', or bound the cost without the name";
+        out.hint = cat(
+            "this function's bound names 'cost of ", named.take_front(at).str(),
+            "', so its goals see that cost by name only; add up the "
+            "calls of it the body makes, as in 'cost of g x + cost of "
+            "g y', or bound the cost without the name");
       else
-        out.hint = "'" + f + "' is opaque here; 'with " + f +
-                   "' may prove it (ADR 0063)";
+        out.hint = cat("'", f, "' is opaque here; 'with ", f,
+                       "' may prove it (ADR 0063)");
     } else if (answer.truncated)
       out.hint = "a recursive spec function was unfolded only as far as its "
                  "@fuel allows, so this goal may hold; raise @fuel on the "
                  "function or the lemma, or prove the fact by induction in a "
                  "lemma";
   }
+  if (v.withoutAxioms) {
+    std::string bare = "the counterexample leaves out the theory axioms this "
+                       "goal uses: with them, the solver found no proof and "
+                       "built no model (#1539)";
+    out.hint = out.hint.empty() ? bare : out.hint + "; " + bare;
+  }
   if (v.ownAxioms) {
     std::string own = "the counterexample meets the axioms this goal uses; "
                       "with every axiom of its theories, the solver found "
                       "no proof and no counterexample (ADR 0036)";
-    out.hint = out.hint.empty() ? own : out.hint + "; " + own;
+    out.hint = out.hint.empty() ? own : cat(out.hint, "; ", own);
   }
   // A goal that failed with a quantifier where it is not negated is asked
   // again with the quantifier's witness named: the lead query, whose model
@@ -9313,9 +9317,9 @@ void writeGoalFile(const Job &job, const solve::Options &options,
   std::string text = solve::packGoal(solve::writeGoal(goalOf(job), options));
   out.goalFile = solve::sha256(text);
   out.status = Status::Skipped;
-  out.method = "encoded to " + out.goalFile + ".goal";
+  out.method = cat("encoded to ", out.goalFile, ".goal");
   llvm::SmallString<256> path(dir);
-  llvm::sys::path::append(path, out.goalFile + ".goal");
+  llvm::sys::path::append(path, cat(out.goalFile, ".goal"));
   if (llvm::sys::fs::exists(path))
     return;
   llvm::SmallString<256> tmp;
@@ -9491,7 +9495,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
     for (unsigned k = 0; Z3_get_estimated_alloc_size() <
                          static_cast<uint64_t>(options.memoryBallastMb) << 20;
          ++k)
-      ballast.push_back(ballastCtx.bv_const(("ballast" + std::to_string(k)).c_str(), 64) +
+      ballast.push_back(ballastCtx.bv_const((cat("ballast", k)).c_str(), 64) +
                         ballastCtx.bv_val(k, 64));
   }
   solve::Options solving = solveOptions(options);
@@ -9569,14 +9573,14 @@ bool selects(const std::string &spec, const std::string &where,
     return llvm::sys::path::filename(file) == llvm::sys::path::filename(s);
   }
   if (s.contains(':'))
-    return where == spec || llvm::StringRef(where).starts_with(spec + ":");
+    return where == spec || llvm::StringRef(where).starts_with(cat(spec, ":"));
   // A generic's goals are proved once, in `definition of <name>` over its
   // type parameters' sorts, so its name selects that proof (#1216).
   llvm::StringRef name(function);
   name.consume_front("definition of ");
   // An overload's symbol is its name and parameter types, as `sqrt(f32)`;
   // its plain name selects every overload, and the symbol only that one.
-  return name == s || name.starts_with(spec + "(");
+  return name == s || name.starts_with(cat(spec, "("));
 }
 
 namespace {
@@ -10151,9 +10155,9 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
     bool labelled = !q.axiomAsserts.empty() || !q.premiseAsserts.empty();
     if (!options.cacheDir.empty() && labelled) {
       // The labels are not in `smtlib`, so they are part of the key.
-      std::string text = "narrowed premises\n" + q.smtlib;
+      std::string text = cat("narrowed premises\n", q.smtlib);
       for (auto &[i, label] : q.premiseAsserts)
-        text += std::to_string(i) + " " + label + "\n";
+        text += cat(i, " ", label, "\n");
       key =
           goalHash(text, options.rlimit, std::string(pia::solver::signature()));
     }
@@ -10201,7 +10205,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
       std::optional<int64_t> id = idOf(op);
       if (!id)
         return false;
-      premises.insert("goal " + std::to_string(*id));
+      premises.insert(cat("goal ", *id));
       return true;
     };
     for (const std::string &c : core) {
@@ -10218,11 +10222,11 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
             !goalPremise(invariantsOf[k]))
           return;
       } else {
-        premises.insert("axiom " + c);
+        premises.insert(cat("axiom ", c));
       }
     }
     for (const std::string &c : q.untrackedContracts)
-      premises.insert("contract " + c);
+      premises.insert(cat("contract ", c));
     res.found = true;
     res.premises.assign(premises.begin(), premises.end());
   };
@@ -10338,12 +10342,13 @@ void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
       if (isTrusted(c))
         named += (named.empty() ? "" : ", ") +
                  (llvm::StringRef(c).starts_with("assume ")
-                      ? "the 'assume' at " + c.substr(7)
+                      ? cat("the 'assume' at ", c.substr(7))
                       : c);
-    f.method = "its hypotheses contradict each other, so '" + o.claim +
-               "' was proved from a contradiction" +
-               (named.empty() ? std::string(", with no trusted item in the core")
-                              : ": " + named);
+    f.method =
+        cat("its hypotheses contradict each other, so '", o.claim,
+            "' was proved from a contradiction",
+            (named.empty() ? std::string(", with no trusted item in the core")
+                           : cat(": ", named)));
     failures.emplace(pr.outcome, std::move(f));
   }
   if (failures.empty()) return;
@@ -10414,8 +10419,8 @@ void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
                "would be proved: give the sort a type that has values";
     return;
   }
-  out.method = "the solver found no value of the type" +
-               (reason.empty() ? std::string() : " (" + reason + ")");
+  out.method = cat("the solver found no value of the type",
+                   (reason.empty() ? std::string() : cat(" (", reason, ")")));
   out.hint = "name a value of the type with '@witness(e)' after it, as in "
              "'let sort s = t @witness(e)'";
 }
@@ -10487,7 +10492,8 @@ static std::string shownInstance(llvm::StringRef name) {
 static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
                                 const std::string &generic,
                                 const std::set<std::string> &provedOnce) {
-  auto proof = module.lookupSymbol<mlir::func::FuncOp>("definition of " + generic);
+  auto proof =
+      module.lookupSymbol<mlir::func::FuncOp>(cat("definition of ", generic));
   if (!proof) return false;
   // A store that moves a linear element into or out of its slot has a
   // goal on the slot's state at the instance that the proof, over a stand-
@@ -10734,20 +10740,19 @@ std::string moduleHash(mlir::ModuleOp module) {
 // lists the same goals as the run that wrote it.
 std::string manifestOptions(const Options &options,
                             const solve::Options &solving) {
-  return solve::optionsText(solving) + "probe-arms " +
-         std::to_string(options.probeArms) + "\nnarrow-trust " +
-         std::to_string(options.narrowTrust) + "\npresburger " +
-         std::to_string(options.presburger) + "\n";
+  return cat(solve::optionsText(solving), "probe-arms ",
+             unsigned(options.probeArms), "\nnarrow-trust ",
+             unsigned(options.narrowTrust), "\npresburger ",
+             unsigned(options.presburger), "\n");
 }
 
 // A goal's key in its module's manifest. Its function, index and width
 // name it; its kind, place and claim make a mismatch impossible to miss.
 std::string manifestKey(mlir::func::FuncOp fn, size_t goal, unsigned width,
                         const Outcome &out) {
-  return fn.getSymName().str() + "\t" + std::to_string(goal) + "\t" +
-         std::to_string(width) + "\t" +
-         contract::stringifyObligationKind(out.kind).str() + "\t" + out.where +
-         "\t" + out.claim;
+  return cat(fn.getSymName().str(), "\t", goal, "\t", width, "\t",
+             contract::stringifyObligationKind(out.kind).str(), "\t", out.where,
+             "\t", out.claim);
 }
 
 // Writes `text` to `path` through a unique file renamed into place.
@@ -10776,7 +10781,7 @@ std::optional<solve::Manifest> trustedManifest(const std::string &name,
       options.trustedKeys.empty() || options.compilerHash.empty())
     return std::nullopt;
   llvm::SmallString<256> path(options.manifestsDir);
-  llvm::sys::path::append(path, name + ".manifest");
+  llvm::sys::path::append(path, cat(name, ".manifest"));
   auto buf = llvm::MemoryBuffer::getFile(path, /*IsText=*/false,
                                          /*RequiresNullTerminator=*/false);
   if (!buf)
@@ -10912,7 +10917,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       // assumed untracked, can stand in for any of them (ADR 0098).
       out.premises = job.query.assumes;
       for (const std::string &c : job.query.contracts)
-        out.premises.push_back("contract " + c);
+        out.premises.push_back(cat("contract ", c));
       if (writeManifest) {
         solve::Manifest::Entry &e = manifestEntries[job.outcome];
         e.axioms = out.axioms;
@@ -11015,7 +11020,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         out.kind = ObligationKind::assert_;
         out.where = c.where;
         out.function = first.getSymName().str();
-        out.claim = "the axioms of the theory '" + theory + "' are consistent";
+        out.claim =
+            cat("the axioms of the theory '", theory, "' are consistent");
         out.status = Status::Failed;
         out.method = "they contradict each other:";
         for (size_t i = 0; i < c.core.size(); ++i)
@@ -11117,7 +11123,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       fresh.axioms = job.query.axioms;
       fresh.premises = job.query.assumes;
       for (const std::string &c : job.query.contracts)
-        fresh.premises.push_back("contract " + c);
+        fresh.premises.push_back(cat("contract ", c));
       out = std::move(fresh);
       again.push_back(std::move(job));
     }
@@ -11207,8 +11213,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         llvm::StringRef name = g.getValue(), on = by.getValue();
         name.consume_back("#proof");
         on.consume_back("#proof");
-        std::string why = "its proof relies on the one of '" + on.str() +
-                          "', which did not hold";
+        std::string why = cat("its proof relies on the one of '", on.str(),
+                              "', which did not hold");
         if (!exported.count(g.getValue().str())) {
           st.notParametric.push_back(
               {formatLoc(fnOrder[k].getLoc()), name.str(), why});
@@ -11220,10 +11226,10 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         out.kind = contract::ObligationKind::ensures;
         out.where = formatLoc(fnOrder[k].getLoc());
         out.function = fnOrder[k].getSymName().str();
-        out.claim = "the exported '" + name.str() +
-                    "' is proved for every "
-                    "argument: " +
-                    why;
+        out.claim = cat("the exported '", name.str(),
+                        "' is proved for every "
+                        "argument: ",
+                        why);
         out.generic = true;
         out.status = Status::Failed;
         out.method = "generic";
@@ -11265,13 +11271,13 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       if (drop && outcomes[i].status != Status::Proved && !name.contains('[')) {
         st.notParametric.push_back(
             {outcomes[i].where, name.str(),
-             std::string(sized ? "its proof over any size of a type "
-                                 "parameter did not hold here: "
-                               : "its proof over any function argument did "
-                                 "not hold here: ") +
-                 outcomes[i].claim + " is " +
+             cat(std::string(sized ? "its proof over any size of a type "
+                                     "parameter did not hold here: "
+                                   : "its proof over any function argument did "
+                                     "not hold here: "),
+                 outcomes[i].claim, " is ",
                  (outcomes[i].status == Status::Failed ? "false or unknown"
-                                                       : "unchecked")});
+                                                       : "unchecked"))});
       }
       if (drop)
         continue;
@@ -11282,19 +11288,19 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
           if (auto g =
                   f->getAttrOfType<mlir::StringAttr>("pia.generic_proof")) {
             if (f->hasAttr("pia.sized") && exported.count(g.getValue().str()))
-              outcomes[i].hint =
-                  "'" + name.str() +
+              outcomes[i].hint = cat(
+                  "'", name.str(),
                   "' is exported, so it must hold at every size of its type "
                   "parameters: importers do not prove their instances; guard "
-                  "on 'size_of', or keep the function out of the interface";
+                  "on 'size_of', or keep the function out of the interface");
             else if (g.getValue().ends_with("#proof") &&
                      exported.count(g.getValue().str()))
               outcomes[i].hint =
-                  "'" + name.str() +
-                  "' is exported, so its contract must hold "
-                  "for any function argument: importers do not prove their "
-                  "instances; strengthen the parameter's contract, or keep "
-                  "the function out of the interface";
+                  cat("'", name.str(),
+                      "' is exported, so its contract must hold "
+                      "for any function argument: importers do not prove their "
+                      "instances; strengthen the parameter's contract, or keep "
+                      "the function out of the interface");
           }
       movedTo[i] = keptOutcomes.size();
       keptOutcomes.push_back(std::move(outcomes[i]));
@@ -11349,7 +11355,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       out.where = formatLoc(fn.getLoc());
       out.function = fn.getSymName().str();
       out.claim =
-          "the Lean theorem '" + theorem.str() + "' proves '" + lemma + "'";
+          cat("the Lean theorem '", theorem.str(), "' proves '", lemma, "'");
       auto proof = options.leanProofs.find(lemma);
       if (proof != options.leanProofs.end() && proof->second.proved) {
         out.status = Status::Proved;
@@ -11392,9 +11398,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         out.kind = contract::ObligationKind::ensures;
         out.where = formatLoc(fn.getLoc());
         out.function = fn.getSymName().str();
-        out.claim = "'" + shownInstance(fn.getSymName()) +
-                    "' is an instance of " + "the generic proof of '" +
-                    inst.getValue().str() + "'";
+        out.claim =
+            cat("'", shownInstance(fn.getSymName()), "' is an instance of ",
+                "the generic proof of '", inst.getValue().str(), "'");
         out.generic = true;
         out.status = Status::Proved;
         out.method = "generic";
@@ -11567,7 +11573,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     // the compiler changed (ADR 0115).
     llvm::SmallString<256> path(
         options.manifestsDir.empty() ? options.goalsDir : options.manifestsDir);
-    llvm::sys::path::append(path, manifestName + ".manifest");
+    llvm::sys::path::append(path, cat(manifestName, ".manifest"));
     if (text.empty() || !writeAtomically(std::string(path), text)) {
       llvm::errs() << "piac: the manifest " << path
                    << " could not be written\n";
@@ -11792,16 +11798,16 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
     if (!o.narrowed)
       for (const std::string &a : o.axioms)
         if (trustedAxiom(a))
-          out.insert("the axiom '" + a + "'");
+          out.insert(cat("the axiom '", a, "'"));
     for (const std::string &p : o.premises) {
       llvm::StringRef r(p);
       if (r.starts_with("assume ")) {
-        out.insert("the '" + r.split('#').first.str() + "'");
+        out.insert(cat("the '", r.split('#').first.str(), "'"));
         continue;
       }
       if (r.consume_front("axiom ")) {
         if (trustedAxiom(r.str()))
-          out.insert("the axiom '" + r.str() + "'");
+          out.insert(cat("the axiom '", r.str(), "'"));
         continue;
       }
       // A goal of the function the proof used is as good as its own
@@ -11821,17 +11827,18 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
       std::string callee = r.str();
       auto f = symbols.lookup<mlir::func::FuncOp>(callee);
       if (f && f->hasAttr("pia.extern"))
-        out.insert("the contract of the extern '" + callee + "'");
+        out.insert(cat("the contract of the extern '", callee, "'"));
       // A lowering not proved to refine its body (ADR 0065, section 3).
       else if (trustedFunctions.count(callee) ||
                (f && f->hasAttr("pia.lower") &&
                 !f->hasAttr("pia.lower_proved")))
-        out.insert("the lowering of '" + callee + "'");
+        out.insert(cat("the lowering of '", callee, "'"));
       else if (trusted.count(callee))
-        out.insert("the contract of '" + callee + "'");
+        out.insert(cat("the contract of '", callee, "'"));
       // An import whose interface marks it trusted in its own module.
       else if (f && f->hasAttr("pia.trusted_contract"))
-        out.insert("the contract of '" + callee + "', trusted in its module");
+        out.insert(
+            cat("the contract of '", callee, "', trusted in its module"));
     }
     // An instance discharged by a generic's proof is as good as that proof,
     // and as the use checks that proved its laws and requirement contracts
@@ -11842,16 +11849,17 @@ trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
           std::string generic = inst.getValue().str();
           for (const std::string &g : proofsOf[generic])
             if (trusted.count(g))
-              out.insert("the generic proof of '" + generic + "'");
+              out.insert(cat("the generic proof of '", generic, "'"));
           auto args = f->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
           for (const std::string &c : conceptsOf[generic]) {
             for (size_t j : checksOf[c])
               if (!items[j].empty() && atTypes(outcomes[j].function, args))
-                out.insert("the use check of '" + outcomes[j].function + "'");
+                out.insert(
+                    cat("the use check of '", outcomes[j].function, "'"));
             for (mlir::func::FuncOp u : certifiedOf[c])
               if (atTypes(u.getSymName().str(), args) && certifiedTrusted(u))
-                out.insert("the use check of '" + u.getSymName().str() +
-                           "', proved in its module");
+                out.insert(cat("the use check of '", u.getSymName().str(),
+                               "', proved in its module"));
           }
         }
     return out;
@@ -11918,8 +11926,7 @@ void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
 std::string solverVersion() {
   unsigned major = 0, minor = 0, build = 0, revision = 0;
   Z3_get_version(&major, &minor, &build, &revision);
-  return std::to_string(major) + "." + std::to_string(minor) + "." +
-         std::to_string(build);
+  return cat(major, ".", minor, ".", build);
 }
 
 }  // namespace pia::verify

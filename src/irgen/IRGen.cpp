@@ -34,6 +34,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Verifier.h"
 #include "sema/Sema.h"
+#include "support/Cat.h"
 #include "syntax/Init.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Parser.h"
@@ -164,7 +165,7 @@ struct Binding {
 using BindingPtr = std::shared_ptr<Binding>;
 
 std::string plural(size_t n, const std::string &word) {
-  return std::to_string(n) + " " + word + (n == 1 ? "" : "s");
+  return cat(n, " ", word, (n == 1 ? "" : "s"));
 }
 
 bool isLiteral(const Node &n) {
@@ -219,7 +220,8 @@ std::optional<std::string> realLiteral(llvm::StringRef text, bool negate) {
   }
   std::string out = (negate && !num.isZero() ? "-" : "") +
                     llvm::toString(num, 10, false);
-  if (!den.isOne()) out += "/" + llvm::toString(den, 10, false);
+  if (!den.isOne())
+    out += cat("/", llvm::toString(den, 10, false));
   return out;
 }
 
@@ -337,13 +339,12 @@ class Gen {
     // Tuples (ADR 0112) are the generic records `__pia_tupleN`, made for
     // the arities the program writes.
     for (size_t arity : tupleArities(program)) {
-      prelude += "let __pia_tuple" + std::to_string(arity) + " = let";
+      prelude += cat("let __pia_tuple", arity, " = let");
       for (size_t i = 0; i < arity; ++i)
-        prelude += " (t" + std::to_string(i) + " : type)";
+        prelude += cat(" (t", i, " : type)");
       prelude += " => type {";
       for (size_t i = 0; i < arity; ++i)
-        prelude +=
-            (i ? "; _" : " _") + std::to_string(i) + " : t" + std::to_string(i);
+        prelude += cat((i ? "; _" : " _"), i, " : t", i);
       prelude += " }\n";
     }
     if (usesArenas_ && !definesItem(program, "arena"))
@@ -390,19 +391,20 @@ class Gen {
       }
       if (!it->second.adapter.empty())
         diags_.error(it->second.item->loc,
-                     "'" + it->second.source() + "' takes a function, and "
-                     "an adapter's function cannot yet (ADR 0044)");
+                     cat("'", it->second.source(),
+                         "' takes a function, and "
+                         "an adapter's function cannot yet (ADR 0044)"));
       // C keeps the function it is given, so a foreign function takes a
       // reference, whose arrow is a distinct type (ADR 0071, step 3).
       std::string symbol;
       if (it->second.item && it->second.item->kids.size() > 3 &&
           externSymbol(*it->second.item->kids[3], symbol))
         diags_.error(it->second.item->loc,
-                     "the foreign function '" + it->second.source() +
+                     cat("the foreign function '", it->second.source(),
                          "' takes a function, which C holds as a function "
                          "pointer: name its arrow as a type, as in 'let step "
                          "= type (x : i32) -> i32', and take a 'step' "
-                         "(ADR 0071)");
+                         "(ADR 0071)"));
       hofs_[it->second.source()].push_back(std::move(it->second));
       it = sigs_.erase(it);
     }
@@ -490,7 +492,8 @@ class Gen {
     if (!notParametric_.empty()) {
       llvm::SmallVector<mlir::Attribute> notes;
       for (const NotParametric &n : notParametric_)
-        notes.push_back(b_.getStringAttr(n.where + "\t" + n.generic + "\t" + n.why));
+        notes.push_back(
+            b_.getStringAttr(cat(n.where, "\t", n.generic, "\t", n.why)));
       (*module)->setAttr("pia.not_parametric", b_.getArrayAttr(notes));
     }
     // With -g, each box over a concept and the types the module packs in
@@ -643,14 +646,14 @@ class Gen {
     return {};
   }
   std::string specInBufferMessage(Type t) {
-    return "type " + typeName(t) +
-           ", whose buffer elements hold the "
-           "spec-only type " +
-           typeName(specInBuffer(t)) +
-           "; spec-only state "
-           "can be a parameter, a local, a record field or a field of a "
-           "buffer's records, but not a whole element of a buffer (ADR "
-           "0041)";
+    return cat("type ", typeName(t),
+               ", whose buffer elements hold the "
+               "spec-only type ",
+               typeName(specInBuffer(t)),
+               "; spec-only state "
+               "can be a parameter, a local, a record field or a field of a "
+               "buffer's records, but not a whole element of a buffer (ADR "
+               "0041)");
   }
 
   // The spec-only `int` and `real` (ADR 0036).
@@ -665,24 +668,27 @@ class Gen {
   // "the spec-only type real; ..." or "type summary, which holds ...".
   std::string specOnlyMessage(Type t) {
     Type part = sema::specOnlyPart(t);
-    std::string what =
-        t == part ? "the spec-only type " + typeName(part)
-                  : "type " + typeName(t) + ", which holds the spec-only "
-                    "type " + typeName(part);
+    std::string what = t == part ? cat("the spec-only type ", typeName(part))
+                                 : cat("type ", typeName(t),
+                                       ", which holds the spec-only "
+                                       "type ",
+                                       typeName(part));
     std::string who = mlir::isa<SortType>(part)
                           ? "a theory's sorts"
                           : "int and real";
-    return what + "; " + who + " can be used only in spec functions, "
-           "lemmas, contracts and quantifiers, not in code (ADR 0036)";
+    return cat(what, "; ", who,
+               " can be used only in spec functions, "
+               "lemmas, contracts and quantifiers, not in code (ADR 0036)");
   }
 
   // Why code cannot read the spec binding `b` (ADR 0058).
   static std::string specReadMessage(const Binding &b) {
-    return "'" + b.name +
-           "' is spec state, which code may write but not "
-           "read: only contracts, loop invariants, asserts, lemma calls and "
-           "spec parameters may read it, so that codegen can erase it "
-           "(ADR 0058)";
+    return cat(
+        "'", b.name,
+        "' is spec state, which code may write but not "
+        "read: only contracts, loop invariants, asserts, lemma calls and "
+        "spec parameters may read it, so that codegen can erase it "
+        "(ADR 0058)");
   }
 
   // The smallest range type holding both.
@@ -740,8 +746,8 @@ class Gen {
       return TV{c, target};
     }
     if (inErrorSet(v.type, target)) return widenError(v, target, at);
-    return fail(at, "expected " + typeName(target) + ", found " +
-                        typeName(v.type));
+    return fail(
+        at, cat("expected ", typeName(target), ", found ", typeName(v.type)));
   }
 
   // Whether `member` is one of the variants of the error set `set`, or a
@@ -825,8 +831,8 @@ class Gen {
       } else {
         Value d = defaultValue(l, t);
         if (!d)
-          return fail(at, "cannot build a value of " + typeName(t) +
-                              " for an unused payload");
+          return fail(at, cat("cannot build a value of ", typeName(t),
+                              " for an unused payload"));
         fields.push_back(d);
       }
     }
@@ -906,7 +912,7 @@ class Gen {
   bool ownFunction(const std::string &name) {
     if (adlModule_.empty() || name.find('.') != std::string::npos)
       return overloads_.count(name);
-    return overloads_.count(adlModule_ + "." + name);
+    return overloads_.count(cat(adlModule_, ".", name));
   }
 
   // Whether some concept requires a function named `name`.
@@ -927,24 +933,27 @@ class Gen {
     std::string what;
     if (lookup(name)) what = "a local of the same name";
     else if (ownFunction(name))
-      what = "the function '" + name + "'";
-    else if (consts_.count(name)) what = "the constant '" + name + "'";
+      what = cat("the function '", name, "'");
+    else if (consts_.count(name))
+      what = cat("the constant '", name, "'");
     else if (embeds_.count(name))
-      what = "the embedded blob '" + name + "'";
-    else if (types_.isCtorName(name)) what = "the constructor '" + name + "'";
+      what = cat("the embedded blob '", name, "'");
+    else if (types_.isCtorName(name))
+      what = cat("the constructor '", name, "'");
     else if (types_.named(name) || types_.builtin(name))
-      what = "the type '" + name + "'";
+      what = cat("the type '", name, "'");
     else if (sema::isCoreBuiltin(name)) what = "a core builtin";
     else return true;
-    diags_.error(at, "'" + name + "' shadows " + what +
+    diags_.error(at, cat("'", name, "' shadows ", what,
                          "; Pia does not allow shadowing (ADR 0022), so "
-                         "rename it to " + primed(name));
+                         "rename it to ",
+                         primed(name)));
     return false;
   }
 
   // The first of `x'`, `x''`, ... that nothing in scope uses.
   std::string primed(const std::string &name) {
-    std::string p = name + "'";
+    std::string p = cat(name, "'");
     while (lookup(p) || overloads_.count(p) || consts_.count(p) ||
            embeds_.count(p) || types_.named(p))
       p += "'";
@@ -1292,7 +1301,7 @@ class Gen {
     if (auto record = mlir::dyn_cast<RecordOp>(op); record && rt) {
       for (auto [i, field] : llvm::enumerate(record.getFields()))
         if (!rt.isSpecField(i))
-          debugPiece(field, name + "." + rt.getFieldNames()[i].str(), meta,
+          debugPiece(field, cat(name, ".", rt.getFieldNames()[i].str()), meta,
                      rt.getFieldTypes()[i]);
       return;
     }
@@ -1390,7 +1399,7 @@ class Gen {
           if (sym.empty()) {
             std::string mangled = sig.name;
             std::replace(mangled.begin(), mangled.end(), '.', '$');
-            sym = "pia$" + mangled;
+            sym = cat("pia$", mangled);
           }
           embeds_[sig.name] = {slice, std::move(sym),
                                static_cast<int64_t>(meta->length)};
@@ -1412,13 +1421,13 @@ class Gen {
       bool isExported = exportedEmbeds.count(sig.name) != 0;
       std::string sym = spec->hasExplicitSymbol ? spec->symbol
                         : isExported
-                            ? ("pia$" + modulePrefix + sig.name)
-                            : ("__pia_embed_" + modulePrefix + sig.name);
+                            ? (cat("pia$", modulePrefix, sig.name))
+                            : (cat("__pia_embed_", modulePrefix, sig.name));
       auto [seenIt, fresh] = usedSymbols.emplace(sym, sig.name);
       if (!fresh) {
-        diags_.error(attr->loc, "duplicate embedded symbol '" + sym +
-                                    "' (already used by '" + seenIt->second +
-                                    "')");
+        diags_.error(attr->loc,
+                     cat("duplicate embedded symbol '", sym,
+                         "' (already used by '", seenIt->second, "')"));
         it = sigs_.erase(it);
         continue;
       }
@@ -1488,9 +1497,9 @@ class Gen {
     Type elem = arr.getElementType();
     if (value.kind == NodeKind::ListLit) {
       if (value.kids.size() != arr.getLength())
-        return fail(value, "an array literal for " + typeName(arr) +
-                               " needs " + plural(arr.getLength(), "element") +
-                               ", found " + std::to_string(value.kids.size()));
+        return fail(value, cat("an array literal for ", typeName(arr),
+                               " needs ", plural(arr.getLength(), "element"),
+                               ", found ", value.kids.size()));
       for (size_t i = 0; i < value.kids.size(); ++i) {
         const Node &k = *value.kids[i];
         R e = genExpr(k, elem);
@@ -1523,14 +1532,14 @@ class Gen {
   std::optional<mlir::ArrayAttr> constValues(const Node &lit, ArrayType arr) {
     auto elem = mlir::dyn_cast<IntType>(arr.getElementType());
     if (!elem) {
-      fail(lit, "constant arrays of " + typeName(arr.getElementType()) +
-                    " are not supported yet");
+      fail(lit, cat("constant arrays of ", typeName(arr.getElementType()),
+                    " are not supported yet"));
       return std::nullopt;
     }
     if (lit.kids.size() != arr.getLength()) {
-      fail(lit, "an array literal for " + typeName(arr) + " needs " +
-                    plural(arr.getLength(), "element") + ", found " +
-                    std::to_string(lit.kids.size()));
+      fail(lit, cat("an array literal for ", typeName(arr), " needs ",
+                    plural(arr.getLength(), "element"), ", found ",
+                    lit.kids.size()));
       return std::nullopt;
     }
     llvm::SmallVector<mlir::Attribute> values;
@@ -1554,8 +1563,8 @@ class Gen {
       }
       llvm::APInt x = negative ? -v->value : v->value;
       if (!elem.contains(x)) {
-        fail(*k, llvm::toString(x, 10, true) + " does not fit in " +
-                     typeName(elem));
+        fail(*k, cat(llvm::toString(x, 10, true), " does not fit in ",
+                     typeName(elem)));
         return std::nullopt;
       }
       values.push_back(b_.getIntegerAttr(b_.getIntegerType(kWidth), x));
@@ -1587,8 +1596,8 @@ class Gen {
     auto r = mlir::dyn_cast<RecordType>(sig.params[0].type);
     if (!r || sig.source() != "eq_" + r.getName().str())
       return false;
-    std::string doc = "Field-by-field equality for " + r.getName().str() +
-                      ", made by @derive(eq).";
+    std::string doc = cat("Field-by-field equality for ", r.getName().str(),
+                          ", made by @derive(eq).");
     bool derived = llvm::any_of(sig.item->comments, [&](const NodePtr &c) {
       return c->text.find(doc) != std::string::npos;
     });
@@ -1628,7 +1637,7 @@ class Gen {
     for (llvm::StringRef n : names) {
       auto d = ms->states.find(n.str());
       if (d == ms->states.end()) {
-        fail(item, "unknown state '" + n.str() + "'");
+        fail(item, cat("unknown state '", n.str(), "'"));
         return false;
       }
       const sema::StateDecl &decl = *d->second;
@@ -1646,8 +1655,8 @@ class Gen {
       llvm::SmallVector<mlir::Attribute> init;
       for (int64_t v : decl.init)
         init.push_back(b_.getI64IntegerAttr(v));
-      std::string symbol =
-          "__pia_state_" + (prefix.empty() ? "" : prefix + "$") + n.str();
+      std::string symbol = cat(
+          "__pia_state_", (prefix.empty() ? "" : cat(prefix, "$")), n.str());
       auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
                                 b_.getArrayAttr(init));
       BindingPtr b = bind(n.str(), op.getResult(), t, true);
@@ -1724,10 +1733,10 @@ class Gen {
   using StaticInstance = Options::StaticFootprints::Instance;
 
   std::string staticKey(const StaticInstance &i) {
-    std::string k = i.family + "<";
+    std::string k = cat(i.family, "<");
     for (size_t j = 0; j < i.args.size(); ++j)
       k += (j ? ", " : "") + typeName(i.args[j]);
-    return k + ">";
+    return cat(k, ">");
   }
 
   const sema::StaticFamily *staticFamily(const std::string &n) const {
@@ -1763,9 +1772,9 @@ class Gen {
         syntax::NodePtr tn = typeNodeOf(*a);
         Type t = tn ? types_.resolve(*keep(std::move(tn))) : Type();
         if (!t) {
-          fail(*a, "the static '" + n->text +
+          fail(*a, cat("the static '", n->text,
                        "' takes types, and this is "
-                       "not one");
+                       "not one"));
           return false;
         }
         inst.args.push_back(t);
@@ -1837,10 +1846,11 @@ class Gen {
     };
     auto notConstant = [&]() {
       fail(e,
-           "a static's initial value is a constant of its type " + typeName(t) +
+           cat("a static's initial value is a constant of its type ",
+               typeName(t),
                ": an integer or bool literal, a record of constants, a "
                "constructor of a constant or of none, or '[]' for a slice; a "
-               "value computed at run time goes in the module's @init");
+               "value computed at run time goes in the module's @init"));
       return false;
     };
     if (auto rt = mlir::dyn_cast<RecordType>(t); rt && types_.isVariant(t)) {
@@ -2120,10 +2130,10 @@ class Gen {
       // An imported family's key carries its module's name already.
       std::string own = key;
       if (f && !f->module.empty() &&
-          llvm::StringRef(own).starts_with(f->module + "."))
+          llvm::StringRef(own).starts_with(cat(f->module, ".")))
         own = own.substr(f->module.size() + 1);
       std::string symbol =
-          "__pia_static_" + (prefix.empty() ? "" : prefix + "$");
+          cat("__pia_static_", (prefix.empty() ? "" : cat(prefix, "$")));
       for (char c : own)
         symbol += std::isalnum(static_cast<unsigned char>(c)) || c == '.' ||
                           c == '_' || c == '$'
@@ -2371,7 +2381,7 @@ class Gen {
       // A parameter of a type with regions, which names none, has one of
       // its own.
       if (p.regions.empty() && holdsRegionField(p.type))
-        b->lenders.push_back(regionBinding("'" + p.name + "'", p.name));
+        b->lenders.push_back(regionBinding(cat("'", p.name, "'"), p.name));
       // A read-only parameter's slices are its caller's: what is read
       // from it is lent from it, unless its type says which region it
       // borrows from, whose loans its lenders already are (#1456).
@@ -2519,19 +2529,19 @@ class Gen {
       fn->setAttr("pia.witness_of", b_.getStringAttr(w->second));
     if (auto o = theoryInfo_.obligations.find(itemNameOf(sig));
         o != theoryInfo_.obligations.end())
-      fn->setAttr("pia.obligation",
-                  b_.getStringAttr("the model '" + o->second.first +
-                                   "' meets the axiom '" + o->second.second +
-                                   "'"));
+      fn->setAttr(
+          "pia.obligation",
+          b_.getStringAttr(cat("the model '", o->second.first,
+                               "' meets the axiom '", o->second.second, "'")));
     // The model check's proof that a sort's type has a value (ADR 0102,
     // section 1): a witness's postcondition, or, with no witness, a lemma
     // whose hypotheses the verifier shows satisfiable (`pia.carrier`).
     if (auto c = theoryInfo_.carriers.find(itemNameOf(sig));
         c != theoryInfo_.carriers.end()) {
       fn->setAttr("pia.obligation",
-                  b_.getStringAttr("the model '" + c->second.first +
-                                   "' gives the sort '" + c->second.second +
-                                   "' a type with a value"));
+                  b_.getStringAttr(cat("the model '", c->second.first,
+                                       "' gives the sort '", c->second.second,
+                                       "' a type with a value")));
       if (!theoryInfo_.named.count(itemNameOf(sig)))
         fn->setAttr("pia.carrier", b_.getUnitAttr());
       else
@@ -2556,13 +2566,13 @@ class Gen {
         hasFlag(item, "lemma")) {
       std::string f = llvm::StringRef(sig.name).drop_back(6).str();
       fn->setAttr("pia.obligation",
-                  b_.getStringAttr("'" + f +
-                                   "' gives the same result for "
-                                   "buffers that agree on what it reads"));
+                  b_.getStringAttr(cat("'", f,
+                                       "' gives the same result for "
+                                       "buffers that agree on what it reads")));
       fn->setAttr("pia.assert_claim",
-                  b_.getStringAttr("'" + f +
-                                   "' reads only the cells its "
-                                   "'reads' clause names"));
+                  b_.getStringAttr(cat("'", f,
+                                       "' reads only the cells its "
+                                       "'reads' clause names")));
     }
     if (!triggers_.empty() && !isAxiom) {
       fail(*triggers_.front(), "@trigger applies only to an axiom");
@@ -2606,13 +2616,13 @@ class Gen {
     if (!ghost_) {
       for (const sema::Param &p : sig.params)
         if (!p.spec && specInBuffer(p.type)) {
-          diags_.error(p.loc, "the parameter '" + p.name + "' has " +
-                                  specInBufferMessage(p.type));
+          diags_.error(p.loc, cat("the parameter '", p.name, "' has ",
+                                  specInBufferMessage(p.type)));
           return;
         }
       if (specInBuffer(sig.result)) {
-        fail(ret, "'" + name + "' returns a value of " +
-                      specInBufferMessage(sig.result));
+        fail(ret, cat("'", name, "' returns a value of ",
+                      specInBufferMessage(sig.result)));
         return;
       }
     }
@@ -2633,9 +2643,9 @@ class Gen {
         if (sema::hasModifier(p.modifiers, "out") ||
             sema::hasModifier(p.modifiers, "inout") ||
             sema::hasModifier(p.modifiers, "mutable")) {
-          diags_.error(p.loc, std::string("a parameter of a ") +
-                                  (isSpec ? "spec function" : "lemma") +
-                                  " cannot be out, inout or mutable");
+          diags_.error(p.loc, cat(std::string("a parameter of a "),
+                                  (isSpec ? "spec function" : "lemma"),
+                                  " cannot be out, inout or mutable"));
           return;
         }
       fn->setAttr(isSpec ? PiaDialect::getSpecAttrName()
@@ -2865,16 +2875,16 @@ class Gen {
         if (!holdsReference(p.type))
           continue;
         if (isExtern)
-          say("that C calls the function reference passed as '" + p.name +
-              "' to '" + sig.name + "' only as " + typeName(p.type) +
-              " requires");
+          say(cat("that C calls the function reference passed as '", p.name,
+                  "' to '", sig.name, "' only as ", typeName(p.type),
+                  " requires"));
         else if (fromC)
-          say("that the function reference C passes as '" + p.name + "' to '" +
-              sig.name + "' meets " + typeName(p.type));
+          say(cat("that the function reference C passes as '", p.name, "' to '",
+                  sig.name, "' meets ", typeName(p.type)));
       }
       if (isExtern && sig.result && holdsReference(sig.result))
-        say("that the function reference '" + sig.name + "' returns meets " +
-            typeName(sig.result));
+        say(cat("that the function reference '", sig.name, "' returns meets ",
+                typeName(sig.result)));
       if (!trusted.empty())
         fn->setAttr("pia.trusted_references", b_.getArrayAttr(trusted));
     }
@@ -2989,7 +2999,7 @@ class Gen {
           if (!l->frame || l == b)
             continue;
           if (state) {
-            std::string m = "'" + name;
+            std::string m = cat("'", name);
             m.append("' stores in the state '")
                 .append(b->name)
                 .append("' a value borrowed from '")
@@ -3001,13 +3011,14 @@ class Gen {
             fail(bodyNode, m);
             return;
           }
-          fail(bodyNode, "'" + name + "' stores in '" + b->name +
-                             "' a value borrowed from '" + l->name +
-                             "', which ends with '" + name + "'; '" + b->name +
-                             (p.regions.empty()
-                                  ? "' outlives it"
-                                  : "' may hold only loans from its region '" +
-                                        p.regions[0] + "'"));
+          fail(bodyNode,
+               cat("'", name, "' stores in '", b->name,
+                   "' a value borrowed from '", l->name, "', which ends with '",
+                   name, "'; '", b->name,
+                   (p.regions.empty()
+                        ? "' outlives it"
+                        : cat("' may hold only loans from its region '",
+                              p.regions[0], "'"))));
           return;
         }
       }
@@ -3023,20 +3034,19 @@ class Gen {
             continue;
           if (l->region && !l->regionOf.empty() &&
               l->regionOf != sig.params[i].name) {
-            fail(bodyNode, "'" + name + "' stores in '" + b->name +
-                               "' a value borrowed from what '" + l->regionOf +
+            fail(bodyNode, cat("'", name, "' stores in '", b->name,
+                               "' a value borrowed from what '", l->regionOf,
                                "' borrows from; give both "
-                               "one region, as in '(r : region)', with " +
-                               "the region in both their types");
+                               "one region, as in '(r : region)', with ",
+                               "the region in both their types"));
             return;
           }
           if (l->region && l->regionOf.empty() &&
               !llvm::is_contained(sig.params[i].regions, l->name)) {
-            fail(bodyNode, "'" + name + "' stores in '" + b->name +
-                               "' a value borrowed from the region '" +
-                               l->name +
+            fail(bodyNode, cat("'", name, "' stores in '", b->name,
+                               "' a value borrowed from the region '", l->name,
                                "', which its type does not "
-                               "mention");
+                               "mention"));
             return;
           }
           if (!l->region && sig.params[i].lender.empty() &&
@@ -3044,33 +3054,32 @@ class Gen {
             // A read-only parameter's loan is its caller's, which may end
             // before the region's does (#1456).
             fail(bodyNode,
-                 "'" + name + "' stores in '" + b->name +
-                     "' a value borrowed from '" + l->name +
+                 cat("'", name, "' stores in '", b->name,
+                     "' a value borrowed from '", l->name,
                      (l->selfLent
-                          ? "', which may end before '" + b->name + "' does"
-                          : "', which ends with '" + name + "'") +
-                     "; '" + b->name +
+                          ? cat("', which may end before '", b->name, "' does")
+                          : cat("', which ends with '", name, "'")),
+                     "; '", b->name,
                      "' may hold only loans from its "
-                     "region '" +
-                     sig.params[i].regions[0] + "'" +
-                     // One in the region can say so (#1469).
-                     (l->selfLent ? "; if '" + l->name +
+                     "region '",
+                     sig.params[i].regions[0], "'",
+                     (l->selfLent ? cat("; if '", l->name,
                                         "' is in it, say so, "
-                                        "as in '(" +
-                                        l->name + " : borrowed(" +
-                                        sig.params[i].regions[0] + ") " +
-                                        typeName(l->type) + ")'"
-                                  : std::string()));
+                                        "as in '(",
+                                        l->name, " : borrowed(",
+                                        sig.params[i].regions[0], ") ",
+                                        typeName(l->type), ")'")
+                                  : std::string())));
             return;
           }
           if (!l->region && l->name != sig.params[i].lender) {
-            fail(bodyNode, "'" + name + "' stores a value borrowed from '" +
-                               l->name + "' in '" + b->name +
+            fail(bodyNode, cat("'", name, "' stores a value borrowed from '",
+                               l->name, "' in '", b->name,
                                "'; say so "
-                               "in its parameter, as in '(" +
-                               b->name + " : borrowed(" + l->name + ")" +
-                               withoutBorrowed(sig.params[i].modifiers) + " " +
-                               typeName(b->type) + ")'");
+                               "in its parameter, as in '(",
+                               b->name, " : borrowed(", l->name, ")",
+                               withoutBorrowed(sig.params[i].modifiers), " ",
+                               typeName(b->type), ")'"));
             return;
           }
         }
@@ -3085,12 +3094,13 @@ class Gen {
         if (l->selfLent)
           continue;
         if (l->region && !l->regionOf.empty()) {
-          fail(bodyNode, "'" + name + "' returns a value borrowed from what '" +
-                             l->regionOf + "' borrows from; give '" +
-                             l->regionOf + "' a region, as in '(r : region)' "
-                             "and a type that mentions it, and say so in the "
-                             "result type, as in ': borrowed(r) " +
-                             typeName(body->type) + "'");
+          fail(bodyNode,
+               cat("'", name, "' returns a value borrowed from what '",
+                   l->regionOf, "' borrows from; give '", l->regionOf,
+                   "' a region, as in '(r : region)' "
+                   "and a type that mentions it, and say so in the "
+                   "result type, as in ': borrowed(r) ",
+                   typeName(body->type), "'"));
           return;
         }
         // `: borrowed(m) [v]` of a view into `m`'s buffers from the region
@@ -3103,17 +3113,21 @@ class Gen {
             }))
           continue;
         if (l->region && !llvm::is_contained(sig.resultRegions, l->name)) {
-          fail(bodyNode, "'" + name + "' returns a value borrowed from the "
-                             "region '" + l->name + "'; say so in its result "
-                             "type, as in ': borrowed(" + l->name + ") " +
-                             typeName(body->type) + "'");
+          fail(bodyNode, cat("'", name,
+                             "' returns a value borrowed from the "
+                             "region '",
+                             l->name,
+                             "'; say so in its result "
+                             "type, as in ': borrowed(",
+                             l->name, ") ", typeName(body->type), "'"));
           return;
         }
         if (!l->region && l->name != sig.resultLender) {
-          fail(bodyNode, "'" + name + "' returns a value borrowed from '" +
-                             l->name + "'; say so in its result type, as in "
-                             "': borrowed(" + l->name + ") " +
-                             typeName(body->type) + "'");
+          fail(bodyNode,
+               cat("'", name, "' returns a value borrowed from '", l->name,
+                   "'; say so in its result type, as in "
+                   "': borrowed(",
+                   l->name, ") ", typeName(body->type), "'"));
           return;
         }
       }
@@ -3127,8 +3141,9 @@ class Gen {
           owned &= consumed(b, p.loc);
         } else if (auto m = moved_.find(b); m != moved_.end()) {
           diags_.error(m->second.at,
-                       "'" + p.name + "' is borrowed by this function, so it "
-                       "cannot be consumed here; take it as 'moved'");
+                       cat("'", p.name,
+                           "' is borrowed by this function, so it "
+                           "cannot be consumed here; take it as 'moved'"));
           owned = false;
         } else if (!sema::hasModifier(p.modifiers, "inout"))
           for (auto it = parts_.lower_bound({b.get(), ""});
@@ -3137,12 +3152,12 @@ class Gen {
               // The caller still owns the field, so a move out of it
               // would leave it in both (#1225).
               diags_.error(m->second.at,
-                           "'" + it->second->name + "' is " + m->second.what +
-                               ", but '" + p.name +
+                           cat("'", it->second->name, "' is ", m->second.what,
+                               ", but '", p.name,
                                "' is borrowed by this function, which "
-                               "leaves the field in both; borrow '" +
-                               it->second->name + "', or take '" + p.name +
-                               "' as 'moved'");
+                               "leaves the field in both; borrow '",
+                               it->second->name, "', or take '", p.name,
+                               "' as 'moved'"));
               owned = false;
               break;
             }
@@ -3151,9 +3166,9 @@ class Gen {
                it != parts_.end() && it->first.first == b.get(); ++it)
             if (auto m = moved_.find(it->second); m != moved_.end()) {
               diags_.error(m->second.at,
-                           "'" + it->second->name + "' is taken out of '" +
-                               p.name + "', which is 'inout', so '" + p.name +
-                               "' must be assigned whole before every exit");
+                           cat("'", it->second->name, "' is taken out of '",
+                               p.name, "', which is 'inout', so '", p.name,
+                               "' must be assigned whole before every exit"));
               owned = false;
               break;
             }
@@ -3172,21 +3187,21 @@ class Gen {
       // two reads, two consumers (#1210).
       for (const auto &[node, what] : lentMoves_) {
         diags_.error(what.first,
-                     "this moves " + what.second +
+                     cat("this moves ", what.second,
                          " out, but the field holds a loan of a value its "
                          "record does not own (ADR 0105); read it, or pass "
-                         "it to a 'borrowed' parameter, instead");
+                         "it to a 'borrowed' parameter, instead"));
         owned = false;
       }
       for (const auto &[node, what] : copiedOwner_) {
         diags_.error(what.first,
-                     "this moves an element of the type " +
-                         typeName(what.second) +
+                     cat("this moves an element of the type ",
+                         typeName(what.second),
                          ", which is @linear or has a 'drop', out of a "
                          "buffer that cannot be written, which would leave "
                          "it in both; borrow it, as in a field read or a "
                          "'borrowed' argument, or take the buffer as "
-                         "'inout'");
+                         "'inout'"));
         owned = false;
       }
       if (!owned) return;
@@ -3210,16 +3225,16 @@ class Gen {
     llvm::SmallVector<Value> rets;
     if (!isUnit(result)) {
       if (isUnit(body->type)) {
-        fail(bodyNode, "'" + name + "' returns " + typeName(result) +
-                           ", but its body has type unit");
+        fail(bodyNode, cat("'", name, "' returns ", typeName(result),
+                           ", but its body has type unit"));
         return;
       }
       R v = coerce(*body, result, bodyNode);
       if (!v) return;
       rets.push_back(v->value);
     } else if (!isUnit(body->type)) {
-      fail(bodyNode, "'" + name + "' returns unit, but its body has type " +
-                         typeName(body->type));
+      fail(bodyNode, cat("'", name, "' returns unit, but its body has type ",
+                         typeName(body->type)));
       return;
     }
 
@@ -3327,7 +3342,8 @@ class Gen {
     if (mlir::isa<UnboundedIntType>(v->type))
       return v;
     if (!mlir::isa<IntType>(v->type))
-      return fail(e, "a cost bound is an integer, found " + typeName(v->type));
+      return fail(e,
+                  cat("a cost bound is an integer, found ", typeName(v->type)));
     return coerce(*v, counterType(), e);
   }
 
@@ -3342,17 +3358,17 @@ class Gen {
         return false;
       }
       if (!isCounter(c->text)) {
-        fail(*c, "'" + c->text +
+        fail(*c, cat("'", c->text,
                      "' is not a counter: a cost clause counts "
                      "'iterations', 'calls', or the calls of a function of "
                      "this module, a function parameter or a concept's "
-                     "requirement (ADR 0062)");
+                     "requirement (ADR 0062)"));
         return false;
       }
       for (const Counter &k : costs_)
         if (k.name == c->text) {
-          fail(*c, "a second cost clause on " + c->text +
-                       "; a function has one bound per counter");
+          fail(*c, cat("a second cost clause on ", c->text,
+                       "; a function has one bound per counter"));
           return false;
         }
       // Without `old`, the bound is read at entry, so a body that writes
@@ -3374,7 +3390,7 @@ class Gen {
       }
       Location l = loc(*c);
       auto spent = std::make_shared<Binding>();
-      spent->name = "spent " + c->text;
+      spent->name = cat("spent ", c->text);
       spent->value = counterConst(l, 0);
       spent->type = counterType();
       spent->isMutable = true;
@@ -3546,8 +3562,8 @@ class Gen {
     }
     auto o = create<contract::ObligationOp>(
         l, contract::ObligationKind::ensures, goal);
-    o->setAttr("pia.claim", b_.getStringAttr("the cost on " + k.name +
-                                             " is within its bound"));
+    o->setAttr("pia.claim", b_.getStringAttr(cat("the cost on ", k.name,
+                                                 " is within its bound")));
   }
 
   // Each iteration of a loop counts one on `iterations`.
@@ -3587,10 +3603,10 @@ class Gen {
         if (!clause) {
           std::string callee =
               llvm::StringRef(sig.source()).split('[').first.str();
-          fail(n, "'" + k.name + "' is passed to '" + callee +
-                      "', which may call it, so '" + callee +
+          fail(n, cat("'", k.name, "' is passed to '", callee,
+                      "', which may call it, so '", callee,
                       "' needs a bound on the calls of its function "
-                      "parameter, as in 'costs p <= ...' (ADR 0062)");
+                      "parameter, as in 'costs p <= ...' (ADR 0062)"));
           return false;
         }
         std::optional<Value> v = boundAt(n, *clause, sig, operands, call);
@@ -3603,9 +3619,9 @@ class Gen {
         // A recursive call is bounded by the function's own clause, which
         // holds by induction on its measure (ADR 0062, section 4).
         if (sig.name == costSymbol_ && !hasMeasure(sig)) {
-          fail(n, "'" + sig.source() +
+          fail(n, cat("'", sig.source(),
                       "' calls itself and has a cost "
-                      "clause, so it needs a 'decreases' measure (ADR 0062)");
+                      "clause, so it needs a 'decreases' measure (ADR 0062)"));
           return false;
         }
         // A caller whose own bound names `cost of g` adds g's cost by
@@ -3737,9 +3753,9 @@ class Gen {
     if (!v)
       return std::nullopt;
     if (!raw && mlir::isa<UnboundedIntType>(v->type)) {
-      fail(n, "the bound of '" + sig.source() + "' on " + clause.text +
+      fail(n, cat("the bound of '", sig.source(), "' on ", clause.text,
                   " is an int, which a caller cannot add up yet; write it "
-                  "with machine integers");
+                  "with machine integers"));
       return std::nullopt;
     }
     markCostBound(v->value);
@@ -3826,7 +3842,7 @@ class Gen {
     for (size_t j = 0; j < inputs.size(); ++j)
       if (sameNode(e, *inputs[j])) {
         e.kind = NodeKind::Name;
-        e.text = "cost#" + std::to_string(j);
+        e.text = cat("cost#", j);
         e.flags.clear();
         e.kids.clear();
         return;
@@ -3866,14 +3882,14 @@ class Gen {
                                     llvm::ArrayRef<Value> operands,
                                     mlir::Operation *at) {
     if (operands.size() != sig.params.size()) {
-      fail(n, "'cost of' needs every argument of '" + sig.source() + "'");
+      fail(n, cat("'cost of' needs every argument of '", sig.source(), "'"));
       return std::nullopt;
     }
     bool requirement = isPromised(sig);
     llvm::SmallVector<Value> read;
     if (requirement)
       read.append(operands.begin(), operands.end());
-    std::string symbol = sig.name + ".cost." + counter;
+    std::string symbol = cat(sig.name, ".cost.", counter);
     auto spec = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
     if (!spec) {
       llvm::SmallVector<Type> types;
@@ -3890,7 +3906,7 @@ class Gen {
       if (requirement) {
         spec->setAttr(PiaDialect::getAbstractAttrName(), b_.getUnitAttr());
         spec->setAttr("pia.generic_proof",
-                      b_.getStringAttr("cost of " + sig.source()));
+                      b_.getStringAttr(cat("cost of ", sig.source())));
       } else {
         mlir::Block *entry = spec.addEntryBlock();
         b_.setInsertionPointToStart(entry);
@@ -3925,14 +3941,14 @@ class Gen {
     const Node &bound = *clause->kids[0];
     for (size_t i : threaded(sig))
       if (mentionsOutsideOld(bound, sig.params[i].name)) {
-        fail(n, "'cost of' names the bound of '" + sig.source() + "' on " +
-                    counter + ", which reads '" + sig.params[i].name +
+        fail(n, cat("'cost of' names the bound of '", sig.source(), "' on ",
+                    counter, ", which reads '", sig.params[i].name,
                     "' after the call; only a bound read before the call, "
-                    "with 'old' on what the call writes, has a name yet");
+                    "with 'old' on what the call writes, has a name yet"));
         return std::nullopt;
       }
     if (operands.size() != sig.params.size()) {
-      fail(n, "'cost of' needs every argument of '" + sig.source() + "'");
+      fail(n, cat("'cost of' needs every argument of '", sig.source(), "'"));
       return std::nullopt;
     }
     std::vector<const Node *> inputs;
@@ -3945,7 +3961,7 @@ class Gen {
         return std::nullopt;
       read.push_back(*v);
     }
-    std::string symbol = sig.name + ".cost." + counter;
+    std::string symbol = cat(sig.name, ".cost.", counter);
     auto spec = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
     if (!spec) {
       llvm::SmallVector<Type> types;
@@ -3968,7 +3984,7 @@ class Gen {
       spec->setAttr("pia.cost_name", b_.getStringAttr(sig.name));
       if (proof)
         spec->setAttr("pia.generic_proof",
-                      b_.getStringAttr("cost of " + sig.source()));
+                      b_.getStringAttr(cat("cost of ", sig.source())));
       mlir::Block *entry = spec.addEntryBlock();
       b_.setInsertionPointToStart(entry);
       // The body is the bound's arithmetic over its inputs.
@@ -3977,7 +3993,7 @@ class Gen {
       std::vector<std::pair<std::string, Value>> named;
       named.reserve(inputs.size());
       for (size_t j = 0; j < inputs.size(); ++j)
-        named.emplace_back("cost#" + std::to_string(j), entry->getArgument(j));
+        named.emplace_back(cat("cost#", j), entry->getArgument(j));
       llvm::SmallVector<Value> none(operands.size());
       bool savedContract = std::exchange(contract_, true);
       std::vector<Counter> savedCosts = std::exchange(costs_, {});
@@ -4064,9 +4080,9 @@ class Gen {
     // own cost, which the bound can name (ADR 0128, rung A).
     if (f->hasAttr("pia.theory") || f->hasAttr("pia.requirement")) {
       llvm::StringRef req = llvm::StringRef(symbol).rsplit('.').second;
-      why = "is a concept's requirement, whose cost each instance has; name "
-            "it in the bound, as in 'cost of " +
-            req.str() + " ...' (ADR 0128), or bound it in the concept";
+      why = cat("is a concept's requirement, whose cost each instance has; "
+                "name it in the bound, as in 'cost of ",
+                req, " ...' (ADR 0128), or bound it in the concept");
       return std::nullopt;
     }
     if (f->hasAttr(PiaDialect::getImportAttrName()) || f.isExternal()) {
@@ -4129,8 +4145,8 @@ class Gen {
           if (clause) {
             const Node &e = *clause->kids[0];
             if (e.kind != NodeKind::IntLit) {
-              why = "calls '" + sourceName(g) + "', whose bound on " + counter +
-                    " depends on its arguments";
+              why = cat("calls '", sourceName(g), "', whose bound on ", counter,
+                        " depends on its arguments");
               return std::nullopt;
             }
             part = std::stoull(e.text);
@@ -4138,7 +4154,7 @@ class Gen {
             std::string inner;
             auto c = inferredCost(g, counter, visiting, inner);
             if (!c) {
-              why = "calls '" + sourceName(g) + "', which " + inner;
+              why = cat("calls '", sourceName(g), "', which ", inner);
               return std::nullopt;
             }
             part = *c;
@@ -4187,13 +4203,13 @@ class Gen {
       // The proof of a requirement's bound names what states it.
       std::string whose =
           llvm::StringRef(caller).ends_with(".contract")
-              ? "the bound its interface or concept states on " + counter
-              : "the cost of '" + sourceName(caller) + "' on " + counter;
+              ? cat("the bound its interface or concept states on ", counter)
+              : cat("the cost of '", sourceName(caller), "' on ", counter);
       diags_.error(costSites_[c.getOperation()],
-                   "'" + sourceName(g) + "' has no bound on " + counter +
-                       ", so " + whose + " cannot be proved; add 'costs " +
-                       counter + " <= ...' to '" + sourceName(g) + "', which " +
-                       why);
+                   cat("'", sourceName(g), "' has no bound on ", counter,
+                       ", so ", whose, " cannot be proved; add 'costs ",
+                       counter, " <= ...' to '", sourceName(g), "', which ",
+                       why));
     });
     costSites_.clear();
   }
@@ -4379,8 +4395,9 @@ class Gen {
       }
     }
     if (!ensures) {
-      fail(item, "the axiom '" + sig.name + "' states nothing: give it an "
-                 "'ensures'");
+      fail(item, cat("the axiom '", sig.name,
+                     "' states nothing: give it an "
+                     "'ensures'"));
       return;
     }
     if (sig.result && !isUnit(sig.result)) {
@@ -4526,18 +4543,18 @@ class Gen {
             calls[name].push_back(call.getCallee().str());
           else if (!definesValue(callee))
             diags_.error(sourceLoc(op->getLoc()),
-                         "a spec function can call only spec functions and "
-                         "pure functions of scalars (no loop, call, buffer "
-                         "or 'abort'), and '" + call.getCallee().str() +
-                             "' is neither");
+                         cat("a spec function can call only spec functions and "
+                             "pure functions of scalars (no loop, call, buffer "
+                             "or 'abort'), and '",
+                             call.getCallee().str(), "' is neither"));
         }
       });
       bool recursive = llvm::is_contained(calls[name], name);
       bool measured = !f.getBody().front().getOps<contract::DecreasesOp>().empty();
       if (recursive && !measured)
         diags_.error(sourceLoc(f.getLoc()),
-                     "the recursive spec function '" + name +
-                         "' needs a 'decreases' measure");
+                     cat("the recursive spec function '", name,
+                         "' needs a 'decreases' measure"));
     }
     // A cycle through two or more spec functions.
     for (auto &[name, callees] : calls) {
@@ -4552,8 +4569,9 @@ class Gen {
         if (c == name) {
           auto f = module_.lookupSymbol<mlir::func::FuncOp>(name);
           diags_.error(sourceLoc(f.getLoc()),
-                       "spec functions cannot be mutually recursive yet: '" +
-                           name + "' calls itself through other spec functions");
+                       cat("spec functions cannot be mutually recursive yet: '",
+                           name,
+                           "' calls itself through other spec functions"));
           break;
         }
         for (const std::string &d : calls[c]) work.push_back(d);
@@ -4601,11 +4619,11 @@ class Gen {
       if (!same) {
         std::string w;
         for (unsigned i = 0; i < want.getNumInputs(); ++i)
-          w += typeName(as(want.getInput(i))) + " -> ";
+          w += cat(typeName(as(want.getInput(i))), " -> ");
         w += want.getNumResults() ? typeName(as(want.getResult(0))) : "unit";
         diags_.error(sourceLoc(f.getLoc()),
-                     "the model '" + model + "' defines '" + theory + member +
-                         "' with the wrong type: in this model it is " + w);
+                     cat("the model '", model, "' defines '", theory, member,
+                         "' with the wrong type: in this model it is ", w));
       }
     }
   }
@@ -4632,9 +4650,9 @@ class Gen {
       }
       verify::AxiomTriggers t = verify::axiomTriggers(module_, f);
       if (t.triggers.empty() && !t.error.empty())
-        diags_.error(sourceLoc(f.getLoc()), "the axiom '" +
-                                                f.getSymName().str() +
-                                                "' has no trigger: " + t.error);
+        diags_.error(sourceLoc(f.getLoc()),
+                     cat("the axiom '", f.getSymName().str(),
+                         "' has no trigger: ", t.error));
     }
   }
 
@@ -4662,28 +4680,30 @@ class Gen {
       return false;
     }
     const std::string &what = a.kids[0]->text;
-    std::string f = "'" + a.kids[1]->text + "'";
-    std::string k = "case " + a.kids[2]->text +
-                    (a.kids.size() == 4 ? " (seed " + a.kids[3]->text + ")"
-                                        : std::string()) +
-                    ": ";
+    std::string f = cat("'", a.kids[1]->text, "'");
+    std::string k =
+        cat("case ", a.kids[2]->text,
+            (a.kids.size() == 4 ? cat(" (seed ", a.kids[3]->text, ")")
+                                : std::string()),
+            ": ");
     std::string claim, hint;
     if (what == "spec") {
-      claim = k + "some result can meet the ensures of " + f;
-      hint = "specification failure: no value of " + f +
-             "'s result type satisfies its ensures at these inputs, so the "
-             "contract is wrong, whatever the code does; correct the ensures, "
-             "or add a requires that rules these inputs out";
+      claim = cat(k, "some result can meet the ensures of ", f);
+      hint =
+          cat("specification failure: no value of ", f,
+              "'s result type satisfies its ensures at these inputs, so the "
+              "contract is wrong, whatever the code does; correct the ensures, "
+              "or add a requires that rules these inputs out");
     } else if (what == "oracle") {
-      claim = k + f + " meets its ensures";
-      hint = f + " breaks its contract at these inputs";
+      claim = cat(k, f, " meets its ensures");
+      hint = cat(f, " breaks its contract at these inputs");
     } else if (what == "law") {
       // An instance of a theory's axiom over terms the theory builds, or
       // of a concept's law at a type (ADR 0093): `f` is the axiom or law.
-      claim = k + f + " holds of these values";
-      hint = f + " is false of these values, so the model or the "
-                 "functions that meet it, or the axiom or law itself, is "
-                 "wrong";
+      claim = cat(k, f, " holds of these values");
+      hint = cat(f, " is false of these values, so the model or the "
+                    "functions that meet it, or the axiom or law itself, is "
+                    "wrong");
     } else {
       fail(a, usage);
       return false;
@@ -4785,7 +4805,7 @@ class Gen {
           return false;
         }
         if (std::optional<std::string> why = verify::checkStrategy(strategy)) {
-          fail(*a, "@solver: " + *why);
+          fail(*a, cat("@solver: ", *why));
           return false;
         }
         solver_ = strategy;
@@ -4879,7 +4899,7 @@ class Gen {
         fail(*a, "@allow takes lint names, such as @allow(range_requires)");
         return false;
       }
-      fail(*a, "the attribute @" + a->text + " is not supported yet");
+      fail(*a, cat("the attribute @", a->text, " is not supported yet"));
       return false;
     }
     return true;
@@ -4891,7 +4911,8 @@ class Gen {
     R p = genContractExpr(n, boolType());
     if (!p) return p;
     if (!isBool(p->type))
-      return fail(n, "a contract must be a bool, found " + typeName(p->type));
+      return fail(n,
+                  cat("a contract must be a bool, found ", typeName(p->type)));
     return p;
   }
 
@@ -4939,9 +4960,10 @@ class Gen {
     }
     R r = genExprOf(n, expected);
     if (r && !contract_ && !ghost_ && isSpecScalar(r->type))
-      return fail(n, "this expression has " + specOnlyMessage(r->type) +
-                     "; code can only store it in a spec-only place, such as "
-                     "a field, local or parameter of that type (ADR 0041)");
+      return fail(n,
+                  cat("this expression has ", specOnlyMessage(r->type),
+                      "; code can only store it in a spec-only place, such as "
+                      "a field, local or parameter of that type (ADR 0041)"));
     if (r) noteLenders(n, *r);
     return r;
   }
@@ -4970,7 +4992,8 @@ class Gen {
                                                          digits, 10),
                                              10, false));
         }
-        if (!lit) return fail(n, "invalid integer literal '" + n.text + "'");
+        if (!lit)
+          return fail(n, cat("invalid integer literal '", n.text, "'"));
         return genIntConst(n, lit->value, lit->suffix, expected);
       }
       case NodeKind::FloatLit:
@@ -5112,18 +5135,18 @@ class Gen {
         return v;
       }
       default:
-        return fail(n, std::string("'") + syntax::nodeKindName(n.kind) +
+        return fail(n, cat(std::string("'"), syntax::nodeKindName(n.kind),
                            "' is not supported yet (IRGen covers the scalar "
-                           "subset)");
+                           "subset)"));
     }
   }
 
   R genIntConst(const Node &n, llvm::APInt v, const std::string &suffix,
                 Type expected) {
     if (suffix.empty() && isFloat(expected))
-      return fail(n, "an integer literal is not a float: write " +
-                         llvm::toString(v, 10, true) + ".0 for an " +
-                         typeName(expected));
+      return fail(n, cat("an integer literal is not a float: write ",
+                         llvm::toString(v, 10, true), ".0 for an ",
+                         typeName(expected)));
     Type t;
     if (suffix.empty() && isExact(expected))
       return exactConst(loc(n), expected, llvm::toString(v, 10, true));
@@ -5141,8 +5164,8 @@ class Gen {
     }
     auto it = mlir::cast<IntType>(t);
     if (!it.contains(v))
-      return fail(n, llvm::toString(v, 10, true) + " does not fit in " +
-                         typeName(t));
+      return fail(n, cat(llvm::toString(v, 10, true), " does not fit in ",
+                         typeName(t)));
     Value c = create<ConstantOp>(
         loc(n), t, b_.getIntegerAttr(b_.getIntegerType(kWidth), v));
     return TV{c, t};
@@ -5156,14 +5179,15 @@ class Gen {
       return genFloatConst(n, text, negate, ft);
     if (text.find_first_of("fiu") != llvm::StringRef::npos)
       return fail(n,
-                  "'" + text.str() +
+                  cat("'", text.str(),
                       "': a literal with a decimal point "
                       "is a float with the suffix f32 or f64, or a spec-only "
-                      "real with none");
+                      "real with none"));
     if (isFloat(expected))
       return genFloatConst(n, text, negate, expected);
     std::optional<std::string> v = realLiteral(text, negate);
-    if (!v) return fail(n, "invalid real literal '" + text.str() + "'");
+    if (!v)
+      return fail(n, cat("invalid real literal '", text.str(), "'"));
     (void)expected;  // a mismatch is reported where the value is used
     return exactConst(loc(n), RealType::get(&ctx_), *v);
   }
@@ -5183,20 +5207,21 @@ class Gen {
         if (!contract_ && !ghost_)
           if (auto [x, use] = writerOf(b, n); x) {
             if (x->refMode == "inout")
-              return fail(n, "'" + b->name + "' is lent to '" + x->name +
-                                 "' as 'inout' until the last use of '" +
-                                 x->name +
-                                 "', where its writes go back "
-                                 "into '" +
-                                 b->name +
-                                 "', so it cannot be "
-                                 "read here; read '" +
-                                 x->name + "' instead, or read '" + b->name +
-                                 "' after that");
-            return fail(n, "'" + b->name + "' is captured by '" + x->name +
-                               "' as 'inout', so it cannot be read here; " +
-                               stillUsed(x, n, use) + ", and its writes are "
-                               "seen after its last use");
+              return fail(n,
+                          cat("'", b->name, "' is lent to '", x->name,
+                              "' as 'inout' until the last use of '", x->name,
+                              "', where its writes go back "
+                              "into '",
+                              b->name,
+                              "', so it cannot be "
+                              "read here; read '",
+                              x->name, "' instead, or read '", b->name,
+                              "' after that"));
+            return fail(n, cat("'", b->name, "' is captured by '", x->name,
+                               "' as 'inout', so it cannot be read here; ",
+                               stillUsed(x, n, use),
+                               ", and its writes are "
+                               "seen after its last use"));
           }
         consumeValue(b, n);
         TV v{b->value, b->type};
@@ -5215,9 +5240,8 @@ class Gen {
       const sema::Ctor *c = ctorFor(n, n.text, expected, std::nullopt);
       if (!c) return std::nullopt;
       if (c->payload)
-        return fail(n, "'" + n.text + "' takes a payload of type " +
-                           typeName(c->payload) + ", as in '" + n.text +
-                           " x'");
+        return fail(n, cat("'", n.text, "' takes a payload of type ",
+                           typeName(c->payload), ", as in '", n.text, " x'"));
       return genCtor(n, *c, std::nullopt);
     }
     if (auto c = consts_.find(n.text); c != consts_.end()) {
@@ -5248,22 +5272,23 @@ class Gen {
       if (auto ft = mlir::dyn_cast_or_null<mlir::FunctionType>(expected);
           ft && !sig.params.empty())
         if (const Node *bare = types_.bareArrow(ft))
-          return referenceValue(n, arrowOf(*bare), ft, "'" + n.text + "'");
+          return referenceValue(n, arrowOf(*bare), ft, cat("'", n.text, "'"));
       // A distinct arrow type is made only by applying it (ADR 0064).
       if (!sig.params.empty() && arrowField(expected)) {
         std::string t = typeName(expected);
-        return fail(n, "'" + n.text + "' is a function, not a value of " + t +
-                           "; write '" + t + " " + n.text + "' (ADR 0071)");
+        return fail(n, cat("'", n.text, "' is a function, not a value of ", t,
+                           "; write '", t, " ", n.text, "' (ADR 0071)"));
       }
       if (!sig.params.empty())
-        return fail(n, "functions as values are not supported yet; apply '" +
-                           n.text + "' to all its arguments");
+        return fail(n, cat("functions as values are not supported yet; apply '",
+                           n.text, "' to all its arguments"));
       return genCall(n, sig, {});
     }
     if (hofs_.count(n.text))
-      return fail(n, "'" + n.text + "' takes a function; passing it as a "
-                     "value comes later (ADR 0044)");
-    return fail(n, "unknown name '" + n.text + "'");
+      return fail(n, cat("'", n.text,
+                         "' takes a function; passing it as a "
+                         "value comes later (ADR 0044)"));
+    return fail(n, cat("unknown name '", n.text, "'"));
   }
 
   // Lowers both operands. A literal takes its type from the other side, so
@@ -5371,7 +5396,7 @@ class Gen {
     auto it = names.find(op);
     if (it == names.end())
       return "";
-    return it->second + "_" + type.str();
+    return cat(it->second, "_", type.str());
   }
 
   const sema::FuncSig *recordOpSig(const std::string &op, RecordType rt) {
@@ -5399,8 +5424,8 @@ class Gen {
         std::string hint = mlir::isa<RealType>(t)
                                ? "; convert an integer with 'real x'"
                                : "";
-        fail(n, "'" + op + "' needs operands of one type, found " +
-                    typeName(a.type) + " and " + typeName(c.type) + hint);
+        fail(n, cat("'", op, "' needs operands of one type, found ",
+                    typeName(a.type), " and ", typeName(c.type), hint));
         return std::nullopt;
       }
       R a2 = coerce(a, t, lhs);
@@ -5411,8 +5436,8 @@ class Gen {
     auto at = mlir::dyn_cast<IntType>(a.type);
     auto ct = mlir::dyn_cast<IntType>(c.type);
     if (!at || !ct) {
-      fail(n, "'" + op + "' needs integer operands, found " +
-                  typeName(a.type) + " and " + typeName(c.type));
+      fail(n, cat("'", op, "' needs integer operands, found ", typeName(a.type),
+                  " and ", typeName(c.type)));
       return std::nullopt;
     }
     IntType j = join(at, ct);
@@ -5460,9 +5485,9 @@ class Gen {
           return TV{eq, boolType()};
         }
         Type t = archetypes_.count(a.type) ? a.type : c.type;
-        return fail(n, "'" + op + "' is not defined for every '" +
-                           typeName(t) + "'; a generic body can use only "
-                           "what its constraints promise");
+        return fail(n, cat("'", op, "' is not defined for every '", typeName(t),
+                           "'; a generic body can use only "
+                           "what its constraints promise"));
       }
       if (contract_ && a.type == c.type && (op == "=" || op == "<>") &&
           (mlir::isa<ArrayType>(a.type) || mlir::isa<SliceType>(a.type)))
@@ -5470,11 +5495,11 @@ class Gen {
       if (mlir::isa<SortType>(a.type) || mlir::isa<SortType>(c.type)) {
         // A theory's sort has equality and nothing else (ADR 0036).
         if (a.type != c.type)
-          return fail(n, "'" + op + "' needs operands of one type, found " +
-                             typeName(a.type) + " and " + typeName(c.type));
+          return fail(n, cat("'", op, "' needs operands of one type, found ",
+                             typeName(a.type), " and ", typeName(c.type)));
         if (op != "=" && op != "<>")
-          return fail(n, "'" + op + "' is not defined on the sort " +
-                             typeName(a.type) + ", which has only = and <>");
+          return fail(n, cat("'", op, "' is not defined on the sort ",
+                             typeName(a.type), ", which has only = and <>"));
         return TV{create<ExactCmpOp>(l, b_.getI1Type(),
                                      CmpPredicateAttr::get(
                                          &ctx_, op == "=" ? CmpPredicate::eq
@@ -5487,14 +5512,16 @@ class Gen {
       // Recursive values (ADR 0047) compare in contracts, as values.
       if (mlir::isa<RecType>(a.type) || mlir::isa<RecType>(c.type)) {
         if ((op != "=" && op != "<>") || a.type != c.type)
-          return fail(n, "'" + op + "' compares two values of one recursive "
-                         "type with '=' or '<>', found " + typeName(a.type) +
-                         " and " + typeName(c.type));
+          return fail(n, cat("'", op,
+                             "' compares two values of one recursive "
+                             "type with '=' or '<>', found ",
+                             typeName(a.type), " and ", typeName(c.type)));
         if (!contract_)
-          return fail(n, "comparing values of the recursive type " +
-                             typeName(a.type) + " is only supported in "
+          return fail(n, cat("comparing values of the recursive type ",
+                             typeName(a.type),
+                             " is only supported in "
                              "contracts yet; code compares them with "
-                             "@derive(eq), which comes with ADR 0047, step 4");
+                             "@derive(eq), which comes with ADR 0047, step 4"));
         Location l = loc(n);
         Value eq = create<RecEqOp>(l, a.value, c.value);
         if (op == "<>")
@@ -5518,7 +5545,7 @@ class Gen {
     }
     if (isArith(op))
       return genArithChain(n, op, lhsNode, rhsNode, expected);
-    return fail(n, "the operator '" + op + "' is not supported yet");
+    return fail(n, cat("the operator '", op, "' is not supported yet"));
   }
 
   // The type an arithmetic operator's left operand is generated at.
@@ -5570,10 +5597,10 @@ class Gen {
       // What genExpr does on the way out of the link below.
       const Node &below = *spine[i + 1].node;
       if (!contract_ && !ghost_ && isSpecScalar(v->type))
-        return fail(below, "this expression has " + specOnlyMessage(v->type) +
+        return fail(below, cat("this expression has ", specOnlyMessage(v->type),
                                "; code can only store it in a spec-only "
                                "place, such as a field, local or parameter "
-                               "of that type (ADR 0041)");
+                               "of that type (ADR 0041)"));
       noteLenders(below, *v);
       const Link &link = spine[i];
       R r = genExpr(*link.rhs, rhsType(*v, *link.rhs, link.op));
@@ -5703,16 +5730,16 @@ class Gen {
         v.convertFromString(spelling, llvm::APFloat::rmNearestTiesToEven);
     if (!status) {
       llvm::consumeError(status.takeError());
-      return fail(n, "invalid float literal '" + text.str() + "'");
+      return fail(n, cat("invalid float literal '", text.str(), "'"));
     }
     if (*status & llvm::APFloat::opOverflow)
-      return fail(n, "'" + text.str() + "' is too large for " + typeName(t) +
-                         ", whose largest finite value is " +
+      return fail(n, cat("'", text.str(), "' is too large for ", typeName(t),
+                         ", whose largest finite value is ",
                          sema::floatText(llvm::APFloat::getLargest(
-                             ft.getFloatSemantics())));
+                             ft.getFloatSemantics()))));
     if ((*status & llvm::APFloat::opUnderflow) && v.isZero())
-      return fail(n, "'" + text.str() + "' is too small for " + typeName(t) +
-                         ", where it rounds to zero; write 0.0 for zero");
+      return fail(n, cat("'", text.str(), "' is too small for ", typeName(t),
+                         ", where it rounds to zero; write 0.0 for zero"));
     if (negate)
       v.changeSign();
     Value c = create<mlir::arith::ConstantOp>(
@@ -5833,8 +5860,8 @@ class Gen {
     if (v.type == lic.field)
       return v;
     if (v.type != Type(lic.record)) {
-      fail(n, "'" + op + "' needs operands of one type, found " +
-                  typeName(v.type) + " with " + typeName(lic.record));
+      fail(n, cat("'", op, "' needs operands of one type, found ",
+                  typeName(v.type), " with ", typeName(lic.record)));
       return std::nullopt;
     }
     Location l = loc(n);
@@ -5871,9 +5898,9 @@ class Gen {
   // contract is the specification, so it is always strict.
   R genFloatArith(const Node &n, const std::string &op, TV a, TV c) {
     if (a.type != c.type)
-      return fail(n, "'" + op + "' needs operands of one type, found " +
-                         typeName(a.type) + " and " + typeName(c.type) +
-                         floatMixHint(a.type, c.type));
+      return fail(n, cat("'", op, "' needs operands of one type, found ",
+                         typeName(a.type), " and ", typeName(c.type),
+                         floatMixHint(a.type, c.type)));
     Location l = loc(n);
     auto fm = mlir::arith::FastMathFlagsAttr::get(
         &ctx_,
@@ -5888,8 +5915,8 @@ class Gen {
     else if (op == "/")
       v = create<mlir::arith::DivFOp>(l, a.value, c.value, fm);
     else
-      return fail(n, "'" + op + "' is not defined on " + typeName(a.type) +
-                         "; floats have + - * /, negation and comparisons");
+      return fail(n, cat("'", op, "' is not defined on ", typeName(a.type),
+                         "; floats have + - * /, negation and comparisons"));
     return TV{v, a.type};
   }
 
@@ -5897,9 +5924,9 @@ class Gen {
   // so every comparison with it is false except `<>`, and -0.0 = 0.0.
   R genFloatCmp(const Node &n, const std::string &op, TV a, TV c) {
     if (a.type != c.type)
-      return fail(n, "'" + op + "' needs operands of one type, found " +
-                         typeName(a.type) + " and " + typeName(c.type) +
-                         floatMixHint(a.type, c.type));
+      return fail(n, cat("'", op, "' needs operands of one type, found ",
+                         typeName(a.type), " and ", typeName(c.type),
+                         floatMixHint(a.type, c.type)));
     using P = mlir::arith::CmpFPredicate;
     P p = op == "="    ? P::OEQ
           : op == "<>" ? P::UNE
@@ -5928,10 +5955,10 @@ class Gen {
   R genExactArith(const Node &n, const std::string &op, TV lhs, TV rhs,
                   const Node &lhsNode, const Node &rhsNode) {
     if (op != "+" && op != "-" && op != "*" && op != "/")
-      return fail(n, "'" + op + "' is not defined on " +
-                         typeName(isExact(lhs.type) ? lhs.type : rhs.type) +
+      return fail(n, cat("'", op, "' is not defined on ",
+                         typeName(isExact(lhs.type) ? lhs.type : rhs.type),
                          "; int and real have + - * and comparisons, and "
-                         "real also has /");
+                         "real also has /"));
     auto u = unify(lhs, rhs, n, op, lhsNode, rhsNode);
     if (!u) return std::nullopt;
     Type t = u->first.type;
@@ -5978,8 +6005,8 @@ class Gen {
                   target};
       return TV{create<mlir::arith::TruncFOp>(l, target, v->value), target};
     }
-    return fail(arg, "'" + to + "' converts an integer or a float, not " +
-                         typeName(v->type));
+    return fail(arg, cat("'", to, "' converts an integer or a float, not ",
+                         typeName(v->type)));
   }
 
   // `i32 x` of a float: truncated toward zero, as C's cast does. A goal
@@ -5996,16 +6023,16 @@ class Gen {
     if (auto raw = unwrapDistinct(loc(n), *v, /*wantFloat=*/false))
       return coerce(*raw, types_.builtin(to), arg);
     if (!isFloat(v->type))
-      return fail(n, "'" + to +
+      return fail(n, cat("'", to,
                          " x' converts a float to an integer, but "
-                         "this is " +
-                         typeName(v->type) +
+                         "this is ",
+                         typeName(v->type),
                          "; an integer "
-                         "converts where a " +
-                         to +
+                         "converts where a ",
+                         to,
                          " is expected, as in 'let y "
-                         ": " +
-                         to + " = x'");
+                         ": ",
+                         to, " = x'"));
     Type target = types_.builtin(to);
     return TV{create<FloatToIntOp>(loc(n), target, v->value), target};
   }
@@ -6026,8 +6053,8 @@ class Gen {
       if (!v)
         return v;
       if (!isFloat(v->type))
-        return fail(arg, "'to_bits' takes an f32 or f64, found " +
-                             typeName(v->type));
+        return fail(arg, cat("'to_bits' takes an f32 or f64, found ",
+                             typeName(v->type)));
       Type t = bitsOf(v->type);
       return TV{create<ToBitsOp>(l, t, v->value), t};
     }
@@ -6041,11 +6068,11 @@ class Gen {
       else if (v->type == types_.builtin("u64"))
         ft = mlir::Float64Type::get(&ctx_);
       else
-        return fail(arg, "'from_bits' takes a u32, for an f32, or a u64, "
-                         "for an f64, found " +
-                             typeName(v->type) +
+        return fail(arg, cat("'from_bits' takes a u32, for an f32, or a u64, "
+                             "for an f64, found ",
+                             typeName(v->type),
                              "; give the result a float type, as in 'let x : "
-                             "f32 = from_bits u'");
+                             "f32 = from_bits u'"));
     }
     R u = coerce(*v, bitsOf(ft), arg);
     if (!u)
@@ -6065,9 +6092,9 @@ class Gen {
               (mlir::isa<UnboundedIntType>(v->type) &&
                mlir::isa<RealType>(target));
     if (!ok)
-      return fail(arg, "'" + to + "' converts an integer" +
-                           std::string(to == "real" ? " or an int" : "") +
-                           ", not " + typeName(v->type));
+      return fail(arg, cat("'", to, "' converts an integer",
+                           std::string(to == "real" ? " or an int" : ""),
+                           ", not ", typeName(v->type)));
     return TV{create<ExactConvertOp>(loc(n), target, v->value), target};
   }
 
@@ -6076,8 +6103,8 @@ class Gen {
     auto lt = mlir::dyn_cast<IntType>(lhs.type);
     auto rt = mlir::dyn_cast<IntType>(rhs.type);
     if (!lt || !rt)
-      return fail(n, "'" + op + "' needs integer operands, found " +
-                         typeName(lhs.type) + " and " + typeName(rhs.type));
+      return fail(n, cat("'", op, "' needs integer operands, found ",
+                         typeName(lhs.type), " and ", typeName(rhs.type)));
     if (auto want = mlir::dyn_cast_or_null<IntType>(expected)) {
       IntType j = join(lt, want);
       R l2 = coerce(lhs, j, lhsNode);
@@ -6108,7 +6135,7 @@ class Gen {
     if (const sema::Ctor *c = types_.ctor(name)) return c;
     const sema::GenericCtor *g = types_.genericCtor(name);
     if (!g) {
-      fail(at, "unknown constructor '" + name + "'");
+      fail(at, cat("unknown constructor '", name, "'"));
       return nullptr;
     }
     Type variant = instanceFor(name, expected);
@@ -6117,17 +6144,19 @@ class Gen {
       std::map<std::string, Type> bound;
       if (payload && *payload && g->payload &&
           !types_.unify(*g->payload, *payload, gen->params, bound)) {
-        fail(at, "cannot tell which " + g->generic + " '" + name +
-                     "' builds from a payload of type " + typeName(*payload));
+        fail(at, cat("cannot tell which ", g->generic, " '", name,
+                     "' builds from a payload of type ", typeName(*payload)));
         return nullptr;
       }
       llvm::SmallVector<Type> args;
       for (const std::string &p : gen->params) {
         auto it = bound.find(p);
         if (it == bound.end()) {
-          fail(at, "cannot tell which " + g->generic + " '" + name +
-                       "' builds: '" + p + "' is unknown; give the type, as "
-                       "in 'let r : " + g->generic + " ... = " + name + " ...'");
+          fail(at, cat("cannot tell which ", g->generic, " '", name,
+                       "' builds: '", p,
+                       "' is unknown; give the type, as "
+                       "in 'let r : ",
+                       g->generic, " ... = ", name, " ...'"));
           return nullptr;
         }
         args.push_back(it->second);
@@ -6136,8 +6165,9 @@ class Gen {
       if (!variant) return nullptr;
     }
     const sema::Ctor *c = types_.ctorIn(name, variant);
-    if (!c) fail(at, "internal error: no constructor '" + name + "' in " +
-                         typeName(variant));
+    if (!c)
+      fail(at, cat("internal error: no constructor '", name, "' in ",
+                   typeName(variant)));
     return c;
   }
 
@@ -6166,8 +6196,8 @@ class Gen {
       } else {
         Value d = defaultValue(l, ft);
         if (!d)
-          return fail(n, "cannot build a value of " + typeName(ft) +
-                             " for an unused payload");
+          return fail(n, cat("cannot build a value of ", typeName(ft),
+                             " for an unused payload"));
         fields.push_back(d);
       }
     }
@@ -6232,8 +6262,7 @@ class Gen {
   // returns its result's default. Only the constructor's own payload is
   // ever read, so no call reaches it.
   Value placeholderReference(Location l, mlir::FunctionType ft) {
-    std::string symbol =
-        "pia$no_function$" + std::to_string(placeholders_.size());
+    std::string symbol = cat("pia$no_function$", placeholders_.size());
     if (auto it = placeholders_.find(ft.getAsOpaquePointer());
         it != placeholders_.end())
       symbol = it->second;
@@ -6360,11 +6389,11 @@ class Gen {
         rt && !types_.isVariant(rt))
       return genRecordMatch(n, *s, rt, expected);
     if (!types_.isVariant(s->type))
-      return fail(*n.kids[0], "'match' on " + typeName(s->type) +
+      return fail(*n.kids[0], cat("'match' on ", typeName(s->type),
                                   " is not supported yet; it works on "
-                                  "variants");
+                                  "variants"));
     std::vector<const sema::Ctor *> ctors = types_.ctorsOf(s->type);
-    std::string hidden = "#match" + std::to_string(matchCounter_++);
+    std::string hidden = cat("#match", matchCounter_++);
     // Matching a value this function only borrows binds its payload as a
     // borrow: the caller still owns it, so the arm must not drop it
     // (#1241).
@@ -6424,42 +6453,43 @@ class Gen {
                          "matches everything");
       if (pat.kind == NodeKind::PVar && !types_.isCtorName(pat.text)) {
         if (pat.flags == "borrowed" || pat.flags == "inout")
-          return fail(pat, "a '" + pat.flags +
+          return fail(pat, cat("a '", pat.flags,
                                "' binder on a variant is "
                                "not supported yet; bind it by value, or "
-                               "'moved'");
+                               "'moved'"));
         catchAll = true;
         if (pat.text != "_") a.bind = pat.text;
         else if (a.as.empty() && !borrowedSource && !contract_ && !ghost_)
           for (const sema::Ctor *c : ctors)
             if (!covered.count(c->name) && c->payload && isLinear(c->payload))
-              return fail(pat, "this arm drops the @linear payload of '" +
-                                   c->name + "'; match '" + c->name +
-                                   "' with a name and consume it");
+              return fail(pat, cat("this arm drops the @linear payload of '",
+                                   c->name, "'; match '", c->name,
+                                   "' with a name and consume it"));
       } else if (pat.kind == NodeKind::PVar ||
                  (pat.kind == NodeKind::PCtor)) {
         const sema::Ctor *c = types_.ctorIn(pat.text, s->type);
         if (!c && !types_.isCtorName(pat.text))
-          return fail(pat, "unknown constructor '" + pat.text + "'");
+          return fail(pat, cat("unknown constructor '", pat.text, "'"));
         if (!c) {
           if (const sema::Ctor *other = types_.ctor(pat.text))
-            return fail(pat, "'" + pat.text + "' is a constructor of " +
-                                 typeName(other->variant) + ", not of " +
-                                 typeName(s->type));
-          return fail(pat, "'" + pat.text + "' is not a constructor of " +
-                               typeName(s->type));
+            return fail(pat, cat("'", pat.text, "' is a constructor of ",
+                                 typeName(other->variant), ", not of ",
+                                 typeName(s->type)));
+          return fail(pat, cat("'", pat.text, "' is not a constructor of ",
+                               typeName(s->type)));
         }
         if (covered.count(c->name))
-          return fail(pat, "'" + c->name + "' is already matched by an "
-                           "earlier arm");
+          return fail(pat, cat("'", c->name,
+                               "' is already matched by an "
+                               "earlier arm"));
         size_t subs = pat.kind == NodeKind::PCtor ? pat.kids.size() : 0;
         // `Ok ()` matches a constructor whose payload is unit.
         bool unitSub = subs == 1 && !c->payload &&
                        pat.kids[0]->kind == NodeKind::PLit &&
                        pat.kids[0]->text == "()";
         if (subs > (c->payload || unitSub ? 1u : 0u))
-          return fail(pat, "'" + c->name + "' has " +
-                               (c->payload ? "one payload" : "no payload"));
+          return fail(pat, cat("'", c->name, "' has ",
+                               (c->payload ? "one payload" : "no payload")));
         if (subs == 1 && !unitSub) {
           const Node &sub = *pat.kids[0];
           // A constructor that is its variant's only one matches every
@@ -6468,7 +6498,7 @@ class Gen {
                       types_.ctorIn(sub.text, c->payload) &&
                       types_.ctorsOf(c->payload).size() == 1;
           if (sub.kind == NodeKind::PRecord || sub.kind == NodeKind::PTyped) {
-            a.bind = "#pat" + std::to_string(matchCounter_++);
+            a.bind = cat("#pat", matchCounter_++);
             a.payloadPattern = &sub;
             covered.insert(c->name);
             a.ctor = c;
@@ -6522,30 +6552,30 @@ class Gen {
           if (a.mode.empty())
             continue;
           if (!refRoot)
-            return fail(*a.at, "'" + a.bind + "' is bound '" + a.mode +
+            return fail(*a.at, cat("'", a.bind, "' is bound '", a.mode,
                                    "', a ref to the "
                                    "matched value's payload in place, but "
                                    "that value is a temporary; bind it with "
-                                   "'let' first, or bind '" +
-                                   a.bind + "' by value");
+                                   "'let' first, or bind '",
+                                   a.bind, "' by value"));
           if (a.mode != "inout")
             continue;
           if (refBase.size() > 1)
-            return fail(*a.at, "'" + a.bind +
+            return fail(*a.at, cat("'", a.bind,
                                    "' is bound 'inout', which writes the "
                                    "payload back into the matched value, "
                                    "and only a named value or one field of "
                                    "one can be assigned; bind the record "
                                    "that holds it with 'let { inout ...; _ "
-                                   "}' first");
+                                   "}' first"));
           if (!refRoot->isMutable)
-            return fail(*a.at, "'" + a.bind +
+            return fail(*a.at, cat("'", a.bind,
                                    "' is bound 'inout', which writes the "
-                                   "payload back into '" +
-                                   refRoot->name + "', and '" + refRoot->name +
+                                   "payload back into '",
+                                   refRoot->name, "', and '", refRoot->name,
                                    "' is not mutable; take it 'inout "
-                                   "mutable', or declare it 'let " +
-                                   refRoot->name + " : mutable T = ...'");
+                                   "mutable', or declare it 'let ",
+                                   refRoot->name, " : mutable T = ...'"));
         }
         if (moves)
           return fail(n, "a 'match' that both refers to a payload and "
@@ -6560,8 +6590,8 @@ class Gen {
         if (!covered.count(c->name))
           missing += (missing.empty() ? "" : ", ") + c->name;
       if (!missing.empty())
-        return fail(n, "the match does not cover " + missing +
-                           "; add an arm for each, or '_'");
+        return fail(n, cat("the match does not cover ", missing,
+                           "; add an arm for each, or '_'"));
     } else if (covered.size() == ctors.size()) {
       return fail(*arms.back().at, "this arm is never reached: the arms "
                                    "before it cover every constructor");
@@ -6663,7 +6693,7 @@ class Gen {
   // typed name, a nested record or tuple, or, when a later arm matches
   // every value, a literal, which the arm tests.
   R genRecordMatch(const Node &n, const TV &s, RecordType rt, Type expected) {
-    std::string hidden = "#match" + std::to_string(matchCounter_++);
+    std::string hidden = cat("#match", matchCounter_++);
     struct ArmShape {
       std::vector<RecordBind> binds;
       std::vector<std::pair<std::vector<std::string>, const Node *>>
@@ -6687,9 +6717,10 @@ class Gen {
       shapes.push_back(std::move(shape));
     }
     if (!shapes.back().tests.empty())
-      return fail(n, "the match does not cover every value of " + typeName(rt) +
-                         "; end it with an arm that matches "
-                         "every value, such as '_'");
+      return fail(n,
+                  cat("the match does not cover every value of ", typeName(rt),
+                      "; end it with an arm that matches "
+                      "every value, such as '_'"));
     // Binder modes (ADR 0112, section 2): what each binder consumes out of
     // the matched value, or refers to in place.
     std::vector<std::string> base;
@@ -6713,19 +6744,19 @@ class Gen {
         if (isRef(b)) {
           refs = true;
           if (!root)
-            return failAt(b.at, "'" + b.name + "' is bound '" + b.mode +
+            return failAt(b.at, cat("'", b.name, "' is bound '", b.mode,
                                     "', a ref to the matched value in place, "
                                     "but that value is a temporary, which "
                                     "ends at 'in'; bind it with 'let' first, "
-                                    "or bind '" +
-                                    b.name + "' by value");
+                                    "or bind '",
+                                    b.name, "' by value"));
           if (b.mode == "inout" && !root->isMutable && !writableValue(*root))
-            return failAt(b.at, "'" + b.name +
+            return failAt(b.at, cat("'", b.name,
                                     "' is bound 'inout', so its "
-                                    "writes go back into '" +
-                                    root->name +
+                                    "writes go back into '",
+                                    root->name,
                                     "', which cannot be written; make it "
-                                    "'mutable', or take it 'inout'");
+                                    "'mutable', or take it 'inout'"));
           if (b.mode == "inout" && (!base.empty() || b.path.size() > 1))
             return failAt(b.at, "an 'inout' binder takes an element of a "
                                 "named value for now; bind the value that "
@@ -6742,16 +6773,16 @@ class Gen {
         if (root && root->isParam &&
             !sema::hasModifier(root->modifiers, "moved") &&
             !sema::hasModifier(root->modifiers, "inout"))
-          return failAt(b.at, "'" + root->name +
+          return failAt(b.at, cat("'", root->name,
                                   "' is borrowed by this "
-                                  "function, so '" +
-                                  b.name +
+                                  "function, so '",
+                                  b.name,
                                   "' cannot "
-                                  "take " +
-                                  typeName(b.elem) +
+                                  "take ",
+                                  typeName(b.elem),
                                   " out of it; "
-                                  "bind it 'borrowed', or take '" +
-                                  root->name + "' as 'moved'");
+                                  "bind it 'borrowed', or take '",
+                                  root->name, "' as 'moved'"));
       }
     if (refs && moves && shapes.size() > 1)
       return fail(n, "a 'match' with several arms that both refers to and "
@@ -6888,9 +6919,9 @@ class Gen {
   std::string noField(RecordType rt, const std::string &name) {
     if (rt.getName().contains("__pia_tuple") && name.size() > 1 &&
         name[0] == '_')
-      return typeName(rt) + " has no element " + name.substr(1) + "; it has " +
-             std::to_string(rt.getFieldNames().size());
-    return typeName(rt) + " has no field '" + name + "'";
+      return cat(typeName(rt), " has no element ", name.substr(1), "; it has ",
+                 rt.getFieldNames().size());
+    return cat(typeName(rt), " has no field '", name, "'");
   }
 
   // The literal a pattern compares with, as an expression.
@@ -6942,24 +6973,24 @@ class Gen {
     // How a message names a field: "element 0" of a tuple, "'at'" of a
     // record.
     auto which = [&](const std::string &f) {
-      return tuple ? "element " + f.substr(1) : "the field '" + f + "'";
+      return tuple ? cat("element ", f.substr(1)) : cat("the field '", f, "'");
     };
     if (tuple && pat->kids.size() != rt.getFieldNames().size()) {
-      fail(*pat, "this pattern takes " + std::to_string(pat->kids.size()) +
-                     " elements apart, but " + typeName(rt) + " has " +
-                     std::to_string(rt.getFieldNames().size()));
+      fail(*pat,
+           cat("this pattern takes ", pat->kids.size(), " elements apart, but ",
+               typeName(rt), " has ", rt.getFieldNames().size()));
       return false;
     }
     std::set<std::string> seen;
     for (const syntax::NodePtr &f : pat->kids) {
       std::optional<unsigned> i = rt.fieldIndex(f->text);
       if (!i) {
-        fail(*f, tuple ? typeName(rt) + " is not a tuple"
-                       : typeName(rt) + " has no field '" + f->text + "'");
+        fail(*f, tuple ? cat(typeName(rt), " is not a tuple")
+                       : cat(typeName(rt), " has no field '", f->text, "'"));
         return false;
       }
       if (!seen.insert(f->text).second) {
-        fail(*f, "'" + f->text + "' is already matched");
+        fail(*f, cat("'", f->text, "' is already matched"));
         return false;
       }
       Type ft = rt.getFieldTypes()[*i];
@@ -6971,11 +7002,11 @@ class Gen {
       if (rt.isLentField(*i) && owning(ft) &&
           !(!f->kids.empty() && f->kids[0]->kind == NodeKind::PVar &&
             f->kids[0]->text == "_")) {
-        fail(*f, which(f->text) + " of " + typeName(rt) +
+        fail(*f, cat(which(f->text), " of ", typeName(rt),
                      " holds a loan of a value it does not own, so a "
                      "pattern cannot take it out; leave it with '_' and "
-                     "read it through the record, as in 'v." +
-                     f->text + "'");
+                     "read it through the record, as in 'v.",
+                     f->text, "'"));
         return false;
       }
       if (f->kids.empty() || f->kids[0]->kind == NodeKind::None) {
@@ -6996,8 +7027,8 @@ class Gen {
           continue;
         }
         if (!rt.isLentField(*i) && isLinear(ft)) {
-          fail(*f, "'_' drops " + which(f->text) +
-                       ", which is @linear; bind it and consume it");
+          fail(*f, cat("'_' drops ", which(f->text),
+                       ", which is @linear; bind it and consume it"));
           return false;
         }
         continue;
@@ -7005,9 +7036,9 @@ class Gen {
       if (core.kind == NodeKind::PRecord) {
         auto inner = mlir::dyn_cast<RecordType>(ft);
         if (!inner || types_.isVariant(inner)) {
-          fail(core,
-               (tuple ? "element " + f->text.substr(1) : "'" + f->text + "'") +
-                   " is " + typeName(ft) + ", not a record or tuple");
+          fail(core, cat((tuple ? cat("element ", f->text.substr(1))
+                                : cat("'", f->text, "'")),
+                         " is ", typeName(ft), ", not a record or tuple"));
           return false;
         }
         if (!recordPattern(core, inner, sub, false, binds, tests))
@@ -7028,15 +7059,15 @@ class Gen {
       if (seen.count(name))
         continue;
       if (!rt.isLentField(j) && isLinear(rt.getFieldTypes()[j])) {
-        fail(*pat, "this pattern drops " + which(name) +
-                       ", which is @linear; bind it and consume it");
+        fail(*pat, cat("this pattern drops ", which(name),
+                       ", which is @linear; bind it and consume it"));
         return false;
       }
       if (!tuple && pat->flags != "rest" && !rt.isSpecField(j)) {
-        fail(*pat, "this pattern does not name the field '" + name + "' of " +
-                       typeName(rt) +
+        fail(*pat, cat("this pattern does not name the field '", name, "' of ",
+                       typeName(rt),
                        "; name it, or end the "
-                       "pattern with '; _' to leave the other fields");
+                       "pattern with '; _' to leave the other fields"));
         return false;
       }
     }
@@ -7090,7 +7121,7 @@ class Gen {
   syntax::NodePtr withArmContracts(const Node &contracts,
                                    syntax::NodePtr body) {
     syntax::SourceLoc at = contracts.loc;
-    std::string value = "#arm" + std::to_string(matchCounter_++);
+    std::string value = cat("#arm", matchCounter_++);
     std::vector<const Node *> ensures;
     for (const syntax::NodePtr &c : contracts.kids)
       if (c->kind == NodeKind::Ensures) ensures.push_back(c.get());
@@ -7209,8 +7240,8 @@ class Gen {
     // its type all the same; codegen fills it with zeros before the trap.
     if (!mlir::isa<IntType>(expected) && !isBool(expected) &&
         !mlir::isa<RecordType>(expected))
-      return fail(n, "'abort' where a " + typeName(expected) +
-                         " is expected is not supported yet");
+      return fail(n, cat("'abort' where a ", typeName(expected),
+                         " is expected is not supported yet"));
     auto op = create<AbortOp>(l, mlir::TypeRange{expected});
     return TV{op->getResult(0), expected};
   }
@@ -7221,7 +7252,8 @@ class Gen {
     R v = genExpr(operand, expected);
     if (!v) return v;
     auto t = mlir::dyn_cast<IntType>(v->type);
-    if (!t) return fail(n, "'~' needs an integer, found " + typeName(v->type));
+    if (!t)
+      return fail(n, cat("'~' needs an integer, found ", typeName(v->type)));
     Location l = loc(n);
     auto mode = OverflowModeAttr::get(&ctx_, overflow_);
     if (t.isSigned()) {
@@ -7249,14 +7281,16 @@ class Gen {
     bool rotate = name == "rotl" || name == "rotr";
     size_t argc = n.kids.size() - 1;
     if (argc != (rotate ? 2u : 1u))
-      return fail(n, "'" + name + "' takes " +
-                         (rotate ? "two arguments" : "one argument"));
+      return fail(n, cat("'", name, "' takes ",
+                         (rotate ? "two arguments" : "one argument")));
     R v = genExpr(*n.kids[1], Type());
     if (!v) return v;
     auto t = mlir::dyn_cast<IntType>(v->type);
     if (!t || t.getLo().isNegative())
-      return fail(*n.kids[1], "'" + name + "' needs an unsigned integer, "
-                                  "found " + typeName(v->type));
+      return fail(*n.kids[1], cat("'", name,
+                                  "' needs an unsigned integer, "
+                                  "found ",
+                                  typeName(v->type)));
     unsigned w = t.getStorageWidth();
     Location l = loc(n);
     llvm::APInt zero(kWidth, 0);
@@ -7274,8 +7308,9 @@ class Gen {
     R amount = genExpr(*n.kids[2], Type());
     if (!amount) return amount;
     if (!mlir::isa<IntType>(amount->type))
-      return fail(*n.kids[2], "'" + name + "' needs an integer amount, found " +
-                                  typeName(amount->type));
+      return fail(*n.kids[2],
+                  cat("'", name, "' needs an integer amount, found ",
+                      typeName(amount->type)));
     Value r = name == "rotl"
                   ? Value(create<RotlOp>(l, full, v->value, amount->value))
                   : Value(create<RotrOp>(l, full, v->value, amount->value));
@@ -7333,16 +7368,16 @@ class Gen {
     if (n.kind == NodeKind::Name)
       o = symbolizeMemoryOrder(n.text);
     if (!o) {
-      fail(n, "the " + std::string(which) + "order of '" + op +
-                  "' must be one of the constants " + orderList(allowed) +
+      fail(n, cat("the ", std::string(which), "order of '", op,
+                  "' must be one of the constants ", orderList(allowed),
                   ", written in place: an order is fixed when the program "
-                  "is compiled");
+                  "is compiled"));
       return std::nullopt;
     }
     if (!llvm::is_contained(allowed, *o)) {
-      fail(n, "'" + op + "' takes the " + std::string(which) + "order " +
-                  orderList(allowed) + ", not " + orderName(*o) +
-                  " (ADR 0052, section 2)");
+      fail(n, cat("'", op, "' takes the ", std::string(which), "order ",
+                  orderList(allowed), ", not ", orderName(*o),
+                  " (ADR 0052, section 2)"));
       return std::nullopt;
     }
     return o;
@@ -7373,7 +7408,8 @@ class Gen {
     unconsume(n);
     auto cell = mlir::dyn_cast<AtomicType>(c->type);
     if (!cell) {
-      fail(n, "'" + op + "' needs an atomic cell, found " + typeName(c->type));
+      fail(n,
+           cat("'", op, "' needs an atomic cell, found ", typeName(c->type)));
       return std::nullopt;
     }
     return std::make_pair(c->value, cell);
@@ -7399,10 +7435,10 @@ class Gen {
   R genAtomic(const Node &n, const std::string &name, Type expected,
               std::optional<OverflowMode> mode) {
     if (contract_ || ghost_)
-      return fail(n, "'" + name +
+      return fail(n, cat("'", name,
                          "' is not allowed in a contract or ghost "
                          "code: what another task may write is not a value a "
-                         "specification can name (ADR 0052, section 3)");
+                         "specification can name (ADR 0052, section 3)"));
     using O = MemoryOrder;
     const O all[] = {O::relaxed, O::acquire, O::release, O::acq_rel,
                      O::seq_cst};
@@ -7410,8 +7446,8 @@ class Gen {
     auto arity = [&](size_t k, const char *form) -> bool {
       if (argc == k)
         return true;
-      fail(n, "'" + name + "' takes " + std::to_string(k) + " argument" +
-                  (k == 1 ? "" : "s") + ", as in '" + form + "'");
+      fail(n, cat("'", name, "' takes ", k, " argument", (k == 1 ? "" : "s"),
+                  ", as in '", form, "'"));
       return false;
     };
     Location l = loc(n);
@@ -7438,9 +7474,9 @@ class Gen {
           return v;
       }
       if (!mlir::isa<IntType>(v->type) && !isBool(v->type))
-        return fail(*n.kids[1], "an atomic cell holds an integer or bool, "
-                                "not " +
-                                    typeName(v->type));
+        return fail(*n.kids[1], cat("an atomic cell holds an integer or bool, "
+                                    "not ",
+                                    typeName(v->type)));
       auto cell = want ? want : AtomicType::get(&ctx_, v->type);
       return TV{create<AtomicNewOp>(l, cell, v->value).getResult(), cell};
     }
@@ -7517,8 +7553,8 @@ class Gen {
     };
     RmwKind kind = kinds.at(name);
     if (n.kids.size() != 4)
-      return fail(n, "'" + name + "' takes 3 arguments, as in '" + name +
-                         " acq_rel c v'");
+      return fail(n, cat("'", name, "' takes 3 arguments, as in '", name,
+                         " acq_rel c v'"));
     using O = MemoryOrder;
     auto o =
         orderOf(*n.kids[1], name,
@@ -7535,43 +7571,43 @@ class Gen {
     bool bitwise =
         kind == RmwKind::band || kind == RmwKind::bor || kind == RmwKind::bxor;
     if (isBool(elem) && (arith || kind == RmwKind::min || kind == RmwKind::max))
-      return fail(n, "'" + name + "' needs a cell of an integer type, found " +
-                         typeName(cell));
+      return fail(n, cat("'", name, "' needs a cell of an integer type, found ",
+                         typeName(cell)));
     // Nothing is known of the result of a bitwise op on a value that any
     // task may have left there, so none can be proved to meet a range.
     if (refined && bitwise)
-      return fail(n, "'" + name + "' is not allowed on the refined cell " +
-                         typeName(cell) +
+      return fail(n, cat("'", name, "' is not allowed on the refined cell ",
+                         typeName(cell),
                          ", since its result cannot be "
                          "proved to stay in the range; use a compare-and-"
                          "swap loop that checks the new value (ADR 0052, "
-                         "section 3)");
+                         "section 3)"));
     OverflowMode overflow = OverflowMode::proof;
     if (arith) {
       // An atomic add states its own overflow handling, never the
       // function's: nothing is assumed of what the hardware does.
       if (!mode)
-        return fail(n, "'" + name +
+        return fail(n, cat("'", name,
                            "' must state its overflow mode on the "
-                           "expression itself, as in '@wrap (" +
-                           name +
+                           "expression itself, as in '@wrap (",
+                           name,
                            " o c v)', or '@trap', '@saturate' or '@proof'; "
                            "an enclosing @overflow(...) does not apply "
-                           "(ADR 0052, section 2)");
+                           "(ADR 0052, section 2)"));
       overflow = *mode;
       if (refined && overflow != OverflowMode::proof)
-        return fail(n, "'" + name + "' on the refined cell " + typeName(cell) +
+        return fail(n, cat("'", name, "' on the refined cell ", typeName(cell),
                            " must be '@proof', with a goal "
                            "that the result stays in the range for every "
-                           "value the cell may hold (ADR 0052, section 3)");
+                           "value the cell may hold (ADR 0052, section 3)"));
       if (!refined && overflow == OverflowMode::proof)
-        return fail(n, "'@proof' on '" + name +
+        return fail(n, cat("'@proof' on '", name,
                            "' needs a refined cell, "
                            "such as 'atomic int{0..64}': another task may "
-                           "have left any value of " +
-                           typeName(elem) +
+                           "have left any value of ",
+                           typeName(elem),
                            " in this one, so the result cannot be proved "
-                           "to fit");
+                           "to fit"));
     }
     auto v = genCellValue(*n.kids[3], cell);
     if (!v)
@@ -7642,9 +7678,9 @@ class Gen {
                  (rt && rt.getFieldNames().empty() &&
                   !llvm::StringRef(rt.getName()).contains('.'));
     if (!param && !hasSlotState(elem))
-      return fail(place, "only an element that is @linear or has a 'drop', "
-                         "and holds no slices, is moved out of its slot; " +
-                             typeName(elem) + " is not");
+      return fail(place, cat("only an element that is @linear or has a 'drop', "
+                             "and holds no slices, is moved out of its slot; ",
+                             typeName(elem), " is not"));
     std::optional<Value> idx = genIndexValue(*place.kids[1]);
     if (!idx)
       return std::nullopt;
@@ -7723,8 +7759,8 @@ class Gen {
       if (!v)
         return v;
       if (!isBool(v->type))
-        return fail(e, "'" + op + "' needs bool operands, found " +
-                           typeName(v->type));
+        return fail(e, cat("'", op, "' needs bool operands, found ",
+                           typeName(v->type)));
       return v;
     };
     // What genExpr does on entry, for a link it no longer visits.
@@ -7962,13 +7998,13 @@ class Gen {
     }
     auto t = mlir::dyn_cast<IntType>(v->type);
     if (!t)
-      return fail(n, "'-' needs an integer or a float, found " +
-                         typeName(v->type));
+      return fail(
+          n, cat("'-' needs an integer or a float, found ", typeName(v->type)));
     Value zero = create<ConstantOp>(
         loc(n), t, b_.getIntegerAttr(b_.getIntegerType(kWidth), 0));
     if (!t.contains(llvm::APInt(kWidth, 0)))
-      return fail(n, "cannot negate a value of " + typeName(t) +
-                         ", whose range does not include 0");
+      return fail(n, cat("cannot negate a value of ", typeName(t),
+                         ", whose range does not include 0"));
     Value r = create<SubOp>(loc(n), t, zero, v->value,
                             OverflowModeAttr::get(&ctx_, arithMode()));
     return TV{r, t};
@@ -8017,10 +8053,10 @@ class Gen {
       return std::nullopt;
     auto it = mlir::dyn_cast<IntType>(t);
     if (!it)
-      return fail(a, "'" + f.text + " " + a.text +
+      return fail(a, cat("'", f.text, " ", a.text,
                          "' needs an integer type, "
-                         "and '" +
-                         a.text + "' is not one");
+                         "and '",
+                         a.text, "' is not one"));
     llvm::APInt bound = f.text == "min" ? it.getLo() : it.getHi();
     bool negative = bound.isNegative();
     llvm::APInt magnitude = negative ? -bound : bound;
@@ -8049,12 +8085,12 @@ class Gen {
     if (!t)
       return std::nullopt;
     if (!isFloat(t))
-      return fail(*n.kids[1], "'" + f.text + " " + n.kids[1]->text +
-                                  "' needs a float type, f32 or f64");
+      return fail(*n.kids[1], cat("'", f.text, " ", n.kids[1]->text,
+                                  "' needs a float type, f32 or f64"));
     bool f32 = t.isF32();
     unsigned shift = f.text == "eps" ? (f32 ? 24 : 53) : (f32 ? 150 : 1075);
     llvm::APInt den = llvm::APInt::getOneBitSet(shift + 1, shift);
-    std::string text = "1/" + llvm::toString(den, 10, false);
+    std::string text = cat("1/", llvm::toString(den, 10, false));
     Type real = RealType::get(&ctx_);
     return TV{create<ExactConstantOp>(loc(n), real, b_.getStringAttr(text)),
               real};
@@ -8070,8 +8106,8 @@ class Gen {
     if (auto raw = unwrapDistinct(loc(n), *v, /*wantFloat=*/true))
       v = raw;
     if (!isFloat(v->type))
-      return fail(arg,
-                  "'finite' takes an f32 or f64, found " + typeName(v->type));
+      return fail(
+          arg, cat("'finite' takes an f32 or f64, found ", typeName(v->type)));
     Location l = loc(n);
     Type t = bitsOf(v->type);
     llvm::APInt mask = v->type.isF32()
@@ -8096,9 +8132,9 @@ class Gen {
     if (auto raw = unwrapDistinct(loc(n), *v, /*wantFloat=*/true))
       v = raw;
     if (!isFloat(v->type))
-      return fail(arg, "'to_real' takes an f32 or f64, found " +
-                           typeName(v->type) +
-                           "; an integer converts with 'real x'");
+      return fail(arg, cat("'to_real' takes an f32 or f64, found ",
+                           typeName(v->type),
+                           "; an integer converts with 'real x'"));
     Type real = RealType::get(&ctx_);
     return TV{create<ExactConvertOp>(loc(n), real, v->value), real};
   }
@@ -8122,8 +8158,8 @@ class Gen {
       for (const sema::FuncSig *s : set)
         specs &= s->item && hasFlag(*s->item, "spec");
       if (!specs) {
-        fail(f, "'with' reveals spec functions, and '" + f.text +
-                    "' is not one (ADR 0063)");
+        fail(f, cat("'with' reveals spec functions, and '", f.text,
+                    "' is not one (ADR 0063)"));
         return std::nullopt;
       }
       size_t before = out.size();
@@ -8131,9 +8167,9 @@ class Gen {
         if (isOpaqueItem(*s->item))
           out.push_back(s->name);
       if (out.size() == before) {
-        fail(f, "'" + f.text +
+        fail(f, cat("'", f.text,
                     "' is not @opaque, so its definition is "
-                    "always a fact; drop it from 'with'");
+                    "always a fact; drop it from 'with'"));
         return std::nullopt;
       }
     }
@@ -8239,7 +8275,7 @@ class Gen {
     std::string from = rt ? moduleOf(rt) : "";
     if (from.empty())
       return "";
-    std::string q = from + "." + f.text;
+    std::string q = cat(from, ".", f.text);
     auto hof = findHof(q);
     if (overloadSet(q).empty() && hof == hofs_.end())
       return "";
@@ -8296,7 +8332,7 @@ class Gen {
     if (from == f.text.substr(0, dot))
       return "";
     std::string q = from.empty() ? f.text.substr(dot + 1)
-                                 : from + "." + f.text.substr(dot + 1);
+                                 : cat(from, ".", f.text.substr(dot + 1));
     if (mayTakeFirst(overloadSet(f.text), rt))
       return "";
     std::vector<sema::FuncSig *> there = overloadSet(q);
@@ -8372,7 +8408,7 @@ class Gen {
         if (BindingPtr mb = lookup(m.text))
           if (auto rt = mlir::dyn_cast<RecordType>(mb->type))
             if (std::string from = moduleOf(rt); !from.empty()) {
-              std::string q = from + "." + f.text;
+              std::string q = cat(from, ".", f.text);
               if (!overloadSet(q).empty())
                 callee->text = q;
             }
@@ -8490,8 +8526,9 @@ class Gen {
         if (sig.isGeneric())
           return genGenericCall(n, sig, targs, args, expected);
         if (targs)
-          return fail(*targs, "'" + fn.text + "' is not generic, so it takes "
-                              "no type arguments");
+          return fail(*targs, cat("'", fn.text,
+                                  "' is not generic, so it takes "
+                                  "no type arguments"));
         // `add 1`, with arguments left, is a function of the rest. The
         // buffers of statics' instances a callee takes are passed for it,
         // not left (#1271).
@@ -8508,7 +8545,8 @@ class Gen {
                           "a constructor takes them from its type, as in "
                           "'let r : option u8 = Some x'");
     if (!local && fn.flags != "prelude" && types_.isCtorName(fn.text)) {
-      if (argc != 1) return fail(n, "'" + fn.text + "' takes one payload");
+      if (argc != 1)
+        return fail(n, cat("'", fn.text, "' takes one payload"));
       const Node &arg = *n.kids[1];
       // A generic constructor with no expected instance takes its type
       // arguments from the payload: `Some x` with x : u8 is option<u8>.
@@ -8527,7 +8565,7 @@ class Gen {
       // `Ok ()` is `Ok` when the payload type is unit.
       if (!c->payload) {
         if (arg.kind == NodeKind::Unit) return genCtor(n, *c, std::nullopt);
-        return fail(n, "'" + fn.text + "' takes no payload");
+        return fail(n, cat("'", fn.text, "' takes no payload"));
       }
       R v = early ? early : genExpr(arg, c->payload);
       if (!v) return v;
@@ -8561,35 +8599,36 @@ class Gen {
         return genBitBuiltin(n, fn.text);
       if (const char *op = builtinOperator(fn.text)) {
         if (argc != 2)
-          return fail(n, "'" + fn.text + "' takes two arguments");
+          return fail(n, cat("'", fn.text, "' takes two arguments"));
         return genBinary(n, op, *n.kids[1], *n.kids[2], expected);
       }
       if (fn.text == "int" || fn.text == "real") {
-        if (argc != 1) return fail(n, "'" + fn.text + "' takes one argument");
+        if (argc != 1)
+          return fail(n, cat("'", fn.text, "' takes one argument"));
         return genExactConversion(n, fn.text, *n.kids[1]);
       }
       // Conversions to and from floats (M11), a type applied to a value
       // as ADR 0064 writes conversions.
       if (fn.text == "f32" || fn.text == "f64") {
         if (argc != 1)
-          return fail(n, "'" + fn.text + "' takes one argument");
+          return fail(n, cat("'", fn.text, "' takes one argument"));
         return genToFloat(n, fn.text, *n.kids[1]);
       }
       if (mlir::isa_and_nonnull<IntType>(types_.builtin(fn.text))) {
         if (argc != 1)
-          return fail(n, "'" + fn.text + "' takes one argument");
+          return fail(n, cat("'", fn.text, "' takes one argument"));
         return genFromFloat(n, fn.text, *n.kids[1]);
       }
       if ((fn.text == "finite" || fn.text == "to_real") &&
           overloadSet(fn.text).empty()) {
         if (argc != 1)
-          return fail(n, "'" + fn.text + "' takes one argument");
+          return fail(n, cat("'", fn.text, "' takes one argument"));
         return fn.text == "finite" ? genFinite(n, *n.kids[1])
                                    : genToReal(n, *n.kids[1]);
       }
       if (fn.text == "to_bits" || fn.text == "from_bits") {
         if (argc != 1)
-          return fail(n, "'" + fn.text + "' takes one argument");
+          return fail(n, cat("'", fn.text, "' takes one argument"));
         return genFloatBits(n, fn.text, *n.kids[1], expected);
       }
       if (fn.text == "size_of" && overloadSet("size_of").empty()) {
@@ -8609,8 +8648,8 @@ class Gen {
         if (!buf) return buf;
         unconsume(*n.kids[1]);
         if (!mlir::isa<ArrayType, SliceType>(buf->type))
-          return fail(*n.kids[1], "'len' needs an array or slice, found " +
-                                      typeName(buf->type));
+          return fail(*n.kids[1], cat("'len' needs an array or slice, found ",
+                                      typeName(buf->type)));
         Value i = create<LenOp>(l, b_.getIndexType(), buf->value);
         Type usize = types_.usize();
         return TV{create<FromIndexOp>(l, usize, i), usize};
@@ -8619,19 +8658,21 @@ class Gen {
       // 3): spec-only `int`s, for `decreases` and other contracts.
       if (fn.text == "depth" || fn.text == "size") {
         if (argc != 1)
-          return fail(n, "'" + fn.text + "' takes one argument");
+          return fail(n, cat("'", fn.text, "' takes one argument"));
         R v = genExpr(*n.kids[1], Type());
         if (!v) return v;
         unconsume(*n.kids[1]);
         auto rec = mlir::dyn_cast<RecType>(v->type);
         if (!rec)
-          return fail(*n.kids[1], "'" + fn.text + "' needs a value of a "
-                                  "recursive type, found " +
-                                      typeName(v->type));
+          return fail(*n.kids[1], cat("'", fn.text,
+                                      "' needs a value of a "
+                                      "recursive type, found ",
+                                      typeName(v->type)));
         if (!contract_ && !ghost_)
-          return fail(n, "'" + fn.text + "' is spec-only: use it in "
-                         "contracts, such as 'decreases " + fn.text +
-                         " t'");
+          return fail(n, cat("'", fn.text,
+                             "' is spec-only: use it in "
+                             "contracts, such as 'decreases ",
+                             fn.text, " t'"));
         Type t = UnboundedIntType::get(&ctx_);
         return TV{create<RecMeasureOp>(l, t, b_.getStringAttr(fn.text),
                                        v->value),
@@ -8716,14 +8757,14 @@ class Gen {
           n.kids[1]->kind == NodeKind::Name && isCounter(n.kids[1]->text)) {
         const std::string &c = n.kids[1]->text;
         if (!spentOk_)
-          return fail(n, "'spent " + c +
+          return fail(n, cat("'spent ", c,
                              "' can be used only in loop "
-                             "invariants, 'assert's and lemma calls");
+                             "invariants, 'assert's and lemma calls"));
         for (const Counter &k : costs_)
           if (k.name == c)
             return TV{k.spent->value, k.spent->type};
-        return fail(n, "'spent " + c + "' needs a cost clause on " + c +
-                           ", as in 'costs " + c + " <= ...'");
+        return fail(n, cat("'spent ", c, "' needs a cost clause on ", c,
+                           ", as in 'costs ", c, " <= ...'"));
       }
     }
     if (!local && !targs && fn.flags.empty())
@@ -8732,10 +8773,10 @@ class Gen {
     if (RecordType rt = firstRecord(n);
         rt && !local && fn.text.find('.') == std::string::npos)
       if (std::string from = moduleOf(rt); !from.empty())
-        return fail(fn, "'" + fn.text + "' is not a function, and " + from +
+        return fail(fn, cat("'", fn.text, "' is not a function, and ", from,
                             ", which defines the type of its first "
-                            "argument, does not export one");
-    return fail(fn, "'" + fn.text + "' is not a function");
+                            "argument, does not export one"));
+    return fail(fn, cat("'", fn.text, "' is not a function"));
   }
 
   // Lists in `pia.apart` each buffer parameter of `fn` that every call
@@ -9073,8 +9114,8 @@ class Gen {
           const Node *at = aj ? aj : ai;
           Location l = at ? loc(*at) : vj.getLoc();
           apartGoal(l, spanOf(l, vi), spanOf(l, vj),
-                    "the fields '" + ni + "' and '" + nj + "' of " +
-                        typeName(rt) + " do not overlap",
+                    cat("the fields '", ni, "' and '", nj, "' of ",
+                        typeName(rt), " do not overlap"),
                     "");
           continue;
         }
@@ -9089,10 +9130,10 @@ class Gen {
         }
         if (shared) {
           fail(aj ? *aj : *ai,
-               "the fields '" + ni + "' and '" + nj + "' of " + typeName(rt) +
+               cat("the fields '", ni, "' and '", nj, "' of ", typeName(rt),
                    " may share storage: a record's borrowed buffers must be "
                    "apart, so that a call may write one while it reads "
-                   "another");
+                   "another"));
           return false;
         }
       }
@@ -9151,9 +9192,9 @@ class Gen {
         // Each pair once, when both may be written.
         if (j < i && mayWriteThrough(sig.params[j]))
           continue;
-        std::string what = "the arguments for '" + sig.params[i].name +
-                           "' and '" + sig.params[j].name + "' of '" +
-                           sig.name + "'";
+        std::string what =
+            cat("the arguments for '", sig.params[i].name, "' and '",
+                sig.params[j].name, "' of '", sig.name, "'");
         Value bx = bufferOf(operands[i]), by = bufferOf(operands[j]);
         if (bx && by && (distinctFields(bx, by) || apartOwned(bx, by)))
           continue;
@@ -9186,17 +9227,17 @@ class Gen {
                 (llvm::is_contained(b, x) || llvm::is_contained(a, y)))
               continue;
           }
-          fail(*args[j], what + " may share storage, and '" +
-                             sig.params[i].name +
-                             "' may be written: pass views of one buffer "
-                             "that do not overlap, as in 'xs.[0 .. k]' and "
-                             "'xs.[k .. n]'");
+          fail(*args[j],
+               cat(what, " may share storage, and '", sig.params[i].name,
+                   "' may be written: pass views of one buffer "
+                   "that do not overlap, as in 'xs.[0 .. k]' and "
+                   "'xs.[k .. n]'"));
           return false;
         }
         Location l = loc(*args[j]);
         // The callee's `noalias` rests on this goal (ADR 0098).
         apartGoal(l, spanOf(l, operands[i]), spanOf(l, operands[j]),
-                  what + " do not overlap", sig.name);
+                  cat(what, " do not overlap"), sig.name);
       }
     }
     return true;
@@ -9247,10 +9288,10 @@ class Gen {
         !checkFootprintCall(n, sig, args))
       return std::nullopt;
     if (args.size() != sig.params.size())
-      return fail(n, "'" + sig.name + "' takes " +
-                         plural(sig.params.size(), "argument") + ", given " +
-                         std::to_string(args.size()) +
-                         "; partial application is not supported yet");
+      return fail(n, cat("'", sig.name, "' takes ",
+                         plural(sig.params.size(), "argument"), ", given ",
+                         args.size(),
+                         "; partial application is not supported yet"));
     // `: u8 -> u8`: the closure the body makes, inferred first; and so
     // `: borrowed(m) view`, the view the body builds.
     if (!sig.result && (sig.arrowResult || sig.viewResult))
@@ -9263,19 +9304,22 @@ class Gen {
           return std::nullopt;
       }
     if (!sig.result)
-      return fail(n, "'" + sig.name + "' is used before its return type is "
-                     "known; annotate it, as in 'let " + sig.name +
-                     " ... : T = ...'");
+      return fail(n, cat("'", sig.name,
+                         "' is used before its return type is "
+                         "known; annotate it, as in 'let ",
+                         sig.name, " ... : T = ...'"));
     if (sig.item && hasFlag(*sig.item, "spec") && !contract_ && !ghost_ &&
         !isTargetValue(sig))
-      return fail(n, "'" + sig.name + "' is a spec function, so it can be "
-                     "used only in contracts, spec functions and lemmas");
+      return fail(n, cat("'", sig.name,
+                         "' is a spec function, so it can be "
+                         "used only in contracts, spec functions and lemmas"));
     if (effectful_.count(sig.name) && (contract_ || ghost_))
       return fail(n, "this lambda writes a captured variable, so it cannot "
                      "be called in a contract (ADR 0044, section 6)");
     if (sig.item && hasFlag(*sig.item, "lemma") && contract_)
-      return fail(n, "'" + sig.name + "' is a lemma: call it as a statement, "
-                     "and its postcondition holds after the call");
+      return fail(n, cat("'", sig.name,
+                         "' is a lemma: call it as a statement, "
+                         "and its postcondition holds after the call"));
     {
       std::string symbol;
       bool foreign = sig.item && sig.item->kids.size() > 3 &&
@@ -9287,14 +9331,20 @@ class Gen {
                         c->kind == NodeKind::Ensures;
       bool isUnsafe = unsafeAt_ == &n;
       if (foreign && !contracted && !isUnsafe)
-        return fail(n, "'" + sig.name + "' is a foreign function without a "
-                       "contract, so only 'unsafe " + sig.name + " ...' can "
-                       "call it; or give its declaration a 'requires' or "
-                       "'ensures', even 'ensures true'");
+        return fail(n, cat("'", sig.name,
+                           "' is a foreign function without a "
+                           "contract, so only 'unsafe ",
+                           sig.name,
+                           " ...' can "
+                           "call it; or give its declaration a 'requires' or "
+                           "'ensures', even 'ensures true'"));
       if (isUnsafe && !(foreign && !contracted))
-        return fail(n, "'unsafe' marks a call of a foreign function without "
-                       "a contract, and '" + sig.name + "' is not one; "
-                       "call it without 'unsafe'");
+        return fail(n,
+                    cat("'unsafe' marks a call of a foreign function without "
+                        "a contract, and '",
+                        sig.name,
+                        "' is not one; "
+                        "call it without 'unsafe'"));
     }
     // A lemma's call is erased from code, so its arguments are
     // specification, which may use spec functions, `int` and `real`.
@@ -9319,10 +9369,10 @@ class Gen {
                 ? lookup(args[i]->text)
                 : nullptr;
         if (!sb || !sb->spec)
-          return fail(*args[i], "'" + sig.params[i].name + "' of '" + sig.name +
+          return fail(*args[i], cat("'", sig.params[i].name, "' of '", sig.name,
                                     "' is a spec parameter that "
                                     "it may write, so pass a spec local or "
-                                    "spec parameter by name (ADR 0058)");
+                                    "spec parameter by name (ADR 0058)"));
       }
       if (specArg)
         contract_ = true;
@@ -9338,9 +9388,10 @@ class Gen {
       R c = coerce(*a, sig.params[i].type, *args[i]);
       if (!c) return c;
       if (writes(sig.params[i]) && isConstantData(c->value))
-        return fail(*args[i], "constant data cannot be passed to '" +
-                                  sig.params[i].name + "', which is 'out' or "
-                                  "'inout'");
+        return fail(*args[i], cat("constant data cannot be passed to '",
+                                  sig.params[i].name,
+                                  "', which is 'out' or "
+                                  "'inout'"));
       if (!sema::hasModifier(sig.params[i].modifiers, "moved"))
         unconsume(*args[i]);
       else if (!moveArgument(*args[i], c->type, sig, sig.params[i]))
@@ -9350,9 +9401,9 @@ class Gen {
            sema::hasModifier(sig.params[i].modifiers, "mutable")) &&
           !sema::hasModifier(sig.params[i].modifiers, "moved") &&
           !sig.params[i].spec &&
-          !notThroughLoan(*args[i], "it cannot be passed to '" +
-                                        sig.params[i].name + "' of '" +
-                                        sig.name + "', which may write it"))
+          !notThroughLoan(*args[i],
+                          cat("it cannot be passed to '", sig.params[i].name,
+                              "' of '", sig.name, "', which may write it")))
         return std::nullopt;
       if (!emptyBox(*args[i], c->type, sig, sig.params[i]) ||
           !fullForGeneric(*args[i], *c, sig, i))
@@ -9366,17 +9417,18 @@ class Gen {
       if ((isOut || (isInout && !param.keeps)) && !param.spec &&
           args[i]->kind == NodeKind::Name && args[i]->flags.empty())
         if (BindingPtr b = lookup(args[i]->text))
-          if (!notLent(
-                  b, *args[i],
-                  isOut ? "passed to '" + param.name + "', which makes it anew,"
-                        : "passed to '" + sig.name + "', whose '" + param.name +
-                              "' is not '@keeps' and so "
-                              "may move what it lent,"))
+          if (!notLent(b, *args[i],
+                       isOut ? cat("passed to '", param.name,
+                                   "', which makes it anew,")
+                             : cat("passed to '", sig.name, "', whose '",
+                                   param.name,
+                                   "' is not '@keeps' and so "
+                                   "may move what it lent,")))
             return std::nullopt;
       if ((isOut || (isInout && !param.keeps)) && !param.spec &&
           !keepsStorage(*args[i], c->type,
-                        "it cannot be passed to '" + sig.name + "', whose '" +
-                            param.name + "' is not '@keeps'"))
+                        cat("it cannot be passed to '", sig.name, "', whose '",
+                            param.name, "' is not '@keeps'")))
         return std::nullopt;
       operands.push_back(c->value);
     }
@@ -9426,10 +9478,11 @@ class Gen {
       if (b)
         addLenders(lenders, {b});
       else if (lenders.empty())
-        return fail(a, "the result of '" + sig.name + "' is borrowed from '" +
-                           sig.params[i].name + "', so this argument must "
+        return fail(a, cat("the result of '", sig.name, "' is borrowed from '",
+                           sig.params[i].name,
+                           "', so this argument must "
                            "be a named value, whose scope the borrow can "
-                           "end in; bind it with 'let' first");
+                           "end in; bind it with 'let' first"));
     }
     // Each `out` or `inout` argument gets the callee's new value: a mutable
     // variable, or a field of one, as in `take g.small`, which rebuilds `g`
@@ -9458,12 +9511,14 @@ class Gen {
           !notLent(b, *root, "given a new field"))
         return std::nullopt;
       if (!b || !b->isMutable)
-        return fail(a, "'" + sig.params[i].name + "' of '" + sig.name +
-                           "' is '" + (sema::hasModifier(sig.params[i].modifiers,
-                                                         "out") ? "out" : "inout") +
-                           "', so the call gives it a new value: pass a "
-                           "mutable variable, as in 'let x : mutable " +
-                           typeName(sig.params[i].type) + " = ...'");
+        return fail(
+            a,
+            cat("'", sig.params[i].name, "' of '", sig.name, "' is '",
+                (sema::hasModifier(sig.params[i].modifiers, "out") ? "out"
+                                                                   : "inout"),
+                "', so the call gives it a new value: pass a "
+                "mutable variable, as in 'let x : mutable ",
+                typeName(sig.params[i].type), " = ...'"));
       rebind.push_back({b, std::move(path)});
     }
     // An `out` or `inout` buffer is written in place, not rebound, so its
@@ -9480,11 +9535,11 @@ class Gen {
         const Node &a = *args[i];
         if (writableArgument(a))
           continue;
-        return fail(a, "'" + p.name + "' of '" + sig.name + "' is '" +
-                           (out ? "out" : "inout") +
+        return fail(a, cat("'", p.name, "' of '", sig.name, "' is '",
+                           (out ? "out" : "inout"),
                            "', so the call writes its elements: pass a "
                            "buffer you may write, an 'out' or 'inout' "
-                           "parameter or a 'mutable' local");
+                           "parameter or a 'mutable' local"));
       }
     if (!contract_ && !ghost_ &&
         !(sig.item &&
@@ -9634,10 +9689,10 @@ class Gen {
         if (args[i]->kind == NodeKind::Name && args[i]->flags.empty())
           if (BindingPtr x = lookup(args[i]->text)) addLenders(from, {x});
         if (from.empty())
-          return fail(*args[i], "'" + p.name + "' of '" + sig.name +
-                                    "' may borrow from '" + p.lender +
+          return fail(*args[i], cat("'", p.name, "' of '", sig.name,
+                                    "' may borrow from '", p.lender,
                                     "', so this argument must be a named "
-                                    "value; bind it with 'let' first");
+                                    "value; bind it with 'let' first"));
         addLenders(rebind[k].b->lenders, from);
       }
     }
@@ -9678,10 +9733,10 @@ class Gen {
 
     std::vector<const Node *> valueParams = valueParamsOf(generic);
     if (args.size() != valueParams.size())
-      return fail(n, "'" + generic.name + "' takes " +
-                         plural(valueParams.size(), "argument") + ", given " +
-                         std::to_string(args.size()) +
-                         "; partial application is not supported yet");
+      return fail(n, cat("'", generic.name, "' takes ",
+                         plural(valueParams.size(), "argument"), ", given ",
+                         args.size(),
+                         "; partial application is not supported yet"));
 
     // Arguments whose types mention a type parameter not yet known are
     // generated first, on their own, and their types bind the parameters.
@@ -9689,8 +9744,8 @@ class Gen {
     for (size_t i = 0; i < args.size(); ++i) {
       const Node &p = *valueParams[i];
       if (p.kids.empty() || p.kids[0]->kind != NodeKind::Annot)
-        return fail(p, "parameter '" + p.text +
-                           "' needs a type annotation for now");
+        return fail(
+            p, cat("parameter '", p.text, "' needs a type annotation for now"));
       const Node &annot = *p.kids[0];
       if (!mentionsUnbound(*annot.kids[1], params, bound)) continue;
       // A spec parameter's argument is specification (ADR 0058), whether
@@ -9702,9 +9757,9 @@ class Gen {
       contract_ = savedContract;
       if (!early[i]) return std::nullopt;
       if (!types_.unify(annot, early[i]->type, params, bound))
-        return fail(*args[i], "'" + p.text + "' cannot have type " +
-                                  typeName(early[i]->type) + " here: " +
-                                  clashMessage(annot, early[i]->type, bound));
+        return fail(*args[i], cat("'", p.text, "' cannot have type ",
+                                  typeName(early[i]->type), " here: ",
+                                  clashMessage(annot, early[i]->type, bound)));
     }
     if (const Node *retAnnot = retAnnotOf(generic))
       if (expected && !isUnit(expected))
@@ -9712,22 +9767,24 @@ class Gen {
     deduceFromConstraints(generic, bound);
     for (const std::string &t : params)
       if (!bound.count(t))
-        return fail(n, "cannot tell what '" + t + "' is in this call of '" +
-                           generic.name + "'; give it, as in '" +
-                           generic.name + "<" + t + " = u8>'");
+        return fail(n, cat("cannot tell what '", t, "' is in this call of '",
+                           generic.name, "'; give it, as in '", generic.name,
+                           "<", t, " = u8>'"));
     // `widen`, which boxes a value as a concept (ADR 0046, section 3): the
     // box would hide a @linear value's obligation to be released, and
     // could outlive what a borrowing value lends from.
     if (generic.item && hasFlag(*generic.item, "box_widen"))
       if (auto t = bound.find("t"); t != bound.end()) {
         if (isLinear(t->second))
-          return fail(n, "a value of the @linear type " + typeName(t->second) +
-                             " cannot be boxed as a concept: the box would "
-                             "hide the obligation to release it (ADR 0046)");
+          return fail(n,
+                      cat("a value of the @linear type ", typeName(t->second),
+                          " cannot be boxed as a concept: the box would "
+                          "hide the obligation to release it (ADR 0046)"));
         if (holdsRegionField(t->second))
-          return fail(n, "a value of " + typeName(t->second) + " borrows, "
+          return fail(n, cat("a value of ", typeName(t->second),
+                             " borrows, "
                              "and cannot be boxed as a concept: the box "
-                             "could outlive its lender (ADR 0046)");
+                             "could outlive its lender (ADR 0046)"));
         if (options_.viewWidens)
           recordViewWiden(generic, t->second, n.loc);
       }
@@ -9751,11 +9808,12 @@ class Gen {
     if (options_.explanations && !checking_ &&
         n.loc.line == options_.explainLine) {
       options_.explanations->push_back(
-          {n.loc, "the call of the generic '" + generic.name + "' has 1 "
-                  "candidate"});
+          {n.loc, cat("the call of the generic '", generic.name,
+                      "' has 1 "
+                      "candidate")});
       options_.explanations->push_back(
-          {n.loc, "  the generic '" + generic.name + "': " +
-                      (why ? "removed: " + *why : "viable, and chosen")});
+          {n.loc, cat("  the generic '", generic.name, "': ",
+                      (why ? cat("removed: ", *why) : "viable, and chosen"))});
     }
     if (why) return fail(n, *why);
     sema::FuncSig *inst = genericInstance(generic, bound, choice);
@@ -9811,8 +9869,8 @@ class Gen {
   }
 
   std::string placeOf(const Node &n) const {
-    return llvm::sys::path::filename(file_.getValue()).str() + ":" +
-           std::to_string(n.loc.line) + ":" + std::to_string(n.loc.column);
+    return cat(llvm::sys::path::filename(file_.getValue()).str(), ":",
+               n.loc.line, ":", n.loc.column);
   }
 
   static NodePtr annotOf(const Node &type, syntax::SourceLoc at) {
@@ -9870,11 +9928,12 @@ class Gen {
                                         const std::map<std::string, Type> *bound = nullptr) {
     static const std::map<std::string, Type> none;
     if (!bound) bound = &none;
-    std::string symbol = "lambda@" + placeOf(lam);
+    std::string symbol = cat("lambda@", placeOf(lam));
     // A lambda that captures is the `apply` of its closure type, whose
     // first parameter holds the captures (ADR 0044, section 6).
     std::string closureType = closureName_.empty() ? symbol : closureName_;
-    if (caps) symbol = "apply[" + closureType + "]";
+    if (caps)
+      symbol = cat("apply[", closureType, "]");
     if (sigs_.count(symbol)) return symbol;
     syntax::SourceLoc at = lam.loc;
     std::vector<const Node *> lparams;
@@ -9886,10 +9945,10 @@ class Gen {
       else if (k.kind == NodeKind::Contracts) contracts = &k;
     }
     if (arrow && lparams.size() != arrow->domains.size()) {
-      fail(lam, "this lambda takes " + plural(lparams.size(), "parameter") +
-                    ", but " + what + " takes " +
-                    plural(arrow->domains.size(), "argument") +
-                    "; partial application comes later (ADR 0044, step 7)");
+      fail(lam, cat("this lambda takes ", plural(lparams.size(), "parameter"),
+                    ", but ", what, " takes ",
+                    plural(arrow->domains.size(), "argument"),
+                    "; partial application comes later (ADR 0044, step 7)"));
       return std::nullopt;
     }
     auto item = syntax::makeNode(NodeKind::LetItem, at, caps ? "apply" : symbol);
@@ -9937,23 +9996,23 @@ class Gen {
         // parameters the other arguments bound.
         const Node &dom = *arrow->domains[i];
         if (mentionsUnbound(*dom.kids[1], typeParams, *bound)) {
-          fail(lp, "cannot tell the type of '" + pat.text + "' from " + what +
-                       "; give it, as in '(" + pat.text + " : u8)'");
+          fail(lp, cat("cannot tell the type of '", pat.text, "' from ", what,
+                       "; give it, as in '(", pat.text, " : u8)'"));
           return std::nullopt;
         }
         Type t = resolveUnder(*dom.kids[1], *bound);
         if (!t) return std::nullopt;
-        p->add(annotOf(*syntax::makeNode(
-                           NodeKind::TypeName, lp.loc,
-                           typeAlias(t, symbol + "#" + pat.text)),
-                       lp.loc));
+        p->add(
+            annotOf(*syntax::makeNode(NodeKind::TypeName, lp.loc,
+                                      typeAlias(t, cat(symbol, "#", pat.text))),
+                    lp.loc));
       } else if (caps) {
         fail(lp, "a lambda that captures needs its parameters' types for "
                  "now, as in 'let (x : u8) => x < lim'");
         return std::nullopt;
       } else {
         // An implicit type parameter, `x#type`.
-        std::string t = pat.text + "#type";
+        std::string t = cat(pat.text, "#type");
         Node *tp = params->kids.insert(
                            params->kids.end() - 1,
                            syntax::makeNode(NodeKind::Param, lp.loc, t))
@@ -9978,7 +10037,7 @@ class Gen {
       if (!t) return std::nullopt;
       item->add(retAnnotNode(
           annotOf(*syntax::makeNode(NodeKind::TypeName, at,
-                                    typeAlias(t, symbol + "#result")),
+                                    typeAlias(t, cat(symbol, "#result"))),
                   at),
           at));
     } else {
@@ -10063,13 +10122,14 @@ class Gen {
   std::string writtenName(Type t) {
     std::string name = typeName(t);
     if (types_.named(name) == t) return name;
-    if (standIns_.contains(t)) return typeAlias(t, "standin#" + name);
+    if (standIns_.contains(t))
+      return typeAlias(t, cat("standin#", name));
     return "";
   }
 
   // A name for a type, so a synthesized item can write it.
   std::string typeAlias(Type t, const std::string &name) {
-    std::string alias = "type#" + name;
+    std::string alias = cat("type#", name);
     types_.define(alias, t);
     return alias;
   }
@@ -10122,9 +10182,9 @@ class Gen {
     tmp.erase();
     if (!r || isUnit(r->type)) {
       if (sig.viewResult)
-        fail(at, "cannot tell which view '" + sig.source() +
+        fail(at, cat("cannot tell which view '", sig.source(),
                      "' returns: its body must build one, a key range "
-                     "'m.[lo .. hi]' or filter and map stages over one");
+                     "'m.[lo .. hi]' or filter and map stages over one"));
       else
         fail(at, "cannot tell what this lambda returns; give its result "
                  "type, as in 'let (x : i32) : i32 => x * x'");
@@ -10140,19 +10200,19 @@ class Gen {
     if (!sig.viewResult)
       return true;
     if (viewKind(sig.result) < 0) {
-      fail(at, "'" + sig.source() + "' returns a view, but its body gives " +
-                   typeName(sig.result) +
+      fail(at, cat("'", sig.source(), "' returns a view, but its body gives ",
+                   typeName(sig.result),
                    "; a view is a key range 'm.[lo .. hi]', or filter and "
-                   "map stages over one or over a view");
+                   "map stages over one or over a view"));
       return false;
     }
     // `view e` names the entries' type, which the body's view must give.
     if (sig.viewEntry) {
       Type e = viewElement(sig.result);
       if (e && e != sig.viewEntry) {
-        fail(at, "'" + sig.source() + "' returns a view of " +
-                     typeName(sig.viewEntry) + ", but its body's view gives " +
-                     typeName(e));
+        fail(at, cat("'", sig.source(), "' returns a view of ",
+                     typeName(sig.viewEntry), ", but its body's view gives ",
+                     typeName(e)));
         return false;
       }
     }
@@ -10167,11 +10227,11 @@ class Gen {
   }
 
   static std::string viewResultUnseen(const std::string &name) {
-    return "'" + name +
-           "' returns a view, whose type comes from its body, "
-           "and an importer does not see the body; name its entries' type, "
-           "as in 'view u8', to export it as a box, or export a function "
-           "that walks or consumes the view";
+    return cat("'", name,
+               "' returns a view, whose type comes from its body, "
+               "and an importer does not see the body; name its entries' type, "
+               "as in 'view u8', to export it as a box, or export a function "
+               "that walks or consumes the view");
   }
 
   // --- captures (ADR 0044, section 6) ---------------------------------
@@ -10219,25 +10279,27 @@ class Gen {
         // top-level function in its specialisation: nothing to capture.
         if (!b && !overloadSet(c->text).empty()) continue;
         if (!b) {
-          error(*c, "'" + c->text + "' is not a local, so there is nothing "
-                    "to capture; top-level functions and constructors are "
-                    "used without capturing them");
+          error(*c, cat("'", c->text,
+                        "' is not a local, so there is nothing "
+                        "to capture; top-level functions and constructors are "
+                        "used without capturing them"));
           continue;
         }
         if (std::any_of(caps.begin(), caps.end(),
                         [&](const Capture &k) { return k.name == c->text; })) {
-          error(*c, "'" + c->text + "' is captured twice; list it once");
+          error(*c, cat("'", c->text, "' is captured twice; list it once"));
           continue;
         }
         if (mlir::isa<AtomicType>(b->type)) {
-          error(*c, "a lambda cannot capture the atomic cell '" + c->text +
-                        "' yet (ADR 0052); pass it as a borrowed parameter");
+          error(*c, cat("a lambda cannot capture the atomic cell '", c->text,
+                        "' yet (ADR 0052); pass it as a borrowed parameter"));
           continue;
         }
         if ((isLinear(b->type) || hasDrop(b->type)) && c->flags != "moved") {
-          error(*c, "'" + c->text + "' has the type " + typeName(b->type) +
-                    ", which is linear or has a 'drop'; move it into the "
-                    "lambda, as in '[moved " + c->text + "]', or borrow it");
+          error(*c, cat("'", c->text, "' has the type ", typeName(b->type),
+                        ", which is linear or has a 'drop'; move it into the "
+                        "lambda, as in '[moved ",
+                        c->text, "]', or borrow it"));
           continue;
         }
         std::function<bool(Type)> copyable = [&](Type t) {
@@ -10251,15 +10313,20 @@ class Gen {
         };
         if (c->flags.empty() && !copyable(b->type) && !isLinear(b->type) &&
             !hasDrop(b->type)) {
-          error(*c, "'" + c->text + "' is a " + typeName(b->type) +
-                    ", which cannot be copied into a lambda; borrow it, "
-                    "as in '[borrowed " + c->text + "]'");
+          error(*c, cat("'", c->text, "' is a ", typeName(b->type),
+                        ", which cannot be copied into a lambda; borrow it, "
+                        "as in '[borrowed ",
+                        c->text, "]'"));
           continue;
         }
         if (c->flags == "inout" && !b->isMutable) {
-          error(*c, "'" + c->text + "' is not mutable, so a lambda cannot "
-                    "write it; capture it as '[" + c->text + "]' (copied) "
-                    "or '[borrowed " + c->text + "]'");
+          error(*c, cat("'", c->text,
+                        "' is not mutable, so a lambda cannot "
+                        "write it; capture it as '[",
+                        c->text,
+                        "]' (copied) "
+                        "or '[borrowed ",
+                        c->text, "]'"));
           continue;
         }
         caps.push_back({c->text, b, c->flags});
@@ -10279,12 +10346,13 @@ class Gen {
           root = root->kids[0].get();
         if (root->kind == NodeKind::Name && !params.count(root->text))
           if (const Capture *c = modeOf(root->text); c && c->mode != "inout")
-            error(k, "'" + root->text + "' is " +
-                         (c->mode.empty()       ? "copied into"
+            error(k, cat("'", root->text, "' is ",
+                         (c->mode.empty()      ? "copied into"
                           : c->mode == "moved" ? "moved into"
-                                               : "borrowed by") +
+                                               : "borrowed by"),
                          " this lambda, so it cannot assign it; capture it "
-                         "as '[inout " + root->text + "]' to write it");
+                         "as '[inout ",
+                         root->text, "]' to write it"));
       }
       if (k.kind == NodeKind::Name && k.flags.empty() && !params.count(k.text)) {
         if (modeOf(k.text)) {
@@ -10292,9 +10360,10 @@ class Gen {
         } else if (lookup(k.text) && !rejected.count(k.text) &&
                    reported.insert(k.text).second) {
           const std::string &x = k.text;
-          error(k, "'" + x + "' is used but not captured: add it to the "
-                   "capture list as [" + x + "] (copied), [borrowed " + x +
-                   "] or [inout " + x + "]");
+          error(k, cat("'", x,
+                       "' is used but not captured: add it to the "
+                       "capture list as [",
+                       x, "] (copied), [borrowed ", x, "] or [inout ", x, "]"));
         }
       }
       for (const NodePtr &c : k.kids) walk(*c);
@@ -10303,8 +10372,9 @@ class Gen {
     if (list)
       for (const NodePtr &c : list->kids)
         if (modeOf(c->text) && !used.count(c->text) && lookup(c->text))
-          error(*c, "'" + c->text + "' is captured but never used; remove it "
-                    "from the list");
+          error(*c, cat("'", c->text,
+                        "' is captured but never used; remove it "
+                        "from the list"));
     if (!ok) return std::nullopt;
     return caps;
   }
@@ -10337,7 +10407,7 @@ class Gen {
                                    const std::vector<std::string> &typeParams,
                                    const std::string &what, const Captures &caps,
                                    const std::map<std::string, Type> *bound = nullptr) {
-    std::string name = "lambda@" + placeOf(lam);
+    std::string name = cat("lambda@", placeOf(lam));
     Closure c;
     llvm::SmallVector<mlir::StringAttr> names;
     llvm::SmallVector<Type> fields;
@@ -10359,7 +10429,7 @@ class Gen {
       if (rt && rt.getFieldTypes() == llvm::ArrayRef<Type>(fields) &&
           rt.getFieldNames() == llvm::ArrayRef<mlir::StringAttr>(names))
         break;
-      name = "lambda@" + placeOf(lam) + "#" + std::to_string(k);
+      name = cat("lambda@", placeOf(lam), "#", k);
     }
     struct Restore {
       std::string &s, saved;
@@ -10375,7 +10445,7 @@ class Gen {
     bool owns = false;
     for (const Capture &k : caps)
       owns |= k.mode == "moved" && hasDrop(k.binding->type);
-    if (owns && !sigs_.count("drop[" + name + "]")) {
+    if (owns && !sigs_.count(cat("drop[", name, "]"))) {
       syntax::SourceLoc at = lam.loc;
       auto item = syntax::makeNode(NodeKind::LetItem, at, "drop");
       Node *ps = item->add(syntax::makeNode(NodeKind::Params, at));
@@ -10398,7 +10468,7 @@ class Gen {
       arm->add(syntax::makeNode(NodeKind::Unit, at));
       item->add(std::move(m));
       sema::FuncSig sig;
-      sig.name = "drop[" + name + "]";
+      sig.name = cat("drop[", name, "]");
       sig.item = item.get();
       synthesized_.push_back(std::move(item));
       if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
@@ -10431,34 +10501,36 @@ class Gen {
                                               bool reference = false) {
     std::vector<sema::FuncSig *> set = overloadSet(name.text);
     if (set.size() != 1) {
-      fail(name, "'" + name.text + "' is overloaded, and passing an overload "
-                 "set as a function comes later (ADR 0044, step 2)");
+      fail(name, cat("'", name.text,
+                     "' is overloaded, and passing an overload "
+                     "set as a function comes later (ADR 0044, step 2)"));
       return std::nullopt;
     }
     const sema::FuncSig &f = *set[0];
     if (f.isGeneric()) {
-      fail(name, "'" + name.text + "' is generic, and passing a generic "
-                 "function comes later (ADR 0044, step 4); pass a lambda "
-                 "that calls it");
+      fail(name, cat("'", name.text,
+                     "' is generic, and passing a generic "
+                     "function comes later (ADR 0044, step 4); pass a lambda "
+                     "that calls it"));
       return std::nullopt;
     }
     if (f.params.size() != arrow.domains.size()) {
-      fail(name, "'" + name.text + "' takes " +
-                     plural(f.params.size(), "argument") + ", but " + what +
-                     " takes " + plural(arrow.domains.size(), "argument"));
+      fail(name, cat("'", name.text, "' takes ",
+                     plural(f.params.size(), "argument"), ", but ", what,
+                     " takes ", plural(arrow.domains.size(), "argument")));
       return std::nullopt;
     }
     if (!reference && (!arrow.contracts || arrow.contracts->kids.empty()))
       return f.name;
-    std::string symbol = f.name + "@" + placeOf(name);
+    std::string symbol = cat(f.name, "@", placeOf(name));
     if (sigs_.count(symbol)) return symbol;
     if (reference)
       references_.insert(symbol);
     const Node *fRet = retAnnotOf(f);
     if (!fRet) {
-      fail(name, "'" + name.text + "' needs its return type written to be " +
+      fail(name, cat("'", name.text, "' needs its return type written to be ",
                      (reference ? "referred to"
-                                : "passed as a function with a contract"));
+                                : "passed as a function with a contract")));
       return std::nullopt;
     }
     syntax::SourceLoc at = name.loc;
@@ -10513,7 +10585,7 @@ class Gen {
   std::optional<std::string> objectApply(const Node &at_, const sema::FuncSig &ap,
                                          const Arrow &arrow) {
     if (!arrow.contracts || arrow.contracts->kids.empty()) return "apply";
-    std::string symbol = "apply@" + placeOf(at_);
+    std::string symbol = cat("apply@", placeOf(at_));
     if (sigs_.count(symbol)) return symbol;
     const Node *ret = retAnnotOf(ap);
     if (!ret) {
@@ -10636,7 +10708,7 @@ class Gen {
     syntax::SourceLoc at = hof.item->loc;
     std::vector<NodePtr> concepts;
     NodePtr proof = syntax::clone(*hof.item);
-    std::string symbol = hof.name + "#proof";
+    std::string symbol = cat(hof.name, "#proof");
     proof->text = symbol;
     std::vector<NodePtr> params;
     for (NodePtr &q : proof->kids[0]->kids) {
@@ -10652,8 +10724,8 @@ class Gen {
             return;
       // Named after the function too: two proofs must not share the
       // instances made at their stand-ins.
-      std::string tp = hof.name + "#" + q->text + "#type";
-      std::string cname = hof.name + "#" + q->text;
+      std::string tp = cat(hof.name, "#", q->text, "#type");
+      std::string cname = cat(hof.name, "#", q->text);
       // `let meta find#p (f : type) (t : type) : concept = sig
       //    let apply : (g : f) -> (x : t) -> bool ensures ... end`
       auto concept = syntax::makeNode(NodeKind::LetItem, at, cname);
@@ -10687,7 +10759,7 @@ class Gen {
       for (Node *d = type.get(); d->kind == NodeKind::ArrowType;
            d = d->kids[1].get())
         if (d->kids[0]->text.empty())
-          d->kids[0]->text = "x#" + std::to_string(++k);
+          d->kids[0]->text = cat("x#", ++k);
       auto self = syntax::makeNode(NodeKind::ArrowType, at);
       Node *dom = self->add(syntax::makeNode(NodeKind::Domain, at, "g"));
       dom->add(syntax::makeNode(NodeKind::Modifiers, at));
@@ -10729,18 +10801,17 @@ class Gen {
     // A check that fails only means the specialisations are proved each.
     size_t errors = diags_.count(), notes = notParametric_.size();
     checkDefinition(symbol);
-    bool kept = diags_.count() == errors && notParametric_.size() == notes &&
-                module_.lookupSymbol<mlir::func::FuncOp>("definition of " + symbol);
+    bool kept =
+        diags_.count() == errors && notParametric_.size() == notes &&
+        module_.lookupSymbol<mlir::func::FuncOp>(cat("definition of ", symbol));
     // Why, as a note: a module with no specialisation of its own would
     // otherwise pass without proving the function at all.
     std::optional<NotParametric> why;
     if (diags_.count() > errors) {
       const syntax::Diagnostic &d = diags_.errors()[errors];
-      why = NotParametric{file_.str() + ":" + std::to_string(d.loc.line) +
-                              ":" + std::to_string(d.loc.column),
-                          hof.name,
-                          "its check over any function argument failed here: " +
-                              d.message};
+      why = NotParametric{
+          cat(file_.str(), ":", d.loc.line, ":", d.loc.column), hof.name,
+          cat("its check over any function argument failed here: ", d.message)};
     } else if (notParametric_.size() > notes) {
       why = notParametric_[notes];
       why->generic = hof.name;
@@ -10798,11 +10869,12 @@ class Gen {
     std::vector<std::string> rejected;
     std::vector<sema::FuncSig *> viableHofs;
     for (sema::FuncSig &h : hofs) {
-      std::string label = "the higher-order '" + name + "' at line " +
-                          std::to_string(h.item->loc.line);
+      std::string label =
+          cat("the higher-order '", name, "' at line ", h.item->loc.line);
       std::vector<const Node *> vps = valueParamsOf(h);
       if (vps.size() != args.size()) {
-        rejected.push_back(label + " takes " + plural(vps.size(), "argument"));
+        rejected.push_back(
+            cat(label, " takes ", plural(vps.size(), "argument")));
         continue;
       }
       std::string why;
@@ -10812,21 +10884,21 @@ class Gen {
           size_t arity = arrowOf(*p.kids[0]->kids[1]).domains.size();
           Type t = known(*args[i]);
           if (!isFunction(*args[i]) && !(t && applyFor(t, arity)))
-            why = "'" + p.text + "' takes a function, and argument " +
-                  std::to_string(i + 1) + " is not one";
+            why = cat("'", p.text, "' takes a function, and argument ", i + 1,
+                      " is not one");
         } else if (isFunction(*args[i])) {
-          why = "'" + p.text + "' takes a value, and argument " +
-                std::to_string(i + 1) + " is a function";
+          why = cat("'", p.text, "' takes a value, and argument ", i + 1,
+                    " is a function");
         } else if (Type t = known(*args[i]);
                    t && headClash(p, t, h.typeParams)) {
           // A map's `retain m f` and a set's `retain s f` differ only in
           // the container's type.
-          why = "argument " + std::to_string(i + 1) + " has type " +
-                typeName(t) + ", which does not fit '" + p.text + "'";
+          why = cat("argument ", i + 1, " has type ", typeName(t),
+                    ", which does not fit '", p.text, "'");
         }
       }
       if (!why.empty()) {
-        rejected.push_back(label + ": " + why);
+        rejected.push_back(cat(label, ": ", why));
         continue;
       }
       viableHofs.push_back(&h);
@@ -10836,10 +10908,10 @@ class Gen {
     // types clash with the types of the named arguments does not fit.
     std::vector<sema::FuncSig *> values;
     for (sema::FuncSig *sig : overloadSet(name)) {
-      std::string label = sig->isGeneric()
-                              ? "the generic '" + name + "' at line " +
-                                    std::to_string(sig->item->loc.line)
-                              : "'" + sig->name + "'";
+      std::string label =
+          sig->isGeneric()
+              ? cat("the generic '", name, "' at line ", sig->item->loc.line)
+              : cat("'", sig->name, "'");
       // A concept's requirement, `Assignable<c, v>.assign`, is declared by
       // a signature, not a definition with parameter nodes: its parameters
       // are those of the signature.
@@ -10852,12 +10924,12 @@ class Gen {
       };
       std::string why;
       if (arity != args.size())
-        why = "takes " + plural(arity, "argument");
+        why = cat("takes ", plural(arity, "argument"));
       std::map<std::string, Type> bound;
       for (size_t i = 0; i < args.size() && why.empty(); ++i) {
         if (isFunction(*args[i])) {
-          why = "'" + paramName(i) + "' takes a value, and argument " +
-                std::to_string(i + 1) + " is a function";
+          why = cat("'", paramName(i), "' takes a value, and argument ", i + 1,
+                    " is a function");
           break;
         }
         Type t = known(*args[i]);
@@ -10866,16 +10938,15 @@ class Gen {
           const Node &q = *vps[i];
           if (!q.kids.empty() && q.kids[0]->kind == NodeKind::Annot &&
               !types_.unify(*q.kids[0], t, sig->typeParams, bound))
-            why = "argument " + std::to_string(i + 1) + " has type " +
-                  typeName(t) + ", which does not fit '" + q.text + "'";
+            why = cat("argument ", i + 1, " has type ", typeName(t),
+                      ", which does not fit '", q.text, "'");
         } else if (t != sig->params[i].type &&
                    !converts(t, sig->params[i].type)) {
-          why = "argument " + std::to_string(i + 1) + " has type " +
-                typeName(t);
+          why = cat("argument ", i + 1, " has type ", typeName(t));
         }
       }
       if (!why.empty()) {
-        rejected.push_back(label + ": " + why);
+        rejected.push_back(cat(label, ": ", why));
         continue;
       }
       values.push_back(sig);
@@ -10892,31 +10963,38 @@ class Gen {
       auto note = [&](std::string m) {
         options_.explanations->push_back({n.loc, std::move(m)});
       };
-      note("the call of '" + name + "' has " +
-           plural(viable + rejected.size(), "candidate"));
+      note(cat("the call of '", name, "' has ",
+               plural(viable + rejected.size(), "candidate")));
       for (auto &[label, chosen] : notes)
-        note("  " + label + (chosen ? ": viable, and chosen" : ": viable"));
-      for (const std::string &r : rejected) note("  removed: " + r);
-      if (!outcome.empty()) note("  " + outcome);
+        note(cat("  ", label, (chosen ? ": viable, and chosen" : ": viable")));
+      for (const std::string &r : rejected)
+        note(cat("  removed: ", r));
+      if (!outcome.empty())
+        note(cat("  ", outcome));
     }
     if (viable == 0) {
       std::string list;
-      for (const std::string &r : rejected) list += "\n  " + r;
-      return fail(n, "no '" + name + "' takes these arguments:" + list);
+      for (const std::string &r : rejected)
+        list += cat("\n  ", r);
+      return fail(n, cat("no '", name, "' takes these arguments:", list));
     }
     if (viable > 1) {
       std::string list;
-      for (auto &[label, chosen] : notes) list += "\n  " + label;
-      return fail(n, "the call of '" + name + "' is ambiguous; these all "
-                     "fit:" + list);
+      for (auto &[label, chosen] : notes)
+        list += cat("\n  ", label);
+      return fail(n, cat("the call of '", name,
+                         "' is ambiguous; these all "
+                         "fit:",
+                         list));
     }
     if (!viableHofs.empty())
       return genHigherOrderCall(n, *viableHofs[0], targs, args, expected);
     sema::FuncSig &sig = *values[0];
     if (sig.isGeneric()) return genGenericCall(n, sig, targs, args, expected);
     if (targs)
-      return fail(*targs, "'" + name + "' is not generic, so it takes no "
-                          "type arguments");
+      return fail(*targs, cat("'", name,
+                              "' is not generic, so it takes no "
+                              "type arguments"));
     return genCall(n, sig, args);
   }
 
@@ -11025,9 +11103,9 @@ class Gen {
           if (!copied(b->type)) c->flags = "borrowed";
         }
       } else if (!isLiteral(a) && a.kind != NodeKind::Unit) {
-        fail(a, "a partial application captures its arguments: bind this "
-                "one with 'let' first, as in 'let k = ... in " + f.source() +
-                    " k'");
+        fail(a, cat("a partial application captures its arguments: bind this "
+                    "one with 'let' first, as in 'let k = ... in ",
+                    f.source(), " k'"));
         return nullptr;
       }
       body->add(syntax::clone(a));
@@ -11035,7 +11113,7 @@ class Gen {
     if (!caps->kids.empty()) lam->add(std::move(caps));
     std::vector<const Node *> fps = valueParamsOf(f);
     for (size_t j = n.kids.size() - 1; j < fps.size(); ++j) {
-      std::string name = "arg#" + std::to_string(j);
+      std::string name = cat("arg#", j);
       Node *lp = lam->add(syntax::makeNode(NodeKind::LParam, at));
       lp->add(syntax::makeNode(NodeKind::PVar, at, name));
       lp->add(syntax::clone(*fps[j]->kids[0]));
@@ -11063,10 +11141,10 @@ class Gen {
                      "function can be called in a contract (ADR 0044)");
     std::vector<const Node *> valueParams = valueParamsOf(hof);
     if (args.size() != valueParams.size())
-      return fail(n, "'" + hof.source() + "' takes " +
-                         plural(valueParams.size(), "argument") + ", given " +
-                         std::to_string(args.size()) +
-                         "; partial application is not supported yet");
+      return fail(n, cat("'", hof.source(), "' takes ",
+                         plural(valueParams.size(), "argument"), ", given ",
+                         args.size(),
+                         "; partial application is not supported yet"));
     std::map<std::string, Type> bound = deduceFromArguments(hof, valueParams, args);
     std::vector<std::string> symbols;
     std::map<std::string, std::string> rename;
@@ -11100,7 +11178,7 @@ class Gen {
         continue;
       }
       Arrow arrow = arrowOf(*p.kids[0]->kids[1]);
-      std::string what = "'" + p.text + "' of '" + hof.source() + "'";
+      std::string what = cat("'", p.text, "' of '", hof.source(), "'");
       // `lt 3`, a partial application, is a lambda of what is left.
       const Node *argNode = args[i];
       if (const sema::FuncSig *f = partialOf(*argNode)) {
@@ -11115,21 +11193,29 @@ class Gen {
       if (g && mlir::isa<RecordType>(g->type)) {
         const sema::FuncSig *ap = applyFor(g->type, arrow.domains.size());
         if (!ap)
-          return fail(a, what + " is a function, and '" + a.text + "' has "
-                         "type " + typeName(g->type) + ", which has no "
-                         "'apply' taking " +
-                         plural(arrow.domains.size(), "argument") +
-                         " after it, so it is not a function object");
+          return fail(a, cat(what, " is a function, and '", a.text,
+                             "' has "
+                             "type ",
+                             typeName(g->type),
+                             ", which has no "
+                             "'apply' taking ",
+                             plural(arrow.domains.size(), "argument"),
+                             " after it, so it is not a function object"));
         std::string tname = writtenName(g->type);
         if (tname.empty())
-          return fail(a, "a function object of the generic type " +
-                             typeName(g->type) + " cannot be passed yet");
+          return fail(a, cat("a function object of the generic type ",
+                             typeName(g->type), " cannot be passed yet"));
         if (!g->refs.empty()) {
           if (!effectfulArrow(arrow))
-            return fail(a, "'" + a.text + "' writes a captured variable, "
-                           "and " + what + " is not a function type that "
-                           "may: write it as '(" + p.text + " : inout t -> "
-                           "unit)' (ADR 0044, section 6)");
+            return fail(a, cat("'", a.text,
+                               "' writes a captured variable, "
+                               "and ",
+                               what,
+                               " is not a function type that "
+                               "may: write it as '(",
+                               p.text,
+                               " : inout t -> "
+                               "unit)' (ADR 0044, section 6)"));
           writing.insert(p.text);
         }
         std::optional<std::string> via = objectApply(a, *ap, arrow);
@@ -11160,13 +11246,16 @@ class Gen {
           objects[p.text] = {c->type, *via};
           counted[p.text] = "apply";
           lambdaGiven.insert(p.text);
-          symbols.push_back("lambda@" + placeOf(a));
+          symbols.push_back(cat("lambda@", placeOf(a)));
           if (effectful(*caps)) {
             if (!effectfulArrow(arrow))
-              return fail(a, "this lambda writes a captured variable, and " +
-                                 what + " is not a function type that may: "
-                                 "write it as '(" + p.text + " : inout t -> "
-                                 "unit)' (ADR 0044, section 6)");
+              return fail(a, cat("this lambda writes a captured variable, and ",
+                                 what,
+                                 " is not a function type that may: "
+                                 "write it as '(",
+                                 p.text,
+                                 " : inout t -> "
+                                 "unit)' (ADR 0044, section 6)"));
             // Made here, in a hidden mutable local the call threads, so
             // its writes reach the captured variables after the call.
             R v = genExpr(*c->value, c->type);
@@ -11197,13 +11286,15 @@ class Gen {
           lambdaGiven.insert(p.text);
       } else if (a.kind == NodeKind::Name && a.flags.empty() &&
                  hofs_.count(a.text)) {
-        return fail(a, "'" + a.text + "' is a higher-order function, and "
-                       "passing one comes later (ADR 0044)");
+        return fail(a, cat("'", a.text,
+                           "' is a higher-order function, and "
+                           "passing one comes later (ADR 0044)"));
       } else {
-        return fail(a, what + " is a function: pass a lambda, as in "
-                       "'(let (x : u8) => x > 3)', or the name of a "
-                       "top-level function; other function values come "
-                       "later (ADR 0044)");
+        return fail(a,
+                    cat(what, " is a function: pass a lambda, as in "
+                              "'(let (x : u8) => x > 3)', or the name of a "
+                              "top-level function; other function values come "
+                              "later (ADR 0044)"));
       }
       if (!symbol) return std::nullopt;
       symbols.push_back(*symbol);
@@ -11214,7 +11305,7 @@ class Gen {
             set.size() == 1)
           counted[p.text] = set[0]->source();
     }
-    std::string key = hof.name + "[" + llvm::join(symbols, ", ") + "]";
+    std::string key = cat(hof.name, "[", llvm::join(symbols, ", "), "]");
     auto it = sigs_.find(key);
     if (it == sigs_.end()) {
       NodePtr item = syntax::clone(*hof.item);
@@ -11277,8 +11368,9 @@ class Gen {
     if (spec.isGeneric())
       return genGenericCall(n, spec, targs, rest, expected, &bound);
     if (targs)
-      return fail(*targs, "'" + hof.source() + "' is not generic, so it takes "
-                          "no type arguments");
+      return fail(*targs, cat("'", hof.source(),
+                              "' is not generic, so it takes "
+                              "no type arguments"));
     return genCall(n, spec, rest);
   }
 
@@ -11289,12 +11381,12 @@ class Gen {
       const std::string &name) {
     // A name that module defines is its own, never the importer's (#870).
     if (!adlModule_.empty() && name.find('.') == std::string::npos)
-      if (auto own = hofs_.find(adlModule_ + "." + name); own != hofs_.end())
+      if (auto own = hofs_.find(cat(adlModule_, ".", name)); own != hofs_.end())
         return own;
     auto h = hofs_.find(name);
     if (h == hofs_.end() && !adlModule_.empty() &&
         name.find('.') == std::string::npos)
-      h = hofs_.find(adlModule_ + "." + name);
+      h = hofs_.find(cat(adlModule_, ".", name));
     return h;
   }
 
@@ -11341,7 +11433,7 @@ class Gen {
     const std::vector<std::string> *own = nullptr;
     if (!adlModule_.empty() && name.find('.') == std::string::npos &&
         !isRequirementName(name))
-      if (auto m = overloads_.find(adlModule_ + "." + name);
+      if (auto m = overloads_.find(cat(adlModule_, ".", name));
           m != overloads_.end())
         own = &m->second;
     auto it = overloads_.find(name);
@@ -11357,7 +11449,7 @@ class Gen {
     // An imported generic's call of a name its module also defines reads
     // `M.name`, and still means the requirement its constraints promise:
     // Pia.Range's `rest_len x.inner` over a View v.
-    if (llvm::StringRef(name).starts_with(adlModule_ + ".") &&
+    if (llvm::StringRef(name).starts_with(cat(adlModule_, ".")) &&
         !adlModule_.empty())
       if (auto r = promisedFns_.find(name.substr(adlModule_.size() + 1));
           r != promisedFns_.end())
@@ -11367,7 +11459,7 @@ class Gen {
     // In code from another module, that module's functions by their own
     // names (ADR 0039, section 6).
     if (!adlModule_.empty() && name.find('.') == std::string::npos)
-      if (auto m = overloads_.find(adlModule_ + "." + name);
+      if (auto m = overloads_.find(cat(adlModule_, ".", name));
           m != overloads_.end())
         for (const std::string &symbol : m->second)
           if (auto s = sigs_.find(symbol); s != sigs_.end())
@@ -11378,7 +11470,7 @@ class Gen {
     // Pia.Mem.HashMap.valid, as argument-dependent lookup finds them in C++.
     if (name.find('.') == std::string::npos)
       for (const std::string &module : argModules_)
-        if (auto m = overloads_.find(module + "." + name);
+        if (auto m = overloads_.find(cat(module, ".", name));
             m != overloads_.end())
           for (const std::string &symbol : m->second)
             if (auto s = sigs_.find(symbol); s != sigs_.end())
@@ -11412,7 +11504,8 @@ class Gen {
         for (const syntax::NodePtr &r : item->kids[3]->kids)
           requires |= r->kind == NodeKind::SigVal && r->text == name;
         if (!requires) continue;
-        if (auto m = overloads_.find(module.str() + "." + name); m != overloads_.end())
+        if (auto m = overloads_.find(cat(module.str(), ".", name));
+            m != overloads_.end())
           for (const std::string &symbol : m->second)
             if (auto s = sigs_.find(symbol); s != sigs_.end())
               if (!llvm::is_contained(out, &s->second) && !shadowed(s->second))
@@ -11587,14 +11680,14 @@ class Gen {
                                   : untypedRecord(*args[i])
                                       ? "a record literal"
                                       : "an integer literal");
-      return out + ")";
+      return cat(out, ")");
     };
     for (sema::FuncSig *cand : set) {
       std::string label =
-          !cand->isGeneric() ? "'" + cand->name + "'"
-          : generics == 1    ? "the generic '" + name + "'"
-                             : "the generic '" + name + "' at line " +
-                                std::to_string(cand->item->loc.line);
+          !cand->isGeneric() ? cat("'", cand->name, "'")
+          : generics == 1
+              ? cat("the generic '", name, "'")
+              : cat("the generic '", name, "' at line ", cand->item->loc.line);
       sema::FuncSig *sig = cand;
       std::map<std::string, Type> bound;
       bool constrained = false;
@@ -11604,8 +11697,8 @@ class Gen {
       if (cand->isGeneric()) {
         std::vector<const Node *> vps = valueParamsOf(*cand);
         if (vps.size() != args.size()) {
-          rejected.push_back(label + " takes " +
-                             plural(vps.size(), "argument"));
+          rejected.push_back(
+              cat(label, " takes ", plural(vps.size(), "argument")));
           continue;
         }
         // `empty<u32, u64>` beside `empty<u32>`: a candidate with fewer
@@ -11617,8 +11710,8 @@ class Gen {
             positional += targs->kids[i]->kind != NodeKind::NamedArg;
           if (positional > cand->typeParams.size()) {
             rejected.push_back(
-                label + " takes " +
-                plural(cand->typeParams.size(), "type argument"));
+                cat(label, " takes ",
+                    plural(cand->typeParams.size(), "type argument")));
             continue;
           }
         }
@@ -11643,15 +11736,15 @@ class Gen {
         for (const std::string &t : cand->typeParams)
           if (!bound.count(t)) unknown = t;
         if (clash || !unknown.empty()) {
-          rejected.push_back(label + (clash ? " does not fit these types"
-                                            : ": '" + unknown +
-                                                  "' cannot be deduced"));
+          rejected.push_back(
+              label + (clash ? " does not fit these types"
+                             : cat(": '", unknown, "' cannot be deduced")));
           continue;
         }
         // A type that does not meet a constraint removes the candidate.
         if (std::optional<std::string> why =
                 constraintsUnmet(*cand, bound, named, &choice)) {
-          rejected.push_back(label + ": " + *why);
+          rejected.push_back(cat(label, ": ", *why));
           continue;
         }
         trial.push_back(*cand);
@@ -11663,16 +11756,16 @@ class Gen {
         std::optional<std::string> soft;
         bool formed = substitute(*sig, soft);
         if (!formed && soft) {
-          rejected.push_back(label + ": " + *soft);
+          rejected.push_back(cat(label, ": ", *soft));
           continue;
         }
         if (!formed) return std::nullopt;
       } else if (targs) {
-        rejected.push_back(label + " is not generic");
+        rejected.push_back(cat(label, " is not generic"));
         continue;
       } else if (sig->params.size() != args.size()) {
-        rejected.push_back(label + " takes " +
-                           plural(sig->params.size(), "argument"));
+        rejected.push_back(
+            cat(label, " takes ", plural(sig->params.size(), "argument")));
         continue;
       }
       Candidate c{sig,   cand->isGeneric(), bound, {}, cand, choice,
@@ -11703,7 +11796,7 @@ class Gen {
         c.score.push_back(score);
       }
       if (!fits) {
-        rejected.push_back(label + " does not take these types");
+        rejected.push_back(cat(label, " does not take these types"));
         continue;
       }
       viable.push_back(std::move(c));
@@ -11722,14 +11815,16 @@ class Gen {
       auto note = [&](std::string m) {
         options_.explanations->push_back({n.loc, std::move(m)});
       };
-      note("the call of '" + name + "' with " + argTypes() + " has " +
-           plural(viable.size() + rejected.size(), "candidate"));
+      note(cat("the call of '", name, "' with ", argTypes(), " has ",
+               plural(viable.size() + rejected.size(), "candidate")));
       for (const Candidate &c : viable)
-        note("  " + c.label + ": " +
-             (&c == chosen ? std::string("viable, and chosen")
-                           : std::string("viable")));
-      for (const std::string &r : rejected) note("  removed: " + r);
-      if (!outcome.empty()) note("  " + outcome);
+        note(cat("  ", c.label, ": ",
+                 (&c == chosen ? std::string("viable, and chosen")
+                               : std::string("viable"))));
+      for (const std::string &r : rejected)
+        note(cat("  removed: ", r));
+      if (!outcome.empty())
+        note(cat("  ", outcome));
     };
     if (viable.empty()) explain(nullptr, "no candidate is left");
     if (viable.empty() && checking_) {
@@ -11739,8 +11834,9 @@ class Gen {
       if (!abstract.empty()) return fail(n, notPromised(name, abstract));
     }
     if (viable.empty()) {
-      std::string why = "no overload of '" + name + "' takes " + argTypes();
-      for (const std::string &r : rejected) why += "; " + r;
+      std::string why = cat("no overload of '", name, "' takes ", argTypes());
+      for (const std::string &r : rejected)
+        why += cat("; ", r);
       return fail(n, why);
     }
     // A call with no arguments, as of the constant a concept requires
@@ -11813,8 +11909,8 @@ class Gen {
         unmade(general);
         return genCall(n, general, args, &early);
       }
-      std::string why = "the call of '" + name + "' with " + argTypes() +
-                        " is ambiguous between";
+      std::string why = cat("the call of '", name, "' with ", argTypes(),
+                            " is ambiguous between");
       bool generic = false;
       for (size_t i = 0; i < viable.size(); ++i) {
         const std::string &l = viable[i].label;
@@ -11990,7 +12086,7 @@ class Gen {
       auto &table =
           ret.kind == NodeKind::TypeKind || value ? typeFns_ : typePredicates_;
       if (typeFns_.count(item->text) || typePredicates_.count(item->text)) {
-        diags_.error(item->loc, "'" + item->text + "' is already defined");
+        diags_.error(item->loc, cat("'", item->text, "' is already defined"));
         continue;
       }
       table[item->text] = item.get();
@@ -12084,7 +12180,7 @@ class Gen {
         return e.text;
       if (e.kind == NodeKind::Field && e.kids.size() == 1) {
         std::string b = dotted(*e.kids[0]);
-        return b.empty() ? "" : b + "." + e.text;
+        return b.empty() ? "" : cat(b, ".", e.text);
       }
       return "";
     };
@@ -12135,12 +12231,12 @@ class Gen {
       }
       args += (i > 1 ? ", " : "") + piece;
     }
-    std::string suffix = "<" + args + ">." + field.text;
+    std::string suffix = cat("<", args, ">.", field.text);
     std::string direct = gen + suffix;
     if (sigs_.count(direct) || overloads_.count(direct))
       return direct;
     if (gen.find('.') == std::string::npos && !moduleName_.empty()) {
-      std::string qualified = moduleName_ + "." + direct;
+      std::string qualified = cat(moduleName_, ".", direct);
       if (sigs_.count(qualified) || overloads_.count(qualified))
         return qualified;
     }
@@ -12175,18 +12271,20 @@ class Gen {
               std::string cycle;
               auto from = std::find(path.begin(), path.end(), c);
               for (auto it = from; it != path.end(); ++it)
-                cycle += "'" + *it + "' calls ";
-              cycle += "'" + c + "'";
+                cycle += cat("'", *it, "' calls ");
+              cycle += cat("'", c, "'");
               for (auto it = from; it != path.end(); ++it)
                 if (!notTotal_.count(*it))
-                  notTotal_[*it] = "it is mutually recursive (" + cycle +
-                                   "), which is not supported yet";
+                  notTotal_[*it] = cat("it is mutually recursive (", cycle,
+                                       "), which is not supported yet");
               continue;
             }
             if (state[c] == 0) visit(c, path);
             if (notTotal_.count(c) && !notTotal_.count(name))
-              notTotal_[name] = "it calls '" + c + "', which may not "
-                                "terminate: " + notTotal_.at(c);
+              notTotal_[name] = cat("it calls '", c,
+                                    "', which may not "
+                                    "terminate: ",
+                                    notTotal_.at(c));
           }
           path.pop_back();
           state[name] = 2;
@@ -12203,11 +12301,10 @@ class Gen {
                       const char *use) {
     auto it = notTotal_.find(name);
     if (it == notTotal_.end()) return false;
-    std::string key = name + "@" + std::to_string(at.line) + ":" +
-                      std::to_string(at.column);
+    std::string key = cat(name, "@", at.line, ":", at.column);
     if (!reportedNotTotal_.insert(key).second) return true;
-    diags_.error(at, "'" + name + "' is used in " + use +
-                         ", so it must terminate, but " + it->second);
+    diags_.error(at, cat("'", name, "' is used in ", use,
+                         ", so it must terminate, but ", it->second));
     return true;
   }
 
@@ -12230,8 +12327,9 @@ class Gen {
 
   std::string metaFailure(const meta::MetaError &e) {
     if (isInternal(e))
-      return "internal compiler error: a metaprogram that terminates ran "
-             "out of steps (" + e.message + ")";
+      return cat("internal compiler error: a metaprogram that terminates ran "
+                 "out of steps (",
+                 e.message, ")");
     return e.message;
   }
 
@@ -12325,14 +12423,14 @@ class Gen {
     std::string spelled = name;
     for (Type a : args) {
       std::string t = sema::typeName(a);
-      spelled += t.find(' ') == std::string::npos ? " " + t : " (" + t + ")";
+      spelled +=
+          t.find(' ') == std::string::npos ? cat(" ", t) : cat(" (", t, ")");
     }
     if (reportNotTotal(name, at, "a type")) return {};
     size_t arity = interp_.arity(name);
     if (args.size() != arity) {
-      diags_.error(at, "'" + name + "' takes " + std::to_string(arity) +
-                           " type argument" + (arity == 1 ? "" : "s") +
-                           ", found " + std::to_string(args.size()));
+      diags_.error(at, cat("'", name, "' takes ", arity, " type argument",
+                           (arity == 1 ? "" : "s"), ", found ", args.size()));
       return {};
     }
     // A stand-in stands for every type, and so does what a metaprogram
@@ -12357,9 +12455,9 @@ class Gen {
       }
       auto single = mlir::dyn_cast<IntType>(args[i]);
       if (!single || single.getLo() != single.getHi()) {
-        diags_.error(at, "'" + name + "' takes a value for '" +
-                             item->kids[0]->kids[i]->text + "', not " +
-                             sema::typeName(args[i]));
+        diags_.error(at, cat("'", name, "' takes a value for '",
+                             item->kids[0]->kids[i]->text, "', not ",
+                             sema::typeName(args[i])));
         return {};
       }
       meta::Value n;
@@ -12375,26 +12473,26 @@ class Gen {
       // a type's value arguments are spelled.
       if (ret.kind == NodeKind::TypeName && ret.text == "usize") {
         if (v->kind != meta::Value::Kind::Int || v->i < 0) {
-          diags_.error(at, "'" + name +
+          diags_.error(at, cat("'", name,
                                "' must return a usize, but "
-                               "returned " +
+                               "returned ",
                                (v->kind == meta::Value::Kind::Int
                                     ? std::string("a negative integer")
-                                    : meta::Interpreter::kindName(v->kind)));
+                                    : meta::Interpreter::kindName(v->kind))));
           return {};
         }
         llvm::APInt n(kWidth, static_cast<uint64_t>(v->i));
         return IntType::get(&ctx_, n, n);
       }
       if (v->kind != meta::Value::Kind::Type) {
-        diags_.error(at, "'" + name + "' must return a type, but returned " +
-                             meta::Interpreter::kindName(v->kind));
+        diags_.error(at, cat("'", name, "' must return a type, but returned ",
+                             meta::Interpreter::kindName(v->kind)));
         return {};
       }
       return typeValues_.at(v->s);
     } catch (const meta::MetaError &e) {
-      std::string why = "the type '" + spelled + "' cannot be formed: " +
-                        metaFailure(e);
+      std::string why =
+          cat("the type '", spelled, "' cannot be formed: ", metaFailure(e));
       // A failure removes the candidate being substituted; running out of
       // steps never does.
       if (softFailure_ && !isInternal(e)) {
@@ -12403,8 +12501,10 @@ class Gen {
         diags_.error(at, why);
       }
     } catch (const meta::Deferred &d) {
-      diags_.error(at, "the type '" + spelled + "' cannot be formed: it "
-                       "needs the type '" + d.type + "'");
+      diags_.error(at, cat("the type '", spelled,
+                           "' cannot be formed: it "
+                           "needs the type '",
+                           d.type, "'"));
     }
     return {};
   }
@@ -12423,19 +12523,19 @@ class Gen {
       case NodeKind::TypeName:
         return n.text;
       case NodeKind::StringLit:
-        return "\"" + n.text + "\"";
+        return cat("\"", n.text, "\"");
       case NodeKind::Apply: {
         std::string out;
         auto op = n.kids[0]->kind == NodeKind::Name
                       ? infix.find(n.kids[0]->text)
                       : infix.end();
         if (op != infix.end() && n.kids.size() == 3)
-          out = predicateText(*n.kids[1]) + " " + op->second + " " +
-                predicateText(*n.kids[2]);
+          out = cat(predicateText(*n.kids[1]), " ", op->second, " ",
+                    predicateText(*n.kids[2]));
         else
           for (size_t i = 0; i < n.kids.size(); ++i)
             out += (i ? " " : "") + predicateText(*n.kids[i], true);
-        return nested ? "(" + out + ")" : out;
+        return nested ? cat("(", out, ")") : out;
       }
       default:
         return "...";
@@ -12453,7 +12553,7 @@ class Gen {
     metaNamesIn(q, metas);
     for (const Node *m : metas)
       if (reportNotTotal(m->text, m->loc, "a constraint"))
-        return "its constraint '" + text + "' may not terminate";
+        return cat("its constraint '", text, "' may not terminate");
     bool abstract = false;
     std::map<std::string, std::string> rename;
     for (auto &[name, t] : bound)
@@ -12473,8 +12573,9 @@ class Gen {
       for (auto &[t, a] : archetypes_)
         for (const Node *p : a.predicates)
           if (dumped(*p) == want) return std::nullopt;
-      return "the constraint '" + text + "' is not promised by the "
-             "constraints of the function being defined";
+      return cat("the constraint '", text,
+                 "' is not promised by the "
+                 "constraints of the function being defined");
     }
     std::vector<std::pair<std::string, meta::ValuePtr>> env;
     std::string forTypes;
@@ -12487,38 +12588,41 @@ class Gen {
         n.i = single.getLo().getSExtValue();
         env.emplace_back(name,
                          std::make_shared<const meta::Value>(std::move(n)));
-        forTypes += (forTypes.empty() ? "" : ", ") + name + " = " +
-                    llvm::toString(single.getLo(), 10, true);
+        forTypes += cat((forTypes.empty() ? "" : ", "), name, " = ",
+                        llvm::toString(single.getLo(), 10, true));
         continue;
       }
       env.emplace_back(name, typeValue(t));
-      forTypes += (forTypes.empty() ? "" : ", ") + name + " = " +
-                  sema::typeName(t);
+      forTypes +=
+          cat((forTypes.empty() ? "" : ", "), name, " = ", sema::typeName(t));
     }
     interp_.setSite(q.loc);
     try {
       meta::ValuePtr v = interp_.evalWith(q, env);
       if (v->kind != meta::Value::Kind::Bool) {
-        diags_.error(q.loc, "the constraint '" + text + "' must be a bool, "
-                            "but it is " +
-                            meta::Interpreter::kindName(v->kind));
-        return "its constraint '" + text + "' is not a bool";
+        diags_.error(q.loc, cat("the constraint '", text,
+                                "' must be a bool, "
+                                "but it is ",
+                                meta::Interpreter::kindName(v->kind)));
+        return cat("its constraint '", text, "' is not a bool");
       }
       if (v->b) return std::nullopt;
-      return "the constraint '" + text + "' is false for " + forTypes;
+      return cat("the constraint '", text, "' is false for ", forTypes);
     } catch (const meta::MetaError &e) {
       // The metaprograms a constraint uses terminate, so a failure removes
       // the candidate, with the reason (ADR 0035). Running out of steps
       // anyway is the compiler's fault.
-      std::string why = "the constraint '" + text + "' cannot be checked "
-                        "for " + forTypes + ": " + metaFailure(e);
+      std::string why = cat("the constraint '", text,
+                            "' cannot be checked "
+                            "for ",
+                            forTypes, ": ", metaFailure(e));
       if (isInternal(e)) diags_.error(q.loc, why);
       return why;
     } catch (const meta::Deferred &d) {
-      diags_.error(q.loc, "the constraint '" + text + "' needs the type '" +
-                              d.type + "'");
+      diags_.error(q.loc, cat("the constraint '", text, "' needs the type '",
+                              d.type, "'"));
     }
-    return "its constraint '" + text + "' cannot be checked";
+    return cat("its constraint '", text, "' cannot be checked");
   }
 
   // Records every concept and checks its form, then checks that each
@@ -12541,7 +12645,7 @@ class Gen {
       const std::string &name = item->text;
       if (overloads_.count(name) || types_.named(name) ||
           types_.generic(name) || concepts_.count(name)) {
-        error(item->loc, "'" + name + "' is already defined");
+        error(item->loc, cat("'", name, "' is already defined"));
         continue;
       }
       bool ok = true;
@@ -12568,10 +12672,10 @@ class Gen {
             for (const Node *d = annot.kids[1].get();
                  d->kind == NodeKind::ArrowType; d = d->kids[1].get())
               if (d->kids[0]->text.empty()) {
-                error(r->loc, "the requirement '" + r->text +
-                                         "' has a contract, so it must name "
-                                         "its parameters, as in '(a : t) -> "
-                                         "bool'");
+                error(r->loc, cat("the requirement '", r->text,
+                                  "' has a contract, so it must name "
+                                  "its parameters, as in '(a : t) -> "
+                                  "bool'"));
                 ok = false;
                 break;
               }
@@ -12608,7 +12712,7 @@ class Gen {
       }
       if (overloads_.count(name) || concepts_.count(name) ||
           adapters_.count(name) || types_.named(name)) {
-        error(item->loc, "'" + name + "' is already defined");
+        error(item->loc, cat("'", name, "' is already defined"));
         continue;
       }
       size_t before = errors.size();
@@ -12624,9 +12728,10 @@ class Gen {
         args.push_back(t);
       }
       if (!ok) continue;
-      a.key = cname + "<" + spellTypes(args) + ">";
+      a.key = cat(cname, "<", spellTypes(args), ">");
       a.spelled = cname;
-      for (Type t : args) a.spelled += " " + typeName(t);
+      for (Type t : args)
+        a.spelled += cat(" ", typeName(t));
       for (auto &[symbol, sig] : sigs_) {
         if (sig.adapter != name) continue;
         if (sig.isGeneric()) {
@@ -12661,8 +12766,9 @@ class Gen {
         // A concept is met or not, and only '&&' joins it to the rest.
         for (const Node *q : preds)
           if (const Node *c = conceptIn(*q))
-            error(c->loc, "the concept '" + c->text + "' can only be "
-                                 "joined to other constraints by '&&'");
+            error(c->loc, cat("the concept '", c->text,
+                              "' can only be "
+                              "joined to other constraints by '&&'"));
         for (const Node *c : cs) {
           checkConceptUse(c->kids[0]->text, c->kids.size() - 1, c->loc, errors);
           for (size_t i = 1; i < c->kids.size(); ++i)
@@ -12689,16 +12795,15 @@ class Gen {
     };
     auto it = concepts_.find(name);
     if (it == concepts_.end()) {
-      error(at, "'" + name + "' is not a concept");
+      error(at, cat("'", name, "' is not a concept"));
       return;
     }
     size_t want = 0;
     for (const syntax::NodePtr &p : it->second->kids[0]->kids)
       if (sema::isTypeParam(*p)) ++want;
     if (want != given)
-      error(at, "'" + name + "' takes " +
-                           plural(want, "type argument") + ", given " +
-                           std::to_string(given));
+      error(at, cat("'", name, "' takes ", plural(want, "type argument"),
+                    ", given ", given));
   }
 
   // The `where` of a type parameter, `(t : type where Ord t)`, or null.
@@ -12789,8 +12894,8 @@ class Gen {
           for (const Node *c : cs) constrains |= c->kids[0]->text == cname;
         }
       if (!constrains)
-        return "'" + generic.name + "' has no constraint '" + cname +
-               "' for '" + adapter + "' to adapt";
+        return cat("'", generic.name, "' has no constraint '", cname, "' for '",
+                   adapter, "' to adapt");
     }
     for (const syntax::NodePtr &p : generic.item->kids[0]->kids) {
       const Node *pred = wherePredicate(*p);
@@ -12821,17 +12926,18 @@ class Gen {
       const sema::FuncSig &generic, const std::string &cname,
       const std::vector<Type> &args,
       const std::map<std::string, std::string> &named, Choice *choice) {
-    std::string key = cname + "<" + spellTypes(args) + ">";
+    std::string key = cat(cname, "<", spellTypes(args), ">");
     std::string types = spellTypes(args);
-    std::string meet = types + (args.size() > 1 ? " do" : " does") +
-                       " not meet " + cname;
+    std::string meet =
+        cat(types, (args.size() > 1 ? " do" : " does"), " not meet ", cname);
     std::string chosen;
     if (auto n = named.find(cname); n != named.end()) {
       auto a = adapters_.find(n->second);
-      if (a == adapters_.end()) return "'" + n->second + "' is not an adapter";
+      if (a == adapters_.end())
+        return cat("'", n->second, "' is not an adapter");
       if (a->second.key != key)
-        return "'" + n->second + "' adapts " + a->second.spelled + ", not " +
-               cname + " " + types;
+        return cat("'", n->second, "' adapts ", a->second.spelled, ", not ",
+                   cname, " ", types);
       chosen = n->second;
     } else if (auto f = adapterFor_.find(key); f != adapterFor_.end()) {
       chosen = f->second;
@@ -12841,16 +12947,17 @@ class Gen {
       std::vector<std::string> found;
       for (auto &[name, a] : adapters_)
         if (a.key == key) found.push_back(name);
-      if (found.empty()) return meet + ": " + *why;
+      if (found.empty())
+        return cat(meet, ": ", *why);
       if (found.size() > 1)
-        return types + " meets " + cname + " through both '" + found[0] +
-               "' and '" + found[1] + "'; name one, as in '" + generic.name +
-               "<" + cname + " = " + found[0] + ">'";
+        return cat(types, " meets ", cname, " through both '", found[0],
+                   "' and '", found[1], "'; name one, as in '", generic.name,
+                   "<", cname, " = ", found[0], ">'");
       chosen = found[0];
     }
     const AdapterInfo &a = adapters_.at(chosen);
     if (std::optional<std::string> why = unmet(cname, args, &a))
-      return meet + " through '" + chosen + "': " + *why;
+      return cat(meet, " through '", chosen, "': ", *why);
     if (choice) {
       choice->adapterFor[key] = chosen;
       for (auto &[name, symbols] : a.fns)
@@ -12875,8 +12982,9 @@ class Gen {
   std::optional<std::string> unmet(const std::string &cname,
                                    const std::vector<Type> &args,
                                    const AdapterInfo *via = nullptr) {
-    std::string key = cname + "<" + spellTypes(args) + ">";
-    if (via) key += " by " + via->name;
+    std::string key = cat(cname, "<", spellTypes(args), ">");
+    if (via)
+      key += cat(" by ", via->name);
     if (promised_.count(key))
       return std::nullopt;
     // A concept whose subject is a type parameter is met only where the
@@ -12885,10 +12993,10 @@ class Gen {
     // (Heap.global t) t`, is decided like any other: its requirements are
     // met by functions generic in those parameters, or not (#849).
     if (!args.empty() && archetypes_.count(args[0]))
-      return "it is not promised by " + constraintsText(args[0]);
+      return cat("it is not promised by ", constraintsText(args[0]));
     for (Type t : args)
       if (archetypes_.count(t) && !isBlanketSubject(args[0]))
-        return "it is not promised by " + constraintsText(t);
+        return cat("it is not promised by ", constraintsText(t));
     // A generic that meets a requirement only if its own arguments already
     // meet the concept would be circular (genericMeeting).
     if (deciding_.count(key) && meetingGeneric_)
@@ -12912,7 +13020,8 @@ class Gen {
     std::vector<std::map<std::string, Type>> saved =
         types_.replaceTypeScopes({scope});
     size_t queued = queuedLog_.size(), matched = matchedLog_.size();
-    std::string outer = std::exchange(requirer_, "the concept '" + cname + "'");
+    std::string outer =
+        std::exchange(requirer_, cat("the concept '", cname, "'"));
     std::optional<std::string> why = requirementsUnmet(item, key, scope, via);
     requirer_ = std::move(outer);
     argModules_ = std::move(outerModules);
@@ -12940,7 +13049,8 @@ class Gen {
     for (Type t : args) {
       if (mlir::isa<ArrayType, SliceType>(t)) return;
       if (auto rec = mlir::dyn_cast<RecordType>(t))
-        if (!llvm::StringRef(rec.getName()).starts_with(from + ".")) return;
+        if (!llvm::StringRef(rec.getName()).starts_with(cat(from, ".")))
+          return;
     }
     for (size_t i = matched; i < matchedLog_.size(); ++i) {
       const sema::FuncSig &sig = sigs_.at(matchedLog_[i]);
@@ -13005,7 +13115,7 @@ class Gen {
           args.push_back(t);
         }
         if (std::optional<std::string> why = unmet(r->text, args, via))
-          return *why + " (from 'include " + r->text + "')";
+          return cat(*why, " (from 'include ", r->text, "')");
       } else if (r->kind == NodeKind::SigVal) {
         if (std::optional<std::string> why =
                 sigValUnmet(*r, key, scope, via, nullptr))
@@ -13043,8 +13153,8 @@ class Gen {
             relocateTree(*contracts, at);
           }
         }
-        std::string symbol = key + "." + r->text;
-        lawClaims_[symbol] = "the law '" + r->text + "' of " + key + " holds";
+        std::string symbol = cat(key, ".", r->text);
+        lawClaims_[symbol] = cat("the law '", r->text, "' of ", key, " holds");
         queueLemma(symbol, std::move(params), std::move(contracts),
                    syntax::makeNode(NodeKind::Unit, at), scope, at, via);
       }
@@ -13113,13 +13223,16 @@ class Gen {
       mods.push_back(d.kids[0]->text);
       unlent.push_back(d.flags == "unlent");
       Type t = types_.resolve(*d.kids[1]);
-      if (!t) return "the type of '" + r->text + "' cannot be formed";
+      if (!t)
+        return cat("the type of '", r->text, "' cannot be formed");
       ptypes.push_back(t);
     }
     Type result = types_.resolve(*cur);
-    if (!result) return "the type of '" + r->text + "' cannot be formed";
-    std::string spelled = r->text + " : ";
-    for (Type t : ptypes) spelled += typeName(t) + " -> ";
+    if (!result)
+      return cat("the type of '", r->text, "' cannot be formed");
+    std::string spelled = cat(r->text, " : ");
+    for (Type t : ptypes)
+      spelled += cat(typeName(t), " -> ");
     spelled += typeName(result);
     const sema::FuncSig *found = nullptr;
     // An adapter's own functions come first.
@@ -13150,16 +13263,17 @@ class Gen {
         continue;
       found = genericMeeting(*cand, ptypes, mods, result);
     }
-    if (!found) return "no function '" + spelled + "'";
+    if (!found)
+      return cat("no function '", spelled, "'");
     // A parameter the concept's requirements only read lends nothing to
     // its regions, so generic code lets its argument outlive what the
     // concept's values hold (Regions.cpp, conceptShapeOf). A function
     // that may keep a loan from it in a region does not meet it (#1454).
     for (size_t i = 0; i < unlent.size() && i < found->params.size(); ++i)
       if (unlent[i] && !found->params[i].regions.empty())
-        return "'" + found->params[i].name + "' of '" + found->name +
-               "' is in the region '" + found->params[i].regions[0] +
-               "', where '" + r->text + "' only reads it";
+        return cat("'", found->params[i].name, "' of '", found->name,
+                   "' is in the region '", found->params[i].regions[0],
+                   "', where '", r->text, "' only reads it");
     if (matched) *matched = found->name;
     matchedLog_.push_back(found->name);
     // An interface is all its importers will see (ADR 0039), so a
@@ -13486,11 +13600,12 @@ class Gen {
     // named after the overload's symbol, as `eq(u8, u8)`: a lemma whose
     // symbol is already queued is not queued again.
     std::string what = overloadSet(req.text).size() > 1 ? found.name : req.text;
-    std::string symbol = key + "." + what + ".contract";
+    std::string symbol = cat(key, ".", what, ".contract");
     // Its assertions say whose precondition they check, and what gives it.
     if (!requirer_.empty())
-      assertClaims_.emplace(symbol, requirer_ + " gives the precondition of '" +
-                                        req.text + "'");
+      assertClaims_.emplace(
+          symbol,
+          cat(requirer_, " gives the precondition of '", req.text, "'"));
     queueLemma(symbol, std::move(params), std::move(contracts), std::move(body),
                scope, at, via);
   }
@@ -13508,7 +13623,7 @@ class Gen {
                          const AdapterInfo *via) {
     syntax::SourceLoc at = req.loc;
     std::string what = overloadSet(req.text).size() > 1 ? found.name : req.text;
-    std::string symbol = key + "." + what + ".contract";
+    std::string symbol = cat(key, ".", what, ".contract");
     if (sigs_.count(symbol)) return;
     std::map<std::string, std::string> rename;
     auto params = syntax::makeNode(NodeKind::Params, at);
@@ -13527,7 +13642,7 @@ class Gen {
       if (regionsOfFlags(p->flags).empty() && !found.params[i].regions.empty())
         p->flags =
             (llvm::StringRef(p->flags).starts_with("keeps") ? "keeps;" : "") +
-            ("regions:" + llvm::join(found.params[i].regions, ","));
+            (cat("regions:", llvm::join(found.params[i].regions, ",")));
       Node *annot = p->add(syntax::makeNode(NodeKind::Annot, at));
       annot->add(syntax::clone(*cur->kids[0]->kids[0]));
       annot->add(syntax::clone(*cur->kids[0]->kids[1]));
@@ -13541,11 +13656,12 @@ class Gen {
       contracts->add(std::move(copy));
     }
     auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
-    if (!adlModule_.empty()) item->flags = "from:" + adlModule_;
+    if (!adlModule_.empty())
+      item->flags = cat("from:", adlModule_);
     item->add(std::move(params));
     Node *ret = item->add(syntax::makeNode(NodeKind::RetAnnot, at));
     if (const Node *l = sema::findLender(*cur); l && l->flags == "region")
-      ret->flags = "regions:" + l->text;
+      ret->flags = cat("regions:", l->text);
     // A result whose type mentions a region, as `result (lease u8 r) oom`
     // does, borrows from it as the function's own result does.
     else if (found.item && found.item->kids.size() > 1 &&
@@ -13603,7 +13719,8 @@ class Gen {
     if (sigs_.count(symbol)) return;
     auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
     item->flags = "lemma";
-    if (!adlModule_.empty()) item->flags += " from:" + adlModule_;
+    if (!adlModule_.empty())
+      item->flags += cat(" from:", adlModule_);
     item->add(std::move(params));
     Node *ret = item->add(syntax::makeNode(NodeKind::RetAnnot, at));
     Node *annot = ret->add(syntax::makeNode(NodeKind::Annot, at));
@@ -13640,8 +13757,8 @@ class Gen {
       if (item->kind == NodeKind::ModuleHeader) header = item.get();
       if (item->kind != NodeKind::Interface) continue;
       if (!interfaces.emplace(item->text, item.get()).second)
-        diags_.error(item->loc,
-                     "the interface '" + item->text + "' is already defined");
+        diags_.error(item->loc, cat("the interface '", item->text,
+                                    "' is already defined"));
       checkInterfaceAttrs(*item);
     }
     // `main` is the program's entry point, and is never in an interface.
@@ -13669,8 +13786,8 @@ class Gen {
           exports_[symbol] = header->text;
     for (const syntax::NodePtr &a : header->kids[0]->kids)
       if (a->text != "trusted" || !a->kids.empty())
-        diags_.error(a->loc, "unknown module attribute '@" + a->text +
-                                 "'; a module header takes only @trusted");
+        diags_.error(a->loc, cat("unknown module attribute '@", a->text,
+                                 "'; a module header takes only @trusted"));
     // The types the module's interfaces list, abstract or not. An exported
     // signature may name only these, so importers can always form it.
     std::set<std::string> shown;
@@ -13686,20 +13803,20 @@ class Gen {
     std::set<std::string> claimed;
     for (const syntax::NodePtr &path : header->kids[1]->kids) {
       if (!claimed.insert(path->text).second) {
-        diags_.error(path->loc, "the module '" + header->text +
-                                    "' claims the interface '" + path->text +
-                                    "' twice");
+        diags_.error(path->loc,
+                     cat("the module '", header->text,
+                         "' claims the interface '", path->text, "' twice"));
         continue;
       }
       auto it = interfaces.find(path->text);
       if (it == interfaces.end()) {
         diags_.error(path->loc,
                      path->text.find('.') != std::string::npos
-                         ? "the interface '" + path->text +
+                         ? cat("the interface '", path->text,
                                "' is in another module; a module can claim "
                                "only interfaces declared in its own file "
-                               "for now"
-                         : "no interface '" + path->text + "' in this file");
+                               "for now")
+                         : cat("no interface '", path->text, "' in this file"));
         continue;
       }
       checkInterface(*header, *it->second, shown);
@@ -13741,9 +13858,9 @@ class Gen {
       if (a->text == "within" && a->kids.size() == 1) continue;
       diags_.error(a->loc, a->text == "abi"
                                ? "@abi takes one argument, c"
-                               : "unknown interface attribute '@" + a->text +
+                               : cat("unknown interface attribute '@", a->text,
                                      "'; an interface takes @abi(c) and "
-                                     "@within(...)");
+                                     "@within(...)"));
     }
   }
 
@@ -13766,53 +13883,57 @@ class Gen {
   // definition for `let t = type ...`.
   void checkInterface(const Node &header, const Node &iface,
                       const std::set<std::string> &shown) {
-    const std::string key = header.text + "." + iface.text;
+    const std::string key = cat(header.text, ".", iface.text);
     std::string outer =
-        std::exchange(requirer_, "the interface '" + iface.text + "'");
+        std::exchange(requirer_, cat("the interface '", iface.text, "'"));
     struct Restore {
       std::string &to, from;
       ~Restore() { to = std::move(from); }
     } restore{requirer_, std::move(outer)};
-    std::string unmet =
-        "the module '" + header.text + "' does not meet '" + iface.text + "': ";
+    std::string unmet = cat("the module '", header.text, "' does not meet '",
+                            iface.text, "': ");
     for (const syntax::NodePtr &item : iface.kids) {
       const Node &r = *item;
       if (r.kind == NodeKind::Hole) {
-        diags_.error(r.loc, "the interface '" + iface.text +
-                                "' is unfinished ('...')");
+        diags_.error(r.loc, cat("the interface '", iface.text,
+                                "' is unfinished ('...')"));
         continue;
       }
       // `let theory T` (ADR 0088): the module declares T, whose members
       // are its items `T.x` once flattened.
       if (r.kind == NodeKind::SigTheory) {
-        std::string prefix = r.text + ".";
+        std::string prefix = cat(r.text, ".");
         auto member = sigs_.lower_bound(prefix);
         if ((member == sigs_.end() ||
              !llvm::StringRef(member->first).starts_with(prefix)) &&
             !typeItemWithPrefix(prefix))
-          diags_.error(r.loc, unmet + "no theory '" + r.text + "'");
+          diags_.error(r.loc, cat(unmet, "no theory '", r.text, "'"));
         continue;
       }
       if (r.kind == NodeKind::SigType) {
         if (std::optional<std::string> name = privateType(*r.kids[0], shown))
-          diags_.error(r.loc, "the type '" + r.text + "' is shown, but its "
-                                  "definition names '" + *name + "', which "
-                                  "no interface of '" + header.text +
-                                  "' lists");
+          diags_.error(r.loc, cat("the type '", r.text,
+                                  "' is shown, but its "
+                                  "definition names '",
+                                  *name,
+                                  "', which "
+                                  "no interface of '",
+                                  header.text, "' lists"));
         const Node *own = typeItem(r.text);
         bool ownRec = own && own->flags.find("rec") != std::string::npos;
         if (!own)
-          diags_.error(r.loc, unmet + "no type '" + r.text + "'");
+          diags_.error(r.loc, cat(unmet, "no type '", r.text, "'"));
         else if (ownRec != (r.flags == "rec"))
-          diags_.error(r.loc, unmet + "the type '" + r.text + "' is " +
-                                  (ownRec ? "" : "not ") +
+          diags_.error(r.loc, cat(unmet, "the type '", r.text, "' is ",
+                                  (ownRec ? "" : "not "),
                                   "recursive, so the interface must show it "
-                                  "with " + (ownRec ? "'let rec'" : "'let'"));
+                                  "with ",
+                                  (ownRec ? "'let rec'" : "'let'")));
         else if (!sameDefinition(*own, *r.kids[0]))
-          diags_.error(r.loc, unmet + "the type '" + r.text +
+          diags_.error(r.loc, cat(unmet, "the type '", r.text,
                                   "' is defined differently; an interface "
                                   "that shows a type with '=' must show its "
-                                  "definition exactly");
+                                  "definition exactly"));
         continue;
       }
       if (r.kind != NodeKind::SigVal) continue;
@@ -13826,7 +13947,7 @@ class Gen {
         if (t.kind != NodeKind::TypeName || t.text != "concept")
           continue;
         if (!concepts_.count(r.text))
-          diags_.error(r.loc, unmet + "no concept '" + r.text + "'");
+          diags_.error(r.loc, cat(unmet, "no concept '", r.text, "'"));
         continue;
       }
       const Node &type = *r.kids[0]->kids[1];
@@ -13835,9 +13956,13 @@ class Gen {
       // no link symbol.
       if (r.flags == "spec") {
         if (std::optional<std::string> name = privateType(type, shown))
-          diags_.error(r.loc, "'" + r.text + "' is exported, but its type "
-                                  "names '" + *name + "', which no "
-                                  "interface of '" + header.text + "' lists");
+          diags_.error(r.loc, cat("'", r.text,
+                                  "' is exported, but its type "
+                                  "names '",
+                                  *name,
+                                  "', which no "
+                                  "interface of '",
+                                  header.text, "' lists"));
         const sema::FuncSig *own = nullptr;
         for (const std::string &symbol : overloads_[r.text])
           if (!own && sigs_.at(symbol).item &&
@@ -13851,11 +13976,11 @@ class Gen {
             found = found || (hasFlag(*f.item, "spec") &&
                               sameSignature(r, *f.item));
         if (!found)
-          diags_.error(r.loc, unmet + "no spec function '" + r.text +
+          diags_.error(r.loc, cat(unmet, "no spec function '", r.text,
                                   "' with exactly this signature; a spec "
                                   "function is exported with its definition, "
                                   "so its interface entry repeats its "
-                                  "parameters and result");
+                                  "parameters and result"));
         // Importers reason with the definition, but the interface's
         // contract is a claim too, so it must follow from the definition's
         // (#591): by the lemma an ordinary function's is proved by. One
@@ -13891,23 +14016,23 @@ class Gen {
           for (const sema::FuncSig &f : h->second)
             if (!found && !f.isGeneric() && sameSignature(r, *f.item)) {
               found = true;
-              exportedGenerics_.insert(f.name + "#proof");
+              exportedGenerics_.insert(cat(f.name, "#proof"));
             }
           if (!found)
-            diags_.error(r.loc, unmet + "no function '" + r.text +
+            diags_.error(r.loc, cat(unmet, "no function '", r.text,
                                     "' with exactly this signature; a "
                                     "function that takes a function is "
                                     "exported with its definition, so its "
                                     "interface entry repeats its parameters "
-                                    "and result");
+                                    "and result"));
           if (std::optional<std::string> name = privateType(type, shown))
-            diags_.error(r.loc, "'" + r.text +
+            diags_.error(r.loc, cat("'", r.text,
                                     "' is exported, but its type "
-                                    "names '" +
-                                    *name +
+                                    "names '",
+                                    *name,
                                     "', which no "
-                                    "interface of '" +
-                                    header.text + "' lists");
+                                    "interface of '",
+                                    header.text, "' lists"));
           continue;
         }
       // A generic function is exported with its definition, which
@@ -13915,9 +14040,13 @@ class Gen {
       // contract exactly.
       if (isGenericSig(type)) {
         if (std::optional<std::string> name = privateType(type, shown))
-          diags_.error(r.loc, "'" + r.text + "' is exported, but its type "
-                                  "names '" + *name + "', which no "
-                                  "interface of '" + header.text + "' lists");
+          diags_.error(r.loc, cat("'", r.text,
+                                  "' is exported, but its type "
+                                  "names '",
+                                  *name,
+                                  "', which no "
+                                  "interface of '",
+                                  header.text, "' lists"));
         bool found = false;
         for (const std::string &symbol : overloads_[r.text])
           if (!found && sigs_.at(symbol).isGeneric() &&
@@ -13931,52 +14060,52 @@ class Gen {
           for (const sema::FuncSig &f : h->second)
             if (f.isGeneric() && sameSignature(r, *f.item)) {
               found = true;
-              exportedGenerics_.insert(f.name + "#proof");
+              exportedGenerics_.insert(cat(f.name, "#proof"));
             }
         if (!found)
-          diags_.error(r.loc, unmet + "no generic function '" + r.text +
+          diags_.error(r.loc, cat(unmet, "no generic function '", r.text,
                                   "' with exactly this signature; a generic "
                                   "function is exported with its definition, "
                                   "so its interface entry repeats its "
-                                  "parameters and result");
+                                  "parameters and result"));
         continue;
       }
       if (type.kind == NodeKind::TypeKind) {
         if (!types_.named(r.text) && !typeItem(r.text))
-          diags_.error(r.loc, unmet + "no type '" + r.text + "'");
+          diags_.error(r.loc, cat(unmet, "no type '", r.text, "'"));
         continue;
       }
       if (auto c = consts_.find(r.text); c != consts_.end()) {
         if (types_.resolve(type) != Type(c->second.type))
-          diags_.error(r.loc, unmet + "'" + r.text + "' has type " +
-                                  typeName(c->second.type));
+          diags_.error(r.loc, cat(unmet, "'", r.text, "' has type ",
+                                  typeName(c->second.type)));
         continue;
       }
       if (auto e = embeds_.find(r.text); e != embeds_.end()) {
         if (!syntax::findSigEmbedAttr(r)) {
           diags_.error(r.loc,
-                       unmet + "'" + r.text +
+                       cat(unmet, "'", r.text,
                            "' is an @embed binding; mark it '@embed' in the "
-                           "interface as 'let " +
-                           r.text + " : [u8] @embed'");
+                           "interface as 'let ",
+                           r.text, " : [u8] @embed'"));
           continue;
         }
         if (types_.resolve(type) != Type(e->second.type))
-          diags_.error(r.loc, unmet + "'" + r.text + "' has type " +
-                                  typeName(e->second.type));
+          diags_.error(r.loc, cat(unmet, "'", r.text, "' has type ",
+                                  typeName(e->second.type)));
         const std::string &mods = r.kids[0]->kids[0]->text;
         if (sema::hasModifier(mods, "mutable"))
-          diags_.error(r.loc, unmet +
-                                  "an @embed binding is always 'fixed'; remove "
-                                  "'mutable'");
+          diags_.error(r.loc,
+                       cat(unmet, "an @embed binding is always 'fixed'; remove "
+                                  "'mutable'"));
         if (!r.kids[2]->kids.empty())
           diags_.error(r.loc,
-                       unmet + "an @embed binding cannot have contracts");
+                       cat(unmet, "an @embed binding cannot have contracts"));
         continue;
       }
       if (syntax::findSigEmbedAttr(r)) {
         diags_.error(r.loc,
-                     unmet + "'" + r.text + "' is not an @embed binding");
+                     cat(unmet, "'", r.text, "' is not an @embed binding"));
         continue;
       }
       // `: borrowed(m) view` is the type the body builds, which an
@@ -14000,21 +14129,25 @@ class Gen {
               return f != sigs_.end() && f->second.viewResult;
             });
         if (!views)
-          diags_.error(r.loc, unmet + "'" + r.text +
+          diags_.error(r.loc, cat(unmet, "'", r.text,
                                   "' is @inline, which exports a function "
                                   "returning a view with its definition; "
                                   "its result is not written "
-                                  "': borrowed(m) view'");
+                                  "': borrowed(m) view'"));
         else if (!r.kids[2]->kids.empty())
-          diags_.error(r.loc, unmet + "'" + r.text +
+          diags_.error(r.loc, cat(unmet, "'", r.text,
                                   "' is @inline, so its importers see its "
-                                  "definition's contract; write none here");
+                                  "definition's contract; write none here"));
         continue;
       }
       if (std::optional<std::string> name = privateType(type, shown))
-        diags_.error(r.loc, "'" + r.text + "' is exported, but its type "
-                                "names '" + *name + "', which no interface "
-                                "of '" + header.text + "' lists");
+        diags_.error(r.loc, cat("'", r.text,
+                                "' is exported, but its type "
+                                "names '",
+                                *name,
+                                "', which no interface "
+                                "of '",
+                                header.text, "' lists"));
       std::string symbol;
       if (std::optional<std::string> why =
               sigValUnmet(r, key, {}, nullptr, &symbol, /*strict=*/true)) {
@@ -14028,10 +14161,10 @@ class Gen {
         if (r.flags != "lemma" || !hasFlag(*sigs_.at(symbol).item, "lemma"))
           diags_.error(
               r.loc,
-              unmet + "'" + r.text + "' is " +
+              cat(unmet, "'", r.text, "' is ",
                   (r.flags == "lemma"
                        ? "listed as a lemma but defined as a function"
-                       : "a lemma, so the interface lists it as 'let lemma'"));
+                       : "a lemma, so the interface lists it as 'let lemma'")));
         continue;
       }
       // `let n : u32 = 4096`: importers get the value from the interface,
@@ -14040,10 +14173,11 @@ class Gen {
         const Node &own = *sigs_.at(symbol).item;
         if (!own.kids[0]->kids.empty() || own.kids.size() < 4 ||
             !sameTree(*own.kids[3], *r.kids[3]))
-          diags_.error(r.loc, unmet + "'" + r.text + "' is defined "
+          diags_.error(r.loc, cat(unmet, "'", r.text,
+                                  "' is defined "
                                   "differently; an interface that shows a "
                                   "value with '=' must show its definition "
-                                  "exactly");
+                                  "exactly"));
       }
       if (sigs_.at(symbol).isGeneric() || !sigs_.at(symbol).typeArgs.empty())
         continue;
@@ -14094,18 +14228,18 @@ class Gen {
         sameContract(*def.kids[2], *req.kids[2]))
       return;
     auto unproved = [&](const std::string &why) {
-      diags_.error(at, "the interface's contract of '" + req.text +
+      diags_.error(at, cat("the interface's contract of '", req.text,
                            "' is not its definition's, and cannot be proved "
-                           "from it over its type parameters, since " +
-                           why +
+                           "from it over its type parameters, since ",
+                           why,
                            "; state the definition's contract in the "
-                           "interface exactly");
+                           "interface exactly"));
     };
     if (!generic.valueParams.empty())
       return unproved("it has a value parameter");
     std::string what =
         overloadSet(req.text).size() > 1 ? generic.name : req.text;
-    std::string symbol = key + "." + what + ".contract";
+    std::string symbol = cat(key, ".", what, ".contract");
     if (sigs_.count(symbol))
       return;
     auto call = syntax::makeNode(NodeKind::Apply, at);
@@ -14156,11 +14290,11 @@ class Gen {
       }
     item->add(std::move(body));
     // Its proof over sorts is `definition of <symbol>`, and says the same.
-    std::string claim = "the interface '" +
-                        llvm::StringRef(key).rsplit('.').second.str() +
-                        "' gives the precondition of '" + req.text + "'";
+    std::string claim =
+        cat("the interface '", llvm::StringRef(key).rsplit('.').second.str(),
+            "' gives the precondition of '", req.text, "'");
     assertClaims_.emplace(symbol, claim);
-    assertClaims_.emplace("definition of " + symbol, claim);
+    assertClaims_.emplace(cat("definition of ", symbol), claim);
     sema::FuncSig sig;
     sig.name = symbol;
     sig.item = item.get();
@@ -14175,10 +14309,12 @@ class Gen {
       std::string why = diags_.errors()[errors].message;
       diags_.truncate(errors);
       notParametric_.resize(notes);
-      return unproved("the check cannot be made: " + why);
+      unproved(cat("the check cannot be made: ", why));
+      return;
     }
     if (notParametric_.size() > notes ||
-        !module_.lookupSymbol<mlir::func::FuncOp>("definition of " + symbol)) {
+        !module_.lookupSymbol<mlir::func::FuncOp>(
+            cat("definition of ", symbol))) {
       std::string why = notParametric_.size() > notes
                             ? notParametric_[notes].why
                             : "it is not parametric";
@@ -14403,15 +14539,20 @@ class Gen {
       promisedFns_.clear();
       return;
     }
-    std::string key = "definition of " + generic.name;
+    std::string key = cat("definition of ", generic.name);
     sema::FuncSig check = generic;
     check.name = key;
     check.typeArgs = bound;
     check.result = Type();
     std::map<std::string, std::optional<std::string>> savedMet = met_;
     size_t pending = pendingInstances_.size();
-    std::set<std::string> before;
-    for (auto &[k, v] : sigs_) before.insert(k);
+    // The signatures that were here before the check, in sigs_'s order, so
+    // telling them apart below is one merge walk rather than a tree of every
+    // name built for every generic checked.
+    std::vector<std::string> before;
+    before.reserve(sigs_.size());
+    for (auto &[k, v] : sigs_)
+      before.push_back(k);
     checking_ = true;
     opaqueStandIn_ = false;
     sized_ = false;
@@ -14444,8 +14585,12 @@ class Gen {
     // Nothing else the check made survives it.
     if (!kept.count(key))
       if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(key)) f.erase();
+    auto was = before.begin();
     for (auto it = sigs_.begin(); it != sigs_.end();) {
-      if (before.count(it->first) || kept.count(it->first)) {
+      while (was != before.end() && *was < it->first)
+        ++was;
+      bool existed = was != before.end() && *was == it->first;
+      if (existed || kept.count(it->first)) {
         ++it;
         continue;
       }
@@ -14473,7 +14618,7 @@ class Gen {
   // `a = b` for values of the stand-in type `t`: a call of `pia.eq<t>`,
   // which the verifier encodes as equality in t's sort (ADR 0043).
   Value standInEq(Location l, Value a, Value b, Type t) {
-    std::string name = "pia.eq<" + typeName(t) + ">";
+    std::string name = cat("pia.eq<", typeName(t), ">");
     if (!module_.lookupSymbol<mlir::func::FuncOp>(name)) {
       OpBuilder::InsertionGuard guard(b_);
       b_.setInsertionPointToEnd(module_.getBody());
@@ -14496,7 +14641,7 @@ class Gen {
   // a byte (elementBytes is 0 only for types `size_of` rejects), a fact of
   // the compiler.
   Value standInSize(Location l, Type t) {
-    std::string name = "pia.size_of<" + typeName(t) + ">";
+    std::string name = cat("pia.size_of<", typeName(t), ">");
     Type usize = types_.usize();
     if (!module_.lookupSymbol<mlir::func::FuncOp>(name)) {
       OpBuilder::InsertionGuard guard(b_);
@@ -14525,9 +14670,7 @@ class Gen {
       if (n.generic == generic.name) return;
     syntax::SourceLoc at = generic.item->loc;
     notParametric_.push_back(
-        {file_.str() + ":" + std::to_string(at.line) + ":" +
-             std::to_string(at.column),
-         generic.name, why});
+        {cat(file_.str(), ":", at.line, ":", at.column), generic.name, why});
   }
 
   // A proof at stand-ins keeps which slots of its stand-in buffers are
@@ -14542,6 +14685,13 @@ class Gen {
     // other stand-ins, a map's values, stay copies.
     llvm::DenseSet<Type> tested;
     llvm::DenseSet<mlir::Operation *> seen;
+    // The module's functions by name, once: lookupSymbol scans the module,
+    // and the walk below meets every call of every spec function reached,
+    // for every generic kept, which made it most of generating a large
+    // module such as BtreeMap.
+    llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> functions;
+    for (auto g : module_.getOps<mlir::func::FuncOp>())
+      functions.try_emplace(g.getSymNameAttr(), g);
     std::function<void(mlir::func::FuncOp)> collect =
         [&](mlir::func::FuncOp g) {
           if (!g || !seen.insert(g).second)
@@ -14556,8 +14706,8 @@ class Gen {
               return;
             }
             if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
-              if (auto callee = module_.lookupSymbol<mlir::func::FuncOp>(
-                      call.getCallee()))
+              if (auto callee =
+                      functions.lookup(call.getCalleeAttr().getAttr()))
                 if (callee->hasAttr("pia.spec"))
                   collect(callee);
           });
@@ -14614,16 +14764,20 @@ class Gen {
     };
     std::string why;
     for (Type t : f.getArgumentTypes())
-      if (!plain(t)) why = "it takes a value of " + typeName(t);
+      if (!plain(t))
+        why = cat("it takes a value of ", typeName(t));
     for (Type t : f.getResultTypes())
-      if (!plain(t)) why = "it returns a value of " + typeName(t);
+      if (!plain(t))
+        why = cat("it returns a value of ", typeName(t));
     if (!why.empty()) return why;
     f.walk([&](mlir::Operation *op) {
       if (!why.empty()) return;
       for (Type t : op->getResultTypes())
-        if (!plain(t)) why = "it makes a value of " + typeName(t);
+        if (!plain(t))
+          why = cat("it makes a value of ", typeName(t));
       for (Type t : op->getOperandTypes())
-        if (!plain(t)) why = "it uses a value of " + typeName(t);
+        if (!plain(t))
+          why = cat("it uses a value of ", typeName(t));
       if (!why.empty()) return;
       bool abstract = llvm::any_of(op->getOperandTypes(), touches) ||
                       llvm::any_of(op->getResultTypes(), touches);
@@ -14637,8 +14791,8 @@ class Gen {
       if (op->getDialect() &&
           op->getDialect()->getNamespace() == "pia_contract")
         return;
-      why = "it applies '" + op->getName().getStringRef().str() +
-            "' to a value of a type parameter";
+      why = cat("it applies '", op->getName().getStringRef().str(),
+                "' to a value of a type parameter");
     });
     return why;
   }
@@ -14674,7 +14828,7 @@ class Gen {
       if (std::string r =
               unboundedRequirement(callee.str(), counter.str(), seen);
           !r.empty())
-        why = "the requirement '" + r + "' has no bound on " + counter.str();
+        why = cat("the requirement '", r, "' has no bound on ", counter.str());
     });
     return why;
   }
@@ -14718,15 +14872,17 @@ class Gen {
         std::vector<const Node *> cs, preds;
         constraintsOf(*pred, cs, &preds);
         if (!preds.empty()) {
-          notParametric(generic, "a 'where' predicate that is not a concept "
-                                 "constrains '" + p->text + "'");
+          notParametric(generic,
+                        cat("a 'where' predicate that is not a concept "
+                            "constrains '",
+                            p->text, "'"));
           return;
         }
       }
     for (const sema::FuncSig &r : promisedSigs_)
       if (!r.result) {
         notParametric(generic,
-                      "the requirement '" + r.name + "' has no result type");
+                      cat("the requirement '", r.name, "' has no result type"));
         return;
       }
     std::vector<std::string> made = {key};
@@ -14809,7 +14965,7 @@ class Gen {
       // body that holds over sorts: the stand-in copy has a made-up size
       // (#1292). The caller is proved at each instance too.
       if (!perInstance_.empty()) {
-        std::string why = "it calls '" + k + "', and " + perInstance_;
+        std::string why = cat("it calls '", k, "', and ", perInstance_);
         for (size_t i = 1; i < made.size(); ++i)
           if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(made[i]))
             g.erase();
@@ -14873,7 +15029,7 @@ class Gen {
       } else if (!llvm::is_contained(decls, r.name)) {
         // Another generic's proof declared it: shared, and kept by it.
       }
-      std::string axiom = r.name + ".contract";
+      std::string axiom = cat(r.name, ".contract");
       // A requirement with only a precondition has no fact to assume: its
       // precondition is a goal at each call.
       bool ensures = false;
@@ -14904,7 +15060,7 @@ class Gen {
           scope[p->text] = ca.second[i++];
       for (const syntax::NodePtr &r : item.kids[3]->kids) {
         if (r->kind != NodeKind::SigLemma) continue;
-        std::string axiom = key + "." + r->text + ".law";
+        std::string axiom = cat(key, ".", r->text, ".law");
         if (sigs_.count(axiom) || module_.lookupSymbol<mlir::func::FuncOp>(axiom))
           continue;
         size_t errors = diags_.count();
@@ -15021,7 +15177,8 @@ class Gen {
   void dropProof(const sema::FuncSig &generic,
                  const std::vector<std::string> &made, size_t errors) {
     std::string why = "it cannot be generated over its type parameters";
-    if (diags_.count() > errors) why += ": " + diags_.errors()[errors].message;
+    if (diags_.count() > errors)
+      why += cat(": ", diags_.errors()[errors].message);
     diags_.truncate(errors);
     for (size_t i = 1; i < made.size(); ++i)
       if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(made[i])) g.erase();
@@ -15265,7 +15422,7 @@ class Gen {
     if (a.kind == NodeKind::RecordLit && a.flags == "tuple") {
       syntax::NodePtr app = syntax::makeNode(NodeKind::TypeApp, a.loc);
       app->add(syntax::makeNode(NodeKind::TypeName, a.loc,
-                                "__pia_tuple" + std::to_string(a.kids.size())));
+                                cat("__pia_tuple", a.kids.size())));
       for (const syntax::NodePtr &f : a.kids) {
         if (f->kind != NodeKind::FieldInit || f->kids.size() != 1)
           return nullptr;
@@ -15397,7 +15554,7 @@ class Gen {
 
   bool entailed(const std::string &cname, const std::vector<Type> &args,
                 int depth) {
-    std::string key = cname + "<" + spellTypes(args) + ">";
+    std::string key = cat(cname, "<", spellTypes(args), ">");
     if (promised_.count(key)) return true;
     auto c = concepts_.find(cname);
     if (c == concepts_.end() || depth > 16) return false;
@@ -15448,7 +15605,7 @@ class Gen {
   // 1 when the generic `a` is more specific than `b`, -1 when `b` is, and
   // 0 when neither is: first by parameter patterns, then by constraints.
   int moreSpecific(const sema::FuncSig &a, const sema::FuncSig &b) {
-    std::string key = a.name + "|" + b.name;
+    std::string key = cat(a.name, "|", b.name);
     if (auto it = specificity_.find(key); it != specificity_.end())
       return it->second;
     std::map<std::string, Type> mapB, mapA;
@@ -15463,7 +15620,7 @@ class Gen {
       result = ab && !ba ? 1 : ba && !ab ? -1 : 0;
     }
     specificity_[key] = result;
-    specificity_[b.name + "|" + a.name] = -result;
+    specificity_[cat(b.name, "|", a.name)] = -result;
     return result;
   }
 
@@ -15487,11 +15644,12 @@ class Gen {
               instanceOf(*gs[j], *gs[i], m2) && entails(*gs[i], *gs[j], m1) &&
               entails(*gs[j], *gs[i], m2)) {
             diags_.error(gs[i]->item->loc,
-                         "'" + name + "' already has a generic overload "
-                         "with these parameter types and constraints that "
-                         "say the same, at line " +
-                             std::to_string(gs[j]->item->loc.line) +
-                             ", so no call could choose between them");
+                         cat("'", name,
+                             "' already has a generic overload "
+                             "with these parameter types and constraints that "
+                             "say the same, at line ",
+                             gs[j]->item->loc.line,
+                             ", so no call could choose between them"));
             break;
           }
         }
@@ -15506,7 +15664,7 @@ class Gen {
   std::set<std::string> requiresOf(const sema::FuncSig &sig) {
     std::map<std::string, std::string> rename;
     for (size_t i = 0; i < sig.params.size(); ++i)
-      rename[sig.params[i].name] = "#" + std::to_string(i);
+      rename[sig.params[i].name] = cat("#", i);
     std::set<std::string> out;
     for (const syntax::NodePtr &c : sig.item->kids[2]->kids) {
       if (c->kind != NodeKind::Requires) continue;
@@ -15562,20 +15720,25 @@ class Gen {
         for (const sema::FuncSig *f : group) {
           std::set<std::string> req = requiresOf(*f);
           for (auto &[other, g] : ranked) {
-            std::string at = " at line " + std::to_string(g->item->loc.line);
+            std::string at = cat(" at line ", g->item->loc.line);
             if (f->result != g->result) {
               diags_.error(f->item->loc,
-                           "'" + name + "' has an overload with these "
-                           "parameter types" + at + " that returns " +
-                           typeName(g->result) + "; overloads told apart by "
-                           "their preconditions return the same type");
+                           cat("'", name,
+                               "' has an overload with these "
+                               "parameter types",
+                               at, " that returns ", typeName(g->result),
+                               "; overloads told apart by "
+                               "their preconditions return the same type"));
               ok = false;
             } else if (req == other) {
               diags_.error(f->item->loc,
-                           "'" + name + "' already has an overload with "
-                           "these parameter types and the same "
-                           "preconditions" + at + ", so no call could "
-                           "choose between them");
+                           cat("'", name,
+                               "' already has an overload with "
+                               "these parameter types and the same "
+                               "preconditions",
+                               at,
+                               ", so no call could "
+                               "choose between them"));
               ok = false;
             } else if (!std::includes(req.begin(), req.end(), other.begin(),
                                       other.end()) &&
@@ -15588,10 +15751,11 @@ class Gen {
                        !(hasFlag(*f->item, "box_direct") &&
                          hasFlag(*g->item, "box_direct"))) {
               diags_.error(f->item->loc,
-                           "the preconditions of this overload of '" + name +
-                           "' and the one" + at + " are not ordered: the "
-                           "'requires' of one must include each 'requires' "
-                           "of the other");
+                           cat("the preconditions of this overload of '", name,
+                               "' and the one", at,
+                               " are not ordered: the "
+                               "'requires' of one must include each 'requires' "
+                               "of the other"));
               ok = false;
             }
             if (!ok) break;
@@ -15616,7 +15780,7 @@ class Gen {
   void promise(const std::string &cname, const std::vector<Type> &args) {
     auto c = concepts_.find(cname);
     if (c == concepts_.end()) return;
-    std::string key = cname + "<" + spellTypes(args) + ">";
+    std::string key = cat(cname, "<", spellTypes(args), ">");
     if (!promised_.insert(key).second) return;
     promisedArgs_[key] = {cname, args};
     const Node &item = *c->second;
@@ -15640,7 +15804,7 @@ class Gen {
       }
       if (r->kind != NodeKind::SigVal) continue;
       sema::FuncSig sig;
-      sig.name = key + "." + r->text;
+      sig.name = cat(key, ".", r->text);
       sig.item = r.get();
       bool ok = true;
       const Node *cur = r->kids[0]->kids[1].get();
@@ -15684,15 +15848,17 @@ class Gen {
   // `Ord t`, as written, for each constraint of the type parameter `t`.
   std::string constraintsText(Type archetype) {
     const Archetype &a = archetypes_.at(archetype);
-    if (a.constraints.empty()) return "'" + a.name + "', which has no constraints";
+    if (a.constraints.empty())
+      return cat("'", a.name, "', which has no constraints");
     std::string out;
     for (size_t i = 0; i < a.constraints.size(); ++i) {
       const Node &c = *a.constraints[i];
       std::string one = c.kids[0]->text;
-      for (size_t k = 1; k < c.kids.size(); ++k) one += " " + c.kids[k]->text;
+      for (size_t k = 1; k < c.kids.size(); ++k)
+        one += cat(" ", c.kids[k]->text);
       out += (i ? " && " : "") + one;
     }
-    return "'" + out + "'";
+    return cat("'", out, "'");
   }
 
   // Why a generic body cannot call `name` with arguments of the type
@@ -15713,11 +15879,13 @@ class Gen {
     std::string what = abstract.empty()
                            ? std::string("the constraints of this generic")
                            : constraintsText(abstract[0]);
-    std::string out = "'" + name + "' is not promised by " + what;
+    std::string out = cat("'", name, "' is not promised by ", what);
     if (!suggestion.empty()) {
       std::string t = abstract.empty() ? "t" : archetypes_.at(abstract[0]).name;
-      out += "; constrain '" + t + "' by a concept that requires it, such "
-             "as '" + suggestion + " " + t + "'";
+      out += cat("; constrain '", t,
+                 "' by a concept that requires it, such "
+                 "as '",
+                 suggestion, " ", t, "'");
     }
     return out;
   }
@@ -15752,7 +15920,7 @@ class Gen {
                                  std::map<std::string, Type> bound,
                                  const Choice &choice = {}) {
     const std::vector<std::string> &params = generic.typeParams;
-    std::string key = generic.name + "<";
+    std::string key = cat(generic.name, "<");
     for (size_t i = 0; i < params.size(); ++i) {
       // A value parameter's argument, int{8..8}, is spelled 8.
       auto single = mlir::dyn_cast_or_null<IntType>(bound[params[i]]);
@@ -15765,8 +15933,8 @@ class Gen {
     }
     // An instance made through adapters is its own instance.
     for (auto &[concept_key, adapter] : choice.adapterFor)
-      key += ", " + concept_key.substr(0, concept_key.find('<')) + " = " +
-             adapter;
+      key += cat(", ", concept_key.substr(0, concept_key.find('<')), " = ",
+                 adapter);
     key += ">";
     auto it = sigs_.find(key);
     if (it == sigs_.end()) {
@@ -15788,9 +15956,11 @@ class Gen {
            !settleViewResult(inst, *generic.item)))
         return nullptr;
       if (!inst.result && !retAnnotOf(generic)) {
-        fail(*generic.item, "a generic function needs its return type for "
-                            "now, as in 'let " + generic.name + " ... : T = "
-                            "...'");
+        fail(*generic.item, cat("a generic function needs its return type for "
+                                "now, as in 'let ",
+                                generic.name,
+                                " ... : T = "
+                                "...'"));
         return nullptr;
       }
       it = sigs_.emplace(key, std::move(inst)).first;
@@ -15832,15 +16002,15 @@ class Gen {
             continue;
           }
           if (!llvm::is_contained(params, name)) {
-            fail(t, "'" + generic.name + "' has no type parameter '" + name +
-                        "'");
+            fail(t, cat("'", generic.name, "' has no type parameter '", name,
+                        "'"));
             return false;
           }
         } else {
           if (next >= params.size()) {
-            fail(t, "'" + generic.name + "' takes " +
-                        plural(params.size(), "type argument") +
-                        ", given more");
+            fail(t,
+                 cat("'", generic.name, "' takes ",
+                     plural(params.size(), "type argument"), ", given more"));
             return false;
           }
           name = params[next++];
@@ -15857,7 +16027,7 @@ class Gen {
         Type ty = types_.resolve(*typeNode);
         if (!ty) return false;
         if (!bound.emplace(name, ty).second) {
-          fail(t, "the type parameter '" + name + "' is given twice");
+          fail(t, cat("the type parameter '", name, "' is given twice"));
           return false;
         }
       }
@@ -15885,8 +16055,8 @@ class Gen {
     if (types_.unify(annot, actual, names, alone))
       for (auto &[name, t] : alone)
         if (bound.count(name) && bound.at(name) != t)
-          return "'" + name + "' is already " + typeName(bound.at(name)) +
-                 ", but this makes it " + typeName(t);
+          return cat("'", name, "' is already ", typeName(bound.at(name)),
+                     ", but this makes it ", typeName(t));
     return "it does not match its parameter's type";
   }
 
@@ -15965,17 +16135,17 @@ class Gen {
   R genRecordOrder(const Node &n, const std::string &op, TV a, TV c) {
     auto rt = mlir::dyn_cast<RecordType>(a.type);
     if (!rt || a.type != c.type)
-      return fail(n, "'" + op + "' compares two values of one type, found " +
-                         typeName(a.type) + " and " + typeName(c.type));
+      return fail(n, cat("'", op, "' compares two values of one type, found ",
+                         typeName(a.type), " and ", typeName(c.type)));
     std::string name = rt.getName().str();
     const sema::FuncSig *sig = recordOpSig(op, rt);
     if (!sig)
-      return fail(n, "'" + op + "' is not defined on " + name +
-                         "; add @derive(ord) to '" + name + "'");
+      return fail(n, cat("'", op, "' is not defined on ", name,
+                         "; add @derive(ord) to '", name, "'"));
     if (sig->params.size() != 2 || sig->params[0].type != a.type ||
         sig->params[1].type != a.type || sig->result != boolType())
-      return fail(n, "'" + recordOpName(op, name) + "' must take two " + name +
-                         " values and return bool");
+      return fail(n, cat("'", recordOpName(op, name), "' must take two ", name,
+                         " values and return bool"));
     return emitCall(n, *sig, {a.value, c.value});
   }
 
@@ -15987,9 +16157,9 @@ class Gen {
     auto rt = mlir::dyn_cast<RecordType>(a.type);
     if (!rt) {
       std::string other = typeName(c.type);
-      return fail(n, "'" + op + "' is not defined with " + typeName(a.type) +
-                         " on the left and " + other + " on the right; a " +
-                         "derived operator takes the " + other + " first");
+      return fail(n, cat("'", op, "' is not defined with ", typeName(a.type),
+                         " on the left and ", other, " on the right; a ",
+                         "derived operator takes the ", other, " first"));
     }
     std::string name = rt.getName().str();
     const sema::FuncSig *sig = recordOpSig(op, rt);
@@ -15998,17 +16168,17 @@ class Gen {
                            : op == "*" || op == "/" || op == "%" ? "scale"
                                                                  : "";
       if (derive.empty())
-        return fail(n, "'" + op + "' is not defined on " + name);
-      return fail(n, "'" + op + "' is not defined on " + name +
-                         "; add @derive(" + derive + ") to '" + name + "'");
+        return fail(n, cat("'", op, "' is not defined on ", name));
+      return fail(n, cat("'", op, "' is not defined on ", name,
+                         "; add @derive(", derive, ") to '", name, "'"));
     }
     if (sig->params.size() != 2 || sig->params[0].type != a.type ||
         sig->params[1].type != c.type)
       return fail(n,
-                  "'" + op + "' on " + name + " takes " +
+                  cat("'", op, "' on ", name, " takes ",
                       (sig->params.size() == 2 ? typeName(sig->params[1].type)
-                                               : std::string("one value")) +
-                      " on the right, found " + typeName(c.type));
+                                               : std::string("one value")),
+                      " on the right, found ", typeName(c.type)));
     return emitCall(n, *sig, {a.value, c.value});
   }
 
@@ -16019,10 +16189,12 @@ class Gen {
       return genRecordOrder(n, op, a, c);
     auto rt = mlir::dyn_cast<RecordType>(a.type);
     if (!rt || a.type != c.type)
-      return fail(n, "'" + op + "' compares two values of one record type, "
-                     "found " + typeName(a.type) + " and " + typeName(c.type));
+      return fail(n, cat("'", op,
+                         "' compares two values of one record type, "
+                         "found ",
+                         typeName(a.type), " and ", typeName(c.type)));
     std::string name = rt.getName().str();
-    auto it = sigs_.find("eq_" + name);
+    auto it = sigs_.find(cat("eq_", name));
     // In a contract, `=` without an `eq_` is equality of the values
     // themselves, which every type has: a generic contract that compares
     // values of a type parameter means the same in each instance as at the
@@ -16039,22 +16211,22 @@ class Gen {
       if (!eq && frame)
         return TV{boolConst(l, true), boolType()};
       if (!eq)
-        return fail(n, "comparing values of type " + name + " with '" + op +
+        return fail(n, cat("comparing values of type ", name, " with '", op,
                            "' in a contract is not supported yet: a field's "
-                           "type has no equality there");
+                           "type has no equality there"));
       if (op == "<>")
         eq = create<mlir::arith::XOrIOp>(l, eq, boolConst(l, true));
       return TV{eq, boolType()};
     }
     if (it == sigs_.end())
-      return fail(n, "comparing records of type " + name + " with '" + op +
-                         "' needs 'eq_" + name + "'; add @derive(eq) to '" +
-                         name + "'");
+      return fail(n, cat("comparing records of type ", name, " with '", op,
+                         "' needs 'eq_", name, "'; add @derive(eq) to '", name,
+                         "'"));
     const sema::FuncSig &sig = it->second;
     if (sig.params.size() != 2 || sig.params[0].type != a.type ||
         sig.params[1].type != a.type || sig.result != boolType())
-      return fail(n, "'eq_" + name + "' must take two " + name +
-                         " values and return bool");
+      return fail(n, cat("'eq_", name, "' must take two ", name,
+                         " values and return bool"));
     (void)lhsNode;
     (void)rhsNode;
     R eq = emitCall(n, sig, {a.value, c.value});
@@ -16070,8 +16242,7 @@ class Gen {
   R genBufferEq(const Node &n, const std::string &op, TV a, TV c) {
     syntax::SourceLoc at = n.loc;
     unsigned k = matchCounter_++;
-    std::string an = "#eqa" + std::to_string(k), cn = "#eqb" + std::to_string(k),
-                kn = "#eqk" + std::to_string(k);
+    std::string an = cat("#eqa", k), cn = cat("#eqb", k), kn = cat("#eqk", k);
     auto name = [&](const std::string &s) {
       return syntax::makeNode(NodeKind::Name, at, s);
     };
@@ -16209,7 +16380,8 @@ class Gen {
     R i = genExpr(index, types_.usize());
     if (!i) return std::nullopt;
     if (!mlir::isa<IntType>(i->type)) {
-      fail(index, "an index must be an integer, found " + typeName(i->type));
+      fail(index,
+           cat("an index must be an integer, found ", typeName(i->type)));
       return std::nullopt;
     }
     return toIndex(loc(index), i->value);
@@ -16313,9 +16485,9 @@ class Gen {
       if (BindingPtr b = lookup(at.text); b && b->refMap) {
         BindingPtr m = lookup(b->refMap->text);
         std::string from = m ? moduleOf(m->type) : "";
-        std::string fn = from.empty() ? "read" : from + ".read";
+        std::string fn = from.empty() ? "read" : cat(from, ".read");
         if (auto by = spotsBy_.find(b->refKey); by != spotsBy_.end())
-          fn = by->second + "read_by";
+          fn = cat(by->second, "read_by");
         if (m && !overloadSet(fn).empty()) {
           syntax::NodePtr pos = syntax::makeNode(NodeKind::Field, at.loc, "at");
           pos->add(syntax::makeNode(NodeKind::Name, at.loc, b->name));
@@ -16327,10 +16499,10 @@ class Gen {
     // A spot has no slot of its own to read: only its container's `read`
     // reads through it.
     if (!isRefType(r.type))
-      return fail(at, "'" + at.text +
+      return fail(at, cat("'", at.text,
                           "' is a spot, and its container has no 'read' to "
-                          "read its value through it; '" +
-                          at.text + ".found' says whether the key was there");
+                          "read its value through it; '",
+                          at.text, ".found' says whether the key was there"));
     return readThrough(loc(at), r);
   }
 
@@ -16387,11 +16559,11 @@ class Gen {
       return std::nullopt;
     std::string from = moduleOf(rt);
     std::string what = wantRef ? "index" : "value";
-    std::string fn = from.empty() ? what : from + "." + what;
+    std::string fn = from.empty() ? what : cat(from, ".", what);
     if (overloadSet(fn).empty())
-      return R(fail(n, typeName(rt) + " cannot be indexed: '" + fn +
+      return R(fail(n, cat(typeName(rt), " cannot be indexed: '", fn,
                            "' is not defined, which the Indexable concept "
-                           "needs (ADR 0103)"));
+                           "needs (ADR 0103)")));
     const Node &call = synthCall(n, fn, {&obj, n.kids[1].get()});
     R c = genExpr(call, Type());
     if (!c)
@@ -16409,12 +16581,12 @@ class Gen {
                 const std::string &ref) {
     BindingPtr m = lookup(mapNode.text);
     if (!m)
-      return fail(mapNode, "unknown name '" + mapNode.text + "'");
+      return fail(mapNode, cat("unknown name '", mapNode.text, "'"));
     std::string from = moduleOf(m->type);
-    std::string fn = from.empty() ? "set" : from + ".set";
+    std::string fn = from.empty() ? "set" : cat(from, ".set");
     if (overloadSet(fn).empty())
-      return fail(n, typeName(m->type) + " lends refs but defines no '" + fn +
-                         "' to write them (ADR 0103)");
+      return fail(n, cat(typeName(m->type), " lends refs but defines no '", fn,
+                         "' to write them (ADR 0103)"));
     syntax::NodePtr at = syntax::makeNode(NodeKind::Field, n.loc, "at");
     at->add(syntax::makeNode(NodeKind::Name, n.loc, ref));
     const Node &atNode = *keep(std::move(at));
@@ -16429,14 +16601,14 @@ class Gen {
   R genSpotWrite(const Node &n, const Binding &e) {
     BindingPtr m = lookup(e.refMap->text);
     if (!m)
-      return fail(*e.refMap, "unknown name '" + e.refMap->text + "'");
+      return fail(*e.refMap, cat("unknown name '", e.refMap->text, "'"));
     std::string from = moduleOf(m->type);
-    std::string fn = from.empty() ? "put_at" : from + ".put_at";
+    std::string fn = from.empty() ? "put_at" : cat(from, ".put_at");
     if (auto by = spotsBy_.find(e.refKey); by != spotsBy_.end())
-      fn = by->second + "put_at_by";
+      fn = cat(by->second, "put_at_by");
     if (overloadSet(fn).empty())
-      return fail(n, typeName(m->type) + " has 'entry' but no '" + fn +
-                         "' to write its spots (ADR 0103)");
+      return fail(n, cat(typeName(m->type), " has 'entry' but no '", fn,
+                         "' to write its spots (ADR 0103)"));
     const Node &call = synthCall(
         n, fn, {e.refMap, e.refKey, n.kids[0].get(), n.kids[1].get()});
     return genExpr(call, Type());
@@ -16453,12 +16625,12 @@ class Gen {
     if (!*r)
       return std::nullopt;
     if (!isRefType((*r)->type))
-      return fail(n, "an element of " +
-                         typeName(lookup(place.kids[0]->text)->type) +
+      return fail(n, cat("an element of ",
+                         typeName(lookup(place.kids[0]->text)->type),
                          " is read-only: writing it would change its hash, "
                          "and so its slot; take it and insert the new one "
-                         "(ADR 0103)");
-    std::string name = "#ref" + std::to_string(refCount_++);
+                         "(ADR 0103)"));
+    std::string name = cat("#ref", refCount_++);
     pushScope();
     BindingPtr b = bind(name, (*r)->value, (*r)->type, false);
     b->lenders = lendersOf(place);
@@ -16479,8 +16651,9 @@ class Gen {
     unconsume(*n.kids[0]);
     Type elem = elementType(buf->type);
     if (!elem)
-      return fail(*n.kids[0], "only arrays and slices can be indexed, found " +
-                                  typeName(buf->type));
+      return fail(*n.kids[0],
+                  cat("only arrays and slices can be indexed, found ",
+                      typeName(buf->type)));
     if (n.kids[1]->kind == NodeKind::Range) {
       // `xs.[a .. b]`: a view of elements [a, b). A missing end is the
       // buffer's own, `xs.[a ..]` is `xs.[a .. len xs]` and `xs.[.. b]` is
@@ -16520,8 +16693,8 @@ class Gen {
         auto inRange = create<contract::AssertOp>(
             il, cmp(il, CmpPredicate::ge, ku->value, lo));
         inRange->setAttr("pia.claim",
-                         b_.getStringAttr("the position is in '" +
-                                          ranged->over->name + "'"));
+                         b_.getStringAttr(cat("the position is in '",
+                                              ranged->over->name, "'")));
       }
       // The position goal above keeps the subtraction exact.
       idx = toIndex(il, exactWrap(create<SubOp>(
@@ -16658,25 +16831,25 @@ class Gen {
                      "only: a spec function, a contract or a lemma");
     auto arr = mlir::dyn_cast_or_null<ArrayType>(expected);
     if (!arr)
-      return fail(n, "'[e for " + n.text +
+      return fail(n, cat("'[e for ", n.text,
                          " < n]' needs its type from the "
                          "context, as in 'let spec f (a : [u8; 4]) : [u8; 4] = "
-                         "[a.[i] + 1 for i < 4]'");
+                         "[a.[i] + 1 for i < 4]'"));
     uint64_t length = arr.getLength();
     R bound = genExpr(*n.kids[1], types_.usize());
     if (!bound)
       return bound;
     auto c = bound->value.getDefiningOp<ConstantOp>();
     if (!c || c.getValue() != length)
-      return fail(*n.kids[1], "the length of '[e for " + n.text +
-                                  " < n]' must be the "
-                                  "array's, " +
-                                  std::to_string(length) +
-                                  ", as a literal or a value parameter");
+      return fail(*n.kids[1],
+                  cat("the length of '[e for ", n.text,
+                      " < n]' must be the "
+                      "array's, ",
+                      length, ", as a literal or a value parameter"));
     if (length > 1024)
-      return fail(n, "'[e for " + n.text +
+      return fail(n, cat("'[e for ", n.text,
                          " < n]' takes at most 1024 "
-                         "elements for now");
+                         "elements for now"));
     auto list = syntax::makeNode(NodeKind::ListLit, n.loc);
     auto index = [&](Node &root, uint64_t i) {
       syntax::preorder(root, [&](Node &e) {
@@ -16763,7 +16936,7 @@ class Gen {
   // that, from the one record whose fields are exactly these.
   R genRecordLit(const Node &n, Type expected) {
     if (n.flags == "tuple") {
-      std::string generic = "__pia_tuple" + std::to_string(n.kids.size());
+      std::string generic = cat("__pia_tuple", n.kids.size());
       auto want = mlir::dyn_cast_or_null<RecordType>(expected);
       const sema::Instance *in = want ? types_.instanceOf(want) : nullptr;
       if (!in || in->generic != generic)
@@ -16771,8 +16944,9 @@ class Gen {
     }
     auto rt = mlir::dyn_cast_or_null<RecordType>(expected);
     if (rt && types_.isVariant(rt))
-      return fail(n, typeName(rt) + " is a variant; build it with one of its "
-                     "constructors");
+      return fail(n,
+                  cat(typeName(rt), " is a variant; build it with one of its "
+                                    "constructors"));
     if (!rt) {
       std::vector<RecordType> matches = recordsWithFields(n);
       if (matches.size() != 1)
@@ -16784,7 +16958,7 @@ class Gen {
     }
     for (const syntax::NodePtr &f : n.kids)
       if (!rt.fieldIndex(f->text))
-        return fail(*f, typeName(rt) + " has no field '" + f->text + "'");
+        return fail(*f, cat(typeName(rt), " has no field '", f->text, "'"));
     if (!mayBuild(rt, n, "built"))
       return std::nullopt;
     llvm::SmallVector<Value> fields;
@@ -16795,12 +16969,12 @@ class Gen {
       for (const syntax::NodePtr &f : n.kids) {
         if (f->text != name.getValue()) continue;
         if (init)
-          return fail(*f, "the field '" + f->text + "' is given twice");
+          return fail(*f, cat("the field '", f->text, "' is given twice"));
         init = f.get();
       }
       if (!init)
-        return fail(n, "the field '" + name.str() + "' of " + typeName(rt) +
-                           " is missing");
+        return fail(n, cat("the field '", name.str(), "' of ", typeName(rt),
+                           " is missing"));
       // A spec field's value is specification (ADR 0058). An array one
       // has storage of its own, which codegen erases.
       if (rt.isSpecField(*rt.fieldIndex(name.getValue())) && !contract_ &&
@@ -16843,10 +17017,10 @@ class Gen {
           return c;
         std::vector<std::string> path;
         if (!placeOf(lv, path) && !lentReads_.count(&lv) && owning(ft))
-          return fail(lv, "the field '" + name.str() + "' of " + typeName(rt) +
+          return fail(lv, cat("the field '", name.str(), "' of ", typeName(rt),
                               " holds a loan, so it is given a named value "
                               "to borrow, such as a local, a parameter or a "
-                              "field of one; bind this value first");
+                              "field of one; bind this value first"));
         unconsume(lv);
         fields.push_back(c->value);
         sources.emplace_back(name.str(), &lv, c->value);
@@ -16933,9 +17107,9 @@ class Gen {
     unconsume(*n.kids[0]);
     auto rt = mlir::dyn_cast<RecordType>(obj->type);
     if (!rt || types_.isVariant(rt))
-      return fail(n, "'." + n.text + "' needs a record, found " +
-                         typeName(obj->type) +
-                         (rt ? "; use 'match' to read a variant" : ""));
+      return fail(n, cat("'.", n.text, "' needs a record, found ",
+                         typeName(obj->type),
+                         (rt ? "; use 'match' to read a variant" : "")));
     std::optional<unsigned> i = rt.fieldIndex(n.text);
     if (!i)
       return fail(n, noField(rt, n.text));
@@ -16943,11 +17117,11 @@ class Gen {
     // A spec field (ADR 0058) is read only by specification, or for a
     // spec write into it.
     if (rt.isSpecField(*i) && !contract_ && !ghost_ && !specPlace_)
-      return fail(n, "'." + n.text + "' is a spec field of " + typeName(rt) +
+      return fail(n, cat("'.", n.text, "' is a spec field of ", typeName(rt),
                          ", which code may write but not read: only "
                          "contracts, loop invariants, asserts, lemma calls "
                          "and spec parameters may read it, so that codegen "
-                         "can erase it (ADR 0058)");
+                         "can erase it (ADR 0058)"));
     if (rt.isSpecField(*i))
       specFieldSeen_ = true;
     Value v = create<FieldOp>(loc(n), ft, obj->value, b_.getStringAttr(n.text));
@@ -16977,21 +17151,22 @@ class Gen {
     if (obj.kind != NodeKind::Name)
       return fail(obj, "only a named array or slice can be written");
     BindingPtr b = lookup(obj.text);
-    if (!b) return fail(obj, "unknown name '" + obj.text + "'");
+    if (!b)
+      return fail(obj, cat("unknown name '", obj.text, "'"));
     Type elem = elementType(b->type);
     if (!elem)
-      return fail(obj, "only arrays and slices can be indexed, found " +
-                           typeName(b->type));
+      return fail(obj, cat("only arrays and slices can be indexed, found ",
+                           typeName(b->type)));
     auto rt = mlir::dyn_cast<RecordType>(elem);
     if (!rt || types_.isVariant(rt))
-      return fail(place, "'." + place.text + "' needs a record, found " +
-                             typeName(elem));
+      return fail(place, cat("'.", place.text, "' needs a record, found ",
+                             typeName(elem)));
     if (!writableBuffer(*b))
-      return fail(obj, "cannot write to '" + obj.text +
-                           "': declare the parameter 'out' or 'inout'");
+      return fail(obj, cat("cannot write to '", obj.text,
+                           "': declare the parameter 'out' or 'inout'"));
     std::optional<unsigned> i = rt.fieldIndex(place.text);
     if (!i)
-      return fail(place, typeName(rt) + " has no field '" + place.text + "'");
+      return fail(place, cat(typeName(rt), " has no field '", place.text, "'"));
     if (!mayBuild(rt, place, "changed"))
       return std::nullopt;
     auto idx = genIndexValue(*index.kids[1]);
@@ -17003,10 +17178,10 @@ class Gen {
     if ((isLinear(rt) || hasDrop(rt)) && !rt.isSpecField(*i) &&
         !rt.isLentField(*i) && (mlir::isa<SliceType>(ft) || ownsSlices(ft)))
       return fail(place,
-                  "'." + place.text + "' holds slices that " + typeName(rt) +
+                  cat("'.", place.text, "' holds slices that ", typeName(rt),
                       " owns, being @linear or having a 'drop', so it is "
                       "not written in place: move the element out, change "
-                      "it, and store it back whole");
+                      "it, and store it back whole"));
     // A spec field's new value is specification (ADR 0058).
     bool specValue = rt.isSpecField(*i) && !contract_ && !ghost_;
     if (specValue)
@@ -17083,21 +17258,21 @@ class Gen {
     if (place.kind == NodeKind::Name && place.flags.empty())
       if (BindingPtr r = lookup(place.text); r && isRefType(r->type)) {
         if (!r->refMap)
-          return fail(place, "'" + r->name +
+          return fail(place, cat("'", r->name,
                                  "' is a ref not bound here "
                                  "from 'm.[k]', so it cannot be written yet; "
-                                 "write 'm.[k] <- v'");
+                                 "write 'm.[k] <- v'"));
         return genRefWrite(n, *r->refMap, *r->refKey, r->name);
       }
     if (place.kind == NodeKind::Name && place.flags.empty())
       if (BindingPtr e = lookup(place.text); e && isSpotType(e->type)) {
         if (!e->refMap)
-          return fail(place, "'" + e->name +
+          return fail(place, cat("'", e->name,
                                  "' is a spot not bound here from "
                                  "'entry m k ?' or 'insert m k v ?', so it "
                                  "cannot be written; "
-                                 "bind it with 'let " +
-                                 e->name + " = entry m k ? in'");
+                                 "bind it with 'let ",
+                                 e->name, " = entry m k ? in'"));
         return genSpotWrite(n, *e);
       }
     if (place.kind == NodeKind::Index &&
@@ -17113,22 +17288,25 @@ class Gen {
       if (obj.kind != NodeKind::Name)
         return fail(obj, "only a field of a named record can be assigned");
       BindingPtr b = lookup(obj.text);
-      if (!b) return fail(obj, "unknown name '" + obj.text + "'");
+      if (!b)
+        return fail(obj, cat("unknown name '", obj.text, "'"));
       if (!usable(b, obj)) return std::nullopt;
       auto rt = mlir::dyn_cast<RecordType>(b->type);
       if (!rt)
-        return fail(place, "'." + place.text + "' needs a record, found " +
-                               typeName(b->type));
+        return fail(place, cat("'.", place.text, "' needs a record, found ",
+                               typeName(b->type)));
       if (!b->isMutable)
-        return fail(obj, "'" + obj.text + "' is not mutable; declare it "
-                         "as 'let " + obj.text + " : mutable T = ...'");
+        return fail(obj, cat("'", obj.text,
+                             "' is not mutable; declare it "
+                             "as 'let ",
+                             obj.text, " : mutable T = ...'"));
       if (!notLent(b, obj, "assigned")) return std::nullopt;
       if (!mayBuild(rt, place, "changed"))
         return std::nullopt;
       std::optional<unsigned> i = rt.fieldIndex(place.text);
       if (i && !rt.isSpecField(*i) &&
           !keepsStorage(place, rt.getFieldTypes()[*i],
-                        "its field '" + place.text + "' cannot be replaced"))
+                        cat("its field '", place.text, "' cannot be replaced")))
         return std::nullopt;
       struct AddLenders {
         Gen &g;
@@ -17137,7 +17315,8 @@ class Gen {
         ~AddLenders() { addLenders(b->lenders, g.lendersBack(b, v)); }
       } addAfter{*this, b, valueNode};
       if (!i)
-        return fail(place, typeName(rt) + " has no field '" + place.text + "'");
+        return fail(place,
+                    cat(typeName(rt), " has no field '", place.text, "'"));
       Type ft = rt.getFieldTypes()[*i];
       // A spec field's new value is specification (ADR 0058).
       bool specValue = rt.isSpecField(*i) && !contract_ && !ghost_;
@@ -17189,23 +17368,26 @@ class Gen {
               f &&
               sameStorage(fieldSource(f->getOperand(0)), fieldSource(b->value)))
             return fail(valueNode,
-                        "the field '" + place.text + "' of " + typeName(rt) +
-                            " would share storage with its field '" +
-                            f.getField().str() +
-                            "': a record's borrowed buffers must be apart");
+                        cat("the field '", place.text, "' of ", typeName(rt),
+                            " would share storage with its field '",
+                            f.getField().str(),
+                            "': a record's borrowed buffers must be apart"));
       }
       b->value = create<RecordOp>(l, rt, fields);
       return unit();
     }
     if (place.kind == NodeKind::Name) {
       BindingPtr b = lookup(place.text);
-      if (!b) return fail(place, "unknown name '" + place.text + "'");
+      if (!b)
+        return fail(place, cat("unknown name '", place.text, "'"));
       if (b->spec && !isSpecScalar(b->type))
         return fail(place, "assigning a whole spec array is not supported "
                            "yet; write its elements");
       if (!b->isMutable)
-        return fail(place, "'" + place.text + "' is not mutable; declare it "
-                           "as 'let " + place.text + " : mutable T = ...'");
+        return fail(place, cat("'", place.text,
+                               "' is not mutable; declare it "
+                               "as 'let ",
+                               place.text, " : mutable T = ...'"));
       // A whole array is copied into the local's own storage.
       if (auto at = mlir::dyn_cast<ArrayType>(b->type); at && b->writable) {
         R v = genExpr(valueNode, at);
@@ -17221,7 +17403,7 @@ class Gen {
       if (auto ft = mlir::dyn_cast<mlir::FunctionType>(b->type);
           ft && b->arrowType) {
         R v = referenceValue(valueNode, arrowOf(*b->arrowType), ft,
-                             "'" + place.text + "'");
+                             cat("'", place.text, "'"));
         if (!v)
           return std::nullopt;
         b->value = v->value;
@@ -17264,8 +17446,8 @@ class Gen {
         if (!buf) return buf;
         Type elem = elementType(buf->type);
         if (!elem)
-          return fail(obj, "only arrays and slices can be indexed, found " +
-                               typeName(buf->type));
+          return fail(obj, cat("only arrays and slices can be indexed, found ",
+                               typeName(buf->type)));
         // The record the field chain starts from: an `out` or `inout`
         // parameter, or a writable borrow, lets its buffers be written.
         const Node *root = &obj;
@@ -17311,29 +17493,30 @@ class Gen {
       BindingPtr b = lookup(obj.text);
       if (!b) {
         if (consts_.count(obj.text) || embeds_.count(obj.text))
-          return fail(obj, "cannot write to '" + obj.text +
-                               "': it is fixed read-only data");
-        return fail(obj, "unknown name '" + obj.text + "'");
+          return fail(obj, cat("cannot write to '", obj.text,
+                               "': it is fixed read-only data"));
+        return fail(obj, cat("unknown name '", obj.text, "'"));
       }
       Type elem = elementType(b->type);
       if (!elem)
-        return fail(obj, "only arrays and slices can be indexed, found " +
-                             typeName(b->type));
+        return fail(obj, cat("only arrays and slices can be indexed, found ",
+                             typeName(b->type)));
       if (!writableBuffer(*b))
-        return fail(obj, "cannot write to '" + obj.text + "': " +
-                             (b->isParam ? "declare the parameter 'out' or 'inout'"
-                                         : "declare the local 'mutable'"));
+        return fail(obj,
+                    cat("cannot write to '", obj.text, "': ",
+                        (b->isParam ? "declare the parameter 'out' or 'inout'"
+                                    : "declare the local 'mutable'")));
       // A lambda that captures the buffer reads it until its last use.
       if (!contract_ && !ghost_)
         for (const auto &scope : scopes_)
           for (const auto &[name, x] : scope)
             if (x->closure && llvm::is_contained(x->lenders, b))
               if (const Node *use = usedAfter(x, obj))
-                return fail(obj, "'" + b->name + "' is lent to '" + x->name +
-                                     "', so it cannot be assigned here; " +
-                                     stillUsed(x, obj, use) +
+                return fail(obj, cat("'", b->name, "' is lent to '", x->name,
+                                     "', so it cannot be assigned here; ",
+                                     stillUsed(x, obj, use),
                                      ", and a borrow lasts until its last "
-                                     "use");
+                                     "use"));
       // A write to spec state is specification: its index and value may
       // read spec state, and codegen erases it (ADR 0058). A spec write
       // is per-thread state, so it is no spread's ownership goal.
@@ -17411,7 +17594,7 @@ class Gen {
                                const std::vector<std::string> &path) {
     std::string out = root;
     for (const std::string &f : path)
-      out += "." + (isElement(f) ? f.substr(1) : f);
+      out += cat(".", (isElement(f) ? f.substr(1) : f));
     return out;
   }
   static bool isPrefix(const std::vector<std::string> &a,
@@ -17469,15 +17652,14 @@ class Gen {
     std::string whole = spellPath(b->name, path);
     bool inside = m->first->name.size() > whole.size();
     fail(n,
-         "'" + m->first->name + "' " +
-             (m->second.maybe ? "may have been" : "was") + " " +
-             m->second.what + " at " + std::to_string(m->second.at.line) + ":" +
-             std::to_string(m->second.at.column) + ", so " +
-             (inside ? "'" + whole +
+         cat("'", m->first->name, "' ",
+             (m->second.maybe ? "may have been" : "was"), " ", m->second.what,
+             " at ", m->second.at.line, ":", m->second.at.column, ", so ",
+             (inside ? cat("'", whole,
                            "' can no longer be used whole; its "
-                           "other parts can still be read"
-                     : "it can no longer be used here") +
-             (m->second.maybe ? " (it is moved on some paths to here)" : ""));
+                           "other parts can still be read")
+                     : "it can no longer be used here"),
+             (m->second.maybe ? " (it is moved on some paths to here)" : "")));
     return false;
   }
 
@@ -17572,13 +17754,11 @@ class Gen {
     if (contract_ || ghost_) return true;
     auto m = moved_.find(b);
     if (m == moved_.end()) return true;
-    fail(n, "'" + n.text + "' " + (m->second.maybe ? "may have been" : "was") +
-                " " + m->second.what + " at " +
-                std::to_string(m->second.at.line) + ":" +
-                std::to_string(m->second.at.column) +
-                ", so it can no longer be used here" +
-                (m->second.maybe ? " (it is moved on some paths to here)"
-                                 : ""));
+    fail(n,
+         cat("'", n.text, "' ", (m->second.maybe ? "may have been" : "was"),
+             " ", m->second.what, " at ", m->second.at.line, ":",
+             m->second.at.column, ", so it can no longer be used here",
+             (m->second.maybe ? " (it is moved on some paths to here)" : "")));
     return false;
   }
 
@@ -17590,13 +17770,13 @@ class Gen {
     // A loan a record field holds is not the record's to give (ADR 0105).
     if (lentReads_.count(&arg) && owning(t)) {
       lentMoves_.erase(&arg);
-      fail(arg, "'" + spelled(arg) +
+      fail(arg, cat("'", spelled(arg),
                     "' holds a loan of a value its record does not own, so "
-                    "it cannot be moved to '" +
-                    p.name + "' of '" + sig.name +
+                    "it cannot be moved to '",
+                    p.name, "' of '", sig.name,
                     "' (ADR 0105); pass it to a 'borrowed' parameter, or "
                     "move the lender itself once the record's last use is "
-                    "past");
+                    "past"));
       return false;
     }
     if (arg.kind != NodeKind::Name || !arg.flags.empty()) return true;
@@ -17604,27 +17784,30 @@ class Gen {
     if (!b) return true;
     if (!b->refMode.empty()) {
       fail(arg,
-           "'" + arg.text + "' is bound '" + b->refMode +
+           cat("'", arg.text, "' is bound '", b->refMode,
                "', a ref to "
-               "an element its lender still owns, so it cannot be moved to '" +
-               p.name + "' of '" + sig.name +
+               "an element its lender still owns, so it cannot be moved to '",
+               p.name, "' of '", sig.name,
                "'; bind the element by value "
-               "or 'moved' to own it");
+               "or 'moved' to own it"));
       return false;
     }
     if (b->isParam && !sema::hasModifier(b->modifiers, "moved")) {
-      fail(arg, "'" + arg.text + "' is borrowed by this function, so it "
-                "cannot be moved to '" + p.name + "' of '" + sig.name +
-                "'; take it as 'moved', as in '(" + arg.text + " : moved " +
-                typeName(t) + ")'");
+      fail(arg,
+           cat("'", arg.text,
+               "' is borrowed by this function, so it "
+               "cannot be moved to '",
+               p.name, "' of '", sig.name, "'; take it as 'moved', as in '(",
+               arg.text, " : moved ", typeName(t), ")'"));
       return false;
     }
     // A local bound outside a loop and moved inside it is checked when the
     // body ends (checkLoopMoves), not here: `t <- bump t` assigns it again
     // on every path before the next iteration, and the assignment clears
     // the move. One still moved, or maybe moved, at the end is rejected.
-    moved_[b] = Move{
-        arg.loc, "moved to '" + sig.name + "'", false, &arg, false, loopDepth_};
+    moved_[b] =
+        Move{arg.loc,   cat("moved to '", sig.name, "'"), false, &arg, false,
+             loopDepth_};
     return true;
   }
 
@@ -17700,8 +17883,8 @@ class Gen {
     if (type.kind != NodeKind::TypeName || !sig.typeArgs.count(type.text))
       return true;
     return boxFull(arg, v.value, v.type, /*assume=*/false,
-                   "the box passed as '" + type.text + "' to '" + sig.source() +
-                       "' is full");
+                   cat("the box passed as '", type.text, "' to '", sig.source(),
+                       "' is full"));
   }
 
   bool emptyBox(const Node &arg, Type t, const sema::FuncSig &sig,
@@ -17718,31 +17901,31 @@ class Gen {
         !sema::hasModifier(p.modifiers, "inout"))
       return true;
     if (arg.kind != NodeKind::Name || !arg.flags.empty()) {
-      fail(arg, "'" + name +
+      fail(arg, cat("'", name,
                     "' leaves the box it takes from empty, so "
-                    "pass a local box by name");
+                    "pass a local box by name"));
       return false;
     }
     BindingPtr b = lookup(arg.text);
     if (!b)
       return true;
     if (b->isParam && !sema::hasModifier(b->modifiers, "moved")) {
-      fail(arg, "'" + name + "' leaves '" + arg.text +
+      fail(arg, cat("'", name, "' leaves '", arg.text,
                     "' empty, and this "
                     "function's caller would still see it full; take it as "
-                    "'moved', or copy it into a local first");
+                    "'moved', or copy it into a local first"));
       return false;
     }
     if (b->loopDepth < loopDepth_) {
       fail(arg,
-           "'" + name + "' empties '" + arg.text +
+           cat("'", name, "' empties '", arg.text,
                "' inside a loop, "
                "so the next iteration would use it empty; refill it in the "
-               "loop, or bind it inside the loop");
+               "loop, or bind it inside the loop"));
       return false;
     }
-    moved_[b] = Move{arg.loc,   "emptied by '" + name + "'", false, &arg, true,
-                     loopDepth_};
+    moved_[b] = Move{
+        arg.loc, cat("emptied by '", name, "'"), false, &arg, true, loopDepth_};
     lastEmptied_ = {b, &arg};
     return true;
   }
@@ -17811,7 +17994,7 @@ class Gen {
                                  "that may build the type, as strings: "
                                  "@sealed(\"Pia.Mem.Slab\")");
         if (rest.empty() && !moduleName_.empty())
-          sealed_[moduleName_ + "." + item->text] = s;
+          sealed_[cat(moduleName_, ".", item->text)] = s;
         sealed_[item->text] = std::move(s);
       }
     }
@@ -17834,13 +18017,13 @@ class Gen {
     std::string who = s.module;
     for (size_t i = 0; i < s.builders.size(); ++i)
       who += (i + 1 == s.builders.size() ? " and " : ", ") + s.builders[i];
-    fail(at, name + " is sealed: only " + who +
+    fail(at, cat(name, " is sealed: only ", who,
                  " can make one or replace "
-                 "its fields, so it cannot be " +
-                 what.str() +
+                 "its fields, so it cannot be ",
+                 what.str(),
                  " here; use the "
-                 "functions " +
-                 s.module + " exports");
+                 "functions ",
+                 s.module, " exports"));
     return false;
   }
 
@@ -17981,9 +18164,9 @@ class Gen {
     if (sig.result && !isUnit(sig.result) && !mlir::isa<IntType>(sig.result) &&
         !isBool(sig.result) && !mlir::isa<mlir::FloatType>(sig.result) &&
         !typeLowering(sig.result)) {
-      fail(attr, "a lowered function returns unit, an integer, a float, a "
-                 "bool or a value of a type with @lower; '" +
-                     name + "' returns " + typeName(sig.result));
+      fail(attr, cat("a lowered function returns unit, an integer, a float, a "
+                     "bool or a value of a type with @lower; '",
+                     name, "' returns ", typeName(sig.result)));
       return false;
     }
     bool definesResult = false;
@@ -18009,9 +18192,9 @@ class Gen {
       // codegen returns.
       if (splice == "result") {
         if (!sig.result || isUnit(sig.result)) {
-          fail(attr, "@lower splices '$result', the value of a function "
-                     "that returns one; '" +
-                         name + "' returns unit");
+          fail(attr, cat("@lower splices '$result', the value of a function "
+                         "that returns one; '",
+                         name, "' returns unit"));
           return false;
         }
         definesResult = true;
@@ -18023,24 +18206,24 @@ class Gen {
       if (p == sig.params.end()) {
         std::string names;
         for (const sema::Param &q : sig.params)
-          names += (names.empty() ? "'" : ", '") + q.name + "'";
-        fail(attr, "@lower splices '$" + splice + "', but '" + name +
-                       "' has no parameter '" + splice + "'" +
+          names += cat((names.empty() ? "'" : ", '"), q.name, "'");
+        fail(attr, cat("@lower splices '$", splice, "', but '", name,
+                       "' has no parameter '", splice, "'",
                        (names.empty() ? std::string(" (it has none)")
-                                      : "; its parameters are " + names));
+                                      : cat("; its parameters are ", names))));
         return false;
       }
       if (p->spec) {
-        fail(attr, "@lower splices '$" + splice +
+        fail(attr, cat("@lower splices '$", splice,
                        "', a spec parameter, which "
-                       "code does not have (ADR 0058)");
+                       "code does not have (ADR 0058)"));
         return false;
       }
       if (!spliceable(p->type)) {
-        fail(attr, "@lower splices '$" + splice + "', of type " +
-                       typeName(p->type) +
-                       "; a splice is an integer, a bool, a float, a "
-                       "buffer of them, or a value of a type with @lower");
+        fail(attr,
+             cat("@lower splices '$", splice, "', of type ", typeName(p->type),
+                 "; a splice is an integer, a bool, a float, a "
+                 "buffer of them, or a value of a type with @lower"));
         return false;
       }
       i = end - 1;
@@ -18055,41 +18238,41 @@ class Gen {
       const sema::TypeResolver::TypeLowering *tl = typeLowering(p.type);
       if (!tl) {
         fail(attr,
-             "'" + p.name + "' is '" +
-                 (sema::hasModifier(p.modifiers, "out") ? "out" : "inout") +
-                 "', so '" + name +
+             cat("'", p.name, "' is '",
+                 (sema::hasModifier(p.modifiers, "out") ? "out" : "inout"),
+                 "', so '", name,
                  "' returns its new value, which a lowering cannot "
                  "give; an 'out' or 'inout' parameter of a lowered "
                  "function is a buffer, or a value of a type with "
-                 "@lower whose elements are a slice");
+                 "@lower whose elements are a slice"));
         return false;
       }
       auto rt = mlir::cast<RecordType>(p.type);
       if (tl->vector) {
         fail(attr,
-             "'" + p.name + "' is '" +
-                 (sema::hasModifier(p.modifiers, "out") ? "out" : "inout") +
-                 "', but " + typeName(p.type) +
+             cat("'", p.name, "' is '",
+                 (sema::hasModifier(p.modifiers, "out") ? "out" : "inout"),
+                 "', but ", typeName(p.type),
                  " lowers to a vector, which is a value: return it, "
-                 "as in '$result = ...' (ADR 0087)");
+                 "as in '$result = ...' (ADR 0087)"));
         return false;
       }
       if (!mlir::isa<SliceType>(rt.getFieldTypes()[tl->fieldIndex])) {
         fail(attr,
-             "'" + p.name + "' is '" +
-                 (sema::hasModifier(p.modifiers, "out") ? "out" : "inout") +
-                 "', but the elements of " + typeName(p.type) +
+             cat("'", p.name, "' is '",
+                 (sema::hasModifier(p.modifiers, "out") ? "out" : "inout"),
+                 "', but the elements of ", typeName(p.type),
                  " are an array, which is part of the value and is "
                  "copied back; give it a slice field, as in "
                  "'data : borrowed(r) mutable [t]', for the lowering "
-                 "to write through");
+                 "to write through"));
         return false;
       }
     }
     if (!through.empty() && sig.result && !isUnit(sig.result)) {
-      fail(attr, "a lowered function with an 'out' or 'inout' value of a "
-                 "lowered type returns unit, for now; '" +
-                     name + "' returns " + typeName(sig.result));
+      fail(attr, cat("a lowered function with an 'out' or 'inout' value of a "
+                     "lowered type returns unit, for now; '",
+                     name, "' returns ", typeName(sig.result)));
       return false;
     }
     // A value of a lowered type is returned in its destination, a `moved
@@ -18106,43 +18289,43 @@ class Gen {
             !sema::hasModifier(p.modifiers, "mutable"))
           continue;
         if (dest) {
-          fail(attr, "'" + name + "' has two 'moved mutable' parameters of " +
-                         typeName(sig.result) +
+          fail(attr, cat("'", name, "' has two 'moved mutable' parameters of ",
+                         typeName(sig.result),
                          ", so its lowering has no one destination for its "
-                         "result");
+                         "result"));
           return false;
         }
         dest = i;
       }
       if (!dest) {
-        fail(attr, "'" + name + "' returns " + typeName(sig.result) +
+        fail(attr, cat("'", name, "' returns ", typeName(sig.result),
                        ", which a lowering writes into its destination, a "
-                       "'moved mutable' parameter of that type; '" +
-                       name + "' has none (ADR 0074, section 4)");
+                       "'moved mutable' parameter of that type; '",
+                       name, "' has none (ADR 0074, section 4)"));
         return false;
       }
       auto rt = mlir::cast<RecordType>(sig.result);
       if (!mlir::isa<SliceType>(rt.getFieldTypes()[rl->fieldIndex])) {
-        fail(attr, "the elements of " + typeName(sig.result) +
+        fail(attr, cat("the elements of ", typeName(sig.result),
                        " are an array, which is part of the value and is "
                        "copied; give it a slice field, as in 'data : "
                        "borrowed(r) mutable [t]', for the lowering to write "
-                       "its destination in place");
+                       "its destination in place"));
         return false;
       }
       if (rl->tensor && !definesResult) {
-        fail(attr, "'" + name + "' returns a tensor, " + typeName(sig.result) +
+        fail(attr, cat("'", name, "' returns a tensor, ", typeName(sig.result),
                        ", so its lowering gives it as '$result', which "
-                       "codegen writes into '" +
-                       sig.params[*dest].name + "' (ADR 0074, section 4)");
+                       "codegen writes into '",
+                       sig.params[*dest].name, "' (ADR 0074, section 4)"));
         return false;
       }
       if (!rl->tensor && definesResult) {
-        fail(attr, "'" + name + "' returns a memref, " + typeName(sig.result) +
+        fail(attr, cat("'", name, "' returns a memref, ", typeName(sig.result),
                        ", which its lowering writes "
-                       "through '$" +
-                       sig.params[*dest].name +
-                       "' rather than giving it as '$result'");
+                       "through '$",
+                       sig.params[*dest].name,
+                       "' rather than giving it as '$result'"));
         return false;
       }
     }
@@ -18150,9 +18333,8 @@ class Gen {
     // As text: the printed IR leaves locations out, so a location attribute
     // would print as an alias nothing defines.
     fn->setAttr("pia.lower_at",
-                b_.getStringAttr(file_.str() + ":" +
-                                 std::to_string(attr.loc.line) + ":" +
-                                 std::to_string(attr.loc.column)));
+                b_.getStringAttr(cat(file_.str(), ":", attr.loc.line, ":",
+                                     attr.loc.column)));
     if (!trusted_ && !importedDefinition)
       fn->setAttr("pia.lower_proved", b_.getUnitAttr());
     // The function's `@fp` licence covers the float ops of its lowering as
@@ -18192,7 +18374,7 @@ class Gen {
     Type elems = p.type;
     bool scalar = mlir::isa<IntType>(p.type);
     if (const sema::TypeResolver::TypeLowering *tl = typeLowering(p.type)) {
-      path += "." + tl->field;
+      path += cat(".", tl->field);
       elems = mlir::cast<RecordType>(p.type).getFieldTypes()[tl->fieldIndex];
     }
     if (auto a = mlir::dyn_cast<ArrayType>(elems))
@@ -18221,10 +18403,8 @@ class Gen {
         b_.getNamedAttr("shape", b_.getDenseI64ArrayAttr(tl.extents)),
         b_.getNamedAttr("type", b_.getStringAttr(rt.getName())),
         b_.getNamedAttr("text", b_.getStringAttr(tl.text)),
-        b_.getNamedAttr("at",
-                        b_.getStringAttr(file_.str() + ":" +
-                                         std::to_string(tl.at.line) + ":" +
-                                         std::to_string(tl.at.column)))};
+        b_.getNamedAttr("at", b_.getStringAttr(cat(file_.str(), ":", tl.at.line,
+                                                   ":", tl.at.column)))};
     if (!tl.element.empty())
       view.push_back(b_.getNamedAttr("element", b_.getStringAttr(tl.element)));
     if (tl.vector)
@@ -18259,10 +18439,9 @@ class Gen {
     auto a = create<contract::AssertOp>(
         l, cmp(l, CmpPredicate::eq, n, counterConst(l, count)));
     a->setAttr("pia.claim",
-               b_.getStringAttr("'" + p.name + "." + tl.field + "' holds " +
-                                std::to_string(count) +
-                                " elements, as the @lower of " +
-                                typeName(p.type) + " views it"));
+               b_.getStringAttr(cat("'", p.name, ".", tl.field, "' holds ",
+                                    count, " elements, as the @lower of ",
+                                    typeName(p.type), " views it")));
     return true;
   }
 
@@ -18335,9 +18514,9 @@ class Gen {
   // (ADR 0051, section 6).
   bool checkVariadic(const sema::FuncSig &sig) {
     if (*variadic_ > sig.params.size()) {
-      fail(*variadicNode_, "@variadic(" + std::to_string(*variadic_) +
+      fail(*variadicNode_, cat("@variadic(", *variadic_,
                                ") names more parameters than the "
-                               "declaration has");
+                               "declaration has"));
       return false;
     }
     for (size_t i = *variadic_; i < sig.params.size(); ++i) {
@@ -18348,23 +18527,23 @@ class Gen {
       if (p.type.isF64())
         continue;
       if (p.type.isF32()) {
-        diags_.error(p.loc, "'" + p.name +
+        diags_.error(p.loc, cat("'", p.name,
                                 "' is a variadic argument of a C "
                                 "function, which C promotes to double, so it "
-                                "must be an f64, not an f32");
+                                "must be an f64, not an f32"));
         return false;
       }
       auto it = mlir::dyn_cast<IntType>(p.type);
       if (it && it.getStorageWidth() >= 32)
         continue;
       diags_.error(p.loc,
-                   "'" + p.name +
+                   cat("'", p.name,
                        "' is a variadic argument of a C "
                        "function, which C promotes to int, so it must be "
                        "an integer of 32 bits or more, or a buffer: give "
                        "it the type the function reads, such as i32 or "
-                       "u32, instead of " +
-                       typeName(p.type));
+                       "u32, instead of ",
+                       typeName(p.type)));
       return false;
     }
     return true;
@@ -18382,10 +18561,10 @@ class Gen {
       return genForeignSlice(body, symbol, sig, entry);
     for (const sema::Param &p : sig.params)
       if (!foreignType(p.type)) {
-        diags_.error(p.loc, "a foreign function takes integers, floats, "
-                            "bools and buffers of integers or floats for "
-                            "now, but '" +
-                                p.name + "' has type " + typeName(p.type));
+        diags_.error(p.loc, cat("a foreign function takes integers, floats, "
+                                "bools and buffers of integers or floats for "
+                                "now, but '",
+                                p.name, "' has type ", typeName(p.type)));
         return std::nullopt;
       }
     if (!sig.result || !(isUnit(sig.result) || mlir::isa<IntType>(sig.result) ||
@@ -18484,9 +18663,9 @@ class Gen {
       if (sig.params[i].name == name)
         at = i;
     if (!at || !mlir::isa<IntType>(sig.params[*at].type))
-      return fail(*length_, "@length names the integer parameter that "
-                            "counts the elements, but '" +
-                                name + "' is not one");
+      return fail(*length_, cat("@length names the integer parameter that "
+                                "counts the elements, but '",
+                                name, "' is not one"));
     // A record parameter is what the result is borrowed from, such as the
     // address space pages are mapped into: it is Pia's, and C does not
     // see it.
@@ -18496,10 +18675,10 @@ class Gen {
       if (mlir::isa<RecordType>(p.type))
         continue;
       if (!foreignType(p.type)) {
-        diags_.error(p.loc, "a foreign function takes integers, floats, "
-                            "bools and buffers of integers or floats for "
-                            "now, but '" +
-                                p.name + "' has type " + typeName(p.type));
+        diags_.error(p.loc, cat("a foreign function takes integers, floats, "
+                                "bools and buffers of integers or floats for "
+                                "now, but '",
+                                p.name, "' has type ", typeName(p.type)));
         return std::nullopt;
       }
       args.push_back(a);
@@ -18946,19 +19125,19 @@ class Gen {
       if (!dottedName(n).empty() && !n.text.empty() &&
           std::isupper(static_cast<unsigned char>(dottedName(n)[0])))
         return n.text;
-      return termText(*n.kids[0], true) + "." + n.text;
+      return cat(termText(*n.kids[0], true), ".", n.text);
     case NodeKind::Binary: {
-      std::string out = termText(*n.kids[0], true) + " " + n.text + " " +
-                        termText(*n.kids[1], true);
-      return nested ? "(" + out + ")" : out;
+      std::string out = cat(termText(*n.kids[0], true), " ", n.text, " ",
+                            termText(*n.kids[1], true));
+      return nested ? cat("(", out, ")") : out;
     }
     case NodeKind::Index:
-      return termText(*n.kids[0], true) + ".[" + termText(*n.kids[1]) + "]";
+      return cat(termText(*n.kids[0], true), ".[", termText(*n.kids[1]), "]");
     case NodeKind::Apply: {
       std::string out;
       for (size_t i = 0; i < n.kids.size(); ++i)
         out += (i ? " " : "") + termText(*n.kids[i], i > 0);
-      return nested ? "(" + out + ")" : out;
+      return nested ? cat("(", out, ")") : out;
     }
     default:
       return "...";
@@ -18970,7 +19149,7 @@ class Gen {
       return n.text;
     if (n.kind == NodeKind::Field && n.kids.size() == 1) {
       std::string base = dottedName(*n.kids[0]);
-      return base.empty() ? base : base + "." + n.text;
+      return base.empty() ? base : cat(base, ".", n.text);
     }
     return "";
   }
@@ -19030,10 +19209,10 @@ class Gen {
     if (checking_ && (standIns_.contains(t) || mentionsStandIn(t)))
       return TV{standInSize(loc(n), t), Type(types_.usize())};
     if (bytes == 0)
-      return fail(a, "'size_of " + a.text +
+      return fail(a, cat("'size_of ", a.text,
                          "' is known only for integer, "
                          "float and bool types, and at each instance of a type "
-                         "parameter");
+                         "parameter"));
     auto lit = syntax::makeNode(NodeKind::IntLit, n.loc, std::to_string(bytes));
     return genExpr(*keep(std::move(lit)),
                    expected ? expected : Type(types_.usize()));
@@ -19091,14 +19270,14 @@ class Gen {
       from = 1;
     if ((abstractTo && (abstractFrom || from != 1)) ||
         (abstractFrom && size != 1)) {
-      perInstance_ = "a 'cast' of " + typeName(b->type) + " to " +
-                     typeName(sl) + " is made at each instance";
+      perInstance_ = cat("a 'cast' of ", typeName(b->type), " to ",
+                         typeName(sl), " is made at each instance");
       abstractTo = abstractFrom = false;
     }
     if (from == 0)
-      return fail(arg, "'cast' views a slice of integers, floats or bools, "
-                       "such as '[u8]', found " +
-                           typeName(b->type));
+      return fail(arg, cat("'cast' views a slice of integers, floats or bools, "
+                           "such as '[u8]', found ",
+                           typeName(b->type)));
     // A buffer of records of slices and integers is made from bytes and
     // given back as bytes (ADR 0116, step 1): its size is not a power of
     // two, so it is cast to and from '[u8]' only.
@@ -19115,11 +19294,11 @@ class Gen {
                      "bytes, '[u8]', as in 'let w : [lease u64] = cast b'");
     if (fill && !contract_ && !ghost_ && !writable(arg))
       return fail(arg,
-                  "a cast to " + typeName(sl) +
+                  cat("a cast to ", typeName(sl),
                       " fills the view with "
                       "the type's default, since not every bit pattern is "
                       "a value, so the slice must be writable, as an 'out' "
-                      "or 'inout' parameter or an allocator's bytes are");
+                      "or 'inout' parameter or an allocator's bytes are"));
     Location l = loc(n);
     Type usize = types_.usize();
     auto mode = OverflowModeAttr::get(&ctx_, overflow_);
@@ -19138,10 +19317,10 @@ class Gen {
               l,
               cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, s, mode),
                   counterConst(l, 0)));
-          whole->setAttr("pia.claim",
-                         b_.getStringAttr("the slice is a whole number of '" +
-                                          what + "' (size_of " + what +
-                                          " bytes each)"));
+          whole->setAttr(
+              "pia.claim",
+              b_.getStringAttr(cat("the slice is a whole number of '", what,
+                                   "' (size_of ", what, " bytes each)")));
         }
         count = create<DivOp>(l, usize, have, s, mode);
       } else {
@@ -19162,10 +19341,9 @@ class Gen {
         auto whole = create<contract::AssertOp>(
             l, cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, k, mode),
                    counterConst(l, 0)));
-        whole->setAttr("pia.claim",
-                       b_.getStringAttr("the slice is a whole number of '" +
-                                        what + "' (" + std::to_string(size) +
-                                        " bytes each)"));
+        whole->setAttr("pia.claim", b_.getStringAttr(cat(
+                                        "the slice is a whole number of '",
+                                        what, "' (", size, " bytes each)")));
       }
       count = create<DivOp>(l, usize, have, k, mode);
     } else {
@@ -19217,10 +19395,10 @@ class Gen {
                        [](const BindingPtr &x) { return x && x->region; })) {
         if (own->loopDepth < loopDepth_)
           return fail(arg,
-                      "'" + arg.text +
+                      cat("'", arg.text,
                           "' is moved into the view inside "
                           "a loop, so the next iteration would use it after "
-                          "the move; bind it inside the loop");
+                          "the move; bind it inside the loop"));
         moved_[own] = Move{arg.loc,   "moved into a 'cast'", false, &arg, false,
                            loopDepth_};
         lent_[&n] = own->lenders;
@@ -19257,8 +19435,8 @@ class Gen {
     if (meetsDrop(overloadSet("drop"), t))
       return "drop";
     std::string from = moduleOf(t);
-    if (!from.empty() && meetsDrop(overloadSet(from + ".drop"), t))
-      return from + ".drop";
+    if (!from.empty() && meetsDrop(overloadSet(cat(from, ".drop")), t))
+      return cat(from, ".drop");
     return "";
   }
 
@@ -19364,9 +19542,9 @@ class Gen {
                               "without a suffix, as in 'with_arena 256 ...'");
     uint64_t size = lit->value.getZExtValue();
     if (size > kMaxRegion)
-      return fail(*n.kids[1], "an arena lives on the stack, so it can hold "
-                              "at most " + std::to_string(kMaxRegion) +
-                              " bytes for now");
+      return fail(*n.kids[1], cat("an arena lives on the stack, so it can hold "
+                                  "at most ",
+                                  kMaxRegion, " bytes for now"));
     lentTypes_.insert(sl.getAsOpaquePointer());
     auto t = ArrayType::get(&ctx_, size, sl.getElementType());
     return TV{create<RegionOp>(loc(n), t), t};
@@ -19422,9 +19600,10 @@ class Gen {
     // dropped through its descriptor, which does nothing when it is empty.
     if (m != moved_.end() && !(m->second.maybe && m->second.emptied)) {
       if (!m->second.maybe) return unit();
-      return fail(n, "'" + arg.text + "' is consumed on only some paths to "
-                     "here, so whether to drop it at the end of its scope "
-                     "is unknown; consume it on every path, or on none");
+      return fail(n, cat("'", arg.text,
+                         "' is consumed on only some paths to "
+                         "here, so whether to drop it at the end of its scope "
+                         "is unknown; consume it on every path, or on none"));
     }
     auto call = syntax::clone(n);
     call->flags.clear();
@@ -19458,18 +19637,19 @@ class Gen {
       if (!part->second.maybe &&
           (part->first == b || part->first->name.size() <= field.size()))
         return unit();
-      return fail(n, "'" + field + "' has a 'drop', but " +
-                         (part->second.maybe
-                              ? "'" + part->first->name +
-                                    "' is moved on only some paths to here, "
-                                    "so whether to drop it at the end of '" +
-                                    b->name +
-                                    "''s scope is unknown; move it "
-                                    "on every path, or on none"
-                              : "'" + part->first->name +
-                                    "' was moved out of it, so it cannot be "
-                                    "dropped whole; move '" +
-                                    field + "' out too, or put the part back"));
+      return fail(n,
+                  cat("'", field, "' has a 'drop', but ",
+                      (part->second.maybe
+                           ? cat("'", part->first->name,
+                                 "' is moved on only some paths to here, "
+                                 "so whether to drop it at the end of '",
+                                 b->name,
+                                 "''s scope is unknown; move it "
+                                 "on every path, or on none")
+                           : cat("'", part->first->name,
+                                 "' was moved out of it, so it cannot be "
+                                 "dropped whole; move '",
+                                 field, "' out too, or put the part back"))));
     }
     auto call = syntax::clone(n);
     call->flags.clear();
@@ -19489,7 +19669,8 @@ class Gen {
     llvm::SmallVector<llvm::StringRef> words;
     mods.split(words, ' ', -1, false);
     for (llvm::StringRef w : words)
-      if (w != "borrowed") out += " " + w.str();
+      if (w != "borrowed")
+        out += cat(" ", w.str());
     return out;
   }
 
@@ -19624,7 +19805,7 @@ class Gen {
       // the lender borrows is the lender's to keep alive (ADR 0105).
       if (rt.isLentField(i++))
         continue;
-      if (regionInfo_.lentFields.count(base + "." + f.str())) {
+      if (regionInfo_.lentFields.count(cat(base, ".", f.str()))) {
         lentTypes_.insert(ft.getAsOpaquePointer());
         any = true;
       }
@@ -20108,9 +20289,10 @@ class Gen {
   // Why `x`'s loan is still alive at `at`.
   std::string stillUsed(const BindingPtr &x, const Node &at, const Node *use) {
     if (use == &at)
-      return "'" + x->name + "' was bound outside this loop, so its borrow "
-             "lasts through the loop";
-    return "'" + x->name + "' is used later, at " + where(*use);
+      return cat("'", x->name,
+                 "' was bound outside this loop, so its borrow "
+                 "lasts through the loop");
+    return cat("'", x->name, "' is used later, at ", where(*use));
   }
 
   // `b` is about to change: not while something that borrows from it is
@@ -20306,9 +20488,9 @@ class Gen {
           x->selfLent)
         continue;
       if (x->isParam && !writableValue(*x)) {
-        fail(at, "'" + b->name + "' is lent from '" + x->name + "', which " +
-                     "this function borrows read-only, so it cannot be " +
-                     "written through; take '" + x->name + "' 'inout'");
+        fail(at, cat("'", b->name, "' is lent from '", x->name, "', which ",
+                     "this function borrows read-only, so it cannot be ",
+                     "written through; take '", x->name, "' 'inout'"));
         return false;
       }
       work.insert(work.end(), x->lenders.begin(), x->lenders.end());
@@ -20350,9 +20532,9 @@ class Gen {
     BindingPtr r = rootOf(place);
     if (!r || !r->keeps)
       return true;
-    fail(place, "'" + r->name + "' is '@keeps', so " + how + ": that may " +
-                    "move a buffer its caller's loans view; write the " +
-                    "buffer's elements instead (ADR 0103)");
+    fail(place, cat("'", r->name, "' is '@keeps', so ", how, ": that may ",
+                    "move a buffer its caller's loans view; write the ",
+                    "buffer's elements instead (ADR 0103)"));
     return false;
   }
 
@@ -20374,13 +20556,13 @@ class Gen {
         const Node *use = usedAfter(x, at);
         if (!use)
           continue;
-        fail(at, "'" + b->name + "' is lent to '" + x->name + "'" +
-                     (writes ? "," : ", which may write it,") +
-                     " so it cannot also lend the result of '" + callee + "'" +
-                     (writes ? ", which may be written," : "") +
-                     " here, since the two may overlap; " +
-                     stillUsed(x, at, use) +
-                     ", and a borrow lasts until its last use");
+        fail(at,
+             cat("'", b->name, "' is lent to '", x->name, "'",
+                 (writes ? "," : ", which may write it,"),
+                 " so it cannot also lend the result of '", callee, "'",
+                 (writes ? ", which may be written," : ""),
+                 " here, since the two may overlap; ", stillUsed(x, at, use),
+                 ", and a borrow lasts until its last use"));
         return false;
       }
     return true;
@@ -20391,17 +20573,19 @@ class Gen {
       return true;
     for (const auto &[w, src] : walking_)
       if (w == b) {
-        fail(at, "'" + b->name + "' is lent to the walk at " + where(*src) +
-                     ", so it cannot be " + how +
+        fail(at, cat("'", b->name, "' is lent to the walk at ", where(*src),
+                     ", so it cannot be ", how,
                      " inside it; a walk "
-                     "lends its container until the loop ends");
+                     "lends its container until the loop ends"));
         return false;
       }
     auto [x, use] = borrowerOf(b, at);
     if (!x) return true;
-    fail(at, "'" + b->name + "' is lent to '" + x->name + "', so it cannot "
-             "be " + how + " here; " + stillUsed(x, at, use) +
-             ", and a borrow lasts until its last use");
+    fail(at, cat("'", b->name, "' is lent to '", x->name,
+                 "', so it cannot "
+                 "be ",
+                 how, " here; ", stillUsed(x, at, use),
+                 ", and a borrow lasts until its last use"));
     return false;
   }
 
@@ -20413,15 +20597,16 @@ class Gen {
     Lenders out = lendersOf(body);
     if (b->arena) {
       if (llvm::is_contained(out, b)) {
-        fail(*n.kids[4], "this value is in the arena '" + b->name + "', or "
-                         "borrowed from it, so it cannot leave the "
-                         "'with_arena', which frees the arena here");
+        fail(*n.kids[4], cat("this value is in the arena '", b->name,
+                             "', or "
+                             "borrowed from it, so it cannot leave the "
+                             "'with_arena', which frees the arena here"));
         return false;
       }
       if (auto m = moved_.find(b); m != moved_.end()) {
         fail(m->second.node ? *m->second.node : n,
-             "the arena '" + b->name + "' cannot be " + m->second.what +
-                 ", since its memory is freed when its 'with_arena' ends");
+             cat("the arena '", b->name, "' cannot be ", m->second.what,
+                 ", since its memory is freed when its 'with_arena' ends"));
         return false;
       }
       lent_[&n] = std::move(out);
@@ -20448,9 +20633,9 @@ class Gen {
       addLenders(out, b->lenders);
     }
     if (llvm::find(out, b) != out.end()) {
-      fail(*n.kids[4], "this value is borrowed from '" + b->name +
-                           "', so it cannot outlive '" + b->name +
-                           "', whose scope ends here");
+      fail(*n.kids[4], cat("this value is borrowed from '", b->name,
+                           "', so it cannot outlive '", b->name,
+                           "', whose scope ends here"));
       return false;
     }
     for (const BindingPtr &l : b->lenders) {
@@ -20459,9 +20644,11 @@ class Gen {
       const Node &at = m->second.node ? *m->second.node : n;
       const Node *use = m->second.node ? usedAfter(b, at) : &at;
       if (!use) continue;  // moved after `b`'s last use
-      fail(at, "'" + l->name + "' is lent to '" + b->name + "', so it cannot "
-               "be " + m->second.what + " here; " + stillUsed(b, at, use) +
-               ", and a borrow lasts until its last use");
+      fail(at, cat("'", l->name, "' is lent to '", b->name,
+                   "', so it cannot "
+                   "be ",
+                   m->second.what, " here; ", stillUsed(b, at, use),
+                   ", and a borrow lasts until its last use"));
       return false;
     }
     lent_[&n] = std::move(out);
@@ -20518,7 +20705,7 @@ class Gen {
       return;
     if (!owning(ft) || isRefType(ft))
       return;
-    lentMoves_[&n] = {n.loc, "'" + spelled(n) + "'"};
+    lentMoves_[&n] = {n.loc, cat("'", spelled(n), "'")};
   }
 
   // A field chain as written, `v.src.inner`, for a message.
@@ -20526,7 +20713,7 @@ class Gen {
     if (n.kind == NodeKind::Name)
       return n.text;
     if (n.kind == NodeKind::Field && !n.kids.empty())
-      return spelled(*n.kids[0]) + "." + n.text;
+      return cat(spelled(*n.kids[0]), ".", n.text);
     return "the value";
   }
 
@@ -20577,12 +20764,12 @@ class Gen {
     std::string field = loanIn(n);
     if (field.empty())
       return true;
-    fail(n, "'" + field +
+    fail(n, cat("'", field,
                 "' holds a read-only loan of a value its record "
-                "does not own, so " +
-                how +
+                "does not own, so ",
+                how,
                 " (ADR 0105); write the lender "
-                "itself once the record's last use is past");
+                "itself once the record's last use is past"));
     return false;
   }
 
@@ -20626,11 +20813,11 @@ class Gen {
       if (m == moved_.end())
         return true;
       diags_.error(m->second.at,
-                   "'" + b->name + "' is bound '" + b->refMode +
+                   cat("'", b->name, "' is bound '", b->refMode,
                        "', a ref to an element its lender still owns, so it "
-                       "cannot be " +
-                       m->second.what +
-                       "; bind the element by value or 'moved' to own it");
+                       "cannot be ",
+                       m->second.what,
+                       "; bind the element by value or 'moved' to own it"));
       return false;
     }
     // A payload a match binds out of a value this function only borrows
@@ -20641,11 +20828,11 @@ class Gen {
       if (m == moved_.end())
         return true;
       diags_.error(m->second.at,
-                   "'" + b->name +
+                   cat("'", b->name,
                        "' is part of a value this function only "
-                       "borrows, so it cannot be " +
-                       m->second.what +
-                       "; take the value as 'moved' to own its parts");
+                       "borrows, so it cannot be ",
+                       m->second.what,
+                       "; take the value as 'moved' to own its parts"));
       return false;
     }
     if (!isLinear(b->type))
@@ -20654,13 +20841,13 @@ class Gen {
     if (m != moved_.end() && !m->second.maybe) return true;
     if (m == moved_.end() && partsConsumed(b, b->type, {}))
       return true;
-    diags_.error(at, "'" + b->name + "' has the @linear type " +
-                         typeName(b->type) + ", so it must be consumed on "
-                         "every path out of its scope, by passing it as "
-                         "'moved' or returning it" +
-                         (m != moved_.end()
-                              ? "; it is consumed on only some paths"
-                              : "; nothing consumes it"));
+    diags_.error(at,
+                 cat("'", b->name, "' has the @linear type ", typeName(b->type),
+                     ", so it must be consumed on "
+                     "every path out of its scope, by passing it as "
+                     "'moved' or returning it",
+                     (m != moved_.end() ? "; it is consumed on only some paths"
+                                        : "; nothing consumes it")));
     return false;
   }
 
@@ -20669,10 +20856,11 @@ class Gen {
     for (auto &[b, m] : moved_)
       if (b->loopDepth < loopDepth_ &&
           (m.depth == ~0u || m.depth >= loopDepth_)) {
-        diags_.error(m.at, "'" + b->name + "' is moved inside a loop, so the "
-                           "next iteration would use it after the move; "
-                           "bind it inside the loop, or move it after the "
-                           "loop");
+        diags_.error(m.at, cat("'", b->name,
+                               "' is moved inside a loop, so the "
+                               "next iteration would use it after the move; "
+                               "bind it inside the loop, or move it after the "
+                               "loop"));
         return false;
       }
     return true;
@@ -20717,8 +20905,8 @@ class Gen {
     R c = genExpr(*n.kids[0], boolType());
     if (!c) return c;
     if (!isBool(c->type))
-      return fail(*n.kids[0], "an 'if' condition must be a bool, found " +
-                                  typeName(c->type));
+      return fail(*n.kids[0], cat("an 'if' condition must be a bool, found ",
+                                  typeName(c->type)));
     const Node &thenNode = *n.kids[1];
     const Node *elseNode = n.kids.size() > 2 &&
                                    n.kids[2]->kind != NodeKind::None
@@ -20760,16 +20948,17 @@ class Gen {
     Type rt;
     if (!elseNode) {
       if (!isUnit(tv.type))
-        return fail(thenNode, "an 'if' without 'else' must have type unit, "
-                              "found " + typeName(tv.type));
+        return fail(thenNode, cat("an 'if' without 'else' must have type unit, "
+                                  "found ",
+                                  typeName(tv.type)));
       rt = unitType();
     } else if (tv.type == ev.type) {
       rt = tv.type;
     } else if (mlir::isa<IntType>(tv.type) && mlir::isa<IntType>(ev.type)) {
       rt = join(mlir::cast<IntType>(tv.type), mlir::cast<IntType>(ev.type));
     } else {
-      return fail(n, "the branches of 'if' have different types: " +
-                         typeName(tv.type) + " and " + typeName(ev.type));
+      return fail(n, cat("the branches of 'if' have different types: ",
+                         typeName(tv.type), " and ", typeName(ev.type)));
     }
 
     auto finish = [&](Block *block, TV v, const Node &at,
@@ -20821,9 +21010,9 @@ class Gen {
     auto at = mlir::dyn_cast<IntType>(ops->first.type);
     auto ct = mlir::dyn_cast<IntType>(ops->second.type);
     if (!at || !ct) {
-      fail(range, "a range needs integer bounds, found " +
-                      typeName(ops->first.type) + " and " +
-                      typeName(ops->second.type));
+      fail(range,
+           cat("a range needs integer bounds, found ",
+               typeName(ops->first.type), " and ", typeName(ops->second.type)));
       return std::nullopt;
     }
     IntType j = join(at, ct);
@@ -21065,7 +21254,7 @@ class Gen {
         };
         syntax::NodePtr bodyExpr = syntax::clone(*f.kids.back());
         if (ret) {
-          std::string r = x + "r";
+          std::string r = cat(x, "r");
           bodyExpr = bindAs(r, *ret, std::move(bodyExpr),
                             syntax::makeNode(NodeKind::Name, at, r));
         }
@@ -21146,7 +21335,7 @@ class Gen {
   // hi c` the element type. Empty when there is none.
   std::vector<Type> walkTypes(RecordType rt, const char *what, size_t arity) {
     std::string from = moduleOf(rt);
-    std::string f = from.empty() ? what : from + "." + what;
+    std::string f = from.empty() ? what : cat(from, ".", what);
     for (sema::FuncSig *s : overloadSet(f)) {
       if (!s->isGeneric()) {
         if (s->params.size() != arity || s->params[0].type != rt || !s->result)
@@ -21203,7 +21392,7 @@ class Gen {
     if (!rt || isRefType(rt) || types_.isVariant(rt))
       return RecordType();
     std::string from = moduleOf(rt);
-    if (overloadSet(from.empty() ? "begin" : from + ".begin").empty())
+    if (overloadSet(from.empty() ? "begin" : cat(from, ".begin")).empty())
       return RecordType();
     return rt;
   }
@@ -21277,9 +21466,9 @@ class Gen {
                        "import Pia.Range.Views (ADR 0105, section 5)");
       std::vector<Type> begin = walkTypes(c, "begin", 3);
       if (begin.empty() || begin[1] != begin[2])
-        return fail(n, typeName(c) + " cannot be viewed by key range: its "
-                                     "module defines no 'begin m lo hi' "
-                                     "with both bounds of one type");
+        return fail(n, cat(typeName(c), " cannot be viewed by key range: its "
+                                        "module defines no 'begin m lo hi' "
+                                        "with both bounds of one type"));
       Type vt = types_.instantiate("Pia.Range.range_view", {c, begin[1]}, at);
       if (!vt)
         return std::nullopt;
@@ -21309,10 +21498,10 @@ class Gen {
       return inner;
     Type elem = viewElement(inner->type);
     if (!elem)
-      return fail(*next, "cannot tell the type of the entries of " +
-                             typeName(inner->type));
+      return fail(*next, cat("cannot tell the type of the entries of ",
+                             typeName(inner->type)));
     std::string generic =
-        std::string("Pia.Range.") + stageName(st->kind) + "_view";
+        cat(std::string("Pia.Range."), stageName(st->kind), "_view");
     if (!types_.generic(generic))
       return fail(n, "a pipeline used as a value is a Pia.Range view: "
                      "import Pia.Range.Views (ADR 0105, section 5)");
@@ -21322,9 +21511,10 @@ class Gen {
       if (!other)
         return other;
       if (viewKind(other->type) < 0)
-        return fail(*st->fn, "'zip' pairs a view with another view, such as "
-                             "'b.[lo .. hi]', and this is " +
-                                 typeName(other->type));
+        return fail(*st->fn,
+                    cat("'zip' pairs a view with another view, such as "
+                        "'b.[lo .. hi]', and this is ",
+                        typeName(other->type)));
       Type vt = types_.instantiate(generic, {inner->type, other->type}, at);
       if (!vt)
         return std::nullopt;
@@ -21377,18 +21567,18 @@ class Gen {
             k->kids[1]->kind == NodeKind::None)
           k->kids[1] = annotOf(
               *syntax::makeNode(NodeKind::TypeName, at,
-                                typeAlias(elem, "view@" + placeOf(*fn))),
+                                typeAlias(elem, cat("view@", placeOf(*fn)))),
               at);
       fn = keep(std::move(lam));
     } else if (!local) {
-      std::string x = "#viewx" + std::to_string(walkCount_++);
+      std::string x = cat("#viewx", walkCount_++);
       syntax::NodePtr lam = syntax::makeNode(NodeKind::Lambda, at);
       syntax::NodePtr param = syntax::makeNode(NodeKind::LParam, at);
       param->add(syntax::makeNode(NodeKind::PVar, at, x));
-      param->add(
-          annotOf(*syntax::makeNode(NodeKind::TypeName, at,
-                                    typeAlias(elem, "view@" + placeOf(*fn))),
-                  at));
+      param->add(annotOf(
+          *syntax::makeNode(NodeKind::TypeName, at,
+                            typeAlias(elem, cat("view@", placeOf(*fn)))),
+          at));
       lam->add(std::move(param));
       syntax::NodePtr call = syntax::makeNode(NodeKind::Apply, at);
       call->add(syntax::clone(*fn));
@@ -21401,16 +21591,17 @@ class Gen {
       return f;
     const sema::FuncSig *ap = applyFor(f->type, 1);
     if (!ap)
-      return fail(*st->fn, "a stage of a view is a function of one entry, "
-                           "and this is " +
-                               typeName(f->type));
+      return fail(*st->fn, cat("a stage of a view is a function of one entry, "
+                               "and this is ",
+                               typeName(f->type)));
     if (ap->params[1].type != elem)
-      return fail(*st->fn, "this stage takes " + typeName(ap->params[1].type) +
-                               ", but the view gives " + typeName(elem));
+      return fail(*st->fn,
+                  cat("this stage takes ", typeName(ap->params[1].type),
+                      ", but the view gives ", typeName(elem)));
     if (st->kind != StageKind::Map && !isBool(ap->result))
-      return fail(*st->fn, std::string("a ") + stageName(st->kind) +
-                               "'s function gives a bool, not " +
-                               typeName(ap->result));
+      return fail(*st->fn,
+                  cat(std::string("a "), stageName(st->kind),
+                      "'s function gives a bool, not ", typeName(ap->result)));
     Type vt = types_.instantiate(generic, {inner->type, f->type}, at);
     if (!vt)
       return std::nullopt;
@@ -21432,7 +21623,7 @@ class Gen {
   };
   Expanded expandView(const Node &v, Type t, syntax::SourceLoc at) {
     Expanded e;
-    std::string base = "#view" + std::to_string(walkCount_++);
+    std::string base = cat("#view", walkCount_++);
     syntax::NodePtr path = syntax::clone(v);
     auto field = [&](const syntax::NodePtr &of, const char *name) {
       syntax::NodePtr f = syntax::makeNode(NodeKind::Field, at, name);
@@ -21444,7 +21635,7 @@ class Gen {
       StageKind k = stageOfView(kind);
       std::string f;
       if (const char *arg = viewArgField(k)) {
-        f = base + "f" + std::to_string(layers.size());
+        f = cat(base, "f", layers.size());
         e.lets.emplace_back(f, field(path, arg));
       }
       layers.emplace_back(k, f);
@@ -21454,10 +21645,10 @@ class Gen {
     for (const char *part : {"src", "lo", "hi"})
       e.lets.emplace_back(base + part, field(path, part));
     syntax::NodePtr range = syntax::makeNode(NodeKind::Range, at);
-    range->add(syntax::makeNode(NodeKind::Name, at, base + "lo"));
-    range->add(syntax::makeNode(NodeKind::Name, at, base + "hi"));
+    range->add(syntax::makeNode(NodeKind::Name, at, cat(base, "lo")));
+    range->add(syntax::makeNode(NodeKind::Name, at, cat(base, "hi")));
     e.source = syntax::makeNode(NodeKind::Index, at);
-    e.source->add(syntax::makeNode(NodeKind::Name, at, base + "src"));
+    e.source->add(syntax::makeNode(NodeKind::Name, at, cat(base, "src")));
     e.source->add(std::move(range));
     for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
       e.source = stageNode(
@@ -21563,7 +21754,7 @@ class Gen {
   bindViewCall(const Node &call, const std::vector<Stage> &stages,
                llvm::function_ref<syntax::NodePtr(syntax::NodePtr)> replace,
                syntax::SourceLoc at) {
-    std::string x = "#viewc" + std::to_string(walkCount_++);
+    std::string x = cat("#viewc", walkCount_++);
     std::vector<std::pair<std::string, syntax::NodePtr>> lets;
     lets.emplace_back(x, syntax::clone(call));
     syntax::NodePtr source = syntax::makeNode(NodeKind::Name, at, x);
@@ -21611,8 +21802,8 @@ class Gen {
   R consumeByWalk(const Node &n, const Node &pipeline, int what, const Node *q,
                   Type expected) {
     syntax::SourceLoc at = n.loc;
-    std::string r = "#consume" + std::to_string(walkCount_++);
-    std::string x = r + "x";
+    std::string r = cat("#consume", walkCount_++);
+    std::string x = cat(r, "x");
     auto name = [&](const std::string &t) {
       return syntax::makeNode(NodeKind::Name, at, t);
     };
@@ -21686,7 +21877,7 @@ class Gen {
       // p z && ... | _ -> true`. A closure held by a view is not called in
       // a contract.
       syntax::NodePtr holds;
-      std::string z = r + "z";
+      std::string z = cat(r, "z");
       const Node *v = &pipeline;
       for (;;) {
         const Node *next = nullptr;
@@ -21743,7 +21934,7 @@ class Gen {
     syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, at);
     annot->add(syntax::makeNode(NodeKind::Modifiers, at, "mutable"));
     annot->add(syntax::makeNode(NodeKind::TypeName, at,
-                                typeAlias(type, "consume@" + placeOf(n))));
+                                typeAlias(type, cat("consume@", placeOf(n)))));
     annot->add(syntax::makeNode(NodeKind::None, at));
     syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, r);
     madeLets_.insert(let.get());
@@ -21764,8 +21955,8 @@ class Gen {
       return fail(n, "the result of 'fold' must have a known type, as in "
                      "'let t : total = v |> fold'");
     syntax::SourceLoc at = n.loc;
-    std::string r = "#fold" + std::to_string(walkCount_++);
-    std::string x = r + "x";
+    std::string r = cat("#fold", walkCount_++);
+    std::string x = cat(r, "x");
     auto name = [&](const std::string &t) {
       return syntax::makeNode(NodeKind::Name, at, t);
     };
@@ -21788,7 +21979,7 @@ class Gen {
     syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, at);
     annot->add(syntax::makeNode(NodeKind::Modifiers, at, "mutable"));
     annot->add(syntax::makeNode(NodeKind::TypeName, at,
-                                typeAlias(expected, "fold@" + placeOf(n))));
+                                typeAlias(expected, cat("fold@", placeOf(n)))));
     annot->add(syntax::makeNode(NodeKind::None, at));
     syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, r);
     madeLets_.insert(let.get());
@@ -21805,7 +21996,7 @@ class Gen {
   // body that only names the entry.
   Type entryType(const Node &pipeline) {
     syntax::SourceLoc at = pipeline.loc;
-    std::string x = "#entry" + std::to_string(walkCount_++);
+    std::string x = cat("#entry", walkCount_++);
     syntax::NodePtr loop = syntax::makeNode(NodeKind::For, at);
     loop->add(syntax::makeNode(NodeKind::PVar, at, x));
     loop->add(syntax::clone(pipeline));
@@ -21912,7 +22103,7 @@ class Gen {
           return R(fail(n, "'first' gives a Pia.Core.Option.option: import "
                            "Pia.Core.Option.Optional"));
         syntax::SourceLoc at = n.loc;
-        std::string z = "#zipf" + std::to_string(walkCount_++);
+        std::string z = cat("#zipf", walkCount_++);
         auto name = [&](const std::string &text) {
           return syntax::makeNode(NodeKind::Name, at, text);
         };
@@ -21985,10 +22176,10 @@ class Gen {
           syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
           // A box that owns a block, a view spilled to the heap, is not
           // copied: its own consumers take it moved.
-          std::string own = "erased_" + rt.getName().drop_front(4).str() +
-                            (isCount   ? "_count"
-                             : isEvery ? "_every"
-                                       : "_any");
+          std::string own = cat("erased_", rt.getName().drop_front(4).str(),
+                                (isCount   ? "_count"
+                                 : isEvery ? "_every"
+                                           : "_any"));
           c->add(syntax::makeNode(NodeKind::Name, n.loc,
                                   hasDrop(rt) ? own.c_str()
                                   : isCount   ? "Pia.Range.count_view"
@@ -22045,7 +22236,7 @@ class Gen {
     std::string fname = isCount    ? (stages.empty() ? "count" : "count_where")
                         : isExtend ? "extend_where"
                                    : what.str();
-    std::string callee = from.empty() ? fname : from + "." + fname;
+    std::string callee = from.empty() ? fname : cat(from, ".", fname);
     // count_where, every and any take a function, so they are found
     // among the higher-order functions.
     if (overloadSet(callee).empty() && findHof(callee) == hofs_.end())
@@ -22074,7 +22265,7 @@ class Gen {
       // rest, each map binds the next stage's input, and the last is q
       // (or true, to count). A rejected entry is false, or true for
       // `every`, which asks nothing of it.
-      std::string x = "#pick" + std::to_string(walkCount_++);
+      std::string x = cat("#pick", walkCount_++);
       std::function<syntax::NodePtr(size_t, const std::string &)> through =
           [&](size_t i, const std::string &y) -> syntax::NodePtr {
         if (i == stages.size()) {
@@ -22094,7 +22285,7 @@ class Gen {
                                               isEvery ? "true" : "false"));
           return cond;
         }
-        std::string z = x + "m" + std::to_string(i);
+        std::string z = cat(x, "m", i);
         syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, z);
         madeLets_.insert(let.get());
         let->add(syntax::makeNode(NodeKind::Params, at));
@@ -22145,7 +22336,7 @@ class Gen {
       return fail(pattern, "a walk of a 'view e' box binds its entry to a "
                            "name, as in 'for x in v'");
     syntax::SourceLoc at = n.loc;
-    std::string cursor = "#walk" + std::to_string(walkCount_++);
+    std::string cursor = cat("#walk", walkCount_++);
     auto name = [&](const std::string &text) {
       return syntax::makeNode(NodeKind::Name, at, text);
     };
@@ -22164,10 +22355,11 @@ class Gen {
     }
     // The copy holds the type the box held: where the walk sees the
     // `widen`, each call is to that type's entry by name.
-    std::string start = cursor + "s";
+    std::string start = cat(cursor, "s");
     {
       auto rt = mlir::cast<RecordType>(b->type);
-      std::string same = "erased_" + rt.getName().drop_front(4).str() + "_same";
+      std::string same =
+          cat("erased_", rt.getName().drop_front(4).str(), "_same");
       syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, at);
       c->add(name(same));
       c->add(name(cursor));
@@ -22267,7 +22459,7 @@ class Gen {
       return fail(src, "a zip is walked through Pia.Range's View concept: "
                        "import Pia.Range.Laws (ADR 0105, step 3)");
     syntax::SourceLoc at = n.loc;
-    std::string cursor = "#walk" + std::to_string(walkCount_++);
+    std::string cursor = cat("#walk", walkCount_++);
     auto name = [&](const std::string &text) {
       return syntax::makeNode(NodeKind::Name, at, text);
     };
@@ -22315,7 +22507,8 @@ class Gen {
     if (!v)
       return v;
     if (viewKind(v->type) < 0)
-      return fail(src, "a zip walks a view, and this is " + typeName(v->type));
+      return fail(src,
+                  cat("a zip walks a view, and this is ", typeName(v->type)));
     pushScope();
     // The walk's view is lent from what its layers are lent from.
     bind(cursor, v->value, v->type, true)->lenders = lendersOf(src);
@@ -22424,12 +22617,12 @@ class Gen {
                         "by name, as in 'for e in m' or 'for e in all m'");
     BindingPtr b = lookup(src->text);
     if (!b)
-      return fail(*src, "unknown name '" + src->text + "'");
+      return fail(*src, cat("unknown name '", src->text, "'"));
     auto rt = mlir::dyn_cast<RecordType>(b->type);
     if (!rt)
-      return fail(*src, "a for loop walks a range 'lo..hi' or an Iterable "
-                        "container, not " +
-                            typeName(b->type));
+      return fail(*src, cat("a for loop walks a range 'lo..hi' or an Iterable "
+                            "container, not ",
+                            typeName(b->type)));
     if (rt.getName().starts_with("box_view_") &&
         isConceptBox(rt.getName().str())) {
       if (range || other || !stages.empty())
@@ -22440,24 +22633,24 @@ class Gen {
     if (other) {
       BindingPtr ob = lookup(other->text);
       if (!ob)
-        return fail(*other, "unknown name '" + other->text + "'");
+        return fail(*other, cat("unknown name '", other->text, "'"));
       if (ob->type != b->type)
-        return fail(*other, "a set operation walks two containers of one "
-                            "type, and '" +
-                                other->text + "' is " + typeName(ob->type) +
-                                ", not " + typeName(b->type));
+        return fail(*other, cat("a set operation walks two containers of one "
+                                "type, and '",
+                                other->text, "' is ", typeName(ob->type),
+                                ", not ", typeName(b->type)));
     }
     std::string from = moduleOf(rt);
     auto fn = [&](const char *what) {
-      return from.empty() ? std::string(what) : from + "." + what;
+      return from.empty() ? std::string(what) : cat(from, ".", what);
     };
     for (const char *what : {"begin", "more", "item", "advance", "left"})
       if (overloadSet(fn(what)).empty())
-        return fail(*src, typeName(rt) + " cannot be walked: '" + fn(what) +
+        return fail(*src, cat(typeName(rt), " cannot be walked: '", fn(what),
                               "' is not defined, which the Iterable concept "
-                              "needs (ADR 0105)");
-    std::string cursor = "#walk" + std::to_string(walkCount_++);
-    std::string lo = cursor + "lo", hi = cursor + "hi";
+                              "needs (ADR 0105)"));
+    std::string cursor = cat("#walk", walkCount_++);
+    std::string lo = cat(cursor, "lo"), hi = cat(cursor, "hi");
     syntax::SourceLoc at = n.loc;
     auto name = [&](const std::string &text) {
       return syntax::makeNode(NodeKind::Name, at, text);
@@ -22528,7 +22721,7 @@ class Gen {
       loopAnnots->add(std::move(inv));
     };
     bool anyCount = llvm::any_of(stages, counts);
-    std::string start = cursor + "c0";
+    std::string start = cat(cursor, "c0");
     for (size_t i = 0; i < stages.size(); ++i) {
       const Stage &st = stages[i];
       if (st.kind == StageKind::Take || st.kind == StageKind::Drop)
@@ -22574,7 +22767,7 @@ class Gen {
             x->kids[0]->kids[0]->text == pattern.text) {
           writesEntry = true;
           syntax::SourceLoc wat = x->loc;
-          std::string y = cursor + "v";
+          std::string y = cat(cursor, "v");
           syntax::NodePtr put = syntax::makeNode(NodeKind::Apply, wat);
           put->add(name(fn("put_item")));
           put->add(syntax::clone(*src));
@@ -22601,10 +22794,10 @@ class Gen {
       };
       through(walked);
       if (writesEntry && overloadSet(fn("put_item")).empty())
-        return fail(body, typeName(rt) +
+        return fail(body, cat(typeName(rt),
                               "'s entries cannot be written in "
-                              "a walk: '" +
-                              fn("put_item") + "' is not defined");
+                              "a walk: '",
+                              fn("put_item"), "' is not defined"));
     }
     // The name the body reads, mutable when the body writes through it.
     auto bindEntry = [&](syntax::NodePtr &let) {
@@ -22618,7 +22811,7 @@ class Gen {
     };
     // The entry's name, bound to `item`, or with stages, to the last
     // stage's value; each stage binds the name the next one reads.
-    std::string entry = stages.empty() ? pattern.text : cursor + "e0";
+    std::string entry = stages.empty() ? pattern.text : cat(cursor, "e0");
     syntax::NodePtr let = syntax::makeNode(NodeKind::LetIn, at, entry);
     madeLets_.insert(let.get());
     let->loc = pattern.loc;
@@ -22692,7 +22885,7 @@ class Gen {
                              syntax::makeNode(NodeKind::BoolLit, at, "true")),
                       through(i + 1, x));
         case StageKind::Enumerate: {
-          std::string y = cursor + "e" + std::to_string(i + 1);
+          std::string y = cat(cursor, "e", i + 1);
           syntax::NodePtr pair = syntax::makeNode(NodeKind::RecordLit, at);
           pair->flags = "tuple";
           for (const auto &[f, v] :
@@ -22718,7 +22911,7 @@ class Gen {
           // genZipWalk walks a pipeline that zips; it never inlines.
           llvm_unreachable("a zip is walked through View");
         }
-        std::string y = cursor + "e" + std::to_string(i + 1);
+        std::string y = cat(cursor, "e", i + 1);
         syntax::NodePtr m = syntax::makeNode(NodeKind::LetIn, at, y);
         madeLets_.insert(m.get());
         m->add(syntax::makeNode(NodeKind::Params, at));
@@ -22785,9 +22978,9 @@ class Gen {
       if (half) {
         if (!types_.generic(fn(half)) || !key) {
           popScope();
-          return fail(*range, typeName(rt) +
-                                  " cannot be walked from one bound: '" +
-                                  fn(half) + "' is not defined");
+          return fail(*range,
+                      cat(typeName(rt), " cannot be walked from one bound: '",
+                          fn(half), "' is not defined"));
         }
         const Node *bound = range->kids[half[0] == 'f' ? 0 : 1].get();
         Type marked = types_.instantiate(fn(half), {key}, bound->loc);
@@ -22905,8 +23098,8 @@ class Gen {
     if (n.kids.size() > 5)
       for (const syntax::NodePtr &a : n.kids[5]->kids) {
         if (a->text != "place")
-          return fail(*a, "the attribute @" + a->text +
-                              " is not supported on a for loop");
+          return fail(*a, cat("the attribute @", a->text,
+                              " is not supported on a for loop"));
         if (a->kids.size() != 1 || a->kids[0]->kind != NodeKind::Name ||
             a->kids[0]->text != "gpu")
           return fail(*a, "@place takes one device, and only @place(gpu) is "
@@ -22932,8 +23125,8 @@ class Gen {
       R s = genExpr(stepNode, t);
       if (!s) return s;
       if (!mlir::isa<IntType>(s->type))
-        return fail(stepNode, "a step must be an integer, found " +
-                                  typeName(s->type));
+        return fail(stepNode, cat("a step must be an integer, found ",
+                                  typeName(s->type)));
       step = toIndex(loc(stepNode), s->value);
     } else {
       step = create<mlir::arith::ConstantIndexOp>(l, 1);
@@ -22944,10 +23137,10 @@ class Gen {
     // dispatches, before any of them runs, so nothing it computes can be
     // carried from one iteration to the next.
     if (onGpu && !vars.empty())
-      return fail(n, "a for loop placed on the GPU cannot assign '" +
-                         vars[0]->name +
+      return fail(n, cat("a for loop placed on the GPU cannot assign '",
+                         vars[0]->name,
                          "', which is declared outside it: its body runs on "
-                         "the host before the GPU runs (ADR 0068, section 9)");
+                         "the host before the GPU runs (ADR 0068, section 9)"));
     if (onGpu && stepNode.kind != NodeKind::None)
       return fail(stepNode, "a for loop placed on the GPU steps by one");
     auto forOp = create<mlir::scf::ForOp>(l, lb, ub, step, values(vars));
@@ -23142,10 +23335,10 @@ class Gen {
     if (spread_->halo.count(buf->name)) {
       if (!write)
         return true;
-      fail(at, "'" + buf->name +
+      fail(at, cat("'", buf->name,
                    "' was passed to a collective, which published it: "
                    "every iteration may read any of its cells and none may "
-                   "write it until the next collective (ADR 0086)");
+                   "write it until the next collective (ADR 0086)"));
       return false;
     }
     Location l = loc(at);
@@ -23155,17 +23348,17 @@ class Gen {
     if (owner != spread_->owners.end()) {
       Type et = elementType(owner->second->type);
       cell = create<LoadOp>(l, et, owner->second->value, idx);
-      by = owner->second->name + ".[c] = " + spread_->var;
+      by = cat(owner->second->name, ".[c] = ", spread_->var);
     } else {
       cell = create<FromIndexOp>(l, types_.usize(), idx);
-      by = "c = " + spread_->var;
+      by = cat("c = ", spread_->var);
     }
     Value ok = cmp(l, CmpPredicate::eq, cell, spread_->iv);
     auto a = create<contract::AssertOp>(l, ok);
     a->setAttr("pia.claim",
-               b_.getStringAttr("the iteration owns the cell it " +
-                                std::string(write ? "writes" : "reads") +
-                                " in '" + buf->name + "' (" + by + ")"));
+               b_.getStringAttr(cat("the iteration owns the cell it ",
+                                    std::string(write ? "writes" : "reads"),
+                                    " in '", buf->name, "' (", by, ")")));
     return true;
   }
 
@@ -23210,9 +23403,9 @@ class Gen {
     const Node &body = *item.kids.back();
     if (const Node *bad = strayUse(body, nullptr, sc.written)) {
       fail(*bad,
-           "'" + bad->text +
+           cat("'", bad->text,
                "' has a footprint (@owns), so it can only "
-               "be indexed here, or passed to a function with a footprint");
+               "be indexed here, or passed to a function with a footprint"));
       return false;
     }
     sc.footprint = true;
@@ -23279,10 +23472,10 @@ class Gen {
         // passed where the callee only reads it (ADR 0086).
         if (i < sig.params.size() && readOnlyParam(sig.params[i]))
           continue;
-        return fail(arg, "'" + arg.text +
+        return fail(arg, cat("'", arg.text,
                              "' was published by a collective, so no "
                              "iteration may write it until the next "
-                             "collective (ADR 0086)"),
+                             "collective (ADR 0086)")),
                false;
       }
       auto fp =
@@ -23290,34 +23483,34 @@ class Gen {
       auto owner = spread_->owners.find(arg.text);
       if (fp == fps.end() && i < sig.params.size() &&
           readOnlyParam(sig.params[i]))
-        return fail(arg, "'" + arg.text + "' is written in this spread, so '" +
-                             sig.name +
+        return fail(arg, cat("'", arg.text, "' is written in this spread, so '",
+                             sig.name,
                              "' could read a cell another iteration is "
                              "writing: pass it after a collective publishes "
-                             "it (ADR 0086), or give '" +
-                             sig.name + "' a footprint, @owns (ADR 0060)"),
+                             "it (ADR 0086), or give '",
+                             sig.name, "' a footprint, @owns (ADR 0060)")),
                false;
       if (fp == fps.end())
-        return fail(arg, "'" + arg.text + "' is passed to '" + sig.name +
+        return fail(arg, cat("'", arg.text, "' is passed to '", sig.name,
                              "', which has no footprint for it: give it "
-                             "@owns(" +
-                             sig.params[i].name +
+                             "@owns(",
+                             sig.params[i].name,
                              ", owner, b) "
-                             "(ADR 0060)"),
+                             "(ADR 0060)")),
                false;
       if (owner == spread_->owners.end())
-        return fail(arg, "'" + arg.text +
+        return fail(arg, cat("'", arg.text,
                              "' has no owner array here, so it "
                              "cannot be passed to a call with a footprint: "
-                             "give the spread @owns(" +
-                             arg.text + ", owner) (ADR 0060)"),
+                             "give the spread @owns(",
+                             arg.text, ", owner) (ADR 0060)")),
                false;
       const Node &ownerArg = *args[fp->owner];
       if (ownerArg.kind != NodeKind::Name ||
           lookup(ownerArg.text) != owner->second)
-        return fail(ownerArg, "the footprint's owner must be '" +
-                                  owner->second->name + "', the owner of '" +
-                                  arg.text + "' here"),
+        return fail(ownerArg,
+                    cat("the footprint's owner must be '", owner->second->name,
+                        "', the owner of '", arg.text, "' here")),
                false;
       R bv = genExpr(*args[fp->b], Type());
       if (!bv)
@@ -23325,12 +23518,11 @@ class Gen {
       Location l = loc(*args[fp->b]);
       auto as = create<contract::AssertOp>(
           l, cmp(l, CmpPredicate::eq, bv->value, spread_->iv));
-      as->setAttr("pia.claim",
-                  b_.getStringAttr("the call touches only the cells the "
-                                   "iteration owns in '" +
-                                   arg.text + "' (its '" +
-                                   sig.params[fp->b].name + "' is '" +
-                                   spread_->var + "')"));
+      as->setAttr("pia.claim", b_.getStringAttr(cat(
+                                   "the call touches only the cells the "
+                                   "iteration owns in '",
+                                   arg.text, "' (its '", sig.params[fp->b].name,
+                                   "' is '", spread_->var, "')")));
     }
     return true;
   }
@@ -23361,9 +23553,9 @@ class Gen {
                      "supported yet (ADR 0062)");
     std::vector<BindingPtr> vars = carried({&body});
     if (!vars.empty())
-      return fail(n, "a spread body cannot assign '" + vars[0]->name +
+      return fail(n, cat("a spread body cannot assign '", vars[0]->name,
                          "', which is declared outside it: iterations run at "
-                         "the same time (ADR 0060)");
+                         "the same time (ADR 0060)"));
     SpreadScope sc;
     sc.var = pattern.text;
     sc.range = &iterable;
@@ -23373,10 +23565,10 @@ class Gen {
         sc.outside.insert(b.get());
     if (const Node *bad = strayUse(body, nullptr, sc.written))
       return fail(*bad,
-                  "'" + bad->text +
+                  cat("'", bad->text,
                       "' is written in this spread, so it "
                       "can only be indexed here: passing it on could reach "
-                      "a cell another iteration writes (ADR 0060)");
+                      "a cell another iteration writes (ADR 0060)"));
     // Every iteration must reach the same collectives in the same order
     // (ADR 0086, section 2).
     if (!checkProtocol(body, sc))
@@ -23392,8 +23584,8 @@ class Gen {
         continue;
       }
       if (a->text != "owns")
-        return fail(*a, "the attribute @" + a->text +
-                            " is not supported on a spread yet");
+        return fail(*a, cat("the attribute @", a->text,
+                            " is not supported on a spread yet"));
       if (a->kids.size() != 2 || a->kids[0]->kind != NodeKind::Name ||
           a->kids[1]->kind != NodeKind::Name)
         return fail(*a, "@owns takes a buffer and an owner array: "
@@ -23403,8 +23595,8 @@ class Gen {
           !mlir::isa<IntType>(elementType(owner->type)))
         return fail(*a->kids[1], "an owner must be an array of integers");
       if (sc.written.count(owner->name))
-        return fail(*a->kids[1], "the owner array '" + owner->name +
-                                     "' must not be written in the spread");
+        return fail(*a->kids[1], cat("the owner array '", owner->name,
+                                     "' must not be written in the spread"));
       sc.owners[a->kids[0]->text] = owner;
     }
     // On the GPU an owner array is only a proof fact: the kernel writes
@@ -23655,11 +23847,11 @@ class Gen {
              false;
     for (const sema::Param &p : sig.params)
       if (writes(p) || sema::hasModifier(p.modifiers, "mutable"))
-        return fail(attr, "a collective takes no out, inout or mutable "
-                          "parameter: it runs once for every iteration, so "
-                          "what it writes would be no iteration's (ADR "
-                          "0086); '" +
-                              p.name + "' is one"),
+        return fail(attr, cat("a collective takes no out, inout or mutable "
+                              "parameter: it runs once for every iteration, so "
+                              "what it writes would be no iteration's (ADR "
+                              "0086); '",
+                              p.name, "' is one")),
                false;
     std::set<std::string> seen;
     for (const syntax::NodePtr &k : attr.kids) {
@@ -23672,14 +23864,14 @@ class Gen {
                false;
       BindingPtr pb = lookup(p->name);
       if (!mlir::isa<SliceType>(p->type) || !pb || !pb->over)
-        return fail(*k, "a gathered parameter is an array over a range "
-                        "parameter, '(r : range) (" +
-                            p->name +
+        return fail(*k, cat("a gathered parameter is an array over a range "
+                            "parameter, '(r : range) (",
+                            p->name,
                             " : [t; r])', which holds every iteration's "
-                            "argument at its position (ADR 0086)"),
+                            "argument at its position (ADR 0086)")),
                false;
       if (!seen.insert(p->name).second)
-        return fail(*k, "'" + p->name + "' is gathered twice"), false;
+        return fail(*k, cat("'", p->name, "' is gathered twice")), false;
     }
     fn->setAttr("pia.collective", b_.getUnitAttr());
     return true;
@@ -23769,7 +23961,7 @@ class Gen {
   // with the other iterations' cells forgotten (ADR 0086, amended).
   bool shareGathered(Location l, const Node &arg, const std::string &tmp) {
     std::string var = spread_->var;
-    std::string all = "$every_" + var;
+    std::string all = cat("$every_", var);
     std::function<void(Node &)> rename = [&](Node &k) {
       if (k.kind == NodeKind::Name && k.text == var)
         k.text = all;
@@ -23835,7 +24027,7 @@ class Gen {
                 b_.getStringAttr("the loop invariant holds for this "
                                  "iteration at the collective, whatever the "
                                  "others write"));
-    std::string all = "$every_" + var;
+    std::string all = cat("$every_", var);
     std::function<void(Node &)> rename = [&](Node &k) {
       if (k.kind == NodeKind::Name && k.text == var)
         k.text = all;
@@ -23896,12 +24088,12 @@ class Gen {
         if (a->kind != NodeKind::Invariant)
           continue;
         if (const Node *bad = ownValueIn(*a->kids[0], {}))
-          return fail(*bad, "'" + bad->text +
+          return fail(*bad, cat("'", bad->text,
                                 "' is this iteration's own value, but every "
                                 "iteration learns this invariant at the "
                                 "collectives in the loop: name only cells, "
                                 "the loop's variables and names bound before "
-                                "the spread (ADR 0089)");
+                                "the spread (ADR 0089)"));
         spread_->shared.push_back(a->kids[0].get());
       }
     }
@@ -23926,28 +24118,28 @@ class Gen {
   R genCollectiveApply(const Node &n, const std::string &name, Type expected) {
     Location l = loc(n);
     if (!spread_ || spread_->footprint || contract_ || ghost_)
-      return fail(n, "'" + name +
+      return fail(n, cat("'", name,
                          "' is a collective (@collective), which every "
                          "iteration of a spread joins: it can only be "
-                         "called in a spread's body (ADR 0086)");
+                         "called in a spread's body (ADR 0086)"));
     const sema::FuncSig *first = collectiveSig(name);
     std::vector<size_t> gathered = gatheredOf(*first);
     std::vector<bool> ranges = rangeParamsOf(*first);
     for (const sema::FuncSig *s : overloadSet(name))
       if (!collectiveAttrOf(s->item) || gatheredOf(*s) != gathered ||
           rangeParamsOf(*s) != ranges)
-        return fail(n, "every overload of the collective '" + name +
+        return fail(n, cat("every overload of the collective '", name,
                            "' must be a collective with the same range and "
-                           "gathered parameters (ADR 0086)");
+                           "gathered parameters (ADR 0086)"));
     size_t written = llvm::count(ranges, false);
     // `barrier ()`: a collective with no parameters, called with unit.
     bool unitCall =
         written == 0 && n.kids.size() == 2 && n.kids[1]->kind == NodeKind::Unit;
     if (n.kids.size() - 1 != written && !unitCall)
-      return fail(n, "'" + name + "' takes " + plural(written, "argument") +
-                         ", given " + std::to_string(n.kids.size() - 1) +
+      return fail(n, cat("'", name, "' takes ", plural(written, "argument"),
+                         ", given ", n.kids.size() - 1,
                          "; its range is the spread's, which the call "
-                         "passes itself (ADR 0086)");
+                         "passes itself (ADR 0086)"));
     auto call = syntax::makeNode(NodeKind::Apply, n.loc);
     call->flags = n.flags;
     call->add(syntax::clone(*n.kids[0]));
@@ -23974,7 +24166,7 @@ class Gen {
         Type rt = types_.rangeType();
         Value rv =
             create<RecordOp>(l, rt, mlir::ValueRange{lo->value, hi->value});
-        std::string tmp = "$range" + std::to_string(p);
+        std::string tmp = cat("$range", p);
         bind(tmp, rv, rt, false);
         call->add(syntax::makeNode(NodeKind::Name, n.loc, tmp));
         continue;
@@ -24031,9 +24223,9 @@ class Gen {
       }
       if (!mlir::isa<IntType>(x->type) && !isBool(x->type)) {
         popScope();
-        return fail(arg, "a gathered argument is an integer or a bool for "
-                         "now, found " +
-                             typeName(x->type) + " (ADR 0086)");
+        return fail(arg, cat("a gathered argument is an integer or a bool for "
+                             "now, found ",
+                             typeName(x->type), " (ADR 0086)"));
       }
       Type st = SliceType::get(&ctx_, x->type);
       auto g = create<ForeignOp>(l, mlir::TypeRange{st},
@@ -24063,7 +24255,7 @@ class Gen {
                              .getResult()
                        : cmp(l, CmpPredicate::eq, own, x->value);
       derivedAssume(l, same);
-      std::string tmp = "$gathered" + std::to_string(p);
+      std::string tmp = cat("$gathered", p);
       bind(tmp, xs, st, false);
       if (argType == x->type && sharedArgument(arg) &&
           !shareGathered(l, arg, tmp)) {
@@ -24164,14 +24356,14 @@ class Gen {
         f = f->kids[0].get();
       const std::string &name = f->text;
       if (!why.empty())
-        return fail(n, "every iteration must reach this call of the "
-                       "collective '" +
-                           name +
+        return fail(n, cat("every iteration must reach this call of the "
+                           "collective '",
+                           name,
                            "' in the same order, but it is reached "
-                           "only when " +
-                           why +
+                           "only when ",
+                           why,
                            " holds, and that depends on the iteration "
-                           "(ADR 0086)"),
+                           "(ADR 0086)")),
                false;
       // The call runs once for every iteration, so what it does not
       // gather must be the same in each. A buffer outside the spread is
@@ -24184,12 +24376,12 @@ class Gen {
         bool buffer = arg.kind == NodeKind::Name && arg.text != sc.var &&
                       !p.locals.count(arg.text);
         if (!buffer && !uniformExpr(arg, sc, p))
-          return fail(arg, "'" + name +
+          return fail(arg, cat("'", name,
                                "' runs once for every iteration, so this "
                                "argument must be the same in each, and it "
                                "depends on the iteration; gather it with "
                                "@collective(...) to pass one per iteration "
-                               "(ADR 0086)"),
+                               "(ADR 0086)")),
                  false;
       }
       if (!all(1, why))
@@ -24202,12 +24394,12 @@ class Gen {
       auto it = p.locals.find(n.text);
       if (it != p.locals.end() && !it->second.uniform &&
           it->second.phase != p.phase)
-        return fail(n, "'" + n.text +
+        return fail(n, cat("'", n.text,
                            "' is computed by each iteration on one side of "
                            "a collective and used on the other: the code "
                            "between collectives runs as its own parallel "
                            "loop, so keep the value in a cell the iteration "
-                           "owns, or compute it again (ADR 0086)"),
+                           "owns, or compute it again (ADR 0086)")),
                false;
       return true;
     }
@@ -24219,13 +24411,12 @@ class Gen {
     case NodeKind::Match:
     case NodeKind::Handle:
       if (holdsCollective(n, p))
-        return fail(n,
-                    "a collective inside a " +
-                        std::string(n.kind == NodeKind::Lambda  ? "lambda"
-                                    : n.kind == NodeKind::Match ? "match"
-                                                                : "handler") +
-                        " is not supported yet: put it in the spread "
-                        "body under if, for or while (ADR 0086)"),
+        return fail(n, cat("a collective inside a ",
+                           std::string(n.kind == NodeKind::Lambda  ? "lambda"
+                                       : n.kind == NodeKind::Match ? "match"
+                                                                   : "handler"),
+                           " is not supported yet: put it in the spread "
+                           "body under if, for or while (ADR 0086)")),
                false;
       return all(0, why);
     case NodeKind::If: {
@@ -24239,7 +24430,7 @@ class Gen {
                false;
       std::string inner = why;
       if (has && inner.empty() && !uniformExpr(c, sc, p))
-        inner = "the condition at " + where(c);
+        inner = cat("the condition at ", where(c));
       if (has) {
         sc.compounds.insert(&n);
         ++p.phase;
@@ -24266,7 +24457,7 @@ class Gen {
       bool uni = uniformExpr(range, sc, p) && uniformExpr(stepNode, sc, p);
       std::string inner = why;
       if (has && inner.empty() && !uni)
-        inner = "the range at " + where(range);
+        inner = cat("the range at ", where(range));
       if (has) {
         sc.compounds.insert(&n);
         ++p.phase;
@@ -24371,8 +24562,8 @@ class Gen {
           R c;
           if (genLoopAnnots(annots)) c = genExpr(cond, boolType());
           if (c && !isBool(c->type)) {
-            fail(cond, "a 'while' condition must be a bool, found " +
-                           typeName(c->type));
+            fail(cond, cat("a 'while' condition must be a bool, found ",
+                           typeName(c->type)));
             c = std::nullopt;
           }
           if (c)
@@ -24731,7 +24922,7 @@ class Gen {
   }
 
   static std::string where(const Node &n) {
-    return std::to_string(n.loc.line) + ":" + std::to_string(n.loc.column);
+    return cat(n.loc.line, ":", n.loc.column);
   }
 
   // The names that `n` binds: what a handler's arms may not use unless it
@@ -24785,19 +24976,23 @@ class Gen {
       for (const sema::Ctor *c : ctors)
         if (!covered.count(c->name))
           missing += (missing.empty() ? "" : ", ") + c->name;
-      fail(t, "this '?' can raise " + missing + ", which no arm of the "
-              "handler at " + where(h) + " takes; add an arm for each, or "
-              "a catch-all '| e -> ...'");
+      fail(t, cat("this '?' can raise ", missing,
+                  ", which no arm of the "
+                  "handler at ",
+                  where(h),
+                  " takes; add an arm for each, or "
+                  "a catch-all '| e -> ...'"));
       return std::nullopt;
     }
     for (const Node *arm : take) {
       std::set<std::string> own;
       collectBinds(*arm, own);
       if (const Node *late = unboundHere(*arm->kids[1], f, own)) {
-        fail(*late, "this arm is reached from the '?' at " + where(t) +
-                        ", where '" + late->text + "' is not bound yet; an "
+        fail(*late, cat("this arm is reached from the '?' at ", where(t),
+                        ", where '", late->text,
+                        "' is not bound yet; an "
                         "arm may use only what is bound at every '?' that "
-                        "reaches it (ADR 0028)");
+                        "reaches it (ADR 0028)"));
         return std::nullopt;
       }
       f.armsUsed.insert(arm);
@@ -24824,17 +25019,17 @@ class Gen {
         return genExpr(rest, expected);
       }
     if (!isResultType(r->type))
-      return fail(t, "'?' passes on the error of a result, but this is " +
-                         typeName(r->type));
+      return fail(t, cat("'?' passes on the error of a result, but this is ",
+                         typeName(r->type)));
     const sema::Instance *inst = types_.instanceOf(r->type);
     Type ok = inst->args[0], err = inst->args[1];
     if (!types_.isVariant(err))
-      return fail(t, "'?' needs an error type that is a variant, so a "
-                     "handler can match it; this result's errors are " +
-                         typeName(err));
+      return fail(t, cat("'?' needs an error type that is a variant, so a "
+                         "handler can match it; this result's errors are ",
+                         typeName(err)));
     Frame &f = frames_.back();
     ++f.sites;
-    std::string hidden = "#try" + std::to_string(tryCounter_++);
+    std::string hidden = cat("#try", tryCounter_++);
     tryNodes_[hidden] = &t;
     syntax::SourceLoc at = t.loc;
     auto name = [&](const std::string &text, const char *flags) {
@@ -24854,22 +25049,24 @@ class Gen {
     if (!f.handle) {
       Type fr = f.result;
       if (!fr)
-        return fail(t, "'?' passes the error on to the caller, so '" +
-                           f.function + "' needs its return type written, "
-                           "as in ': result u8 " + typeName(err) + "'");
+        return fail(t, cat("'?' passes the error on to the caller, so '",
+                           f.function,
+                           "' needs its return type written, "
+                           "as in ': result u8 ",
+                           typeName(err), "'"));
       if (!isResultType(fr))
-        return fail(t, "'?' passes the error on to the caller, but '" +
-                           f.function + "' returns " + typeName(fr) +
-                           "; return a result, or give the scope a 'handle'");
+        return fail(t, cat("'?' passes the error on to the caller, but '",
+                           f.function, "' returns ", typeName(fr),
+                           "; return a result, or give the scope a 'handle'"));
       Type ferr = types_.instanceOf(fr)->args[1];
       if (ferr != err && !inErrorSet(err, ferr))
-        return fail(t, "this '?' passes on errors of type " +
-                           typeName(err) + ", but '" + f.function +
-                           "' returns errors of type " + typeName(ferr) +
-                           "; add them to its error set, as in '" +
-                           typeName(ferr) + " | " + typeName(err) +
-                           "', or give the scope a 'handle' that converts "
-                           "them");
+        return fail(t,
+                    cat("this '?' passes on errors of type ", typeName(err),
+                        ", but '", f.function, "' returns errors of type ",
+                        typeName(ferr), "; add them to its error set, as in '",
+                        typeName(ferr), " | ", typeName(err),
+                        "', or give the scope a 'handle' that converts "
+                        "them"));
       onErr = syntax::makeNode(NodeKind::Apply, at);
       onErr->add(name("Err", ""));
       onErr->add(builtin("#payload", "Err"));
@@ -25001,9 +25198,9 @@ class Gen {
       if (!c) return c;
       if (!isUnit(c->type))
         return fail(*n.kids[i],
-                    "a 'defer' runs only for its effect, so its expression "
-                    "must have type unit, but this has type " +
-                        typeName(c->type));
+                    cat("a 'defer' runs only for its effect, so its expression "
+                        "must have type unit, but this has type ",
+                        typeName(c->type)));
     }
     return v;
   }
@@ -25038,9 +25235,11 @@ class Gen {
       if (pat.kind == NodeKind::PVar && !types_.isCtorName(pat.text))
         return fail(pat, "this arm is never reached: earlier arms take every "
                          "error the '?'s in its scope can raise");
-      return fail(pat, "this arm is never reached: no '?' in its scope can "
-                       "raise '" + pat.text + "' before an earlier arm "
-                       "takes it");
+      return fail(pat, cat("this arm is never reached: no '?' in its scope can "
+                           "raise '",
+                           pat.text,
+                           "' before an earlier arm "
+                           "takes it"));
     }
     return r;
   }
@@ -25064,16 +25263,17 @@ class Gen {
     std::optional<std::string> symbol;
     if (value.kind == NodeKind::Name && !lookup(value.text) &&
         !overloadSet(value.text).empty()) {
-      symbol = functionArgument(value, arrow, "'" + n.text + "'",
+      symbol = functionArgument(value, arrow, cat("'", n.text, "'"),
                                 /*reference=*/true);
     } else if (value.kind == NodeKind::Name && lookup(value.text)) {
-      return fail(value, "'" + value.text +
-                             "' is a local; a function "
-                             "reference names a top-level function (ADR 0071)");
+      return fail(value,
+                  cat("'", value.text,
+                      "' is a local; a function "
+                      "reference names a top-level function (ADR 0071)"));
     } else {
-      return fail(value, "a function reference is made from a top-level "
-                         "function's name, as in 'let " +
-                             n.text + " : u8 -> u8 = succ' (ADR 0071)");
+      return fail(value, cat("a function reference is made from a top-level "
+                             "function's name, as in 'let ",
+                             n.text, " : u8 -> u8 = succ' (ADR 0071)"));
     }
     if (!symbol)
       return std::nullopt;
@@ -25133,7 +25333,7 @@ class Gen {
                                             const Arrow &arrow,
                                             mlir::FunctionType ft,
                                             const Node &at_) {
-    std::string symbol = name + "@" + placeOf(at_);
+    std::string symbol = cat(name, "@", placeOf(at_));
     if (sigs_.count(symbol))
       return symbol;
     syntax::SourceLoc at = at_.loc;
@@ -25148,7 +25348,7 @@ class Gen {
     first->add(annotOf(*syntax::makeNode(NodeKind::TypeName, at, "bool"), at));
     for (size_t i = 0; i < arrow.domains.size(); ++i) {
       const Node &d = *arrow.domains[i];
-      std::string pname = d.text.empty() ? "pia$a" + std::to_string(i) : d.text;
+      std::string pname = d.text.empty() ? cat("pia$a", i) : d.text;
       Node *p = params->add(syntax::makeNode(NodeKind::Param, at, pname));
       auto a = syntax::makeNode(NodeKind::Annot, at);
       for (const NodePtr &k : d.kids)
@@ -25182,10 +25382,10 @@ class Gen {
     if (value.kind != NodeKind::Name || !value.flags.empty() ||
         overloadSet(value.text).empty() || lookup(value.text)) {
       if (value.kind == NodeKind::Name && lookup(value.text))
-        return fail(value, "'" + value.text +
+        return fail(value, cat("'", value.text,
                                "' is a local; a mutable "
                                "function reference is bound to a top-level "
-                               "function by its name (ADR 0071)");
+                               "function by its name (ADR 0071)"));
       return fail(value, "a function reference is made from a top-level "
                          "function's name, as in 'let h : mutable (u8 -> "
                          "u8) = succ' (ADR 0071)");
@@ -25211,7 +25411,7 @@ class Gen {
       return std::nullopt;
     if (!referenceProxy(n.text, arrow, ft, arrowNode))
       return std::nullopt;
-    R v = referenceValue(*n.kids[3], arrow, ft, "'" + n.text + "'");
+    R v = referenceValue(*n.kids[3], arrow, ft, cat("'", n.text, "'"));
     if (!v)
       return std::nullopt;
     pushScope();
@@ -25231,12 +25431,12 @@ class Gen {
     std::string field = rt.getFieldNames()[i].str();
     const Node *arrow = types_.fieldArrow(rt.getName().str(), field);
     if (!arrow)
-      return fail(value, "the field '" + field + "' of " + typeName(rt) +
-                             " holds a function reference of no known arrow");
-    std::string takes = "the field '" + field + "' of " + typeName(rt) +
-                        " takes a top-level function by its name, or the "
-                        "same field of another " +
-                        typeName(rt) + " (ADR 0071)";
+      return fail(value, cat("the field '", field, "' of ", typeName(rt),
+                             " holds a function reference of no known arrow"));
+    std::string takes = cat("the field '", field, "' of ", typeName(rt),
+                            " takes a top-level function by its name, or the "
+                            "same field of another ",
+                            typeName(rt), " (ADR 0071)");
     if (value.kind == NodeKind::Field) {
       R v = genField(value);
       if (!v)
@@ -25249,11 +25449,11 @@ class Gen {
     if (value.kind != NodeKind::Name || !value.flags.empty() ||
         lookup(value.text) || overloadSet(value.text).empty())
       return fail(value, (value.kind == NodeKind::Name && lookup(value.text)
-                              ? "'" + value.text + "' is a local; "
+                              ? cat("'", value.text, "' is a local; ")
                               : std::string()) +
                              takes);
     return referenceValue(value, arrowOf(*arrow), ft,
-                          "the field '" + field + "' of " + typeName(rt));
+                          cat("the field '", field, "' of ", typeName(rt)));
   }
 
   // The record a field read `v` came from.
@@ -25351,20 +25551,20 @@ class Gen {
       return genApply(*keep(std::move(call)), expected);
     }
     if (!ft)
-      return fail(fn, "'." + fn.text + "' is " + typeName(f->type) +
+      return fail(fn, cat("'.", fn.text, "' is ", typeName(f->type),
                           ", not a function reference, so it cannot be "
-                          "called");
+                          "called"));
     RecordType rt = fieldRecord(*f);
     const Node *arrowNode = types_.fieldArrow(rt.getName().str(), fn.text);
     if (!arrowNode)
-      return fail(fn, "the field '" + fn.text + "' of " + typeName(rt) +
-                          " holds a function reference of no known arrow");
+      return fail(fn, cat("the field '", fn.text, "' of ", typeName(rt),
+                          " holds a function reference of no known arrow"));
     if (contract_ || ghost_)
       return fail(n, "a call through a function reference field is code, "
                      "not part of a contract");
     std::optional<std::string> proxy =
-        referenceProxy(rt.getName().str() + "." + fn.text, arrowOf(*arrowNode),
-                       ft, *arrowNode);
+        referenceProxy(cat(rt.getName().str(), ".", fn.text),
+                       arrowOf(*arrowNode), ft, *arrowNode);
     if (!proxy)
       return std::nullopt;
     std::vector<const Node *> all{&fn};
@@ -25383,7 +25583,7 @@ class Gen {
                           syntax::SourceLoc at) {
     for (size_t i = 0; i < arrow.domains.size(); ++i) {
       const Node &d = *arrow.domains[i];
-      std::string pname = d.text.empty() ? "pia$a" + std::to_string(i) : d.text;
+      std::string pname = d.text.empty() ? cat("pia$a", i) : d.text;
       Node *p = params.add(syntax::makeNode(NodeKind::Param, at, pname));
       auto a = syntax::makeNode(NodeKind::Annot, at);
       for (const NodePtr &k : d.kids)
@@ -25451,7 +25651,7 @@ class Gen {
     call->add(syntax::makeNode(NodeKind::Name, at, "pia$reference"));
     call->add(syntax::makeNode(NodeKind::Name, at, "pia$env"));
     std::optional<std::string> proxy =
-        arrowFunction(rt.getName().str() + "@call", arrow, std::move(call),
+        arrowFunction(cat(rt.getName().str(), "@call"), arrow, std::move(call),
                       "pia$reference", code, true, at, true);
     if (!proxy)
       return std::nullopt;
@@ -25479,7 +25679,8 @@ class Gen {
     Type t = sig.params[i].type;
     auto rt = mlir::cast<RecordType>(t);
     Arrow arrow = arrowOf(*types_.borrowedArrow(t));
-    std::string what = "'" + sig.params[i].name + "' of '" + sig.source() + "'";
+    std::string what =
+        cat("'", sig.params[i].name, "' of '", sig.source(), "'");
     if (a.kind == NodeKind::Name && a.flags.empty())
       if (BindingPtr b = lookup(a.text)) {
         if (b->type == t)
@@ -25494,13 +25695,13 @@ class Gen {
               create<FieldOp>(loc(a), br.getFieldTypes()[0], b->value, *field)
                   .getResult();
           return genStoredAsBorrowed(
-              a, v, br.getName().str() + "." + *field,
+              a, v, cat(br.getName().str(), ".", *field),
               *types_.fieldArrow(br.getName().str(), *field), rt, arrow, what);
         }
-        return fail(a, what + " is a borrowed function reference: pass a "
-                              "function's name, a lambda, a function "
-                              "reference, or a borrowed reference of the "
-                              "same arrow (ADR 0071)");
+        return fail(a, cat(what, " is a borrowed function reference: pass a "
+                                 "function's name, a lambda, a function "
+                                 "reference, or a borrowed reference of the "
+                                 "same arrow (ADR 0071)"));
       }
     const Node *fn = &a;
     // `op succ`, of the distinct arrow type, names the function too; it
@@ -25533,8 +25734,8 @@ class Gen {
                !overloadSet(fn->text).empty()) {
       target = functionArgument(*fn, arrow, what);
     } else {
-      return fail(a, what + " is a borrowed function reference: pass a "
-                            "function's name or a lambda (ADR 0071)");
+      return fail(a, cat(what, " is a borrowed function reference: pass a "
+                               "function's name or a lambda (ADR 0071)"));
     }
     if (!target)
       return std::nullopt;
@@ -25610,7 +25811,7 @@ class Gen {
                    apply2(*unpack, {"pia$env"}), std::move(result));
     }
     std::optional<std::string> adapter =
-        arrowFunction(*target + "$" + rt.getName().str(), arrow,
+        arrowFunction(cat(*target, "$", rt.getName().str()), arrow,
                       std::move(call), "", Type(), true, at, false, callNode);
     if (!adapter)
       return std::nullopt;
@@ -25649,22 +25850,22 @@ class Gen {
     auto spell = [&](llvm::ArrayRef<Type> in, llvm::ArrayRef<Type> out) {
       std::string s;
       for (Type t : in)
-        s += typeName(t) + " -> ";
+        s += cat(typeName(t), " -> ");
       return s + (out.empty() ? "unit" : typeName(out[0]));
     };
     if (code.getInputs().drop_front() != ft.getInputs() ||
         code.getResults() != ft.getResults())
       return fail(
-          a, "'" + a.text + "' is a function reference of type '" +
-                 spell(ft.getInputs(), ft.getResults()) + "', but " + what +
-                 " takes '" +
-                 spell(code.getInputs().drop_front(), code.getResults()) + "'");
+          a, cat("'", a.text, "' is a function reference of type '",
+                 spell(ft.getInputs(), ft.getResults()), "', but ", what,
+                 " takes '",
+                 spell(code.getInputs().drop_front(), code.getResults()), "'"));
     std::optional<std::string> proxy =
         referenceProxy(name, arrowOf(arrowNode), ft, arrowNode);
     if (!proxy)
       return std::nullopt;
     syntax::SourceLoc at = a.loc;
-    std::string symbol = *proxy + "$" + rt.getName().str();
+    std::string symbol = cat(*proxy, "$", rt.getName().str());
     if (!sigs_.count(symbol)) {
       // The body is made by genEnvReferenceCall; the arguments' names go
       // nowhere.
@@ -25713,7 +25914,7 @@ class Gen {
   std::optional<std::string> closureUnpack(Type closureType,
                                            syntax::SourceLoc at) {
     auto rt = mlir::cast<RecordType>(closureType);
-    std::string symbol = "unpack[" + rt.getName().str() + "]";
+    std::string symbol = cat("unpack[", rt.getName().str(), "]");
     if (sigs_.count(symbol))
       return symbol;
     auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
@@ -25752,7 +25953,7 @@ class Gen {
   std::optional<std::string> closureStore(Type closureType,
                                           syntax::SourceLoc at) {
     auto rt = mlir::cast<RecordType>(closureType);
-    std::string symbol = "store[" + rt.getName().str() + "]";
+    std::string symbol = cat("store[", rt.getName().str(), "]");
     if (sigs_.count(symbol))
       return symbol;
     auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
@@ -25794,15 +25995,15 @@ class Gen {
       args.push_back(n.kids[i].get());
     auto ft = mlir::cast<mlir::FunctionType>(h->type);
     if (!h->arrowType && !(h->isParam && h->name == "pia$reference"))
-      return fail(n, "'" + h->name +
+      return fail(n, cat("'", h->name,
                          "' is a copy of a mutable function "
                          "reference; call the reference itself, as copies come "
-                         "later (ADR 0071)");
+                         "later (ADR 0071)"));
     if (!h->arrowType) {
       // The proxy's own parameter.
       if (args.size() != ft.getNumInputs())
-        return fail(n, "the reference takes " +
-                           plural(ft.getNumInputs(), "argument"));
+        return fail(n, cat("the reference takes ",
+                           plural(ft.getNumInputs(), "argument")));
       llvm::SmallVector<Value> operands;
       for (size_t i = 0; i < args.size(); ++i) {
         R a = genExpr(*args[i], ft.getInput(i));
@@ -25841,8 +26042,8 @@ class Gen {
     const Node &ret = *n.kids[1];
     const Node &contracts = *n.kids[2];
     if (!params.kids.empty())
-      return fail(n, "local functions are not supported yet; define '" +
-                         n.text + "' at the top level");
+      return fail(n, cat("local functions are not supported yet; define '",
+                         n.text, "' at the top level"));
     if (!contracts.kids.empty())
       return fail(*contracts.kids[0],
                   "contracts on a local 'let' are not supported yet");
@@ -25897,8 +26098,8 @@ class Gen {
       if (!declared) return std::nullopt;
       if (!contract_ && !ghost_ && !isSpecLet)
         if (specInBuffer(declared))
-          return fail(*ret.kids[0], "'" + n.text + "' has " +
-                                        specInBufferMessage(declared));
+          return fail(*ret.kids[0], cat("'", n.text, "' has ",
+                                        specInBufferMessage(declared)));
       if (ret.kids.size() > 1 && !ret.kids[1]->kids.empty())
         return fail(*ret.kids[1]->kids[0],
                     "attributes on a local 'let' are not supported yet");
@@ -25910,13 +26111,14 @@ class Gen {
                        "spec function or lemma everything is already spec, "
                        "so drop 'spec'");
       if (!declared)
-        return fail(n, "a spec local needs its type, as in 'let spec " +
-                           n.text + " : mutable [u8; 4096] = zeros'");
+        return fail(n, cat("a spec local needs its type, as in 'let spec ",
+                           n.text, " : mutable [u8; 4096] = zeros'"));
       if (!mlir::isa<ArrayType>(declared) && !isSpecScalar(declared))
         return fail(*ret.kids[0],
-                    "a spec local is a fixed array, as in 'let spec " + n.text +
+                    cat("a spec local is a fixed array, as in 'let spec ",
+                        n.text,
                         " : mutable [u8; 4096] = zeros', for now; "
-                        "a spec number is an 'int' (ADR 0058)");
+                        "a spec number is an 'int' (ADR 0058)"));
     }
     // A local array that is `mutable`, or whose literal computes its
     // elements, has storage of its own: a fresh array, filled from the
@@ -25972,21 +26174,22 @@ class Gen {
       if (!v) return v;
     }
     if (isUnit(v->type))
-      return fail(valueNode, "'" + n.text + "' would have type unit");
+      return fail(valueNode, cat("'", n.text, "' would have type unit"));
     if (mlir::isa<AtomicType>(v->type) &&
         sema::hasModifier(modifiers, "mutable"))
-      return fail(n, "'" + n.text +
+      return fail(n, cat("'", n.text,
                          "' is an atomic cell, which its "
                          "operations change in place; it is never reassigned, "
-                         "so drop 'mutable'");
+                         "so drop 'mutable'"));
     if (!checkFresh(n.text, n.loc)) return std::nullopt;
     if (n.flags == "arena" && !mayBorrow(v->type))
       return fail(n, "'arena' must be a record holding the region, as in "
                      "'type { mem : [u8]; used : usize }'");
     if (const Node *l = sema::findLender(ret))
-      return fail(*l, "'borrowed(" + l->text + ")' names the lender of a "
-                      "function's result; a local's lenders come from its "
-                      "value");
+      return fail(*l, cat("'borrowed(", l->text,
+                          ")' names the lender of a "
+                          "function's result; a local's lenders come from its "
+                          "value"));
     pushScope();
     BindingPtr b =
         bind(n.text, v->value, v->type, sema::hasModifier(modifiers, "mutable"));
@@ -26007,12 +26210,12 @@ class Gen {
         addLenders(b->lenders, s->lenders);
     if (isRefType(v->type) && valueNode.kind == NodeKind::Index) {
       if (!stableKey(*valueNode.kids[1]))
-        return fail(*valueNode.kids[1], "the key of 'let " + n.text +
+        return fail(*valueNode.kids[1], cat("the key of 'let ", n.text,
                                             " = m.[k]' is passed to "
-                                            "'set' again when '" +
-                                            n.text +
+                                            "'set' again when '",
+                                            n.text,
                                             "' is written; bind it "
-                                            "first, as in 'let k = ... in'");
+                                            "first, as in 'let k = ... in'"));
       b->refMap = valueNode.kids[0].get();
       b->refKey = valueNode.kids[1].get();
     }
@@ -26028,21 +26231,20 @@ class Gen {
     if (mk && isSpotType(v->type)) {
       auto [mapNode, keyNode] = *mk;
       if (mapNode->kind != NodeKind::Name || !mapNode->flags.empty())
-        return fail(*mapNode, "'" + spotMaker(valueNode, false) +
+        return fail(*mapNode, cat("'", spotMaker(valueNode, false),
                                   "' takes the container by name, so "
-                                  "that '" +
-                                  n.text + "' can write through it later");
+                                  "that '",
+                                  n.text, "' can write through it later"));
       if (!stableKey(*keyNode))
-        return fail(
-            *keyNode,
-            "the key of 'let " + n.text +
-                (valueNode.kind == NodeKind::Field ? ", inserted" : "") +
-                " = " + spotMaker(valueNode, true) +
-                " ?' is passed to 'put_at' "
-                "again when '" +
-                n.text +
-                "' is written; bind it first, as in "
-                "'let k = ... in'");
+        return fail(*keyNode,
+                    cat("the key of 'let ", n.text,
+                        (valueNode.kind == NodeKind::Field ? ", inserted" : ""),
+                        " = ", spotMaker(valueNode, true),
+                        " ?' is passed to 'put_at' "
+                        "again when '",
+                        n.text,
+                        "' is written; bind it first, as in "
+                        "'let k = ... in'"));
       b->refMap = mapNode;
       b->refKey = keyNode;
     }
@@ -26072,10 +26274,10 @@ class Gen {
     if (!contract_ && !ghost_ && lentReads_.count(&valueNode) &&
         owning(v->type)) {
       if (sema::hasModifier(modifiers, "mutable"))
-        return fail(n, "'" + spelled(valueNode) +
+        return fail(n, cat("'", spelled(valueNode),
                            "' holds a read-only loan of a value its record "
-                           "does not own, so '" +
-                           n.text + "' cannot be 'mutable' (ADR 0105)");
+                           "does not own, so '",
+                           n.text, "' cannot be 'mutable' (ADR 0105)"));
       lentMoves_.erase(&valueNode);
       b->borrowedPart = true;
     }
@@ -26209,9 +26411,9 @@ class Gen {
       t = types_.resolve(*binder.kids[0]);
       if (!t) return std::nullopt;
     } else {
-      return fail(binder, "'" + binder.text +
-                              "' needs a type or a range, as in (" +
-                              binder.text + " in 0..n)");
+      return fail(binder,
+                  cat("'", binder.text, "' needs a type or a range, as in (",
+                      binder.text, " in 0..n)"));
     }
 
     mlir::Operation *q =
@@ -26688,10 +26890,10 @@ std::map<std::string, WithTypeInfo> collectWithTypes(const syntax::Node &prog) {
 }
 
 std::string typeTheoryReqKey(const TypeTheoryReq &r) {
-  std::string k = r.generic + "<";
+  std::string k = cat(r.generic, "<");
   for (size_t i = 0; i < r.args.size(); ++i)
     k += (i ? ", " : "") + r.args[i];
-  return k + ">";
+  return cat(k, ">");
 }
 
 // Substitutes `params` -> `args` inside a cloned `with` clause call.
@@ -26827,7 +27029,7 @@ std::string instanceSource(llvm::StringRef name) {
   size_t open = name.find('<');
   if (open == llvm::StringRef::npos || !name.ends_with(">"))
     return name.str();
-  std::string out = "(" + name.take_front(open).str();
+  std::string out = cat("(", name.take_front(open).str());
   llvm::StringRef args = name.drop_front(open + 1).drop_back(1);
   int depth = 0;
   size_t start = 0;
@@ -26837,11 +27039,11 @@ std::string instanceSource(llvm::StringRef name) {
     if (i < args.size() && args[i] == '>')
       --depth;
     if (i == args.size() || (args[i] == ',' && depth == 0)) {
-      out += " " + instanceSource(args.slice(start, i).trim());
+      out += cat(" ", instanceSource(args.slice(start, i).trim()));
       start = i + 1;
     }
   }
-  return out + ")";
+  return cat(out, ")");
 }
 
 mlir::OwningOpRef<mlir::ModuleOp>
@@ -26943,8 +27145,8 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
       }
       if (t.find_first_of("<>, ") != std::string::npos) {
         diags.error(programIn.loc,
-                    "a box over a concept holds named types for now, and '" +
-                        t + "' is an instance of a generic one (ADR 0046)");
+                    cat("a box over a concept holds named types for now, and '",
+                        t, "' is an instance of a generic one (ADR 0046)"));
         return nullptr;
       }
       // box_C: the concept is the name after `box_`.
@@ -27014,9 +27216,9 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     // Trust grants, `import T trusting`, for --trust-report.
     llvm::SmallVector<mlir::Attribute> grants;
     for (const auto &[theory, at] : info.trusting)
-      grants.push_back(mlir::StringAttr::get(
-          &ctx, theory + " " + std::string(filename) + ":" +
-                    std::to_string(at.line) + ":" + std::to_string(at.column)));
+      grants.push_back(
+          mlir::StringAttr::get(&ctx, cat(theory, " ", std::string(filename),
+                                          ":", at.line, ":", at.column)));
     Gen gen(ctx, filename, diags, options);
     gen.setTheoryInfo(std::move(info));
     gen.setTypeTheoryRequests(discoveredTypeTheories);

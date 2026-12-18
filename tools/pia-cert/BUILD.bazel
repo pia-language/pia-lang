@@ -11,7 +11,9 @@ cc_binary(
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = [
+        "//src/support:cat",
         "//src/cert",
+        "//src/cert:provenance",
         "//src/sign",
     ],
 )
@@ -22,4 +24,26 @@ sh_test(
     srcs = ["keygen_test.sh"],
     args = ["$(rootpath :pia-cert)"],
     data = [":pia-cert"],
+)
+
+sh_test(
+    name = "provenance_test",
+    size = "small",
+    srcs = ["provenance_test.sh"],
+    args = [
+        "$(rootpath :pia-cert)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tests/modules:Inputs/pixels.pia)",
+        "$(rootpath //tests/modules:Inputs/blend.pia)",
+        "$(rootpath //security/builders:test/test-builder.secret)",
+        "$(rootpath //security/builders:test/test-builder.pub)",
+    ],
+    data = [
+        ":pia-cert",
+        "//security/builders:test/test-builder.pub",
+        "//security/builders:test/test-builder.secret",
+        "//tests/modules:Inputs/blend.pia",
+        "//tests/modules:Inputs/pixels.pia",
+        "//tools/piac",
+    ],
 )

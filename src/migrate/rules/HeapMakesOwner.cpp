@@ -15,6 +15,7 @@
 #include <string>
 
 #include "migrate/rules/Rules.h"
+#include "support/Cat.h"
 
 namespace pia::migrate {
 
@@ -76,9 +77,9 @@ void visit(const Rule &rule, const std::set<std::string> &names,
   l.loc = id.loc;
   uint32_t from = argStart(src, id), to = argStart(src, next);
   l.end = to;
-  l.message = "Pia.Mem.Heap's 'make' takes no owner since " + rule.adr +
-              ", step 9: each heap picks one no other allocator has, so "
-              "that holding one of its leases proves the block live";
+  l.message = cat("Pia.Mem.Heap's 'make' takes no owner since ", rule.adr,
+                  ", step 9: each heap picks one no other allocator has, so "
+                  "that holding one of its leases proves the block live");
   l.preferred = true;
   l.fixTitle = "Drop the owner argument";
   l.edits.push_back({from, to, ""});

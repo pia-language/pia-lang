@@ -19,6 +19,7 @@
 #include <string>
 
 #include "migrate/rules/Rules.h"
+#include "support/Cat.h"
 
 namespace pia::migrate {
 
@@ -95,9 +96,10 @@ syntax::Lint lint(const Rule &rule, syntax::SourceLoc at, uint32_t end) {
   l.name = rule.id;
   l.loc = at;
   l.end = end;
-  l.message = "a map's 'insert m k v' gives k's spot and whether it added k, "
-              "'(e, inserted)', since " +
-              rule.adr + ", not that bool alone";
+  l.message =
+      cat("a map's 'insert m k v' gives k's spot and whether it added k, "
+          "'(e, inserted)', since ",
+          rule.adr, ", not that bool alone");
   l.preferred = true;
   return l;
 }
@@ -137,8 +139,8 @@ void visit(const Rule &rule, const Node &n, std::string_view source,
       uint32_t at = p.kids[0]->loc.offset;
       uint32_t end = at + static_cast<uint32_t>(b.size());
       syntax::Lint l = lint(rule, p.kids[0]->loc, end);
-      l.fixTitle = "Take the bool out of the tuple: 'Ok (_, " + b + ")'";
-      l.edits.push_back({at, end, "(_, " + b + ")"});
+      l.fixTitle = cat("Take the bool out of the tuple: 'Ok (_, ", b, ")'");
+      l.edits.push_back({at, end, cat("(_, ", b, ")")});
       out.push_back(std::move(l));
     }
   }
@@ -158,7 +160,7 @@ void visit(const Rule &rule, const Node &n, std::string_view source,
       if (at == std::string_view::npos)
         continue;
       syntax::Lint l = lint(rule, n.loc, static_cast<uint32_t>(at));
-      l.fixTitle = "Bind the bool out of the tuple: 'let _, " + n.text + "'";
+      l.fixTitle = cat("Bind the bool out of the tuple: 'let _, ", n.text, "'");
       l.edits.push_back(
           {static_cast<uint32_t>(at), static_cast<uint32_t>(at), "_, "});
       out.push_back(std::move(l));

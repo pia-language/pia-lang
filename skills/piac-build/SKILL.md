@@ -127,6 +127,9 @@ pia-cert dump f.o                          # print the certificate
 pia-cert facts f.o                         # the facts a -g build wrote, kept and dropped
 pia-cert check a.o b.o main.o              # every required interface is provided, with the same hash
 pia-cert check --stamp=ok.txt a.o b.o      # also write the result, for a build step to depend on
+pia-cert statement --compiler=$(which piac) --builder=ci --source=f.pia --import=dep.o -o f.st f.o   # the module's statement (ADR 0111)
+pia-cert sign --key=k.secret --role=builder --statement=f.st f.o   # add a signature: object section, or <file>.piasig for a .piai
+pia-cert verify --key=k.pub f.o            # the statement names these bytes and a given key's signature verifies
 ```
 
 An **advisory** (`security/advisories/PIA-YYYY-NNNN.toml`, compiled into `pia-cert`; [docs/advisories.md](../../docs/advisories.md)) names piac or solver versions that may have proved false goals. `pia-cert check` refuses an object whose `prover` or `solver` line is in an advisory's range, naming the advisory and the piac to rebuild with. Rebuild it; accept it only when you have checked the proofs another way, and then by name, which prints it as a trusted item. A `dev` prover (unstamped piac) is in no range.

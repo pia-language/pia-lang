@@ -210,7 +210,7 @@ Sigstore is a sound choice for the project's own release artifacts and can be ad
 - Reproving depends on ADR 0079: Pia IR, its proof obligations and reading them back (its steps 1, 3 and 6). Until those land, an untrusted prebuild can only be refused or admitted with `--trust-unsigned`.
 - Reproducibility becomes a tested property of piac and of every module, not a hope. Changes that add a path or a timestamp to output fail CI.
 - The project takes on key custody: an offline root, a release key per series, and the release workflow's protected environment.
-- Certificate format 5 adds a `statement` line (the hash the signatures cover), so `pia-cert dump` shows it and the link check can tie certificate and signature together. The interface hash does not change, so signing never changes a witness symbol.
+- ~~Certificate format 5 adds a `statement` line (the hash the signatures cover).~~ Dropped when step 2 was built (2026-12-18): the statement names the certificate's hash, so the certificate cannot name the statement's; the envelope in the object's signature section ties the two (docs/provenance.md, "Statements and envelopes, as built"). The interface hash does not change, so signing never changes a witness symbol.
 - New trusted dependencies, HACL\* and mldsa-native (both proved), and from the root rotation slhdsa-c (tested, not yet proved), until `Pia.Crypto` replaces them.
 - Until post-quantum tokens ship, the root is Ed25519, the one key a quantum adversary could break (section 10.5, Dean's choice).
 - Signatures are post-quantum from the first key made (section 10): envelopes grow from 64 B to about 3.4 KB per signer, and each release's chain (about 40 KB) ships once per package.

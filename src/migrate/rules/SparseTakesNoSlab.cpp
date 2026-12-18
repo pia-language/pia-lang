@@ -21,6 +21,7 @@
 #include <string>
 
 #include "migrate/rules/Rules.h"
+#include "support/Cat.h"
 
 namespace pia::migrate {
 
@@ -67,13 +68,13 @@ void visit(const Rule &rule, const Node &n, std::vector<syntax::Lint> &out) {
   l.name = rule.id;
   l.loc = slab.loc;
   l.end = next.loc.offset;
-  l.message = "Pia.Mem.SparseHash's '" + fn.text + "' takes no slab since " +
-              rule.adr +
-              ": the map owns its slab, built from the allocators "
-              "'with_capacity' took";
+  l.message =
+      cat("Pia.Mem.SparseHash's '", fn.text, "' takes no slab since ", rule.adr,
+          ": the map owns its slab, built from the allocators "
+          "'with_capacity' took");
   if (slab.kind == NodeKind::Name) {
     l.preferred = true;
-    l.fixTitle = "Drop the slab argument '" + slab.text + "'";
+    l.fixTitle = cat("Drop the slab argument '", slab.text, "'");
     l.edits.push_back({slab.loc.offset, next.loc.offset, ""});
   }
   out.push_back(std::move(l));

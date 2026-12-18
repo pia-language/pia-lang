@@ -7,6 +7,7 @@
 
 #include "meta/Expand.h"
 #include "sema/Sema.h"
+#include "support/Cat.h"
 #include "syntax/Parser.h"
 
 namespace pia::irgen {
@@ -109,7 +110,8 @@ void foldTargetIs(NodePtr &n, const std::string &model,
                   syntax::Diagnostics &diags) {
   if (std::string m = targetIs(*n); !m.empty()) {
     if (!models.count(m))
-      diags.error(n->kids[1]->loc, "'" + m + "' is not the model of a target");
+      diags.error(n->kids[1]->loc,
+                  cat("'", m, "' is not the model of a target"));
     n = syntax::makeNode(NodeKind::BoolLit, n->loc,
                          m == model ? "true" : "false");
     return;
@@ -118,7 +120,7 @@ void foldTargetIs(NodePtr &n, const std::string &model,
     if (std::string m = targetIs(*n->kids[0]); !m.empty()) {
       if (!models.count(m))
         diags.error(n->kids[0]->kids[1]->loc,
-                    "'" + m + "' is not the model of a target");
+                    cat("'", m, "' is not the model of a target"));
       NodePtr branch;
       if (m == model)
         branch = std::move(n->kids[1]);
@@ -192,11 +194,11 @@ bool addTargetTheory(Node &program, std::string_view triple,
   std::string model = targetModelFor(triple);
   if (model.empty()) {
     diags.error(program.loc,
-                "the program uses 'Target', and Pia has no model of it for "
-                "the target '" +
-                    std::string(triple) +
+                cat("the program uses 'Target', and Pia has no model of it for "
+                    "the target '",
+                    std::string(triple),
                     "'; it has models for arm64-apple-macosx and "
-                    "x86_64-unknown-linux-gnu (ADR 0049)");
+                    "x86_64-unknown-linux-gnu (ADR 0049)"));
     return false;
   }
   // The theory is parsed and expanded on its own, so its operators are the
@@ -207,10 +209,9 @@ bool addTargetTheory(Node &program, std::string_view triple,
     meta::expand(*theory, own);
   if (own.hasErrors()) {
     for (const syntax::Diagnostic &d : own.errors())
-      diags.error(program.loc, "internal error in the built-in theory "
-                               "'Target', at line " +
-                                   std::to_string(d.loc.line) + ": " +
-                                   d.message);
+      diags.error(program.loc, cat("internal error in the built-in theory "
+                                   "'Target', at line ",
+                                   d.loc.line, ": ", d.message));
     return false;
   }
   std::set<std::string> models;
@@ -226,9 +227,9 @@ bool addTargetTheory(Node &program, std::string_view triple,
             !(m->kids[3]->kind == NodeKind::IntLit &&
               m->kids[3]->text == "64")) {
           diags.error(program.loc,
-                      "the model '" + model +
+                      cat("the model '", model,
                           "' has pointers that are not 64 bits, and Pia's "
-                          "usize is 64 bits (ADR 0049)");
+                          "usize is 64 bits (ADR 0049)"));
           return false;
         }
 
@@ -244,9 +245,9 @@ bool addTargetTheory(Node &program, std::string_view triple,
     if (!models.count(m)) {
       std::string known;
       for (const std::string &k : models)
-        known += (known.empty() ? "'" : ", '") + k + "'";
+        known += cat((known.empty() ? "'" : ", '"), k, "'");
       diags.error(attr->loc,
-                  "'@target' names the model of one target: " + known);
+                  cat("'@target' names the model of one target: ", known));
       continue;
     }
     only[item->text] = m;
@@ -258,11 +259,11 @@ bool addTargetTheory(Node &program, std::string_view triple,
     std::string here = self == only.end() ? "" : self->second;
     if (const Node *use = foreignUse(*item, only, here)) {
       const std::string &m = only.at(use->text);
-      diags.error(use->loc, "'" + use->text +
-                                "' is compiled only for the target '" + m +
-                                "', so only a function marked '@target(" + m +
-                                ")', or the 'then' of 'if Target.is " + m +
-                                "', may use it");
+      diags.error(use->loc,
+                  cat("'", use->text, "' is compiled only for the target '", m,
+                      "', so only a function marked '@target(", m,
+                      ")', or the 'then' of 'if Target.is ", m,
+                      "', may use it"));
     }
   }
   for (NodePtr &item : program.kids)
@@ -284,7 +285,7 @@ bool addTargetTheory(Node &program, std::string_view triple,
             found = true;
           }
     if (!found) {
-      std::string message = "the model '" + model;
+      std::string message = cat("the model '", model);
       message += "' of 'Target' gives no number '";
       message += name;
       message += "' to set";
