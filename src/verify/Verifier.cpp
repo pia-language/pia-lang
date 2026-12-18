@@ -3581,8 +3581,30 @@ public:
     return lo.isZero() || lo == -(size.ashr(1));
   }
 
-  // `x` reduced into `t` by the overflow mode.
-  Value applyMode(Value x, IntType t, OverflowMode mode) {
+  // The values a cost counter's add (IRGen marks it `pia.cost_add`) can
+  // take: the sum of its operands' type bounds. None for any other op:
+  // code's own saturating arithmetic keeps both tests, which the solver
+  // searches faster beside the code they guard (Inflate took 1.6 times the
+  // cost without them).
+  static std::optional<std::pair<APInt, APInt>> sumRange(Operation *op) {
+    if (!mlir::isa<AddOp>(op) || op->getNumOperands() != 2 ||
+        !op->hasAttr("pia.cost_add"))
+      return std::nullopt;
+    auto a = mlir::dyn_cast<IntType>(op->getOperand(0).getType());
+    auto b = mlir::dyn_cast<IntType>(op->getOperand(1).getType());
+    if (!a || !b)
+      return std::nullopt;
+    return std::make_pair(bound(a.getLo(), 192) + bound(b.getLo(), 192),
+                          bound(a.getHi(), 192) + bound(b.getHi(), 192));
+  }
+
+  // `x` reduced into `t` by the overflow mode. `range`, when given, is
+  // what x can be: a side of `t` it cannot pass gets no test. A cost counter's
+  // saturating add of two usize values cannot go below 0, and each test it does
+  // not need is one more case for the solver to split on in every cost goal
+  // (#1441).
+  Value applyMode(Value x, IntType t, OverflowMode mode,
+                  std::optional<std::pair<APInt, APInt>> range = std::nullopt) {
     using P = mlir::smt::BVCmpPredicate;
     switch (mode) {
       case OverflowMode::proof:
@@ -3590,7 +3612,20 @@ public:
         return x;
       case OverflowMode::saturate: {
         Value lo = bv(t.getLo()), hi = bv(t.getHi());
-        return ite(cmp(P::slt, x, lo), lo, ite(cmp(P::sgt, x, hi), hi, x));
+        bool below = true, above = true;
+        if (range) {
+          below = range->first.slt(bound(t.getLo(), 192));
+          above = range->second.sgt(bound(t.getHi(), 192));
+        }
+        // Built in the order it always was when both tests stay, so that
+        // every other query is the same term for term.
+        if (below && above)
+          return ite(cmp(P::slt, x, lo), lo, ite(cmp(P::sgt, x, hi), hi, x));
+        if (above)
+          return ite(cmp(P::sgt, x, hi), hi, x);
+        if (below)
+          return ite(cmp(P::slt, x, lo), lo, x);
+        return x;
       }
       case OverflowMode::wrap: {
         APInt size = bound(t.getHi(), 192) - bound(t.getLo(), 192) + 1;
@@ -4688,7 +4723,7 @@ public:
         out.push_back(exact);
         return true;
       }
-      out.push_back(applyMode(exact, rt, *m));
+      out.push_back(applyMode(exact, rt, *m, sumRange(op)));
       return true;
     }
     if (Value r = bitSemantics(op, in)) {
