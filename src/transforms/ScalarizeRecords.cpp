@@ -669,9 +669,21 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     // contents, which codegen erases.
     llvm::SmallVector<bool> spec;
     leafSpec(op.getType(), false, spec);
+    // In a proof over sorts, a field of a type parameter's stand-in, a
+    // record with no fields, has a size known only at each instance
+    // (#1513). The proof is never compiled, and the verifier reads each
+    // field's view as a buffer of the view's length, so any size serves.
+    auto fn = op->getParentOfType<mlir::func::FuncOp>();
+    bool overSorts = fn && fn->hasAttr("pia.generic_proof");
+    auto standIn = [&](Type leaf) {
+      auto r = mlir::dyn_cast<RecordType>(elementOf(leaf));
+      return overSorts && r && r.getFieldTypes().empty();
+    };
     llvm::SmallVector<uint64_t> bytes;
     for (auto [i, t] : llvm::enumerate(leafTypes)) {
       uint64_t b = spec[i] ? 0 : castLeafBytes(t);
+      if (b == 0 && !spec[i] && standIn(t))
+        b = 1;
       if (b == 0 && !spec[i] && !specOnlyLeaf(t))
         return mlir::failure();
       bytes.push_back(b);

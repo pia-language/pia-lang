@@ -1,0 +1,77 @@
+(* `size_of t` and a `cast` between bytes and elements of a type
+   parameter are proved once, over sorts, with t's size an unknown of at
+   least a byte, so the proof holds at every size an instance can have.
+   Before, such a generic was proved at each instance, and every importer
+   of the default heap proved Heap's take and give again at its own
+   element types (#1513).
+// RUN: piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let space = let (r : region) => type { maps : usize }
+
+let take (r : region) (s : borrowed inout mutable space r) (n : usize) : borrowed(r) out mutable [u8] @length(n)
+  ensures len result = n || len result = 0
+= extern "take"
+
+(* k elements of e bytes are a whole number of them: nonlinear, so proved
+   once here, over integers, and used by the generic, which then needs no
+   product of two unknowns in its own goals. *)
+let lemma whole (k : int{0..1099511627776}) (e : int{1..65536}) : unit
+  ensures (k * e) % e = 0
+= ()
+
+(* Elements of t over n * size_of t bytes: the bytes are a whole number
+   of elements, by the lemma. The bound on t's size keeps the product a
+   usize. *)
+let elements (t : type) (r : region) (s : borrowed inout mutable space r) (n : int{0..65536}) : borrowed(r) out mutable [t]
+= if size_of t > 65536 then cast (take s 0)
+  else
+    (let z : usize = n * size_of t in
+     whole n (size_of t);
+     let b : mutable = take s z in
+     if len b = z then cast b else cast (take s 0))
+
+(* Elements back to bytes: n of them are n * size_of t bytes, or none
+   when they are not aligned, as for any cast. *)
+let bytes_of (t : type) (xs : borrowed [t]) : usize
+  ensures result = len xs * size_of t || result = 0
+= let b : [u8] = cast xs in len b
+
+(* Wrong for every size but 1, so it does not hold over sorts, where t's
+   size is unknown: no size is made up for the proof (#1292). No interface
+   exports it, so it is proved at each instance instead, of which here
+   there are none; tests/modules/exported_size_of.pia has an exported
+   one, which fails. *)
+let one_each (t : type) (xs : borrowed [t]) : usize
+  ensures result = len xs || result = 0
+= let b : [u8] = cast xs in len b
+
+(* Bytes that are not a whole number of t's: not over sorts, nor here at
+   any instance, since none is made. *)
+let ragged (t : type) (r : region) (s : borrowed inout mutable space r) : usize
+= let b : mutable = take s 3 in
+  let w : [t] = cast b in len w
+
+(* The instances are the generic proofs' own, at a byte, a word and a
+   record. *)
+let pair = type { a : u64; b : u32 }
+
+let use (r : region) (s : borrowed inout mutable space r) : usize
+= let x = elements<u8> s 4 in
+  let y = elements<u64> s 4 in
+  let z = elements<pair> s 4 in
+  let a = bytes_of x in
+  let b = bytes_of y in
+  if a = 0 || b = 0 then 0 else bytes_of z
+
+(*
+// CHECK: generic_size_of.pia:32:24: proved: the slice is a whole number of 't' (size_of t bytes each) [generic]
+// CHECK: generic_size_of.pia:37:3: proved: the postcondition holds [generic]
+// CHECK: proved: 'elements<u8>' is an instance of the generic proof of 'elements' [generic]
+// CHECK: proved: 'elements<usize>' is an instance of the generic proof of 'elements' [generic]
+// CHECK: proved: 'elements<pair>' is an instance of the generic proof of 'elements' [generic]
+// CHECK: proved: 'bytes_of<pair>' is an instance of the generic proof of 'bytes_of' [generic]
+// CHECK: generic_size_of.pia:46:3: not proved generically: 'one_each' is proved at each instance, since its proof over any size of a type parameter did not hold here
+// CHECK: generic_size_of.pia:53:17: not proved generically: 'ragged' is proved at each instance
+// CHECK: 0 failed
+*)

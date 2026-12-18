@@ -319,6 +319,7 @@ lit_tests(
         "btree_map_range_edges.pia": "large",
         "btree_map_values.pia": "large",
         "json_derive_array.pia": "large",
+        "map_theory.pia": "large",
         "json_derive_variant.pia": "large",
         "json_shape_derive.pia": "large",
         "json_shape_records.pia": "large",
