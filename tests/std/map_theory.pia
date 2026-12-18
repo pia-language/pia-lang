@@ -131,6 +131,15 @@ let run_set (r : region) (km : moved Pia.Mem.Heap.typed u16 r) : result bool Pia
   let b = once<k = u16> s 6 9? in
   Ok (a && b && Pia.Mem.Map.size s = 2)
 
+(* The same set client over a B+ tree set, whose view is its map's abs and whose agree is the map's key_agree: keys and count, no value rows (#1405). *)
+let run_bset (r : region) (km : moved Pia.Mem.Heap.typed u16 r) (um : moved Pia.Mem.Heap.typed u32 r) (zm : moved Pia.Mem.Heap.typed usize r) (bm : moved Pia.Mem.Heap.typed bool r) : result bool Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready km && Pia.Mem.Heap.ready um && Pia.Mem.Heap.ready zm && Pia.Mem.Heap.ready bm
+= let s : mutable Pia.Mem.BtreeMap.btree_set u16 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed usize r) (Pia.Mem.Heap.typed bool r) r = Pia.Mem.BtreeMap.with_capacity<u16> km um zm bm 1? in
+  defer Pia.Mem.BtreeMap.free s;
+  let a = once<k = u16> s 5 7? in
+  let b = once<k = u16> s 6 9? in
+  Ok (a && b && Pia.Mem.BtreeMap.size s = 2)
+
 (*
 // CHECK-NOT: failed
 // CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
