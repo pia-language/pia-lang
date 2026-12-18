@@ -1,0 +1,13 @@
+(* Imports Toy.Req, whose `both` is bounded by `cost of same`: the u8
+   `same` here gives the cost. `once` holds; `cheap` is one call short. *)
+import Toy.Req.Pair
+
+let same (a : u8) (b : u8) : bool = a = b
+
+let once (a : u8) (b : u8) : bool
+  costs calls <= 3
+= Toy.Req.both a b
+
+let cheap (a : u8) (b : u8) : bool
+  costs calls <= 2
+= Toy.Req.both a b

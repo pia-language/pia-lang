@@ -1281,6 +1281,26 @@ let ticks_few (n : u16) : u16
 = ticks_twice n
 ```
 
+A concept's requirement can be named the same way, with no bound in the concept at all. `both` is proved once for every type, with `same`'s cost an unknown of its arguments; a caller of the u8 instance reads what the u8 `same` costs, here no calls, since it has no loop.
+
+```ocaml
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let same (a : u8) (b : u8) : bool = a = b
+
+let both (t : type where Same t) (a : t) (b : t) : bool
+  costs calls <= 2 + cost of same a b + cost of same b a
+= let x = same a b in
+  let y = same b a in
+  x && y
+
+let both_u8 (a : u8) (b : u8) : bool
+  costs calls <= 3
+= both a b
+```
+
 ## Function values
 
 A nameless `let` is a function literal, a lambda: there is no `fun` keyword. A parameter with a function type, `(p : u8 -> bool)`, takes a lambda or the name of a top-level function. Each call compiles to its own copy of the function with the argument called directly, so a lambda costs what writing its body in the loop would ([ADR 0044](adr/0044-function-values-and-lambdas.md)).

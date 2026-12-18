@@ -62,10 +62,6 @@ let named_outside (n : u8) : u8
   ensures result <= cost of plain_one n
 = n
 
-let unnamed (n : u8) : u8
-  costs calls <= 1 + cost of plain_one n
-= plain_one n
-
 let bare (n : u8) : u8
   costs calls <= cost of 3
 = n
@@ -81,6 +77,5 @@ let bare (n : u8) : u8
 // CHECK: cost_errors.pia:42:3: error: a spread in a function with a cost clause is not supported yet (ADR 0062)
 // CHECK: cost_errors.pia:50:28: error: this cost bound names a parameter's final value, so a caller reads it after the call, when a buffer holds its new elements; read what the bound needs of the buffer inside 'old', as in 'old (len xs)'
 // CHECK: cost_errors.pia:62:21: error: 'cost of g' names g's bound on the counter of the cost clause it is in, so it goes in a 'costs' clause (ADR 0128)
-// CHECK: cost_errors.pia:66:30: error: 'cost of' names the bound of 'plain_one' on calls, which it does not have; give it a 'costs calls <= ...' clause
-// CHECK: cost_errors.pia:70:18: error: 'cost of' takes a call, as in 'cost of g x'
+// CHECK: cost_errors.pia:66:18: error: 'cost of' takes a call, as in 'cost of g x'
 *)

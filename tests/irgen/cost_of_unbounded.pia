@@ -1,0 +1,32 @@
+(* `cost of g x` names a function with no clause on the counter by the
+   cost piac infers for it (ADR 0128, rung A): a loop-free function's
+   constant. A function with a loop has none to infer, so naming its
+   iterations is the same error as calling it from a bounded function.
+   So is a generic's bound that leaves out a requirement no concept
+   bounds: `blind` must name `cost of same a b`.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let loops_on (n : u8) : u8
+= let i : mutable u8 = 0 in
+  while i < n
+    invariant i <= n
+    decreases n - i
+  do i <- i + 1 done;
+  i
+
+let unnamed (n : u8) : u8
+  costs iterations <= cost of loops_on n
+= loops_on n
+
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let blind (t : type where Same t) (a : t) (b : t) : bool
+  costs calls <= 2
+= same a b
+
+(* Expected errors.
+// CHECK: cost_of_unbounded.pia:27:3: error: 'Same<t>.same' has no bound on calls, so the cost of 'blind' on calls cannot be proved; add 'costs calls <= ...' to 'Same<t>.same', which is a concept's requirement, whose cost each instance has; name it in the bound, as in 'cost of same ...' (ADR 0128), or bound it in the concept
+// CHECK: cost_of_unbounded.pia:19:3: error: 'loops_on' has no bound on iterations, so the cost of 'unnamed' on iterations cannot be proved; add 'costs iterations <= ...' to 'loops_on', which has a loop
+*)
