@@ -69,6 +69,28 @@ let read_cut (r : region) (t : inout mutable text r) (i : usize) (n : usize) : u
   Pia.Text.Rope.truncate t n;
   v
 
+(* Search: after a then b, b is found no later than where it was put,
+   even when it crosses a leaf. *)
+let seek (r : region) (t : text r) (a : [u8]) (b : [u8]) : Pia.Core.Option.option Pia.Text.Rope.span
+  requires Pia.Text.Rope.fine t && Pia.Text.Rope.size t = len a + len b
+  requires forall (x in len a .. len a + len b). Pia.Text.Rope.byte t x = b.[x - len a]
+  ensures (match result with
+           | Some s -> s.lo <= len a && s.hi = s.lo + len b && Pia.Text.Rope.found t s.lo b
+           | None -> false)
+= Pia.Text.Rope.found_is t (len a) b;
+  assert (forall (j in 0 .. len b). Pia.Text.Rope.byte t (len a + j) = b.[(len a + j) - len a]);
+  Pia.Text.Rope.find t b 0
+
+(* The leaf that holds byte 0, lent, and every byte copied out. *)
+let lend (r : region) (t : text r) (dst : inout mutable [u8]) : u8
+  requires Pia.Text.Rope.fine t && Pia.Text.Rope.size t > 0 && Pia.Text.Rope.size t <= len dst
+  ensures result = Pia.Text.Rope.byte t 0
+  ensures forall (j in 0 .. Pia.Text.Rope.size t). dst.[j] = Pia.Text.Rope.byte t j
+= let e = Pia.Text.Rope.edge t 0 in
+  let p = Pia.Text.Rope.piece t 0 e in
+  Pia.Text.Rope.copy t 0 (Pia.Text.Rope.length t) dst;
+  p.[0]
+
 (* A rope of 4 KiB leaves on two heaps, filled, read, cut and freed. *)
 let demo (r : region) (am : moved Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (gm : moved Pia.Mem.Heap.typed u8 r) (a : [u8]) (b : [u8]) : result u8 Pia.Mem.Alloc.oom
   requires Pia.Mem.Heap.ready am && Pia.Mem.Heap.ready gm && len a > 0 && len a <= 65536 && len b <= 65536

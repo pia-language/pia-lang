@@ -78,6 +78,16 @@ Building step 2 showed that leaves of different sizes cost the proof and the rea
 
 The importers' view is unchanged: `size`, `byte` and the opaque invariant `fine`. The module proves the leaf arithmetic once, behind opaque `leaf_of` and `off_of`, so no goal bit-blasts a variable shift.
 
+## Amendment: search as built (2026-12-18)
+
+Step 3 builds search on the same leaf arithmetic, with three changes of shape from section 2's table:
+
+- **`edge t i` replaces `leaves t` and `pieces t s`.** It is the end of the leaf byte `i` is in (or of the rope), with `whole t i (edge t i)`. A walk of the leaves, or of the pieces of a span, is a loop of `piece t i (min (edge t i) hi)`, so the module needs no cursor protocol for it, and `copy` is that loop.
+- **`piece t lo hi` requires `whole t lo hi`** rather than returning `None`. A caller that does not know asks `edge`, which gives it, so no path has to handle a missing slice.
+- **`copy t lo hi dst` replaces `flatten` and `flatten_span`.** It copies into a buffer the caller owns, which is what words over a rope need for the one word in about 500 that straddles a leaf; a caller that wants a `string` of the bytes passes that buffer to `Pia.Text.String.make`.
+
+`find` is as section 3 says, a `span` and no earlier match, stated in the opaque `found t i p` (opened by `found_is`), so the minimality of the match is not a quantifier inside a quantifier in the caller's goals.
+
 ## Checklist (docs/adr/README.md)
 
 - **Strongest guarantee by default.** Every operation is proved against `size` and `byte`; `append` and `flatten` fail only with `OutOfMemory` and leave the rope unchanged when they do; `free` gives everything back. No operation is trusted.
