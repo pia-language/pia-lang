@@ -150,6 +150,20 @@ def lean_receipts(path, args, config):
     return ["--lean-receipt=" + receipt]
 
 
+def below(path, deps):
+    """Every module path imports, directly or through others, imports first."""
+    seen = []
+
+    def visit(p):
+        for d in deps[p]:
+            if d not in seen:
+                visit(d)
+                seen.append(d)
+
+    visit(path)
+    return seen
+
+
 def build_pia(args, config, modules, deps, work, tag):
     """Builds each module cold and warm; returns per-module timings."""
     rows = {}
@@ -158,7 +172,10 @@ def build_pia(args, config, modules, deps, work, tag):
         key = re.sub(r"[^A-Za-z0-9]", "_", path)
         iface[path] = os.path.join(work, key + ".piai")
         src = os.path.join(ROOT, path)
-        iface_args = ["--iface-path=" + iface[d] for d in deps[path]]
+        # Every interface below the module, not only its own imports: an
+        # imported interface can name another module's types (Map's names
+        # Pia.Theory.Assoc's), as pia_library passes them transitively.
+        iface_args = ["--iface-path=" + iface[d] for d in below(path, deps)]
         allow = lean_receipts(path, args, config)
         obj = os.path.join(work, key + ".o")
         bc = os.path.join(work, key + ".bc")

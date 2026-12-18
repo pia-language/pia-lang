@@ -115,6 +115,13 @@
       "driver": "bench/codegen/btree/main.c",
       "cpp": "bench/codegen/btree/btree.cpp",
       "rust": "bench/codegen/btree/btree.rs"
+    },
+    "countwords": {
+      "pia": "bench/countwords/countwords.pia",
+      "driver": "bench/countwords/main.c",
+      "c": "third_party/benchmarks/benhoyt/optimized.c",
+      "cpp": "third_party/benchmarks/benhoyt/optimized.cpp",
+      "rust": "third_party/benchmarks/benhoyt/optimized.rs"
     }
   },
   "micro": {
@@ -225,6 +232,8 @@
     "lib/Pia/Float/Exp.pia": "exp_proof",
     "lib/Pia/Float/Trig.pia": "trig_proof",
     "lib/Pia/Mem/Blocks.pia": "blocks_proof",
-    "lib/Pia/Wrap.pia": "wrap_proof"
+    "lib/Pia/Wrap.pia": "wrap_proof",
+    "lib/Pia/Theory/Assoc.pia": "assoc_proof",
+    "lib/Pia/Theory/Sorted.pia": "sorted_proof"
   }
 }

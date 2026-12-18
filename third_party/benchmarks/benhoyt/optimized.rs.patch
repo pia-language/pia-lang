@@ -1,0 +1,52 @@
+--- optimized.rs
++++ optimized.rs
+@@ -19,7 +19,48 @@
+ //
+ // N.B. This crate brings in a new hashing function. We still use std's hashmap
+ // implementation.
+-use fxhash::FxHashMap as HashMap;
++// fxhash's FxHasher, written out here so the program builds with no crate:
++// the same mixing step over 8-, 4- and 1-byte pieces as fxhash 0.2.
++#[derive(Default, Clone, Copy)]
++struct FxHasher {
++    hash: u64,
++}
++const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
++impl FxHasher {
++    #[inline]
++    fn add(&mut self, w: u64) {
++        self.hash = (self.hash.rotate_left(5) ^ w).wrapping_mul(SEED);
++    }
++}
++impl std::hash::Hasher for FxHasher {
++    #[inline]
++    fn write(&mut self, mut bytes: &[u8]) {
++        while bytes.len() >= 8 {
++            self.add(u64::from_le_bytes(bytes[..8].try_into().unwrap()));
++            bytes = &bytes[8..];
++        }
++        if bytes.len() >= 4 {
++            self.add(u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64);
++            bytes = &bytes[4..];
++        }
++        for &b in bytes {
++            self.add(b as u64);
++        }
++    }
++    #[inline]
++    fn write_u8(&mut self, i: u8) {
++        self.add(i as u64);
++    }
++    #[inline]
++    fn write_usize(&mut self, i: usize) {
++        self.add(i as u64);
++    }
++    #[inline]
++    fn finish(&self) -> u64 {
++        self.hash
++    }
++}
++type HashMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+ 
+ fn main() {
+     if let Err(err) = try_main() {
