@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "lsp/Analysis.h"
+#include "support/Cat.h"
 #include "syntax/Lexer.h"
 
 namespace pia::lsp {
@@ -110,11 +111,12 @@ std::string counterexampleText(const Goal &g) {
   for (const auto &[name, value] : g.counterexample) {
     if (!s.empty())
       s += ", ";
-    s += name + " = " + value;
+    s += cat(name, " = ", value);
   }
   if (g.folded)
-    s += (s.empty() ? "" : ", and ") + std::to_string(g.folded) +
-         (g.folded == 1 ? " field" : " fields") + " only opaque functions read";
+    s += cat((s.empty() ? "" : ", and "), g.folded,
+             (g.folded == 1 ? " field" : " fields"),
+             " only opaque functions read");
   return s;
 }
 
@@ -271,7 +273,7 @@ private:
     if (method == "workspace/executeCommand")
       return reply(id, executeCommand(params));
     if (isRequest)
-      sendError(id, -32601, "method not found: " + method);
+      sendError(id, -32601, cat("method not found: ", method));
   }
 
   void initialize(const Json &params, const Json &id) {
@@ -435,21 +437,21 @@ private:
     switch (g.status) {
     case Goal::Status::Failed:
       d.severity = Severity::Error;
-      d.message = "not proved: " + g.claim;
+      d.message = cat("not proved: ", g.claim);
       if (!g.counterexample.empty() || g.folded)
-        d.message += "\ncounterexample: " + counterexampleText(g);
+        d.message += cat("\ncounterexample: ", counterexampleText(g));
       // A goal refuted by a model says so through its counterexample, so the
       // method tag would only repeat it.
       if (g.method != "counterexample" && !g.method.empty())
-        d.message += " [" + g.method + "]";
+        d.message += cat(" [", g.method, "]");
       break;
     case Goal::Status::Skipped:
       d.severity = Severity::Information;
-      d.message = "skipped: " + g.claim + " [" + g.method + "]";
+      d.message = cat("skipped: ", g.claim, " [", g.method, "]");
       break;
     case Goal::Status::Proved:
       d.severity = Severity::Hint;
-      d.message = "proved: " + g.claim + " [" + g.method + "]";
+      d.message = cat("proved: ", g.claim, " [", g.method, "]");
       break;
     }
     return d;
@@ -503,7 +505,7 @@ private:
     if (!goals.empty()) {
       if (!md.empty())
         md += "\n\n---\n\n";
-      md += "**Proof goals**\n\n" + goals;
+      md += cat("**Proof goals**\n\n", goals);
     }
     if (md.empty())
       return Json();
@@ -524,16 +526,16 @@ private:
         continue;
       switch (g.status) {
       case Goal::Status::Proved:
-        goals += "- ✓ proved: " + g.claim + " *(" + g.method + ")*\n";
+        goals += cat("- ✓ proved: ", g.claim, " *(", g.method, ")*\n");
         break;
       case Goal::Status::Failed:
-        goals += "- ✗ **not proved**: " + g.claim;
+        goals += cat("- ✗ **not proved**: ", g.claim);
         if (!g.counterexample.empty() || g.folded)
-          goals += "  \n  counterexample: `" + counterexampleText(g) + "`";
+          goals += cat("  \n  counterexample: `", counterexampleText(g), "`");
         goals += "\n";
         break;
       case Goal::Status::Skipped:
-        goals += "- ○ skipped: " + g.claim + " *(" + g.method + ")*\n";
+        goals += cat("- ○ skipped: ", g.claim, " *(", g.method, ")*\n");
         break;
       }
     }
@@ -667,8 +669,10 @@ private:
     const std::string &to = params["newName"].asString();
     if (!doc)
       return reply(id, Json());
-    if (!isName(to))
-      return sendError(id, -32602, "'" + to + "' is not a Pia name");
+    if (!isName(to)) {
+      sendError(id, -32602, cat("'", to, "' is not a Pia name"));
+      return;
+    }
     const Analysis &a = *doc->analysis;
     Json::Array edits =
         renameEdits(a, offsetOf(a.index(), params["position"]), to);
@@ -775,7 +779,7 @@ private:
     Json::Array edits = renameEdits(a, *binder, to);
     if (edits.empty())
       return std::nullopt;
-    return quickFix(doc, "Rename '" + from + "' to '" + to + "'",
+    return quickFix(doc, cat("Rename '", from, "' to '", to, "'"),
                     /*preferred=*/true, d, std::move(edits));
   }
 

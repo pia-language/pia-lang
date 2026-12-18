@@ -15,6 +15,7 @@
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "sema/Sema.h"
+#include "support/Cat.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/DebugInfoMetadata.h"
@@ -874,11 +875,10 @@ void addFactSection(llvm::Module &m, const llvm::Triple &triple,
     } else if (f.arg) {
       if (parameters.count(&f))
         continue;
-      about = "param " + f.name;
+      about = cat("param ", f.name);
     }
-    text += (fn ? fn->getName().str() : f.function) + "\t" + f.file + ":" +
-            std::to_string(f.line) + ":" + std::to_string(f.col) + "\t" +
-            about + "\t" + describe(f) + "\n";
+    text += cat((fn ? fn->getName().str() : f.function), "\t", f.file, ":",
+                f.line, ":", f.col, "\t", about, "\t", describe(f), "\n");
   }
   if (text.empty())
     return;
@@ -890,7 +890,7 @@ void addFactSection(llvm::Module &m, const llvm::Triple &triple,
   os << (triple.isOSBinFormatMachO()
              ? "\t.pushsection __PIA,__facts\n"
              : "\t.pushsection .debug_pia_facts,\"\",@progbits\n");
-  std::string all = std::string(kFactsVersion) + "\n" + text;
+  std::string all = cat(std::string(kFactsVersion), "\n", text);
   llvm::StringRef rest = all;
   while (!rest.empty()) {
     auto [line, next] = rest.split('\n');
@@ -957,7 +957,7 @@ std::vector<Fact> readFacts(mlir::ModuleOp module) {
 }
 
 std::string describe(const Fact &f) {
-  std::string s = f.kind + "; " + f.cls + "; ";
+  std::string s = cat(f.kind, "; ", f.cls, "; ");
   if (f.kept)
     s += f.cls == "trusted" ? "kept, by --optimise-from=trusted" : "kept";
   else if (f.cls == "trusted")
@@ -967,7 +967,7 @@ std::string describe(const Fact &f) {
     s += "dropped: it rests on a goal that was not proved";
   s += "; goals";
   for (const std::string &g : f.goals)
-    s += " " + g;
+    s += cat(" ", g);
   if (f.goals.empty())
     s += " none";
   for (size_t i = 0; i < f.trusted.size(); ++i)

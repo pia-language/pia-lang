@@ -1,5 +1,6 @@
 #include "meta/Totality.h"
 
+#include "support/Cat.h"
 #include <map>
 #include <vector>
 
@@ -11,9 +12,7 @@ using syntax::NodePtr;
 
 namespace {
 
-std::string at(const Node &n) {
-  return std::to_string(n.loc.line) + ":" + std::to_string(n.loc.column);
-}
+std::string at(const Node &n) { return cat(n.loc.line, ":", n.loc.column); }
 
 class Checker {
  public:
@@ -29,8 +28,8 @@ class Checker {
     walk(body, smaller);
     if (why_) return why_;
     if (!calls_.empty() && decreasing_.empty())
-      return "its recursive calls at " + callsText() +
-             " do not all make the same argument smaller";
+      return cat("its recursive calls at ", callsText(),
+                 " do not all make the same argument smaller");
     return std::nullopt;
   }
 
@@ -102,9 +101,10 @@ class Checker {
     for (size_t i = 0; i < params_.size() && i + 1 < call.kids.size(); ++i)
       if (isSmaller(*call.kids[i + 1], i, smaller)) here.insert(i);
     if (here.empty()) {
-      fail("the recursive call at " + at(call) +
-           " has no argument that is a component of its parameter, such as "
-           "'element " + (params_.empty() ? "t" : params_[0]) + "'");
+      fail(cat("the recursive call at ", at(call),
+               " has no argument that is a component of its parameter, such as "
+               "'element ",
+               (params_.empty() ? "t" : params_[0]), "'"));
       return;
     }
     if (calls_.size() == 1) {
@@ -122,11 +122,11 @@ class Checker {
     switch (n.kind) {
       case NodeKind::Name:
         if (n.text == self_) {
-          fail("it refers to itself at " + at(n) +
-               " other than by calling itself");
+          fail(cat("it refers to itself at ", at(n),
+                   " other than by calling itself"));
         } else if (n.text == "listing" || n.text == "redefine") {
-          fail("it calls '" + n.text + "' at " + at(n) +
-               ", which reads or changes the program");
+          fail(cat("it calls '", n.text, "' at ", at(n),
+                   ", which reads or changes the program"));
         } else if (isGlobal_(n.text)) {
           callees_.insert(n.text);
         }
@@ -168,9 +168,9 @@ class Checker {
             if (isSmaller(value, i, smaller)) inner[n.text] = i;
         } else {
           if (mentions(value, n.text))
-            fail("its local function '" + n.text + "' at " + at(n) +
-                 " is recursive, which is not supported yet in a "
-                 "metaprogram that must terminate");
+            fail(cat("its local function '", n.text, "' at ", at(n),
+                     " is recursive, which is not supported yet in a "
+                     "metaprogram that must terminate"));
           walk(value, smaller);
         }
         walk(*n.kids[4], inner);

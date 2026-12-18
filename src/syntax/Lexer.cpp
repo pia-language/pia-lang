@@ -1,4 +1,5 @@
 #include "syntax/Lexer.h"
+#include "support/Cat.h"
 
 #include <algorithm>
 #include <cctype>
@@ -213,7 +214,7 @@ public:
             "is never closed; write 'a < b', with spaces, for less-than");
     } else if (!failed_ && depth_ != 0) {
       const Token &open = out_[openerIndex_.back()];
-      error(open.loc, "'" + std::string(open.text) + "' is never closed");
+      error(open.loc, cat("'", std::string(open.text), "' is never closed"));
     }
     Token eof;
     eof.kind = TokenKind::Eof;
@@ -254,8 +255,8 @@ private:
         // The fence that closes a code block.
         if (depth_ != 0) {
           const Token &open = out_[openerIndex_.back()];
-          error(open.loc, "the code block ends before '" +
-                              std::string(open.text) + "' is closed");
+          error(open.loc, cat("the code block ends before '",
+                              std::string(open.text), "' is closed"));
           return;
         }
         skipLine();
@@ -502,7 +503,7 @@ private:
       openerIndex_.push_back(out_.size());
     } else if (isCloser(kind)) {
       if (depth_ == 0) {
-        error(start, "'" + std::string(t.text) + "' has nothing to close");
+        error(start, cat("'", std::string(t.text), "' has nothing to close"));
         return;
       }
       --depth_;
@@ -827,7 +828,7 @@ private:
     default:
       break;
     }
-    error(start, std::string("unexpected character '") + c + "'");
+    error(start, cat(std::string("unexpected character '"), c, "'"));
   }
 
   std::string_view src_;

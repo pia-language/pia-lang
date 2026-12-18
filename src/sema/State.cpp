@@ -5,6 +5,7 @@
 #include "syntax/Init.h"
 #include "syntax/Parser.h"
 
+#include "support/Cat.h"
 #include <algorithm>
 #include <cstdlib>
 #include <functional>
@@ -329,9 +330,9 @@ NodePtr initFunction(Node &k, StateDecl &d, const std::vector<Node *> &extra,
       previous = e;
   if (d.migrates && !previous)
     errors.emplace_back(k.loc,
-                        "'old " + d.name + "' is the value of the '" + d.name +
+                        cat("'old ", d.name, "' is the value of the '", d.name,
                             "' this definition replaces, but there is none; "
-                            "use :redef");
+                            "use :redef"));
   if (d.migrates && previous) {
     init->kids[0]->add(oldParam(*previous->kids[1]->kids[0]->kids[1], k.loc));
     for (const NodePtr &c : previous->kids[2]->kids) {
@@ -439,17 +440,17 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     // Through any chain of calls, since the facts are closed by now.
     const Facts &f = facts[kInitPrefix + d.name];
     if (!f.used.empty())
-      errors.emplace_back(d.loc, "the initial value of '" + d.name +
+      errors.emplace_back(d.loc, cat("the initial value of '", d.name,
                                      "' cannot use state; it is computed once, "
-                                     "before anything runs");
+                                     "before anything runs"));
     if (d.invariant) {
       std::set<std::string> used, written, names;
       rw.scan(*d.invariant, used, written, names);
       for (const std::string &s : used)
         if (s != d.name)
-          errors.emplace_back(d.invariant->loc, "the invariant of '" + d.name +
-                                                    "' can name only '" +
-                                                    d.name + "'");
+          errors.emplace_back(d.invariant->loc,
+                              cat("the invariant of '", d.name,
+                                  "' can name only '", d.name, "'"));
     }
   }
   auto inOrder = [&](const std::set<std::string> &used) {
@@ -633,7 +634,7 @@ void nameFamilies(NodePtr &n, const std::map<std::string, StaticFamily> &fams) {
       n->kids[0]->kind == NodeKind::Field && n->kids[0]->kids.size() == 1 &&
       n->kids[0]->kids[0]->kind == NodeKind::Name &&
       n->kids[0]->kids[0]->flags.empty()) {
-    std::string name = n->kids[0]->kids[0]->text + "." + n->kids[0]->text;
+    std::string name = cat(n->kids[0]->kids[0]->text, ".", n->kids[0]->text);
     auto f = fams.find(name);
     if (f != fams.end() && n->kids.size() - 1 == f->second.params.size()) {
       NodePtr ref = makeNode(NodeKind::Name, n->loc, name);
@@ -671,9 +672,9 @@ void nameStatics(Node &n, const std::set<std::string> &statics) {
   for (NodePtr &k : n.kids) {
     if (k->kind == NodeKind::Field && k->kids.size() == 1 &&
         k->kids[0]->kind == NodeKind::Name && k->kids[0]->flags.empty() &&
-        statics.count(k->kids[0]->text + "." + k->text)) {
+        statics.count(cat(k->kids[0]->text, ".", k->text))) {
       NodePtr name =
-          makeNode(NodeKind::Name, k->loc, k->kids[0]->text + "." + k->text);
+          makeNode(NodeKind::Name, k->loc, cat(k->kids[0]->text, ".", k->text));
       k = std::move(name);
       continue;
     }
@@ -687,8 +688,8 @@ void fuseDotted(Node &n, const std::set<std::string> &dotted) {
   for (NodePtr &k : n.kids) {
     if (k->kind == NodeKind::Field && k->kids.size() == 1 &&
         k->kids[0]->kind == NodeKind::Name && k->kids[0]->flags.empty() &&
-        dotted.count(k->kids[0]->text + "." + k->text)) {
-      k = makeNode(NodeKind::Name, k->loc, k->kids[0]->text + "." + k->text);
+        dotted.count(cat(k->kids[0]->text, ".", k->text))) {
+      k = makeNode(NodeKind::Name, k->loc, cat(k->kids[0]->text, ".", k->text));
       continue;
     }
     fuseDotted(*k, dotted);
@@ -732,19 +733,19 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     size_t dot = k->text.find('.');
     std::string owner = k->text.substr(0, dot);
     if (!types.count(owner)) {
-      errors.emplace_back(k->loc, "'" + k->text + "' names '" + owner +
+      errors.emplace_back(k->loc, cat("'", k->text, "' names '", owner,
                                       "', which is not a type this module "
                                       "defines; a static belongs to a type "
-                                      "of its own module (ADR 0120)");
+                                      "of its own module (ADR 0120)"));
       continue;
     }
     if (!k->kids[0]->kids.empty())
       continue; // a generic static: below
     if (!isStateItem(*k)) {
-      errors.emplace_back(k->loc, "a static such as '" + k->text +
+      errors.emplace_back(k->loc, cat("a static such as '", k->text,
                                       "' is state: declare it 'mutable' with a "
-                                      "value, as 'let " +
-                                      k->text + " : mutable t = e'");
+                                      "value, as 'let ",
+                                      k->text, " : mutable t = e'"));
       continue;
     }
     statics.insert(k->text);
@@ -790,9 +791,9 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
         (ret.kind != NodeKind::RetAnnot || ret.kids.empty() ||
          ret.kids[0]->kind != NodeKind::Annot ||
          ret.kids[0]->kids[0]->text.find("mutable") == std::string::npos)) {
-      errors.emplace_back(k.loc, "a static such as '" + k.text +
+      errors.emplace_back(k.loc, cat("a static such as '", k.text,
                                      "' is state: declare it 'mutable' with "
-                                     "a value");
+                                     "a value"));
       ok = false;
     }
     if (ok) {
@@ -814,11 +815,11 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       else
         errors.emplace_back(
             k.kids[3]->loc,
-            "the initial value of the static '" + k.text +
+            cat("the initial value of the static '", k.text,
                 "' is a constant of its type, laid out at each instance: an "
                 "integer or bool literal, a record of constants, a "
                 "constructor of a constant or of none, or '[]' for a slice; a "
-                "value computed at run time goes in the module's @init");
+                "value computed at run time goes in the module's @init"));
     }
     if (!ok) {
       it = program.kids.erase(it);
@@ -862,12 +863,12 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
           return true;
         auto f = out.families.find(n.text);
         if (f != out.families.end() && !f->second.module.empty())
-          errors.emplace_back(n.loc, "'" + n.text +
+          errors.emplace_back(n.loc, cat("'", n.text,
                                          "' is state of the "
-                                         "module " +
-                                         f->second.module +
+                                         "module ",
+                                         f->second.module,
                                          ", which only its own functions read "
-                                         "or write (ADR 0120)");
+                                         "or write (ADR 0120)"));
         return true;
       });
     }
@@ -929,10 +930,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   const std::string setup = init ? init->setup : "";
   if (!setup.empty() && listed.count(setup))
     errors.emplace_back(before[setup]->loc,
-                        "'" + setup +
+                        cat("'", setup,
                             "' is the module's @init, which the launch runs "
                             "once before 'main'; nothing else calls it, so "
-                            "an interface may not list it (ADR 0033)");
+                            "an interface may not list it (ADR 0033)"));
   bool ownInit = init && init->has;
   // The inits the launch runs before `main`, in order: every module below
   // this one with an init, then this one's own.
@@ -1025,8 +1026,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       if (e.drops)
         dropping.insert(e.module);
   for (const std::string &m : order) {
-    dotted.insert(m + "." + syntax::kModuleInitName);
-    dotted.insert(m + "." + syntax::kModuleDropName);
+    dotted.insert(cat(m, ".", syntax::kModuleInitName));
+    dotted.insert(cat(m, ".", syntax::kModuleDropName));
   }
   if (init)
     for (const auto &[state, fn] : init->dropFns)
@@ -1036,9 +1037,9 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     syntax::Diagnostics diags;
     NodePtr p = syntax::parseProgram(text, diags);
     if (diags.hasErrors()) {
-      errors.emplace_back(at, "piac made init code it cannot parse: " +
-                                  diags.errors()[0].message + " in '" + text +
-                                  "'");
+      errors.emplace_back(at,
+                          cat("piac made init code it cannot parse: ",
+                              diags.errors()[0].message, " in '", text, "'"));
       return std::vector<NodePtr>();
     }
     fuseDotted(*p, dotted);
@@ -1047,7 +1048,7 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   };
   auto parseExpr = [&](const std::string &text, syntax::SourceLoc at) {
     std::vector<NodePtr> items =
-        parseItems("let __pia_expr () : unit = " + text, at);
+        parseItems(cat("let __pia_expr () : unit = ", text), at);
     return items.empty() ? NodePtr() : std::move(items[0]->kids[3]);
   };
   auto statesOf = [&](const std::string &fn) {
@@ -1071,7 +1072,7 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   auto setupCall = [&]() {
     std::string s = setup;
     for (const std::string &st : statesOf(setup))
-      s += " " + st;
+      s += cat(" ", st);
     return s; // one that takes no state is called by its bare name
   };
   // A failed @init says which module and what error, on standard error.
@@ -1079,38 +1080,38 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   if (fallible) {
     std::string who = init->module.empty()
                           ? std::string("the program's main file")
-                          : "module " + init->module;
+                          : cat("module ", init->module);
     std::string message =
-        "pia: the init of " + who + " failed: " + init->error + "\n";
+        cat("pia: the init of ", who, " failed: ", init->error, "\n");
     std::string bytes;
     for (unsigned char c : message)
       bytes += (bytes.empty() ? "" : "; ") + std::to_string(c);
-    for (NodePtr &k : parseItems(
-             "let __pia_init_say (fd : i32) (buf : [u8]) (n : usize) : isize\n"
-             "  requires n <= len buf\n"
-             "= extern \"write\"\n"
-             "let __pia_init_message : [u8; " +
-                 std::to_string(message.size()) + "] = [" + bytes + "]\n",
-             init->loc))
+    for (NodePtr &k : parseItems(cat("let __pia_init_say (fd : i32) (buf : "
+                                     "[u8]) (n : usize) : isize\n"
+                                     "  requires n <= len buf\n"
+                                     "= extern \"write\"\n"
+                                     "let __pia_init_message : [u8; ",
+                                     message.size(), "] = [", bytes, "]\n"),
+                                 init->loc))
       program.kids.push_back(std::move(k));
   }
   auto say = [&]() {
-    return "__pia_init_say 2 __pia_init_message " +
-           std::to_string(
-               ("pia: the init of " +
-                (init->module.empty() ? std::string("the program's main file")
-                                      : "module " + init->module) +
-                " failed: " + init->error + "\n")
-                   .size());
+    return cat(
+        "__pia_init_say 2 __pia_init_message ",
+        (cat("pia: the init of ",
+             (init->module.empty() ? std::string("the program's main file")
+                                   : cat("module ", init->module)),
+             " failed: ", init->error, "\n"))
+            .size());
   };
   // What the module's init does after its stores, `ok` once it succeeds.
   auto afterStores = [&](const std::string &ok, const std::string &failed) {
     if (setup.empty())
       return ok;
     if (!fallible)
-      return setupCall() + "; " + ok;
-    return "match " + setupCall() + " with | Ok -> " + ok + " | Err _ -> (" +
-           say() + "; " + failed + ")";
+      return cat(setupCall(), "; ", ok);
+    return cat("match ", setupCall(), " with | Ok -> ", ok, " | Err _ -> (",
+               say(), "; ", failed, ")");
   };
   auto boundFlag = [&](const std::vector<std::string> &states) {
     std::string flag = "state_entry:";
@@ -1143,17 +1144,17 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     if (!init)
       return s;
     for (auto d = init->drops.rbegin(); d != init->drops.rend(); ++d)
-      s += init->dropFns.at(*d) + " " + *d + ".[0]; ";
+      s += cat(init->dropFns.at(*d), " ", *d, ".[0]; ");
     return s;
   };
   if (exportInit && !init->drops.empty()) {
     // `__pia_module_drop () : unit`, which the launch calls after `main`.
     std::vector<NodePtr> items = parseItems(
-        std::string("let ") + syntax::kModuleDropName + " () : unit = ()",
+        cat(std::string("let "), syntax::kModuleDropName, " () : unit = ()"),
         init->loc);
     if (!items.empty()) {
       NodePtr item = std::move(items[0]);
-      if (NodePtr body = parseExpr("(" + ownDrops() + "())", init->loc))
+      if (NodePtr body = parseExpr(cat("(", ownDrops(), "())"), init->loc))
         item->kids[3] = std::move(body);
       std::string flag = "module_init state_entry:";
       for (size_t i = 0; i < init->drops.size(); ++i)
@@ -1165,14 +1166,14 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   if (exportInit) {
     // `__pia_module_init () : i32`, 0 once the module is initialised.
     std::vector<NodePtr> items = parseItems(
-        std::string("let ") + syntax::kModuleInitName + " () : i32 = 0",
+        cat(std::string("let "), syntax::kModuleInitName, " () : i32 = 0"),
         init->loc);
     if (!items.empty()) {
       NodePtr item = std::move(items[0]);
-      if (NodePtr body = parseExpr("(" + stores() + afterStores("0", "1") + ")",
-                                   init->loc))
+      if (NodePtr body = parseExpr(
+              cat("(", stores(), afterStores("0", "1"), ")"), init->loc))
         item->kids[3] = std::move(body);
-      item->flags = "module_init " + boundFlag(initStates({}));
+      item->flags = cat("module_init ", boundFlag(initStates({})));
       program.kids.push_back(std::move(item));
     }
   }
@@ -1185,8 +1186,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       if (items.empty())
         continue;
       NodePtr item = std::move(items[0]);
-      item->text = m + "." + syntax::kModuleInitName;
-      item->flags = "import from:" + m;
+      item->text = cat(m, ".", syntax::kModuleInitName);
+      item->flags = cat("import from:", m);
       item->kids[0]->kids.clear(); // called by its bare name, as imports are
       item->kids[3] = makeNode(NodeKind::Unit, item->loc);
       program.kids.push_back(std::move(item));
@@ -1197,8 +1198,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       if (items.empty())
         continue;
       item = std::move(items[0]);
-      item->text = m + "." + syntax::kModuleDropName;
-      item->flags = "import from:" + m;
+      item->text = cat(m, ".", syntax::kModuleDropName);
+      item->flags = cat("import from:", m);
       item->kids[0]->kids.clear();
       item->kids[3] = makeNode(NodeKind::Unit, item->loc);
       program.kids.push_back(std::move(item));
@@ -1209,10 +1210,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     for (const NodePtr &c : w->kids[2]->kids)
       if (namesAny(*c, out.states))
         errors.emplace_back(c->loc,
-                            "the contract of '" + name +
+                            cat("the contract of '", name,
                                 "', which code outside the module calls, "
                                 "names the module's state; exporting state "
-                                "is not built yet (ADR 0039, section 7)");
+                                "is not built yet (ADR 0039, section 7)"));
     syntax::SourceLoc at = w->kids[3]->loc;
     NodePtr call = makeNode(NodeKind::Apply, at);
     call->add(makeNode(NodeKind::Name, at, inner));
@@ -1261,12 +1262,12 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
         std::string s;
         for (size_t i = n; i-- > 0;)
           if (dropping.count(order[i]))
-            s += order[i] + "." + syntax::kModuleDropName + "; ";
+            s += cat(order[i], ".", syntax::kModuleDropName, "; ");
         return s;
       };
-      std::string text = "(let __pia_status = __pia_launch_main in (" +
-                         ownDrops() + dropsBefore(order.size()) +
-                         "__pia_status))";
+      std::string text =
+          cat("(let __pia_status = __pia_launch_main in (", ownDrops(),
+              dropsBefore(order.size()), "__pia_status))");
       if (ownInit) {
         std::string onFail = "(";
         onFail.append(dropsBefore(order.size())).append(failed).append(")");

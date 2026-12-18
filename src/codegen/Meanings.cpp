@@ -10,6 +10,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/AffineExpr.h"
 #include "mlir/IR/PatternMatch.h"
+#include "support/Cat.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringExtras.h"
 
@@ -40,8 +41,8 @@ std::optional<IntTy> intTy(llvm::StringRef name) {
 // An integer literal of Pia type `t`, from MLIR's signless bits.
 std::string literal(const llvm::APInt &v, const IntTy &t) {
   if (t.isSigned && v.isNegative())
-    return "(0" + t.name() + " - " + llvm::toString(-v, 10, false) + t.name() +
-           ")";
+    return cat("(0", t.name(), " - ", llvm::toString(-v, 10, false), t.name(),
+               ")");
   return llvm::toString(v, 10, false) + t.name();
 }
 
@@ -142,9 +143,9 @@ indexText(mlir::AffineExpr e, const std::function<std::string(unsigned)> &dim) {
   if (!l || !r)
     return std::nullopt;
   if (e.getKind() == mlir::AffineExprKind::Add)
-    return "(" + *l + " + " + *r + ")";
+    return cat("(", *l, " + ", *r, ")");
   if (e.getKind() == mlir::AffineExprKind::Mul)
-    return "(" + *l + " * " + *r + ")";
+    return cat("(", *l, " * ", *r, ")");
   return std::nullopt;
 }
 
@@ -157,11 +158,10 @@ elementText(const Param &p, const Whole &w, mlir::AffineMap map,
     std::optional<std::string> i = indexText(map.getResult(k), dim);
     if (!i)
       return std::nullopt;
-    std::string term =
-        w.strides[k] == 1 ? *i : *i + " * " + std::to_string(w.strides[k]);
+    std::string term = w.strides[k] == 1 ? *i : cat(*i, " * ", w.strides[k]);
     flat += (flat.empty() ? "" : " + ") + term;
   }
-  return p.path + ".[" + (flat.empty() ? "0" : flat) + "]";
+  return cat(p.path, ".[", (flat.empty() ? "0" : flat), "]");
 }
 
 // A scalar body as a Pia spec function over its block's arguments,
@@ -186,11 +186,11 @@ Body bodyText(mlir::Block &block, const std::vector<IntTy> &args,
   std::string params;
   std::vector<bool> used;
   for (unsigned k = 0; k < block.getNumArguments(); ++k) {
-    std::string x = "x" + std::to_string(k);
+    std::string x = cat("x", k);
     env[block.getArgument(k)] = {x, args[k]};
     used.push_back(!block.getArgument(k).use_empty());
     if (used.back())
-      params += " (" + x + " : " + args[k].name() + ")";
+      params += cat(" (", x, " : ", args[k].name(), ")");
   }
   if (params.empty())
     params = " ()";
@@ -198,9 +198,9 @@ Body bodyText(mlir::Block &block, const std::vector<IntTy> &args,
   unsigned next = 0;
   auto fail = [&](mlir::Operation *op) {
     return Body{"",
-                "piac has no meaning for '" +
-                    op->getName().getStringRef().str() +
-                    "' in a linalg body yet",
+                cat("piac has no meaning for '",
+                    op->getName().getStringRef().str(),
+                    "' in a linalg body yet"),
                 {},
                 std::nullopt};
   };
@@ -223,8 +223,8 @@ Body bodyText(mlir::Block &block, const std::vector<IntTy> &args,
     return e->second;
   };
   auto bind = [&](mlir::Value v, const std::string &text, IntTy t) {
-    std::string n = "v" + std::to_string(next++);
-    lets += "  let " + n + " : " + t.name() + " = " + text + " in\n";
+    std::string n = cat("v", next++);
+    lets += cat("  let ", n, " : ", t.name(), " = ", text, " in\n");
     env[v] = {n, t};
   };
   for (mlir::Operation &op : block) {
@@ -266,7 +266,7 @@ Body bodyText(mlir::Block &block, const std::vector<IntTy> &args,
       auto b = operand(op.getOperand(1), t);
       if (!a || !b)
         return fail(&op);
-      bind(op.getResult(0), a->first + " " + sym + " " + b->first, *t);
+      bind(op.getResult(0), cat(a->first, " ", sym, " ", b->first), *t);
       continue;
     }
     if (mlir::isa<mlir::arith::MaxSIOp, mlir::arith::MinSIOp,
@@ -280,8 +280,8 @@ Body bodyText(mlir::Block &block, const std::vector<IntTy> &args,
       if (!b)
         return fail(&op);
       bind(op.getResult(0),
-           "if " + a->first + (max ? " > " : " < ") + b->first + " then " +
-               a->first + " else " + b->first,
+           cat("if ", a->first, (max ? " > " : " < "), b->first, " then ",
+               a->first, " else ", b->first),
            a->second);
       continue;
     }
@@ -295,9 +295,9 @@ Body bodyText(mlir::Block &block, const std::vector<IntTy> &args,
       if (auto a = mlir::dyn_cast<mlir::BlockArgument>(y.getOperand(0));
           a && a.getOwner() == &block && lets.empty())
         yields = a.getArgNumber();
-      std::string text = "let spec " + name + params + " : " + result.name() +
-                         " @overflow(wrap)\n=\n" + lets + "  " + v->first +
-                         "\n";
+      std::string text =
+          cat("let spec ", name, params, " : ", result.name(),
+              " @overflow(wrap)\n=\n", lets, "  ", v->first, "\n");
       return Body{text, "", used, yields};
     }
     return fail(&op);
@@ -324,8 +324,8 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
   for (mlir::Operation &op : body.getBody().front())
     ops.push_back(&op);
   auto unknown = [&](mlir::Operation *op, const std::string &why = "") {
-    m.unknown = why.empty() ? "piac has no meaning for '" +
-                                  op->getName().getStringRef().str() + "' yet"
+    m.unknown = why.empty() ? cat("piac has no meaning for '",
+                                  op->getName().getStringRef().str(), "' yet")
                             : why;
     return m;
   };
@@ -352,8 +352,8 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
       g = *r;
     }
     if (!g.hasPureBufferSemantics() || g.getNumDpsInits() != 1)
-      return unknown(op, "piac has a meaning only for a '" + written +
-                             "' with one output buffer yet");
+      return unknown(op, cat("piac has a meaning only for a '", written,
+                             "' with one output buffer yet"));
     llvm::SmallVector<mlir::utils::IteratorType> iters =
         g.getIteratorTypesArray();
     llvm::SmallVector<mlir::AffineMap> maps = g.getIndexingMapsArray();
@@ -366,8 +366,8 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
         reductions.push_back(d);
     }
     if (reductions.size() > 1)
-      return unknown(op, "piac has a meaning only for a '" + written +
-                             "' with at most one reduction dimension yet");
+      return unknown(op, cat("piac has a meaning only for a '", written,
+                             "' with at most one reduction dimension yet"));
     std::optional<unsigned> red;
     if (!reductions.empty())
       red = reductions[0];
@@ -377,9 +377,9 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
     std::optional<Whole> ow = wholeView(f, body, init->get());
     std::optional<Param> out = ow ? paramOf(f, ow->arg) : std::nullopt;
     if (!out || out->scalar)
-      return unknown(op, "piac has a meaning only for a '" + written +
+      return unknown(op, cat("piac has a meaning only for a '", written,
                              "' that writes a whole buffer of integers, of "
-                             "a parameter, yet");
+                             "a parameter, yet"));
     // Each input: an element of a parameter's buffer, a scalar parameter,
     // or a constant.
     struct Input {
@@ -412,13 +412,13 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
           i.param.reset();
       }
       if (!i.constant && !i.param)
-        return unknown(op, "piac has a meaning only for a '" + written +
+        return unknown(op, cat("piac has a meaning only for a '", written,
                                "' whose inputs are parameters' buffers "
-                               "viewed whole, scalars or constants yet");
+                               "viewed whole, scalars or constants yet"));
       if (i.param) {
         if (i.param->name == out->name)
-          return unknown(op, "piac has a meaning only for a '" + written +
-                                 "' whose output is not also an input yet");
+          return unknown(op, cat("piac has a meaning only for a '", written,
+                                 "' whose output is not also an input yet"));
         i.type = i.param->element;
         if (!llvm::is_contained(reads, i.param->name))
           reads.push_back(i.param->name);
@@ -432,14 +432,14 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
       argTypes.push_back(i.type);
     argTypes.push_back(out->element);
     Body b = bodyText(g.getRegion().front(), argTypes, out->element,
-                      prefix.str() + "body" + std::to_string(index));
+                      cat(prefix.str(), "body", index));
     if (!b.unknown.empty())
       return unknown(op, b.unknown);
     if (!b.yields || red)
       m.specs.push_back(b.text);
-    std::string bodyName = prefix.str() + "body" + std::to_string(index);
+    std::string bodyName = cat(prefix.str(), "body", index);
 
-    auto dimName = [](unsigned d) { return "d" + std::to_string(d); };
+    auto dimName = [](unsigned d) { return cat("d", d); };
     // The arguments of the scalar body at the loop point `dim` names.
     auto argsAt = [&](const std::function<std::string(unsigned)> &dim)
         -> std::optional<std::string> {
@@ -449,15 +449,15 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
         if (!b.used[k])
           continue;
         if (i.constant) {
-          args += " " + literal(*i.constant, i.type);
+          args += cat(" ", literal(*i.constant, i.type));
         } else if (i.param->scalar) {
-          args += " " + i.param->name;
+          args += cat(" ", i.param->name);
         } else {
           std::optional<std::string> e =
               elementText(*i.param, *i.view, i.map, dim);
           if (!e)
             return std::nullopt;
-          args += " " + *e;
+          args += cat(" ", *e);
         }
       }
       if (llvm::none_of(b.used, [](bool u) { return u; }))
@@ -479,36 +479,36 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
       if (!red || d != *red)
         parallel.push_back(d);
     if (outMap.getNumResults() != parallel.size())
-      return unknown(op, "piac has a meaning only for a '" + written +
+      return unknown(op, cat("piac has a meaning only for a '", written,
                              "' whose output map names each parallel "
-                             "dimension yet");
+                             "dimension yet"));
     for (unsigned k = 0; k < parallel.size(); ++k) {
       auto d = mlir::dyn_cast<mlir::AffineDimExpr>(outMap.getResult(k));
       if (!d || d.getPosition() != parallel[k])
-        return unknown(op, "piac has a meaning only for a '" + written +
+        return unknown(op, cat("piac has a meaning only for a '", written,
                                "' whose output map names each parallel "
-                               "dimension yet");
-      quantifier += " (" + dimName(parallel[k]) + " in 0 .. " +
-                    std::to_string(ranges[parallel[k]]) + ")";
+                               "dimension yet"));
+      quantifier += cat(" (", dimName(parallel[k]), " in 0 .. ",
+                        ranges[parallel[k]], ")");
     }
     std::string value;
-    std::string old = "(old " + *outElem + ")";
+    std::string old = cat("(old ", *outElem, ")");
     if (!red) {
       std::optional<std::string> args = argsAt(dimName);
       if (!args)
         return unknown(op, "piac has a meaning only for affine indices of "
                            "sums and constant multiples yet");
-      value = bodyName + *args + (readsOut ? " " + old : "");
+      value = bodyName + *args + (readsOut ? cat(" ", old) : "");
       if (b.yields)
         value = *b.yields == inputs.size() ? old : args->substr(1);
     } else {
       // The fold over the reduction dimension, from the output's old
       // value, in the order of the loop nest: step `n` adds the element at
       // `n - 1`.
-      std::string foldName = prefix.str() + "fold" + std::to_string(index);
+      std::string foldName = cat(prefix.str(), "fold", index);
       std::string r = dimName(*red);
       auto stepDim = [&](unsigned d) {
-        return d == *red ? "(" + r + " - 1)" : dimName(d);
+        return d == *red ? cat("(", r, " - 1)") : dimName(d);
       };
       std::optional<std::string> args = argsAt(stepDim);
       if (!args)
@@ -516,50 +516,46 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
                            "sums and constant multiples yet");
       std::string decls, names;
       for (const std::string &p : reads) {
-        decls += " ${" + p + "}";
-        names += " " + p;
+        decls += cat(" ${", p, "}");
+        names += cat(" ", p);
       }
       std::string dims, dimArgs,
         requires;
       for (unsigned d : parallel) {
-        dims += " (" + dimName(d) + " : usize)";
-        dimArgs += " " + dimName(d);
-        requires += dimName(d) + " < " + std::to_string(ranges[d]) + " && ";
+        dims += cat(" (", dimName(d), " : usize)");
+        dimArgs += cat(" ", dimName(d));
+        requires += cat(dimName(d), " < ", ranges[d], " && ");
       }
       std::string fold =
-          "let spec " + foldName + " ${generics}" + decls +
-          " (init : " + out->element.name() + ")" + dims + " (" + r +
-          " : usize) : " + out->element.name() + "\n  @fuel(1)\n  requires " +
-            requires +
-          r + " <= " + std::to_string(ranges[*red]) + "\n  decreases " + r +
-          "\n= if " + r + " = 0 then init\n  else " + bodyName + *args +
-          (readsOut ? " (" + foldName + names + " init" + dimArgs + " (" + r +
-                          " - 1))"
-                    : "") +
-          "\n";
+          cat("let spec ", foldName, " ${generics}", decls,
+              " (init : ", out->element.name(), ")", dims, " (", r,
+              " : usize) : ", out->element.name(), "\n  @fuel(1)\n  requires ",
+              requires, r, " <= ", ranges[*red], "\n  decreases ", r, "\n= if ",
+              r, " = 0 then init\n  else ", bodyName, *args,
+              (readsOut ? cat(" (", foldName, names, " init", dimArgs, " (", r,
+                              " - 1))")
+                        : ""),
+              "\n");
       m.specs.push_back(fold);
-      value = foldName + names + " " + old + dimArgs + " " +
-              std::to_string(ranges[*red]);
+      value = cat(foldName, names, " ", old, dimArgs, " ", ranges[*red]);
     }
-    std::string ensures = quantifier.empty() ? *outElem + " = " + value
-                                             : "forall" + quantifier + ". " +
-                                                   *outElem + " = " + value;
+    std::string ensures = quantifier.empty() ? cat(*outElem, " = ", value)
+                                             : cat("forall", quantifier, ". ",
+                                                   *outElem, " = ", value);
     OpMeaning om{written, out->name, reads, ensures, "", {}, "", ""};
     if (red) {
-      om.fold = prefix.str() + "fold" + std::to_string(index);
+      om.fold = cat(prefix.str(), "fold", index);
       for (const std::string &p : reads)
-        om.foldParams.emplace_back(p, "${" + p + "}");
+        om.foldParams.emplace_back(p, cat("${", p, "}"));
       om.foldParams.emplace_back("init", out->element.name());
       std::string
         requires;
       for (unsigned d : parallel) {
         om.foldParams.emplace_back(dimName(d), "usize");
-        requires += dimName(d) + " < " + std::to_string(ranges[d]) + " && ";
+        requires += cat(dimName(d), " < ", ranges[d], " && ");
       }
       om.foldParams.emplace_back(dimName(*red), "usize");
-      om.foldRequires =
-        requires +
-      dimName(*red) + " <= " + std::to_string(ranges[*red]);
+      om.foldRequires = cat(requires, dimName(*red), " <= ", ranges[*red]);
       om.foldMeasure = dimName(*red);
     }
     m.ops.push_back(std::move(om));

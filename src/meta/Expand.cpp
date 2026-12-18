@@ -11,6 +11,7 @@
 
 #include "meta/Interpreter.h"
 #include "meta/Totality.h"
+#include "support/Cat.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Parser.h"
 
@@ -87,7 +88,7 @@ std::string dottedName(const Node &e) {
   if (e.kind != NodeKind::Field || e.kids.size() != 1)
     return "";
   std::string base = dottedName(*e.kids[0]);
-  return base.empty() ? "" : base + "." + e.text;
+  return base.empty() ? "" : cat(base, ".", e.text);
 }
 
 // The type that the expression `e` names, written as a type, or null when
@@ -243,19 +244,19 @@ class Expander {
         if (added)
           continue;
         for (const Waiting &w : waiting_)
-          diags_.error(w.loc, w.what + " needs the type '" + w.type +
-                                  "', which is never defined");
+          diags_.error(w.loc, cat(w.what, " needs the type '", w.type,
+                                  "', which is never defined"));
         break;
       }
       if (pass > options_.maxCycles) {
         std::string names;
         for (const std::string &p : producers_)
           names += (names.empty() ? "" : ", ") + p;
-        diags_.error(producerLoc_,
-                     "metaprograms did not reach a fixed point within " +
-                         std::to_string(options_.maxCycles) +
-                         " passes (--meta-cycles); still producing code: " +
-                         names);
+        diags_.error(
+            producerLoc_,
+            cat("metaprograms did not reach a fixed point within ",
+                options_.maxCycles,
+                " passes (--meta-cycles); still producing code: ", names));
         break;
       }
     }
@@ -472,10 +473,10 @@ class Expander {
        if (body.kind == NodeKind::Name && notTypes.count(body.text)) {
          if (!isValueParam(declared, body.text) &&
              familyErrors_.insert(item.text).second)
-           diags_.error(body.loc, "'" + item.text +
+           diags_.error(body.loc, cat("'", item.text,
                                       "' would name a type, but its body is "
-                                      "the region '" +
-                                      body.text + "', which is not a type");
+                                      "the region '",
+                                      body.text, "', which is not a type"));
          return false;
        }
        std::set<std::string> values;
@@ -489,10 +490,11 @@ class Expander {
          withSelf.insert(item.text);
          if (asType(body, inScope, withSelf, &values) &&
              familyErrors_.insert(item.text).second)
-           diags_.error(item.loc,
-                        "the type alias '" + item.text +
-                            "' names itself: an alias cannot be recursive; "
-                            "write 'type' to make a recursive type (ADR 0047)");
+           diags_.error(
+               item.loc,
+               cat("the type alias '", item.text,
+                   "' names itself: an alias cannot be recursive; "
+                   "write 'type' to make a recursive type (ADR 0047)"));
          return false;
        }
      }
@@ -536,9 +538,9 @@ class Expander {
          if (t.kind != NodeKind::TypeName || t.text == "concept")
            continue;
          if (!metaItems_.count(r->text))
-           diags_.error(r->loc, "the interface '" + item->text +
-                                    "' lists the metaprogram '" + r->text +
-                                    "', which the module does not define");
+           diags_.error(r->loc, cat("the interface '", item->text,
+                                    "' lists the metaprogram '", r->text,
+                                    "', which the module does not define"));
        }
      }
    }
@@ -586,8 +588,8 @@ class Expander {
        }
        const std::string n = item->text;
        if (n.find('.') != std::string::npos) {
-         diags_.error(item->loc, "importing the distinct type '" + n +
-                                     "' is not supported yet (ADR 0064)");
+         diags_.error(item->loc, cat("importing the distinct type '", n,
+                                     "' is not supported yet (ADR 0064)"));
          out.push_back(std::move(item));
          continue;
        }
@@ -625,7 +627,7 @@ class Expander {
            continue;
          }
        }
-       const std::string field = "raw#" + n;
+       const std::string field = cat("raw#", n);
        NodePtr under = std::move(value.kids[0]);
        auto annot = [&](NodePtr type) {
          auto a = makeNode(NodeKind::Annot, at);
@@ -715,7 +717,7 @@ class Expander {
          either->add(std::move(ne));
          made = std::move(either);
        }
-       NodePtr make = fn(n + "#of", clone(*under), clone(*self),
+       NodePtr make = fn(cat(n, "#of"), clone(*under), clone(*self),
                          std::move(made), std::move(lit));
        std::string head = unwrapName(*under);
        // A type parameter names no type to apply; a built-in number type
@@ -725,7 +727,7 @@ class Expander {
        NodePtr raw;
        if (!head.empty())
          raw =
-             fn(head + "#of", makeNode(NodeKind::TypeName, at, n),
+             fn(cat(head, "#of"), makeNode(NodeKind::TypeName, at, n),
                 clone(*under), equals(name("result"), rawOf("x")), rawOf("x"));
        out.push_back(std::move(item));
        out.push_back(std::move(make));
@@ -768,7 +770,7 @@ class Expander {
        std::string &head = e.kids[0]->text;
        if (arrowTypes_.count(head)) {
          // `op succ` is the record `{ raw#op = succ }`.
-         auto init = makeNode(NodeKind::FieldInit, e.loc, "raw#" + head);
+         auto init = makeNode(NodeKind::FieldInit, e.loc, cat("raw#", head));
          init->add(std::move(e.kids[1]));
          e.kind = NodeKind::RecordLit;
          e.text.clear();
@@ -921,13 +923,13 @@ class Expander {
         return true;
       }
     }
-    diags_.error(at, who + " must produce items");
+    diags_.error(at, cat(who, " must produce items"));
     return false;
   }
 
   bool runCall(const Node &item, const Node &callee,
                std::vector<NodePtr> &out) {
-    std::string who = "the metaprogram '" + callee.text + "'";
+    std::string who = cat("the metaprogram '", callee.text, "'");
     // An argument naming an overloaded function, as `G.cases
     // Pia.Core.Bit.bit_floor` names one for each width, runs the call once
     // for each overload, with the name standing for that one (ADR 0093).
@@ -963,12 +965,12 @@ class Expander {
     } catch (const Deferred &d) {
       if (!overloaded.empty())
         interp_.pin(overloaded, nullptr);
-      waiting_.push_back({"the call of '" + callee.text + "'", d.type,
-                          item.loc});
+      waiting_.push_back(
+          {cat("the call of '", callee.text, "'"), d.type, item.loc});
     } catch (const MetaError &err) {
       if (!overloaded.empty())
         interp_.pin(overloaded, nullptr);
-      diags_.error(err.loc, who + " failed: " + err.message);
+      diags_.error(err.loc, cat(who, " failed: ", err.message));
     }
     return false;
   }
@@ -989,10 +991,12 @@ class Expander {
                              "metaprogram that builds one");
       return false;
     }
-    std::string who = "the metaprogram '" + head.text + "'";
+    std::string who = cat("the metaprogram '", head.text, "'");
     if (std::optional<std::string> why = notTotal(head.text)) {
-      diags_.error(call.loc, "'" + head.text + "' builds a theory, so it must "
-                             "terminate and be pure, but " + *why);
+      diags_.error(call.loc, cat("'", head.text,
+                                 "' builds a theory, so it must "
+                                 "terminate and be pure, but ",
+                                 *why));
       return false;
     }
     bool simpleArgs = true;
@@ -1020,18 +1024,21 @@ class Expander {
         return false;
       }
     } catch (const Deferred &d) {
-      waiting_.push_back({"the theory '" + item.text + "'", d.type, item.loc});
+      waiting_.push_back(
+          {cat("the theory '", item.text, "'"), d.type, item.loc});
       return false;
     } catch (const MetaError &e) {
-      diags_.error(e.loc, who + " failed: " + e.message);
+      diags_.error(e.loc, cat(who, " failed: ", e.message));
       return false;
     }
     std::string built;
     for (NodePtr &g : items)
       if (g->kind == NodeKind::Theory) {
         if (!built.empty()) {
-          diags_.error(item.loc, who + " must build one theory, and it "
-                                 "built '" + built + "' and '" + g->text + "'");
+          diags_.error(item.loc, cat(who,
+                                     " must build one theory, and it "
+                                     "built '",
+                                     built, "' and '", g->text, "'"));
           return false;
         }
         built = g->text;
@@ -1044,8 +1051,8 @@ class Expander {
           syntax::applyTheoryAttrs(*g, *item.kids[1]);
       }
     if (built.empty()) {
-      diags_.error(item.loc, who + " must build a theory, a 'let theory ... "
-                             "= sig ... end'");
+      diags_.error(item.loc, cat(who, " must build a theory, a 'let theory ... "
+                                      "= sig ... end'"));
       return false;
     }
     std::string argsSuffix;
@@ -1099,10 +1106,10 @@ class Expander {
     case NodeKind::StringLit:
       return n.text;
     case NodeKind::TypeInst: {
-      std::string out = n.text + "<";
+      std::string out = cat(n.text, "<");
       for (size_t i = 0; i < n.kids.size(); ++i)
         out += (i ? ", " : "") + formatTheoryArg(*n.kids[i], simpleArgs);
-      return out + ">";
+      return cat(out, ">");
     }
     case NodeKind::TypeApp: {
       std::string out;
@@ -1112,7 +1119,7 @@ class Expander {
     }
     default:
       simpleArgs = false;
-      return "#" + fnv1aHex(instanceKey(n));
+      return cat("#", fnv1aHex(instanceKey(n)));
     }
   }
 
@@ -1123,20 +1130,21 @@ class Expander {
     // defining module and every importer agree on the same instance name.
     if (gen.find('.') == std::string::npos && !moduleName_.empty() &&
         !preludeMeta_.count(gen))
-      gen = moduleName_ + "." + gen;
+      gen = cat(moduleName_, ".", gen);
     if (call.kind != NodeKind::Apply || call.kids.size() <= 1)
       return gen;
-    std::string out = gen + "<";
+    std::string out = cat(gen, "<");
     for (size_t i = 1; i < call.kids.size(); ++i)
       out += (i > 1 ? ", " : "") + formatTheoryArg(*call.kids[i], simpleArgs);
-    return out + ">";
+    return cat(out, ">");
   }
 
   static std::string instanceKey(const Node &n) {
     std::string out = syntax::nodeKindName(n.kind);
-    out += "(" + n.text;
-    for (const NodePtr &k : n.kids) out += " " + instanceKey(*k);
-    return out + ")";
+    out += cat("(", n.text);
+    for (const NodePtr &k : n.kids)
+      out += cat(" ", instanceKey(*k));
+    return cat(out, ")");
   }
 
   // Why the metaprogram `name` may not terminate or is impure, through the
@@ -1154,12 +1162,12 @@ class Expander {
               [&](const std::string &c) { return metaItems_.count(c) > 0; },
               callees)) {
         if (n == name) return why;
-        return "it calls '" + n + "', which may not terminate: " + *why;
+        return cat("it calls '", n, "', which may not terminate: ", *why);
       }
       for (const std::string &c : callees) {
         if (state[c] == 1)
-          return std::string("it is mutually recursive with '") + c +
-                 "', which is not supported yet";
+          return cat(std::string("it is mutually recursive with '"), c,
+                     "', which is not supported yet");
         if (state[c] == 0)
           if (std::optional<std::string> why = visit(c)) return why;
       }
@@ -1217,17 +1225,20 @@ class Expander {
     const Node &e = *by->kids[0];
     const Node &head = e.kind == NodeKind::Apply ? *e.kids[0] : e;
     if (head.kind != NodeKind::Name || !interp_.isMeta(head.text)) {
-      diags_.error(by->loc, "a tactic is a 'let meta' that takes a goal and "
-                            "returns proof steps, and '" +
-                                (head.kind == NodeKind::Name ? head.text
-                                                             : std::string("this")) +
-                                "' is not one");
+      diags_.error(
+          by->loc,
+          cat("a tactic is a 'let meta' that takes a goal and "
+              "returns proof steps, and '",
+              (head.kind == NodeKind::Name ? head.text : std::string("this")),
+              "' is not one"));
       return true;
     }
-    std::string who = "the tactic '" + head.text + "'";
+    std::string who = cat("the tactic '", head.text, "'");
     if (std::optional<std::string> why = notTotal(head.text)) {
-      diags_.error(by->loc, "'" + head.text + "' is a tactic, so it must "
-                            "terminate and be pure, but " + *why);
+      diags_.error(by->loc, cat("'", head.text,
+                                "' is a tactic, so it must "
+                                "terminate and be pure, but ",
+                                *why));
       return true;
     }
     std::vector<std::pair<std::string, ValuePtr>> bindings;
@@ -1247,10 +1258,10 @@ class Expander {
       v = interp_.evalWith(*call, bindings);
       produced(head.text, by->loc);
     } catch (const Deferred &d) {
-      diags_.error(by->loc, who + " needs the type '" + d.type + "'");
+      diags_.error(by->loc, cat(who, " needs the type '", d.type, "'"));
       return true;
     } catch (const MetaError &err) {
-      diags_.error(err.loc, who + " failed: " + err.message);
+      diags_.error(err.loc, cat(who, " failed: ", err.message));
       return true;
     }
     std::vector<ValuePtr> steps;
@@ -1263,12 +1274,14 @@ class Expander {
       if (step->kind != Value::Kind::Syntax || !step->syntax ||
           step->syntax->kind == NodeKind::Program ||
           step->syntax->kind == NodeKind::LetItem) {
-        diags_.error(by->loc, who + " must return proof steps, which are "
-                              "expressions, not " +
-                                  std::string(step->kind == Value::Kind::Syntax &&
-                                                      step->syntax
-                                                  ? syntax::nodeKindName(step->syntax->kind)
-                                                  : Interpreter::kindName(step->kind)));
+        diags_.error(
+            by->loc,
+            cat(who,
+                " must return proof steps, which are "
+                "expressions, not ",
+                std::string(step->kind == Value::Kind::Syntax && step->syntax
+                                ? syntax::nodeKindName(step->syntax->kind)
+                                : Interpreter::kindName(step->kind))));
         return true;
       }
       const Node &n = *step->syntax;
@@ -1329,7 +1342,7 @@ class Expander {
     // to accept or explain.
     if (head.kind != NodeKind::Name || !interp_.isMeta(head.text))
       return false;
-    std::string who = "the metaprogram '" + head.text + "'";
+    std::string who = cat("the metaprogram '", head.text, "'");
     std::vector<std::pair<std::string, ValuePtr>> bindings;
     for (const NodePtr &p : item.kids[0]->kids)
       if (p->kind == NodeKind::Param)
@@ -1341,20 +1354,20 @@ class Expander {
       v = interp_.evalWith(e, bindings);
       produced(head.text, lower->loc);
     } catch (const Deferred &d) {
-      diags_.error(lower->loc, who + " needs the type '" + d.type + "'");
+      diags_.error(lower->loc, cat(who, " needs the type '", d.type, "'"));
       lower->kids.clear();
       return true;
     } catch (const MetaError &err) {
-      diags_.error(err.loc, who + " failed: " + err.message);
+      diags_.error(err.loc, cat(who, " failed: ", err.message));
       lower->kids.clear();
       return true;
     }
     if (v->kind != Value::Kind::Str) {
-      diags_.error(lower->loc, "@lower(" + head.text +
-                                   " ...) must compute a string of "
-                                   "MLIR, but " +
-                                   who + " returned " +
-                                   Interpreter::kindName(v->kind));
+      diags_.error(lower->loc,
+                   cat("@lower(", head.text,
+                       " ...) must compute a string of "
+                       "MLIR, but ",
+                       who, " returned ", Interpreter::kindName(v->kind)));
       lower->kids.clear();
       return true;
     }
@@ -1386,7 +1399,7 @@ class Expander {
     for (NodePtr &c : body.kids) {
       if (c->kids.empty() || c->kids[0]->kind != NodeKind::RecordType)
         continue;
-      std::string name = item.text + "_" + c->text;
+      std::string name = cat(item.text, "_", c->text);
       auto rec = makeNode(NodeKind::LetItem, c->kids[0]->loc, name);
       // A recursive variant's payload is in its cycle, and `rec` too
       // (ADR 0047).
@@ -1437,22 +1450,24 @@ class Expander {
           diags_.error(arg->loc, "@derive takes the names of derives");
           continue;
         }
-        std::string fn = "derive_" + arg->text;
-        std::string what = "@derive(" + arg->text + ") on '" + item.text + "'";
+        std::string fn = cat("derive_", arg->text);
+        std::string what = cat("@derive(", arg->text, ") on '", item.text, "'");
         // A derive of the program's own, or one an imported interface
         // exports, as Pia.Text.Json.Derive's derive_json (ADR 0039).
         if (!interp_.isMeta(fn)) {
           std::vector<std::string> found = interp_.importedMetas(fn);
           if (found.size() > 1) {
             std::string names;
-            for (const std::string &f : found) names += (names.empty() ? "'" : ", '") + f + "'";
-            diags_.error(arg->loc, "more than one imported metaprogram is '" + fn +
-                                       "' for " + what + ": " + names);
+            for (const std::string &f : found)
+              names += cat((names.empty() ? "'" : ", '"), f, "'");
+            diags_.error(arg->loc,
+                         cat("more than one imported metaprogram is '", fn,
+                             "' for ", what, ": ", names));
             continue;
           }
           if (found.empty()) {
-            diags_.error(arg->loc, "there is no metaprogram '" + fn + "' for " +
-                                       what);
+            diags_.error(arg->loc,
+                         cat("there is no metaprogram '", fn, "' for ", what));
             continue;
           }
           fn = found[0];
@@ -1472,7 +1487,7 @@ class Expander {
           waiting_.push_back({what, d.type, arg->loc});
           keptArgs.push_back(std::move(arg));
         } catch (const MetaError &e) {
-          diags_.error(e.loc, what + " failed: " + e.message);
+          diags_.error(e.loc, cat(what, " failed: ", e.message));
           // Its attributes were for it, so they are not reported again.
           derived_[item.text].insert(arg->text);
         }
@@ -1526,10 +1541,10 @@ class Expander {
             interp_.settleAttr(owner, *member, std::move(a));
           changed = true;
         } else if (member) {
-          diags_.error(a->loc, "the attribute @" + a->text + " on '" +
-                                   *member + "' is read by no derive of '" +
-                                   item.text + "'; add @derive(" + a->text +
-                                   ") to the type, or remove it");
+          diags_.error(a->loc, cat("the attribute @", a->text, " on '", *member,
+                                   "' is read by no derive of '", item.text,
+                                   "'; add @derive(", a->text,
+                                   ") to the type, or remove it"));
           changed = true;
         } else {
           kept.push_back(std::move(a));
@@ -1546,7 +1561,7 @@ class Expander {
             settle(*k, &m->text, item.text);
     if (body.kind == NodeKind::Variants)
       for (NodePtr &c : body.kids)
-        if (auto r = lifted_.find(item.text + "_" + c->text);
+        if (auto r = lifted_.find(cat(item.text, "_", c->text));
             r != lifted_.end() && !derives(*r->second))
           for (NodePtr &f : r->second->kids[3]->kids[0]->kids)
             for (NodePtr &k : f->kids)
@@ -1595,7 +1610,7 @@ class Expander {
           p.kids[0]->kind != NodeKind::PVar ||
           p.kids[1]->kind != NodeKind::None)
         return places = false;
-      names[i] = "$" + p.kids[0]->text;
+      names[i] = cat("$", p.kids[0]->text);
     }
     const Node &quote = *fn.kids[2];
     if (quote.kind != NodeKind::Quote || quote.kids.size() != 1)
@@ -1673,12 +1688,13 @@ class Expander {
     const std::string &op = slot->text;
     auto decl = operators_.find(op);
     if (decl == operators_.end()) {
-      diags_.error(slot->loc, "the operator '" + op +
+      diags_.error(slot->loc, cat("the operator '", op,
                                   "' is not declared; declare it with "
-                                  "'let meta operator ( " + op + " )'");
+                                  "'let meta operator ( ",
+                                  op, " )'"));
       return changed;
     }
-    std::string who = "operator ( " + op + " )";
+    std::string who = cat("operator ( ", op, " )");
     try {
       interp_.setSite(slot->loc);
       ValuePtr &fn = closures_[op];
@@ -1694,7 +1710,7 @@ class Expander {
                                                : clone(*slot->kids[1]))});
       if (v->kind != Value::Kind::Syntax || !v->syntax ||
           v->syntax->kind == NodeKind::Program) {
-        diags_.error(slot->loc, who + " must produce an expression");
+        diags_.error(slot->loc, cat(who, " must produce an expression"));
         return changed;
       }
       NodePtr replacement = clone(*v->syntax);
@@ -1705,9 +1721,9 @@ class Expander {
       produced(who, slot->loc);
       return true;
     } catch (const MetaError &e) {
-      diags_.error(e.loc, who + " failed: " + e.message);
+      diags_.error(e.loc, cat(who, " failed: ", e.message));
     } catch (const Deferred &d) {
-      diags_.error(slot->loc, who + " needs the type '" + d.type + "'");
+      diags_.error(slot->loc, cat(who, " needs the type '", d.type, "'"));
     }
     return changed;
   }
@@ -1818,9 +1834,10 @@ struct Builder {
         args.push_back(clone(*e.kids[k]));
         if (k - 1 == at) {
           if (e.kids[k]->kind != NodeKind::Name || e.kids[k]->text != xs) {
-            diags.error(e.kids[k]->loc,
-                        "a spec function that says what it reads must pass '" +
-                            xs + "' itself to its recursive calls");
+            diags.error(
+                e.kids[k]->loc,
+                cat("a spec function that says what it reads must pass '", xs,
+                    "' itself to its recursive calls"));
             ok = false;
           }
           args.push_back(name(ys, e.loc));
@@ -1905,8 +1922,8 @@ void addFrameLemmas(Node &program, Diagnostics &diags) {
       continue; // IRGen reports it
     Builder b{fn,
               view.kids[0]->text,
-              view.kids[0]->text + "'",
-              fn.text + "'frame",
+              cat(view.kids[0]->text, "'"),
+              cat(fn.text, "'frame"),
               0,
               diags};
     bool found = false;
@@ -1995,7 +2012,7 @@ void addFrameLemmas(Node &program, Diagnostics &diags) {
     // to prove again.
     size_t from = fn.flags.find("from:");
     if (from != std::string::npos) {
-      item->flags = "lemma import " + fn.flags.substr(from);
+      item->flags = cat("lemma import ", fn.flags.substr(from));
       item->add(makeNode(NodeKind::None, l));
     } else {
       item->add(b.body(value));

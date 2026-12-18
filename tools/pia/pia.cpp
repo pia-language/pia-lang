@@ -35,6 +35,7 @@
 #include "repl/LineEditor.h"
 #include "repl/Mcp.h"
 #include "repl/Session.h"
+#include "support/Cat.h"
 
 namespace {
 
@@ -136,7 +137,7 @@ void readJson(Repl &repl) {
 void readTerminal(Repl &repl) {
   std::string history;
   if (const char *home = std::getenv("HOME"))
-    history = std::string(home) + "/.pia_history";
+    history = pia::cat(std::string(home), "/.pia_history");
   pia::repl::LineEditor editor(history);
   std::cout << "Pia REPL. Definitions are proved before they join the "
                "environment. :help lists the commands.\n";
@@ -154,7 +155,7 @@ void readTerminal(Repl &repl) {
     if (blank && cell.empty())
       continue;
     if (!blank)
-      cell += *line + "\n";
+      cell += pia::cat(*line, "\n");
     if (blank || Session::isComplete(cell)) {
       std::string c = cell;
       cell.clear();
@@ -227,7 +228,7 @@ int main(int argc, char **argv) {
   Session session(options);
   Repl repl{session, jsonOut};
   for (const std::string &f : files)
-    if (!repl.run(":load " + f))
+    if (!repl.run(pia::cat(":load ", f)))
       return repl.failed ? 1 : 0;
   if (jsonIn)
     readJson(repl);

@@ -161,7 +161,7 @@ void leafNames(Type t, const std::string &prefix,
     return;
   }
   for (auto [name, ft] : llvm::zip(r.getFieldNames(), r.getFieldTypes()))
-    leafNames(ft, prefix + "." + name.str(), out);
+    leafNames(ft, (llvm::Twine(prefix) + "." + name.getValue()).str(), out);
 }
 
 class RecordTypes : public mlir::TypeConverter {
