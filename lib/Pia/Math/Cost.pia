@@ -25,6 +25,26 @@ interface Scan = sig
     requires i <= n
     ensures scan i w <= scan n w
     ensures i < n ==> sadd (scan i w) (sadd 1 w) <= scan n w
+  (** The saturating sum of c j for each j below n: what a loop of n steps spends when step j costs c j, as in `total (len xs) (let [borrowed xs, x] (j : usize) : usize => if j < len xs then sadd 1 (cost of same xs.[j] x) else 0)` (ADR 0128, rung A). Opaque: reason with total_zero, total_step, total_mono and total_scan. *)
+  let spec total : (f : type where Function f usize usize) -> (n : usize) -> (c : f) -> usize
+  let lemma total_zero : (f : type where Function f usize usize) -> (c : f) -> unit
+    ensures total 0 c = 0
+  let lemma total_step : (f : type where Function f usize usize) -> (n : usize) -> (c : f) -> unit
+    requires n < 18446744073709551615
+    ensures total (n + 1) c = sadd (total n c) (c n)
+  let lemma total_mono : (f : type where Function f usize usize) -> (i : usize) -> (n : usize) -> (c : f) -> unit
+    requires i <= n
+    ensures total i c <= total n c
+    decreases n - i
+  (** Saturating sums grow with their terms. *)
+  let lemma sum_le : (a : usize) -> (b : usize) -> (c : usize) -> (d : usize) -> unit
+    requires a <= c && b <= d
+    ensures sadd a b <= sadd c d
+  (** Where no step costs more than 1 + w, the total is at most scan n w: a caller that knows a bound on each step's cost gets back the linear form. *)
+  let lemma total_scan : (f : type where Function f usize usize) -> (n : usize) -> (c : f) -> (w : usize) -> unit
+    requires forall (j in 0 .. n). c j <= sadd 1 w
+    ensures total n c <= scan n w
+    decreases n
 end
 
 (* a + b, or the largest usize when that overflows: how counters add. *)
@@ -57,3 +77,34 @@ let lemma scan_mono (i : usize) (n : usize) (w : usize) : unit
 let lemma scan_out (i : usize) (n : usize) (w : usize) : unit
 = scan_mono i n w;
   if i < n then (scan_step i w; scan_mono (i + 1) n w) else ()
+
+(* Saturating sums grow with their terms: total_scan's step. *)
+let lemma sum_le (a : usize) (b : usize) (c : usize) (d : usize) : unit
+  requires a <= c && b <= d
+  ensures sadd a b <= sadd c d
+= ()
+
+(* The saturating sum of c j for j below n, so a bound can add a cost that
+   changes from step to step, such as a requirement's on each element. *)
+let spec total (f : type where Function f usize usize) (n : usize) (c : f) : usize @opaque
+  decreases n
+= if n = 0 then 0 else sadd (total (n - 1) c) (c (n - 1))
+
+let lemma total_zero (f : type where Function f usize usize) (c : f) : unit
+  with total
+= ()
+
+let lemma total_step (f : type where Function f usize usize) (n : usize) (c : f) : unit
+  with total
+= ()
+
+let lemma total_mono (f : type where Function f usize usize) (i : usize) (n : usize) (c : f) : unit
+  decreases n - i
+= if i = n then ()
+  else (total_step (n - 1) c; total_mono i (n - 1) c)
+
+let lemma total_scan (f : type where Function f usize usize) (n : usize) (c : f) (w : usize) : unit
+  decreases n
+= if n = 0 then (total_zero c; scan_zero w)
+  else (total_step (n - 1) c; scan_step (n - 1) w; total_scan (n - 1) c w;
+        sum_le (total (n - 1) c) (c (n - 1)) (scan (n - 1) w) (sadd 1 w))

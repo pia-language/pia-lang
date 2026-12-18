@@ -1,0 +1,28 @@
+(* A bound that leaves out a call: tests/verify/cost_total.pia. *)
+import Pia.Math.Cost.Scan
+
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let same (a : u8) (b : u8) : bool = a = b
+
+let find (t : type where Same t) (xs : [t]) (x : t) : usize
+  costs calls <= Pia.Math.Cost.total (len xs) (let [borrowed xs, x] (j : usize) : usize => if j < len xs then Pia.Math.Cost.sadd 1 (cost of same xs.[j] x) else 0)
+= let i : mutable usize = 0 in
+  let found : mutable usize = len xs in
+  while i < len xs
+    invariant i <= len xs
+    invariant spent calls <= Pia.Math.Cost.total i (let [borrowed xs, x] (j : usize) : usize => if j < len xs then Pia.Math.Cost.sadd 1 (cost of same xs.[j] x) else 0)
+    decreases len xs - i
+  do
+    Pia.Math.Cost.total_step i (let [borrowed xs, x] (j : usize) : usize => if j < len xs then Pia.Math.Cost.sadd 1 (cost of same xs.[j] x) else 0);
+    (if same xs.[i] x then found <- i else ());
+    i <- i + 1
+  done;
+  found
+
+let find8_bad (xs : [u8]) (x : u8) : usize
+  costs calls <= Pia.Math.Cost.scan (len xs) 0
+= Pia.Math.Cost.total_scan (len xs) (let [borrowed xs, x] (j : usize) : usize => if j < len xs then Pia.Math.Cost.sadd 1 (cost of same xs.[j] x) else 0) 0;
+  find xs x
