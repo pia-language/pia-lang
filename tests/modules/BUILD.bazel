@@ -20,6 +20,11 @@ lit_tests(
     ],
 )
 
+exports_files([
+    "Inputs/blend.pia",
+    "Inputs/pixels.pia",
+])
+
 # Separate compilation end to end, on each target: Blend imports
 # Image.Pixels, each is proved and compiled on its own, and a C harness
 # calls Blend's entry point, which calls into Image.Pixels.

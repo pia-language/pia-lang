@@ -1,6 +1,6 @@
 # Signed provenance: deciding whether to trust the compiler that built a module
 
-Status: design, accepted in [ADR 0111](adr/0111-signed-provenance-for-modules.md). The signatures themselves are built: composite ML-DSA-65 + Ed25519 signing and checking on proved code, and `pia-cert keygen`, which makes a key pair (step 2, crypto half; see [Composite signatures](#composite-signatures-as-built)). Statements, envelopes, policy and the rest of this page are not built yet.
+Status: design, accepted in [ADR 0111](adr/0111-signed-provenance-for-modules.md). The signatures themselves are built: composite ML-DSA-65 + Ed25519 signing and checking on proved code, and `pia-cert keygen`, which makes a key pair (step 2, crypto half; see [Composite signatures](#composite-signatures-as-built)). Module statements and their envelopes are built too: `pia-cert statement`, `sign`, `verify` and `dump` (step 2; see [Statements and envelopes, as built](#statements-and-envelopes-as-built)). Release statements, policy and the rest of this page are not built yet.
 
 A Pia module ships its interfaces and a certificate that says its goals were proved ([abi.md](abi.md), [ADR 0024](adr/0024-published-proof-certificates.md)), who proved them and with which engines ([ADR 0073](adr/0073-prover-identity-abi-version-and-advisories.md)), and, once [ADR 0079](adr/0079-pia-module-format.md) lands, the hashes of its Pia IR and proof table. All of that is a claim made by whatever wrote the bytes. A certificate makes honest-but-buggy builds safe to combine. It does nothing against a tampered compiler, a tampered build machine, or someone who edits a `.piai` and its certificate together, because anyone can write a `prover piac 0.2.0` line.
 
@@ -286,4 +286,30 @@ pia-cert keygen --name=builder-2026-12 builder.secret builder.pub
 It prints `key ` and the new key's id, 64 hex digits.
 
 Both files name the key id, and reading either one checks that the id matches the key. The CI checks run RFC 8032's Ed25519 vectors and NIST's ACVP ML-DSA-65 key generation and signature verification cases against the libraries as built, which `MODULE.bazel` fetches at pinned commits (`//src/sign:sign_test`).
+
+## Statements and envelopes, as built
+
+`src/cert/Provenance.h` writes and reads module statements and envelopes, and `pia-cert` drives them (ADR 0111, step 2). A build makes a statement from a checked object, then each party that vouches for it adds a signature:
+
+```sh
+pia-cert statement --compiler=$(which piac) --builder=ci \
+  --source=lib/Image/Pixels.pia --import=pool.o -o pixels.st pixels.o
+pia-cert sign --key=builder.secret --role=builder --statement=pixels.st pixels.o
+pia-cert sign --key=rebuilder.secret --role=rebuilder pixels.o   # adds a second signature
+pia-cert sign --key=builder.secret --role=builder --statement=pixels.st Image.Pixels.Ops.piai
+pia-cert verify --key=builder.pub pixels.o
+pia-cert dump pixels.o                 # the certificate, then the statement and its signatures
+```
+
+The statement has the lines of [the module statement](#the-module-statement-one-per-module-build) except `ir`, which joins with Pia IR (ADR 0079), and its `release` is `-` until releases are signed (step 3):
+
+- `certificate` is the SHA-256 of the object's certificate section, written after `piac --check-proofs`, which `pia-cert statement` requires of an object compiled before its proofs (ADR 0115).
+- `object` is the SHA-256 of what the object means to a linker: every section but the signature section, by name, size, alignment and bytes, its relocations by symbol name, and its symbols, sorted. Tables that rewriting an object renumbers (ELF's symbol, string and relocation sections and its address-significance table) count through what they describe, so adding a signature never changes the hash, on ELF or Mach-O.
+- `compiler` is the measurement of the piac given to `--compiler`, which must be the binary the build ran, with the version its certificate records.
+- `source` is the SHA-256 of a `<SHA-256> <name>` line per `--source` file, sorted by name. Give names relative to the repository, so every checkout gets the same hash.
+- An `import` line names each module the object was proved against by the SHA-256 of its statement, read from a statement file, a signed object or a `.piasig`. Every interface in the certificate's `requires` lines must be one of those statements' `iface` lines, with the same hash, or `pia-cert statement` refuses: the chain has no gaps.
+
+Three things differ from the design above. An **envelope** is binary: the 8 bytes `PIAENV`, 0, 1; the statement after its length; the number of signatures; then each one's algorithm id, role, 32-byte key id and 3,373-byte signature, every length four big-endian bytes, as in the signed bytes. The **role is signed**: a signature in role `builder` is over the kind `pia-module:builder`, so it cannot be passed off as a `rebuilder`'s, and one key signs once per role. An interface's envelope is `<file>.piasig` beside it, the interface's own name with `.piasig` added. And **the certificate has no `statement` line** (ADR 0111's consequences planned one in certificate format 5): the statement holds the certificate's hash, so the certificate cannot hold the statement's. The statement in the signature section binds the two instead.
+
+`pia-cert sign` checks that the statement names the bytes it signs before it signs, adds to an existing envelope only when the statement is the same, and rewrites the object's `.pia_sig` (ELF, not loaded) or `__PIA_SIG,__sig` (Mach-O) section with LLVM's objcopy library. `pia-cert verify` checks the statement against the bytes first, then each signature by a key it is given: it passes when one verifies and none fails, and reports signatures by other keys as not checked. Which keys to trust for which modules is the policy's (step 4).
 

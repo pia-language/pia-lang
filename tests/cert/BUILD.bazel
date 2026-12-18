@@ -23,3 +23,33 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+# Module statements, envelopes and the object hash (src/cert/Provenance.h,
+# ADR 0111 step 2), on one module compiled for ELF and for Mach-O: signing
+# an object leaves its hash alone, a changed code byte does not.
+genrule(
+    name = "pixels_objects",
+    srcs = ["//tests/modules:Inputs/pixels.pia"],
+    outs = [
+        "pixels_elf.o",
+        "pixels_macho.o",
+    ],
+    cmd = "$(location //tools/piac) --emit=obj --target=x86_64-unknown-linux-gnu " +
+          "-o $(location pixels_elf.o) $< >/dev/null && " +
+          "$(location //tools/piac) --emit=obj --target=arm64-apple-macos " +
+          "-o $(location pixels_macho.o) $< >/dev/null",
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "provenance_test",
+    srcs = ["provenance_test.cpp"],
+    data = [":pixels_objects"],
+    deps = [
+        "//src/cert:provenance",
+        "//src/sign",
+        "@googletest//:gtest_main",
+        "@llvm-project//llvm:Object",
+        "@llvm-project//llvm:Support",
+    ],
+)
