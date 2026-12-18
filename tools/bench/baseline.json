@@ -22,14 +22,14 @@
       "wall_ms_n": 35047.9
     },
     "docs/streams.pia.md": {
-      "clauses": 17416554,
-      "cost": 63753500,
-      "encode_ms_n": 753,
+      "clauses": 16153633,
+      "cost": 48953915,
+      "encode_ms_n": 1010,
       "goals": 564,
-      "solve_ms_n": 5578,
+      "solve_ms_n": 7795,
       "solved": 509,
-      "wall_ms_1": 13322.6,
-      "wall_ms_n": 6367.7
+      "wall_ms_1": 18096.9,
+      "wall_ms_n": 8854.7
     },
     "examples/edges/edges.pia": {
       "clauses": 352860,
@@ -42,8 +42,8 @@
       "wall_ms_n": 1566.9
     },
     "lib/Pia/Compress/Huffman.pia": {
-      "clauses": 31633290,
-      "cost": 218371696,
+      "clauses": 29840091,
+      "cost": 200401361,
       "encode_ms_n": 1897,
       "goals": 840,
       "solve_ms_n": 36764,
@@ -52,7 +52,7 @@
       "wall_ms_n": 38728.5
     },
     "lib/Pia/Compress/Inflate.pia": {
-      "clauses": 17477779,
+      "clauses": 15188421,
       "cost": 682865875,
       "goals": 716,
       "solve_ms_n": 64297,
@@ -60,14 +60,14 @@
       "wall_ms_n": 121772.2
     },
     "lib/Pia/Compress/Inflate/Ref.pia": {
-      "clauses": 3646081,
+      "clauses": 3401406,
       "cost": 102501331,
-      "encode_ms_n": 1444,
+      "encode_ms_n": 993,
       "goals": 789,
-      "solve_ms_n": 14815,
+      "solve_ms_n": 10863,
       "solved": 774,
-      "wall_ms_1": 29706.4,
-      "wall_ms_n": 16345.8
+      "wall_ms_1": 22174.6,
+      "wall_ms_n": 11924.3
     },
     "lib/Pia/Compress/Inflate/Spec.pia": {
       "clauses": 852,
@@ -82,16 +82,16 @@
     "lib/Pia/Compress/Zlib.pia": {
       "clauses": 1616402,
       "cost": 7660969,
-      "encode_ms_n": 41,
+      "encode_ms_n": 61,
       "goals": 96,
-      "solve_ms_n": 885,
+      "solve_ms_n": 1193,
       "solved": 61,
-      "wall_ms_1": 1921.4,
-      "wall_ms_n": 955.9
+      "wall_ms_1": 2731.7,
+      "wall_ms_n": 1323.0
     },
     "lib/Pia/Core/Algo/BinarySearch.pia": {
-      "clauses": 1200777,
-      "cost": 92764728,
+      "clauses": 1026863,
+      "cost": 76365102,
       "encode_ms_n": 187,
       "goals": 155,
       "solve_ms_n": 6731,
@@ -112,12 +112,12 @@
     "lib/Pia/Core/Algo/Merge.pia": {
       "clauses": 3650274,
       "cost": 65139016,
-      "encode_ms_n": 155,
+      "encode_ms_n": 202,
       "goals": 57,
-      "solve_ms_n": 7765,
+      "solve_ms_n": 9793,
       "solved": 49,
-      "wall_ms_1": 11255.0,
-      "wall_ms_n": 7956.9
+      "wall_ms_1": 14092.4,
+      "wall_ms_n": 10038.7
     },
     "lib/Pia/Core/Algo/Modify.pia": {
       "clauses": 1038997,
@@ -130,8 +130,8 @@
       "wall_ms_n": 1466.2
     },
     "lib/Pia/Core/Algo/Numeric.pia": {
-      "clauses": 479793,
-      "cost": 13235449,
+      "clauses": 331040,
+      "cost": 12163194,
       "encode_ms_n": 93,
       "goals": 165,
       "solve_ms_n": 653,
@@ -172,12 +172,12 @@
     "lib/Pia/Core/Algo/Remove.pia": {
       "clauses": 709108,
       "cost": 59543743,
-      "encode_ms_n": 46,
+      "encode_ms_n": 63,
       "goals": 42,
-      "solve_ms_n": 4929,
+      "solve_ms_n": 6501,
       "solved": 34,
-      "wall_ms_1": 6040.4,
-      "wall_ms_n": 5001.0
+      "wall_ms_1": 7719.5,
+      "wall_ms_n": 6599.8
     },
     "lib/Pia/Core/Algo/Search.pia": {
       "clauses": 1337527,
@@ -222,22 +222,22 @@
     "lib/Pia/Core/Algo/Sort.pia": {
       "clauses": 12090981,
       "cost": 54035443,
-      "encode_ms_n": 165,
+      "encode_ms_n": 237,
       "goals": 70,
-      "solve_ms_n": 4055,
+      "solve_ms_n": 6247,
       "solved": 62,
-      "wall_ms_1": 9979.9,
-      "wall_ms_n": 4252.5
+      "wall_ms_1": 14435.4,
+      "wall_ms_n": 6529.7
     },
     "lib/Pia/Core/Ascii.pia": {
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 5,
+      "encode_ms_n": 3,
       "goals": 66,
-      "solve_ms_n": 3,
+      "solve_ms_n": 2,
       "solved": 62,
-      "wall_ms_1": 28.8,
-      "wall_ms_n": 22.1
+      "wall_ms_1": 18.5,
+      "wall_ms_n": 15.7
     },
     "lib/Pia/Core/Bit.pia": {
       "clauses": 112760,
@@ -282,32 +282,32 @@
     "lib/Pia/Core/Int.pia": {
       "clauses": 758515,
       "cost": 17280053,
-      "encode_ms_n": 307,
+      "encode_ms_n": 119,
       "goals": 513,
-      "solve_ms_n": 3065,
+      "solve_ms_n": 1931,
       "solved": 473,
-      "wall_ms_1": 7752.9,
-      "wall_ms_n": 3421.0
+      "wall_ms_1": 4173.2,
+      "wall_ms_n": 2075.9
     },
     "lib/Pia/Core/Option.pia": {
       "clauses": 158,
       "cost": 2398,
-      "encode_ms_n": 8,
+      "encode_ms_n": 6,
       "goals": 14,
-      "solve_ms_n": 15,
+      "solve_ms_n": 11,
       "solved": 6,
-      "wall_ms_1": 65.4,
-      "wall_ms_n": 56.8
+      "wall_ms_1": 49.8,
+      "wall_ms_n": 42.3
     },
     "lib/Pia/Core/Order.pia": {
       "clauses": 2952,
       "cost": 23249,
-      "encode_ms_n": 384,
+      "encode_ms_n": 247,
       "goals": 525,
-      "solve_ms_n": 90,
+      "solve_ms_n": 85,
       "solved": 468,
-      "wall_ms_1": 833.8,
-      "wall_ms_n": 516.0
+      "wall_ms_1": 592.0,
+      "wall_ms_n": 379.2
     },
     "lib/Pia/Core/Ratio.pia": {
       "clauses": 3,
@@ -343,12 +343,12 @@
       "cached": 13,
       "clauses": 1480585,
       "cost": 34385849,
-      "encode_ms_n": 101,
+      "encode_ms_n": 129,
       "goals": 192,
-      "solve_ms_n": 2480,
+      "solve_ms_n": 4380,
       "solved": 35,
-      "wall_ms_1": 3984.2,
-      "wall_ms_n": 2601.7
+      "wall_ms_1": 6598.9,
+      "wall_ms_n": 4536.6
     },
     "lib/Pia/Float/Attention.pia": {
       "clauses": 2715285,
@@ -363,12 +363,12 @@
     "lib/Pia/Float/Error.pia": {
       "clauses": 121078,
       "cost": 6256494,
-      "encode_ms_n": 153,
+      "encode_ms_n": 224,
       "goals": 215,
-      "solve_ms_n": 1159,
+      "solve_ms_n": 1698,
       "solved": 215,
-      "wall_ms_1": 2968.2,
-      "wall_ms_n": 1330.8
+      "wall_ms_1": 4033.9,
+      "wall_ms_n": 1945.9
     },
     "lib/Pia/Float/Exp.pia": {
       "clauses": 157508,
@@ -381,12 +381,12 @@
     "lib/Pia/Float/Matvec.pia": {
       "clauses": 2131131,
       "cost": 16931765,
-      "encode_ms_n": 15,
+      "encode_ms_n": 24,
       "goals": 35,
-      "solve_ms_n": 2403,
+      "solve_ms_n": 3175,
       "solved": 35,
-      "wall_ms_1": 3490.6,
-      "wall_ms_n": 2436.6
+      "wall_ms_1": 4938.3,
+      "wall_ms_n": 3218.6
     },
     "lib/Pia/Float/MatvecGpu.pia": {
       "clauses": 8226118,
@@ -411,12 +411,12 @@
     "lib/Pia/Float/Trig.pia": {
       "clauses": 118981,
       "cost": 3263850,
-      "encode_ms_n": 204,
+      "encode_ms_n": 146,
       "goals": 211,
-      "solve_ms_n": 1990,
+      "solve_ms_n": 1478,
       "solved": 156,
-      "wall_ms_1": 4852.2,
-      "wall_ms_n": 2222.5
+      "wall_ms_1": 3879.9,
+      "wall_ms_n": 1651.2
     },
     "lib/Pia/Fn.pia": {
       "clauses": 0,
@@ -429,14 +429,14 @@
       "wall_ms_n": 7.4
     },
     "lib/Pia/Format/Safetensors.pia": {
-      "clauses": 90288120,
+      "clauses": 55679944,
       "cost": 605201884,
-      "encode_ms_n": 688,
+      "encode_ms_n": 471,
       "goals": 228,
-      "solve_ms_n": 97860,
+      "solve_ms_n": 52435,
       "solved": 189,
-      "wall_ms_1": 170147.8,
-      "wall_ms_n": 98612.4
+      "wall_ms_1": 102991.7,
+      "wall_ms_n": 52956.3
     },
     "lib/Pia/Gpu.pia": {
       "clauses": 0,
@@ -461,16 +461,16 @@
     "lib/Pia/Image/Gif/Decode.pia": {
       "clauses": 4456338,
       "cost": 273218884,
-      "encode_ms_n": 939,
+      "encode_ms_n": 619,
       "goals": 333,
-      "solve_ms_n": 32267,
+      "solve_ms_n": 21836,
       "solved": 278,
-      "wall_ms_1": 77435.5,
-      "wall_ms_n": 33277.0
+      "wall_ms_1": 47227.7,
+      "wall_ms_n": 22523.0
     },
     "lib/Pia/Image/Gif/Encode.pia": {
-      "clauses": 2829471,
-      "cost": 15516996,
+      "clauses": 2264807,
+      "cost": 14461257,
       "encode_ms_n": 362,
       "goals": 263,
       "solve_ms_n": 2904,
@@ -479,7 +479,7 @@
       "wall_ms_n": 3322.8
     },
     "lib/Pia/Image/Gif/Lzw.pia": {
-      "clauses": 127819146,
+      "clauses": 120492219,
       "cost": 760278025,
       "encode_ms_n": 3873,
       "goals": 630,
@@ -489,7 +489,7 @@
       "wall_ms_n": 91549.5
     },
     "lib/Pia/Image/Gif/LzwEncode.pia": {
-      "clauses": 12081054,
+      "clauses": 10620311,
       "cost": 137554219,
       "encode_ms_n": 383,
       "goals": 169,
@@ -499,18 +499,18 @@
       "wall_ms_n": 16073.9
     },
     "lib/Pia/Image/Gif/Quantise.pia": {
-      "clauses": 3662165,
+      "clauses": 3376824,
       "cost": 32347995,
-      "encode_ms_n": 235,
+      "encode_ms_n": 321,
       "goals": 343,
-      "solve_ms_n": 3262,
+      "solve_ms_n": 4119,
       "solved": 240,
-      "wall_ms_1": 7717.7,
-      "wall_ms_n": 3537.7
+      "wall_ms_1": 9633.6,
+      "wall_ms_n": 4492.9
     },
     "lib/Pia/Image/Gif/Ref.pia": {
-      "clauses": 213095,
-      "cost": 5393168,
+      "clauses": 197659,
+      "cost": 4879444,
       "encode_ms_n": 120,
       "goals": 201,
       "solve_ms_n": 580,
@@ -531,12 +531,12 @@
     "lib/Pia/Image/Raster.pia": {
       "clauses": 602,
       "cost": 150241,
-      "encode_ms_n": 4,
+      "encode_ms_n": 6,
       "goals": 50,
-      "solve_ms_n": 64,
+      "solve_ms_n": 97,
       "solved": 34,
-      "wall_ms_1": 188.4,
-      "wall_ms_n": 94.7
+      "wall_ms_1": 235.3,
+      "wall_ms_n": 147.4
     },
     "lib/Pia/Linalg.pia": {
       "clauses": 4524812,
@@ -550,12 +550,12 @@
       "cached": 0,
       "clauses": 814679,
       "cost": 5393613,
-      "encode_ms_n": 52,
+      "encode_ms_n": 78,
       "goals": 73,
-      "solve_ms_n": 877,
+      "solve_ms_n": 1210,
       "solved": 40,
-      "wall_ms_1": 1500.2,
-      "wall_ms_n": 951.8
+      "wall_ms_1": 2063.4,
+      "wall_ms_n": 1329.4
     },
     "lib/Pia/Llm/Llama.pia": {
       "clauses": 17272541,
@@ -566,55 +566,55 @@
       "wall_ms_n": 73084.7
     },
     "lib/Pia/Llm/Sample.pia": {
-      "clauses": 578613,
+      "clauses": 519450,
       "cost": 9737344,
-      "encode_ms_n": 211,
+      "encode_ms_n": 147,
       "goals": 195,
-      "solve_ms_n": 2005,
+      "solve_ms_n": 1438,
       "solved": 186,
-      "wall_ms_1": 4383.7,
-      "wall_ms_n": 2255.0
+      "wall_ms_1": 3228.8,
+      "wall_ms_n": 1617.9
     },
     "lib/Pia/Llm/Tokenizer.pia": {
       "clauses": 35041136,
       "cost": 424710645,
-      "encode_ms_n": 371,
+      "encode_ms_n": 511,
       "goals": 504,
-      "solve_ms_n": 28690,
+      "solve_ms_n": 37088,
       "solved": 478,
-      "wall_ms_1": 63317.1,
-      "wall_ms_n": 29100.0
+      "wall_ms_1": 80848.5,
+      "wall_ms_n": 37648.8
     },
     "lib/Pia/Math.pia": {
-      "clauses": 4562655,
-      "cost": 127125731,
-      "encode_ms_n": 194,
+      "clauses": 4168637,
+      "cost": 116357682,
+      "encode_ms_n": 252,
       "goals": 288,
-      "solve_ms_n": 41140,
+      "solve_ms_n": 54867,
       "solved": 212,
-      "wall_ms_1": 92770.3,
-      "wall_ms_n": 41375.0
+      "wall_ms_1": 114284.3,
+      "wall_ms_n": 55163.4
     },
     "lib/Pia/Math/Cost.pia": {
       "cached": 1,
-      "clauses": 37777,
-      "cost": 670862,
-      "encode_ms_n": 6,
+      "clauses": 112432,
+      "cost": 2993468,
+      "encode_ms_n": 25,
       "goals": 20,
-      "solve_ms_n": 106,
+      "solve_ms_n": 220,
       "solved": 2,
-      "wall_ms_1": 138.6,
-      "wall_ms_n": 125.2
+      "wall_ms_1": 429.7,
+      "wall_ms_n": 261.6
     },
     "lib/Pia/Math/Log.pia": {
-      "clauses": 38169,
-      "cost": 749429,
-      "encode_ms_n": 34,
+      "clauses": 33642,
+      "cost": 626465,
+      "encode_ms_n": 33,
       "goals": 56,
-      "solve_ms_n": 96,
+      "solve_ms_n": 131,
       "solved": 55,
-      "wall_ms_1": 329.7,
-      "wall_ms_n": 140.4
+      "wall_ms_1": 406.2,
+      "wall_ms_n": 176.7
     },
     "lib/Pia/Mem/Alloc.pia": {
       "clauses": 0,
@@ -638,25 +638,25 @@
       "wall_ms_n": 7.3
     },
     "lib/Pia/Mem/Box.pia": {
-      "clauses": 577174,
-      "cost": 3913318,
-      "encode_ms_n": 2086,
+      "clauses": 23084,
+      "cost": 264050,
+      "encode_ms_n": 135,
       "goals": 29,
-      "solve_ms_n": 5414,
+      "solve_ms_n": 169,
       "solved": 27,
-      "wall_ms_1": 16427.6,
-      "wall_ms_n": 7645.5
+      "wall_ms_1": 681.1,
+      "wall_ms_n": 436.3
     },
     "lib/Pia/Mem/Btree.pia": {
       "cached": 17,
       "clauses": 6072606,
       "cost": 69038305,
-      "encode_ms_n": 871,
+      "encode_ms_n": 963,
       "goals": 671,
-      "solve_ms_n": 6611,
+      "solve_ms_n": 9192,
       "solved": 147,
-      "wall_ms_1": 16489.8,
-      "wall_ms_n": 7699.9
+      "wall_ms_1": 20002.7,
+      "wall_ms_n": 10466.8
     },
     "lib/Pia/Mem/BtreeErase.pia": {
       "cached": 1,
@@ -684,12 +684,12 @@
       "cached": 458,
       "clauses": 37117368,
       "cost": 334462484,
-      "encode_ms_n": 10878,
+      "encode_ms_n": 12346,
       "goals": 3619,
-      "solve_ms_n": 48641,
+      "solve_ms_n": 63487,
       "solved": 867,
-      "wall_ms_1": 138257.1,
-      "wall_ms_n": 60873.7
+      "wall_ms_1": 165840.6,
+      "wall_ms_n": 77327.9
     },
     "lib/Pia/Mem/BtreeInsert.pia": {
       "cached": 9,
@@ -706,16 +706,16 @@
       "cached": 110,
       "clauses": 29123933,
       "cost": 273439069,
-      "encode_ms_n": 339406,
+      "encode_ms_n": 150795,
       "goals": 4041,
-      "solve_ms_n": 102797,
+      "solve_ms_n": 142285,
       "solved": 1053,
-      "wall_ms_1": 1111233.9,
-      "wall_ms_n": 467477.9
+      "wall_ms_1": 642402.4,
+      "wall_ms_n": 308848.5
     },
     "lib/Pia/Mem/BtreeNodeErase.pia": {
       "cached": 56,
-      "clauses": 14968144,
+      "clauses": 13679792,
       "cost": 136817156,
       "encode_ms_n": 34227,
       "goals": 946,
@@ -739,23 +739,23 @@
       "cached": 4,
       "clauses": 33401771,
       "cost": 157103571,
-      "encode_ms_n": 23755,
+      "encode_ms_n": 11278,
       "goals": 1003,
-      "solve_ms_n": 43889,
+      "solve_ms_n": 33383,
       "solved": 567,
-      "wall_ms_1": 156422.8,
-      "wall_ms_n": 73882.4
+      "wall_ms_1": 95127.6,
+      "wall_ms_n": 47861.4
     },
     "lib/Pia/Mem/BtreeNodeInsert.pia": {
       "cached": 35,
-      "clauses": 21062099,
+      "clauses": 19962791,
       "cost": 185664717,
-      "encode_ms_n": 49248,
+      "encode_ms_n": 31550,
       "goals": 1760,
-      "solve_ms_n": 68041,
+      "solve_ms_n": 53820,
       "solved": 920,
-      "wall_ms_1": 241885.7,
-      "wall_ms_n": 120792.2
+      "wall_ms_1": 172426.1,
+      "wall_ms_n": 87604.6
     },
     "lib/Pia/Mem/BtreeNodePair.pia": {
       "cached": 25,
@@ -781,19 +781,19 @@
     },
     "lib/Pia/Mem/BtreeNodeRebalance.pia": {
       "cached": 9,
-      "clauses": 6729836,
+      "clauses": 6378629,
       "cost": 79895442,
-      "encode_ms_n": 28455,
+      "encode_ms_n": 9603,
       "goals": 975,
-      "solve_ms_n": 25455,
+      "solve_ms_n": 16832,
       "solved": 471,
-      "wall_ms_1": 114352.9,
-      "wall_ms_n": 59221.4
+      "wall_ms_1": 58358.8,
+      "wall_ms_n": 29490.6
     },
     "lib/Pia/Mem/BtreeNodeWalk.pia": {
       "cached": 32,
-      "clauses": 6209779,
-      "cost": 41200432,
+      "clauses": 4546561,
+      "cost": 34160227,
       "encode_ms_n": 20280,
       "goals": 1131,
       "solve_ms_n": 13289,
@@ -803,8 +803,8 @@
     },
     "lib/Pia/Mem/BtreeNodes.pia": {
       "cached": 0,
-      "clauses": 3413825,
-      "cost": 15547476,
+      "clauses": 3192505,
+      "cost": 14147789,
       "encode_ms_n": 7130,
       "goals": 414,
       "solve_ms_n": 8523,
@@ -814,14 +814,14 @@
     },
     "lib/Pia/Mem/BtreePools.pia": {
       "cached": 21,
-      "clauses": 117215391,
-      "cost": 3636194476,
-      "encode_ms_n": 59328,
+      "clauses": 90874197,
+      "cost": 7186532638,
+      "encode_ms_n": 34709,
       "goals": 3125,
-      "solve_ms_n": 267143,
+      "solve_ms_n": 433857,
       "solved": 2024,
-      "wall_ms_1": 693405.4,
-      "wall_ms_n": 327935.8
+      "wall_ms_1": 836963.4,
+      "wall_ms_n": 469706.8
     },
     "lib/Pia/Mem/BtreeRange.pia": {
       "cached": 0,
@@ -849,34 +849,34 @@
       "cached": 99,
       "clauses": 12697307,
       "cost": 205932853,
-      "encode_ms_n": 3398,
+      "encode_ms_n": 4399,
       "goals": 1335,
-      "solve_ms_n": 21236,
+      "solve_ms_n": 33108,
       "solved": 223,
-      "wall_ms_1": 47075.1,
-      "wall_ms_n": 24990.5
+      "wall_ms_1": 65852.6,
+      "wall_ms_n": 38034.4
     },
     "lib/Pia/Mem/BtreeWalk.pia": {
       "cached": 96,
       "clauses": 6072863,
       "cost": 283546161,
-      "encode_ms_n": 6134,
+      "encode_ms_n": 4489,
       "goals": 1988,
-      "solve_ms_n": 26715,
+      "solve_ms_n": 38394,
       "solved": 310,
-      "wall_ms_1": 65945.9,
-      "wall_ms_n": 33822.1
+      "wall_ms_1": 82524.9,
+      "wall_ms_n": 44056.1
     },
     "lib/Pia/Mem/Cache.pia": {
       "cached": 8,
-      "clauses": 658024,
-      "cost": 4339204,
-      "encode_ms_n": 3061,
+      "clauses": 93731,
+      "cost": 1112177,
+      "encode_ms_n": 2941,
       "goals": 239,
-      "solve_ms_n": 8811,
+      "solve_ms_n": 2918,
       "solved": 184,
-      "wall_ms_1": 26789.0,
-      "wall_ms_n": 12057.7
+      "wall_ms_1": 12651.2,
+      "wall_ms_n": 6043.2
     },
     "lib/Pia/Mem/Capacity.pia": {
       "cached": 0,
@@ -893,39 +893,39 @@
       "cached": 3,
       "clauses": 2524357,
       "cost": 25493123,
-      "encode_ms_n": 540,
+      "encode_ms_n": 382,
       "goals": 304,
-      "solve_ms_n": 4688,
+      "solve_ms_n": 3391,
       "solved": 171,
-      "wall_ms_1": 9092.0,
-      "wall_ms_n": 5320.1
+      "wall_ms_1": 7122.5,
+      "wall_ms_n": 3844.8
     },
     "lib/Pia/Mem/Flat.pia": {
       "cached": 0,
-      "clauses": 0,
-      "cost": 0,
-      "encode_ms_n": 19,
+      "clauses": 114633,
+      "cost": 1256136,
+      "encode_ms_n": 829,
       "goals": 19,
-      "solve_ms_n": 0,
+      "solve_ms_n": 567,
       "solved": 0,
-      "wall_ms_1": 357.2,
-      "wall_ms_n": 357.9
+      "wall_ms_1": 3351.5,
+      "wall_ms_n": 2039.4
     },
     "lib/Pia/Mem/HashKeyed.pia": {
       "cached": 0,
-      "clauses": 1694322,
+      "clauses": 1916616,
       "cost": 14337471,
-      "encode_ms_n": 805,
+      "encode_ms_n": 1411,
       "goals": 191,
-      "solve_ms_n": 1480,
+      "solve_ms_n": 2747,
       "solved": 64,
-      "wall_ms_1": 7406.7,
-      "wall_ms_n": 3655.2
+      "wall_ms_1": 11024.5,
+      "wall_ms_n": 6524.3
     },
     "lib/Pia/Mem/HashMap.pia": {
       "cached": 93,
       "clauses": 63018546,
-      "cost": 1628285337,
+      "cost": 1052607022,
       "encode_ms_n": 28544,
       "goals": 3766,
       "solve_ms_n": 140244,
@@ -935,7 +935,7 @@
     },
     "lib/Pia/Mem/Heap.pia": {
       "cached": 0,
-      "clauses": 17151740,
+      "clauses": 32882170,
       "cost": 464066006,
       "encode_ms_n": 19526,
       "goals": 1412,
@@ -948,17 +948,17 @@
       "cached": 0,
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 2,
+      "encode_ms_n": 3,
       "goals": 8,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 42.7,
-      "wall_ms_n": 44.5
+      "wall_ms_1": 62.1,
+      "wall_ms_n": 62.2
     },
     "lib/Pia/Mem/Map.pia": {
       "cached": 30,
-      "clauses": 5346862,
-      "cost": 88478189,
+      "clauses": 7042256,
+      "cost": 123465894,
       "encode_ms_n": 2251,
       "goals": 811,
       "solve_ms_n": 7332,
@@ -970,34 +970,34 @@
       "cached": 1,
       "clauses": 76,
       "cost": 4114,
-      "encode_ms_n": 14,
+      "encode_ms_n": 19,
       "goals": 39,
-      "solve_ms_n": 27,
+      "solve_ms_n": 49,
       "solved": 13,
-      "wall_ms_1": 87.2,
-      "wall_ms_n": 62.6
+      "wall_ms_1": 110.1,
+      "wall_ms_n": 97.0
     },
     "lib/Pia/Mem/NodeHash.pia": {
       "cached": 31,
-      "clauses": 5677087,
-      "cost": 29279363,
-      "encode_ms_n": 12916,
+      "clauses": 18084793,
+      "cost": 268840904,
+      "encode_ms_n": 10397,
       "goals": 654,
-      "solve_ms_n": 8992,
+      "solve_ms_n": 23682,
       "solved": 227,
-      "wall_ms_1": 50003.5,
-      "wall_ms_n": 25843.5
+      "wall_ms_1": 84248.7,
+      "wall_ms_n": 37231.7
     },
     "lib/Pia/Mem/NodeSparse.pia": {
       "cached": 18,
-      "clauses": 31550067,
-      "cost": 56723144,
-      "encode_ms_n": 25977,
+      "clauses": 78263994,
+      "cost": 312517190,
+      "encode_ms_n": 28838,
       "goals": 647,
-      "solve_ms_n": 22379,
+      "solve_ms_n": 58727,
       "solved": 276,
-      "wall_ms_1": 101110.8,
-      "wall_ms_n": 53694.7
+      "wall_ms_1": 200649.8,
+      "wall_ms_n": 92026.5
     },
     "lib/Pia/Mem/Nodes.pia": {
       "cached": 34,
@@ -1021,32 +1021,43 @@
       "wall_ms_1": 9209.1,
       "wall_ms_n": 6590.2
     },
+    "lib/Pia/Mem/OwnedVec.pia": {
+      "cached": 6,
+      "clauses": 512618,
+      "cost": 10793849,
+      "encode_ms_n": 592,
+      "goals": 332,
+      "solve_ms_n": 979,
+      "solved": 102,
+      "wall_ms_1": 3727.8,
+      "wall_ms_n": 1777.2
+    },
     "lib/Pia/Mem/Pool.pia": {
       "cached": 0,
       "clauses": 4004052,
       "cost": 5761641,
-      "encode_ms_n": 72,
+      "encode_ms_n": 101,
       "goals": 77,
-      "solve_ms_n": 2013,
+      "solve_ms_n": 2875,
       "solved": 37,
-      "wall_ms_1": 4405.3,
-      "wall_ms_n": 2114.7
+      "wall_ms_1": 6488.6,
+      "wall_ms_n": 3029.7
     },
     "lib/Pia/Mem/RbCases.pia": {
       "cached": 173,
       "clauses": 1418714,
-      "cost": 174464978,
-      "encode_ms_n": 194858,
+      "cost": 136743228,
+      "encode_ms_n": 128097,
       "goals": 1573,
-      "solve_ms_n": 145716,
+      "solve_ms_n": 58763,
       "solved": 959,
-      "wall_ms_1": 688314.3,
-      "wall_ms_n": 344925.1
+      "wall_ms_1": 375618.3,
+      "wall_ms_n": 188851.9
     },
     "lib/Pia/Mem/RbDeficit.pia": {
       "cached": 62,
       "clauses": 3309825,
-      "cost": 91887406,
+      "cost": 70231255,
       "encode_ms_n": 70040,
       "goals": 964,
       "solve_ms_n": 48131,
@@ -1056,29 +1067,29 @@
     },
     "lib/Pia/Mem/RbErase.pia": {
       "cached": 43,
-      "clauses": 4007131,
-      "cost": 49270134,
-      "encode_ms_n": 22180,
+      "clauses": 4866052,
+      "cost": 60370303,
+      "encode_ms_n": 11073,
       "goals": 608,
-      "solve_ms_n": 18384,
+      "solve_ms_n": 10131,
       "solved": 175,
-      "wall_ms_1": 83311.0,
-      "wall_ms_n": 46826.0
+      "wall_ms_1": 47330.9,
+      "wall_ms_n": 24074.9
     },
     "lib/Pia/Mem/RbFix.pia": {
       "cached": 22,
-      "clauses": 1673608,
-      "cost": 52430831,
-      "encode_ms_n": 33615,
+      "clauses": 1485574,
+      "cost": 39886960,
+      "encode_ms_n": 31289,
       "goals": 561,
-      "solve_ms_n": 98504,
+      "solve_ms_n": 36822,
       "solved": 314,
-      "wall_ms_1": 210927.4,
-      "wall_ms_n": 134687.6
+      "wall_ms_1": 132639.9,
+      "wall_ms_n": 69942.1
     },
     "lib/Pia/Mem/RbInsert.pia": {
       "cached": 154,
-      "clauses": 8028434,
+      "clauses": 6693059,
       "cost": 120423659,
       "encode_ms_n": 36348,
       "goals": 1996,
@@ -1089,30 +1100,30 @@
     },
     "lib/Pia/Mem/RbLink.pia": {
       "cached": 264,
-      "clauses": 16272168,
-      "cost": 129664461,
-      "encode_ms_n": 22568,
+      "clauses": 14273658,
+      "cost": 155133990,
+      "encode_ms_n": 29225,
       "goals": 1788,
-      "solve_ms_n": 30698,
+      "solve_ms_n": 50624,
       "solved": 378,
-      "wall_ms_1": 109374.0,
-      "wall_ms_n": 54034.2
+      "wall_ms_1": 137932.0,
+      "wall_ms_n": 80868.1
     },
     "lib/Pia/Mem/RbRename.pia": {
       "cached": 54,
       "clauses": 9693286,
-      "cost": 173070631,
-      "encode_ms_n": 144858,
+      "cost": 152178315,
+      "encode_ms_n": 95536,
       "goals": 1296,
-      "solve_ms_n": 99168,
+      "solve_ms_n": 53837,
       "solved": 820,
-      "wall_ms_1": 477908.0,
-      "wall_ms_n": 249708.1
+      "wall_ms_1": 309876.2,
+      "wall_ms_n": 152116.6
     },
     "lib/Pia/Mem/RbRotate.pia": {
       "cached": 226,
       "clauses": 14929251,
-      "cost": 185122530,
+      "cost": 149218745,
       "encode_ms_n": 122531,
       "goals": 2366,
       "solve_ms_n": 94468,
@@ -1123,18 +1134,18 @@
     "lib/Pia/Mem/RbSnip.pia": {
       "cached": 60,
       "clauses": 5250530,
-      "cost": 96992716,
-      "encode_ms_n": 81695,
+      "cost": 89775333,
+      "encode_ms_n": 57466,
       "goals": 993,
-      "solve_ms_n": 62336,
+      "solve_ms_n": 37579,
       "solved": 535,
-      "wall_ms_1": 299068.6,
-      "wall_ms_n": 149045.6
+      "wall_ms_1": 197494.9,
+      "wall_ms_n": 97469.2
     },
     "lib/Pia/Mem/RbTree.pia": {
       "cached": 14,
       "clauses": 168679,
-      "cost": 5895707,
+      "cost": 4979268,
       "encode_ms_n": 4229,
       "goals": 286,
       "solve_ms_n": 2992,
@@ -1146,34 +1157,34 @@
       "cached": 0,
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 19,
+      "encode_ms_n": 26,
       "goals": 43,
-      "solve_ms_n": 1,
+      "solve_ms_n": 20,
       "solved": 0,
-      "wall_ms_1": 79.7,
-      "wall_ms_n": 73.7
+      "wall_ms_1": 117.1,
+      "wall_ms_n": 105.4
     },
     "lib/Pia/Mem/Rows.pia": {
       "cached": 3,
       "clauses": 7569121,
       "cost": 108586026,
-      "encode_ms_n": 1186,
+      "encode_ms_n": 1684,
       "goals": 719,
-      "solve_ms_n": 15184,
+      "solve_ms_n": 19311,
       "solved": 294,
-      "wall_ms_1": 35978.2,
-      "wall_ms_n": 16589.3
+      "wall_ms_1": 45221.7,
+      "wall_ms_n": 21376.6
     },
     "lib/Pia/Mem/Segments.pia": {
       "cached": 1,
-      "clauses": 6919981,
-      "cost": 112438476,
-      "encode_ms_n": 2198,
+      "clauses": 3548087,
+      "cost": 27921473,
+      "encode_ms_n": 1546,
       "goals": 256,
-      "solve_ms_n": 10555,
+      "solve_ms_n": 3559,
       "solved": 94,
-      "wall_ms_1": 30427.9,
-      "wall_ms_n": 12931.6
+      "wall_ms_1": 11837.5,
+      "wall_ms_n": 5264.2
     },
     "lib/Pia/Mem/Shared.pia": {
       "cached": 0,
@@ -1190,17 +1201,17 @@
       "cached": 5,
       "clauses": 44995282,
       "cost": 81847005,
-      "encode_ms_n": 751,
+      "encode_ms_n": 1019,
       "goals": 459,
-      "solve_ms_n": 12358,
+      "solve_ms_n": 17205,
       "solved": 156,
-      "wall_ms_1": 31246.5,
-      "wall_ms_n": 13186.3
+      "wall_ms_1": 41181.2,
+      "wall_ms_n": 18320.9
     },
     "lib/Pia/Mem/SparseHash.pia": {
       "cached": 80,
       "clauses": 245580539,
-      "cost": 4067638248,
+      "cost": 2170268116,
       "encode_ms_n": 128467,
       "goals": 2924,
       "solve_ms_n": 449445,
@@ -1209,7 +1220,7 @@
       "wall_ms_n": 580677.6
     },
     "lib/Pia/Mem/Vec.pia": {
-      "clauses": 174108,
+      "clauses": 201443,
       "cost": 3587064,
       "encode_ms_n": 204,
       "goals": 61,
@@ -1243,12 +1254,12 @@
       "cached": 4,
       "clauses": 2415789,
       "cost": 15194534,
-      "encode_ms_n": 18,
+      "encode_ms_n": 10,
       "goals": 39,
-      "solve_ms_n": 2869,
+      "solve_ms_n": 1823,
       "solved": 6,
-      "wall_ms_1": 5533.7,
-      "wall_ms_n": 2913.8
+      "wall_ms_1": 3369.2,
+      "wall_ms_n": 1850.9
     },
     "lib/Pia/Simd.pia": {
       "clauses": 0,
@@ -1273,12 +1284,12 @@
     "lib/Pia/Sys/Gen/arm64_macos.pia": {
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 42,
+      "encode_ms_n": 27,
       "goals": 33,
-      "solve_ms_n": 1,
+      "solve_ms_n": 41,
       "solved": 33,
-      "wall_ms_1": 77.8,
-      "wall_ms_n": 63.9
+      "wall_ms_1": 48.7,
+      "wall_ms_n": 81.6
     },
     "lib/Pia/Sys/Gen/x86_64_linux.pia": {
       "clauses": 0,
@@ -1294,12 +1305,12 @@
       "cached": 0,
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 2,
+      "encode_ms_n": 3,
       "goals": 13,
-      "solve_ms_n": 0,
+      "solve_ms_n": 1,
       "solved": 0,
-      "wall_ms_1": 14.7,
-      "wall_ms_n": 13.4
+      "wall_ms_1": 19.0,
+      "wall_ms_n": 17.3
     },
     "lib/Pia/Sys/Posix.pia": {
       "clauses": 0,
@@ -1313,7 +1324,7 @@
     },
     "lib/Pia/Test/Gen.pia": {
       "clauses": 903620,
-      "cost": 26596943,
+      "cost": 24697259,
       "encode_ms_n": 267,
       "goals": 0,
       "solve_ms_n": 4145,
@@ -1332,7 +1343,7 @@
       "wall_ms_n": 17.2
     },
     "lib/Pia/Text/Json/Dom.pia": {
-      "clauses": 1161083,
+      "clauses": 959868,
       "cost": 33864399,
       "encode_ms_n": 501,
       "goals": 102,
@@ -1372,16 +1383,16 @@
     "lib/Pia/Text/Json/Spec.pia": {
       "clauses": 75685,
       "cost": 947866,
-      "encode_ms_n": 64,
+      "encode_ms_n": 89,
       "goals": 134,
-      "solve_ms_n": 96,
+      "solve_ms_n": 141,
       "solved": 134,
-      "wall_ms_1": 270.4,
-      "wall_ms_n": 178.8
+      "wall_ms_1": 364.2,
+      "wall_ms_n": 253.8
     },
     "lib/Pia/Text/Json/Write.pia": {
-      "clauses": 52750130,
-      "cost": 486014425,
+      "clauses": 47003087,
+      "cost": 421049466,
       "encode_ms_n": 2451,
       "goals": 604,
       "solve_ms_n": 30289,
@@ -1389,20 +1400,53 @@
       "wall_ms_1": 79707.3,
       "wall_ms_n": 32787.5
     },
+    "lib/Pia/Text/Rope.pia": {
+      "cached": 55,
+      "clauses": 10028262,
+      "cost": 365206697,
+      "encode_ms_n": 2189,
+      "goals": 769,
+      "solve_ms_n": 23237,
+      "solved": 225,
+      "wall_ms_1": 60417.2,
+      "wall_ms_n": 25880.6
+    },
     "lib/Pia/Text/String.pia": {
       "cached": 5,
-      "clauses": 638436,
-      "cost": 6757095,
-      "encode_ms_n": 288,
+      "clauses": 815143,
+      "cost": 10442832,
+      "encode_ms_n": 437,
       "goals": 284,
-      "solve_ms_n": 714,
+      "solve_ms_n": 1223,
       "solved": 43,
-      "wall_ms_1": 2285.5,
-      "wall_ms_n": 1062.7
+      "wall_ms_1": 3611.8,
+      "wall_ms_n": 1724.4
+    },
+    "lib/Pia/Theory/Assoc.pia": {
+      "cached": 0,
+      "clauses": 0,
+      "cost": 0,
+      "encode_ms_n": 1,
+      "goals": 9,
+      "solve_ms_n": 0,
+      "solved": 0,
+      "wall_ms_1": 26.9,
+      "wall_ms_n": 27.6
+    },
+    "lib/Pia/Theory/Sorted.pia": {
+      "cached": 0,
+      "clauses": 0,
+      "cost": 0,
+      "encode_ms_n": 1,
+      "goals": 9,
+      "solve_ms_n": 0,
+      "solved": 0,
+      "wall_ms_1": 27.4,
+      "wall_ms_n": 28.1
     },
     "lib/Pia/Time.pia": {
-      "clauses": 13985359,
-      "cost": 639733289,
+      "clauses": 11197617,
+      "cost": 442720140,
       "encode_ms_n": 201,
       "goals": 232,
       "solve_ms_n": 57512,
@@ -1424,32 +1468,32 @@
     "tests/memory/coherence.pia": {
       "clauses": 9,
       "cost": 58003,
-      "encode_ms_n": 17,
+      "encode_ms_n": 24,
       "goals": 5,
-      "solve_ms_n": 40,
+      "solve_ms_n": 58,
       "solved": 5,
-      "wall_ms_1": 210.9,
-      "wall_ms_n": 130.9
+      "wall_ms_1": 233.0,
+      "wall_ms_n": 194.9
     },
     "tests/memory/lb.pia": {
       "clauses": 5,
       "cost": 138016,
-      "encode_ms_n": 44,
+      "encode_ms_n": 33,
       "goals": 3,
-      "solve_ms_n": 79,
+      "solve_ms_n": 77,
       "solved": 3,
-      "wall_ms_1": 667.3,
-      "wall_ms_n": 457.9
+      "wall_ms_1": 399.9,
+      "wall_ms_n": 341.9
     },
     "tests/memory/mp.pia": {
       "clauses": 3,
       "cost": 146013,
-      "encode_ms_n": 56,
+      "encode_ms_n": 40,
       "goals": 8,
-      "solve_ms_n": 82,
+      "solve_ms_n": 89,
       "solved": 8,
-      "wall_ms_1": 950.5,
-      "wall_ms_n": 672.4
+      "wall_ms_1": 629.3,
+      "wall_ms_n": 485.1
     },
     "tests/memory/multi.pia": {
       "clauses": 27,
@@ -1464,12 +1508,12 @@
     "tests/memory/races.pia": {
       "clauses": 18,
       "cost": 27545,
-      "encode_ms_n": 10,
+      "encode_ms_n": 15,
       "goals": 4,
-      "solve_ms_n": 20,
+      "solve_ms_n": 25,
       "solved": 4,
-      "wall_ms_1": 152.7,
-      "wall_ms_n": 140.6
+      "wall_ms_1": 202.2,
+      "wall_ms_n": 179.6
     },
     "tests/memory/rmw.pia": {
       "clauses": 115,
@@ -1494,12 +1538,12 @@
     "tests/memory/theory.pia": {
       "clauses": 101,
       "cost": 187806,
-      "encode_ms_n": 20,
+      "encode_ms_n": 9,
       "goals": 3,
-      "solve_ms_n": 61,
+      "solve_ms_n": 40,
       "solved": 3,
-      "wall_ms_1": 162.8,
-      "wall_ms_n": 104.1
+      "wall_ms_1": 103.1,
+      "wall_ms_n": 65.4
     },
     "tests/verify/adapters.pia": {
       "clauses": 0,
@@ -1547,20 +1591,20 @@
       "cost": 1026,
       "encode_ms_n": 1,
       "goals": 29,
-      "solve_ms_n": 27,
+      "solve_ms_n": 21,
       "solved": 13,
-      "wall_ms_1": 52.6,
-      "wall_ms_n": 40.5
+      "wall_ms_1": 42.6,
+      "wall_ms_n": 29.9
     },
     "tests/verify/array_for.pia": {
       "clauses": 16089,
       "cost": 364092,
-      "encode_ms_n": 12,
+      "encode_ms_n": 9,
       "goals": 23,
-      "solve_ms_n": 75,
+      "solve_ms_n": 48,
       "solved": 6,
-      "wall_ms_1": 116.5,
-      "wall_ms_n": 104.8
+      "wall_ms_1": 83.8,
+      "wall_ms_n": 73.1
     },
     "tests/verify/array_results.pia": {
       "clauses": 0,
@@ -1595,22 +1639,22 @@
     "tests/verify/bit_counts.pia": {
       "clauses": 173956,
       "cost": 12288996,
-      "encode_ms_n": 3,
+      "encode_ms_n": 4,
       "goals": 13,
-      "solve_ms_n": 2967,
+      "solve_ms_n": 4148,
       "solved": 12,
-      "wall_ms_1": 4106.7,
-      "wall_ms_n": 2979.1
+      "wall_ms_1": 5634.3,
+      "wall_ms_n": 4166.6
     },
     "tests/verify/bits.pia": {
       "clauses": 1041,
       "cost": 11163,
       "encode_ms_n": 1,
       "goals": 26,
-      "solve_ms_n": 27,
+      "solve_ms_n": 45,
       "solved": 10,
-      "wall_ms_1": 46.1,
-      "wall_ms_n": 35.4
+      "wall_ms_1": 71.0,
+      "wall_ms_n": 58.5
     },
     "tests/verify/body_after_ensures.pia": {
       "clauses": 0,
@@ -1626,12 +1670,12 @@
       "cached": 6,
       "clauses": 4,
       "cost": 2690,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 17,
-      "solve_ms_n": 18,
+      "solve_ms_n": 34,
       "solved": 4,
-      "wall_ms_1": 44.3,
-      "wall_ms_n": 27.8
+      "wall_ms_1": 63.9,
+      "wall_ms_n": 49.4
     },
     "tests/verify/borrow_interface.pia": {
       "cached": 0,
@@ -1641,8 +1685,8 @@
       "goals": 1,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 6.9,
-      "wall_ms_n": 7.4
+      "wall_ms_1": 9.5,
+      "wall_ms_n": 10.8
     },
     "tests/verify/borrow_keeps.pia": {
       "cached": 0,
@@ -1685,8 +1729,8 @@
       "goals": 4,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 8.0,
-      "wall_ms_n": 7.5
+      "wall_ms_1": 11.1,
+      "wall_ms_n": 11.4
     },
     "tests/verify/borrow_overload_defer.pia": {
       "cached": 0,
@@ -1707,8 +1751,8 @@
       "goals": 1,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 6.0,
-      "wall_ms_n": 6.0
+      "wall_ms_1": 9.7,
+      "wall_ms_n": 9.9
     },
     "tests/verify/borrow_payload.pia": {
       "cached": 0,
@@ -1725,12 +1769,12 @@
       "cached": 0,
       "clauses": 4,
       "cost": 3681,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 12,
-      "solve_ms_n": 13,
+      "solve_ms_n": 24,
       "solved": 2,
-      "wall_ms_1": 27.2,
-      "wall_ms_n": 20.6
+      "wall_ms_1": 48.7,
+      "wall_ms_n": 37.3
     },
     "tests/verify/box.pia": {
       "clauses": 5,
@@ -1767,20 +1811,20 @@
       "cost": 11141,
       "encode_ms_n": 5,
       "goals": 24,
-      "solve_ms_n": 39,
+      "solve_ms_n": 28,
       "solved": 24,
-      "wall_ms_1": 71.1,
-      "wall_ms_n": 59.6
+      "wall_ms_1": 54.4,
+      "wall_ms_n": 43.5
     },
     "tests/verify/bump.pia": {
       "clauses": 0,
       "cost": 634,
-      "encode_ms_n": 2,
+      "encode_ms_n": 3,
       "goals": 13,
-      "solve_ms_n": 9,
+      "solve_ms_n": 16,
       "solved": 13,
-      "wall_ms_1": 26.9,
-      "wall_ms_n": 19.5
+      "wall_ms_1": 41.5,
+      "wall_ms_n": 31.0
     },
     "tests/verify/by_lean.pia": {
       "clauses": 0,
@@ -1789,27 +1833,29 @@
       "goals": 2,
       "solve_ms_n": 0,
       "solved": 1,
-      "wall_ms_1": 7.9,
-      "wall_ms_n": 8.9
+      "wall_ms_1": 6.3,
+      "wall_ms_n": 6.5
     },
     "tests/verify/call_slice_result.pia": {
       "cached": 0,
       "clauses": 860,
       "cost": 10335,
-      "encode_ms_n": 2,
+      "encode_ms_n": 1,
       "goals": 13,
-      "solve_ms_n": 26,
+      "solve_ms_n": 16,
       "solved": 5,
-      "wall_ms_1": 48.3,
-      "wall_ms_n": 39.1
+      "wall_ms_1": 38.2,
+      "wall_ms_n": 25.2
     },
     "tests/verify/callee_exact.pia": {
       "clauses": 29,
       "cost": 11598,
+      "encode_ms_n": 0,
       "goals": 2,
-      "solve_ms_n": 19,
+      "solve_ms_n": 27,
       "solved": 2,
-      "wall_ms_n": 50.0
+      "wall_ms_1": 40.4,
+      "wall_ms_n": 34.3
     },
     "tests/verify/cast.pia": {
       "cached": 2,
@@ -1881,12 +1927,12 @@
       "cached": 0,
       "clauses": 0,
       "cost": 732,
-      "encode_ms_n": 0,
+      "encode_ms_n": 1,
       "goals": 4,
-      "solve_ms_n": 12,
+      "solve_ms_n": 15,
       "solved": 4,
-      "wall_ms_1": 24.7,
-      "wall_ms_n": 19.7
+      "wall_ms_1": 31.5,
+      "wall_ms_n": 26.1
     },
     "tests/verify/collectives.pia": {
       "clauses": 628642,
@@ -1900,12 +1946,12 @@
       "cached": 0,
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 1,
+      "encode_ms_n": 0,
       "goals": 5,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 10.5,
-      "wall_ms_n": 11.7
+      "wall_ms_1": 7.6,
+      "wall_ms_n": 8.4
     },
     "tests/verify/concept_moved_params.pia": {
       "cached": 0,
@@ -1915,18 +1961,29 @@
       "goals": 2,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 8.7,
-      "wall_ms_n": 11.9
+      "wall_ms_1": 8.1,
+      "wall_ms_n": 8.9
     },
     "tests/verify/concept_ranking.pia": {
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 10,
-      "solve_ms_n": 0,
+      "solve_ms_n": 1,
       "solved": 8,
-      "wall_ms_1": 7.3,
-      "wall_ms_n": 7.4
+      "wall_ms_1": 13.1,
+      "wall_ms_n": 14.9
+    },
+    "tests/verify/concept_read_only_param.pia": {
+      "cached": 0,
+      "clauses": 0,
+      "cost": 0,
+      "encode_ms_n": 1,
+      "goals": 2,
+      "solve_ms_n": 0,
+      "solved": 0,
+      "wall_ms_1": 15.0,
+      "wall_ms_n": 12.0
     },
     "tests/verify/concept_result_once.pia": {
       "cached": 0,
@@ -1945,10 +2002,21 @@
       "cost": 1394,
       "encode_ms_n": 1,
       "goals": 4,
-      "solve_ms_n": 7,
+      "solve_ms_n": 12,
       "solved": 2,
-      "wall_ms_1": 23.0,
-      "wall_ms_n": 16.4
+      "wall_ms_1": 28.1,
+      "wall_ms_n": 23.5
+    },
+    "tests/verify/concept_tuple_args.pia": {
+      "cached": 0,
+      "clauses": 7,
+      "cost": 241,
+      "encode_ms_n": 1,
+      "goals": 5,
+      "solve_ms_n": 13,
+      "solved": 1,
+      "wall_ms_1": 24.1,
+      "wall_ms_n": 24.4
     },
     "tests/verify/concept_writing_requirement.pia": {
       "cached": 0,
@@ -1983,22 +2051,22 @@
       "cached": 0,
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 0,
+      "encode_ms_n": 1,
       "goals": 9,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 7.6,
-      "wall_ms_n": 7.8
+      "wall_ms_1": 10.2,
+      "wall_ms_n": 10.9
     },
     "tests/verify/consts.pia": {
       "clauses": 813,
       "cost": 125876,
       "encode_ms_n": 1,
       "goals": 14,
-      "solve_ms_n": 67,
+      "solve_ms_n": 100,
       "solved": 8,
-      "wall_ms_1": 95.3,
-      "wall_ms_n": 76.8
+      "wall_ms_1": 131.7,
+      "wall_ms_n": 113.0
     },
     "tests/verify/container_calls.pia": {
       "cached": 0,
@@ -2037,10 +2105,10 @@
       "cost": 9840,
       "encode_ms_n": 1,
       "goals": 12,
-      "solve_ms_n": 13,
+      "solve_ms_n": 17,
       "solved": 12,
-      "wall_ms_1": 30.8,
-      "wall_ms_n": 21.5
+      "wall_ms_1": 39.7,
+      "wall_ms_n": 28.3
     },
     "tests/verify/contract_large_literals.pia": {
       "cached": 0,
@@ -2067,12 +2135,12 @@
       "cached": 5,
       "clauses": 20263,
       "cost": 596907,
-      "encode_ms_n": 20,
+      "encode_ms_n": 11,
       "goals": 44,
-      "solve_ms_n": 177,
+      "solve_ms_n": 101,
       "solved": 3,
-      "wall_ms_1": 384.2,
-      "wall_ms_n": 213.1
+      "wall_ms_1": 235.7,
+      "wall_ms_n": 127.7
     },
     "tests/verify/cost_at_call.pia": {
       "cached": 2,
@@ -2088,7 +2156,7 @@
     "tests/verify/cost_contract_branches.pia": {
       "cached": 0,
       "clauses": 2646,
-      "cost": 211461,
+      "cost": 196606,
       "encode_ms_n": 1,
       "goals": 6,
       "solve_ms_n": 59,
@@ -2100,12 +2168,12 @@
       "cached": 0,
       "clauses": 12341,
       "cost": 5037328,
-      "encode_ms_n": 3016,
+      "encode_ms_n": 4070,
       "goals": 14,
-      "solve_ms_n": 34,
+      "solve_ms_n": 74,
       "solved": 1,
-      "wall_ms_1": 3060.3,
-      "wall_ms_n": 3059.7
+      "wall_ms_1": 4159.4,
+      "wall_ms_n": 4161.4
     },
     "tests/verify/cost_functions.pia": {
       "clauses": 0,
@@ -2121,23 +2189,23 @@
       "cached": 0,
       "clauses": 0,
       "cost": 254,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 15,
-      "solve_ms_n": 8,
+      "solve_ms_n": 10,
       "solved": 1,
-      "wall_ms_1": 17.7,
-      "wall_ms_n": 17.3
+      "wall_ms_1": 23.7,
+      "wall_ms_n": 22.8
     },
     "tests/verify/cost_instances.pia": {
       "cached": 0,
-      "clauses": 11,
-      "cost": 9924,
+      "clauses": 0,
+      "cost": 0,
       "encode_ms_n": 4,
       "goals": 12,
-      "solve_ms_n": 202,
+      "solve_ms_n": 46,
       "solved": 0,
-      "wall_ms_1": 252.8,
-      "wall_ms_n": 218.4
+      "wall_ms_1": 82.5,
+      "wall_ms_n": 62.9
     },
     "tests/verify/cost_interfaces.pia": {
       "clauses": 24,
@@ -2149,6 +2217,17 @@
       "wall_ms_1": 49.9,
       "wall_ms_n": 42.5
     },
+    "tests/verify/cost_named.pia": {
+      "cached": 0,
+      "clauses": 0,
+      "cost": 0,
+      "encode_ms_n": 4,
+      "goals": 24,
+      "solve_ms_n": 28,
+      "solved": 0,
+      "wall_ms_1": 16.5,
+      "wall_ms_n": 40.6
+    },
     "tests/verify/cost_parameters.pia": {
       "clauses": 0,
       "cost": 0,
@@ -2158,6 +2237,17 @@
       "solved": 47,
       "wall_ms_1": 30.5,
       "wall_ms_n": 19.3
+    },
+    "tests/verify/cost_requirements.pia": {
+      "cached": 0,
+      "clauses": 0,
+      "cost": 0,
+      "encode_ms_n": 3,
+      "goals": 13,
+      "solve_ms_n": 1,
+      "solved": 0,
+      "wall_ms_1": 14.1,
+      "wall_ms_n": 13.9
     },
     "tests/verify/cost_sums.pia": {
       "cached": 2,
@@ -2169,6 +2259,17 @@
       "solved": 0,
       "wall_ms_1": 56.1,
       "wall_ms_n": 46.1
+    },
+    "tests/verify/cost_total.pia": {
+      "cached": 3,
+      "clauses": 124728,
+      "cost": 18773814,
+      "encode_ms_n": 20,
+      "goals": 42,
+      "solve_ms_n": 1085,
+      "solved": 4,
+      "wall_ms_1": 2315.1,
+      "wall_ms_n": 1123.6
     },
     "tests/verify/cost_weights.pia": {
       "cached": 1,
@@ -2182,35 +2283,35 @@
       "wall_ms_n": 1147.8
     },
     "tests/verify/costs.pia": {
-      "clauses": 4873,
-      "cost": 2095320,
-      "encode_ms_n": 4,
+      "clauses": 429,
+      "cost": 437197,
+      "encode_ms_n": 6,
       "goals": 23,
-      "solve_ms_n": 838,
+      "solve_ms_n": 267,
       "solved": 21,
-      "wall_ms_1": 1021.0,
-      "wall_ms_n": 850.7
+      "wall_ms_1": 508.4,
+      "wall_ms_n": 286.8
     },
     "tests/verify/defer.pia": {
       "clauses": 767,
       "cost": 6679,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 12,
-      "solve_ms_n": 13,
+      "solve_ms_n": 23,
       "solved": 8,
-      "wall_ms_1": 37.3,
-      "wall_ms_n": 23.2
+      "wall_ms_1": 49.3,
+      "wall_ms_n": 38.4
     },
     "tests/verify/destructuring.pia": {
       "cached": 0,
       "clauses": 1,
       "cost": 1059,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 14,
-      "solve_ms_n": 16,
+      "solve_ms_n": 24,
       "solved": 2,
-      "wall_ms_1": 37.8,
-      "wall_ms_n": 27.2
+      "wall_ms_1": 55.9,
+      "wall_ms_n": 40.8
     },
     "tests/verify/digit_separators.pia": {
       "clauses": 0,
@@ -2249,6 +2350,17 @@
       "solve_ms_n": 261,
       "solved": 12,
       "wall_ms_n": 324.7
+    },
+    "tests/verify/element_invariants.pia": {
+      "cached": 0,
+      "clauses": 84,
+      "cost": 676,
+      "encode_ms_n": 1,
+      "goals": 5,
+      "solve_ms_n": 17,
+      "solved": 1,
+      "wall_ms_1": 29.4,
+      "wall_ms_n": 28.8
     },
     "tests/verify/emit.pia": {
       "clauses": 91,
@@ -2306,10 +2418,10 @@
       "cost": 5975,
       "encode_ms_n": 0,
       "goals": 4,
-      "solve_ms_n": 16,
+      "solve_ms_n": 19,
       "solved": 4,
-      "wall_ms_1": 30.5,
-      "wall_ms_n": 23.5
+      "wall_ms_1": 43.7,
+      "wall_ms_n": 31.2
     },
     "tests/verify/float_reals.pia": {
       "clauses": 116282,
@@ -2334,10 +2446,10 @@
       "cost": 1725,
       "encode_ms_n": 1,
       "goals": 16,
-      "solve_ms_n": 9,
+      "solve_ms_n": 12,
       "solved": 16,
-      "wall_ms_1": 19.0,
-      "wall_ms_n": 18.5
+      "wall_ms_1": 24.9,
+      "wall_ms_n": 24.4
     },
     "tests/verify/fn_borrowed.pia": {
       "clauses": 116,
@@ -2362,32 +2474,32 @@
     "tests/verify/fn_reference_fields.pia": {
       "clauses": 0,
       "cost": 1491,
-      "encode_ms_n": 2,
+      "encode_ms_n": 3,
       "goals": 23,
-      "solve_ms_n": 9,
+      "solve_ms_n": 15,
       "solved": 21,
-      "wall_ms_1": 19.1,
-      "wall_ms_n": 18.6
+      "wall_ms_1": 32.1,
+      "wall_ms_n": 29.6
     },
     "tests/verify/fn_reference_options.pia": {
       "clauses": 14,
       "cost": 376,
-      "encode_ms_n": 0,
+      "encode_ms_n": 1,
       "goals": 5,
-      "solve_ms_n": 12,
+      "solve_ms_n": 18,
       "solved": 3,
-      "wall_ms_1": 29.7,
-      "wall_ms_n": 21.9
+      "wall_ms_1": 45.4,
+      "wall_ms_n": 31.6
     },
     "tests/verify/fn_reference_variants.pia": {
       "clauses": 0,
       "cost": 1491,
       "encode_ms_n": 1,
       "goals": 11,
-      "solve_ms_n": 9,
+      "solve_ms_n": 14,
       "solved": 11,
-      "wall_ms_1": 18.1,
-      "wall_ms_n": 18.2
+      "wall_ms_1": 26.3,
+      "wall_ms_n": 26.7
     },
     "tests/verify/fn_references.pia": {
       "clauses": 113,
@@ -2464,23 +2576,23 @@
     "tests/verify/frames_calls.pia": {
       "clauses": 21855801,
       "cost": 48796285,
-      "encode_ms_n": 15,
+      "encode_ms_n": 12,
       "goals": 39,
-      "solve_ms_n": 11083,
+      "solve_ms_n": 7859,
       "solved": 39,
-      "wall_ms_1": 11775.3,
-      "wall_ms_n": 11109.9
+      "wall_ms_1": 8040.1,
+      "wall_ms_n": 7886.7
     },
     "tests/verify/fresh_slots_moved.pia": {
       "cached": 0,
-      "clauses": 1,
-      "cost": 1221,
-      "encode_ms_n": 2,
+      "clauses": 175423,
+      "cost": 818152,
+      "encode_ms_n": 3,
       "goals": 16,
-      "solve_ms_n": 60,
+      "solve_ms_n": 307,
       "solved": 4,
-      "wall_ms_1": 34.2,
-      "wall_ms_n": 72.4
+      "wall_ms_1": 330.3,
+      "wall_ms_n": 327.4
     },
     "tests/verify/fuel_counterexamples.pia": {
       "clauses": 158628,
@@ -2515,12 +2627,12 @@
       "cached": 0,
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 0,
+      "encode_ms_n": 2,
       "goals": 8,
-      "solve_ms_n": 0,
+      "solve_ms_n": 1,
       "solved": 0,
-      "wall_ms_1": 7.2,
-      "wall_ms_n": 8.5
+      "wall_ms_1": 9.8,
+      "wall_ms_n": 14.9
     },
     "tests/verify/generic_functions.pia": {
       "clauses": 33,
@@ -2560,10 +2672,10 @@
       "cost": 723,
       "encode_ms_n": 1,
       "goals": 9,
-      "solve_ms_n": 9,
+      "solve_ms_n": 14,
       "solved": 1,
-      "wall_ms_1": 16.7,
-      "wall_ms_n": 17.3
+      "wall_ms_1": 29.2,
+      "wall_ms_n": 29.8
     },
     "tests/verify/generic_linear_slots.pia": {
       "cached": 0,
@@ -2599,35 +2711,57 @@
     },
     "tests/verify/generic_per_instance_callee.pia": {
       "cached": 1,
-      "clauses": 0,
-      "cost": 148,
-      "encode_ms_n": 0,
+      "clauses": 1,
+      "cost": 778,
+      "encode_ms_n": 1,
       "goals": 3,
-      "solve_ms_n": 10,
+      "solve_ms_n": 19,
       "solved": 1,
-      "wall_ms_1": 19.0,
-      "wall_ms_n": 18.8
+      "wall_ms_1": 31.0,
+      "wall_ms_n": 31.0
     },
     "tests/verify/generic_proofs.pia": {
       "clauses": 2215,
       "cost": 30184,
-      "encode_ms_n": 26,
+      "encode_ms_n": 32,
       "goals": 90,
-      "solve_ms_n": 36,
+      "solve_ms_n": 46,
       "solved": 79,
-      "wall_ms_1": 116.6,
-      "wall_ms_n": 73.5
+      "wall_ms_1": 124.3,
+      "wall_ms_n": 92.2
     },
     "tests/verify/generic_records.pia": {
       "cached": 0,
       "clauses": 535,
       "cost": 1568,
-      "encode_ms_n": 2,
+      "encode_ms_n": 3,
       "goals": 14,
-      "solve_ms_n": 9,
+      "solve_ms_n": 13,
       "solved": 1,
-      "wall_ms_1": 21.4,
-      "wall_ms_n": 20.3
+      "wall_ms_1": 25.2,
+      "wall_ms_n": 27.8
+    },
+    "tests/verify/generic_requirement_costs.pia": {
+      "cached": 0,
+      "clauses": 0,
+      "cost": 164,
+      "encode_ms_n": 1,
+      "goals": 5,
+      "solve_ms_n": 11,
+      "solved": 1,
+      "wall_ms_1": 22.2,
+      "wall_ms_n": 23.0
+    },
+    "tests/verify/generic_size_of.pia": {
+      "cached": 0,
+      "clauses": 824126,
+      "cost": 5211114,
+      "encode_ms_n": 6,
+      "goals": 23,
+      "solve_ms_n": 1537,
+      "solved": 8,
+      "wall_ms_1": 1943.6,
+      "wall_ms_n": 1569.4
     },
     "tests/verify/generic_spec_arg.pia": {
       "cached": 0,
@@ -2637,8 +2771,8 @@
       "goals": 3,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 5.9,
-      "wall_ms_n": 6.5
+      "wall_ms_1": 7.6,
+      "wall_ms_n": 8.4
     },
     "tests/verify/generic_types.pia": {
       "clauses": 1,
@@ -2649,6 +2783,17 @@
       "solved": 4,
       "wall_ms_1": 24.5,
       "wall_ms_n": 24.1
+    },
+    "tests/verify/goals_deterministic.pia": {
+      "cached": 0,
+      "clauses": 0,
+      "cost": 7079,
+      "encode_ms_n": 20,
+      "goals": 28,
+      "solve_ms_n": 34,
+      "solved": 7,
+      "wall_ms_1": 86.1,
+      "wall_ms_n": 63.4
     },
     "tests/verify/gpu_float_model.pia": {
       "clauses": 6052,
@@ -2738,23 +2883,23 @@
     "tests/verify/inherited_contracts.pia": {
       "clauses": 0,
       "cost": 72,
-      "encode_ms_n": 0,
+      "encode_ms_n": 1,
       "goals": 17,
-      "solve_ms_n": 6,
+      "solve_ms_n": 8,
       "solved": 16,
-      "wall_ms_1": 14.5,
-      "wall_ms_n": 13.6
+      "wall_ms_1": 16.6,
+      "wall_ms_n": 17.4
     },
     "tests/verify/inherited_quantified_contract.pia": {
       "cached": 0,
       "clauses": 1682,
       "cost": 98385,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 7,
-      "solve_ms_n": 19,
+      "solve_ms_n": 27,
       "solved": 1,
-      "wall_ms_1": 27.4,
-      "wall_ms_n": 27.3
+      "wall_ms_1": 42.1,
+      "wall_ms_n": 40.9
     },
     "tests/verify/inout_payload.pia": {
       "cached": 0,
@@ -2772,22 +2917,24 @@
       "cost": 60,
       "encode_ms_n": 1,
       "goals": 12,
-      "solve_ms_n": 6,
+      "solve_ms_n": 10,
       "solved": 12,
-      "wall_ms_1": 14.1,
-      "wall_ms_n": 14.0
+      "wall_ms_1": 21.2,
+      "wall_ms_n": 20.9
     },
     "tests/verify/int_blast.pia": {
       "clauses": 203522,
       "cost": 3856109,
+      "encode_ms_n": 2,
       "goals": 10,
-      "solve_ms_n": 1133,
+      "solve_ms_n": 1548,
       "solved": 10,
-      "wall_ms_n": 1178.7
+      "wall_ms_1": 2183.6,
+      "wall_ms_n": 1562.9
     },
     "tests/verify/int_blast_axioms.pia": {
       "cached": 0,
-      "clauses": 45,
+      "clauses": 60,
       "cost": 5004905,
       "encode_ms_n": 1371,
       "goals": 2,
@@ -2800,12 +2947,12 @@
       "cached": 0,
       "clauses": 61118,
       "cost": 27594388,
-      "encode_ms_n": 3,
+      "encode_ms_n": 2,
       "goals": 5,
-      "solve_ms_n": 23992,
+      "solve_ms_n": 13877,
       "solved": 2,
-      "wall_ms_1": 24449.2,
-      "wall_ms_n": 24019.3
+      "wall_ms_1": 14279.0,
+      "wall_ms_n": 13900.7
     },
     "tests/verify/int_conversions.pia": {
       "cached": 0,
@@ -2821,12 +2968,12 @@
     "tests/verify/int_measures.pia": {
       "clauses": 0,
       "cost": 182,
-      "encode_ms_n": 0,
+      "encode_ms_n": 1,
       "goals": 7,
-      "solve_ms_n": 9,
+      "solve_ms_n": 13,
       "solved": 7,
-      "wall_ms_1": 15.9,
-      "wall_ms_n": 18.1
+      "wall_ms_1": 24.1,
+      "wall_ms_n": 24.2
     },
     "tests/verify/intervals.pia": {
       "clauses": 0,
@@ -2882,12 +3029,12 @@
     "tests/verify/lambda_generic.pia": {
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 3,
+      "encode_ms_n": 2,
       "goals": 12,
-      "solve_ms_n": 8,
+      "solve_ms_n": 0,
       "solved": 9,
-      "wall_ms_1": 14.3,
-      "wall_ms_n": 21.9
+      "wall_ms_1": 12.0,
+      "wall_ms_n": 12.4
     },
     "tests/verify/lambda_generic_forms.pia": {
       "clauses": 0,
@@ -2912,12 +3059,12 @@
     "tests/verify/lambda_overloads.pia": {
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 3,
+      "encode_ms_n": 4,
       "goals": 31,
-      "solve_ms_n": 0,
+      "solve_ms_n": 8,
       "solved": 27,
-      "wall_ms_1": 13.8,
-      "wall_ms_n": 11.8
+      "wall_ms_1": 21.4,
+      "wall_ms_n": 25.5
     },
     "tests/verify/lambda_requires.pia": {
       "clauses": 19,
@@ -2945,10 +3092,10 @@
       "cost": 523,
       "encode_ms_n": 0,
       "goals": 1,
-      "solve_ms_n": 8,
+      "solve_ms_n": 12,
       "solved": 1,
-      "wall_ms_1": 14.3,
-      "wall_ms_n": 15.0
+      "wall_ms_1": 24.4,
+      "wall_ms_n": 24.3
     },
     "tests/verify/lease_moved_out.pia": {
       "cached": 0,
@@ -2967,10 +3114,10 @@
       "cost": 0,
       "encode_ms_n": 1,
       "goals": 4,
-      "solve_ms_n": 0,
+      "solve_ms_n": 6,
       "solved": 0,
-      "wall_ms_1": 10.2,
-      "wall_ms_n": 10.3
+      "wall_ms_1": 9.4,
+      "wall_ms_n": 15.8
     },
     "tests/verify/linear_slots.pia": {
       "cached": 0,
@@ -2978,32 +3125,32 @@
       "cost": 106,
       "encode_ms_n": 1,
       "goals": 15,
-      "solve_ms_n": 11,
+      "solve_ms_n": 15,
       "solved": 3,
-      "wall_ms_1": 28.5,
-      "wall_ms_n": 19.8
+      "wall_ms_1": 40.1,
+      "wall_ms_n": 26.4
     },
     "tests/verify/linear_slots_errors.pia": {
       "cached": 0,
       "clauses": 35,
       "cost": 2576,
-      "encode_ms_n": 1,
+      "encode_ms_n": 3,
       "goals": 17,
-      "solve_ms_n": 15,
+      "solve_ms_n": 27,
       "solved": 4,
-      "wall_ms_1": 34.7,
-      "wall_ms_n": 25.6
+      "wall_ms_1": 50.0,
+      "wall_ms_n": 43.9
     },
     "tests/verify/loan_fields.pia": {
       "cached": 0,
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 1,
+      "encode_ms_n": 3,
       "goals": 15,
-      "solve_ms_n": 0,
+      "solve_ms_n": 1,
       "solved": 0,
-      "wall_ms_1": 9.4,
-      "wall_ms_n": 8.3
+      "wall_ms_1": 16.6,
+      "wall_ms_n": 15.8
     },
     "tests/verify/local_arrays.pia": {
       "clauses": 4357,
@@ -3030,12 +3177,12 @@
       "cached": 0,
       "clauses": 1817,
       "cost": 10246,
-      "encode_ms_n": 2,
+      "encode_ms_n": 3,
       "goals": 14,
-      "solve_ms_n": 14,
+      "solve_ms_n": 22,
       "solved": 1,
-      "wall_ms_1": 27.3,
-      "wall_ms_n": 24.9
+      "wall_ms_1": 39.5,
+      "wall_ms_n": 36.9
     },
     "tests/verify/loop_slots_carried.pia": {
       "cached": 0,
@@ -3103,12 +3250,12 @@
       "cached": 0,
       "clauses": 23256,
       "cost": 518724,
-      "encode_ms_n": 9,
+      "encode_ms_n": 16,
       "goals": 36,
-      "solve_ms_n": 561,
+      "solve_ms_n": 863,
       "solved": 2,
-      "wall_ms_1": 587.6,
-      "wall_ms_n": 578.5
+      "wall_ms_1": 905.0,
+      "wall_ms_n": 893.0
     },
     "tests/verify/models.pia": {
       "clauses": 1712,
@@ -3139,8 +3286,8 @@
       "goals": 2,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 6.0,
-      "wall_ms_n": 6.1
+      "wall_ms_1": 10.4,
+      "wall_ms_n": 10.7
     },
     "tests/verify/modules.pia": {
       "clauses": 0,
@@ -3152,16 +3299,27 @@
       "wall_ms_1": 24.3,
       "wall_ms_n": 18.6
     },
+    "tests/verify/moved_out_lenders.pia": {
+      "cached": 0,
+      "clauses": 2,
+      "cost": 2006,
+      "encode_ms_n": 2,
+      "goals": 13,
+      "solve_ms_n": 31,
+      "solved": 2,
+      "wall_ms_1": 45.0,
+      "wall_ms_n": 44.8
+    },
     "tests/verify/mutable_locals.pia": {
       "cached": 0,
       "clauses": 6715,
       "cost": 388034,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 12,
-      "solve_ms_n": 35,
+      "solve_ms_n": 48,
       "solved": 5,
-      "wall_ms_1": 76.3,
-      "wall_ms_n": 43.7
+      "wall_ms_1": 93.5,
+      "wall_ms_n": 63.3
     },
     "tests/verify/mutual_recursion.pia": {
       "clauses": 1,
@@ -3177,12 +3335,23 @@
       "cached": 0,
       "clauses": 39253,
       "cost": 272268,
-      "encode_ms_n": 1,
+      "encode_ms_n": 3,
       "goals": 10,
-      "solve_ms_n": 39,
+      "solve_ms_n": 58,
       "solved": 2,
-      "wall_ms_1": 82.0,
-      "wall_ms_n": 49.2
+      "wall_ms_1": 124.2,
+      "wall_ms_n": 76.0
+    },
+    "tests/verify/offset_index_facts.pia": {
+      "cached": 0,
+      "clauses": 66412,
+      "cost": 4512630,
+      "encode_ms_n": 1,
+      "goals": 4,
+      "solve_ms_n": 283,
+      "solved": 4,
+      "wall_ms_1": 637.8,
+      "wall_ms_n": 295.9
     },
     "tests/verify/old_calls.pia": {
       "clauses": 1,
@@ -3198,22 +3367,33 @@
       "cached": 0,
       "clauses": 1971,
       "cost": 37441,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 5,
-      "solve_ms_n": 45,
+      "solve_ms_n": 67,
       "solved": 6,
-      "wall_ms_1": 67.7,
-      "wall_ms_n": 54.3
+      "wall_ms_1": 85.4,
+      "wall_ms_n": 82.6
+    },
+    "tests/verify/old_slice_elements.pia": {
+      "cached": 0,
+      "clauses": 3037,
+      "cost": 4021994,
+      "encode_ms_n": 1,
+      "goals": 4,
+      "solve_ms_n": 1157,
+      "solved": 3,
+      "wall_ms_1": 1191.0,
+      "wall_ms_n": 1173.3
     },
     "tests/verify/opaque.pia": {
       "clauses": 7,
       "cost": 1586,
       "encode_ms_n": 1,
       "goals": 18,
-      "solve_ms_n": 24,
+      "solve_ms_n": 16,
       "solved": 16,
-      "wall_ms_1": 47.5,
-      "wall_ms_n": 39.7
+      "wall_ms_1": 32.0,
+      "wall_ms_n": 25.0
     },
     "tests/verify/opaque_generic.pia": {
       "cached": 0,
@@ -3221,10 +3401,10 @@
       "cost": 2513,
       "encode_ms_n": 2,
       "goals": 19,
-      "solve_ms_n": 16,
+      "solve_ms_n": 23,
       "solved": 3,
-      "wall_ms_1": 24.3,
-      "wall_ms_n": 25.4
+      "wall_ms_1": 35.2,
+      "wall_ms_n": 35.8
     },
     "tests/verify/opaque_nested.pia": {
       "cached": 0,
@@ -3262,12 +3442,12 @@
       "cached": 0,
       "clauses": 23756,
       "cost": 10513158,
-      "encode_ms_n": 0,
+      "encode_ms_n": 1,
       "goals": 4,
-      "solve_ms_n": 925,
+      "solve_ms_n": 1452,
       "solved": 3,
-      "wall_ms_1": 1051.1,
-      "wall_ms_n": 932.8
+      "wall_ms_1": 1657.9,
+      "wall_ms_n": 1465.4
     },
     "tests/verify/overloads.pia": {
       "clauses": 0,
@@ -3293,12 +3473,12 @@
       "cached": 0,
       "clauses": 2273,
       "cost": 5067,
-      "encode_ms_n": 4,
+      "encode_ms_n": 7,
       "goals": 30,
-      "solve_ms_n": 12,
+      "solve_ms_n": 18,
       "solved": 1,
-      "wall_ms_1": 31.6,
-      "wall_ms_n": 26.1
+      "wall_ms_1": 46.9,
+      "wall_ms_n": 38.7
     },
     "tests/verify/pipelines.pia": {
       "cached": 0,
@@ -3314,12 +3494,12 @@
     "tests/verify/pool.pia": {
       "clauses": 99670,
       "cost": 672072,
-      "encode_ms_n": 21,
+      "encode_ms_n": 31,
       "goals": 42,
-      "solve_ms_n": 257,
+      "solve_ms_n": 397,
       "solved": 38,
-      "wall_ms_1": 602.7,
-      "wall_ms_n": 289.3
+      "wall_ms_1": 830.1,
+      "wall_ms_n": 443.0
     },
     "tests/verify/pool_alloc.pia": {
       "clauses": 266175,
@@ -3336,10 +3516,10 @@
       "cost": 4483,
       "encode_ms_n": 1,
       "goals": 6,
-      "solve_ms_n": 8,
+      "solve_ms_n": 14,
       "solved": 6,
-      "wall_ms_1": 20.8,
-      "wall_ms_n": 16.1
+      "wall_ms_1": 29.9,
+      "wall_ms_n": 24.7
     },
     "tests/verify/precondition_overloads.pia": {
       "clauses": 0,
@@ -3367,21 +3547,21 @@
       "cost": 480,
       "encode_ms_n": 0,
       "goals": 3,
-      "solve_ms_n": 7,
+      "solve_ms_n": 10,
       "solved": 2,
-      "wall_ms_1": 13.6,
-      "wall_ms_n": 15.3
+      "wall_ms_1": 18.7,
+      "wall_ms_n": 19.5
     },
     "tests/verify/proof_cache_linear_cost.pia": {
       "cached": 1,
       "clauses": 238,
       "cost": 10905,
-      "encode_ms_n": 18,
+      "encode_ms_n": 26,
       "goals": 29,
-      "solve_ms_n": 12,
+      "solve_ms_n": 19,
       "solved": 0,
-      "wall_ms_1": 76.2,
-      "wall_ms_n": 39.2
+      "wall_ms_1": 103.7,
+      "wall_ms_n": 58.9
     },
     "tests/verify/proof_cache_stages.pia": {
       "cached": 0,
@@ -3399,10 +3579,10 @@
       "cost": 370,
       "encode_ms_n": 1,
       "goals": 8,
-      "solve_ms_n": 23,
+      "solve_ms_n": 17,
       "solved": 6,
-      "wall_ms_1": 36.6,
-      "wall_ms_n": 36.8
+      "wall_ms_1": 26.2,
+      "wall_ms_n": 27.0
     },
     "tests/verify/pure_contract_calls.pia": {
       "clauses": 982,
@@ -3529,10 +3709,10 @@
       "cost": 71331,
       "encode_ms_n": 2,
       "goals": 25,
-      "solve_ms_n": 96,
+      "solve_ms_n": 68,
       "solved": 20,
-      "wall_ms_1": 142.3,
-      "wall_ms_n": 113.6
+      "wall_ms_1": 116.1,
+      "wall_ms_n": 81.0
     },
     "tests/verify/rec_aliasing.pia": {
       "clauses": 0,
@@ -3557,22 +3737,22 @@
     "tests/verify/rec_types.pia": {
       "clauses": 410,
       "cost": 3636,
-      "encode_ms_n": 2,
+      "encode_ms_n": 3,
       "goals": 14,
-      "solve_ms_n": 13,
+      "solve_ms_n": 17,
       "solved": 14,
-      "wall_ms_1": 28.3,
-      "wall_ms_n": 24.1
+      "wall_ms_1": 40.0,
+      "wall_ms_n": 31.1
     },
     "tests/verify/record_buffers.pia": {
       "clauses": 43130,
       "cost": 596075,
       "encode_ms_n": 2,
       "goals": 13,
-      "solve_ms_n": 76,
+      "solve_ms_n": 100,
       "solved": 11,
-      "wall_ms_1": 151.1,
-      "wall_ms_n": 88.6
+      "wall_ms_1": 193.3,
+      "wall_ms_n": 114.9
     },
     "tests/verify/record_carve.pia": {
       "cached": 5,
@@ -3610,12 +3790,12 @@
     "tests/verify/record_invariants.pia": {
       "clauses": 1992,
       "cost": 85605,
-      "encode_ms_n": 2,
+      "encode_ms_n": 3,
       "goals": 18,
-      "solve_ms_n": 51,
+      "solve_ms_n": 78,
       "solved": 18,
-      "wall_ms_1": 97.4,
-      "wall_ms_n": 60.1
+      "wall_ms_1": 147.1,
+      "wall_ms_n": 93.1
     },
     "tests/verify/record_literal_overloads.pia": {
       "cached": 0,
@@ -3635,8 +3815,8 @@
       "goals": 6,
       "solve_ms_n": 0,
       "solved": 3,
-      "wall_ms_1": 11.6,
-      "wall_ms_n": 12.3
+      "wall_ms_1": 8.1,
+      "wall_ms_n": 8.6
     },
     "tests/verify/record_slice_many_fields.pia": {
       "cached": 0,
@@ -3646,8 +3826,8 @@
       "goals": 4,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 10.5,
-      "wall_ms_n": 11.6
+      "wall_ms_1": 7.5,
+      "wall_ms_n": 8.4
     },
     "tests/verify/records.pia": {
       "clauses": 91,
@@ -3696,6 +3876,17 @@
       "solved": 8,
       "wall_ms_1": 61.4,
       "wall_ms_n": 50.6
+    },
+    "tests/verify/shift_width.pia": {
+      "cached": 0,
+      "clauses": 7341,
+      "cost": 142382,
+      "encode_ms_n": 0,
+      "goals": 3,
+      "solve_ms_n": 42,
+      "solved": 3,
+      "wall_ms_1": 78.8,
+      "wall_ms_n": 54.1
     },
     "tests/verify/short_circuit_writes.pia": {
       "cached": 0,
@@ -3751,22 +3942,33 @@
       "cached": 0,
       "clauses": 0,
       "cost": 297,
-      "encode_ms_n": 3,
+      "encode_ms_n": 5,
       "goals": 19,
-      "solve_ms_n": 8,
+      "solve_ms_n": 19,
       "solved": 1,
-      "wall_ms_1": 21.3,
-      "wall_ms_n": 19.5
+      "wall_ms_1": 31.0,
+      "wall_ms_n": 35.7
+    },
+    "tests/verify/slice_turns.pia": {
+      "cached": 0,
+      "clauses": 1,
+      "cost": 487,
+      "encode_ms_n": 0,
+      "goals": 4,
+      "solve_ms_n": 13,
+      "solved": 2,
+      "wall_ms_1": 32.0,
+      "wall_ms_n": 23.8
     },
     "tests/verify/slices.pia": {
       "clauses": 8045,
       "cost": 417152,
-      "encode_ms_n": 2,
+      "encode_ms_n": 3,
       "goals": 24,
-      "solve_ms_n": 44,
+      "solve_ms_n": 71,
       "solved": 23,
-      "wall_ms_1": 94.5,
-      "wall_ms_n": 54.7
+      "wall_ms_1": 125.1,
+      "wall_ms_n": 87.0
     },
     "tests/verify/soft_failure.pia": {
       "clauses": 0,
@@ -3775,8 +3977,8 @@
       "goals": 5,
       "solve_ms_n": 0,
       "solved": 4,
-      "wall_ms_1": 7.0,
-      "wall_ms_n": 7.3
+      "wall_ms_1": 9.8,
+      "wall_ms_n": 11.1
     },
     "tests/verify/solver.pia": {
       "clauses": 0,
@@ -3792,10 +3994,10 @@
       "cost": 10009,
       "encode_ms_n": 0,
       "goals": 2,
-      "solve_ms_n": 23,
+      "solve_ms_n": 33,
       "solved": 1,
-      "wall_ms_1": 28.6,
-      "wall_ms_n": 29.2
+      "wall_ms_1": 44.4,
+      "wall_ms_n": 44.8
     },
     "tests/verify/spec_arg_overloaded.pia": {
       "cached": 0,
@@ -3805,8 +4007,8 @@
       "goals": 0,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 5.2,
-      "wall_ms_n": 5.4
+      "wall_ms_1": 8.6,
+      "wall_ms_n": 9.3
     },
     "tests/verify/spec_arg_range.pia": {
       "clauses": 33995,
@@ -3839,12 +4041,12 @@
     "tests/verify/spec_fields.pia": {
       "clauses": 28779,
       "cost": 610436,
-      "encode_ms_n": 5,
+      "encode_ms_n": 8,
       "goals": 37,
-      "solve_ms_n": 73,
+      "solve_ms_n": 129,
       "solved": 35,
-      "wall_ms_1": 135.6,
-      "wall_ms_n": 87.0
+      "wall_ms_1": 209.4,
+      "wall_ms_n": 151.5
     },
     "tests/verify/spec_interface.pia": {
       "cached": 1,
@@ -3915,33 +4117,33 @@
       "cached": 0,
       "clauses": 1,
       "cost": 1079,
-      "encode_ms_n": 0,
+      "encode_ms_n": 1,
       "goals": 5,
-      "solve_ms_n": 19,
+      "solve_ms_n": 24,
       "solved": 2,
-      "wall_ms_1": 25.6,
-      "wall_ms_n": 26.9
+      "wall_ms_1": 35.4,
+      "wall_ms_n": 36.6
     },
     "tests/verify/spec_slice_ranges.pia": {
       "clauses": 4108,
       "cost": 171457,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 15,
-      "solve_ms_n": 36,
+      "solve_ms_n": 61,
       "solved": 15,
-      "wall_ms_1": 76.3,
-      "wall_ms_n": 45.0
+      "wall_ms_1": 128.7,
+      "wall_ms_n": 76.3
     },
     "tests/verify/spec_slot_states.pia": {
       "cached": 0,
       "clauses": 5554,
       "cost": 87882,
-      "encode_ms_n": 4,
+      "encode_ms_n": 5,
       "goals": 18,
-      "solve_ms_n": 26,
+      "solve_ms_n": 35,
       "solved": 5,
-      "wall_ms_1": 62.0,
-      "wall_ms_n": 38.8
+      "wall_ms_1": 78.5,
+      "wall_ms_n": 51.0
     },
     "tests/verify/spec_slots_moved_out.pia": {
       "cached": 0,
@@ -3965,22 +4167,22 @@
     "tests/verify/spread.pia": {
       "clauses": 16574,
       "cost": 338930,
-      "encode_ms_n": 4,
+      "encode_ms_n": 5,
       "goals": 40,
-      "solve_ms_n": 47,
+      "solve_ms_n": 56,
       "solved": 34,
-      "wall_ms_1": 103.0,
-      "wall_ms_n": 59.1
+      "wall_ms_1": 130.1,
+      "wall_ms_n": 74.4
     },
     "tests/verify/spread_ensures.pia": {
       "clauses": 18188,
       "cost": 642713,
-      "encode_ms_n": 5,
+      "encode_ms_n": 8,
       "goals": 25,
-      "solve_ms_n": 61,
+      "solve_ms_n": 100,
       "solved": 25,
-      "wall_ms_1": 161.4,
-      "wall_ms_n": 74.1
+      "wall_ms_1": 222.3,
+      "wall_ms_n": 124.8
     },
     "tests/verify/spread_frame.pia": {
       "clauses": 191779,
@@ -4020,10 +4222,10 @@
       "cost": 7483,
       "encode_ms_n": 1,
       "goals": 22,
-      "solve_ms_n": 13,
+      "solve_ms_n": 16,
       "solved": 3,
-      "wall_ms_1": 29.8,
-      "wall_ms_n": 22.1
+      "wall_ms_1": 39.6,
+      "wall_ms_n": 28.6
     },
     "tests/verify/statics_deduced.pia": {
       "cached": 0,
@@ -4031,21 +4233,21 @@
       "cost": 32,
       "encode_ms_n": 1,
       "goals": 16,
-      "solve_ms_n": 7,
+      "solve_ms_n": 9,
       "solved": 1,
-      "wall_ms_1": 16.7,
-      "wall_ms_n": 16.8
+      "wall_ms_1": 21.4,
+      "wall_ms_n": 21.6
     },
     "tests/verify/statics_generic.pia": {
       "cached": 0,
       "clauses": 666,
       "cost": 4596,
-      "encode_ms_n": 1,
+      "encode_ms_n": 2,
       "goals": 21,
-      "solve_ms_n": 13,
+      "solve_ms_n": 18,
       "solved": 3,
-      "wall_ms_1": 37.7,
-      "wall_ms_n": 23.8
+      "wall_ms_1": 48.5,
+      "wall_ms_n": 31.3
     },
     "tests/verify/statics_records.pia": {
       "cached": 1,
@@ -4061,27 +4263,27 @@
     "tests/verify/tactics.pia": {
       "clauses": 90245,
       "cost": 9965098,
-      "encode_ms_n": 4,
+      "encode_ms_n": 5,
       "goals": 27,
-      "solve_ms_n": 1035,
+      "solve_ms_n": 1320,
       "solved": 27,
-      "wall_ms_1": 1079.7,
-      "wall_ms_n": 1049.7
+      "wall_ms_1": 1380.5,
+      "wall_ms_n": 1339.4
     },
     "tests/verify/target.pia": {
-      "clauses": 11481,
-      "cost": 129538,
-      "encode_ms_n": 2,
+      "clauses": 19226,
+      "cost": 213920,
+      "encode_ms_n": 1,
       "goals": 3,
-      "solve_ms_n": 77,
+      "solve_ms_n": 57,
       "solved": 3,
-      "wall_ms_1": 91.1,
-      "wall_ms_n": 92.7
+      "wall_ms_1": 70.1,
+      "wall_ms_n": 67.0
     },
     "tests/verify/target_contracts.pia": {
       "cached": 1,
-      "clauses": 372693,
-      "cost": 2468823,
+      "clauses": 621855,
+      "cost": 2994885,
       "encode_ms_n": 5,
       "goals": 16,
       "solve_ms_n": 606,
@@ -4116,8 +4318,8 @@
       "goals": 0,
       "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 5.6,
-      "wall_ms_n": 5.9
+      "wall_ms_1": 6.8,
+      "wall_ms_n": 7.5
     },
     "tests/verify/theory_buffers.pia": {
       "cached": 0,
@@ -4183,6 +4385,17 @@
       "wall_ms_1": 21.8,
       "wall_ms_n": 21.5
     },
+    "tests/verify/theory_record_triggers.pia": {
+      "cached": 0,
+      "clauses": 210,
+      "cost": 1817,
+      "encode_ms_n": 0,
+      "goals": 2,
+      "solve_ms_n": 12,
+      "solved": 1,
+      "wall_ms_1": 20.6,
+      "wall_ms_n": 20.3
+    },
     "tests/verify/tolerance.pia": {
       "clauses": 3025,
       "cost": 37675,
@@ -4230,10 +4443,10 @@
       "cost": 0,
       "encode_ms_n": 1,
       "goals": 11,
-      "solve_ms_n": 6,
+      "solve_ms_n": 0,
       "solved": 0,
-      "wall_ms_1": 10.3,
-      "wall_ms_n": 17.0
+      "wall_ms_1": 7.9,
+      "wall_ms_n": 8.8
     },
     "tests/verify/type_aliases.pia": {
       "clauses": 0,
@@ -4248,12 +4461,12 @@
     "tests/verify/type_bounds.pia": {
       "clauses": 0,
       "cost": 0,
-      "encode_ms_n": 0,
+      "encode_ms_n": 1,
       "goals": 9,
       "solve_ms_n": 0,
       "solved": 8,
-      "wall_ms_1": 6.9,
-      "wall_ms_n": 7.4
+      "wall_ms_1": 9.2,
+      "wall_ms_n": 9.4
     },
     "tests/verify/type_functions.pia": {
       "clauses": 0,
@@ -4262,8 +4475,8 @@
       "goals": 15,
       "solve_ms_n": 0,
       "solved": 12,
-      "wall_ms_1": 7.7,
-      "wall_ms_n": 7.8
+      "wall_ms_1": 12.0,
+      "wall_ms_n": 12.4
     },
     "tests/verify/type_match.pia": {
       "clauses": 0,
@@ -4290,10 +4503,10 @@
       "cost": 1265,
       "encode_ms_n": 1,
       "goals": 11,
-      "solve_ms_n": 13,
+      "solve_ms_n": 18,
       "solved": 8,
-      "wall_ms_1": 28.7,
-      "wall_ms_n": 22.5
+      "wall_ms_1": 41.6,
+      "wall_ms_n": 30.7
     },
     "tests/verify/variants.pia": {
       "clauses": 73,
@@ -4318,12 +4531,12 @@
     "tests/verify/vec_box_concept.pia": {
       "clauses": 254444,
       "cost": 7263764,
-      "encode_ms_n": 73,
+      "encode_ms_n": 99,
       "goals": 72,
-      "solve_ms_n": 926,
+      "solve_ms_n": 1315,
       "solved": 70,
-      "wall_ms_1": 2652.0,
-      "wall_ms_n": 1247.3
+      "wall_ms_1": 3536.0,
+      "wall_ms_n": 1742.7
     },
     "tests/verify/vec_boxes.pia": {
       "clauses": 246741,
@@ -4348,22 +4561,22 @@
     "tests/verify/vec_generic.pia": {
       "clauses": 40060,
       "cost": 715676,
-      "encode_ms_n": 19,
+      "encode_ms_n": 13,
       "goals": 38,
-      "solve_ms_n": 104,
+      "solve_ms_n": 77,
       "solved": 38,
-      "wall_ms_1": 231.3,
-      "wall_ms_n": 136.7
+      "wall_ms_1": 184.1,
+      "wall_ms_n": 100.3
     },
     "tests/verify/vec_region.pia": {
       "clauses": 61862,
       "cost": 850405,
-      "encode_ms_n": 11,
+      "encode_ms_n": 16,
       "goals": 26,
-      "solve_ms_n": 101,
+      "solve_ms_n": 146,
       "solved": 26,
-      "wall_ms_1": 243.1,
-      "wall_ms_n": 122.1
+      "wall_ms_1": 341.7,
+      "wall_ms_n": 174.9
     },
     "tests/verify/verify_only_generic.pia": {
       "cached": 2,
@@ -4401,12 +4614,23 @@
       "cached": 0,
       "clauses": 2147,
       "cost": 4116,
-      "encode_ms_n": 9,
+      "encode_ms_n": 13,
       "goals": 41,
-      "solve_ms_n": 12,
+      "solve_ms_n": 18,
       "solved": 1,
-      "wall_ms_1": 40.3,
-      "wall_ms_n": 30.7
+      "wall_ms_1": 54.8,
+      "wall_ms_n": 43.2
+    },
+    "tests/verify/where_region_arg.pia": {
+      "cached": 0,
+      "clauses": 0,
+      "cost": 0,
+      "encode_ms_n": 0,
+      "goals": 2,
+      "solve_ms_n": 0,
+      "solved": 0,
+      "wall_ms_1": 8.5,
+      "wall_ms_n": 9.3
     },
     "tests/verify/while_effect_condition.pia": {
       "cached": 0,
