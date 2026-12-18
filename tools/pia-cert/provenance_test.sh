@@ -11,6 +11,11 @@ refuses() { # refuses <what> <command...>: the command must exit non-zero
   what="$1"; shift
   if "$@" >"$dir/out" 2>&1; then cat "$dir/out"; fail "$what"; fi
 }
+# sha256 <file>: its SHA-256 in hex. macOS has shasum, not sha256sum (#1554).
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -c1-64
+  else shasum -a 256 "$1" | cut -c1-64; fi
+}
 
 "$piac" --emit=interface -o "$dir/iface" "$pixels" >/dev/null
 "$piac" --emit=obj -o "$dir/pixels.o" "$pixels" >/dev/null
@@ -24,7 +29,7 @@ st() { "$cert" statement --compiler="$piac" --builder=test "$@"; }
 for o in pixels.o pixels-macho.o; do
   st --source="$pixels" -o "$dir/$o.st" "$dir/$o"
   grep -qx "module Image.Pixels" "$dir/$o.st" || fail "no module line"
-  grep -q "^compiler piac .* $(sha256sum "$piac" | cut -c1-64)\$" "$dir/$o.st" \
+  grep -q "^compiler piac .* $(sha256 "$piac")\$" "$dir/$o.st" \
     || fail "compiler line is not piac's measurement"
   refuses "signed without a statement" \
     "$cert" sign --key="$secret" --role=builder "$dir/$o"
@@ -55,7 +60,7 @@ refuses "verified by a key that did not sign" \
 refuses "a statement without its import" st --source="$blend" "$dir/blend.o"
 grep -q "no statement given provides it" "$dir/out" || fail "wrong refusal"
 st --source="$blend" --import="$dir/pixels.o" -o "$dir/blend.st" "$dir/blend.o"
-grep -qx "import Image.Pixels $(sha256sum "$dir/pixels.o.st" | cut -c1-64)" \
+grep -qx "import Image.Pixels $(sha256 "$dir/pixels.o.st")" \
   "$dir/blend.st" || fail "import line does not name Pixels' statement"
 # The statement file and the signed object stand for the same import.
 st --source="$blend" --import="$dir/pixels.o.st" "$dir/blend.o" \
