@@ -36,6 +36,10 @@ interface Scan = sig
     requires i <= n
     ensures total i c <= total n c
     decreases n - i
+  (** Saturating sums grow with their terms. *)
+  let lemma sum_le : (a : usize) -> (b : usize) -> (c : usize) -> (d : usize) -> unit
+    requires a <= c && b <= d
+    ensures sadd a b <= sadd c d
   (** Where no step costs more than 1 + w, the total is at most scan n w: a caller that knows a bound on each step's cost gets back the linear form. *)
   let lemma total_scan : (f : type where Function f usize usize) -> (n : usize) -> (c : f) -> (w : usize) -> unit
     requires forall (j in 0 .. n). c j <= sadd 1 w
