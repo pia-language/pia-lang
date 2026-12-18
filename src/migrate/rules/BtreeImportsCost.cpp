@@ -70,7 +70,7 @@ void find(const Rule &rule, const Node &program, std::string_view source,
 
 Rule btreeImportsCost() {
   return {"btree-imports-cost",
-          "0.1.0+PRNUM",
+          "0.1.0+1568",
           "An importer of the B+ tree's modules imports Pia.Math.Cost.Scan, "
           "whose names their cost bounds use",
           "ADR 0062",

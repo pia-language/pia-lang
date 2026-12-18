@@ -8,7 +8,7 @@
 // RUN: piac migrate %t/old.pia
 // RUN: FileCheck %s --check-prefix=MIGRATED < %t/old.pia
 // RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
-// RUN: piac migrate --from=0.1.0+PRNUM --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: piac migrate --from=0.1.0+1568 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
 // CHECK: {{.*}}:20:1: [btree-imports-cost] the B+ tree's operations state their costs
 // MIGRATED: import Pia.Mem.Pool.Pools
 // MIGRATED-NEXT: import Pia.Mem.BtreeMap.BtreeMaps
