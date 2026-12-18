@@ -89,6 +89,10 @@ Step 3 builds search on the same leaf arithmetic, with three changes of shape fr
 `find` is as section 3 says, a `span` and no earlier match, stated in the opaque `found t i p` (opened by `found_is`), so the minimality of the match is not a quantifier inside a quantifier in the caller's goals.
 It skims each leaf's bytes, lent by `piece`, for the pattern's first byte and compares only there (`skim`, `hop`), 1.7 to 5 times faster than comparing at every offset; step 4's benchmark (`bench/micro/rope`) measures it against `absl::Cord`, whose `memchr` still reads many bytes at a time ([#1563](https://github.com/pia-language/pia-lang/issues/1563)).
 
+## Amendment: count-words keeps streaming (2026-12-18)
+
+Step 5's loop is `words` in `tests/std/text_rope.pia`: a leaf's words are lent by `piece`, and a word that runs past its leaf's `edge` is copied into a 64 KiB scratch buffer with `copy`. Count-words does not read its file into a rope. Ben Hoyt's C, C++ and Rust programs stream 64 KiB chunks, so holding the 43 MB input would take Pia from 12.4 MiB to about 55 MiB peak, four times theirs, for the same work. It keeps its chunks and carries a split word to the next one, and its program is now the literate page `docs/countwords.pia.md`. Step 4's benchmark went to its own package, `bench/micro/rope`, rather than `bench/micro/text`.
+
 ## Checklist (docs/adr/README.md)
 
 - **Strongest guarantee by default.** Every operation is proved against `size` and `byte`; `append` and `flatten` fail only with `OutOfMemory` and leave the rope unchanged when they do; `free` gives everything back. No operation is trusted.

@@ -82,7 +82,7 @@ The three small problems build in under a second in Pia, a few tenths of a secon
 | countwords | C++ | 0.94 | | | | | | 0.94 | 0.182 |
 | countwords | Rust | 1.32 | | | | | | 1.32 | 0.247 |
 
-The Pia clean build proves every library module the program imports: `Pia.Mem.HashMap` (198 s) and `Pia.Mem.Heap` (136 s) are most of it. `countwords.pia` alone takes 15.5 s clean and 10.0 s with its proofs cached. The Pia program frees all it allocates and grows its table from one entry; the C and C++ programs use a fixed table and never free.
+The Pia clean build proves every library module the program imports: `Pia.Mem.HashMap` (198 s) and `Pia.Mem.Heap` (136 s) are most of it. The program alone ([its literate page](countwords.pia.md)) takes 15.5 s clean and 10.0 s with its proofs cached. The Pia program frees all it allocates and grows its table from one entry; the C and C++ programs use a fixed table and never free.
 
 ## Micro benchmarks
 

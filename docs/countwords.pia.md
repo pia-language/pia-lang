@@ -1,7 +1,55 @@
-(* count-words (benhoyt/countwords, #1141): reads text from stdin, counts
-   each word, lowercased, in a dense hash map keyed by owned strings, and
-   prints "word count" lines, most frequent first. A word is a run of bytes
-   above ' ', as in the C and C++ references. *)
+# Count-words: owned strings in a proved hash map
+
+Ben Hoyt's [count-words](https://benhoyt.com/writings/count-words/) problem
+reads text on standard input, splits it into words at spaces and newlines,
+lowercases them, counts each word and prints every word with its count, most
+frequent first. It is small, but it needs most of what a real program needs:
+reading input in pieces, strings that own their bytes, a hash map keyed by
+them that grows as it goes, a sort, buffered output, and memory that is given
+back.
+
+This page is that program in Pia, proved. It is a literate Pia file,
+[`docs/countwords.pia.md`](https://github.com/pia-language/pia-lang/blob/main/docs/countwords.pia.md).
+Its `pia` blocks are one module, which the test suite proves on every change,
+and which [`bench/countwords`](https://github.com/pia-language/pia-lang/tree/main/bench/countwords)
+builds and times against Ben Hoyt's C, C++ and Rust programs. The other code
+blocks are checked against real `piac` output.
+
+## How it compares
+
+On the King James Bible ten times over (43 MB, 32,187 distinct words), on a
+4-core Intel Xeon at 2.3 GHz, built with `bazel build -c opt`:
+
+| Program | Median (s) | Peak memory (MiB) | Clean build (s) | Rebuild (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Pia | 0.291 | 12.4 | 458.11 | 90.53 |
+| C, optimized | 0.172 | 6.2 | 0.16 | 0.16 |
+| C++, optimized | 0.182 | 4.4 | 0.94 | 0.94 |
+| Rust, optimized | 0.247 | 6.0 | 1.32 | 1.32 |
+| Rust, simple | 0.545 | 6.0 | | |
+
+Pia is 1.7 times slower than optimized C, 1.2 times slower than optimized
+Rust, and about twice as fast as the simple programs. It does more work than
+the optimized C and C++, never less: it frees everything it allocates, its
+map starts with room for one entry and grows, and every allocation and read
+can fail and is handled. The gap is the map's probing and key compares
+([#1460](https://github.com/pia-language/pia-lang/issues/1460)).
+
+Nearly all of the clean build is proving the library the program imports:
+`Pia.Mem.HashMap` takes 198 s and `Pia.Mem.Heap` 136 s. The library is proved
+once per change to it, not once per program, and this page's own module takes
+15.5 s, or 10.0 s with its proofs cached.
+[bench/countwords/README.md](https://github.com/pia-language/pia-lang/blob/main/bench/countwords/README.md)
+has every number, how they were measured, and where the time goes;
+[build times](build-times.md#count-words) splits the build into its stages.
+
+## The module
+
+The program is a module whose one exported function, `cw_main`, a C `main`
+calls. Its imports name the library's interfaces: the dense hash map, owned
+strings, the page heap they live on, POSIX reads and writes, and a heap sort.
+
+```pia
 module CountWords : Api
 
 import Pia.Core.Order.Ops
@@ -30,7 +78,51 @@ import Pia.Core.Algo.Heap.Heap
 interface Api @abi(c) = sig
   let cw_main : (u : i32) -> i32
 end
+```
 
+
+A program that uses the library is proved against the library's interfaces,
+never its bodies. `piac --emit=interface` writes each one from its source
+without proving it again; the library's own build has proved it:
+
+```console
+$ piac --emit=interface -o . lib/Pia/Core/Order.pia
+$ piac --emit=interface -o . lib/Pia/Core/Option.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Core/Hash.pia
+$ piac --emit=interface -o . lib/Pia/Mem/Alloc.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Release.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Map.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Theory/Assoc.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Theory/Sorted.pia
+$ piac --emit=interface -o . lib/Pia/Mem/Blocks.pia
+$ piac --emit=interface -o . lib/Pia/Mem/Pool.pia
+$ piac --emit=interface -o . lib/Pia/Mem/Capacity.pia
+$ piac --emit=interface -o . lib/Pia/Mem/Slab.pia
+$ piac --emit=interface -o . lib/Pia/Sys/Gen/arm64_macos.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Pages.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Heap.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Math/Cost.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/HashMap.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Keyed.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/HashKeyed.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Text/String.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Fn.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Core/Algo/Permutation.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Core/Algo/Sort.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Core/Algo/Heap.pia
+```
+
+
+## A map of owned strings
+
+The counts live in a `Pia.Mem.HashMap.flat_hash_map` keyed by
+`Pia.Text.String.string`, a 32-byte string that keeps up to 30 bytes inline
+and owns a heap buffer past that. Each of the map's buffers (keys, counts and
+the probe tags) comes from its own `Pia.Mem.Heap`, taken once when the map is
+made. The map is not presized: `with_capacity ... 1` starts it with one entry,
+as the Rust program's `HashMap::new` does.
+
+```pia
 (* Word counts keyed by owned strings, each element type on its own heap. *)
 let counts = let (r : region) => Pia.Mem.HashMap.flat_hash_map (Pia.Text.String.string r) u64 (Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r
 
@@ -50,7 +142,17 @@ let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : resu
   let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
   let gm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hg in
   Pia.Mem.HashMap.with_capacity<Pia.Text.String.string r, u64> km vm gm 1
+```
 
+
+A word arrives as a slice of the input buffer. `insert_by` looks it up by
+those bytes, so a word the map holds already costs no copy; only its first
+sighting copies it into an owned string. Either way it returns the word's
+spot, and a later sighting bumps the count through it with no second search.
+The map moves its owned keys, so the strings are never copied again, and
+`free` gives each one back.
+
+```pia
 (* Counts the word b: copies it into an owned string on its first
    sighting only, and bumps its count through the spot otherwise. *)
 let seen (r : region) (m : inout mutable counts r) (b : [u8]) : bool
@@ -62,7 +164,17 @@ let seen (r : region) (m : inout mutable counts r) (b : [u8]) : bool
     let e, inserted = spot in
     (if inserted then () else Pia.Mem.HashKeyed.put_at_by m b e (Pia.Mem.HashKeyed.read_by m b e.at +| 1));
     true
+```
 
+
+## Words in a chunk
+
+Each chunk is lowercased in place, and its words are the runs of bytes above
+`' '`, as in the C and C++ programs. The loops state their measures, so the
+prover checks they end, and every index is proved in bounds from the loop
+conditions; none of them is checked at run time.
+
+```pia
 (* Lowercases the ASCII letters of buf.[0 .. n] in place. *)
 let lower (buf : inout mutable [u8]) (n : usize) : unit
   requires n <= len buf
@@ -103,7 +215,12 @@ let words (r : region) (m : inout mutable counts r) (buf : [u8]) (n : usize) : b
        i <- e)
   done;
   ok
+```
 
+
+`flush` writes a buffer to standard output, all of it, retrying short writes:
+
+```pia
 (* Writes o.[0 .. n] to stdout, all of it, or says it could not. *)
 let flush (o : [u8]) (n : usize) : bool
   requires n <= len o
@@ -117,7 +234,17 @@ let flush (o : [u8]) (n : usize) : bool
     if w <= 0 then ok <- false else done_ <- done_ + w
   done;
   ok
+```
 
+
+## Reading the input
+
+Standard input is read in 64 KiB chunks, as the optimized programs do. A
+word that runs off the end of a chunk is carried to the front of the buffer,
+and the next read fills the rest. The loop's measure is a count of reads
+below 2^48, so it ends even on an input that never does.
+
+```pia
 (* Writes v's decimal digits at o.[pos ..], and gives the position after. *)
 let decimal (o : inout mutable [u8]) (pos : usize) (v : u64) : usize
   requires pos + 20 <= len o
@@ -198,7 +325,17 @@ let count_input (r : region) (m : inout mutable counts r) : bool
           off <- total - s))
   done;
   ok && going = false
+```
 
+
+## Most frequent first
+
+The entries are gathered as `count << 32 | slot` into a lease from a fresh
+heap, sorted with `Pia.Core.Algo.Heap.sort` (whose contract says the result
+is a sorted permutation of its input), and printed through a 64 KiB buffer.
+`decimal`, above, writes a count's digits.
+
+```pia
 (* The map's entries as count << 32 | slot, one per entry, in dst. *)
 let gather (r : region) (m : borrowed counts r) (dst : inout mutable [u64]) : usize
   requires Pia.Mem.HashMap.valid m
@@ -280,7 +417,15 @@ let report (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) (m :
       Pia.Mem.Heap.give a lv;
       Pia.Mem.Heap.close a;
       ok
+```
 
+
+## main
+
+`cw_main` makes the map, counts the input, prints the report, and frees the
+map and its strings on every path:
+
+```pia
 (* count-words: 0 when every word was counted and printed, else 1. *)
 let cw_main (u : i32) : i32
 = let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
@@ -291,3 +436,31 @@ let cw_main (u : i32) : i32
     let ok = count_input m && report sp m in
     Pia.Mem.HashMap.free m;
     if ok then 0 else 1
+```
+
+
+## Words over a rope
+
+[ADR 0133](adr/0133-ropes-of-page-sized-leaves.md) gives text that arrives in
+pieces a home: `Pia.Text.Rope`, a spine of same-size leaves, where a word
+inside a leaf is lent from it and only a word that straddles two leaves is
+copied. The `words` loop in
+[tests/std/text_rope.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/text_rope.pia)
+walks a rope that way: `edge` gives the end of the leaf a byte is in,
+`piece` lends that leaf's bytes, and `copy` takes the one word in about 500
+that runs past it into a scratch buffer.
+
+Count-words could read its whole input into a rope and walk its words so.
+It streams 64 KiB chunks instead, as the C, C++ and Rust programs do: holding
+the 43 MB input would take about four times their memory, for the same work.
+
+## Proving the page
+
+The whole page proves, every function and every instance of the library's
+generic code it uses:
+
+```console
+$ piac --verify --iface-path=. countwords.pia.md
+...
+{{[0-9]+}} proved, 0 failed, 0 skipped
+```

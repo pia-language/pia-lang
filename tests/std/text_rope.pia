@@ -93,6 +93,79 @@ let lend (r : region) (t : text r) (dst : inout mutable [u8]) : u8
   Pia.Text.Rope.copy t 0 (Pia.Text.Rope.length t) dst;
   p.[0]
 
+(* Words over a rope (ADR 0133, step 5). A word is a run of bytes above
+   ' '. A leaf's words are lent from the leaf, and only a word that runs
+   past the end of its leaf is copied, into w. `sink` stands for what a
+   program does with each word, such as count it in a map. *)
+let sink (word : [u8]) (acc : inout mutable u64) : unit
+= if len word > 0 then acc <- acc +| word.[0] else ()
+
+(* The end of the word at v.[i ..]: the first byte after i that is ' ' or
+   below, or len v. *)
+let word_end (v : [u8]) (i : usize) : usize
+  requires i < len v
+  ensures i < result && result <= len v
+= let j : mutable usize = i + 1 in
+  while j < len v && v.[j] > 32
+    invariant i < j && j <= len v
+    decreases len v - j
+  do j <- j + 1 done;
+  j
+
+(* Sinks the words of v that end inside it, and says where the word that
+   runs to its end starts, or len v. *)
+let leaf_words (v : [u8]) (acc : inout mutable u64) : usize
+  ensures result <= len v
+= let i : mutable usize = 0 in
+  let tail : mutable usize = len v in
+  while i < len v
+    invariant i <= len v && tail <= len v
+    decreases len v - i
+  do
+    if v.[i] <= 32 then i <- i + 1
+    else
+      (let e = word_end v i in
+       if e < len v then (sink v.[i .. e] acc; i <- e) else (tail <- i; i <- e))
+  done;
+  tail
+
+(* The end of the word at byte k of t, read across leaves. *)
+let rope_word_end (r : region) (t : text r) (k : usize) : usize
+  requires Pia.Text.Rope.fine t && k < Pia.Text.Rope.size t
+  ensures k < result && result <= Pia.Text.Rope.size t
+= let n = Pia.Text.Rope.length t in
+  let j : mutable usize = k + 1 in
+  while j < n && Pia.Text.Rope.at t j > 32
+    invariant k < j && j <= n
+    decreases n - j
+  do j <- j + 1 done;
+  j
+
+(* Every word of t, a leaf at a time. A word longer than w is taken in
+   pieces of len w bytes. *)
+let words (r : region) (t : text r) (w : inout mutable [u8; 65536]) : u64
+  requires Pia.Text.Rope.fine t
+= let n = Pia.Text.Rope.length t in
+  let acc : mutable u64 = 0 in
+  let i : mutable usize = 0 in
+  while i < n
+    invariant i <= n
+    decreases n - i
+  do
+    let e = Pia.Text.Rope.edge t i in
+    let v = Pia.Text.Rope.piece t i e in
+    let k : usize = i + leaf_words v acc in
+    if k = e then i <- e
+    else if e = n then (sink v.[k - i .. e - i] acc; i <- e)
+    else
+      (let f = rope_word_end t k in
+       let m : usize = if f - k > 65536 then k + 65536 else f in
+       Pia.Text.Rope.copy t k m w;
+       sink w.[0 .. m - k] acc;
+       i <- m)
+  done;
+  acc
+
 (* A rope of 4 KiB leaves on two heaps, filled, read, cut and freed. *)
 let demo (r : region) (am : moved Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (gm : moved Pia.Mem.Heap.typed u8 r) (a : [u8]) (b : [u8]) : result u8 Pia.Mem.Alloc.oom
   requires Pia.Mem.Heap.ready am && Pia.Mem.Heap.ready gm && len a > 0 && len a <= 65536 && len b <= 65536

@@ -2,7 +2,7 @@
 
 Ben Hoyt's [count-words](https://benhoyt.com/writings/count-words/) problem in Pia, beside his C, C++ and Rust programs ([#1141](https://github.com/pia-language/pia-lang/issues/1141), [ADR 0114](../../docs/adr/0114-owned-strings-and-maps-that-give-back-what-they-hold.md)): read text on standard input, lowercase it, split it into words at spaces and newlines, count each word, and print every word with its count, most frequent first.
 
-[countwords.pia](countwords.pia) is the whole Pia program, proved (543 goals). It reads standard input in 64 KiB chunks with `Pia.Sys.Posix.read`, lowercases each chunk in place, and counts its words in a `Pia.Mem.HashMap.flat_hash_map` keyed by owned `Pia.Text.String.string`s. A word split across two chunks is carried to the next. `Pia.Mem.HashKeyed.insert_by` looks each word up by its bytes and copies it into a string only on its first sighting, and a later sighting bumps the count through the spot it returns, with no second search. The counts are then sorted with `Pia.Core.Algo.Heap.sort` and printed through a 64 KiB buffer. [main.c](main.c) is the C `main` that calls it.
+[docs/countwords.pia.md](../../docs/countwords.pia.md) is the whole Pia program, proved (543 goals): a literate page whose `pia` blocks are the module this package builds. It reads standard input in 64 KiB chunks with `Pia.Sys.Posix.read`, lowercases each chunk in place, and counts its words in a `Pia.Mem.HashMap.flat_hash_map` keyed by owned `Pia.Text.String.string`s. A word split across two chunks is carried to the next. `Pia.Mem.HashKeyed.insert_by` looks each word up by its bytes and copies it into a string only on its first sighting, and a later sighting bumps the count through the spot it returns, with no second search. The counts are then sorted with `Pia.Core.Algo.Heap.sort` and printed through a 64 KiB buffer. [main.c](main.c) is the C `main` that calls it.
 
 The C, C++ and Rust programs are Ben Hoyt's, unchanged, in [third_party/benchmarks/benhoyt](../../third_party/benchmarks/benhoyt): `optimized` and `simple` for each. The one change is that `optimized.rs` gets the `fxhash` crate's hasher inline ([optimized.rs.patch](../../third_party/benchmarks/benhoyt/optimized.rs.patch)), since the build has no crates. `countwords_test` checks that all seven programs print the same counts.
 
@@ -33,7 +33,7 @@ Built with `tools/bench/build_times.py` on the same machine (clang 18.1.3, rustc
 | C++, optimized | 0.94 | | | | | | 0.94 |
 | Rust, optimized | 1.32 | | | | | | 1.32 |
 
-Nearly all of Pia's clean build is the library: `Pia.Mem.HashMap` takes 198 s and `Pia.Mem.Heap` 136 s, and they are proved once per change to the library, not per program. `countwords.pia` itself takes 15.5 s clean and 10.0 s with its proofs cached.
+Nearly all of Pia's clean build is the library: `Pia.Mem.HashMap` takes 198 s and `Pia.Mem.Heap` 136 s, and they are proved once per change to the library, not per program. The program itself takes 15.5 s clean and 10.0 s with its proofs cached.
 
 ## Like for like
 
