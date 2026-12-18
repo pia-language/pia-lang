@@ -1,0 +1,23 @@
+(* btree-imports-cost (ADR 0062, key weights, #711): the B+ tree's row
+   searches, descent and node pools state their costs with
+   Pia.Math.Cost's `scan` and `runs`, so a file that imports one of its
+   modules imports Pia.Math.Cost.Scan too. The rule reads only the
+   imports, so this file needs no interfaces.
+// RUN: mkdir -p %t && cp %s %t/old.pia
+// RUN: not piac migrate --check %t/old.pia | FileCheck %s
+// RUN: piac migrate %t/old.pia
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t/old.pia
+// RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: piac migrate --from=0.1.0+1568 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+// CHECK: {{.*}}:20:1: [btree-imports-cost] the B+ tree's operations state their costs
+// MIGRATED: import Pia.Mem.Pool.Pools
+// MIGRATED-NEXT: import Pia.Mem.BtreeMap.BtreeMaps
+// MIGRATED-NEXT: import Pia.Math.Cost.Scan
+// NONE-NOT: btree-imports-cost
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Pool.Pools
+import Pia.Mem.BtreeMap.BtreeMaps
+import Pia.Mem.Rows.RowStore
+
+let answer : u32 = 42

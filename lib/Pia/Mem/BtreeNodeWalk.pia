@@ -25,6 +25,7 @@ import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
 import Pia.Mem.Rows.RowStore
 import Pia.Mem.OptRows.OptRowStore
 import Pia.Mem.Cells.CellStore
@@ -72,9 +73,11 @@ interface BtreeNodeWalks = sig
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
     ensures result < 536870912 && p.lf.llive.v.[result] && Pia.Mem.BtreeWalk.reaches p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v result y
   (** The leaf of the tree at rt whose range holds y. *)
-  let leaf_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (rt : usize) -> (lf : bool) -> (y : k) -> usize
+  let leaf_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (rt : usize) -> (lf : bool) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lf
-    ensures result < 536870912 && p.lf.llive.v.[result] && Pia.Mem.BtreeNodes.leaf_in p result y
+    ensures result < 536870912 && p.lf.llive.v.[result] && Pia.Mem.BtreeNodes.leaf_in p result x
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan p.nd.ht.v.[rt] (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e))))))
+    costs iterations <= Pia.Math.Cost.scan p.nd.ht.v.[rt] (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))
   (** One leaf of pool_next's walk: the slot of the next key in leaf m, 2^32 when there is none, or 2^32 + 1 when the walk goes on from m's top. *)
   let next_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (m : usize) -> (y : k) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.leaves_fine p
@@ -396,9 +399,9 @@ let leaf_below (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
   else (assert (Pia.Mem.BtreeWalk.reaches p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v rt y); seek_below p km vm um zm bm rt y)
 
 (* The leaf of the tree at rt whose range holds y. *)
-let leaf_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (rt : usize) (lf : bool) (y : k) : usize
-= if lf then (assert (Pia.Mem.BtreeNodes.leaf_in p rt y); rt)
-  else (assert (Pia.Mem.BtreeNodes.inner_in p rt y); Pia.Mem.BtreeNodes.seek p km vm um zm bm rt y)
+let leaf_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (rt : usize) (lf : bool) (x : k) : usize
+= if lf then (assert (Pia.Mem.BtreeNodes.leaf_in p rt x); rt)
+  else (assert (Pia.Mem.BtreeNodes.inner_in p rt x); Pia.Mem.BtreeNodes.seek p km vm um zm bm rt x)
 
 (* One leaf of pool_next's walk: the slot of the next key in leaf m, 2^32 when there is none, or 2^32 + 1 when the walk goes on from m's top. *)
 let next_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (m : usize) (y : k) (x : k) : usize

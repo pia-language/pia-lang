@@ -64,6 +64,9 @@ Rule sparseMapImportsCost();
 // ADR 0062 (#711): Pia.Mem.Nodes states its costs with Pia.Math.Cost, so
 // its importers import Pia.Math.Cost.Scan.
 Rule nodesImportsCost();
+// ADR 0062 (#711): the B+ tree's modules state their costs with
+// Pia.Math.Cost, so their importers import Pia.Math.Cost.Scan.
+Rule btreeImportsCost();
 
 Rule ordLessCost();
 

@@ -42,6 +42,7 @@ import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
 
 interface RowStore = sig
   (** A directory `dir` of segment leases, the first `held` of them segments of 512 elements or holes (zero-length leases), and the view `v`, spec state that codegen erases: 2^32 elements under `coupled`. *)
@@ -83,6 +84,8 @@ interface RowStore = sig
   let at : (t : type) -> (r : region) -> (g : borrowed rows t r) -> (l : usize) -> (i : usize) -> t
     requires coupled g && present g (l / 64) && l < 536870912 && i < 8
     ensures result = g.v.[l * 8 + i]
+    costs calls <= 0
+    costs iterations <= 0
   (** Writes element i of row l of a present segment, by row (as `at` reads); the books and every other element stay. *)
   let put_at : (t : type) -> (r : region) -> (@keeps g : inout mutable rows t r) -> (l : usize) -> (i : usize) -> (x : t) -> unit
     requires coupled g && present g (l / 64) && l < 536870912 && i < 8
@@ -213,6 +216,8 @@ interface RowStore = sig
     ensures result <= n
     ensures forall (i in 0 .. result). less sg.[o + i] x
     ensures forall (i in result .. n). less sg.[o + i] x = false
+    costs calls <= Pia.Math.Cost.runs sg o n 8 (let [x] (e : k) : usize => cost of less e x)
+    costs iterations <= Pia.Math.Cost.steps sg o n 8 (let [x] (e : k) : usize => cost of less e x)
   (** The first of row l's n sorted elements not less than x. *)
   let lower_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed rows k r) -> (l : usize) -> (n : usize) -> (x : k) -> usize
     requires coupled g && present g (l / 64)
@@ -220,6 +225,8 @@ interface RowStore = sig
     ensures result <= n
     ensures forall (i in 0 .. result). less g.v.[l * 8 + i] x
     ensures forall (i in result .. n). less g.v.[l * 8 + i] x = false
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less e x)))
+    costs iterations <= Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less e x))
   (** How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step). *)
   let upper8 : (k : type where Pia.Core.Order.Ord k) -> (sg : [k]) -> (o : usize) -> (b : usize) -> (f : usize) -> (x : k) -> usize
     requires o + 8 <= len sg && b <= f && f <= 8
@@ -227,6 +234,8 @@ interface RowStore = sig
     ensures result <= f - b
     ensures forall (i in 0 .. result). less x sg.[o + b + i] = false
     ensures forall (i in result .. f - b). less x sg.[o + b + i]
+    costs calls <= Pia.Math.Cost.runs sg (o + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e)
+    costs iterations <= Pia.Math.Cost.steps sg (o + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e)
   (** C++: std::upper_bound over the f - b sorted elements of row l from b: how many are not above x, read from the row's segment, found once. *)
   let upper_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed rows k r) -> (l : usize) -> (b : usize) -> (f : usize) -> (x : k) -> usize
     requires coupled g && present g (l / 64)
@@ -234,6 +243,8 @@ interface RowStore = sig
     ensures result <= f - b
     ensures forall (i in 0 .. result). less x g.v.[l * 8 + b + i] = false
     ensures forall (i in result .. f - b). less x g.v.[l * 8 + b + i]
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less x e)))
+    costs iterations <= Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less x e))
   (** The directory and every present segment are live blocks of m, the segments distinct and apart from the directory. *)
   let spec owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> bool @opaque
   (** What owned says of the allocator and the directory. *)
@@ -303,6 +314,8 @@ interface RowStore = sig
     ensures forall (h : usize). h = j || present g h = old (present g h)
     ensures forall (h : usize). h = j || hole g h = old (hole g h)
     ensures (match result with | Ok () -> present g j && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.slot.[j].i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) g.dir.slot.[j].i | Err _ -> hole g j && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])) && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))
+    costs calls <= 25
+    costs iterations <= 512
   (** Gives entry h of directory d back to m. `len ... >= 0`: #962, as in Pia.Mem.Nodes.give_seg; m is not in g here, so it takes no `borrowed(d)`. *)
   let give_seg : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : inout mutable a) -> (@keeps d : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (h : usize) -> unit
     requires ready m && h < len d.slot && len d.slot.[h].slot >= 0
@@ -340,6 +353,8 @@ interface RowStore = sig
     ensures forall (h : usize). h = j || hole g h = old (hole g h)
     ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
     ensures forall (h in 0 .. len g.dir.slot). h = j || (g.dir.slot.[h].i = old g.dir.slot.[h].i && len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot))
+    costs calls <= 10
+    costs iterations <= 0
   (** g is g0 holding one more segment, a hole: still coupled. *)
   let lemma bumped_coupled : (t : type) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> unit
     requires coupled g0 && g0.held < len g0.dir.slot
@@ -364,6 +379,8 @@ interface RowStore = sig
     ensures forall (h : usize). h = old g.held || hole g h = old (hole g h)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
     ensures g.dir.i = old g.dir.i && len g.dir.slot = old (len g.dir.slot)
+    costs calls <= 0
+    costs iterations <= 0
   (** g is g0 holding one segment fewer, the dropped one a hole: still coupled. *)
   let lemma dropped_coupled : (t : type) -> (r : region) -> (g0 : rows t r) -> (g : rows t r) -> unit
     requires coupled g0 && g0.held > 0 && hole g0 (g0.held - 1)
@@ -440,6 +457,8 @@ interface RowStore = sig
     ensures forall (j in 0 .. len dst.slot). (if j < n then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
     ensures forall (j in 0 .. n). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])
     ensures forall (j in 0 .. n). len src.slot.[j].slot = 0
+    costs calls <= 0
+    costs iterations <= n
   (** Swaps two directories, field by field. *)
   let swap_dir : (t : type) -> (r : region) -> (x : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> (y : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) -> unit
     ensures x.i = old y.i && x.owner = old y.owner && len x.slot = old (len y.slot)
@@ -472,6 +491,8 @@ interface RowStore = sig
     ensures forall (j : usize). present g j = old (present g j) && hole g j = old (hole g j)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
     ensures (match result with | Ok () -> g.held < len g.dir.slot && Pia.Mem.Blocks.Blocks.live (old (blocks m)) g.dir.i = false && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = (c = g.dir.i || (c <> old g.dir.i && Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))) | Err _ -> len g.dir.slot = old (len g.dir.slot) && g.dir.i = old g.dir.i && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))
+    costs calls <= 37
+    costs iterations <= old (len g.dir.slot)
 end
 
 (* A directory `dir` of segment leases, the first `held` of them segments
@@ -674,7 +695,10 @@ let low8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (n : usize
     invariant u <= i && u <= n
     invariant forall (j in 0 .. u). less sg.[o + j] x
     invariant forall (j in u .. n). j >= i || less sg.[o + j] x = false
+    invariant spent calls <= Pia.Math.Cost.runs sg o n i (let [x] (e : k) : usize => cost of less e x)
+    invariant spent iterations <= Pia.Math.Cost.steps sg o n i (let [x] (e : k) : usize => cost of less e x)
   do
+    Pia.Math.Cost.runs_step sg o n i (let [x] (e : k) : usize => cost of less e x);
     (if u < i && i < n then Pia.Mem.Map.above sg.[o .. o + 8] n u x else ());
     if i < n && less sg.[o + i] x then u <- u + 1 else ()
   done;
@@ -686,7 +710,11 @@ let lower_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed r
   let s = l >> 6 in
   let o = (l & 63) * 8 in
   Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
-  low8 g.dir.slot.[s].slot o n x
+  let u = low8 g.dir.slot.[s].slot o n x in
+  Pia.Math.Cost.runs_same g.dir.slot.[s].slot o g.v (l * 8) n 8 (let [x] (e : k) : usize => cost of less e x);
+  Pia.Math.Cost.runs_top g.v (l * 8) n 8 (let [x] (e : k) : usize => cost of less e x);
+  Pia.Math.Cost.steps_top g.v (l * 8) n 8 (let [x] (e : k) : usize => cost of less e x);
+  u
 
 (* How many of the f - b sorted elements of the row at offset o of a segment, from b, are not above x (upper_row's step): a count with no branch over the 8 - b slots from b, those past f counting none, so that the loop has a fixed length. *)
 let upper8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (b : usize) (f : usize) (x : k) : usize
@@ -696,7 +724,10 @@ let upper8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (b : usi
     invariant u <= i && u <= c
     invariant forall (j in 0 .. u). less x sg.[o + b + j] = false
     invariant forall (j in u .. c). j >= i || less x sg.[o + b + j]
+    invariant spent calls <= Pia.Math.Cost.runs sg (o + b) c i (let [x] (e : k) : usize => cost of less x e)
+    invariant spent iterations <= Pia.Math.Cost.steps sg (o + b) c i (let [x] (e : k) : usize => cost of less x e)
   do
+    Pia.Math.Cost.runs_step sg (o + b) c i (let [x] (e : k) : usize => cost of less x e);
     (if u < i && i < c then Pia.Mem.Map.beyond sg.[o + b .. o + f] c u x else ());
     if i < c && less x sg.[o + b + i] = false then u <- u + 1 else ()
   done;
@@ -708,7 +739,12 @@ let upper_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed r
   let s = l >> 6 in
   let o = (l & 63) * 8 in
   Pia.Mem.Map.copied g.v.[l * 8 + b .. l * 8 + f] g.dir.slot.[s].slot.[o + b .. o + f] (f - b);
-  upper8 g.dir.slot.[s].slot o b f x
+  let u = upper8 g.dir.slot.[s].slot o b f x in
+  Pia.Math.Cost.runs_same g.dir.slot.[s].slot (o + b) g.v (l * 8 + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e);
+  Pia.Math.Cost.runs_top g.v (l * 8 + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e);
+  Pia.Math.Cost.steps_top g.v (l * 8 + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e);
+  Pia.Math.Cost.scan_mono (8 - b) 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less x e));
+  u
 
 (* The directory and every present segment are live blocks of m, the segments distinct and apart from the directory. *)
 let spec owned (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g : rows t r) (m : a) : bool @opaque =
@@ -756,8 +792,15 @@ let lemma owned_spared (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r
 
 (* Copies segment j into the view (install's step). *)
 let sync_seg (t : type) (r : region) (g : inout mutable rows t r) (j : usize) : unit
+  requires len g.v = 4294967296 && j < 8388608 && j < len g.dir.slot && len g.dir.slot.[j].slot = 512
+  ensures g.dir = old g.dir && g.held = old g.held && len g.v = old (len g.v)
+  ensures forall (p in 0 .. 512). g.v.[j * 512 + p] = g.dir.slot.[j].slot.[p]
+  ensures forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
+  costs calls <= 0
+  costs iterations <= 512
 = for o in 0 .. 512
-    invariant len g.v = old (len g.v)
+    invariant len g.v = old (len g.v) && g.dir = old g.dir && g.held = old g.held
+    invariant spent iterations <= o && spent calls = 0
     invariant forall (p in 0 .. o). g.v.[j * 512 + p] = g.dir.slot.[j].slot.[p]
     invariant forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
   do g.v.[j * 512 + o] <- g.dir.slot.[j].slot.[o]
@@ -902,6 +945,7 @@ let make (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m 
 let move_all (t : type) (r : region) (dst : inout mutable Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (src : inout Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t r) r) (n : usize) : unit
 = for k in 0 .. n
     invariant len dst.slot = old (len dst.slot) && dst.i = old dst.i && dst.owner = old dst.owner
+    invariant spent iterations <= k && spent calls = 0
     invariant len src.slot = old (len src.slot) && src.i = old src.i && src.owner = old src.owner
     invariant forall (j in 0 .. len dst.slot). (if j < k then dst.slot.[j].i = old (src.slot.[j].i) && dst.slot.[j].owner = old (src.slot.[j].owner) && len dst.slot.[j].slot = old (len src.slot.[j].slot) else len dst.slot.[j].slot = 0)
     invariant forall (j in 0 .. k). forall (o in 0 .. len dst.slot.[j].slot). dst.slot.[j].slot.[o] = old (src.slot.[j].slot.[o])

@@ -11,6 +11,7 @@ micro_benchmark(
     pia_deps = [
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:btree",

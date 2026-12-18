@@ -30,6 +30,7 @@ import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
 import Pia.Mem.Rows.RowStore
 import Pia.Mem.OptRows.OptRowStore
 import Pia.Mem.Cells.CellStore
@@ -74,10 +75,14 @@ interface BtreeNodeKernels = sig
   let rk : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.Rows.rows t r) -> (n : usize) -> (i : usize) -> t
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (n / 64) && n < 536870912 && i < 8
     ensures result = g.v.[n * 8 + i]
+    costs calls <= 1
+    costs iterations <= 0
   (** Reads node n's cell. *)
   let ck : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.Cells.cells t r) -> (n : usize) -> t
     requires Pia.Mem.Cells.coupled g && Pia.Mem.Cells.present g (n / 64)
     ensures result = g.v.[n]
+    costs calls <= 1
+    costs iterations <= 0
   (** Writes element i of node n's row; the books and every other element stay. *)
   let wk : (t : type) -> (r : region) -> (@keeps g : inout mutable Pia.Mem.Rows.rows t r) -> (n : usize) -> (i : usize) -> (x : t) -> unit
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (n / 64) && n < 536870912 && i < 8
@@ -89,6 +94,8 @@ interface BtreeNodeKernels = sig
   let rv : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> t
     requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.some g && Pia.Mem.OptRows.present g (n / 64) && n < 536870912 && i < 8
     ensures result = g.v.[n * 8 + i]
+    costs calls <= 2
+    costs iterations <= 0
   (** Writes element i of node n's value row, in the rows when they are there; the books and every other element stay. *)
   let wv : (t : type) -> (r : region) -> (@keeps g : inout mutable Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> (x : t) -> unit
     requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (n / 64) && n < 536870912 && i < 8
@@ -110,17 +117,23 @@ interface BtreeNodeKernels = sig
     ensures result <= f - b
     ensures forall (i in 0 .. result). less x g.v.[n * 8 + b + i] = false
     ensures forall (i in result .. f - b). less x g.v.[n * 8 + b + i]
+    costs calls <= Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less x e)))
+    costs iterations <= Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less x e))
   (** The child of internal node n whose range holds x, when n's does. *)
   let child : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (n : usize) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && shaped p
     requires n < 536870912 && p.nd.ilive.v.[n] && routes_at p n && inner_in p n x
     ensures p.nd.ht.v.[n] = 1 ==> result < 536870912 && p.lf.llive.v.[result] && leaf_in p result x
     ensures p.nd.ht.v.[n] <> 1 ==> result < 536870912 && p.nd.ilive.v.[result] && p.nd.ht.v.[result] + 1 = p.nd.ht.v.[n] && inner_in p result x
+    costs calls <= Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))
+    costs iterations <= Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e))
   (** From internal node n down to the leaf whose range holds x. *)
   let seek : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (n : usize) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && shaped p
     requires routed p && n < 536870912 && p.nd.ilive.v.[n] && inner_in p n x
     ensures result < 536870912 && p.lf.llive.v.[result] && leaf_in p result x
+    costs calls <= Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan p.nd.ht.v.[n] (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))
+    costs iterations <= Pia.Math.Cost.scan p.nd.ht.v.[n] (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))
   (** x0's leaves' parents, bounds and live flags are x's: what a leaf write leaves alone. Opaque; lmeta_open says what it says. *)
   let spec lmeta : (k : type) -> (v : type) -> (r : region) -> (x0 : Pia.Mem.BtreePools.leaves k v r) -> (x : Pia.Mem.BtreePools.leaves k v r) -> bool @opaque
   (** lmeta, from what it says. *)
@@ -300,18 +313,29 @@ let seek (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
 = let at : mutable usize = n in
   Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm n;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n;
   let h : mutable usize = ck p.nd.ht n in
+  Pia.Math.Cost.scan_zero (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e))));
+  Pia.Math.Cost.scan_zero (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)));
   while h > 1
     invariant at < 536870912 && p.nd.ilive.v.[at] && routes_at p at && inner_in p at x && h = p.nd.ht.v.[at]
+    invariant 1 <= h && h <= p.nd.ht.v.[n]
+    invariant spent calls <= Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (p.nd.ht.v.[n] - h) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))
+    invariant spent iterations <= Pia.Math.Cost.scan (p.nd.ht.v.[n] - h) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))
     decreases h
   do
+    Pia.Math.Cost.scan_call 2 (spent calls) (p.nd.ht.v.[n] - h) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e))));
+    Pia.Math.Cost.scan_iter (spent iterations) (p.nd.ht.v.[n] - h) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)));
     let c = child<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm at x in
     at <- c;
     Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
     Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
     h <- h - 1
   done;
+  assert (h = 1);
   Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
+  Pia.Math.Cost.scan_call 2 (spent calls) (p.nd.ht.v.[n] - 1) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e))));
+  Pia.Math.Cost.scan_iter (spent iterations) (p.nd.ht.v.[n] - 1) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)));
   child<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm at x
 
 (* x0's leaves' parents, bounds and live flags are x's: what a leaf write
