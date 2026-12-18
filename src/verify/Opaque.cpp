@@ -101,15 +101,30 @@ std::optional<z3::expr_vector> opaqueArrays(z3::context &ctx,
   }
   if (opaque.empty())
     return std::nullopt;
+  // An `ite` between two candidates is one too, as the path merge after a
+  // call that may write a map is (#1556): it chooses between two opaque
+  // values as well as between two arrays.
+  std::unordered_set<unsigned> choices;
+  for (const z3::expr &e : nodes)
+    if (e.is_app() && e.decl().decl_kind() == Z3_OP_ITE && roomy(e.get_sort()))
+      choices.insert(e.id());
   auto isOpaque = [&](const z3::expr &a) {
-    return isUninterpreted(a) && a.num_args() == 0 &&
-           opaque.count(a.decl().id());
+    if (isUninterpreted(a) && a.num_args() == 0)
+      return opaque.count(a.decl().id()) > 0;
+    return a.is_app() && a.decl().decl_kind() == Z3_OP_ITE &&
+           choices.count(a.id()) > 0;
   };
-  // A constant stays a candidate while every use of it is as an argument
-  // in a function's slot that only ever gets candidates, or in `=` or
-  // `distinct` with only candidates. Any other use (a read, a write, an
-  // `ite`, a bound variable or a term in the slot) reads it as an array,
-  // and the slot and its other arguments stay arrays with it.
+  auto demote = [&](const z3::expr &a) {
+    if (isUninterpreted(a) && a.num_args() == 0)
+      return opaque.erase(a.decl().id()) > 0;
+    return choices.erase(a.id()) > 0;
+  };
+  // A candidate stays one while every use of it is as an argument in a
+  // function's slot that only ever gets candidates, in `=` or `distinct`
+  // with only candidates, or as a branch of an `ite` that stays one. Any
+  // other use (a read, a write, a bound variable or a term in the slot)
+  // reads it as an array, and the slot and its other arguments stay
+  // arrays with it.
   for (bool changed = true; changed;) {
     changed = false;
     for (const z3::expr &e : nodes) {
@@ -119,7 +134,13 @@ std::optional<z3::expr_vector> opaqueArrays(z3::context &ctx,
       Z3_decl_kind kind = d.decl_kind();
       bool function = kind == Z3_OP_UNINTERPRETED;
       bool equality = kind == Z3_OP_EQ || kind == Z3_OP_DISTINCT;
-      bool allOpaque = equality;
+      bool choice = kind == Z3_OP_ITE && isOpaque(e);
+      if (choice && !(isOpaque(e.arg(1)) && isOpaque(e.arg(2)))) {
+        demote(e);
+        choice = false;
+        changed = true;
+      }
+      bool allOpaque = equality || choice;
       for (unsigned i = 0; equality && i < e.num_args(); ++i)
         allOpaque = allOpaque && isOpaque(e.arg(i));
       for (unsigned i = 0; i < e.num_args(); ++i) {
@@ -130,10 +151,8 @@ std::optional<z3::expr_vector> opaqueArrays(z3::context &ctx,
         bool inSlot = slot != slots.end() && slot->second;
         if ((inSlot && isOpaque(a)) || allOpaque)
           continue;
-        if (isOpaque(a)) {
-          opaque.erase(a.decl().id());
+        if (demote(a))
           changed = true;
-        }
         if (inSlot) {
           slot->second = false;
           changed = true;
@@ -209,6 +228,8 @@ std::optional<z3::expr_vector> opaqueArrays(z3::context &ctx,
         return args[0] == args[1];
       if (d.decl_kind() == Z3_OP_DISTINCT)
         return z3::distinct(args);
+      if (d.decl_kind() == Z3_OP_ITE)
+        return z3::ite(args[0], args[1], args[2]);
       // Any other operator's arguments keep their sorts.
       std::vector<Z3_ast> raw(args.size());
       for (unsigned i = 0; i < args.size(); ++i)

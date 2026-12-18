@@ -1,0 +1,80 @@
+(* A false goal after a loop whose branches differ by a call that may write
+   a flat hash map fails with a counterexample (#1556). The path merge
+   after the `if` chooses each of the map's arrays, over its three heaps,
+   with an `ite`; before, such a choice read its arrays as arrays, so none
+   of them became opaque (src/verify/Opaque.cpp), and Z3 split their pairs
+   for extensionality past 5 GB in 20 s instead of giving a model. Now an
+   `ite` between two opaque arrays is one too, and the counterexample
+   comes in a few seconds.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Assoc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Sorted.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
+// RUN: not piac --verify --no-lint --solver-timeout=5000 --verify-only=count --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Map.Maps
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Math.Cost.Scan
+import Pia.Mem.HashMap.HashMaps
+
+let counts = let (r : region) => Pia.Mem.HashMap.flat_hash_map u32 u64 (Pia.Mem.Heap.typed u32 r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r
+
+let bump (r : region) (m : inout mutable counts r) (k : u32) : bool
+  requires Pia.Mem.HashMap.valid m
+  ensures Pia.Mem.HashMap.valid m
+= match Pia.Mem.HashMap.insert m k 1 with
+  | Err _ -> false
+  | Ok _ -> true
+
+(* The end of the run of nonzero values at xs.[i ..]: maybe i itself, so
+   the measure below is false. *)
+let next (xs : [u32]) (i : usize) (n : usize) : usize
+  requires i <= n && n <= len xs
+  ensures i <= result && result <= n
+= let j : mutable usize = i in
+  while j < n && xs.[j] > 0
+    invariant i <= j && j <= n
+    decreases n - j
+  do j <- j + 1 done;
+  j
+
+let count (r : region) (m : inout mutable counts r) (xs : inout mutable [u32]) (n : usize) : bool
+  requires Pia.Mem.HashMap.valid m && n <= len xs
+  ensures Pia.Mem.HashMap.valid m
+= let i : mutable usize = 0 in
+  let ok : mutable bool = true in
+  while i < n
+    invariant Pia.Mem.HashMap.valid m && i <= n && n <= len xs
+    (* CHECK: hash_map_merge_false_goal.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the measure decreases
+       CHECK-NEXT: counterexample: {{.*}}m.len =
+    *)
+    decreases n - i
+  do
+    if xs.[i] = 0 then i <- i + 1
+    else
+      (let e = next xs i n in
+       (if bump m xs.[i] then () else ok <- false);
+       i <- e)
+  done;
+  ok
