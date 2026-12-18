@@ -304,6 +304,7 @@ pia_library(
         ":release",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
     ],
 )
 
@@ -374,6 +375,7 @@ pia_library(
         ":rows",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
     ],
 )
 
@@ -397,6 +399,7 @@ pia_library(
         ":rows",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
     ],
 )
 
@@ -480,6 +483,7 @@ pia_library(
         ":rows",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
     ],
 )
 
@@ -611,6 +615,7 @@ pia_library(
         ":rows",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
+        "//lib/Pia/Math:cost",
     ],
 )
 
@@ -1290,5 +1295,6 @@ pia_library(
         "//lib/Pia:exec",
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Theory:sorted",
+        "//lib/Pia/Math:cost",
     ],
 )
