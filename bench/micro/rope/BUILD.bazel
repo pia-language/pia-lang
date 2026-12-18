@@ -1,0 +1,34 @@
+load("//bench/micro:defs.bzl", "micro_benchmark")
+
+# Ropes one pattern at a time (ADR 0117, section 6; ADR 0133 step 4;
+# #1141): Pia.Text.Rope of 4 KiB leaves against absl::Cord and a Rust rope
+# of the same design, built, read by offset, searched and copied out.
+micro_benchmark(
+    name = "rope",
+    cases = "cases.h",
+    check_n = 128,
+    cpp_variants = {
+        "cord": {
+            "src": "rope.cpp",
+            "deps": ["@abseil-cpp//absl/strings:cord"],
+        },
+    },
+    pia = "rope.pia",
+    pia_deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:capacity",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:owned_vec",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Text:rope",
+        "//lib/Pia/Text:string",
+    ],
+    rust = "rope.rs",
+)

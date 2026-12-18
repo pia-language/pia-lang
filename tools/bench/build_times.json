@@ -220,6 +220,18 @@
           }
         }
       }
+    },
+    "rope": {
+      "pia": "bench/micro/rope/rope.pia",
+      "cpp_variants": {
+        "cord": {
+          "src": "bench/micro/rope/rope.cpp",
+          "includes": [
+            "@abseil-cpp+"
+          ]
+        }
+      },
+      "rust": "bench/micro/rope/rope.rs"
     }
   },
   "target_modules": {

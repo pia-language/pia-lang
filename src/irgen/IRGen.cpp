@@ -9559,12 +9559,20 @@ class Gen {
       while (sig.params[i].name != sig.resultLender) ++i;
       const Node &a = *args[i];
       lenders = lendersOf(a);
-      BindingPtr b = a.kind == NodeKind::Name && a.flags.empty()
-                         ? lookup(a.text)
-                         : nullptr;
       bool writes = sema::hasModifier(sig.lentModifiers, "out") ||
                     sema::hasModifier(sig.lentModifiers, "inout") ||
                     sema::hasModifier(sig.lentModifiers, "mutable");
+      BindingPtr b = a.kind == NodeKind::Name && a.flags.empty()
+                         ? lookup(a.text)
+                         : nullptr;
+      // A field or element of a named value that lends nothing else, read
+      // only, borrows that value: `view t.leaves.buf.slot.[k]` lends `t`
+      // (#1141). A string is a variant, which a `borrowed` binder cannot
+      // take yet, so this is the only way to lend from one held in a
+      // buffer. A view keeps the lenders it has.
+      if (!b && lenders.empty() && !writes &&
+          (a.kind == NodeKind::Field || a.kind == NodeKind::Index))
+        b = rootOf(a);
       if (b && !loanApart(b, a, sig.name, writes))
         return std::nullopt;
       if (b)

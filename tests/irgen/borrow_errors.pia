@@ -55,6 +55,25 @@ let pass (p : borrowed pool) : ticket = lend p
 *)
 let unnamed (x : u8) : u8 = (lend (mk x)).n
 
+(* A field or element of a named value lends that value (#1141): a rope
+   lends a leaf held in its buffer this way. *)
+let shelf = type { items : [pool; 2]; k : u8 }
+let lend_item (s : shelf) : borrowed(s) ticket = lend s.items.[1]
+
+(* CHECK: borrow_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: 's' is lent to 't', so it cannot be assigned here; 't' is used later, at {{[0-9]+:[0-9]+}}, and a borrow lasts until its last use
+*)
+let item_assigned_while_lent (x : u8) : u8 =
+  let s : mutable shelf = { items = [{ cap = x }; { cap = 1 }]; k = 0 } in
+  let t = lend s.items.[0] in
+  s <- { items = [{ cap = 9 }; { cap = 1 }]; k = 1 };
+  t.n
+
+(* CHECK: borrow_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: this value is borrowed from 's', so it cannot outlive 's', whose scope ends here
+*)
+let item_leak (x : u8) : ticket =
+  let s : shelf = { items = [{ cap = x }; { cap = 1 }]; k = 0 } in
+  lend s.items.[0]
+
 let vec = type { buf : [u8]; len : usize }
 let take (p : borrowed [u8]) : borrowed(p) [u8] = p
 

@@ -1,6 +1,6 @@
 (* Pia.Text.Rope: `rope a ga r`, text that arrives in pieces, kept in
-   leaves that never move (#1141, ADR 0133, step 2). C++: absl::Cord, for
-   appends and reads by offset.
+   leaves that never move (#1141, ADR 0133, steps 2 and 3). C++: absl::Cord, for
+   appends, reads by offset and search.
 
    A rope is a spine of `Pia.Text.String.string` leaves in a
    `Pia.Mem.OwnedVec.vec`, every leaf a block of exactly 2^shift bytes
@@ -18,6 +18,11 @@
      leaf stays valid while the rope grows. On `Err` the rope is cut back
      to what it held: the new leaves go back to the allocator.
    - `truncate t n` cuts the rope to its first n bytes.
+   - `find t p from` gives the first span at or after `from` that holds
+     p, across leaves too (step 3). `edge t i` is the end of byte i's
+     leaf, `piece t lo hi` lends bytes lo .. hi when they are in one leaf
+     (`whole t lo hi`), and `copy t lo hi dst` copies any run out, a leaf
+     at a time.
    - `free` gives every leaf back, then the spine, and ends both
      allocators.
 
@@ -131,6 +136,90 @@ interface Ropes = sig
   let at : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (i : usize) -> u8
     requires fine t && i < size t
     ensures result = byte t i
+  (** A run of bytes, lo up to hi. *)
+  let span = type { lo : usize; hi : usize }
+  (** How many bytes t holds: size t. *)
+  let length : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> usize
+    ensures result = size t
+  (** Bytes lo .. hi of t are in one leaf, so `piece` can lend them. *)
+  let spec whole : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (lo : usize) -> (hi : usize) -> bool
+  (** Bytes lo .. hi are in leaf p: each at offset o + (x - lo). *)
+  let lemma run : (s : int{12..30}) -> (lo : usize) -> (hi : usize) -> unit
+    requires lo < hi && hi <= 281474976710656 && leaf_of s lo = leaf_of s (hi - 1)
+    ensures forall (x in lo .. hi). leaf_of s x = leaf_of s lo && off_of s x = off_of s lo + (x - lo)
+  (** leaf_of and off_of, opened. *)
+  let lemma opened : (s : int{12..30}) -> (i : usize) -> unit
+    ensures leaf_of s i = (i >> s) && off_of s i = (i & (mask s))
+  (** Bytes lo .. hi in one leaf, read from it. *)
+  let lemma read_at : (r : region) -> (xs : [Pia.Text.String.string r]) -> (s : int{12..30}) -> (c : usize) -> (lo : usize) -> (hi : usize) -> unit
+    requires lo < hi && hi <= 281474976710656 && leaf_of s lo = leaf_of s (hi - 1) && leaf_of s lo < c && leaf_of s lo < len xs
+    ensures forall (x in lo .. hi). byte_of xs s c x = Pia.Text.String.at xs.[leaf_of s lo] (off_of s lo + (x - lo))
+  (** Byte i's offset is below its leaf's size: 2^s, or what the last leaf holds. *)
+  let lemma fits : (s : int{12..30}) -> (n : usize) -> (i : usize) -> unit
+    requires i < n && n <= 281474976710656
+    ensures leaf_of s i < ((n + (width s) - 1) >> s)
+    ensures off_of s i < (if leaf_of s i + 1 < ((n + (width s) - 1) >> s) then (width s) else n - ((leaf_of s i) << s))
+  (** The end of the leaf byte i is in, or of the rope. *)
+  let edge : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (i : usize) -> usize
+    requires fine t && i < size t
+    ensures i < result && result <= size t && whole t i result
+  (** A run inside a run in one leaf is in one leaf. *)
+  let lemma narrow : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (lo : usize) -> (hi : usize) -> (e : usize) -> unit
+    requires lo < e && e <= hi && hi <= 281474976710656 && whole t lo hi
+    ensures whole t lo e
+  (** Bytes lo .. hi of t, lent from the leaf that holds them all. *)
+  let piece : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (lo : usize) -> (hi : usize) -> borrowed(t) [u8]
+    requires fine t && lo < hi && hi <= size t && whole t lo hi
+    ensures len result = hi - lo
+    ensures forall (j in 0 .. hi - lo). result.[j] = byte t (lo + j)
+    ensures forall (x in lo .. hi). result.[x - lo] = byte t x
+  (** Writes w into dst from k, keeping what is below k. *)
+  let put_piece : (dst : inout mutable [u8]) -> (base : usize) -> (i : usize) -> (w : [u8]) -> unit
+    requires base <= i && i - base <= len dst && len w <= len dst - (i - base)
+    ensures len dst = old (len dst)
+    ensures forall (x in base .. i). dst.[x - base] = old dst.[x - base]
+    ensures forall (x in i .. i + len w). dst.[x - base] = w.[x - i]
+  (** Bytes i .. i + len p of t are p. *)
+  let spec found : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (i : usize) -> (p : [u8]) -> bool
+  (** found, opened. *)
+  let lemma found_is : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (i : usize) -> (p : [u8]) -> unit
+    ensures found t i p = (forall (j in 0 .. len p). byte t (i + j) = p.[j])
+  (** Whether bytes i .. i + len p of t are p. *)
+  let found_at : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (i : usize) -> (p : [u8]) -> bool
+    requires fine t && i <= size t && len p <= size t - i
+    ensures result = found t i p
+  (** No place in lo .. hi whose byte is not p's first holds p. *)
+  let lemma missed : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (lo : usize) -> (hi : usize) -> unit
+    requires len p > 0 && (forall (x in lo .. hi). byte t x <> p.[0])
+    ensures forall (k in lo .. hi). found t k p = false
+  (** The first place in lo .. hi, all in one leaf, whose byte is p's first, or hi. *)
+  let skim : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (lo : usize) -> (hi : usize) -> usize
+    requires fine t && lo < hi && hi <= size t && whole t lo hi && len p > 0
+    ensures lo <= result && result <= hi
+    ensures forall (k in lo .. result). found t k p = false
+  (** The next place after i, up to final + 1, that may hold p. *)
+  let hop : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (i : usize) -> (final : usize) -> usize
+    requires fine t && i <= final && final + len p = size t && found t i p = false
+    ensures i < result && result <= final + 1
+    ensures forall (k in i .. result). found t k p = false
+  (** The first place from `from` up to `final` that holds p, or final + 1. *)
+  let scan : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (from : usize) -> (final : usize) -> usize
+    requires fine t && from <= final && final + len p = size t
+    ensures from <= result && result <= final + 1
+    ensures result <= final ==> found t result p
+    ensures forall (k in from .. result). found t k p = false
+  (** The first span at or after `from` that holds p, across leaves too, or None. *)
+  let find : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (from : usize) -> Pia.Core.Option.option span
+    requires fine t && from <= size t
+    ensures (match result with
+             | Some s -> from <= s.lo && s.hi = s.lo + len p && s.hi <= size t && found t s.lo p
+             | None -> true)
+    ensures forall (k : usize). from <= k && k + len p <= size t && found t k p ==> (match result with | Some s -> s.lo <= k | None -> false)
+  (** Copies bytes lo .. hi of t into the front of dst. *)
+  let copy : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (lo : usize) -> (hi : usize) -> (dst : inout mutable [u8]) -> unit
+    requires fine t && lo <= hi && hi <= size t && hi - lo <= len dst
+    ensures len dst = old (len dst)
+    ensures forall (j in 0 .. hi - lo). dst.[j] = byte t (lo + j)
   (** Equal leaves have equal sizes and room. *)
   let lemma alike : (r : region) -> (xs : [Pia.Text.String.string r]) -> (ys : [Pia.Text.String.string r]) -> (c : usize) -> unit
     requires c <= len xs && c <= len ys
@@ -450,6 +539,146 @@ let at (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.stri
   leaf_at t.leaves.buf.slot t.leaves.len (width t.shift) (tail t) k;
   Pia.Mem.OwnedVec.states_open t.leaves.buf.slot t.leaves.len;
   Pia.Text.String.get t.leaves.buf.slot.[k] o
+
+(* How many bytes t holds. *)
+let length (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) : usize
+= t.n
+
+(* Bytes lo .. hi of t are in one leaf. *)
+let spec whole (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (lo : usize) (hi : usize) : bool @opaque =
+  lo >= hi || leaf_of t.shift lo = leaf_of t.shift (hi - 1)
+
+let lemma run (s : int{12..30}) (lo : usize) (hi : usize) : unit
+  with leaf_of, off_of
+= ()
+
+let lemma opened (s : int{12..30}) (i : usize) : unit
+  with leaf_of, off_of
+= ()
+
+let lemma read_at (r : region) (xs : [Pia.Text.String.string r]) (s : int{12..30}) (c : usize) (lo : usize) (hi : usize) : unit
+  with byte_of
+= run s lo hi
+
+let lemma fits (s : int{12..30}) (n : usize) (i : usize) : unit
+  with leaf_of, off_of
+= split s i;
+  below s n i;
+  (if (i >> s) + 1 = ((n + (width s) - 1) >> s) then last s n i else ())
+
+let edge (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (i : usize) : usize
+  with whole, leaf_of
+= let e : usize = ((i >> t.shift) + 1) << t.shift in
+  if e < t.n then e else t.n
+
+let lemma narrow (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (lo : usize) (hi : usize) (e : usize) : unit
+  with whole, leaf_of
+= ()
+
+let piece (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (lo : usize) (hi : usize) : borrowed(t) [u8]
+  with whole
+= let k = lo >> t.shift in
+  let o = lo & ((1u32 << t.shift) - 1) in
+  split t.shift lo;
+  split t.shift (hi - 1);
+  counted t;
+  below t.shift t.n (hi - 1);
+  (if k + 1 = t.leaves.len then last t.shift t.n (hi - 1) else ());
+  run t.shift lo hi;
+  opened t.shift lo;
+  opened t.shift (hi - 1);
+  byte_is t;
+  read_at t.leaves.buf.slot t.shift t.leaves.len lo hi;
+  leaf_at t.leaves.buf.slot t.leaves.len (width t.shift) (tail t) k;
+  Pia.Mem.OwnedVec.states_open t.leaves.buf.slot t.leaves.len;
+  let v = Pia.Text.String.view t.leaves.buf.slot.[k] in
+  assert (leaf_of t.shift lo = k && off_of t.shift lo = o);
+  assert (off_of t.shift (hi - 1) = o + (hi - 1 - lo));
+  assert (len v = held_of t.leaves.buf.slot k);
+  fits t.shift t.n (hi - 1);
+  assert (off_of t.shift (hi - 1) < held_of t.leaves.buf.slot k);
+  assert (forall (x in lo .. hi). byte t x = v.[o + (x - lo)]);
+  v.[o .. o + (hi - lo)]
+
+let put_piece (dst : inout mutable [u8]) (base : usize) (i : usize) (w : [u8]) : unit
+= let k = i - base in
+  let v : mutable = dst.[k .. k + len w] in
+  Pia.Text.String.fill v w
+
+let spec found (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (i : usize) (p : [u8]) : bool @opaque =
+  forall (j in 0 .. len p). byte t (i + j) = p.[j]
+
+let lemma found_is (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (i : usize) (p : [u8]) : unit
+  with found
+= ()
+
+let found_at (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (i : usize) (p : [u8]) : bool
+  with found
+= let j : mutable usize = 0 in
+  while j < len p && at t (i + j) = p.[j]
+    invariant j <= len p
+    invariant forall (q in 0 .. j). byte t (i + q) = p.[q]
+    decreases len p - j
+  do j <- j + 1 done;
+  j = len p
+
+let lemma missed (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (lo : usize) (hi : usize) : unit
+  with found
+= ()
+
+let skim (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (lo : usize) (hi : usize) : usize
+= let v = piece t lo hi in
+  let c = p.[0] in
+  let j : mutable usize = 0 in
+  while j < len v && v.[j] <> c
+    invariant j <= len v && len v = hi - lo
+    invariant forall (x in lo .. lo + j). byte t x <> c
+    decreases len v - j
+  do j <- j + 1 done;
+  missed t p lo (lo + j);
+  lo + j
+
+let hop (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (i : usize) (final : usize) : usize
+= found_is t i p;
+  let s : usize = i + 1 in
+  if s > final then s
+  else
+    (let e0 = edge t s in
+     let e : usize = if e0 < final + 1 then e0 else final + 1 in
+     narrow t s e0 e;
+     skim t p s e)
+
+let scan (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (from : usize) (final : usize) : usize
+= let i : mutable usize = from in
+  while i <= final && found_at t i p = false
+    invariant from <= i && i <= final + 1
+    invariant forall (k in from .. i). found t k p = false
+    decreases final + 1 - i
+  do i <- hop t p i final done;
+  i
+
+let find (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (from : usize) : Pia.Core.Option.option span
+= if len p > t.n - from then Pia.Core.Option.None
+  else
+    (let final = t.n - len p in
+     let i = scan t p from final in
+     if i <= final then Pia.Core.Option.Some { lo = i; hi = i + len p } else Pia.Core.Option.None)
+
+let copy (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (lo : usize) (hi : usize) (dst : inout mutable [u8]) : unit
+= let i : mutable usize = lo in
+  while i < hi
+    invariant lo <= i && i <= hi && len dst = old (len dst)
+    invariant forall (x in lo .. i). dst.[x - lo] = byte t x
+    decreases hi - i
+  do
+    let e0 = edge t i in
+    let e : usize = if e0 < hi then e0 else hi in
+    narrow t i e0 e;
+    let p = piece t i e in
+    put_piece dst lo i p;
+    i <- e
+  done;
+  assert (forall (j in 0 .. hi - lo). dst.[(lo + j) - lo] = byte t (lo + j))
 
 (* Equal leaves have equal sizes and room. *)
 let lemma alike (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.String.string r]) (c : usize) : unit
