@@ -53,9 +53,10 @@ void find(const Rule &rule, const Node &program, std::string_view source,
   l.name = rule.id;
   l.loc = first->loc;
   l.end = first->loc.offset;
-  l.message = cat("the B+ tree's operations state their costs with "
-                  "Pia.Math.Cost's 'scan' and 'runs' since ",
-                  rule.adr, ", so their importer imports Pia.Math.Cost.Scan too");
+  l.message =
+      cat("the B+ tree's operations state their costs with "
+          "Pia.Math.Cost's 'scan' and 'runs' since ",
+          rule.adr, ", so their importer imports Pia.Math.Cost.Scan too");
   l.preferred = true;
   l.fixTitle = "Import Pia.Math.Cost.Scan";
   size_t eol = source.find('\n', first->loc.offset);
