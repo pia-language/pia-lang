@@ -3303,9 +3303,13 @@ class Gen {
 
   // `spent + k`, saturating at 2^64 - 1, which no run reaches: a bound
   // below that is exact, and the add raises no goal.
+  // Marked so that the verifier reads it as a sum of two counts, which
+  // cannot go below 0, with no test for it in every cost goal (#1441).
   Value addCost(Location l, Value spent, Value k) {
-    return create<AddOp>(l, counterType(), spent, k,
-                         OverflowModeAttr::get(&ctx_, OverflowMode::saturate));
+    auto add = create<AddOp>(l, counterType(), spent, k,
+                             OverflowModeAttr::get(&ctx_, OverflowMode::saturate));
+    add->setAttr("pia.cost_add", b_.getUnitAttr());
+    return add;
   }
 
   static const Node *costClause(const sema::FuncSig &sig,

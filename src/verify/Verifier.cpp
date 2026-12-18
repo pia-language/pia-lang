@@ -3581,10 +3581,14 @@ public:
     return lo.isZero() || lo == -(size.ashr(1));
   }
 
-  // The values an add of two range-typed operands can take: the sum of
-  // their types' bounds. None for any other op.
+  // The values a cost counter's add (IRGen marks it `pia.cost_add`) can
+  // take: the sum of its operands' type bounds. None for any other op:
+  // code's own saturating arithmetic keeps both tests, which the solver
+  // searches faster beside the code they guard (Inflate took 1.6 times the
+  // cost without them).
   static std::optional<std::pair<APInt, APInt>> sumRange(Operation *op) {
-    if (!mlir::isa<AddOp>(op) || op->getNumOperands() != 2)
+    if (!mlir::isa<AddOp>(op) || op->getNumOperands() != 2 ||
+        !op->hasAttr("pia.cost_add"))
       return std::nullopt;
     auto a = mlir::dyn_cast<IntType>(op->getOperand(0).getType());
     auto b = mlir::dyn_cast<IntType>(op->getOperand(1).getType());
@@ -3595,8 +3599,7 @@ public:
   }
 
   // `x` reduced into `t` by the overflow mode. `range`, when given, is
-  // what x can be, from its operands' types: a side of `t` it cannot pass
-  // gets no test. A cost counter's saturating add of two usize values
+  // what x can be: a side of `t` it cannot pass gets no test. A cost counter's saturating add of two usize values
   // cannot go below 0, and each test it does not need is one more case
   // for the solver to split on in every cost goal (#1441).
   Value applyMode(Value x, IntType t, OverflowMode mode,
@@ -3613,10 +3616,14 @@ public:
           below = range->first.slt(bound(t.getLo(), 192));
           above = range->second.sgt(bound(t.getHi(), 192));
         }
+        // Built in the order it always was when both tests stay, so that
+        // every other query is the same term for term.
+        if (below && above)
+          return ite(cmp(P::slt, x, lo), lo, ite(cmp(P::sgt, x, hi), hi, x));
         if (above)
-          x = ite(cmp(P::sgt, x, hi), hi, x);
+          return ite(cmp(P::sgt, x, hi), hi, x);
         if (below)
-          x = ite(cmp(P::slt, x, lo), lo, x);
+          return ite(cmp(P::slt, x, lo), lo, x);
         return x;
       }
       case OverflowMode::wrap: {
@@ -4736,10 +4743,7 @@ public:
       return true;
     }
     if (auto c = mlir::dyn_cast<ConvertOp>(op)) {
-      std::optional<std::pair<APInt, APInt>> from;
-      if (auto it = mlir::dyn_cast<IntType>(c.getInput().getType()))
-        from = std::make_pair(bound(it.getLo(), 192), bound(it.getHi(), 192));
-      out.push_back(applyMode(in[0], c.getType(), c.getOverflow(), from));
+      out.push_back(applyMode(in[0], c.getType(), c.getOverflow()));
       return true;
     }
     if (auto c = mlir::dyn_cast<ExactConstantOp>(op)) {
