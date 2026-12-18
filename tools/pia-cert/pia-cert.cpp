@@ -30,6 +30,33 @@
 //                                  write its two files; the secret one is
 //                                  readable by its owner only, and neither
 //                                  file may exist already
+//   pia-cert statement --compiler=<piac> --builder=<name>
+//                      [--source=<file>]... [--import=<file>]...
+//                      [-o <file>] <object>
+//                                  print the module statement of a checked
+//                                  object (ADR 0111, step 2; src/cert/
+//                                  Provenance.h): its certificate, interface
+//                                  and object hashes, the measurement of
+//                                  the piac that built it, its sources by
+//                                  the names given, and the statements of
+//                                  the modules it imports, each read from a
+//                                  statement file, a signed object or a
+//                                  .piasig, one for every interface it was
+//                                  proved against
+//   pia-cert sign --key=<secret-key> --role=<role> [--statement=<file>]
+//                 <object or interface>
+//                                  add a signature in <role> (producer,
+//                                  builder, rebuilder or release) to the
+//                                  envelope in the object's .pia_sig /
+//                                  __PIA_SIG,__sig section, or in the
+//                                  interface's <file>.piasig, after checking
+//                                  the statement names its bytes; the first
+//                                  signature needs --statement
+//   pia-cert verify --key=<public-key>... <object or interface>
+//                                  check that the statement names the bytes
+//                                  and that each signature by a given key
+//                                  verifies; passes when at least one does
+//                                  and none fails
 //   pia-cert facts <file>...       list the facts a `piac -g` build wrote
 //                                  into the files' debug info (ADR 0098),
 //                                  kept and dropped, each at its source
@@ -53,6 +80,7 @@
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
 #include "cert/Facts.h"
+#include "cert/Provenance.h"
 #include "sign/Sign.h"
 
 namespace {
@@ -70,7 +98,14 @@ int usage() {
                "       pia-cert advisories [--advisories=<dir>]\n"
                "       pia-cert facts <file>...\n"
                "       pia-cert keygen [--name=<name>] <secret-key> "
-               "<public-key>\n";
+               "<public-key>\n"
+               "       pia-cert statement --compiler=<piac> --builder=<name> "
+               "[--source=<file>]...\n"
+               "                          [--import=<file>]... [-o <file>] "
+               "<object>\n"
+               "       pia-cert sign --key=<secret-key> --role=<role> "
+               "[--statement=<file>] <file>\n"
+               "       pia-cert verify --key=<public-key>... <file>\n";
   return 2;
 }
 
@@ -115,6 +150,327 @@ int keygen(int argc, char **argv) {
   }
   std::cout << "key " << key->publicKey().id() << "\n";
   return 0;
+}
+
+std::optional<std::string> readAll(const std::string &path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in)
+    return std::nullopt;
+  std::string bytes((std::istreambuf_iterator<char>(in)),
+                    std::istreambuf_iterator<char>());
+  return bytes;
+}
+
+// Replaces `path` with `bytes` all at once, so a reader never sees half.
+bool replaceFile(const std::string &path, const std::string &bytes) {
+  std::string temp = path + ".pia-cert-tmp";
+  {
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    if (!out.write(bytes.data(), bytes.size()))
+      return false;
+  }
+  return std::rename(temp.c_str(), path.c_str()) == 0;
+}
+
+// Objects start with an ELF or Mach-O magic; anything else is an
+// interface, whose envelope is detached.
+bool isObject(std::string_view bytes) {
+  return bytes.substr(0, 4) == "\x7f"
+                               "ELF" ||
+         bytes.substr(0, 4) == "\xcf\xfa\xed\xfe" ||
+         bytes.substr(0, 4) == "\xce\xfa\xed\xfe";
+}
+
+// The envelope of the file at `path` (its section, or `<path>.piasig`), and
+// the file's bytes. `error` is set when either cannot be read; `envelope`
+// stays empty when the file is simply unsigned.
+struct Signed {
+  std::string bytes;
+  bool object = false;
+  std::optional<pia::cert::Envelope> envelope;
+  std::string error;
+};
+
+Signed readSigned(const std::string &path) {
+  Signed s;
+  std::optional<std::string> bytes = readAll(path);
+  if (!bytes) {
+    s.error = "cannot read " + path;
+    return s;
+  }
+  s.bytes = std::move(*bytes);
+  s.object = isObject(s.bytes);
+  if (s.object) {
+    pia::cert::ObjectFacts facts = pia::cert::readObjectFacts(s.bytes);
+    s.error = facts.error;
+    s.envelope = std::move(facts.envelope);
+    return s;
+  }
+  std::optional<std::string> detached = readAll(path + ".piasig");
+  if (detached)
+    s.envelope = pia::cert::decodeEnvelope(*detached, s.error);
+  return s;
+}
+
+// The statement a file given to --import stands for: a statement's text,
+// or the statement in a signed object's or a .piasig's envelope.
+std::optional<std::string> importedStatement(const std::string &path,
+                                             std::string &error) {
+  std::optional<std::string> bytes = readAll(path);
+  if (!bytes) {
+    error = "cannot read " + path;
+    return std::nullopt;
+  }
+  if (bytes->rfind("pia-module 1\n", 0) == 0)
+    return bytes;
+  std::optional<pia::cert::Envelope> e;
+  if (isObject(*bytes)) {
+    pia::cert::ObjectFacts facts = pia::cert::readObjectFacts(*bytes);
+    error = facts.error;
+    e = std::move(facts.envelope);
+  } else {
+    e = pia::cert::decodeEnvelope(*bytes, error);
+  }
+  if (!e) {
+    if (error.empty())
+      error = path + " holds no module statement";
+    return std::nullopt;
+  }
+  return e->statement;
+}
+
+int statement(int argc, char **argv) {
+  pia::cert::BuildFacts build;
+  std::string compiler, output;
+  std::vector<std::string> paths;
+  for (int i = 2; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg.rfind("--compiler=", 0) == 0) {
+      compiler = arg.substr(11);
+    } else if (arg.rfind("--builder=", 0) == 0) {
+      build.builder = arg.substr(10);
+    } else if (arg.rfind("--source=", 0) == 0) {
+      std::optional<std::string> bytes = readAll(arg.substr(9));
+      if (!bytes) {
+        std::cerr << "pia-cert: cannot read " << arg.substr(9) << "\n";
+        return 2;
+      }
+      build.sources.emplace_back(arg.substr(9), std::move(*bytes));
+    } else if (arg.rfind("--import=", 0) == 0) {
+      std::string error;
+      std::optional<std::string> text = importedStatement(arg.substr(9), error);
+      if (!text) {
+        std::cerr << "pia-cert: " << error << "\n";
+        return 2;
+      }
+      build.imports.push_back(std::move(*text));
+    } else if (arg == "-o" && i + 1 < argc) {
+      output = argv[++i];
+    } else if (arg.rfind("-", 0) == 0) {
+      return usage();
+    } else {
+      paths.push_back(arg);
+    }
+  }
+  if (paths.size() != 1 || compiler.empty() || build.builder.empty() ||
+      build.builder.find_first_of(" \n") != std::string::npos)
+    return usage();
+  std::optional<std::string> piac = readAll(compiler);
+  std::optional<std::string> object = readAll(paths[0]);
+  if (!piac || !object) {
+    std::cerr << "pia-cert: cannot read " << (piac ? paths[0] : compiler)
+              << "\n";
+    return 2;
+  }
+  build.compilerBytes = std::move(*piac);
+  std::string error;
+  std::optional<pia::cert::Statement> s =
+      pia::cert::statementFor(*object, build, error);
+  if (!s) {
+    std::cerr << "pia-cert: " << paths[0] << ": " << error << "\n";
+    return 1;
+  }
+  std::string text = pia::cert::encode(*s);
+  if (output.empty()) {
+    std::cout << text;
+    return 0;
+  }
+  if (!replaceFile(output, text)) {
+    std::cerr << "pia-cert: cannot write " << output << "\n";
+    return 2;
+  }
+  return 0;
+}
+
+// What is wrong with `statement` as the statement of the signed file `s`,
+// or nothing.
+std::string mismatch(const std::string &statement, const Signed &s) {
+  std::string error;
+  std::optional<pia::cert::Statement> parsed =
+      pia::cert::decodeStatement(statement, error);
+  if (!parsed)
+    return error;
+  return s.object ? pia::cert::checkObject(*parsed, s.bytes)
+                  : pia::cert::checkInterface(*parsed, s.bytes);
+}
+
+int signFile(int argc, char **argv) {
+  std::string keyPath, role, statementPath;
+  std::vector<std::string> paths;
+  for (int i = 2; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg.rfind("--key=", 0) == 0)
+      keyPath = arg.substr(6);
+    else if (arg.rfind("--role=", 0) == 0)
+      role = arg.substr(7);
+    else if (arg.rfind("--statement=", 0) == 0)
+      statementPath = arg.substr(12);
+    else if (arg.rfind("-", 0) == 0)
+      return usage();
+    else
+      paths.push_back(arg);
+  }
+  if (paths.size() != 1 || keyPath.empty() || role.empty())
+    return usage();
+  const std::string &path = paths[0];
+  std::optional<std::string> keyText = readAll(keyPath);
+  std::optional<pia::sign::SecretKey> key =
+      keyText ? pia::sign::SecretKey::read(*keyText) : std::nullopt;
+  if (!key) {
+    std::cerr << "pia-cert: " << keyPath << " is not a secret key\n";
+    return 2;
+  }
+  Signed s = readSigned(path);
+  if (!s.error.empty()) {
+    std::cerr << "pia-cert: " << path << ": " << s.error << "\n";
+    return 2;
+  }
+  pia::cert::Envelope envelope;
+  if (s.envelope)
+    envelope = *s.envelope;
+  if (!statementPath.empty()) {
+    std::optional<std::string> text = readAll(statementPath);
+    if (!text) {
+      std::cerr << "pia-cert: cannot read " << statementPath << "\n";
+      return 2;
+    }
+    // Signers add to one statement; a different one is a different build.
+    if (s.envelope && s.envelope->statement != *text) {
+      std::cerr << "pia-cert: " << path
+                << " is already signed over another statement\n";
+      return 1;
+    }
+    envelope.statement = std::move(*text);
+  } else if (!s.envelope) {
+    std::cerr << "pia-cert: " << path
+              << " has no statement yet: pass --statement=<file>\n";
+    return 2;
+  }
+  if (std::string why = mismatch(envelope.statement, s); !why.empty()) {
+    std::cerr << "pia-cert: " << path << ": " << why << "\n";
+    return 1;
+  }
+  std::string error;
+  if (!pia::cert::addSignature(envelope, *key, role, error)) {
+    std::cerr << "pia-cert: " << error << "\n";
+    return 1;
+  }
+  std::string out;
+  if (s.object) {
+    std::optional<std::string> rewritten =
+        pia::cert::withEnvelope(s.bytes, envelope, error);
+    if (!rewritten) {
+      std::cerr << "pia-cert: " << path << ": " << error << "\n";
+      return 2;
+    }
+    out = std::move(*rewritten);
+  }
+  std::string target = s.object ? path : path + ".piasig";
+  if (!replaceFile(target, s.object ? out : pia::cert::encode(envelope))) {
+    std::cerr << "pia-cert: cannot write " << target << "\n";
+    return 2;
+  }
+  std::cout << "signed " << role << " " << key->publicKey().id() << "\n";
+  return 0;
+}
+
+int verifyFile(int argc, char **argv) {
+  std::vector<std::pair<pia::sign::PublicKey, std::string>> keys;
+  std::vector<std::string> paths;
+  for (int i = 2; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg.rfind("--key=", 0) == 0) {
+      std::optional<std::string> text = readAll(arg.substr(6));
+      std::string name;
+      std::optional<pia::sign::PublicKey> key =
+          text ? pia::sign::readPublicKey(*text, &name) : std::nullopt;
+      if (!key) {
+        std::cerr << "pia-cert: " << arg.substr(6) << " is not a public key\n";
+        return 2;
+      }
+      keys.emplace_back(*key, name);
+    } else if (arg.rfind("-", 0) == 0) {
+      return usage();
+    } else {
+      paths.push_back(arg);
+    }
+  }
+  if (paths.size() != 1 || keys.empty())
+    return usage();
+  const std::string &path = paths[0];
+  Signed s = readSigned(path);
+  if (!s.error.empty()) {
+    std::cerr << "pia-cert: " << path << ": " << s.error << "\n";
+    return 2;
+  }
+  if (!s.envelope) {
+    std::cout << path << ": not signed\n";
+    return 1;
+  }
+  // The bytes first: a good signature over a statement of other bytes
+  // vouches for nothing here.
+  if (std::string why = mismatch(s.envelope->statement, s); !why.empty()) {
+    std::cout << path << ": " << why << "\n";
+    return 1;
+  }
+  unsigned good = 0, bad = 0;
+  for (const pia::cert::EnvelopeSignature &sig : s.envelope->signatures) {
+    auto key = std::find_if(keys.begin(), keys.end(), [&](const auto &k) {
+      return k.first.id() == sig.keyId;
+    });
+    std::cout << sig.role << " " << sig.keyId;
+    if (key == keys.end()) {
+      std::cout << ": not checked, key not given\n";
+      continue;
+    }
+    if (!key->second.empty())
+      std::cout << " (" << key->second << ")";
+    bool ok = pia::cert::verifySignature(*s.envelope, sig, key->first);
+    ++(ok ? good : bad);
+    std::cout << (ok ? ": good\n" : ": BAD\n");
+  }
+  if (bad != 0 || good == 0) {
+    std::cout << path << ": "
+              << (bad ? "a signature does not verify"
+                      : "no signature by a given key")
+              << "\n";
+    return 1;
+  }
+  std::cout << path << ": verified\n";
+  return 0;
+}
+
+void dumpEnvelope(const pia::cert::Envelope &e) {
+  std::cout << "statement\n";
+  std::string_view rest = e.statement;
+  while (!rest.empty()) {
+    std::size_t nl = rest.find('\n');
+    std::cout << "  " << rest.substr(0, nl) << "\n";
+    rest.remove_prefix(nl == std::string_view::npos ? rest.size() : nl + 1);
+  }
+  for (const pia::cert::EnvelopeSignature &s : e.signatures)
+    std::cout << "signature " << s.role << " " << s.algorithm << " " << s.keyId
+              << "\n";
 }
 
 void dump(const Certificate &c) {
@@ -224,6 +580,12 @@ int main(int argc, char **argv) {
   std::string command = argv[1];
   if (command == "keygen")
     return keygen(argc, argv);
+  if (command == "statement")
+    return statement(argc, argv);
+  if (command == "sign")
+    return signFile(argc, argv);
+  if (command == "verify")
+    return verifyFile(argc, argv);
   if (command != "dump" && command != "check" && command != "advisories" &&
       command != "facts")
     return usage();
@@ -325,6 +687,14 @@ int main(int argc, char **argv) {
   }
   if (command == "dump") {
     dump(objects.front().second);
+    Signed signed_ = readSigned(paths.front());
+    if (!signed_.error.empty()) {
+      std::cerr << "pia-cert: " << paths.front() << ": " << signed_.error
+                << "\n";
+      return 2;
+    }
+    if (signed_.envelope)
+      dumpEnvelope(*signed_.envelope);
     return 0;
   }
 
