@@ -1,0 +1,37 @@
+(* A sliced goal's slice and whole query take turns on budgets that grow
+   fourfold (#1514). A slice can cost more than its whole query, when the
+   facts it drops are the ones that keep Z3's search small, so neither one
+   gets the full budget while the other might decide the goal sooner. Only
+   the whole query gives a counterexample, and a slice that dropped the
+   assumption a proof needs leaves that proof to the whole query.
+// RUN: not piac --verify --slice --no-presburger --no-lint --verify-stats %s 2>&1 | FileCheck %s
+*)
+
+(* The slice keeps only what is about `x`, and proves the goal. *)
+let keep (x : u32) (y : u32) : u32
+  requires x < 100 && y = 1
+  ensures result < 200
+= x + x
+
+(* The precondition about `y` contradicts itself. The slice drops it, so
+   only the whole query proves the goal. *)
+let dead (x : u32) (y : u32) : unit
+  requires y > 5 && y < 3
+  ensures x = 7
+= ()
+
+(* Not true: the counterexample comes from the whole query. *)
+let wrong (x : u32) (y : u32) : unit
+  requires y = 1
+  ensures x = 7
+= ()
+
+(* Expected report, in order.
+// CHECK: verify-stats: {{.*}} sliced=2 unsliced=2
+// CHECK: slice_turns.pia:14:5: proved: '+' does not overflow u32 [smt]
+// CHECK: slice_turns.pia:13:3: proved: the postcondition holds [smt]
+// CHECK: slice_turns.pia:20:3: proved: the postcondition holds [smt]
+// CHECK: slice_turns.pia:26:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: x = {{[0-9]+}}, y = 1
+// CHECK: 3 proved, 1 failed, 0 skipped
+*)

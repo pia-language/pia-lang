@@ -396,6 +396,15 @@ constexpr unsigned long long kNonExtensionalRlimit = 4000000;
 // proof gate, Pia.Linalg +16%).
 constexpr unsigned long long kSuccessorRlimit = 1000000;
 
+// The first rung of the budgets on which a sliced goal's slice and whole
+// query take turns (#1514). Of the proof corpus's sliced goals, every slice
+// that is the cheaper query proves under it but one of Tokenizer's, at
+// 13.7M with a budget of 32M and not with 16M; 4M made that goal six times
+// slower. `kSliceLadderTop` is the last rung when the options give no
+// budget.
+constexpr unsigned long long kSliceRlimit = 32000000;
+constexpr unsigned long long kSliceLadderTop = 1200000000;
+
 // Whether a term of `as` is an array of arrays, as a buffer of slices
 // is: the sort over which Z3's extensionality axioms multiply (#1135).
 bool nestsArrays(const z3::expr_vector &as) {
@@ -1394,11 +1403,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
       }
   if (last != &witness)
     try {
-      SolverCost before = solverCost(*first);
-      result = first->check();
-      SolverCost now = solverCost(*first);
-      SolverCost spent = charge(now - before);
-      if (result == z3::unsat) {
+      // A proof that spent `spent`.
+      auto proved = [&](SolverCost spent) {
         out.proved = true;
         out.method = "smt";
         report(spent);
@@ -1410,29 +1416,88 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
           cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
         }
-        return;
-      }
-      if (first != &full) {
-        // The slice may have dropped an assumption the proof needs, such as
-        // a contradictory path condition: decide the whole query.
-        js.unsliced = true;
-        before = solverCost(full);
+      };
+      if (first == &full) {
+        SolverCost before = solverCost(full);
         result = full.check();
-        spent = charge(solverCost(full) - before);
+        SolverCost spent = charge(solverCost(full) - before);
         if (result == z3::unsat) {
-          out.proved = true;
-          out.method = "smt";
-          report(spent);
-          if (!q.assumes.empty())
-            out.axiomsUsed = used(full, q);
-          if (!key.empty() && options.cacheWrites &&
-              (options.trackAxioms || out.axiomsUsed.empty())) {
-            SolverCost total = spentSoFar();
-            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
-                       /*presburger=*/false, &total);
-          }
+          proved(spent);
           return;
         }
+      } else {
+        // A slice has fewer facts, so it is usually the cheaper query, but
+        // not always: the facts it drops can be the ones that keep Z3's
+        // search small, and a Safetensors loop invariant's slice ran out of
+        // time after 136M where its whole query proves at 17M (#1514). So
+        // the two take turns on budgets that grow fourfold, the slice
+        // first, until one decides the goal: whichever is cheaper proves
+        // it within a rung of its cost, and slicing costs a bounded factor
+        // over the whole query rather than the slice's full budget. The
+        // first rung is large enough that a slice which is the cheaper
+        // query almost always proves on it, as before. The slice may also
+        // have dropped an assumption the proof needs, such as a
+        // contradictory path condition, and only the whole query gives a
+        // counterexample, so once the slice is out of the race (a model,
+        // the wall clock, or the top rung) the whole query is decided on
+        // the full budget.
+        // `undone` is set when the query stopped short of its budget: on
+        // the wall clock, or because the solver gave up.
+        bool undone = false;
+        // A rung below the top is solved in a solver of its own, so each
+        // check starts afresh: Z3 solves a second check of one solver
+        // incrementally, without the first's preprocessing, and some goals
+        // then take many times as long. The top rung is the query's own
+        // solver, whose model gives a counterexample.
+        auto check = [&](z3::solver &s, unsigned long long budget, bool atTop) {
+          std::optional<z3::solver> rung;
+          if (!atTop) {
+            rung.emplace(solverFor(ctx, job.strategy));
+            rung->set(p);
+            for (const z3::expr &a : s.assertions())
+              rung->add(a);
+          }
+          z3::solver &t = rung ? *rung : s;
+          t.set("rlimit", static_cast<unsigned>(budget));
+          SolverCost before = solverCost(t);
+          z3::check_result r = t.check();
+          SolverCost spent = charge(solverCost(t) - before);
+          if (r == z3::unsat)
+            proved(spent);
+          undone = r == z3::unknown && spent.rlimit < budget;
+          return r;
+        };
+        unsigned long long top =
+            options.rlimit ? options.rlimit : kSliceLadderTop;
+        // Each query leaves the race on a model, on the wall clock, or when
+        // Z3 gives up. When the whole query leaves it on the clock, the
+        // slice still gets the full budget, as it always did, and the
+        // whole query is decided last, on the full budget too, for the
+        // answer the goal reports.
+        bool sliceOpen = true, wholeOpen = true;
+        for (unsigned long long b = std::min(kSliceRlimit, top);;
+             b = std::min(b * 4, top)) {
+          bool atTop = b >= top || !wholeOpen;
+          unsigned long long budget = atTop ? options.rlimit : b;
+          if (sliceOpen) {
+            result = check(sliced, budget, atTop);
+            if (result == z3::unsat)
+              return;
+            sliceOpen = result == z3::unknown && !atTop && !undone;
+          }
+          if (!sliceOpen) {
+            atTop = true;
+            budget = options.rlimit;
+          }
+          js.unsliced = true;
+          result = check(full, budget, atTop);
+          if (result == z3::unsat || result == z3::sat || atTop)
+            break;
+          if (undone)
+            wholeOpen = false;
+        }
+        if (result == z3::unsat)
+          return;
       }
     } catch (const z3::exception &e) {
       out.proved = false;
