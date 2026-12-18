@@ -1,0 +1,33 @@
+# Ben Hoyt's countwords (https://github.com/benhoyt/countwords, MIT, see
+# LICENSE) at commit d8c5cf3af2f58f4ca8b4f6d59cfd3329f815c453: the C, C++ and
+# Rust programs bench/countwords runs against Pia (#1141). optimized.c,
+# simple.c, optimized.cpp and simple.cpp are upstream's files of those
+# names; optimized.rs and simple.rs are rust/optimized/main.rs and
+# rust/simple/main.rs. Each is otherwise unmodified; a change lives in a
+# .patch beside its file.
+
+package(default_visibility = ["//bench/countwords:__subpackages__"])
+
+licenses(["notice"])
+
+exports_files([
+    "LICENSE",
+    "optimized.c",
+    "optimized.cpp",
+    "simple.c",
+    "simple.cpp",
+    "simple.rs",
+])
+
+# The optimized Rust program hashes with the fxhash crate; Bazel builds the
+# benchmarks with no crates, so the patch writes fxhash's FxHasher out in the
+# file, the same mixing over the same pieces.
+genrule(
+    name = "optimized_rs",
+    srcs = [
+        "optimized.rs",
+        "optimized.rs.patch",
+    ],
+    outs = ["patched/optimized.rs"],
+    cmd = "cp $(location optimized.rs) $@ && patch --quiet $@ $(location optimized.rs.patch)",
+)

@@ -1,0 +1,122 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bench/codegen:flags.bzl", "C_OPTS", "FEATURES", "RUST_OPTS")
+load("//tools/piac:pia.bzl", "pia_library", "pia_link")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# count-words (#1141): Ben Hoyt's countwords problem, words read from stdin,
+# lowercased, counted and printed most frequent first. countwords.pia counts
+# in Pia.Mem.HashMap's flat_hash_map keyed by Pia.Text.String's owned
+# strings, against upstream's C, C++ and Rust programs
+# (third_party/benchmarks/benhoyt). tools/bench/countwords.py times them;
+# README.md has the numbers.
+
+pia_library(
+    name = "countwords_pia_lib",
+    src = "countwords.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:fn",
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Core/Algo:heap",
+        "//lib/Pia/Core/Algo:permutation",
+        "//lib/Pia/Core/Algo:sort",
+        "//lib/Pia/Math:cost",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:capacity",
+        "//lib/Pia/Mem:hash_keyed",
+        "//lib/Pia/Mem:hash_map",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:keyed",
+        "//lib/Pia/Mem:map",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:release",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+        "//lib/Pia/Text:string",
+    ],
+)
+
+pia_link(
+    name = "countwords_pia_obj",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":countwords_pia_lib"],
+)
+
+cc_binary(
+    name = "countwords_pia",
+    srcs = [
+        "main.c",
+        ":countwords_pia_obj",
+    ],
+    copts = C_OPTS,
+    features = FEATURES,
+    target_compatible_with = PIA_TARGETS,
+)
+
+cc_binary(
+    name = "countwords_c",
+    srcs = ["//third_party/benchmarks/benhoyt:optimized.c"],
+    copts = C_OPTS,
+    features = FEATURES,
+)
+
+cc_binary(
+    name = "countwords_c_simple",
+    srcs = ["//third_party/benchmarks/benhoyt:simple.c"],
+    copts = C_OPTS,
+    features = FEATURES,
+)
+
+cc_binary(
+    name = "countwords_cpp",
+    srcs = ["//third_party/benchmarks/benhoyt:optimized.cpp"],
+    copts = C_OPTS + ["-std=c++20"],
+    features = FEATURES,
+)
+
+cc_binary(
+    name = "countwords_cpp_simple",
+    srcs = ["//third_party/benchmarks/benhoyt:simple.cpp"],
+    copts = C_OPTS + ["-std=c++20"],
+    features = FEATURES,
+)
+
+rust_binary(
+    name = "countwords_rust",
+    srcs = ["//third_party/benchmarks/benhoyt:optimized_rs"],
+    crate_root = "//third_party/benchmarks/benhoyt:optimized_rs",
+    edition = "2021",
+    rustc_flags = RUST_OPTS,
+)
+
+rust_binary(
+    name = "countwords_rust_simple",
+    srcs = ["//third_party/benchmarks/benhoyt:simple.rs"],
+    crate_root = "//third_party/benchmarks/benhoyt:simple.rs",
+    edition = "2021",
+    rustc_flags = RUST_OPTS,
+)
+
+PROGRAMS = [
+    ":countwords_pia",
+    ":countwords_c",
+    ":countwords_c_simple",
+    ":countwords_cpp",
+    ":countwords_cpp_simple",
+    ":countwords_rust",
+    ":countwords_rust_simple",
+]
+
+sh_test(
+    name = "countwords_test",
+    srcs = ["same_output_test.sh"],
+    args = ["$(rootpath %s)" % p for p in PROGRAMS],
+    data = PROGRAMS,
+    target_compatible_with = PIA_TARGETS,
+)

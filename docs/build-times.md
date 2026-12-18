@@ -71,6 +71,19 @@ A Zig clean build starts from empty caches, so it also builds Zig's runtime libr
 
 The three small problems build in under a second in Pia, a few tenths of a second more than in C. base64 takes a minute. Its 207 goals include the loop invariants that put every write of the encoder and decoder in bounds, and 40 of its 66 seconds were spent encoding those goals on one thread, which a rebuild paid again. The table predates encoding on `--jobs` threads: on the same machine base64 now verifies in 22 seconds rather than 50, 7.6 of them encoding (ADR 0032, amendment of 2026-12-02).
 
+### count-words
+
+[count-words](https://github.com/pia-language/pia-lang/tree/main/bench/countwords) counts the words of a text in a map keyed by owned strings, against Ben Hoyt's optimized C, C++ and Rust programs. Measured later than the table above, on a 4-core Intel Xeon at 2.30 GHz with `tools/bench/build_times.py --runs 1`, a `piac` from main (0.1.0+1544), clang 18.1.3 and rustc 1.97. The run is the median of 7 runs on the KJV Bible ×10 (43 MB) of programs built with `bazel build -c opt` (clang 19.1.7, rustc 1.89.0), in seconds:
+
+| Problem | Program | Clean build | Front end | Encoding | Proving | Code generation | Link | Rebuild | Run |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| countwords | Pia | 458.11 | 34.31 | 41.60 | 367.63 | 14.04 | 0.58 | 90.53 | 0.291 |
+| countwords | C | 0.16 | | | | | | 0.16 | 0.172 |
+| countwords | C++ | 0.94 | | | | | | 0.94 | 0.182 |
+| countwords | Rust | 1.32 | | | | | | 1.32 | 0.247 |
+
+The Pia clean build proves every library module the program imports: `Pia.Mem.HashMap` (198 s) and `Pia.Mem.Heap` (136 s) are most of it. `countwords.pia` alone takes 15.5 s clean and 10.0 s with its proofs cached. The Pia program frees all it allocates and grows its table from one entry; the C and C++ programs use a fixed table and never free.
+
 ## Micro benchmarks
 
 A micro benchmark ([performance](performance.md#one-operation-at-a-time), [ADR 0117](adr/0117-micro-benchmarks-with-google-benchmark-and-pia-bench.md)) times one operation, such as an insert into a map, in each language. Every language links the same Google Benchmark driver, so this table gives the build times of each language's cases alone. For Pia, that includes proving the library modules they import. Measured on a 4-core Intel Xeon at 2.30 GHz with `tools/bench/build_times.py --runs 1`, a `piac` from main (0.1.0+996), clang 18.1.3 and rustc 1.97, in seconds:
