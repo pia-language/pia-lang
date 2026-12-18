@@ -74,6 +74,12 @@ let lemma scan_out (i : usize) (n : usize) (w : usize) : unit
 = scan_mono i n w;
   if i < n then (scan_step i w; scan_mono (i + 1) n w) else ()
 
+(* Saturating sums grow with their terms: total_scan's step. *)
+let lemma sum_le (a : usize) (b : usize) (c : usize) (d : usize) : unit
+  requires a <= c && b <= d
+  ensures sadd a b <= sadd c d
+= ()
+
 (* The saturating sum of c j for j below n, so a bound can add a cost that
    changes from step to step, such as a requirement's on each element. *)
 let spec total (f : type where Function f usize usize) (n : usize) (c : f) : usize @opaque
@@ -96,4 +102,5 @@ let lemma total_mono (f : type where Function f usize usize) (i : usize) (n : us
 let lemma total_scan (f : type where Function f usize usize) (n : usize) (c : f) (w : usize) : unit
   decreases n
 = if n = 0 then (total_zero c; scan_zero w)
-  else (total_step (n - 1) c; scan_step (n - 1) w; total_scan (n - 1) c w)
+  else (total_step (n - 1) c; scan_step (n - 1) w; total_scan (n - 1) c w;
+        sum_le (total (n - 1) c) (c (n - 1)) (scan (n - 1) w) (sadd 1 w))
