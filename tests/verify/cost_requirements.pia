@@ -1,0 +1,72 @@
+(* Requirement costs (ADR 0128, rung A): `cost of same a b`, where `same`
+   is a requirement no concept bounds, is its cost by name. A generic over
+   the concept is proved once, with that cost an uninterpreted function of
+   the arguments, as the requirement's result is: `both` spends two calls
+   and the two costs, whatever they are. A caller of an instance reads the
+   instance's own cost: `use8` the cost piac infers for the loop-free u8
+   `same` (no calls), `use_bytes` the bound the [u8] `same` states. So
+   `cost of plain n` names the inferred cost of a function with no clause.
+
+   Inputs/cost_requirements_use.pia's `once` imports a module whose interface bounds `both` the same way, and
+   its importer's u8 `same` gives the cost. Inputs/cost_requirements_bad.pia
+   has the bounds that do not hold, and tests/irgen/cost_of_unbounded.pia
+   the error for a bound that leaves a requirement's cost out.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/cost_requirements_pair.pia
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: not piac --verify --no-lint --iface-path=%t %S/Inputs/cost_requirements_use.pia | FileCheck --check-prefix=USE %s
+// RUN: piac --emit=obj --no-lint -o %t/req.o %s
+// RUN: not piac --verify --no-lint %S/Inputs/cost_requirements_bad.pia | FileCheck --check-prefix=BAD %s
+*)
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let same (a : u8) (b : u8) : bool = a = b
+
+let same (a : [u8]) (b : [u8]) : bool
+  costs calls <= len b
+= let i : mutable usize = 0 in
+  while i < len b
+    invariant i <= len b
+    invariant spent calls <= i
+    decreases len b - i
+  do i <- i + 1 done;
+  len a = len b
+
+let both (t : type where Same t) (a : t) (b : t) : bool
+  costs calls <= 2 + cost of same a b + cost of same b a
+= let x = same a b in
+  let y = same b a in
+  x && y
+
+let use8 (a : u8) (b : u8) : bool
+  costs calls <= 3
+= both a b
+
+let plain (n : u8) : u8 = n
+
+let named_plain (n : u8) : u8
+  costs calls <= 1 + cost of plain n
+= plain n
+
+let use_bytes (a : [u8]) (b : [u8]) : bool
+  requires len a <= 10 && len b <= 10
+  costs calls <= 23
+= both a b
+
+(* `both` is proved once, for every type, and each instance is that proof.
+// CHECK: cost_requirements.pia:38:3: proved: the cost on calls is within its bound [generic]
+// CHECK: cost_requirements.pia:44:3: proved: the cost on calls is within its bound
+// CHECK: cost_requirements.pia:50:3: proved: the cost on calls is within its bound
+// CHECK: cost_requirements.pia:55:3: proved: the cost on calls is within its bound
+// CHECK: 'both<u8>' is an instance of the generic proof of 'both' [generic]
+// CHECK: 'both<[u8]>' is an instance of the generic proof of 'both' [generic]
+// CHECK: 13 proved, 0 failed, 0 skipped
+// USE: cost_requirements_use.pia:8:3: proved: the cost on calls is within its bound
+// USE: cost_requirements_use.pia:12:3: failed: the cost on calls is within its bound
+// USE: 2 proved, 1 failed, 0 skipped
+// BAD: cost_requirements_bad.pia:12:3: failed: the cost on calls is within its bound [generic]
+// BAD: cost_requirements_bad.pia:24:3: failed: the cost on calls is within its bound
+// BAD: 2 proved, 2 failed, 0 skipped
+*)

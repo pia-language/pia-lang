@@ -1,0 +1,25 @@
+(* Requirement costs that do not hold: tests/verify/cost_requirements.pia.
+   `short` names one of its two calls: it is proved once for every type,
+   where the requirement's cost is any number, so it fails. `cheap` bounds
+   the u8 instance by less than it spends. *)
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let same (a : u8) (b : u8) : bool = a = b
+
+let short (t : type where Same t) (a : t) (b : t) : bool
+  costs calls <= 2 + cost of same a b
+= let x = same a b in
+  let y = same b a in
+  x && y
+
+let both (t : type where Same t) (a : t) (b : t) : bool
+  costs calls <= 2 + cost of same a b + cost of same b a
+= let x = same a b in
+  let y = same b a in
+  x && y
+
+let cheap (a : u8) (b : u8) : bool
+  costs calls <= 2
+= both a b

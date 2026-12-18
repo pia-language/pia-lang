@@ -1,0 +1,20 @@
+(* A module whose exported generic bounds its cost by a requirement's,
+   `cost of same a b`, which no concept states: tests/verify/cost_requirements.pia
+   imports it. *)
+module Toy.Req : Pair
+
+interface Pair = sig
+  let meta Same : concept
+  let both : (t : type where Same t) -> (a : t) -> (b : t) -> bool
+    costs calls <= 2 + cost of same a b + cost of same b a
+end
+
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let both (t : type where Same t) (a : t) (b : t) : bool
+  costs calls <= 2 + cost of same a b + cost of same b a
+= let x = same a b in
+  let y = same b a in
+  x && y

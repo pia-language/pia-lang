@@ -85,6 +85,11 @@ VERIFY_EXEMPT = {
     # whose failing bounds it checks.
     "cost_named_steps.pia",
     "cost_named_bad.pia",
+    # Inputs of cost_requirements.pia: the module it imports, its importer
+    # and the program whose bounds fail.
+    "cost_requirements_pair.pia",
+    "cost_requirements_use.pia",
+    "cost_requirements_bad.pia",
     # An IRGen regression: a call to a function that takes a function
     # carries its `inout` argument out of a loop or branch.
     "hof_threaded.pia",

@@ -3633,6 +3633,16 @@ class Gen {
         if (!v)
           return false;
         part = *v;
+      } else if (isPromised(sig) && k.clause &&
+                 namesCost(*k.clause->kids[0], sig)) {
+        // A requirement's cost, which no concept states, named in the
+        // bound: uninterpreted in the generic proof (ADR 0128, rung A). A
+        // bound that does not name it leaves the generic to be proved at
+        // each instance, as before (unboundedCost).
+        std::optional<Value> v = unstatedCost(n, sig, k.name, operands, call);
+        if (!v)
+          return false;
+        part = *v;
       } else {
         // Known only once every function is made: a constant that
         // resolveCosts fills in.
@@ -3853,17 +3863,81 @@ class Gen {
   // without comparing the buffers or records they come from (the
   // calculus's footprints). At a call they are read before the call, over
   // the state the call began in, as boundAt reads a bound.
+  // Whether `sig` is a requirement of a concept the generic being proved
+  // is constrained by, which it calls as an uninterpreted function.
+  bool isPromised(const sema::FuncSig &sig) const {
+    return sig.item && sig.item->kind == NodeKind::SigVal &&
+           llvm::any_of(promisedSigs_,
+                        [&](const sema::FuncSig &r) { return &r == &sig; });
+  }
+
+  // `cost of g x` for a g with no clause on the counter (ADR 0128, rung A).
+  // A requirement's cost, in the generic proof over it, is an uninterpreted
+  // spec function of its arguments, as its result is: the proof holds for
+  // every cost an instance has, and a caller of the instance reads the
+  // instance's own. A function's cost that piac infers, a loop-free one's,
+  // is the constant inferred, which resolveCosts fills in.
+  std::optional<Value> unstatedCost(const Node &n, const sema::FuncSig &sig,
+                                    const std::string &counter,
+                                    llvm::ArrayRef<Value> operands,
+                                    mlir::Operation *at) {
+    if (operands.size() != sig.params.size()) {
+      fail(n, cat("'cost of' needs every argument of '", sig.source(), "'"));
+      return std::nullopt;
+    }
+    bool requirement = isPromised(sig);
+    llvm::SmallVector<Value> read;
+    if (requirement)
+      read.append(operands.begin(), operands.end());
+    std::string symbol = cat(sig.name, ".cost.", counter);
+    auto spec = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
+    if (!spec) {
+      llvm::SmallVector<Type> types;
+      for (Value o : read)
+        types.push_back(o.getType());
+      Location cl = sig.item ? loc(*sig.item) : loc(n);
+      mlir::OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPointToEnd(module_.getBody());
+      spec = create<mlir::func::FuncOp>(
+          cl, symbol, b_.getFunctionType(types, {counterType()}));
+      spec.setPrivate();
+      spec->setAttr(PiaDialect::getSpecAttrName(), b_.getUnitAttr());
+      spec->setAttr("pia.cost_name", b_.getStringAttr(sig.name));
+      if (requirement) {
+        spec->setAttr(PiaDialect::getAbstractAttrName(), b_.getUnitAttr());
+        spec->setAttr("pia.generic_proof",
+                      b_.getStringAttr(cat("cost of ", sig.source())));
+      } else {
+        mlir::Block *entry = spec.addEntryBlock();
+        b_.setInsertionPointToStart(entry);
+        Value k = counterConst(cl, 0);
+        mlir::Operation *c = k.getDefiningOp();
+        c->setAttr("pia.cost_of", b_.getStringAttr(sig.name));
+        c->setAttr("pia.cost_counter", b_.getStringAttr(counter));
+        c->setAttr(
+            "pia.cost_caller",
+            b_.getStringAttr(costSymbol_.empty() ? symbol : costSymbol_));
+        costSites_[c] = n.loc;
+        create<mlir::func::ReturnOp>(cl, mlir::ValueRange{k});
+      }
+    }
+    mlir::OpBuilder::InsertionGuard atCall(b_);
+    if (at)
+      b_.setInsertionPoint(at);
+    auto call = create<mlir::func::CallOp>(
+        loc(n), symbol, mlir::TypeRange{counterType()}, read);
+    call->setAttr("pia.in_contract", b_.getUnitAttr());
+    markCostBound(call.getResult(0));
+    return call.getResult(0);
+  }
+
   std::optional<Value> namedCost(const Node &n, const sema::FuncSig &sig,
                                  const std::string &counter,
                                  llvm::ArrayRef<Value> operands,
                                  mlir::Operation *at = nullptr) {
     const Node *clause = costClause(sig, counter);
-    if (!clause) {
-      fail(n, cat("'cost of' names the bound of '", sig.source(), "' on ",
-                  counter, ", which it does not have; give it a 'costs ",
-                  counter, " <= ...' clause"));
-      return std::nullopt;
-    }
+    if (!clause)
+      return unstatedCost(n, sig, counter, operands, at);
     const Node &bound = *clause->kids[0];
     for (size_t i : threaded(sig))
       if (mentionsOutsideOld(bound, sig.params[i].name)) {
@@ -4001,6 +4075,15 @@ class Gen {
       std::set<std::string> seen;
       if (!mayReach(symbol, counter, seen))
         return 0;
+    }
+    // A concept's requirement, in a generic proof: each instance has its
+    // own cost, which the bound can name (ADR 0128, rung A).
+    if (f->hasAttr("pia.theory") || f->hasAttr("pia.requirement")) {
+      llvm::StringRef req = llvm::StringRef(symbol).rsplit('.').second;
+      why = cat("is a concept's requirement, whose cost each instance has; "
+                "name it in the bound, as in 'cost of ",
+                req, " ...' (ADR 0128), or bound it in the concept");
+      return std::nullopt;
     }
     if (f->hasAttr(PiaDialect::getImportAttrName()) || f.isExternal()) {
       why = "is defined in another module";
