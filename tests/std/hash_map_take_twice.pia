@@ -39,8 +39,9 @@ import Pia.Mem.HashMap.HashMaps
 let twice (r : region) (m : inout mutable Pia.Mem.HashMap.flat_hash_map u16 u8 (Pia.Mem.Heap.typed u16 r) (Pia.Mem.Heap.typed u8 r) (Pia.Mem.Heap.typed u8 r)) : u8
   requires Pia.Mem.HashMap.valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot 7
 = let x = Pia.Mem.HashMap.take m 7 in
-(* CHECK: hash_map_take_twice.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.HashMap.take{{.*}}' holds{{$}}
+(* CHECK: hash_map_take_twice.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the precondition of 'Pia.Mem.HashMap.take{{.*}}' holds{{$}}
    CHECK-NEXT: counterexample: {{.*}}m.len =
+   With Assoc's axioms Z3 builds no model; the counterexample is the query's without them (#1539).
 *)
   let y = Pia.Mem.HashMap.take m 7 in
   x / 2 + y / 2

@@ -183,6 +183,8 @@ interface Maps = sig
   let spec vals_agree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ks : [k]) -> (vs : [v]) -> (n : usize) -> (s : Pia.Theory.Sorted.Sorted.map k v) -> bool
   (** n counts s's entries. Opaque, so its arithmetic stays apart from the theory's axioms (#1472). *)
   let spec len_ok : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (n : usize) -> (s : Pia.Theory.Sorted.Sorted.map k v) -> bool
+  (** What the associative concepts require of the table besides agree: valid. *)
+  let spec intact : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (r : region) -> (m : flat_map k v ka va r) -> bool
   (** The map's entries are exactly its view's: the same keys, each with the view's value, and as many. Opaque: clients carry it as a fact, and agree_at and agree_ix say what it gives. *)
   let spec agree : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (r : region) -> (m : flat_map k v ka va r) -> bool
   (** What agree says, at x: the map has x when its view does, and len is the view's size. *)
@@ -366,6 +368,8 @@ interface Maps = sig
   let spec holds : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> (x : k) -> bool
   (** The set as an ordered map to bool (Pia.Theory.Sorted, #1405): its keys in the theory's terms. *)
   let spec view : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> Pia.Theory.Sorted.Sorted.map k bool
+  (** What the associative concepts require of the table besides agree: valid. *)
+  let spec intact : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> bool
   (** The set's keys are exactly its view's, and as many. Opaque. *)
   let spec agree : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (r : region) -> (s : flat_set k ka r) -> bool
   (** What agree says, at x. *)
@@ -902,6 +906,10 @@ let spec vals_agree (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k]) 
    theory's axioms (#1472). *)
 let spec len_ok (k : type where Pia.Core.Order.Ord k) (v : type) (n : usize) (s : Pia.Theory.Sorted.Sorted.map k v) : bool @opaque
 = int n = Pia.Theory.Sorted.Sorted.size s
+
+(* What the associative concepts require of the table besides agree. *)
+let spec intact (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (r : region) (m : flat_map k v ka va r) : bool
+= valid m
 
 (* The map's entries are exactly its view's: the same keys, each with the
    view's value, and as many. Opaque: clients carry it as a fact, and
@@ -1506,29 +1514,29 @@ end
    is the invariant that ties the container to its view: every call
    requires it and keeps it. *)
 let meta OrderedAssociative (c : type) (k : type where Pia.Core.Order.Ord k) (v : type) : concept = sig
-  let valid : (m : c) -> bool
+  let intact : (m : c) -> bool
   let agree : (m : c) -> bool
   let view : (m : c) -> Pia.Theory.Sorted.Sorted.map k v
   let size : (m : borrowed c) -> usize
-    requires valid m && agree m
+    requires intact m && agree m
     ensures int result = Pia.Theory.Sorted.Sorted.size (view m) || result = 18446744073709551615
   let contains : (m : borrowed c) -> (x : k) -> bool
-    requires valid m && agree m
+    requires intact m && agree m
     ensures result = Pia.Theory.Sorted.Sorted.has (view m) x
   let get : (m : borrowed c) -> (x : k) -> Pia.Core.Option.option v
-    requires valid m && agree m
+    requires intact m && agree m
     ensures (match result with
              | Some y -> Pia.Theory.Sorted.Sorted.has (view m) x && Pia.Theory.Sorted.Sorted.get (view m) x = y
              | None -> Pia.Theory.Sorted.Sorted.has (view m) x = false)
   let insert : (m : inout mutable c) -> (x : k) -> (y : v) -> result (spot, bool) Pia.Mem.Alloc.oom
-    requires valid m && agree m
-    ensures valid m && agree m
+    requires intact m && agree m
+    ensures intact m && agree m
     ensures (match result with
              | Ok (_, b) -> b = (Pia.Theory.Sorted.Sorted.has (view (old m)) x = false) && view m = (if b then Pia.Theory.Sorted.Sorted.put (view (old m)) x y else view (old m))
              | Err _ -> view m = view (old m))
   let erase : (m : inout mutable c) -> (x : k) -> bool
-    requires valid m && agree m
-    ensures valid m && agree m
+    requires intact m && agree m
+    ensures intact m && agree m
     ensures view m = Pia.Theory.Sorted.Sorted.del (view (old m)) x && result = Pia.Theory.Sorted.Sorted.has (view (old m)) x
 end
 
@@ -1538,29 +1546,29 @@ end
    is the invariant that ties the container to its view: every call
    requires it and keeps it. *)
 let meta HashedAssociative (c : type) (k : type where Pia.Core.Order.Eq k) (v : type) : concept = sig
-  let valid : (m : c) -> bool
+  let intact : (m : c) -> bool
   let agree : (m : c) -> bool
   let view : (m : c) -> Pia.Theory.Assoc.Assoc.map k v
   let size : (m : borrowed c) -> usize
-    requires valid m && agree m
+    requires intact m && agree m
     ensures int result = Pia.Theory.Assoc.Assoc.size (view m) || result = 18446744073709551615
   let contains : (m : borrowed c) -> (x : k) -> bool
-    requires valid m && agree m
+    requires intact m && agree m
     ensures result = Pia.Theory.Assoc.Assoc.has (view m) x
   let get : (m : borrowed c) -> (x : k) -> Pia.Core.Option.option v
-    requires valid m && agree m
+    requires intact m && agree m
     ensures (match result with
              | Some y -> Pia.Theory.Assoc.Assoc.has (view m) x && Pia.Theory.Assoc.Assoc.get (view m) x = y
              | None -> Pia.Theory.Assoc.Assoc.has (view m) x = false)
   let insert : (m : inout mutable c) -> (x : k) -> (y : v) -> result (spot, bool) Pia.Mem.Alloc.oom
-    requires valid m && agree m
-    ensures valid m && agree m
+    requires intact m && agree m
+    ensures intact m && agree m
     ensures (match result with
              | Ok (_, b) -> b = (Pia.Theory.Assoc.Assoc.has (view (old m)) x = false) && view m = (if b then Pia.Theory.Assoc.Assoc.put (view (old m)) x y else view (old m))
              | Err _ -> view m = view (old m))
   let erase : (m : inout mutable c) -> (x : k) -> bool
-    requires valid m && agree m
-    ensures valid m && agree m
+    requires intact m && agree m
+    ensures intact m && agree m
     ensures view m = Pia.Theory.Assoc.Assoc.del (view (old m)) x && result = Pia.Theory.Assoc.Assoc.has (view (old m)) x
 end
 
@@ -1583,6 +1591,10 @@ let spec holds (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k
    in the theory's terms. *)
 let spec view (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : flat_set k ka r) : Pia.Theory.Sorted.Sorted.map k bool
 = s.abs
+
+(* What the associative concepts require of the table besides agree. *)
+let spec intact (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : flat_set k ka r) : bool
+= valid s
 
 (* The set's keys are exactly its view's, and as many. Opaque. *)
 let spec agree (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (r : region) (s : flat_set k ka r) : bool @opaque
@@ -1940,24 +1952,24 @@ end
    to bool whose keys are the set's (each mapped to true), and `agree s`
    ties the set to it, as for the associative maps (#1405). *)
 let meta OrderedSet (c : type) (k : type where Pia.Core.Order.Ord k) : concept = sig
-  let valid : (s : c) -> bool
+  let intact : (s : c) -> bool
   let agree : (s : c) -> bool
   let view : (s : c) -> Pia.Theory.Sorted.Sorted.map k bool
   let size : (s : borrowed c) -> usize
-    requires valid s && agree s
+    requires intact s && agree s
     ensures int result = Pia.Theory.Sorted.Sorted.size (view s) || result = 18446744073709551615
   let contains : (s : borrowed c) -> (x : k) -> bool
-    requires valid s && agree s
+    requires intact s && agree s
     ensures result = Pia.Theory.Sorted.Sorted.has (view s) x
   let insert : (s : inout mutable c) -> (x : k) -> result bool Pia.Mem.Alloc.oom
-    requires valid s && agree s
-    ensures valid s && agree s
+    requires intact s && agree s
+    ensures intact s && agree s
     ensures (match result with
              | Ok b -> b = (Pia.Theory.Sorted.Sorted.has (view (old s)) x = false) && view s = (if b then Pia.Theory.Sorted.Sorted.put (view (old s)) x true else view (old s))
              | Err _ -> view s = view (old s))
   let erase : (s : inout mutable c) -> (x : k) -> bool
-    requires valid s && agree s
-    ensures valid s && agree s
+    requires intact s && agree s
+    ensures intact s && agree s
     ensures view s = Pia.Theory.Sorted.Sorted.del (view (old s)) x && result = Pia.Theory.Sorted.Sorted.has (view (old s)) x
 end
 
@@ -1965,24 +1977,24 @@ end
    to bool whose keys are the set's (each mapped to true), and `agree s`
    ties the set to it, as for the associative maps (#1405). *)
 let meta HashedSet (c : type) (k : type where Pia.Core.Order.Eq k) : concept = sig
-  let valid : (s : c) -> bool
+  let intact : (s : c) -> bool
   let agree : (s : c) -> bool
   let view : (s : c) -> Pia.Theory.Assoc.Assoc.map k bool
   let size : (s : borrowed c) -> usize
-    requires valid s && agree s
+    requires intact s && agree s
     ensures int result = Pia.Theory.Assoc.Assoc.size (view s) || result = 18446744073709551615
   let contains : (s : borrowed c) -> (x : k) -> bool
-    requires valid s && agree s
+    requires intact s && agree s
     ensures result = Pia.Theory.Assoc.Assoc.has (view s) x
   let insert : (s : inout mutable c) -> (x : k) -> result bool Pia.Mem.Alloc.oom
-    requires valid s && agree s
-    ensures valid s && agree s
+    requires intact s && agree s
+    ensures intact s && agree s
     ensures (match result with
              | Ok b -> b = (Pia.Theory.Assoc.Assoc.has (view (old s)) x = false) && view s = (if b then Pia.Theory.Assoc.Assoc.put (view (old s)) x true else view (old s))
              | Err _ -> view s = view (old s))
   let erase : (s : inout mutable c) -> (x : k) -> bool
-    requires valid s && agree s
-    ensures valid s && agree s
+    requires intact s && agree s
+    ensures intact s && agree s
     ensures view s = Pia.Theory.Assoc.Assoc.del (view (old s)) x && result = Pia.Theory.Assoc.Assoc.has (view (old s)) x
 end
 

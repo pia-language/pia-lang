@@ -9261,6 +9261,12 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
                  "function or the lemma, or prove the fact by induction in a "
                  "lemma";
   }
+  if (v.withoutAxioms) {
+    std::string bare = "the counterexample leaves out the theory axioms this "
+                       "goal uses: with them, the solver found no proof and "
+                       "built no model (#1539)";
+    out.hint = out.hint.empty() ? bare : out.hint + "; " + bare;
+  }
   if (v.ownAxioms) {
     std::string own = "the counterexample meets the axioms this goal uses; "
                       "with every axiom of its theories, the solver found "
