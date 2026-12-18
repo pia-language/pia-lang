@@ -15417,8 +15417,9 @@ class Gen {
   static syntax::NodePtr conceptArgNode(const Node &a) {
     if (a.kind == NodeKind::TypeName || a.kind == NodeKind::TypeApp)
       return syntax::clone(a);
-    if (a.kind == NodeKind::Name)
-      return syntax::makeNode(NodeKind::TypeName, a.loc, a.text);
+    // An imported name, `Pia.Mem.Pool.lease`, parses as fields of a name.
+    if (std::string name = dottedName(a); !name.empty())
+      return syntax::makeNode(NodeKind::TypeName, a.loc, name);
     if (a.kind == NodeKind::RecordLit && a.flags == "tuple") {
       syntax::NodePtr app = syntax::makeNode(NodeKind::TypeApp, a.loc);
       app->add(syntax::makeNode(NodeKind::TypeName, a.loc,
@@ -15434,9 +15435,10 @@ class Gen {
       return app;
     }
     if (a.kind == NodeKind::Apply && !a.kids.empty() &&
-        a.kids[0]->kind == NodeKind::Name) {
+        !dottedName(*a.kids[0]).empty()) {
       syntax::NodePtr app = syntax::makeNode(NodeKind::TypeApp, a.loc);
-      app->add(syntax::makeNode(NodeKind::TypeName, a.loc, a.kids[0]->text));
+      app->add(
+          syntax::makeNode(NodeKind::TypeName, a.loc, dottedName(*a.kids[0])));
       for (size_t i = 1; i < a.kids.size(); ++i) {
         syntax::NodePtr e = conceptArgNode(*a.kids[i]);
         if (!e)
@@ -15461,7 +15463,39 @@ class Gen {
       return types_.resolve(asType);
     }
     syntax::NodePtr t = conceptArgNode(a);
-    return t ? resolveUnder(*t, bound) : Type();
+    if (!t)
+      return Type();
+    dropRegionArgs(*t, bound);
+    return resolveUnder(*t, bound);
+  }
+
+  // Leaves out of a type application the arguments that name no type and
+  // no type parameter: its regions, as `r` in `Pia.Text.String.string r`.
+  // The region pass strips them from a module's own signatures, but an
+  // imported signature's `where` keeps them (#1517).
+  void dropRegionArgs(Node &t, const std::map<std::string, Type> &bound) {
+    if (t.kind != NodeKind::TypeApp)
+      return;
+    std::vector<syntax::NodePtr> kept;
+    for (size_t i = 0; i < t.kids.size(); ++i) {
+      Node &k = *t.kids[i];
+      if (i > 0 && k.kind == NodeKind::TypeName && !bound.count(k.text)) {
+        size_t errors = diags_.count();
+        bool type = static_cast<bool>(types_.resolve(k));
+        diags_.truncate(errors);
+        if (!type)
+          continue;
+      }
+      dropRegionArgs(k, bound);
+      kept.push_back(std::move(t.kids[i]));
+    }
+    // A type whose only arguments were regions is its name alone.
+    if (kept.size() == 1) {
+      syntax::NodePtr head = std::move(kept[0]);
+      t = std::move(*head);
+      return;
+    }
+    t.kids = std::move(kept);
   }
 
   // --- ranking generic overloads (ADR 0034, step 5) --------------------

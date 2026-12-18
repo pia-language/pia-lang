@@ -1,0 +1,18 @@
+(* Constraints whose concept arguments are another module's generic types,
+   one of them applied to a region: tests/std/qualified_concept_args.pia
+   imports them (#1517). *)
+module Qualified : Args
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+
+interface Args = sig
+  let spec of_options : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Core.Option.option u8) r) -> (x : a) -> bool
+  let spec of_leases : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Mem.Pool.lease u8 r) r) -> (x : a) -> bool
+end
+
+let spec of_options (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Core.Option.option u8) r) (x : a) : bool = true
+let spec of_leases (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Mem.Pool.lease u8 r) r) (x : a) : bool = true
