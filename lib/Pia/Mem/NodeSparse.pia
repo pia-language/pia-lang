@@ -994,9 +994,16 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
     if (m.len + 1) * 4 <= m.buckets * 3 then Ok ()
     else if m.buckets > 549755813888 then Err OutOfMemory
     else widen m (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled m.buckets)) in
+  assert (spent calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))));
+  assert (spent iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))));
   match widened with
   | Err e -> Err e
-  | Ok -> (shaped_open m.t m.g m.buckets m.len; Ok (vacancy m x))
+  | Ok ->
+    (shaped_open m.t m.g m.buckets m.len;
+     assert (m.len = old m.len);
+     Pia.Mem.SparseHash.sadd_le (spent calls) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (weight x))) (Pia.Math.Cost.sadd 3 (weight x)))) 1));
+     Pia.Mem.SparseHash.sadd_le (spent iterations) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (weight x)) (weight x));
+     Ok (vacancy m x))
 
 (* ready_slot at the map level: makes x's group ready for the vacant slot
    q that room found. *)
