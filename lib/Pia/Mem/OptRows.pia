@@ -58,6 +58,8 @@ interface OptRowStore = sig
   (** No call reaches this: it stands for a value where there is none. *)
   let never : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (e : usize) -> t
     requires false
+    costs calls <= 0
+    costs iterations <= 0
   (** Reads element e of a present segment. *)
   let get : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (e : usize) -> t
     requires coupled o && some o && present o (e / 512)
@@ -66,6 +68,8 @@ interface OptRowStore = sig
   let at : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (l : usize) -> (i : usize) -> t
     requires coupled o && some o && present o (l / 64) && l < 536870912 && i < 8
     ensures result = o.v.[l * 8 + i]
+    costs calls <= 1
+    costs iterations <= 0
   (** Writes element e, in the rows when they are there. *)
   let put : (t : type) -> (r : region) -> (@keeps o : inout mutable orows t r) -> (e : usize) -> (x : t) -> unit
     requires coupled o && present o (e / 512) && e < 4294967296

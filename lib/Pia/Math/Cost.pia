@@ -45,6 +45,45 @@ interface Scan = sig
     requires forall (j in 0 .. n). c j <= sadd 1 w
     ensures total n c <= scan n w
     decreases n
+  (** The largest c xs.[j] for j below n (0 when n is 0 or past len xs): a bound on what one step of a search over xs costs, when step j costs c xs.[j] (ADR 0128, rung A). Opaque: reason with top_at. *)
+  let spec top : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (n : usize) -> (c : f) -> usize
+  let lemma top_at : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (n : usize) -> (c : f) -> (j : usize) -> unit
+    requires j < n && n <= len xs
+    ensures c xs.[j] <= top xs n c
+    decreases n
+  (** j is an index of a run from a in a buffer of n: a + j < n, said without overflow. *)
+  let spec within : (n : usize) -> (a : usize) -> (j : usize) -> bool
+  (** What i steps of a search over the m elements of xs from a spend in calls, when the step at j calls one function that costs c xs.[a + j] and steps past m call nothing, as in a row search comparing x with each key (ADR 0128, rung A). *)
+  let spec runs : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (i : usize) -> (c : f) -> usize
+  (** The same search's iterations: one per step, and what the step's call costs. *)
+  let spec steps : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (i : usize) -> (c : f) -> usize
+  let lemma runs_zero : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (c : f) -> unit
+    ensures runs xs a m 0 c = 0 && steps xs a m 0 c = 0
+  let lemma runs_step : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (i : usize) -> (c : f) -> unit
+    requires i < 18446744073709551615
+    ensures runs xs a m (i + 1) c = sadd (runs xs a m i c) (if i < m && within (len xs) a i then sadd 1 (c xs.[a + i]) else 0)
+    ensures steps xs a m (i + 1) c = sadd (steps xs a m i c) (sadd 1 (if i < m && within (len xs) a i then c xs.[a + i] else 0))
+  (** Each step costs at most 1 + the top of c over all of xs. *)
+  let lemma runs_top : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (i : usize) -> (c : f) -> unit
+    ensures runs xs a m i c <= scan i (top xs (len xs) c)
+    decreases i
+  let lemma steps_top : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (i : usize) -> (c : f) -> unit
+    ensures steps xs a m i c <= scan i (top xs (len xs) c)
+    decreases i
+  (** A run read from a copy of its elements costs the same. *)
+  let lemma runs_same : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (ys : [t]) -> (b : usize) -> (m : usize) -> (i : usize) -> (c : f) -> unit
+    requires a <= len xs && m <= len xs - a && b <= len ys && m <= len ys - b
+    requires forall (j in 0 .. m). xs.[a + j] = ys.[b + j]
+    ensures runs xs a m i c = runs ys b m i c && steps xs a m i c = steps ys b m i c
+    decreases i
+  (** One more step of a loop whose steps each call something bounded by a, after b more: what a caller's invariant `spent calls <= sadd b (scan i a)` needs at the call, s being spent before it. *)
+  let lemma scan_call : (b : usize) -> (s : usize) -> (i : usize) -> (a : usize) -> unit
+    requires i < 18446744073709551615 && s <= sadd b (scan i a)
+    ensures sadd s (sadd 1 a) <= sadd b (scan (i + 1) a)
+  (** The same for iterations: s, spent once the step's iteration is counted, and its callee's a. *)
+  let lemma scan_iter : (s : usize) -> (i : usize) -> (a : usize) -> unit
+    requires i < 18446744073709551615 && s <= sadd (scan i a) 1
+    ensures sadd s a <= scan (i + 1) a
 end
 
 (* a + b, or the largest usize when that overflows: how counters add. *)
@@ -108,3 +147,63 @@ let lemma total_scan (f : type where Function f usize usize) (n : usize) (c : f)
 = if n = 0 then (total_zero c; scan_zero w)
   else (total_step (n - 1) c; scan_step (n - 1) w; total_scan (n - 1) c w;
         sum_le (total (n - 1) c) (c (n - 1)) (scan (n - 1) w) (sadd 1 w))
+
+let spec top (t : type) (f : type where Function f t usize) (xs : [t]) (n : usize) (c : f) : usize @opaque
+  decreases n
+= if n = 0 || n > len xs then 0 else if top xs (n - 1) c <= c xs.[n - 1] then c xs.[n - 1] else top xs (n - 1) c
+
+let lemma top_at (t : type) (f : type where Function f t usize) (xs : [t]) (n : usize) (c : f) (j : usize) : unit
+  decreases n
+  with top
+= if j + 1 = n then (assert (xs.[j] = xs.[n - 1]); assert (c xs.[j] = c xs.[n - 1]))
+  else top_at xs (n - 1) c j
+
+let spec within (n : usize) (a : usize) (j : usize) : bool = a <= n && j < n - a
+
+let spec runs (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (i : usize) (c : f) : usize
+= total i (let [borrowed xs, a, m, c] (j : usize) : usize => if j < m && within (len xs) a j then sadd 1 (c xs.[a + j]) else 0)
+
+let spec steps (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (i : usize) (c : f) : usize
+= total i (let [borrowed xs, a, m, c] (j : usize) : usize => sadd 1 (if j < m && within (len xs) a j then c xs.[a + j] else 0))
+
+let lemma runs_zero (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (c : f) : unit
+= total_zero (let [borrowed xs, a, m, c] (j : usize) : usize => if j < m && within (len xs) a j then sadd 1 (c xs.[a + j]) else 0);
+  total_zero (let [borrowed xs, a, m, c] (j : usize) : usize => sadd 1 (if j < m && within (len xs) a j then c xs.[a + j] else 0))
+
+let lemma runs_step (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (i : usize) (c : f) : unit
+= total_step i (let [borrowed xs, a, m, c] (j : usize) : usize => if j < m && within (len xs) a j then sadd 1 (c xs.[a + j]) else 0);
+  total_step i (let [borrowed xs, a, m, c] (j : usize) : usize => sadd 1 (if j < m && within (len xs) a j then c xs.[a + j] else 0))
+
+let lemma runs_top (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (i : usize) (c : f) : unit
+  decreases i
+= if i = 0 then (total_zero (let [borrowed xs, a, m, c] (j : usize) : usize => if j < m && within (len xs) a j then sadd 1 (c xs.[a + j]) else 0); scan_zero (top xs (len xs) c))
+  else (
+    runs_step xs a m (i - 1) c;
+    scan_step (i - 1) (top xs (len xs) c);
+    runs_top xs a m (i - 1) c;
+    (if i - 1 < m && within (len xs) a (i - 1) then top_at xs (len xs) c (a + (i - 1)) else ());
+    sum_le (runs xs a m (i - 1) c) (if i - 1 < m && within (len xs) a (i - 1) then sadd 1 (c xs.[a + (i - 1)]) else 0) (scan (i - 1) (top xs (len xs) c)) (sadd 1 (top xs (len xs) c)))
+
+let lemma steps_top (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (i : usize) (c : f) : unit
+  decreases i
+= if i = 0 then (total_zero (let [borrowed xs, a, m, c] (j : usize) : usize => sadd 1 (if j < m && within (len xs) a j then c xs.[a + j] else 0)); scan_zero (top xs (len xs) c))
+  else (
+    runs_step xs a m (i - 1) c;
+    scan_step (i - 1) (top xs (len xs) c);
+    steps_top xs a m (i - 1) c;
+    (if i - 1 < m && within (len xs) a (i - 1) then top_at xs (len xs) c (a + (i - 1)) else ());
+    sum_le (steps xs a m (i - 1) c) (sadd 1 (if i - 1 < m && within (len xs) a (i - 1) then c xs.[a + (i - 1)] else 0)) (scan (i - 1) (top xs (len xs) c)) (sadd 1 (top xs (len xs) c)))
+
+let lemma runs_same (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (ys : [t]) (b : usize) (m : usize) (i : usize) (c : f) : unit
+  decreases i
+= if i = 0 then (runs_zero xs a m c; runs_zero ys b m c)
+  else (
+    runs_step xs a m (i - 1) c; runs_step ys b m (i - 1) c;
+    runs_same xs a ys b m (i - 1) c;
+    if i - 1 < m then assert (xs.[a + (i - 1)] = ys.[b + (i - 1)]) else ())
+
+let lemma scan_call (b : usize) (s : usize) (i : usize) (a : usize) : unit
+= scan_step i a
+
+let lemma scan_iter (s : usize) (i : usize) (a : usize) : unit
+= scan_step i a

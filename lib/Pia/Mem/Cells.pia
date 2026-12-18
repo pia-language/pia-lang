@@ -58,6 +58,8 @@ interface CellStore = sig
   let get : (t : type) -> (r : region) -> (g : borrowed cells t r) -> (e : usize) -> t
     requires coupled g && present g (e / 64)
     ensures result = g.v.[e]
+    costs calls <= 0
+    costs iterations <= 0
   (** Writes element e of a present segment; the books and every other element stay. *)
   let put : (t : type) -> (r : region) -> (g : inout mutable cells t r) -> (e : usize) -> (x : t) -> unit
     requires coupled g && present g (e / 64)
