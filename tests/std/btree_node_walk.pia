@@ -11,6 +11,7 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Map.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Assoc.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Theory/Sorted.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Rows.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OptRows.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cells.pia
@@ -30,7 +31,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 1263 proved, 0 failed, 0 skipped
+// CHECK: 1267 proved, 0 failed, 0 skipped
 *)
 
 (* The walks state BtreeWalk's facts over the pools' views, from the

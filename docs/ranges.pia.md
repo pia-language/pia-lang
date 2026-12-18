@@ -34,6 +34,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Rows.RowStore
+import Pia.Math.Cost.Scan
 import Pia.Mem.OptRows.OptRowStore
 import Pia.Mem.Cells.CellStore
 import Pia.Mem.BtreePools.BtreePoolStore
@@ -80,6 +81,7 @@ $ piac --emit=interface -o . lib/Pia/Mem/Slab.pia
 $ piac --emit=interface -o . lib/Pia/Sys/Gen/arm64_macos.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Pages.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Heap.pia
+$ piac --emit=interface -o . lib/Pia/Math/Cost.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Rows.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/OptRows.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Cells.pia

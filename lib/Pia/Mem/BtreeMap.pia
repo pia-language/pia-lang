@@ -45,6 +45,7 @@ import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Map.Maps
+import Pia.Math.Cost.Scan
 import Pia.Theory.Sorted.Theory
 import Pia.Mem.Rows.RowStore
 import Pia.Mem.OptRows.OptRowStore
@@ -327,10 +328,14 @@ interface BtreeMaps = sig
     ensures forall (z : k) (y : v). Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v z y = false
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+  (** How many inner levels a lookup goes down: the root's height, 0 for an empty map. What lookups cost grows with it (#711; log of the size in #1444). *)
+  let spec depth : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> usize
   (** The value at live slot s of the pools' leaves. *)
   let val_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (s : usize) -> v
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && s < 4294967296 && p.lf.llive.v.[s / 8] && Pia.Mem.OptRows.some p.lf.vals
     ensures result = p.lf.vals.v.[s]
+    costs calls <= 3
+    costs iterations <= 0
   (** The slot of x's key, or 2^32 when the map has none. *)
   let find : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (x : k) -> usize
     requires valid_core m
@@ -338,15 +343,21 @@ interface BtreeMaps = sig
     ensures result < 4294967296 ==> m.p.lf.llive.v.[result / 8] && result % 8 < m.p.lf.cnt.v.[result / 8] && Pia.Mem.Map.equiv m.p.lf.keys.v.[result] x
     ensures result < 4294967296 ==> at_key m result x && holds m x
     ensures result = 4294967296 ==> holds m x = false
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))))))) 2
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x))) (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))
   (** contains's work on the tree, in slot terms. *)
   let contains_tree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (x : k) -> bool
     requires valid_core m
     ensures result = holds m x
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))))))) 2)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x))) (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))
   (** The map has a key equivalent to x. *)
   let contains : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (x : k) -> bool
     requires valid_core m
     ensures result = holds m x
     ensures agree m ==> result = Pia.Theory.Sorted.Sorted.has (view m) x
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))))))) 2))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x))) (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))
   (** The value at x's slot s is the only one the map gives x: no other live slot holds a key equivalent to x. *)
   let lemma value_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : btree_map k v ka va ua za ba r) -> (s : usize) -> (x : k) -> unit
     requires valid_core m && at_key m s x
@@ -357,6 +368,8 @@ interface BtreeMaps = sig
     ensures (match result with
              | Some y -> holds m x && holds_value m x y && (forall (w : v). holds_value m x w ==> w = y)
              | None -> holds m x = false)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))))))) 2)) 4
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x))) (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))
   (** The value of x's key, if the map has one equivalent to it: the only value the map gives x. *)
   let get : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (m : borrowed btree_map k v ka va ua za ba r) -> (x : k) -> Pia.Core.Option.option v
     requires valid m
@@ -366,6 +379,8 @@ interface BtreeMaps = sig
     ensures agree m ==> (match result with
              | Some y -> Pia.Theory.Sorted.Sorted.has (view m) x && Pia.Theory.Sorted.Sorted.get (view m) x = y
              | None -> Pia.Theory.Sorted.Sorted.has (view m) x = false)
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))))))) 2)) 4)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (depth m) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.nd.seps.v (len m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x))) (Pia.Math.Cost.top m.p.lf.keys.v (len m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))
   (** The least of three. *)
   let spec min3 : (a : int) -> (b : int) -> (c : int) -> int
   (** Four times how many inserts m has room for with no allocation, the least of: the free leaves past the one an empty map takes for its root, what the inner pool may spend (Pia.Mem.BtreeNodeInsert.phi, of which an insert spends four at most), and the heights left; each times four but phi. *)
@@ -1582,6 +1597,8 @@ interface BtreeMaps = sig
     requires valid s
     ensures result = holds s x
     ensures agree s ==> result = Pia.Theory.Sorted.Sorted.has (view s) x
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (depth s.m) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top s.m.p.nd.seps.v (len s.m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top s.m.p.lf.keys.v (len s.m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.top s.m.p.lf.keys.v (len s.m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))))))) 2))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (depth s.m) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top s.m.p.nd.seps.v (len s.m.p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top s.m.p.lf.keys.v (len s.m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less e x))) (Pia.Math.Cost.top s.m.p.lf.keys.v (len s.m.p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))
   (** How many inserts, times four, the set can take before an allocation, as the map's. *)
   let spec headroom : (k : type where Pia.Core.Order.Ord k) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (s : btree_set k ka ua za ba r) -> int
     requires valid s
@@ -2520,6 +2537,10 @@ let new_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
   assert (forall (t in 0 .. 4294967296). p.lf.llive.v.[t / 8] = false || p.lf.cnt.v.[t / 8] <= t % 8);
   Pia.Mem.BtreeWalk.empty_has p.lf.keys.v p.lf.cnt.v p.lf.llive.v
 
+
+(* How many inner levels a lookup goes down: the root's height, 0 for an empty map. *)
+let spec depth (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) : usize
+= if m.some && m.rt < len m.p.nd.ht.v then m.p.nd.ht.v.[m.rt] else 0
 (* The value at live slot s of the pools' leaves. *)
 let val_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (s : usize) : v
 = let l = s / 8 in
@@ -2562,7 +2583,8 @@ let lemma value_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type w
 
 (* get's work on the tree, in slot terms. *)
 let get_tree (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : borrowed btree_map k v ka va ua za ba r) (x : k) : Pia.Core.Option.option v
-= let s = find m x in
+= valid_open m;
+  let s = find m x in
   if s < 4294967296 then (
     valid_open m;
     let y = val_at m.p m.kalloc m.valloc m.ualloc m.zalloc m.balloc s in

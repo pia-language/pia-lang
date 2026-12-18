@@ -224,6 +224,7 @@ py_test(
         "//lib/Pia:Exec.pia",
         "//lib/Pia/Core:Option.pia",
         "//lib/Pia/Core:Order.pia",
+        "//lib/Pia/Math:Cost.pia",
         "//lib/Pia/Mem:Alloc.pia",
         "//lib/Pia/Mem:Rows.pia",
         "//lib/Pia/Mem:OptRows.pia",
