@@ -13,6 +13,7 @@
 #include <string>
 
 #include "migrate/rules/Rules.h"
+#include "support/Cat.h"
 
 namespace pia::migrate {
 
@@ -78,8 +79,8 @@ void visitType(const Rule &rule, const std::set<std::string> &names,
   l.name = rule.id;
   l.loc = region.loc;
   l.end = to;
-  l.message = "a box takes its slot from its type's object cache since " +
-              rule.adr + ", step 8, so 'box' takes no region";
+  l.message = cat("a box takes its slot from its type's object cache since ",
+                  rule.adr, ", step 8, so 'box' takes no region");
   l.preferred = true;
   l.fixTitle = "Drop the region argument";
   l.edits.push_back({from, to, ""});
@@ -108,8 +109,8 @@ void visitMake(const Rule &rule, const std::set<std::string> &names,
   l.loc = alloc.loc;
   uint32_t from = argStart(src, alloc), to = argStart(src, value);
   l.end = to;
-  l.message = "Pia.Mem.Box's 'make' takes no allocator since " + rule.adr +
-              ", step 8: the slot comes from the type's object cache";
+  l.message = cat("Pia.Mem.Box's 'make' takes no allocator since ", rule.adr,
+                  ", step 8: the slot comes from the type's object cache");
   l.preferred = true;
   l.fixTitle = "Drop the allocator argument";
   l.edits.push_back({from, to, ""});

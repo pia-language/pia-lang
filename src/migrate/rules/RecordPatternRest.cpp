@@ -13,6 +13,7 @@
 #include <string>
 
 #include "migrate/rules/Rules.h"
+#include "support/Cat.h"
 
 namespace pia::migrate {
 
@@ -100,9 +101,9 @@ void patterns(const Rule &rule, const Node &n, std::string_view source,
   l.name = rule.id;
   l.loc = n.loc;
   l.end = static_cast<uint32_t>(close + 1);
-  l.message = "a record pattern names every field, or ends with '; _' to "
-              "leave the rest, since " +
-              rule.adr + "; this one may leave some";
+  l.message = cat("a record pattern names every field, or ends with '; _' to "
+                  "leave the rest, since ",
+                  rule.adr, "; this one may leave some");
   l.fixTitle = "Keep leaving the other fields: add '; _'";
   auto offset = static_cast<uint32_t>(at);
   l.edits.push_back({offset, offset, source[at - 1] == ';' ? " _" : "; _"});

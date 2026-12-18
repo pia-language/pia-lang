@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "meta/Expand.h"
+#include "support/Cat.h"
 #include "syntax/Parser.h"
 
 namespace pia::irgen {
@@ -49,10 +50,9 @@ bool addMemoryTheory(Node &program, syntax::Diagnostics &diags) {
     meta::expand(*theory, own);
   if (own.hasErrors()) {
     for (const syntax::Diagnostic &d : own.errors())
-      diags.error(program.loc, "internal error in the built-in theory "
-                               "'Memory', at line " +
-                                   std::to_string(d.loc.line) + ": " +
-                                   d.message);
+      diags.error(program.loc, cat("internal error in the built-in theory "
+                                   "'Memory', at line ",
+                                   d.loc.line, ": ", d.message));
     return false;
   }
   std::vector<NodePtr> items;

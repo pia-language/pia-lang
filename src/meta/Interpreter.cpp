@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "meta/Reflect.h"
+#include "support/Cat.h"
 #include "syntax/Comments.h"
 
 namespace pia::meta {
@@ -357,8 +358,8 @@ void Interpreter::tick(const Node &) {
       ++frames_.back().entry->steps;
   }
   if (++fuel_ > kFuel)
-    throw MetaError{site_, "the metaprogram ran out of fuel after " +
-                               std::to_string(kFuel) + " steps"};
+    throw MetaError{
+        site_, cat("the metaprogram ran out of fuel after ", kFuel, " steps")};
 }
 
 bool Interpreter::isOrdinaryFunction(const Node &item) {
@@ -369,15 +370,12 @@ bool Interpreter::isOrdinaryFunction(const Node &item) {
 
 void Interpreter::charge(uint64_t steps, const std::string &what) {
   if (steps > kFuel)
-    throw MetaError{site_, what + " may take more than the " +
-                               std::to_string(kFuel) +
-                               " steps an expansion may take"};
+    throw MetaError{site_, cat(what, " may take more than the ", kFuel,
+                               " steps an expansion may take")};
   if (steps > stepsLeft())
-    throw MetaError{site_, what + " may take " + std::to_string(steps) +
-                               " steps, but only " +
-                               std::to_string(stepsLeft()) + " of the " +
-                               std::to_string(kFuel) +
-                               " this expansion may take are left"};
+    throw MetaError{site_, cat(what, " may take ", steps, " steps, but only ",
+                               stepsLeft(), " of the ", kFuel,
+                               " this expansion may take are left")};
   fuel_ += steps;
   if (stats_) {
     stats_->steps += steps;
@@ -389,10 +387,10 @@ void Interpreter::charge(uint64_t steps, const std::string &what) {
 ValuePtr Interpreter::compiledCall(const Node &fn,
                                    const std::vector<ValuePtr> &args) {
   if (!comptime_.call)
-    throw MetaError{site_, "'" + fn.text +
+    throw MetaError{site_, cat("'", fn.text,
                                "' is an ordinary function, and a metaprogram "
                                "that calls one runs it compiled (ADR 0097), "
-                               "which needs piac built with MLIR"};
+                               "which needs piac built with MLIR")};
   uint64_t start = nowNs();
   CompileCost cost;
   ValuePtr out = comptime_.call(*this, fn, args, cost);
@@ -509,10 +507,10 @@ ValuePtr Interpreter::lookup(const Node &n, const EnvPtr &env) {
         if (cached != embedCache_.end())
           return bytesValue(cached->second);
         if (item->flags.rfind("import", 0) == 0)
-          throw MetaError{site_,
-                          "imported @embed binding '" + item->text +
-                              "' bytes are not available to metaprograms in "
-                              "importers; inspect them in the defining module"};
+          throw MetaError{
+              site_, cat("imported @embed binding '", item->text,
+                         "' bytes are not available to metaprograms in "
+                         "importers; inspect them in the defining module")};
         syntax::Diagnostics d;
         auto spec = syntax::parseEmbedAttr(*embedAttr, d);
         if (!spec)
@@ -557,7 +555,7 @@ ValuePtr Interpreter::lookup(const Node &n, const EnvPtr &env) {
   };
   if (builtinTypes.count(n.text))
     return syntaxValue(makeNode(NodeKind::TypeName, site_, n.text));
-  throw MetaError{site_, "unknown name '" + n.text + "' in a metaprogram"};
+  throw MetaError{site_, cat("unknown name '", n.text, "' in a metaprogram")};
 }
 
 ValuePtr Interpreter::eval(const Node &n, const EnvPtr &env) {
@@ -568,8 +566,8 @@ ValuePtr Interpreter::eval(const Node &n, const EnvPtr &env) {
       // as u8 ends the digits.
       MetaInt v = 0;
       if (!parseIntLiteral(n.text, v))
-        throw MetaError{site_, "the integer " + n.text +
-                                   " is too large for a metaprogram"};
+        throw MetaError{site_, cat("the integer ", n.text,
+                                   " is too large for a metaprogram")};
       return intValue(v);
     }
     case NodeKind::BoolLit:
@@ -598,10 +596,9 @@ ValuePtr Interpreter::eval(const Node &n, const EnvPtr &env) {
       size_t size =
           obj->kind == K::Bytes ? obj->bytes->size() : obj->list.size();
       if (idx->i < 0 || static_cast<size_t>(idx->i) >= size)
-        throw MetaError{site_,
-                        "index " + decimal(idx->i) + " is outside a length-" +
-                            std::to_string(size) + " " +
-                            (obj->kind == K::Bytes ? "byte array" : "list")};
+        throw MetaError{
+            site_, cat("index ", decimal(idx->i), " is outside a length-", size,
+                       " ", (obj->kind == K::Bytes ? "byte array" : "list"))};
       if (obj->kind == K::Bytes)
         return intValue(
             static_cast<MetaInt>((*obj->bytes)[static_cast<size_t>(idx->i)]));
@@ -668,8 +665,8 @@ ValuePtr Interpreter::eval(const Node &n, const EnvPtr &env) {
     case NodeKind::Splice:
       throw MetaError{site_, "a splice is only allowed inside a quote"};
     default:
-      throw MetaError{site_, std::string("'") + syntax::nodeKindName(n.kind) +
-                                 "' is not supported in metaprograms yet"};
+      throw MetaError{site_, cat(std::string("'"), syntax::nodeKindName(n.kind),
+                                 "' is not supported in metaprograms yet")};
   }
 }
 
@@ -678,15 +675,14 @@ ValuePtr Interpreter::eval(const Node &n, const EnvPtr &env) {
 // (it is not a guard), and its `ensures` must hold of its value, `result`.
 ValuePtr Interpreter::match(const Node &n, const EnvPtr &env) {
   ValuePtr v = eval(*n.kids[0], env);
-  auto where = [](const Node &x) {
-    return std::to_string(x.loc.line) + ":" + std::to_string(x.loc.column);
-  };
+  auto where = [](const Node &x) { return cat(x.loc.line, ":", x.loc.column); };
   auto describe = [](const ValuePtr &x) -> std::string {
     switch (x->kind) {
       case K::Type: return x->s;
       case K::Int: return decimal(x->i);
       case K::Bool: return x->b ? "true" : "false";
-      case K::Str: return "\"" + x->s + "\"";
+      case K::Str:
+        return cat("\"", x->s, "\"");
       default: return std::string("a ") + kindName(x->kind);
     }
   };
@@ -696,9 +692,10 @@ ValuePtr Interpreter::match(const Node &n, const EnvPtr &env) {
     bool catchAll = core.kind == NodeKind::PVar && core.text != "int" &&
                     !(host_.named && host_.named(core.text));
     if (!catchAll)
-      throw MetaError{site_, "the match at " + where(n) +
-                                 " is on a type, and types are an open set, "
-                                 "so it must end with a catch-all '| _ -> ...'"};
+      throw MetaError{site_,
+                      cat("the match at ", where(n),
+                          " is on a type, and types are an open set, "
+                          "so it must end with a catch-all '| _ -> ...'")};
   }
   for (size_t i = 1; i < n.kids.size(); ++i) {
     const Node &arm = *n.kids[i];
@@ -716,9 +713,11 @@ ValuePtr Interpreter::match(const Node &n, const EnvPtr &env) {
     if (contracts)
       for (const NodePtr &c : contracts->kids)
         if (c->kind == NodeKind::Requires && !holds(*c, inner))
-          throw MetaError{site_, describe(v) + " reaches the arm at " +
-                                     where(arm) + ", but does not meet its "
-                                     "'requires' at " + where(*c)};
+          throw MetaError{site_,
+                          cat(describe(v), " reaches the arm at ", where(arm),
+                              ", but does not meet its "
+                              "'requires' at ",
+                              where(*c))};
     ValuePtr out = eval(*arm.kids[1], inner);
     if (contracts) {
       auto withResult = std::make_shared<Env>();
@@ -727,14 +726,16 @@ ValuePtr Interpreter::match(const Node &n, const EnvPtr &env) {
       withResult->parent = inner;
       for (const NodePtr &c : contracts->kids)
         if (c->kind == NodeKind::Ensures && !holds(*c, withResult))
-          throw MetaError{site_, "the arm at " + where(arm) + " gives " +
-                                     describe(out) + ", which does not meet "
-                                     "its 'ensures' at " + where(*c)};
+          throw MetaError{site_, cat("the arm at ", where(arm), " gives ",
+                                     describe(out),
+                                     ", which does not meet "
+                                     "its 'ensures' at ",
+                                     where(*c))};
     }
     return out;
   }
-  throw MetaError{site_, "no arm of the match at " + where(n) + " matches " +
-                             describe(v)};
+  throw MetaError{site_, cat("no arm of the match at ", where(n), " matches ",
+                             describe(v))};
 }
 
 // Whether the pattern `p` matches `v`, binding its names onto `env`.
@@ -856,11 +857,11 @@ ValuePtr Interpreter::binary(const Node &n, const EnvPtr &env) {
   if (op == "&&" || op == "||") {
     ValuePtr a = eval(*n.kids[0], env);
     if (a->kind != K::Bool)
-      throw MetaError{site_, "'" + op + "' needs bools"};
+      throw MetaError{site_, cat("'", op, "' needs bools")};
     if (op == "&&" ? !a->b : a->b) return a;
     ValuePtr b = eval(*n.kids[1], env);
     if (b->kind != K::Bool)
-      throw MetaError{site_, "'" + op + "' needs bools"};
+      throw MetaError{site_, cat("'", op, "' needs bools")};
     return b;
   }
   ValuePtr a = eval(*n.kids[0], env);
@@ -872,7 +873,7 @@ ValuePtr Interpreter::binop(const std::string &op, const ValuePtr &a,
                             const ValuePtr &b) {
   if (op == "&&" || op == "||" || op == "==>" || op == "<==>") {
     if (a->kind != K::Bool || b->kind != K::Bool)
-      throw MetaError{site_, "'" + op + "' needs bools"};
+      throw MetaError{site_, cat("'", op, "' needs bools")};
     if (op == "&&") return boolValue(a->b && b->b);
     if (op == "||") return boolValue(a->b || b->b);
     if (op == "==>") return boolValue(!a->b || b->b);
@@ -881,9 +882,9 @@ ValuePtr Interpreter::binop(const std::string &op, const ValuePtr &a,
   if (op == "=" || op == "<>") {
     bool eq;
     if (a->kind != b->kind)
-      throw MetaError{site_, "'" + op + "' compares values of one kind, found " +
-                                 kindName(a->kind) + " and " +
-                                 kindName(b->kind)};
+      throw MetaError{site_,
+                      cat("'", op, "' compares values of one kind, found ",
+                          kindName(a->kind), " and ", kindName(b->kind))};
     switch (a->kind) {
       case K::Int: eq = a->i == b->i; break;
       case K::Bool: eq = a->b == b->b; break;
@@ -895,17 +896,17 @@ ValuePtr Interpreter::binop(const std::string &op, const ValuePtr &a,
         eq = a->syntax && b->syntax && sameCode(*a->syntax, *b->syntax);
         break;
       default:
-        throw MetaError{site_, std::string("'") + op + "' cannot compare " +
-                                   kindName(a->kind)};
+        throw MetaError{site_, cat(std::string("'"), op, "' cannot compare ",
+                                   kindName(a->kind))};
     }
     return boolValue(op == "=" ? eq : !eq);
   }
   if (a->kind != K::Int || b->kind != K::Int)
-    throw MetaError{site_, "'" + op + "' needs integers in a metaprogram"};
+    throw MetaError{site_, cat("'", op, "' needs integers in a metaprogram")};
   MetaInt x = a->i, y = b->i, r = 0;
   auto checked = [&](bool overflow) {
     if (overflow)
-      throw MetaError{site_, "'" + op + "' overflows a metaprogram integer"};
+      throw MetaError{site_, cat("'", op, "' overflows a metaprogram integer")};
     return intValue(r);
   };
   if (op == "+") return checked(__builtin_add_overflow(x, y, &r));
@@ -919,8 +920,8 @@ ValuePtr Interpreter::binop(const std::string &op, const ValuePtr &a,
   if (op == ">") return boolValue(x > y);
   if (op == "<=") return boolValue(x <= y);
   if (op == ">=") return boolValue(x >= y);
-  throw MetaError{site_, "the operator '" + op +
-                             "' is not supported in metaprograms yet"};
+  throw MetaError{site_, cat("the operator '", op,
+                             "' is not supported in metaprograms yet")};
 }
 
 ValuePtr Interpreter::apply(const ValuePtr &fnIn, std::vector<ValuePtr> args) {
@@ -944,8 +945,8 @@ ValuePtr Interpreter::apply(const ValuePtr &fnIn, std::vector<ValuePtr> args) {
       continue;
     }
     if (fn->kind != K::Closure && fn->kind != K::Builtin)
-      throw MetaError{site_, std::string("cannot apply ") + kindName(fn->kind) +
-                                 " to arguments"};
+      throw MetaError{site_, cat(std::string("cannot apply "),
+                                 kindName(fn->kind), " to arguments")};
     size_t arity = fn->kind == K::Closure ? fn->params.size()
                                           : metaBuiltins().at(fn->s);
     std::vector<ValuePtr> bound = fn->list;
@@ -1011,7 +1012,7 @@ NodePtr Interpreter::toCode(const ValuePtr &v, const std::string &who) {
     break;
   }
   throw MetaError{site_,
-                  "'" + who + "' cannot make code of " + kindName(v->kind)};
+                  cat("'", who, "' cannot make code of ", kindName(v->kind))};
 }
 
 const Node *Interpreter::findTypeItem(const ValuePtr &t) {
@@ -1098,8 +1099,8 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                                   const Node *) {
   auto needList = [&](const ValuePtr &v) -> const std::vector<ValuePtr> & {
     if (v->kind != K::List)
-      throw MetaError{site_, "'" + name + "' needs a list, found " +
-                                 kindName(v->kind)};
+      throw MetaError{
+          site_, cat("'", name, "' needs a list, found ", kindName(v->kind))};
     return v->list;
   };
   if (name == "map") {
@@ -1126,9 +1127,9 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                                    kindName(args[1]->kind)};
       const auto &bs = *args[0]->bytes;
       if (args[1]->i < 0 || static_cast<size_t>(args[1]->i) >= bs.size())
-        throw MetaError{site_, "'nth' index " + decimal(args[1]->i) +
-                                   " is outside a byte array of length " +
-                                   std::to_string(bs.size())};
+        throw MetaError{site_,
+                        cat("'nth' index ", decimal(args[1]->i),
+                            " is outside a byte array of length ", bs.size())};
       return intValue(
           static_cast<MetaInt>(bs[static_cast<size_t>(args[1]->i)]));
     }
@@ -1138,9 +1139,8 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                                          "found ") +
                                  kindName(args[1]->kind)};
     if (args[1]->i < 0 || static_cast<size_t>(args[1]->i) >= xs.size())
-      throw MetaError{site_, "'nth' index " + decimal(args[1]->i) +
-                                 " is outside a list of " +
-                                 std::to_string(xs.size())};
+      throw MetaError{site_, cat("'nth' index ", decimal(args[1]->i),
+                                 " is outside a list of ", xs.size())};
     return xs[static_cast<size_t>(args[1]->i)];
   }
   if (name == "zip") {
@@ -1149,9 +1149,8 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
     // Unequal lengths are a mistake in a generator, such as a domain list
     // with one entry too few, so they are an error rather than truncated.
     if (xs.size() != ys.size())
-      throw MetaError{site_, "'zip' needs lists of one length, found " +
-                                 std::to_string(xs.size()) + " and " +
-                                 std::to_string(ys.size())};
+      throw MetaError{site_, cat("'zip' needs lists of one length, found ",
+                                 xs.size(), " and ", ys.size())};
     std::vector<ValuePtr> out;
     for (size_t i = 0; i < xs.size(); ++i)
       out.push_back(listValue({xs[i], ys[i]}));
@@ -1242,7 +1241,7 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                              ? item->kids[3]->kids[0].get()
                              : nullptr;
     if (!record || record->kind != NodeKind::RecordType)
-      throw MetaError{site_, "'" + name + "' needs a record type"};
+      throw MetaError{site_, cat("'", name, "' needs a record type")};
     return *record;
   };
   auto needVariants = [&](const ValuePtr &t) -> const Node & {
@@ -1251,13 +1250,13 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                                ? item->kids[3]->kids[0].get()
                                : nullptr;
     if (!variants || variants->kind != NodeKind::Variants)
-      throw MetaError{site_, "'" + name + "' needs a variant type"};
+      throw MetaError{site_, cat("'", name, "' needs a variant type")};
     return *variants;
   };
   auto needName = [&](const ValuePtr &v, const char *what) -> const std::string & {
     if (v->kind != K::Str)
-      throw MetaError{site_, "'" + name + "' needs " + what +
-                                 " as a string, found " + kindName(v->kind)};
+      throw MetaError{site_, cat("'", name, "' needs ", what,
+                                 " as a string, found ", kindName(v->kind))};
     return v->s;
   };
   // The child of `parent` named n: a field or a constructor.
@@ -1265,8 +1264,8 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                    const char *what) -> const Node & {
     for (const NodePtr &k : parent.kids)
       if (k->text == n) return *k;
-    throw MetaError{site_, "'" + name + "': there is no " + what + " '" + n +
-                               "'"};
+    throw MetaError{site_,
+                    cat("'", name, "': there is no ", what, " '", n, "'")};
   };
   // Attributes as values: each is [name; args], and each argument
   // [key; value], with "" as the key of a positional one. A literal is its
@@ -1313,7 +1312,7 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
       for (const NodePtr &a : as->kids)
         all.add(clone(*a));
     if (const Node *item = findTypeItem(args[0]))
-      if (auto it = settled_.find(item->text + "." + member.text);
+      if (auto it = settled_.find(cat(item->text, ".", member.text));
           it != settled_.end())
         for (const NodePtr &a : it->second)
           all.add(clone(*a));
@@ -1391,7 +1390,7 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                              "constraints"};
     if (std::optional<std::string> t = host_.named(args[0]->s))
       return typeValue(*t);
-    throw MetaError{site_, "there is no type named '" + args[0]->s + "'"};
+    throw MetaError{site_, cat("there is no type named '", args[0]->s, "'")};
   }
   // A fact of the target being compiled for, as `Pia.Simd`'s `natural`
   // reads its vector width (ADR 0087): what the target's model gives a
@@ -1409,18 +1408,19 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                              "and constraints"};
     if (std::optional<int64_t> v = host_.target(args[0]->s))
       return intValue(*v);
-    throw MetaError{site_, "the target's model gives no integer for "
-                           "'Target." +
-                               args[0]->s + "'"};
+    throw MetaError{site_, cat("the target's model gives no integer for "
+                               "'Target.",
+                               args[0]->s, "'")};
   }
   if (name == "size_of" || name == "type_kind" || name == "element" ||
       name == "field_types" || name == "type_args") {
     if (args[0]->kind != K::Type)
-      throw MetaError{site_, "'" + name + "' needs a type, found " +
-                                 kindName(args[0]->kind)};
+      throw MetaError{site_, cat("'", name, "' needs a type, found ",
+                                 kindName(args[0]->kind))};
     if (!host_.info)
-      throw MetaError{site_, "'" + name + "' is only available in types and "
-                             "constraints"};
+      throw MetaError{site_, cat("'", name,
+                                 "' is only available in types and "
+                                 "constraints")};
     const std::string &t = args[0]->s;
     TypeInfo info = host_.info(t);
     auto types = [](const std::vector<std::string> &ts) {
@@ -1431,19 +1431,20 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
     if (name == "type_kind") return strValue(info.kind);
     if (name == "field_types") {
       if (info.kind != "record" && info.kind != "variant")
-        throw MetaError{site_, "'field_types' needs a record or a variant, "
-                               "found " + t};
+        throw MetaError{site_, cat("'field_types' needs a record or a variant, "
+                                   "found ",
+                                   t)};
       return types(info.fields);
     }
     if (name == "type_args") return types(info.args);
     if (name == "element") {
       if (!info.element)
-        throw MetaError{site_, "'element' needs an array or a slice, found " +
-                                   t};
+        throw MetaError{site_,
+                        cat("'element' needs an array or a slice, found ", t)};
       return typeValue(*info.element);
     }
     if (info.size) return intValue(*info.size);
-    throw MetaError{site_, "the type " + t + " has no fixed size"};
+    throw MetaError{site_, cat("the type ", t, " has no fixed size")};
   }
   if (name == "name") {
     const Value &v = *args[0];
@@ -1497,15 +1498,15 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
   }
   auto needSyntax = [&](const ValuePtr &v) -> const Node & {
     if (v->kind != K::Syntax || !v->syntax)
-      throw MetaError{site_, "'" + name + "' needs syntax, found " +
-                                 kindName(v->kind)};
+      throw MetaError{
+          site_, cat("'", name, "' needs syntax, found ", kindName(v->kind))};
     return *v->syntax;
   };
   auto needComment = [&](const ValuePtr &v) -> const Node & {
     const Node &n = needSyntax(v);
     if (n.kind != NodeKind::Comment)
-      throw MetaError{site_, "'" + name + "' needs a comment, found " +
-                                 syntax::nodeKindName(n.kind)};
+      throw MetaError{site_, cat("'", name, "' needs a comment, found ",
+                                 syntax::nodeKindName(n.kind))};
     return n;
   };
   if (name == "listing") {
@@ -1565,8 +1566,8 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
     if (n.kind == NodeKind::SigLemma && n.kids.size() >= 2)
       return n;
     if (n.kind != NodeKind::LetItem || n.kids.size() < 3)
-      throw MetaError{site_, "'" + name + "' needs a goal, found " +
-                                 syntax::nodeKindName(n.kind)};
+      throw MetaError{site_, cat("'", name, "' needs a goal, found ",
+                                 syntax::nodeKindName(n.kind))};
     return n;
   };
   auto contractsOf = [](const Node &g) -> const Node & {
@@ -1643,10 +1644,10 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
         };
         for (size_t i = 0; i < all.size(); ++i)
           if (params(*all[i]) == params(f))
-            return strValue(f.text + "_" + std::to_string(i + 1));
+            return strValue(cat(f.text, "_", i + 1));
         return strValue(f.text);
       }
-      s += "_" + t->text;
+      s += cat("_", t->text);
     }
     return strValue(s);
   }
@@ -1659,8 +1660,8 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
         continue;
       const Node *annot = p->kids.empty() ? nullptr : p->kids[0].get();
       if (!annot || annot->kind != NodeKind::Annot || annot->kids.size() < 2)
-        throw MetaError{site_, "'param_types': the parameter '" + p->text +
-                                   "' has no type"};
+        throw MetaError{site_, cat("'param_types': the parameter '", p->text,
+                                   "' has no type")};
       out.push_back(syntaxValue(clone(*annot->kids[1])));
     }
     return listValue(std::move(out));
@@ -1670,8 +1671,8 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
     const Node &ret = *g.kids[1];
     if (ret.kind != NodeKind::RetAnnot || ret.kids.empty() ||
         ret.kids[0]->kind != NodeKind::Annot || ret.kids[0]->kids.size() < 2)
-      throw MetaError{site_, "'return_type': '" + g.text +
-                                 "' has no return type written"};
+      throw MetaError{site_, cat("'return_type': '", g.text,
+                                 "' has no return type written")};
     return syntaxValue(clone(*ret.kids[0]->kids[1]));
   }
   if (name == "subst") {
@@ -1778,8 +1779,9 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
       items.push_back(copy.get());
     for (Node *item : items) {
       if (item->kind != NodeKind::LetItem)
-        throw MetaError{site_, "'redefine' needs definitions, found " +
-                                   std::string(syntax::nodeKindName(item->kind))};
+        throw MetaError{site_,
+                        cat("'redefine' needs definitions, found ",
+                            std::string(syntax::nodeKindName(item->kind)))};
       item->flags += item->flags.empty() ? "redef" : " redef";
     }
     return syntaxValue(std::move(copy));
@@ -1790,7 +1792,7 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                                  kindName(args[0]->kind)};
     throw MetaError{site_, args[0]->s};
   }
-  throw MetaError{site_, "unknown builtin '" + name + "'"};
+  throw MetaError{site_, cat("unknown builtin '", name, "'")};
 }
 
 // Builds the code a quote stands for (docs/meta.md, "Quotes and splices").
@@ -1818,7 +1820,7 @@ class QuoteBuilder {
                  (n.kind == NodeKind::LetItem && !top);
     if (binds && !n.text.empty() && n.text[0] != '$' &&
         !renamed_.count(n.text))
-      renamed_[n.text] = n.text + "#" + std::to_string(++in_.fresh_);
+      renamed_[n.text] = cat(n.text, "#", ++in_.fresh_);
     // A theory's or model's members are items, meant to be seen, so their
     // names stay; their parameters and binders are renamed (ADR 0036).
     bool members = n.kind == NodeKind::Theory || n.kind == NodeKind::Model;
@@ -1840,8 +1842,8 @@ class QuoteBuilder {
          v->syntax->kind == NodeKind::LetItem ||
          v->syntax->kind == NodeKind::PVar))
       return v->syntax->text;
-    throw MetaError{in_.site_, std::string("cannot splice ") +
-                                   kindName(v->kind) + " as a name"};
+    throw MetaError{in_.site_, cat(std::string("cannot splice "),
+                                   kindName(v->kind), " as a name")};
   }
 
   NodePtr fromValue(const ValuePtr &v, bool typePos) {
@@ -1874,8 +1876,8 @@ class QuoteBuilder {
       case K::Unit:
         return makeNode(NodeKind::Unit, site);
       default:
-        throw MetaError{site, std::string("cannot splice ") +
-                                  kindName(v->kind) + " into code"};
+        throw MetaError{site, cat(std::string("cannot splice "),
+                                  kindName(v->kind), " into code")};
     }
   }
   // A quote's comments come along, at the expansion site (ADR 0029).

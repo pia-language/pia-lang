@@ -5,6 +5,7 @@
 #include <map>
 #include <sstream>
 
+#include "support/Cat.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Object/ObjectFile.h"
@@ -179,14 +180,14 @@ std::string manifestLine(std::string_view manifest, bool checked) {
 std::string encode(const Certificate &c) {
   std::string body = "module";
   if (!c.module.empty())
-    body += " " + c.module;
+    body += cat(" ", c.module);
   body += "\n";
   if (c.abi != 0)
-    body += "abi " + std::to_string(c.abi) + " " + c.target + "\n";
+    body += cat("abi ", c.abi, " ", c.target, "\n");
   if (!c.prover.empty())
-    body += "prover piac " + c.prover + "\n";
+    body += cat("prover piac ", c.prover, "\n");
   for (const Solver &s : c.solvers)
-    body += "solver " + s.name + " " + s.version + "\n";
+    body += cat("solver ", s.name, " ", s.version, "\n");
   if (c.engines) {
     std::string list;
     // An engine name is one word without commas, or the line would not
@@ -194,28 +195,27 @@ std::string encode(const Certificate &c) {
     for (const std::string &e : *c.engines)
       if (!e.empty() && e.find_first_of(", \t\n") == std::string::npos)
         list += (list.empty() ? "" : ",") + e;
-    body += "engines " + (list.empty() ? "-" : list) + "\n";
+    body += cat("engines ", (list.empty() ? "-" : list), "\n");
   }
   if (c.allowedUnproved())
     body += "flags allowed_unproved\n";
   for (const Interface &i : c.provides)
-    body += "provides " + i.name + " " + i.hash + "\n";
+    body += cat("provides ", i.name, " ", i.hash, "\n");
   for (const Interface &i : c.requires_)
-    body += "requires " + i.name + " " + i.hash + "\n";
+    body += cat("requires ", i.name, " ", i.hash, "\n");
   for (const Trusted &t : c.trusted)
-    body += "trusted " + t.kind + " " + t.name + " " + t.hash + " " +
-            joined(t.detail) + "\n";
+    body += cat("trusted ", t.kind, " ", t.name, " ", t.hash, " ",
+                joined(t.detail), "\n");
   for (const LeanFact &f : c.lean)
-    body += "proved lean " + f.name + " " + f.statement + " " + f.theorem +
-            " " + f.toolchain + " " + joined(f.axioms) + "\n";
+    body += cat("proved lean ", f.name, " ", f.statement, " ", f.theorem, " ",
+                f.toolchain, " ", joined(f.axioms), "\n");
   if (!c.optimiseFrom.empty())
-    body += "optimise-from " + c.optimiseFrom + "\n";
+    body += cat("optimise-from ", c.optimiseFrom, "\n");
   for (const TrustedFact &f : c.trustedFacts)
-    body += "trusted fact " + f.kind + " " + std::to_string(f.line) + ":" +
-            std::to_string(f.column) + " " +
-            (f.subject.empty() ? "-" : f.subject) + " in " + f.function +
-            " by " + joinList(f.goals) + " rests on " + joinList(f.items) +
-            "\n";
+    body +=
+        cat("trusted fact ", f.kind, " ", f.line, ":", f.column, " ",
+            (f.subject.empty() ? "-" : f.subject), " in ", f.function, " by ",
+            joinList(f.goals), " rests on ", joinList(f.items), "\n");
   if (c.init) {
     std::string list;
     for (const std::string &m : c.init->after)
@@ -224,7 +224,7 @@ std::string encode(const Certificate &c) {
     std::string type = c.init->error.empty() ? "-" : c.init->error;
     std::replace(type.begin(), type.end(), ' ', '_');
     body +=
-        "init after " + (list.empty() ? "-" : list) + " error " + type + "\n";
+        cat("init after ", (list.empty() ? "-" : list), " error ", type, "\n");
   }
   if (!c.manifest.empty())
     body += manifestLine(c.manifest, c.manifestChecked);
@@ -232,9 +232,8 @@ std::string encode(const Certificate &c) {
   for (const Unproved &u : c.unproved) {
     std::string claim = u.claim;
     std::replace(claim.begin(), claim.end(), '\n', ' ');
-    body += "trusted unproved " + std::to_string(u.line) + ":" +
-            std::to_string(u.column) + " in " + u.function + ": " + claim +
-            "\n";
+    body += cat("trusted unproved ", u.line, ":", u.column, " in ", u.function,
+                ": ", claim, "\n");
   }
   std::string out(kMagic, 4);
   putU32(out, kFormat);
@@ -249,9 +248,9 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
   }
   uint32_t format = getU32(bytes, 4);
   if (format < 1 || format > kFormat) {
-    error = "certificate format " + std::to_string(format) +
-            " is not supported (this tool reads formats 1 to " +
-            std::to_string(kFormat) + ")";
+    error =
+        cat("certificate format ", format,
+            " is not supported (this tool reads formats 1 to ", kFormat, ")");
     return std::nullopt;
   }
   uint32_t size = getU32(bytes, 8);
@@ -309,7 +308,7 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
       std::string errorWord, type;
       words >> errorWord >> type;
       if (errorWord != "error" || type.empty()) {
-        error = "the certificate has a malformed line: '" + line + "'";
+        error = cat("the certificate has a malformed line: '", line, "'");
         return std::nullopt;
       }
       c.init.emplace();
@@ -327,7 +326,7 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
                readLean(words, hash, c)) {
       continue;
     } else {
-      error = "the certificate has a malformed line: '" + line + "'";
+      error = cat("the certificate has a malformed line: '", line, "'");
       return std::nullopt;
     }
   }
@@ -383,10 +382,11 @@ checkLink(const std::vector<std::pair<std::string, Certificate>> &objects) {
   for (const auto &object : objects) {
     const auto &[path, cert] = object;
     if (cert.abi == 0) {
-      problems.push_back("'" + path +
-                         "' records no Pia ABI version, so it was built by a "
-                         "piac older than certificate format 3: compile it "
-                         "again");
+      problems.push_back(
+          cat("'", path,
+              "' records no Pia ABI version, so it was built by a "
+              "piac older than certificate format 3: compile it "
+              "again"));
       continue;
     }
     if (!first) {
@@ -394,48 +394,48 @@ checkLink(const std::vector<std::pair<std::string, Certificate>> &objects) {
       continue;
     }
     if (cert.abi != first->second.abi)
-      problems.push_back("'" + path + "' was built for Pia ABI " +
-                         std::to_string(cert.abi) + ", but '" + first->first +
-                         "' for Pia ABI " + std::to_string(first->second.abi) +
-                         ": compile them with the same piac");
+      problems.push_back(cat("'", path, "' was built for Pia ABI ", cert.abi,
+                             ", but '", first->first, "' for Pia ABI ",
+                             first->second.abi,
+                             ": compile them with the same piac"));
     else if (cert.target != first->second.target)
-      problems.push_back("'" + path + "' was built for " + cert.target +
-                         ", but '" + first->first + "' for " +
-                         first->second.target);
+      problems.push_back(cat("'", path, "' was built for ", cert.target,
+                             ", but '", first->first, "' for ",
+                             first->second.target));
   }
   // An object compiled before its goals were solved is linked only once
   // a signed proof of each was found (ADR 0115, amendment 1).
   for (const auto &[path, cert] : objects)
     if (!cert.manifest.empty() && !cert.manifestChecked)
-      problems.push_back("'" + path +
-                         "' was compiled before its goals were proved, and "
-                         "no proof of them was checked: run piac "
-                         "--check-proofs on it");
+      problems.push_back(cat("'", path,
+                             "' was compiled before its goals were proved, and "
+                             "no proof of them was checked: run piac "
+                             "--check-proofs on it"));
   // Each interface, by name, the hash provided and the object providing it.
   std::map<std::string, std::pair<std::string, std::string>> provided;
   for (const auto &[path, cert] : objects)
     for (const Interface &i : cert.provides) {
       auto [it, fresh] = provided.emplace(i.name, std::pair{i.hash, path});
       if (!fresh && it->second.first != i.hash)
-        problems.push_back("'" + it->second.second + "' and '" + path +
-                           "' both provide '" + i.name +
-                           "', with different hashes");
+        problems.push_back(cat("'", it->second.second, "' and '", path,
+                               "' both provide '", i.name,
+                               "', with different hashes"));
     }
   for (const auto &[path, cert] : objects)
     for (const Interface &i : cert.requires_) {
       auto it = provided.find(i.name);
       if (it == provided.end()) {
-        problems.push_back("'" + path + "' imports '" + i.name +
-                           "', which no object provides");
+        problems.push_back(cat("'", path, "' imports '", i.name,
+                               "', which no object provides"));
         continue;
       }
       if (it->second.first != i.hash)
         problems.push_back(
-            "'" + path + "' was proved against '" + i.name + "' " +
-            i.hash.substr(0, 12) + "..., but '" + it->second.second +
-            "' provides " + it->second.first.substr(0, 12) +
-            "...: the interface changed, so prove and compile '" + path +
-            "' again");
+            cat("'", path, "' was proved against '", i.name, "' ",
+                i.hash.substr(0, 12), "..., but '", it->second.second,
+                "' provides ", it->second.first.substr(0, 12),
+                "...: the interface changed, so prove and compile '", path,
+                "' again"));
     }
   return problems;
 }

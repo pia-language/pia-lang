@@ -1,0 +1,11 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# pia::cat (Cat.h): joins strings into one buffer sized once. It uses the
+# standard library only and sits outside the front end, so any part of the
+# toolchain can depend on it, the solving library included (ADR 0115).
+cc_library(
+    name = "cat",
+    hdrs = ["Cat.h"],
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+)

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "support/Cat.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -38,7 +39,7 @@ public:
       out.emplace_back(std::move(key), std::move(value));
       skip(/*newlines=*/false);
       if (at < text.size() && text[at] != '\n')
-        return fail("expected the end of the line after '" + key + "'");
+        return fail(cat("expected the end of the line after '", key, "'"));
     }
   }
 
@@ -50,7 +51,7 @@ private:
   unsigned line = 1;
 
   bool fail(const std::string &message) {
-    error = "line " + std::to_string(line) + ": " + message;
+    error = cat("line ", line, ": ", message);
     return false;
   }
 
@@ -83,7 +84,7 @@ private:
     key = std::string(text.substr(start, at - start));
     skip(/*newlines=*/false);
     if (at >= text.size() || text[at] != '=')
-      return fail("expected '=' after '" + key + "'");
+      return fail(cat("expected '=' after '", key, "'"));
     ++at;
     skip(/*newlines=*/false);
     return parseValue(value);
@@ -114,7 +115,7 @@ private:
         out += escaped;
         break;
       default:
-        return fail(std::string("unknown escape '\\") + escaped + "'");
+        return fail(cat(std::string("unknown escape '\\"), escaped, "'"));
       }
     }
     if (at >= text.size())
@@ -181,19 +182,19 @@ private:
 bool readRange(const Value &v, const std::string &what, Range &r,
                std::string &error) {
   if (v.kind != Value::Table) {
-    error = what + " must be a table with introduced and fixed";
+    error = cat(what, " must be a table with introduced and fixed");
     return false;
   }
   for (const auto &[key, inner] : v.table) {
     if (inner.kind != Value::String ||
         (key != "introduced" && key != "fixed")) {
-      error = what + " has an unknown entry '" + key + "'";
+      error = cat(what, " has an unknown entry '", key, "'");
       return false;
     }
     (key == "introduced" ? r.introduced : r.fixed) = inner.string;
   }
   if (r.introduced.empty()) {
-    error = what + " names no introduced version";
+    error = cat(what, " names no introduced version");
     return false;
   }
   return true;
@@ -267,7 +268,7 @@ std::optional<Advisory> parseAdvisory(std::string_view text,
   Advisory a;
   auto string = [&](const std::string &key, const Value &v, std::string &into) {
     if (v.kind != Value::String) {
-      error = "'" + key + "' must be a string";
+      error = cat("'", key, "' must be a string");
       return false;
     }
     into = v.string;
@@ -276,7 +277,7 @@ std::optional<Advisory> parseAdvisory(std::string_view text,
   auto strings = [&](const std::string &key, const Value &v,
                      std::vector<std::string> &into) {
     if (v.kind != Value::Array) {
-      error = "'" + key + "' must be an array of strings";
+      error = cat("'", key, "' must be an array of strings");
       return false;
     }
     into = v.array;
@@ -306,12 +307,12 @@ std::optional<Advisory> parseAdvisory(std::string_view text,
       }
       for (const auto &[name, range] : v.table) {
         Range r;
-        if (!readRange(range, "solver." + name, r, error))
+        if (!readRange(range, cat("solver.", name), r, error))
           return std::nullopt;
         a.solvers.emplace_back(name, r);
       }
     } else {
-      error = "unknown key '" + key + "'";
+      error = cat("unknown key '", key, "'");
       return std::nullopt;
     }
     if (!ok)
@@ -322,15 +323,15 @@ std::optional<Advisory> parseAdvisory(std::string_view text,
     return std::nullopt;
   }
   if (a.summary.empty()) {
-    error = a.id + " has no summary";
+    error = cat(a.id, " has no summary");
     return std::nullopt;
   }
   if (a.severity != "unsound" && a.severity != "incomplete") {
-    error = a.id + ": severity must be \"unsound\" or \"incomplete\"";
+    error = cat(a.id, ": severity must be \"unsound\" or \"incomplete\"");
     return std::nullopt;
   }
   if (!a.piac && a.solvers.empty() && a.lean.empty()) {
-    error = a.id + " names no piac range, solver range or Lean proof";
+    error = cat(a.id, " names no piac range, solver range or Lean proof");
     return std::nullopt;
   }
   return a;
@@ -346,7 +347,7 @@ std::vector<Advisory> builtinAdvisories() {
     // The files are checked by tests/cert, so a bad one is a build bug.
     if (!a)
       llvm::report_fatal_error(
-          llvm::Twine("malformed advisory compiled in: " + error));
+          llvm::Twine(cat("malformed advisory compiled in: ", error)));
     out.push_back(std::move(*a));
   }
   return out;
@@ -360,7 +361,7 @@ bool readAdvisories(const std::string &dir, std::vector<Advisory> &into,
     if (entry.path().extension() == ".toml")
       files.push_back(entry.path());
   if (ec) {
-    error = dir + ": " + ec.message();
+    error = cat(dir, ": ", ec.message());
     return false;
   }
   std::sort(files.begin(), files.end());
@@ -370,7 +371,7 @@ bool readAdvisories(const std::string &dir, std::vector<Advisory> &into,
     text << in.rdbuf();
     std::optional<Advisory> a = parseAdvisory(text.str(), error);
     if (!a) {
-      error = file.string() + ": " + error;
+      error = cat(file.string(), ": ", error);
       return false;
     }
     auto same = std::find_if(into.begin(), into.end(),
@@ -413,13 +414,13 @@ std::optional<std::string> matches(const Certificate &c, const Advisory &a) {
   std::string why;
   if (a.piac && !c.prover.empty() && c.prover != "dev" &&
       inRange(c.prover, *a.piac))
-    why = "was proved by piac " + c.prover;
+    why = cat("was proved by piac ", c.prover);
   for (const auto &[name, range] : a.solvers) {
     if (!why.empty())
       break;
     for (const Solver &s : c.solvers)
       if (s.name == name && inRange(s.version, range)) {
-        why = "was proved with " + s.name + " " + s.version;
+        why = cat("was proved with ", s.name, " ", s.version);
         break;
       }
   }
@@ -429,15 +430,15 @@ std::optional<std::string> matches(const Certificate &c, const Advisory &a) {
     return why;
   // A certificate that does not list its engines may have used any.
   if (!c.engines)
-    return why + ", and its certificate does not say which proof engines "
-                 "it used";
+    return cat(why, ", and its certificate does not say which proof engines "
+                    "it used");
   std::vector<std::string> used;
   for (const std::string &e : a.engines)
     if (std::find(c.engines->begin(), c.engines->end(), e) != c.engines->end())
       used.push_back(e);
   if (used.empty())
     return std::nullopt;
-  return why + ", and its proofs used " + join(used);
+  return cat(why, ", and its proofs used ", join(used));
 }
 
 std::vector<const Advisory *> revoking(const Certificate &self,

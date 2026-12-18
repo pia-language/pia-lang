@@ -1,4 +1,5 @@
 #include "syntax/Parser.h"
+#include "support/Cat.h"
 
 #include <algorithm>
 #include <cctype>
@@ -121,10 +122,8 @@ class Parser {
   // A tuple is the anonymous record `__pia_tupleN` whose fields are `_0`,
   // `_1`, ... (ADR 0112): IRGen defines the generic record, and every later
   // stage sees a record.
-  static std::string tupleField(size_t i) { return "_" + std::to_string(i); }
-  static std::string tupleType(size_t n) {
-    return "__pia_tuple" + std::to_string(n);
-  }
+  static std::string tupleField(size_t i) { return cat("_", i); }
+  static std::string tupleType(size_t n) { return cat("__pia_tuple", n); }
 
   [[noreturn]] void fail(std::string message) const {
     throw ParseError{loc(), std::move(message)};
@@ -238,8 +237,9 @@ class Parser {
         if (kind(1) == K::Ident &&
             (tok(1).text == "sort" || tok(1).text == "axiom") &&
             kind(2) == K::Ident)
-          fail("'" + std::string(tok(1).text) + "' declares part of a theory, "
-               "so it belongs inside 'let theory T = sig ... end'");
+          fail(cat("'", std::string(tok(1).text),
+                   "' declares part of a theory, "
+                   "so it belongs inside 'let theory T = sig ... end'"));
         return let(/*allowItem=*/true, /*allowIn=*/false);
       case K::Interface:
         return interfaceItem();
@@ -337,7 +337,8 @@ class Parser {
       theoryAttrs = attrs();
       for (const NodePtr &a : theoryAttrs->kids)
         if (a->text != "solver")
-          diags_.error(a->loc, "a theory takes only @solver, not @" + a->text);
+          diags_.error(a->loc,
+                       cat("a theory takes only @solver, not @", a->text));
     }
     expect(K::Eq, "'='");
     // `let theory Assoc = let (k : type where Eq k) (v : type) => sig ...
@@ -534,7 +535,7 @@ class Parser {
     if (allowItem && !allowIn && flags.empty() && at(K::Dot) &&
         kind(1) == K::Ident) {
       take(); // .
-      n->text += "." + text();
+      n->text += cat(".", text());
       take();
     }
     n->add(params());
@@ -608,7 +609,7 @@ class Parser {
     std::vector<std::string> names;
     binders(pat, names);
     if (names.size() < 2)
-      return "p" + std::to_string(position);
+      return cat("p", position);
     std::string name;
     for (const std::string &b : names)
       name += (name.empty() ? "" : "_") + b;
@@ -980,7 +981,7 @@ class Parser {
       std::string assoc(expect(K::Ident, "'left', 'right' or 'none'").text);
       if (assoc != "left" && assoc != "right" && assoc != "none")
         fail("expected 'left', 'right' or 'none'");
-      f->text = "prec " + level + " " + assoc;
+      f->text = cat("prec ", level, " ", assoc);
       n->add(std::move(f));
     } else {
       n->add(makeNode(N::None, loc()));
@@ -1411,7 +1412,7 @@ class Parser {
         // A qualified name, such as a theory's sort `Lip.layer` (ADR 0036).
         while (at(K::Dot) && kind(1) == K::Ident) {
           take();
-          name += "." + std::string(take().text);
+          name += cat(".", std::string(take().text));
         }
         if (at(K::TargsOpen)) {
           auto n = makeNode(N::TypeInst, start, name);
@@ -2030,8 +2031,8 @@ class Parser {
         NodePtr forPat = topPattern();
         if (forPat->kind == N::PRecord || forPat->kind == N::PTyped) {
           checkIrrefutable(*forPat);
-          n->add(makeNode(N::PVar, forPat->loc,
-                          "#each" + std::to_string(forPat->loc.offset)));
+          n->add(
+              makeNode(N::PVar, forPat->loc, cat("#each", forPat->loc.offset)));
         } else {
           n->add(std::move(forPat));
           forPat = nullptr;
@@ -2437,7 +2438,7 @@ class Parser {
               part.find_first_not_of("0123456789") != std::string::npos)
             fail("expected a tuple element's position after '.', as in "
                  "'t.0'");
-          auto f = makeNode(N::Field, e->loc, "_" + part);
+          auto f = makeNode(N::Field, e->loc, cat("_", part));
           f->add(std::move(e));
           e = std::move(f);
           if (dot == std::string::npos)
@@ -2679,9 +2680,9 @@ class Parser {
     SourceLoc start = loc();
     std::string mode = binderMode();
     if (!at(K::Ident) || text() == "_")
-      fail("expected a name after '" +
-           (mode == "inout" ? std::string("inout") : mode) +
-           "', as in 'borrowed x'");
+      fail(cat("expected a name after '",
+               (mode == "inout" ? std::string("inout") : mode),
+               "', as in 'borrowed x'"));
     auto n = makeNode(N::PVar, start, text());
     n->flags = mode;
     take();

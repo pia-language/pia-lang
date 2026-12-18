@@ -18,6 +18,7 @@
 #include <string_view>
 
 #include "migrate/rules/Rules.h"
+#include "support/Cat.h"
 
 namespace pia::migrate {
 
@@ -50,16 +51,17 @@ void find(const Rule &rule, const Node &program, std::string_view source,
   std::string missing;
   for (std::string_view m : kNeeded)
     if (std::find(imported.begin(), imported.end(), m) == imported.end())
-      missing += "import " + std::string(m) + "\n";
+      missing += cat("import ", std::string(m), "\n");
   if (!missing.empty()) {
     syntax::Lint l;
     l.name = rule.id;
     l.loc = maps->loc;
     l.end = maps->loc.offset;
-    l.message = "Pia.Mem.Map's flat maps and sets hold "
-                "'Pia.Mem.Pool.Freeing' allocators and their keys and values "
-                "meet 'Pia.Mem.Release.Release' since " +
-                rule.adr + ", so import what its interface names before it";
+    l.message =
+        cat("Pia.Mem.Map's flat maps and sets hold "
+            "'Pia.Mem.Pool.Freeing' allocators and their keys and values "
+            "meet 'Pia.Mem.Release.Release' since ",
+            rule.adr, ", so import what its interface names before it");
     l.preferred = true;
     l.fixTitle = "Import what Pia.Mem.Map's interface names";
     l.edits.push_back({maps->loc.offset, maps->loc.offset, missing});
@@ -84,15 +86,16 @@ void find(const Rule &rule, const Node &program, std::string_view source,
     l.name = rule.id;
     l.loc = item.loc;
     l.end = item.loc.offset;
-    l.message = "'" + item.text +
-                "' makes a Pia.Mem.Map flat map or set over a bump, which "
-                "never gives memory back; since " +
-                rule.adr +
-                " it takes 'Pia.Mem.Pool.Freeing' allocators by move, such "
-                "as 'Pia.Mem.Heap.of_heap<k> h', gives its old buffers back "
-                "when it grows, reads its buffers as 'm.keys.slot' and "
-                "'m.vals.slot', and is ended by 'Pia.Mem.Map.free m' or "
-                "'Pia.Mem.Map.reclaim m'";
+    l.message =
+        cat("'", item.text,
+            "' makes a Pia.Mem.Map flat map or set over a bump, which "
+            "never gives memory back; since ",
+            rule.adr,
+            " it takes 'Pia.Mem.Pool.Freeing' allocators by move, such "
+            "as 'Pia.Mem.Heap.of_heap<k> h', gives its old buffers back "
+            "when it grows, reads its buffers as 'm.keys.slot' and "
+            "'m.vals.slot', and is ended by 'Pia.Mem.Map.free m' or "
+            "'Pia.Mem.Map.reclaim m'");
     l.preferred = false;
     out.push_back(std::move(l));
   }

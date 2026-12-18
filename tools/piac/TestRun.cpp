@@ -4,6 +4,7 @@
 
 #include <optional>
 
+#include "support/Cat.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -141,7 +142,7 @@ std::string returned(const RunCase &c) {
 // One law_run's line: whether the instance held of the foreign model.
 void reportLaw(const RunCase &c, const std::string &here, const std::string &at,
                llvm::raw_ostream &out) {
-  std::string model = "the foreign model '" + c.model + "'";
+  std::string model = cat("the foreign model '", c.model, "'");
   if (c.verdict == "pass" || c.verdict == "pass-overflow") {
     out << here << "passed: " << named(c) << " holds of " << model
         << " at run time [";
@@ -152,7 +153,7 @@ void reportLaw(const RunCase &c, const std::string &here, const std::string &at,
   }
   if (c.verdict == "overflow") {
     out << here << "skipped: " << named(c)
-        << (c.params.empty() ? "" : " at " + at) << ": " << returned(c)
+        << (c.params.empty() ? "" : cat(" at ", at)) << ": " << returned(c)
         << ", and checking the law overflowed 128 bits or divided by zero, "
            "so it decides nothing\n";
     return;

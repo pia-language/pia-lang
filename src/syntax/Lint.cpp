@@ -1,6 +1,7 @@
 // Lints for idiomatic Pia (ADR 0037). See Lint.h and docs/idioms.md.
 
 #include "syntax/Lint.h"
+#include "support/Cat.h"
 #include "syntax/Interfaces.h"
 #include "syntax/RecTypes.h"
 
@@ -88,8 +89,8 @@ const std::map<std::string, Interval> &machineTypes() {
     std::map<std::string, Interval> t;
     for (int w : {8, 16, 32, 64}) {
       i128 one = 1;
-      t["u" + std::to_string(w)] = {0, (one << w) - 1};
-      t["i" + std::to_string(w)] = {-(one << (w - 1)), (one << (w - 1)) - 1};
+      t[cat("u", w)] = {0, (one << w) - 1};
+      t[cat("i", w)] = {-(one << (w - 1)), (one << (w - 1)) - 1};
     }
     t["usize"] = t["u64"];
     t["isize"] = t["i64"];
@@ -119,15 +120,15 @@ std::string storage(Interval r) {
   for (int w : {8, 16, 32, 64}) {
     i128 one = 1;
     if (r.lo >= 0 && r.hi <= (one << w) - 1)
-      return "u" + std::to_string(w);
+      return cat("u", w);
     if (r.lo < 0 && r.lo >= -(one << (w - 1)) && r.hi <= (one << (w - 1)) - 1)
-      return "i" + std::to_string(w);
+      return cat("i", w);
   }
   return "?";
 }
 
 std::string rangeText(Interval r) {
-  return "int{" + str(r.lo) + ".." + str(r.hi) + "}";
+  return cat("int{", str(r.lo), "..", str(r.hi), "}");
 }
 
 bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
@@ -455,8 +456,9 @@ private:
       l.name = "needless_rec";
       l.loc = t.item->loc;
       l.end = t.item->loc.offset;
-      l.message = "'" + t.item->text + "' is declared 'let rec' but does not "
-                  "refer to itself; drop 'rec'";
+      l.message = cat("'", t.item->text,
+                      "' is declared 'let rec' but does not "
+                      "refer to itself; drop 'rec'");
       add(std::move(l));
     }
   }
@@ -521,10 +523,10 @@ private:
       l.name = "repeated_contract";
       l.loc = written.front()->loc;
       l.end = clauseEnd(own, *written.back());
-      l.message = "'" + own.text +
-                  "' repeats the contract of the interface "
-                  "that lists it, which it takes when it states none; "
-                  "remove it";
+      l.message = cat("'", own.text,
+                      "' repeats the contract of the interface "
+                      "that lists it, which it takes when it states none; "
+                      "remove it");
       l.fixTitle = "Remove the contract the interface already states";
       for (const Node *c : written) {
         Span whole;
@@ -673,30 +675,30 @@ private:
         return true;
       std::string callee =
           again->kind == N::Index ? "" : calleeName(*again->kids[0]);
-      std::string what = callee.empty() ? "'" + m->text + ".[" + k->text + "]'"
-                                        : "'" + callee + "'";
+      std::string what = callee.empty() ? cat("'", m->text, ".[", k->text, "]'")
+                                        : cat("'", callee, "'");
       Lint l;
       l.name = "double_probe";
       l.loc = n.kids[0]->loc;
       l.end = n.kids[0]->loc.offset;
       if (again->loc.line != n.kids[0]->loc.line)
-        what += " at line " + std::to_string(again->loc.line);
+        what += cat(" at line ", again->loc.line);
       // What searches once: `consume` for a removal, `find` for a read,
       // and `entry` for a write that may insert.
       std::string once;
       if (callee == "take" || callee == "consume" || callee == "erase" ||
           callee == "move")
-        once = "'consume " + m->text + " " + k->text +
-               "' searches once, and is None on a miss";
+        once = cat("'consume ", m->text, " ", k->text,
+                   "' searches once, and is None on a miss");
       else if (callee == "insert" || callee == "put" || callee == "update" ||
                (callee.empty() && writes(n, *again)))
-        once = "'let e = entry " + m->text + " " + k->text +
-               " ? in' searches once, and 'e.found' says which it found";
+        once = cat("'let e = entry ", m->text, " ", k->text,
+                   " ? in' searches once, and 'e.found' says which it found");
       else
-        once = "'find " + m->text + " " + k->text +
-               "' searches once, and is None on a miss";
-      l.message = "'" + m->text + "' is searched for '" + k->text +
-                  "' here and again by " + what + "; " + once;
+        once = cat("'find ", m->text, " ", k->text,
+                   "' searches once, and is None on a miss");
+      l.message = cat("'", m->text, "' is searched for '", k->text,
+                      "' here and again by ", what, "; ", once);
       add(std::move(l));
       return true;
     });
@@ -784,10 +786,10 @@ private:
     l.name = "deep_fuel";
     l.loc = fuel.loc;
     l.end = spanOf(fuel, src_).e;
-    l.message = "@fuel(" + str(*f) + ") unfolds '" + fn.text + "' " + str(*f) +
-                " times in every query that mentions it; prove the "
-                "fact you need once, as a 'let lemma' by induction, "
-                "and keep the fuel low";
+    l.message = cat("@fuel(", str(*f), ") unfolds '", fn.text, "' ", str(*f),
+                    " times in every query that mentions it; prove the "
+                    "fact you need once, as a 'let lemma' by induction, "
+                    "and keep the fuel low");
     add(std::move(l));
   }
 
@@ -808,7 +810,7 @@ private:
       const Node &t = *annot.kids[1];
       if (auto r = rangeOf(t)) {
         targets.push_back(
-            {p->text, "'" + p->text + "'", &t, *r, true, p->text});
+            {p->text, cat("'", p->text, "'"), &t, *r, true, p->text});
         continue;
       }
       if (t.kind != N::SliceType && t.kind != N::ArrayType)
@@ -816,7 +818,8 @@ private:
       if (t.kids.empty())
         continue;
       if (auto er = rangeOf(*t.kids[0]))
-        targets.push_back({p->text + ".[]", "the elements of '" + p->text + "'",
+        targets.push_back({cat(p->text, ".[]"),
+                           cat("the elements of '", p->text, "'"),
                            t.kids[0].get(), *er, false, p->text});
     }
     if (ret.kind != N::RetAnnot || ret.kids.empty() ||
@@ -997,28 +1000,28 @@ private:
       Span ts = spanOf(*t->type, src_);
       edits.push_back({ts.b, ts.e, rt});
       if (t->key == "result")
-        types.push_back("the return type " + rt);
+        types.push_back(cat("the return type ", rt));
       else if (t->param)
-        types.push_back("(" + t->name + " : " + rt + ")");
+        types.push_back(cat("(", t->name, " : ", rt, ")"));
       else
-        types.push_back("(" + t->name + " : [" + rt + "])");
+        types.push_back(cat("(", t->name, " : [", rt, "])"));
       std::string from = storage(t->base), to = storage(r);
       if (from != to && t->key != "result" && t->param)
-        notes.push_back("'" + t->name + "' is then stored as " + to + ", not " +
-                        from + ", which changes the C signature");
+        notes.push_back(cat("'", t->name, "' is then stored as ", to, ", not ",
+                            from, ", which changes the C signature"));
       else if (from != to && t->key == "result")
-        notes.push_back("the result is then stored as " + to + ", not " + from +
-                        ", which changes the C signature");
+        notes.push_back(cat("the result is then stored as ", to, ", not ", from,
+                            ", which changes the C signature"));
       else if (from != to)
-        notes.push_back("the elements of '" + t->name +
-                        "' are then stored as " + to + ", not " + from);
+        notes.push_back(cat("the elements of '", t->name,
+                            "' are then stored as ", to, ", not ", from));
       if (t->param && arithmeticAtOwnType(body, t->name)) {
         notes.push_back(
-            "arithmetic on '" + t->name +
-            "' that no wider type is "
-            "expected for, such as in a comparison or an unannotated "
-            "'let', then happens at " +
-            rt + ", and may need a type");
+            cat("arithmetic on '", t->name,
+                "' that no wider type is "
+                "expected for, such as in a comparison or an unannotated "
+                "'let', then happens at ",
+                rt, ", and may need a type"));
         preferred = false;
       }
     }
@@ -1045,23 +1048,23 @@ private:
       bool elems = std::any_of(order.begin(), order.end(), [](const Target *t) {
         return !t->param && t->key != "result";
       });
-      l.message =
-          std::string(removeAll ? "this " + what + " only bounds "
-                                : "this part of the " + what + " bounds ") +
-          joinNames(tightened) + " by constants; say it in the type" +
-          (tightened.size() > 1 ? "s" : "") + " instead, " + joinNames(types) +
-          ", so the fact travels with the value and intervals can use it" +
-          (elems ? " without a quantifier" : "");
-      l.fixTitle = "Move the bound into the type: " + joinNames(types);
+      l.message = cat(
+          std::string(removeAll ? cat("this ", what, " only bounds ")
+                                : cat("this part of the ", what, " bounds ")),
+          joinNames(tightened), " by constants; say it in the type",
+          (tightened.size() > 1 ? "s" : ""), " instead, ", joinNames(types),
+          ", so the fact travels with the value and intervals can use it",
+          (elems ? " without a quantifier" : ""));
+      l.fixTitle = cat("Move the bound into the type: ", joinNames(types));
     } else {
       l.name = "redundant_bound";
-      l.message = std::string(removeAll ? "this " : "this part of the ") +
-                  what + " only restates the type of " + joinNames(redundant) +
-                  "; remove it";
+      l.message = cat(std::string(removeAll ? "this " : "this part of the "),
+                      what, " only restates the type of ", joinNames(redundant),
+                      "; remove it");
       l.fixTitle = "Remove the bound the type already states";
     }
     for (const std::string &n : notes)
-      l.message += "; note: " + n;
+      l.message += cat("; note: ", n);
     if (clean)
       l.edits = std::move(edits);
     else
@@ -1156,12 +1159,12 @@ private:
     l.loc = locAt(s.b);
     l.end = s.e;
     l.message =
-        "'" + text(s) + "' in a contract of '" + fn +
-        "' is nonlinear, and the solver has no decision procedure for it, "
-        "so every query that assumes or proves this clause may be slow; "
-        "bound the factors with range types so intervals decide it, "
-        "compute the product in a helper with @overflow(saturate) and a "
-        "linear contract, or prove the fact once as a 'let lemma'";
+        cat("'", text(s), "' in a contract of '", fn,
+            "' is nonlinear, and the solver has no decision procedure for it, "
+            "so every query that assumes or proves this clause may be slow; "
+            "bound the factors with range types so intervals decide it, "
+            "compute the product in a helper with @overflow(saturate) and a "
+            "linear contract, or prove the fact once as a 'let lemma'");
     add(std::move(l));
   }
 
@@ -1234,7 +1237,7 @@ private:
         continue;
       std::string names;
       for (const NodePtr &p : fn->kids[0]->kids)
-        names += p->text + ",";
+        names += cat(p->text, ",");
       std::string exact = names, shape = names;
       keyOf(body, exact, true, false);
       keyOf(*fn->kids[2], exact, true, false);
@@ -1248,18 +1251,18 @@ private:
         l.end = l.loc.offset + static_cast<uint32_t>(fn->text.size());
         if (signatureKey(first, false) == signatureKey(*fn, false)) {
           l.name = "duplicate_function";
-          l.message = "'" + fn->text + "' is a copy of '" + first.text +
-                      "' (line " + std::to_string(first.loc.line) +
-                      "); call '" + first.text + "' instead";
+          l.message =
+              cat("'", fn->text, "' is a copy of '", first.text, "' (line ",
+                  first.loc.line, "); call '", first.text, "' instead");
         } else {
           l.name = "generic_candidate";
           l.message =
-              "'" + fn->text + "' has the same body as '" + first.text +
-              "' (line " + std::to_string(first.loc.line) +
-              ") at other types; write it once as a generic function, "
-              "'(t : type where C t)', where the concept C names what the "
-              "body uses, and its laws are proved once per type instead of "
-              "once per copy";
+              cat("'", fn->text, "' has the same body as '", first.text,
+                  "' (line ", first.loc.line,
+                  ") at other types; write it once as a generic function, "
+                  "'(t : type where C t)', where the concept C names what the "
+                  "body uses, and its laws are proved once per type instead of "
+                  "once per copy");
         }
         add(std::move(l));
         continue;
@@ -1271,12 +1274,12 @@ private:
         l.name = "metaprogram_candidate";
         l.loc = nameLoc(*fn);
         l.end = l.loc.offset + static_cast<uint32_t>(fn->text.size());
-        l.message =
-            "'" + fn->text + "' differs from '" + first.text + "' (line " +
-            std::to_string(first.loc.line) +
+        l.message = cat(
+            "'", fn->text, "' differs from '", first.text, "' (line ",
+            first.loc.line,
             ") only in its constants; take them as parameters (range-typed, "
             "so callers keep the facts), or generate the family with a "
-            "metaprogram so there is one definition to read and prove";
+            "metaprogram so there is one definition to read and prove");
         add(std::move(l));
         continue;
       }
@@ -1311,9 +1314,10 @@ private:
       l.name = "derivable_eq";
       l.loc = nameLoc(*fn);
       l.end = l.loc.offset + static_cast<uint32_t>(fn->text.size());
-      l.message = "'" + fn->text + "' compares every field of '" + rec.text +
-                  "'; write '@derive(eq)' on the type and use '=', so the "
-                  "equality and its postcondition stay in step with the fields";
+      l.message =
+          cat("'", fn->text, "' compares every field of '", rec.text,
+              "'; write '@derive(eq)' on the type and use '=', so the "
+              "equality and its postcondition stay in step with the fields");
       add(std::move(l));
     }
   }

@@ -10,6 +10,7 @@ cc_binary(
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = [
+        "//src/support:cat",
         "//src/lsp",
         "//src/repl",
         "//src/repl:line_editor",

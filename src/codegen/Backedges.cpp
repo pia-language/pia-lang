@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "support/Cat.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Analysis/InstructionSimplify.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -113,7 +114,7 @@ llvm::Value *onEdge(Edge &edge, llvm::Value *v, unsigned depth) {
       llvm::Instruction *clone = inst->clone();
       for (unsigned i = 0; i < operands.size(); ++i)
         clone->setOperand(i, operands[i]);
-      clone->setName(inst->getName() + ".step");
+      clone->setName(cat(inst->getName(), ".step"));
       clone->insertBefore(edge.insertBefore->getIterator());
       result = clone;
       // `i + zext true` is `i + 1`. The clone computes the original's
