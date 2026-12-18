@@ -75,6 +75,7 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalVariable.h"
@@ -6818,6 +6819,26 @@ bool writeBitcode(const llvm::Module &module, const std::string &path,
     return false;
   }
   llvm::WriteBitcodeToFile(module, out);
+  return true;
+}
+
+bool printIR(const llvm::Module &module, llvm::raw_ostream &out,
+             std::string &error) {
+  llvm::SmallVector<char, 0> bitcode;
+  llvm::BitcodeWriter writer(bitcode);
+  writer.writeModule(module);
+  writer.writeSymtab();
+  writer.writeStrtab();
+  llvm::LLVMContext ctx;
+  llvm::Expected<std::unique_ptr<llvm::Module>> copy = llvm::parseBitcodeFile(
+      llvm::MemoryBufferRef(llvm::StringRef(bitcode.data(), bitcode.size()),
+                            module.getModuleIdentifier()),
+      ctx);
+  if (!copy) {
+    error = llvm::toString(copy.takeError());
+    return false;
+  }
+  (*copy)->print(out, nullptr);
   return true;
 }
 

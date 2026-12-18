@@ -1,0 +1,46 @@
+(* `piac --emit=llvm` prints the same text on every run (#1535). LLVM's
+   inliner makes the alias scope lists of an inlined `noalias` argument
+   while iterating a map keyed by pointers, and the IR printer numbers
+   metadata by when it was made, so `!29` and `!30` swapped from run to
+   run. piac prints the IR through a bitcode round trip, whose writer
+   orders metadata by use. The objects never differed.
+// RUN: piac --emit=llvm --target=x86_64-unknown-linux-gnu -o "$TEST_TMPDIR/first.ll" %s
+// RUN: FileCheck %s < "$TEST_TMPDIR/first.ll"
+// RUN: for i in 1 2 3 4 5 6 7 8 9 10; do piac --emit=llvm --target=x86_64-unknown-linux-gnu %s | diff "$TEST_TMPDIR/first.ll" - || exit 1; done
+// CHECK: !alias.scope
+// CHECK: argument 0
+*)
+module Cuts : Fork
+
+interface Fork = sig
+  let fork : (n : usize) -> (cuts : out mutable [usize]) -> unit
+    requires len cuts >= 2
+end
+
+let share (n : usize) (k : usize) : usize
+  requires k > 0
+  ensures result <= n
+= n / k
+
+let spare (n : usize) (k : usize) : usize
+  requires k > 0
+  ensures result < k
+= n % k
+
+let advance (c : usize) (step : usize) (n : usize) : usize
+  requires c <= n
+  ensures c <= result && result <= n
+= if n - c < step then n else c + step
+
+let fork (n : usize) (cuts : out mutable [usize]) : unit
+= (let k = len cuts - 1 in
+  let q = share n k in
+  let r = spare n k in
+  let c : mutable usize = 0 in
+  for p in 0 .. k
+    invariant c <= n
+  do
+    cuts.[p] <- c;
+    c <- advance c (if p < r && q < n then q + 1 else q) n
+  done;
+  cuts.[k] <- n)

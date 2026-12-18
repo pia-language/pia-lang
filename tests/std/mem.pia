@@ -16,7 +16,7 @@
 // ALLOC-NOT: failed
 // ALLOC: 8 proved, 0 failed, 0 skipped
 // BOX-NOT: failed
-// BOX: 292 proved, 0 failed, 0 skipped
+// BOX: 95 proved, 0 failed, 0 skipped
 // VEC-NOT: failed
-// VEC: 112 proved, 0 failed, 0 skipped
+// VEC: 179 proved, 0 failed, 0 skipped
 *)

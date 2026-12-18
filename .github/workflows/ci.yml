@@ -1100,11 +1100,23 @@ jobs:
           done | sort -n | head -1 | cut -d' ' -f2)
           # Only their perf-accept lines are kept: the whole descriptions
           # are too long for one environment variable.
+          # One paged list of main's closed PRs, most recently updated first,
+          # not one call per commit since then: that grew with every merge
+          # and ran past this job's timeout (#1542). A PR counts when its
+          # merge commit is one of those commits. It was merged, so updated,
+          # after the baseline commit was made, so the pages stop at the
+          # first PR last updated before that.
           if [ -n "$since" ]; then
-            merged=$(for c in $(git log --first-parent --format=%H "$since..HEAD"); do
-              gh api "repos/$REPO/commits/$c/pulls" --jq '.[] | select(.merged_at != null) | .body // ""' 2>/dev/null || true
-              echo
-            done | grep -E '^[[:space:]]*perf-accept:' || true)
+            since_at=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "$since")
+            SHAS=$(git log --first-parent --format=%H "$since..HEAD" | tr '\n' ' ')
+            export SHAS
+            merged=$(page=1
+              while [ "$page" -le 30 ]; do
+                prs=$(gh api "repos/$REPO/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=$page") || break
+                printf '%s' "$prs" | SINCE="$since_at" jq -r '.[] | select(.merge_commit_sha != null and .merged_at != null and (.merge_commit_sha as $s | env.SHAS | contains($s))) | (.body // "") + "\n"'
+                [ "$(printf '%s' "$prs" | SINCE="$since_at" jq '[.[] | select(.updated_at >= env.SINCE)] | length')" -eq 100 ] || break
+                page=$((page + 1))
+              done | grep -E '^[[:space:]]*perf-accept:' || true)
             PR_BODY="$PR_BODY
           $merged"
             export PR_BODY

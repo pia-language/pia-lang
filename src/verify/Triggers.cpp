@@ -7,6 +7,7 @@
 #include "dialect/ContractDialect.h"
 #include "dialect/PiaDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "llvm/ADT/DenseMap.h"
 
 namespace pia::verify {
 
@@ -35,50 +36,97 @@ struct Term {
 };
 
 // `v` as a pattern term, if it can be one: a parameter, a constant, or a
-// call of a theory function on such terms.
-std::optional<Term> termOf(mlir::ModuleOp module, mlir::func::FuncOp axiom,
-                           Value v) {
-  if (auto a = mlir::dyn_cast<mlir::BlockArgument>(v)) {
-    if (a.getOwner() != &axiom.getBody().front()) return std::nullopt;
+// call of a theory function on such terms. Remembered per value: the
+// trigger search asks for the same terms again and again, once for every
+// candidate pattern it matches them against, and each callee's lookup
+// scans the module.
+class Terms {
+public:
+  Terms(mlir::ModuleOp module, mlir::func::FuncOp axiom)
+      : module_(module), axiom_(axiom) {}
+
+  const std::optional<Term> &of(Value v) {
+    if (auto hit = memo_.find(v); hit != memo_.end())
+      return hit->second;
+    std::optional<Term> t = compute(v);
+    return memo_[v] = std::move(t);
+  }
+
+private:
+  bool isTheory(mlir::StringAttr callee) {
+    if (auto hit = theory_.find(callee); hit != theory_.end())
+      return hit->second;
+    bool is =
+        !theoryOf(module_.lookupSymbol<mlir::func::FuncOp>(callee)).empty();
+    theory_[callee] = is;
+    return is;
+  }
+
+  std::optional<Term> compute(Value v) {
+    if (auto a = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+      if (a.getOwner() != &axiom_.getBody().front())
+        return std::nullopt;
+      Term t;
+      t.vars.insert(a.getArgNumber());
+      t.text = argName(a);
+      return t;
+    }
+    Operation *op = v.getDefiningOp();
+    if (!op)
+      return std::nullopt;
+    if (auto c = mlir::dyn_cast<ConstantOp>(op)) {
+      Term t;
+      t.text = llvm::toString(c.getValue(), 10, true);
+      return t;
+    }
+    if (auto c = mlir::dyn_cast<ExactConstantOp>(op)) {
+      Term t;
+      t.text = c.getValue().str();
+      return t;
+    }
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+    if (!call)
+      return std::nullopt;
+    if (!isTheory(call.getCalleeAttr().getAttr()))
+      return std::nullopt;
     Term t;
-    t.vars.insert(a.getArgNumber());
-    t.text = argName(a);
+    t.functions.insert(call.getCallee().str());
+    t.text = call.getCallee().str();
+    for (Value arg : call.getOperands()) {
+      const std::optional<Term> &a = of(arg);
+      if (!a)
+        return std::nullopt;
+      t.vars.insert(a->vars.begin(), a->vars.end());
+      t.functions.insert(a->functions.begin(), a->functions.end());
+      bool nested = arg.getDefiningOp<mlir::func::CallOp>() != nullptr;
+      t.text += ' ';
+      if (nested)
+        t.text += '(';
+      t.text += a->text;
+      if (nested)
+        t.text += ')';
+    }
     return t;
   }
-  Operation *op = v.getDefiningOp();
-  if (!op) return std::nullopt;
-  if (auto c = mlir::dyn_cast<ConstantOp>(op)) {
-    Term t;
-    t.text = llvm::toString(c.getValue(), 10, true);
-    return t;
-  }
-  if (auto c = mlir::dyn_cast<ExactConstantOp>(op)) {
-    Term t;
-    t.text = c.getValue().str();
-    return t;
-  }
-  auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
-  if (!call) return std::nullopt;
-  auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
-  if (theoryOf(callee).empty()) return std::nullopt;
-  Term t;
-  t.functions.insert(call.getCallee().str());
-  t.text = call.getCallee().str();
-  for (Value arg : call.getOperands()) {
-    std::optional<Term> a = termOf(module, axiom, arg);
-    if (!a) return std::nullopt;
-    t.vars.insert(a->vars.begin(), a->vars.end());
-    t.functions.insert(a->functions.begin(), a->functions.end());
-    bool nested = arg.getDefiningOp<mlir::func::CallOp>() != nullptr;
-    t.text += " " + (nested ? "(" + a->text + ")" : a->text);
-  }
-  return t;
-}
+
+  mlir::ModuleOp module_;
+  mlir::func::FuncOp axiom_;
+  llvm::DenseMap<mlir::StringAttr, bool> theory_;
+  struct ValueLess {
+    bool operator()(Value a, Value b) const {
+      return a.getAsOpaquePointer() < b.getAsOpaquePointer();
+    }
+  };
+  // std::map, not DenseMap: `of` hands out references into it while a
+  // recursive call inserts more, and a DenseMap's grow would move them.
+  std::map<Value, std::optional<Term>, ValueLess> memo_;
+};
 
 }  // namespace
 
 AxiomTriggers axiomTriggers(mlir::ModuleOp module, mlir::func::FuncOp axiom) {
   AxiomTriggers out;
+  Terms terms(module, axiom);
   mlir::Block &entry = axiom.getBody().front();
   unsigned n = entry.getNumArguments();
   if (n == 0) return out;
@@ -91,7 +139,7 @@ AxiomTriggers axiomTriggers(mlir::ModuleOp module, mlir::func::FuncOp axiom) {
     Trigger trig;
     std::set<unsigned> vars;
     for (Value v : t.getTerms()) {
-      std::optional<Term> term = termOf(module, axiom, v);
+      const std::optional<Term> &term = terms.of(v);
       if (!term || !v.getDefiningOp<mlir::func::CallOp>()) {
         out.triggers.clear();
         out.error = "a trigger is a call of a theory function on the "
@@ -125,7 +173,7 @@ AxiomTriggers axiomTriggers(mlir::ModuleOp module, mlir::func::FuncOp axiom) {
       return;
     if (call.getNumResults() != 1) return;
     calls.push_back(call.getResult(0));
-    std::optional<Term> t = termOf(module, axiom, call.getResult(0));
+    const std::optional<Term> &t = terms.of(call.getResult(0));
     if (!t || !covers(t->vars)) return;
     covering.emplace(t->text, std::make_pair(call.getResult(0), *t));
   });
@@ -133,8 +181,9 @@ AxiomTriggers axiomTriggers(mlir::ModuleOp module, mlir::func::FuncOp axiom) {
   std::function<bool(Value, Value, std::map<unsigned, std::string> &)> match =
       [&](Value pattern, Value term,
           std::map<unsigned, std::string> &bound) -> bool {
-    std::optional<Term> tt = termOf(module, axiom, term);
-    if (!tt) return false;
+    const std::optional<Term> &tt = terms.of(term);
+    if (!tt)
+      return false;
     if (auto a = mlir::dyn_cast<mlir::BlockArgument>(pattern)) {
       auto [it, fresh] = bound.emplace(a.getArgNumber(), tt->text);
       return fresh || it->second == tt->text;
@@ -142,14 +191,15 @@ AxiomTriggers axiomTriggers(mlir::ModuleOp module, mlir::func::FuncOp axiom) {
     auto pc = pattern.getDefiningOp<mlir::func::CallOp>();
     auto tc = term.getDefiningOp<mlir::func::CallOp>();
     if (!pc || !tc) {
-      std::optional<Term> pt = termOf(module, axiom, pattern);
+      const std::optional<Term> &pt = terms.of(pattern);
       return pt && pt->text == tt->text;
     }
     if (pc.getCallee() != tc.getCallee() ||
         pc.getNumOperands() != tc.getNumOperands())
       return false;
     for (auto [p, t] : llvm::zip(pc.getOperands(), tc.getOperands()))
-      if (!match(p, t, bound)) return false;
+      if (!match(p, t, bound))
+        return false;
     return true;
   };
   // A matching loop: the axiom holds a larger instance of the pattern,
@@ -181,7 +231,7 @@ AxiomTriggers axiomTriggers(mlir::ModuleOp module, mlir::func::FuncOp axiom) {
       auto call = v.getDefiningOp<mlir::func::CallOp>();
       if (!call) return;
       if (!top)
-        if (std::optional<Term> s = termOf(module, axiom, v);
+        if (const std::optional<Term> &s = terms.of(v);
             s && covers(s->vars) && !loops(v))
           minimal = false;
       for (Value a : call.getOperands()) look(a, false);
