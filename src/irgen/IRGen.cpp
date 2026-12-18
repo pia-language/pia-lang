@@ -3699,6 +3699,12 @@ class Gen {
     // A named cost's body (namedCost) is the bound with its field paths
     // renamed, `written`, each bound to its own parameter.
     const Node &boundExpr = written ? *written : *clause.kids[0];
+    // A lambda in the callee's bound reads `cost of` on that bound's
+    // counter, whatever the caller bounds.
+    struct CounterScope {
+      std::string &s, saved;
+      ~CounterScope() { s = saved; }
+    } counterScope{costCounter_, std::exchange(costCounter_, clause.text)};
     std::vector<size_t> through = threaded(sig);
     bool atExit = llvm::any_of(through, [&](size_t i) {
       return mentionsOutsideOld(*clause.kids[0], sig.params[i].name);
@@ -9295,9 +9301,62 @@ class Gen {
       o->setAttr("pia.apart_of", b_.getStringAttr(of));
   }
 
+  // A lemma called on contract lambdas outside a cost clause reads them
+  // on the counter they were read on before, as `total_scan 8 f (top xs
+  // n g)` after a call whose bound is `total 8 f`: one lambda read on a
+  // single counter decides it for the whole call, and lambdas read on
+  // several, as `top_at xs n (let [x] (e : k) : usize => cost of less e
+  // x)` where calls and iterations both read it, get a call for each,
+  // unless the call passes `spent` of one counter. The call is erased, so
+  // each counter's lambdas get the lemma's facts. The counters to call it
+  // on, or none when the call needs no such care.
+  std::set<std::string> lemmaCounters(const sema::FuncSig &sig,
+                                      const std::vector<const Node *> &args) {
+    if (!sig.item || !hasFlag(*sig.item, "lemma") || !costCounter_.empty() ||
+        (costs_.size() == 1 && !costs_[0].param))
+      return {};
+    // A call that passes `spent c` of one counter is about that counter.
+    std::set<std::string> spent;
+    for (const Node *a : args)
+      if (a)
+        spentCounters(*a, spent);
+    if (spent.size() == 1)
+      return spent;
+    std::set<std::string> single, several;
+    std::function<void(const Node &)> scan = [&](const Node &a) {
+      if (a.kind == NodeKind::Lambda) {
+        auto it = lambdaCounters_.find(lambdaText(a));
+        if (it != lambdaCounters_.end())
+          (it->second.size() == 1 ? single : several)
+              .insert(it->second.begin(), it->second.end());
+        return;
+      }
+      for (const NodePtr &k : a.kids)
+        if (k)
+          scan(*k);
+    };
+    for (const Node *a : args)
+      if (a)
+        scan(*a);
+    return single.size() == 1 ? single : (single.empty() ? several : single);
+  }
+
   R genCall(const Node &n, const sema::FuncSig &sig,
             const std::vector<const Node *> &written,
             const std::vector<std::optional<TV>> *early = nullptr) {
+    if (!early)
+      if (std::set<std::string> counters = lemmaCounters(sig, written);
+          !counters.empty()) {
+        R last = std::nullopt;
+        for (const std::string &c : counters) {
+          std::string saved = std::exchange(costCounter_, c);
+          last = genCall(n, sig, written);
+          costCounter_ = saved;
+          if (!last)
+            return std::nullopt;
+        }
+        return last;
+      }
     // A callee that reaches statics' instances takes their buffers after
     // its written parameters; the caller passes its own, by the same names
     // (ADR 0120, section 2).
@@ -9749,6 +9808,18 @@ class Gen {
                    const Node *targs, const std::vector<const Node *> &args,
                    Type expected,
                    const std::map<std::string, Type> *preBound = nullptr) {
+    if (std::set<std::string> counters = lemmaCounters(generic, args);
+        !counters.empty()) {
+      R last = std::nullopt;
+      for (const std::string &c : counters) {
+        std::string saved = std::exchange(costCounter_, c);
+        last = genGenericCall(n, generic, targs, args, expected, preBound);
+        costCounter_ = saved;
+        if (!last)
+          return std::nullopt;
+      }
+      return last;
+    }
     const std::vector<std::string> &params = generic.typeParams;
     std::map<std::string, Type> bound;
     std::map<std::string, std::string> named;
@@ -9906,14 +9977,12 @@ class Gen {
                n.loc.line, ":", n.loc.column);
   }
 
-  // Where a lambda is, for its name. A lambda in a contract is named by
-  // what it says instead, so the same lambda written in a cost clause, a
-  // loop invariant and a lemma call is one closure type, and the spec
-  // functions over it, such as `Pia.Math.Cost.total n f`, are the same
-  // function at each (ADR 0128, rung A).
-  std::string lambdaPlace(const Node &lam) const {
-    if (!contract_ && !ghost_)
-      return placeOf(lam);
+  // A lambda in a contract is named by what it says, not where, so the
+  // same lambda written in a cost clause, a loop invariant and a lemma call
+  // is one closure type, and the spec functions over it, such as
+  // `Pia.Math.Cost.total n f`, are the same function at each (ADR 0128,
+  // rung A). lambdaText is what it says, kind by kind.
+  static std::string lambdaText(const Node &lam) {
     std::string text;
     std::function<void(const Node &)> write = [&](const Node &n) {
       text += cat("(", static_cast<int>(n.kind), " ", n.text, " ", n.flags);
@@ -9926,6 +9995,35 @@ class Gen {
       text += ")";
     };
     write(lam);
+    return text;
+  }
+
+  // The counter a contract lambda reads `cost of` under: its cost clause's
+  // or `spent` predicate's, else the function's only counter, else the
+  // one counter the same text was already read under, as in a lemma call
+  // repeating an invariant's lambda (ADR 0128, rung A).
+  std::string lambdaCounterFor(const Node &lam) const {
+    if (!costCounter_.empty())
+      return costCounter_;
+    if (costs_.size() == 1 && !costs_[0].param)
+      return costs_[0].name;
+    auto it = lambdaCounters_.find(lambdaText(lam));
+    if (it != lambdaCounters_.end() && it->second.size() == 1)
+      return *it->second.begin();
+    return "";
+  }
+
+  // Where a lambda is, for its symbol: its line and column, or in a
+  // contract its text and counter, so that the same text under two
+  // counters is two lambdas.
+  std::string lambdaPlace(const Node &lam) {
+    if (!contract_ && !ghost_)
+      return placeOf(lam);
+    std::string text = lambdaText(lam);
+    std::string counter = lambdaCounterFor(lam);
+    if (!counter.empty())
+      lambdaCounters_[text].insert(counter);
+    text += cat("|", counter);
     return cat(llvm::sys::path::filename(file_.getValue()).str(), ":",
                llvm::utohexstr(llvm::xxh3_64bits(text)));
   }
@@ -10135,11 +10233,9 @@ class Gen {
     if (contract_ || ghost_) {
       item->flags = item->flags.empty() ? "spec" : cat(item->flags, " spec");
       // Outside a cost clause or a predicate on one `spent`, as in a lemma
-      // call, the counter is the function's own when it bounds just one.
-      if (!costCounter_.empty())
-        lambdaCounter_[symbol] = costCounter_;
-      else if (costs_.size() == 1 && !costs_[0].param)
-        lambdaCounter_[symbol] = costs_[0].name;
+      // call, see lambdaCounterFor.
+      if (std::string c = lambdaCounterFor(lam); !c.empty())
+        lambdaCounter_[symbol] = c;
     }
     // A capture is a field of the closure.
     if (caps)
@@ -11643,6 +11739,19 @@ class Gen {
     if (lemmas) {
       ghost_ = true;
       spentOk_ = true;
+      if (!set.empty())
+        if (std::set<std::string> counters = lemmaCounters(*set[0], args);
+            !counters.empty()) {
+          R last = std::nullopt;
+          for (const std::string &c : counters) {
+            std::string saved = std::exchange(costCounter_, c);
+            last = genOverloadedCall(n, name, set, targs, args, expected);
+            costCounter_ = saved;
+            if (!last)
+              return std::nullopt;
+          }
+          return last;
+        }
     }
     std::vector<std::optional<TV>> early(args.size());
     // A function's name or a lambda where some candidate takes a borrowed
@@ -13043,7 +13152,13 @@ class Gen {
   // for every argument (#849).
   bool isBlanketSubject(Type t) {
     auto rec = mlir::dyn_cast_or_null<RecordType>(t);
-    return rec && llvm::StringRef(rec.getName()).contains('<');
+    if (!rec)
+      return false;
+    llvm::StringRef name = rec.getName();
+    // A lambda's closure inside a generic body is made from that body's
+    // type parameters, as `let [x] (e : k) : usize => cost of less e x`
+    // over k: its own apply meets Function for them.
+    return name.contains('<') || name.starts_with("lambda@");
   }
 
   // Why `args` do not meet the concept `cname`, or nothing when they do. Decided
@@ -26683,7 +26798,9 @@ class Gen {
   // The counter of the cost clause whose bound is being made, which
   // `cost of g x` names g's bound on (ADR 0128, rung A).
   std::string costCounter_;
-  // The counter of the cost clause each lambda lifted from one was in.
+  // The counters each contract lambda's text was read under, and the
+  // counter of each lifted contract lambda.
+  std::map<std::string, std::set<std::string>> lambdaCounters_;
   std::map<std::string, std::string> lambdaCounter_;
   // The call `cost of` names, made as a call of the named cost in place of
   // one of the function, and whether it was.
