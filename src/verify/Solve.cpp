@@ -1102,8 +1102,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
       owned = std::move(fresh);
       made.emplace(*owned);
       made->set(paramsIn(*owned));
-      for (unsigned i = 0; i < moved.size(); ++i)
-        made->add(moved[i]);
+      for (const z3::expr &a : moved)
+        made->add(a);
       js.opaque = true;
     }
   }
