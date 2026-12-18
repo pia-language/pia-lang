@@ -3599,9 +3599,10 @@ public:
   }
 
   // `x` reduced into `t` by the overflow mode. `range`, when given, is
-  // what x can be: a side of `t` it cannot pass gets no test. A cost counter's saturating add of two usize values
-  // cannot go below 0, and each test it does not need is one more case
-  // for the solver to split on in every cost goal (#1441).
+  // what x can be: a side of `t` it cannot pass gets no test. A cost counter's
+  // saturating add of two usize values cannot go below 0, and each test it does
+  // not need is one more case for the solver to split on in every cost goal
+  // (#1441).
   Value applyMode(Value x, IntType t, OverflowMode mode,
                   std::optional<std::pair<APInt, APInt>> range = std::nullopt) {
     using P = mlir::smt::BVCmpPredicate;

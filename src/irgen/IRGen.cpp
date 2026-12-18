@@ -3306,8 +3306,9 @@ class Gen {
   // Marked so that the verifier reads it as a sum of two counts, which
   // cannot go below 0, with no test for it in every cost goal (#1441).
   Value addCost(Location l, Value spent, Value k) {
-    auto add = create<AddOp>(l, counterType(), spent, k,
-                             OverflowModeAttr::get(&ctx_, OverflowMode::saturate));
+    auto add =
+        create<AddOp>(l, counterType(), spent, k,
+                      OverflowModeAttr::get(&ctx_, OverflowMode::saturate));
     add->setAttr("pia.cost_add", b_.getUnitAttr());
     return add;
   }
