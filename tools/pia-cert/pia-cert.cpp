@@ -266,7 +266,7 @@ int statement(int argc, char **argv) {
       build.imports.push_back(std::move(*text));
     } else if (arg == "-o" && i + 1 < argc) {
       output = argv[++i];
-    } else if (arg.rfind("-", 0) == 0) {
+    } else if (arg.rfind('-', 0) == 0) {
       return usage();
     } else {
       paths.push_back(arg);
@@ -325,7 +325,7 @@ int signFile(int argc, char **argv) {
       role = arg.substr(7);
     else if (arg.rfind("--statement=", 0) == 0)
       statementPath = arg.substr(12);
-    else if (arg.rfind("-", 0) == 0)
+    else if (arg.rfind('-', 0) == 0)
       return usage();
     else
       paths.push_back(arg);
@@ -409,7 +409,7 @@ int verifyFile(int argc, char **argv) {
         return 2;
       }
       keys.emplace_back(*key, name);
-    } else if (arg.rfind("-", 0) == 0) {
+    } else if (arg.rfind('-', 0) == 0) {
       return usage();
     } else {
       paths.push_back(arg);
@@ -687,14 +687,14 @@ int main(int argc, char **argv) {
   }
   if (command == "dump") {
     dump(objects.front().second);
-    Signed signed_ = readSigned(paths.front());
-    if (!signed_.error.empty()) {
-      std::cerr << "pia-cert: " << paths.front() << ": " << signed_.error
+    Signed signedFile = readSigned(paths.front());
+    if (!signedFile.error.empty()) {
+      std::cerr << "pia-cert: " << paths.front() << ": " << signedFile.error
                 << "\n";
       return 2;
     }
-    if (signed_.envelope)
-      dumpEnvelope(*signed_.envelope);
+    if (signedFile.envelope)
+      dumpEnvelope(*signedFile.envelope);
     return 0;
   }
 

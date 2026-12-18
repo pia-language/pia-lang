@@ -153,7 +153,7 @@ std::optional<Statement> decodeStatement(std::string_view text,
   Statement s;
   llvm::SmallVector<llvm::StringRef, 16> lines;
   llvm::StringRef(text).split(lines, '\n');
-  if (lines.empty() || lines.back() != "") {
+  if (lines.empty() || !lines.back().empty()) {
     error = "the statement does not end in a newline";
     return std::nullopt;
   }
@@ -534,7 +534,7 @@ std::optional<Statement> statementFor(std::string_view object,
   for (const std::string &text : build.imports) {
     std::optional<Statement> imported = decodeStatement(text, error);
     if (!imported) {
-      error = "an imported module's statement: " + error;
+      error.insert(0, "an imported module's statement: ");
       return std::nullopt;
     }
     imports.push_back({imported->module, sign::sha256Hex(text)});
