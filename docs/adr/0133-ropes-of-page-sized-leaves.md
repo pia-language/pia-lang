@@ -87,7 +87,7 @@ Step 3 builds search on the same leaf arithmetic, with three changes of shape fr
 - **`copy t lo hi dst` replaces `flatten` and `flatten_span`.** It copies into a buffer the caller owns, which is what words over a rope need for the one word in about 500 that straddles a leaf; a caller that wants a `string` of the bytes passes that buffer to `Pia.Text.String.make`.
 
 `find` is as section 3 says, a `span` and no earlier match, stated in the opaque `found t i p` (opened by `found_is`), so the minimality of the match is not a quantifier inside a quantifier in the caller's goals.
-It skims each leaf's bytes, lent by `piece`, for the pattern's first byte and compares only there (`skim`, `hop`), 1.7 to 5 times faster than comparing at every offset; step 4's benchmark (`bench/micro/rope`) measures it against `absl::Cord`, whose `memchr` still reads many bytes at a time ([#1563](https://github.com/pia-language/pia-lang/issues/1563)).
+It skims each leaf's bytes, lent by `piece` from the leaf's start, for the pattern's first byte and compares only there (`skim`, `reach`). The skim is `Pia.Text.String.seek`, a proved memchr in plain Pia: it ors the byte compares of 128 bytes, then 32, with no early exit inside a block, so LLVM compares them a vector at a time. Step 4's benchmark (`bench/micro/rope`) puts it level with `absl::Cord`'s `memchr` ([#1563](https://github.com/pia-language/pia-lang/issues/1563)).
 
 ## Amendment: count-words keeps streaming (2026-12-18)
 

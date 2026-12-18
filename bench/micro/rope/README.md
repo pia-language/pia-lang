@@ -17,7 +17,7 @@ Like for like:
 
 - **Every rope starts empty, is not presized, and is freed.** `build` frees each rope inside the timed loop that made it; the other cases free theirs after the clock stops.
 - **Pia's rope uses its own heaps over mapped pages; the others use malloc.** `absl::Cord` also chooses its own chunk sizes (flats of up to 4 KiB by default) and keeps a balanced tree of them, where the Pia and Rust ropes keep a flat spine of same-size leaves.
-- **Search skims a leaf at a time in Pia and compares at each offset in Rust.** `Pia.Text.Rope.find` looks for the needle's first byte in each leaf's bytes, lent as a slice, and compares only there. `absl::Cord::Find` searches each chunk with `string_view::find`, which skips to candidates with `memchr`, many bytes at a time ([#1563](https://github.com/pia-language/pia-lang/issues/1563)).
+- **Search skims a leaf at a time in Pia and compares at each offset in Rust.** `Pia.Text.Rope.find` looks for the needle's first byte in each leaf's bytes, lent as a slice from the leaf's start, with `Pia.Text.String.seek`, a proved memchr in plain Pia that compares 128 bytes a vector at a time, and compares the needle only there. `absl::Cord::Find` searches each chunk with `string_view::find`, which skips to candidates with glibc's `memchr` ([#1563](https://github.com/pia-language/pia-lang/issues/1563)).
 
 ## Results
 
@@ -31,14 +31,14 @@ Measured at the commit that added this package, on a 4-core Intel Xeon at 2.30 G
 | read | 65,536 | 3.144 | 8.299 | 2.948 |
 | read | 1,048,576 | 2.756 | 11.300 | 2.701 |
 | read | 16,777,216 | 10.415 | 125.003 | 8.360 |
-| find | 65,536 | 0.272 | 0.016 | 0.922 |
-| find | 1,048,576 | 0.267 | 0.015 | 0.798 |
-| find | 16,777,216 | 0.830 | 0.053 | 1.274 |
+| find | 65,536 | 0.013 | 0.019 | 0.997 |
+| find | 1,048,576 | 0.013 | 0.017 | 0.962 |
+| find | 16,777,216 | 0.045 | 0.045 | 1.140 |
 | copy | 65,536 | 0.024 | 0.029 | 0.026 |
 | copy | 1,048,576 | 0.024 | 0.023 | 0.025 |
 | copy | 16,777,216 | 0.042 | 0.057 | 0.039 |
 
-Same-size leaves make a read a shift and a mask: Pia reads within 25% of Rust, and up to 12 times faster than `absl::Cord`, whose `operator[]` walks its tree. Building and copying are level with the others at every size, except for building the smallest and largest ropes, where Pia's heap takes more time than malloc to make room. Search is 1.5 to 3.5 times faster than Rust's compare at each offset, and 5 to 17 times slower than `absl::Cord`, whose `memchr` reads many bytes at a time where Pia's skim reads one ([#1563](https://github.com/pia-language/pia-lang/issues/1563)).
+Same-size leaves make a read a shift and a mask: Pia reads within 25% of Rust, and up to 12 times faster than `absl::Cord`, whose `operator[]` walks its tree. Building and copying are level with the others at every size, except for building the smallest and largest ropes, where Pia's heap takes more time than malloc to make room. Search is level with `absl::Cord`, and faster in ropes that fit in cache, since both skim with vector compares; it is 25 to 75 times faster than Rust's compare at each offset. The find rows were measured again when `seek` landed ([#1563](https://github.com/pia-language/pia-lang/issues/1563)), on a 4-core Intel Xeon at 2.10 GHz; on that machine the byte-at-a-time skim before it took 0.332, 0.333 and 0.806 ns per byte.
 
 ## Build times
 
