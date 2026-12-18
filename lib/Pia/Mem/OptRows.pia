@@ -27,6 +27,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Release.Releases
 import Pia.Mem.Map.Maps
 import Pia.Mem.Rows.RowStore
+import Pia.Math.Cost.Scan
 
 interface OptRowStore = sig
   (** Rows that may be absent, as a map without values keeps none: the rows when some, and the view `v` either way, ghost when there are none. *)
