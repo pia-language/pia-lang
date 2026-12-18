@@ -5,6 +5,7 @@
 // RUN: not piac --verify %s | FileCheck %s
 // RUN: not piac --verify --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s | FileCheck %s
 // RUN: not piac --verify --target=riscv64-unknown-linux-gnu %s 2>&1 | FileCheck %s --check-prefix=NOMODEL
+// RUN: not piac --verify --verify-stats --target=x86_64-unknown-linux-gnu --cpu=x86-64-v3 %s 2>&1 | FileCheck %s --check-prefix=STATS
 *)
 
 (* From the axiom page_pow2. *)
@@ -24,10 +25,16 @@ let fits_in_page (n : usize) : usize
 = n
 
 (* Expected report:
-// CHECK-DAG: target.pia:11:{{[0-9]+}}: proved: the postcondition holds
-// CHECK-DAG: target.pia:15:{{[0-9]+}}: failed: the postcondition holds
-// CHECK-DAG: target.pia:23:{{[0-9]+}}: proved: the postcondition holds
+// CHECK-DAG: target.pia:12:{{[0-9]+}}: proved: the postcondition holds
+// CHECK-DAG: target.pia:16:{{[0-9]+}}: failed: the postcondition holds
+// CHECK-DAG: target.pia:24:{{[0-9]+}}: proved: the postcondition holds
 // CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
+*)
+
+(* On x86_64 the goal holds in the model, so it is asked again over the
+   axioms. That fallback gets only the axioms that share a constant with
+   it, not every axiom of Target (#1571).
+// STATS: verify-stats-goal: {{.*}}target.pia:16:{{[0-9]+}} axioms=Target.page_pow2,Target.page_sizes fallback=all
 *)
 
 (* NOMODEL: Pia has no model of it for the target 'riscv64-unknown-linux-gnu'
