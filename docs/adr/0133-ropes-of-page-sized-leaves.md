@@ -2,7 +2,7 @@
 
 Date: 2026-12-15
 
-Status: Accepted (2026-12-15, Dean). Part of count-words ([#1141](https://github.com/pia-language/pia-lang/issues/1141), `release: 0.2.0`). This ADR is the concatenation tree that [ADR 0114](0114-owned-strings-and-maps-that-give-back-what-they-hold.md), section 1, defers to its own record. The design was reviewed first as a visual document: [Concatenation trees of strings](https://claude.ai/artifact/Q87Q1Ub5UnHTB6HwxZSETq). Dean chose the spine over a balanced tree on a decision card (2026-12-15).
+Status: Accepted (2026-12-15, Dean). Part of count-words ([#1141](https://github.com/pia-language/pia-lang/issues/1141), `release: 0.2.0`). This ADR is the concatenation tree that [ADR 0114](0114-owned-strings-and-maps-that-give-back-what-they-hold.md), section 1, defers to its own record. The design was reviewed first as a visual document: [Concatenation trees of strings](https://claude.ai/artifact/Q87Q1Ub5UnHTB6HwxZSETq). Dean chose the spine over a balanced tree on a decision card (2026-12-15). Amended 2026-12-16: every leaf is the same power-of-two size (Dean, on a decision card); see [Amendment: same-size leaves](#amendment-same-size-leaves-2026-12-16).
 
 ## Context
 
@@ -64,6 +64,19 @@ Words over a rope work the same way. A word inside a leaf is lent as a `str`, an
 ### 4. A balanced tree waits for a workload that joins large ropes
 
 The spine gives the cheapest append and a binary-search lookup. Joining two large ropes moves the right rope's leaves onto the left spine, one step per leaf, where a balanced tree of byte counts would take a logarithmic number of steps. No planned use joins or splits large ropes. Dean chose (2026-12-15, on a decision card) to build the spine now and add a B+ tree of byte counts when a workload needs it. Nothing named `rope` claims a logarithmic join, so the spine does not leave the type weaker than its name.
+
+## Amendment: same-size leaves (2026-12-16)
+
+Building step 2 showed that leaves of different sizes cost the proof and the reader more than they gain. With a table of start offsets, every byte fact goes through a binary search over the starts, and every append re-proves the starts' order. Dean chose on a decision card (2026-12-16): **every leaf is a block of exactly 2^`shift` bytes**, and every leaf but the last is full. This replaces parts of sections 1 and 2:
+
+- **No start offsets.** Byte `i` is in leaf `i >> shift` at offset `i & (2^shift - 1)`. The spine is one `Pia.Mem.OwnedVec` of strings, with no second vector. `at t i` takes constant time, not `bits leaves`.
+- **The leaf size is a shift.** `Pia.Target.rope_leaf` becomes `Pia.Target.rope_shift`, between 12 and 30 (4 KiB to 1 GiB). It defaults to the base page, 14 on arm64 macOS (16 KiB) and 12 on x86_64 Linux (4 KiB), and the pattern suite measures it with huge pages on and off, as before. `empty_with m g s` names it, as `empty_with a leaf` did. It is still a tuning: every contract holds for any shift.
+- **No oversized leaves.** A piece longer than a leaf fills as many leaves as it needs, so a rope of n bytes has exactly `(n + 2^shift - 1) >> shift` leaves.
+- **`append` rolls back.** When a new leaf cannot be had part way through a piece, `append` cuts the rope back to its old size (`truncate`, which gives the new leaves back and cuts the last one). So `Err` still means nothing changed.
+- **`truncate t n`** keeps the first `n` bytes. It is public, because a reader that drops a consumed prefix of a message needs it.
+- **`leaves t`, the walk of the leaves as slices, moves to step 3**, beside `piece` and `pieces`, which use the same arithmetic. Step 2 ships `rope`, `empty`, `empty_with`, `append`, `at`, `truncate`, `size`, `byte` and `free`.
+
+The importers' view is unchanged: `size`, `byte` and the opaque invariant `fine`. The module proves the leaf arithmetic once, behind opaque `leaf_of` and `off_of`, so no goal bit-blasts a variable shift.
 
 ## Checklist (docs/adr/README.md)
 

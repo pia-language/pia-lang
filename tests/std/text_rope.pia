@@ -1,0 +1,82 @@
+(* Pia.Text.Rope (ADR 0133, step 2): text that arrives in pieces, in
+   same-size leaves that never move. A client states everything in `size`
+   and `byte`: two appends hold both pieces in order, `at` reads a byte
+   back, `truncate` keeps a prefix, and `free` gives every leaf back. The
+   rope's functions are proved once over their allocators, so this client
+   proves only its own goals and the instances.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Hash.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Capacity.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Release.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Text/String.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/OwnedVec.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Text/Rope.pia
+// RUN: FileCheck --check-prefix=LIB %s < %S/../../lib/Pia/Text/rope.goals
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// LIB-NOT: failed
+// LIB: {{[0-9]+}} proved, 0 failed, 0 skipped
+// CHECK: proved: 'Pia.Text.Rope.append<
+// CHECK-SAME: is an instance of the generic proof
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Capacity.Capacities
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Text.String.Strings
+import Pia.Mem.OwnedVec.OwnedVectors
+import Pia.Text.Rope.Ropes
+
+let text = let (r : region) => Pia.Text.Rope.rope (Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (Pia.Mem.Heap.typed u8 r) r
+
+(* Two appends: the rope holds both pieces, in order, and the first
+   piece's bytes stay as they were. *)
+let both (r : region) (t : inout mutable text r) (a : [u8]) (b : [u8]) : result unit Pia.Mem.Alloc.oom
+  requires Pia.Text.Rope.fine t && Pia.Text.Rope.size t = 0 && len a <= 65536 && len b <= 65536
+  ensures Pia.Text.Rope.fine t
+  ensures (match result with
+           | Ok () -> Pia.Text.Rope.size t = len a + len b
+                        && (forall (x in 0 .. len a). Pia.Text.Rope.byte t x = a.[x])
+                        && (forall (x in len a .. len a + len b). Pia.Text.Rope.byte t x = b.[x - len a])
+           | Err _ -> true)
+= Pia.Text.Rope.append t a?;
+  Pia.Text.Rope.append t b?;
+  Ok ()
+
+(* Reading a byte back by offset, then cutting the rope to n bytes. *)
+let read_cut (r : region) (t : inout mutable text r) (i : usize) (n : usize) : u8
+  requires Pia.Text.Rope.fine t && i < Pia.Text.Rope.size t && n <= Pia.Text.Rope.size t
+  ensures result = old (Pia.Text.Rope.byte t i)
+  ensures Pia.Text.Rope.fine t && Pia.Text.Rope.size t = n
+  ensures forall (x in 0 .. n). Pia.Text.Rope.byte t x = old (Pia.Text.Rope.byte t x)
+= let v = Pia.Text.Rope.at t i in
+  Pia.Text.Rope.truncate t n;
+  v
+
+(* A rope of 4 KiB leaves on two heaps, filled, read, cut and freed. *)
+let demo (r : region) (am : moved Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (gm : moved Pia.Mem.Heap.typed u8 r) (a : [u8]) (b : [u8]) : result u8 Pia.Mem.Alloc.oom
+  requires Pia.Mem.Heap.ready am && Pia.Mem.Heap.ready gm && len a > 0 && len a <= 65536 && len b <= 65536
+= let t : mutable = Pia.Text.Rope.empty_with am gm 12? in
+  match both t a b with
+  | Err e -> (Pia.Text.Rope.free t; Err e)
+  | Ok () ->
+    let c = read_cut t 0 1 in
+    assert c = a.[0];
+    Pia.Text.Rope.free t;
+    Ok c

@@ -1,0 +1,713 @@
+(* Pia.Text.Rope: `rope a ga r`, text that arrives in pieces, kept in
+   leaves that never move (#1141, ADR 0133, step 2). C++: absl::Cord, for
+   appends and reads by offset.
+
+   A rope is a spine of `Pia.Text.String.string` leaves in a
+   `Pia.Mem.OwnedVec.vec`, every leaf a block of exactly 2^shift bytes
+   from the rope's byte allocator (`shift` from 12 to 30, so 4 KiB to
+   1 GiB). Every leaf is full but the last, so byte i is in leaf
+   `i >> shift` at offset `i & (2^shift - 1)`: `at` finds it in constant
+   time, with no table of start offsets.
+
+   - `empty` makes one on the default heaps, with the target's leaf size
+     (`Pia.Target.rope_shift`: 16 KiB on arm64 macOS, 4 KiB on x86_64
+     Linux); `empty_with m g s` takes both allocators by move, once, and
+     a leaf size of 2^s.
+   - `append t w` writes w into the last leaf's room, then into new
+     leaves. No byte already in the rope moves, so a slice lent from a
+     leaf stays valid while the rope grows. On `Err` the rope is cut back
+     to what it held: the new leaves go back to the allocator.
+   - `truncate t n` cuts the rope to its first n bytes.
+   - `free` gives every leaf back, then the spine, and ends both
+     allocators.
+
+   Importers see two spec functions, `size t` and `byte t i` (opaque),
+   and `fine t`, the rope's invariant (opaque). Every exported contract
+   is stated in them, so no goal outside the module sees a leaf. The
+   specs and lemmas below them are listed only because the exported
+   generics' bodies use them. *)
+module Pia.Text.Rope : Ropes
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Core.Hash.Hash
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Mem.Capacity.Capacities
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Text.String.Strings
+import Pia.Mem.OwnedVec.OwnedVectors
+
+interface Ropes = sig
+  (** A rope: its leaves, how many bytes it holds, and the log of its leaf size. *)
+  let rope = let (a : type) (ga : type) (r : region) => type { leaves : Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r; n : int{0..281474976710656}; shift : int{12..30} } @linear
+  (** A leaf's size, 2^s, and the mask of an offset in it. *)
+  let spec width : (s : int{12..30}) -> u32
+  let spec mask : (s : int{12..30}) -> u32
+  (** Where leaf k starts. *)
+  let spec start : (s : int{12..30}) -> (k : int{0..16777216}) -> usize
+  (** A leaf of m bytes in a block of exactly `full`, the rest room. *)
+  let spec shaped : (r : region) -> (x : Pia.Text.String.string r) -> (m : usize) -> (full : usize) -> bool
+  (** The first c leaves of xs: each full but the last, which holds last_n. *)
+  let spec sized : (r : region) -> (xs : [Pia.Text.String.string r]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> bool
+  (** How many bytes the last leaf holds. *)
+  let spec tail : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> usize
+  let spec fine : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> bool
+  let spec size : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> usize
+  (** The leaf byte i is in, and its offset there. Opaque, so that goals about bytes compare leaves and offsets, never bit-blast the shifts. *)
+  let spec leaf_of : (s : int{12..30}) -> (i : usize) -> usize
+  let spec off_of : (s : int{12..30}) -> (i : usize) -> usize
+  (** Byte i of leaves xs, c of them, 2^s bytes each. *)
+  let spec byte_of : (r : region) -> (xs : [Pia.Text.String.string r]) -> (s : int{12..30}) -> (c : usize) -> (i : usize) -> u8
+  (** Equal leaves hold equal bytes. *)
+  let lemma same_at : (r : region) -> (xs : [Pia.Text.String.string r]) -> (ys : [Pia.Text.String.string r]) -> (c : usize) -> unit
+    requires c <= len xs && c <= len ys
+    requires forall (i in 0 .. c). ys.[i] = xs.[i]
+    ensures forall (i in 0 .. c) (j : usize). Pia.Text.String.at ys.[i] j = Pia.Text.String.at xs.[i] j
+  (** Bytes p*2^s .. p*2^s + m are in leaf p. *)
+  let lemma inside : (s : int{12..30}) -> (p : int{0..16777216}) -> (m : usize) -> unit
+    requires p <= 16777216 && m <= (width s)
+    ensures forall (i in (start s p) .. (start s p) + m). leaf_of s i = p && off_of s i = i - (start s p)
+  (** Bytes n .. n + k, where leaf p's offset o lands, are in leaf p at o + (x - n). *)
+  let lemma landed : (s : int{12..30}) -> (p : int{0..16777216}) -> (o : usize) -> (n : usize) -> (k : usize) -> unit
+    requires o + k <= (width s) && n = start s p + o && n + k <= 281474976710656
+    ensures forall (x in n .. n + k). leaf_of s x = p && off_of s x = o + (x - n)
+  (** Leaf p holds w from offset o: the rope holds w from n. *)
+  let lemma put_at : (r : region) -> (ys : [Pia.Text.String.string r]) -> (w : [u8]) -> (s : int{12..30}) -> (cy : usize) -> (p : int{0..16777216}) -> (o : usize) -> (n : usize) -> unit
+    requires p < cy && p < len ys && o + len w <= (width s)
+    requires n = start s p + o && n + len w <= 281474976710656
+    requires forall (q in 0 .. len w). Pia.Text.String.at ys.[p] (o + q) = w.[q]
+    ensures forall (x in n .. n + len w). byte_of ys s cy x = w.[x - n]
+  (** Bytes below p*2^s are in the first p leaves. *)
+  let lemma before : (s : int{12..30}) -> (p : int{0..16777216}) -> unit
+    ensures forall (i in 0 .. start s p). leaf_of s i < p
+  let lemma kept_full : (r : region) -> (xs : [Pia.Text.String.string r]) -> (ys : [Pia.Text.String.string r]) -> (s : int{12..30}) -> (cx : usize) -> (cy : usize) -> (p : int{0..16777216}) -> unit
+    requires p <= cx && p <= cy && p <= len xs && p <= len ys && p <= 16777216
+    requires forall (i in 0 .. p) (j : usize). Pia.Text.String.at ys.[i] j = Pia.Text.String.at xs.[i] j
+    ensures forall (i in 0 .. start s p). byte_of ys s cy i = byte_of xs s cx i
+  let lemma kept_part : (r : region) -> (xs : [Pia.Text.String.string r]) -> (ys : [Pia.Text.String.string r]) -> (s : int{12..30}) -> (cx : usize) -> (cy : usize) -> (p : int{0..16777216}) -> (m : usize) -> unit
+    requires p < cx && p < cy && p < len xs && p < len ys && p <= 16777216 && m <= (width s)
+    requires forall (j in 0 .. m). Pia.Text.String.at ys.[p] j = Pia.Text.String.at xs.[p] j
+    ensures forall (i in (start s p) .. (start s p) + m). byte_of ys s cy i = byte_of xs s cx i
+  (** The first p leaves agree, and leaf p below m: so do bytes below p*2^s + m. *)
+  let lemma kept_bytes : (r : region) -> (xs : [Pia.Text.String.string r]) -> (ys : [Pia.Text.String.string r]) -> (s : int{12..30}) -> (cx : usize) -> (cy : usize) -> (p : int{0..16777216}) -> (m : usize) -> unit
+    requires p <= cx && p <= cy && p <= len xs && p <= len ys && p <= 16777216 && m <= (width s)
+    requires forall (i in 0 .. p) (j : usize). Pia.Text.String.at ys.[i] j = Pia.Text.String.at xs.[i] j
+    requires m > 0 ==> p < cx && p < cy && p < len xs && p < len ys && (forall (j in 0 .. m). Pia.Text.String.at ys.[p] j = Pia.Text.String.at xs.[p] j)
+    ensures forall (i in 0 .. (start s p) + m). byte_of ys s cy i = byte_of xs s cx i
+  let spec byte : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (i : usize) -> u8
+  let lemma split : (s : int{12..30}) -> (i : usize) -> unit
+    ensures ((i >> s) << s) + (i & (mask s)) = i
+    ensures (i & (mask s)) < (width s)
+  let lemma below : (s : int{12..30}) -> (n : usize) -> (i : usize) -> unit
+    requires i < n && n <= 281474976710656
+    ensures (i >> s) < ((n + (width s) - 1) >> s)
+  let lemma last : (s : int{12..30}) -> (n : usize) -> (i : usize) -> unit
+    requires i < n && n <= 281474976710656
+    requires (i >> s) + 1 = ((n + (width s) - 1) >> s)
+    ensures (i & (mask s)) < n - ((i >> s) << s)
+  let lemma counted : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> unit
+    requires fine t
+    ensures Pia.Mem.OwnedVec.valid t.leaves
+    ensures t.leaves.len = (t.n + (width t.shift) - 1) >> t.shift
+    ensures sized t.leaves.buf.slot t.leaves.len (width t.shift) (tail t)
+  (** How many bytes leaf k holds. *)
+  let spec held_of : (r : region) -> (xs : [Pia.Text.String.string r]) -> (k : usize) -> usize
+  (** Leaf k of sized leaves: its size. *)
+  let lemma leaf_at : (r : region) -> (xs : [Pia.Text.String.string r]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> (k : usize) -> unit
+    requires sized xs c full last_n && k < c
+    ensures k < len xs && held_of xs k = (if k + 1 < c then full else last_n)
+  (** Bytes n0 .. n0 + k of t are w's first k. *)
+  let spec holds : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (n0 : usize) -> (w : [u8]) -> (k : usize) -> bool
+  let lemma holds_is : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (n0 : usize) -> (w : [u8]) -> (k : usize) -> unit
+    requires holds t n0 w k
+    ensures k <= len w && forall (x in n0 .. n0 + k). byte t x = w.[x - n0]
+  let lemma byte_is : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> unit
+    ensures forall (i : usize). byte t i = byte_of t.leaves.buf.slot t.shift t.leaves.len i
+  let at : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (i : usize) -> u8
+    requires fine t && i < size t
+    ensures result = byte t i
+  (** Equal leaves have equal sizes and room. *)
+  let lemma alike : (r : region) -> (xs : [Pia.Text.String.string r]) -> (ys : [Pia.Text.String.string r]) -> (c : usize) -> unit
+    requires c <= len xs && c <= len ys
+    requires forall (i in 0 .. c). ys.[i] = xs.[i]
+    ensures forall (i in 0 .. c). Pia.Text.String.size ys.[i] = Pia.Text.String.size xs.[i] && Pia.Text.String.spare ys.[i] = Pia.Text.String.spare xs.[i]
+  (** A leaf of m bytes added after c leaves whose last is full. *)
+  let lemma grow : (r : region) -> (xs : [Pia.Text.String.string r]) -> (ys : [Pia.Text.String.string r]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> (m : usize) -> unit
+    requires sized xs c full last_n && (c = 0 || last_n = full) && c < len ys
+    requires forall (i in 0 .. c). Pia.Text.String.size ys.[i] = Pia.Text.String.size xs.[i] && Pia.Text.String.spare ys.[i] = Pia.Text.String.spare xs.[i]
+    requires shaped ys.[c] m full
+    ensures sized ys (c + 1) full m
+  (** The last of c leaves, refilled to m bytes. *)
+  let lemma refit : (r : region) -> (xs : [Pia.Text.String.string r]) -> (ys : [Pia.Text.String.string r]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> (m : usize) -> unit
+    requires sized xs c full last_n && c > 0 && c <= len ys
+    requires forall (i in 0 .. c - 1). Pia.Text.String.size ys.[i] = Pia.Text.String.size xs.[i] && Pia.Text.String.spare ys.[i] = Pia.Text.String.spare xs.[i]
+    requires shaped ys.[c - 1] m full
+    ensures sized ys c full m
+  (** A new leaf of 2^s bytes holding w, pushed at the end. *)
+  let add_leaf : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) -> (s : int{12..30}) -> (w : [u8]) -> result unit Pia.Mem.Alloc.oom
+    requires Pia.Mem.OwnedVec.valid v && len w <= (width s)
+    ensures Pia.Mem.OwnedVec.valid v
+    ensures forall (i in 0 .. old v.len). v.buf.slot.[i] = old (v.buf.slot.[i])
+    ensures (match result with
+             | Ok () -> v.len = old v.len + 1
+                        && Pia.Text.String.size v.buf.slot.[old v.len] = len w
+                        && Pia.Text.String.spare v.buf.slot.[old v.len] = (width s) - len w
+                        && (forall (j in 0 .. len w). Pia.Text.String.at v.buf.slot.[old v.len] j = w.[j])
+             | Err _ -> v.len = old v.len)
+  (** The last leaf, given the bytes of w after what it holds. *)
+  let fill_last : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) -> (w : [u8]) -> unit
+    requires Pia.Mem.OwnedVec.valid v && v.len > 0 && v.len <= len v.buf.slot
+    requires len w <= Pia.Text.String.spare v.buf.slot.[v.len - 1]
+    ensures Pia.Mem.OwnedVec.valid v && v.len = old v.len
+    ensures forall (i in 0 .. v.len - 1). v.buf.slot.[i] = old (v.buf.slot.[i])
+    ensures Pia.Text.String.size v.buf.slot.[v.len - 1] = old (Pia.Text.String.size v.buf.slot.[v.len - 1]) + len w
+    ensures Pia.Text.String.spare v.buf.slot.[v.len - 1] = old (Pia.Text.String.spare v.buf.slot.[v.len - 1]) - len w
+    ensures forall (j in 0 .. old (Pia.Text.String.size v.buf.slot.[v.len - 1])). Pia.Text.String.at v.buf.slot.[v.len - 1] j = old (Pia.Text.String.at v.buf.slot.[v.len - 1] j)
+    ensures forall (j in 0 .. len w). Pia.Text.String.at v.buf.slot.[v.len - 1] (old (Pia.Text.String.size v.buf.slot.[v.len - 1]) + j) = w.[j]
+  (** Leaf k of sized leaves: its shape. *)
+  let lemma leaf_shaped : (r : region) -> (xs : [Pia.Text.String.string r]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> (k : usize) -> unit
+    requires sized xs c full last_n && k < c
+    ensures k < len xs && shaped xs.[k] (if k + 1 < c then full else last_n) full
+  (** fine, from its parts. *)
+  let lemma made : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> unit
+    requires Pia.Mem.OwnedVec.valid t.leaves
+    requires t.leaves.len = (t.n + (width t.shift) - 1) >> t.shift
+    requires sized t.leaves.buf.slot t.leaves.len (width t.shift) (tail t)
+    ensures fine t
+  (** Filling the last leaf's room keeps the count. *)
+  let lemma refilled : (s : int{12..30}) -> (n : usize) -> (c : usize) -> (k : usize) -> unit
+    requires n <= 281474976710656 && c > 0 && c <= 16777216
+    requires c = (n + (width s) - 1) >> s
+    requires (start s (c - 1)) <= n && n - (start s (c - 1)) + k <= (width s)
+    ensures c = (n + k + (width s) - 1) >> s
+  (** A new leaf after full ones adds one to the count. *)
+  let lemma grown : (s : int{12..30}) -> (n : usize) -> (c : usize) -> (k : usize) -> unit
+    requires n <= 281474976710656 && c <= 16777216 && k > 0 && k <= (width s)
+    requires c = (n + (width s) - 1) >> s
+    requires c = 0 || n = (start s c)
+    ensures c + 1 = (n + k + (width s) - 1) >> s
+    ensures n = (start s c)
+  (** Leaves of the same sizes and room are sized alike. *)
+  let lemma kept_sized : (r : region) -> (xs : [Pia.Text.String.string r]) -> (ys : [Pia.Text.String.string r]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> unit
+    requires sized xs c full last_n && c <= len ys
+    requires forall (i in 0 .. c). Pia.Text.String.size ys.[i] = Pia.Text.String.size xs.[i] && Pia.Text.String.spare ys.[i] = Pia.Text.String.spare xs.[i]
+    ensures sized ys c full last_n
+  (** n bytes fit in the leaves that count them. *)
+  let lemma within : (s : int{12..30}) -> (n : usize) -> (c : usize) -> unit
+    requires n <= 281474976710656 && c <= 16777216
+    requires c = (n + (width s) - 1) >> s
+    ensures n <= start s c
+  (** The leaves before the last are below n. *)
+  let lemma under : (s : int{12..30}) -> (n : usize) -> (c : usize) -> unit
+    requires n <= 281474976710656 && c > 0
+    requires c = (n + (width s) - 1) >> s
+    ensures (start s (c - 1)) < n
+  (** Fills the last leaf's room from w. *)
+  let put_room : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : inout mutable rope a ga r) -> (w : [u8]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> usize
+    requires fine t && len w > 0 && t.n + len w <= 281474976710656
+    requires c = t.leaves.len && full = (width t.shift) && last_n = tail t && c > 0 && last_n < full
+    ensures fine t && t.shift = old t.shift
+    ensures 0 < result && result <= len w && t.n = old t.n + result
+    ensures forall (i in 0 .. old t.n). byte t i = old (byte t i)
+    ensures forall (x in old t.n .. t.n). byte t x = w.[x - old t.n]
+  (** The rope after add_leaf put k bytes in a new leaf. *)
+  let added : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : inout mutable rope a ga r) -> (spec xs : [Pia.Text.String.string r]) -> (w : [u8]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> (k : usize) -> (n0 : int{0..281474976710656}) -> unit
+    requires t.n = n0
+    requires Pia.Mem.OwnedVec.valid t.leaves && t.leaves.len = c + 1 && full = (width t.shift)
+    requires sized xs c full last_n && (c = 0 || last_n = full) && c <= len xs && c <= 16777216
+    requires c = (t.n + full - 1) >> t.shift && t.n + k <= 281474976710656 && 0 < k && k <= full
+    requires forall (i in 0 .. c). t.leaves.buf.slot.[i] = xs.[i]
+    requires c < len t.leaves.buf.slot && shaped t.leaves.buf.slot.[c] k full
+    requires last_n = (if c = 0 then 0 else t.n - (start t.shift (c - 1)))
+    requires k <= len w && (forall (j in 0 .. k). Pia.Text.String.at t.leaves.buf.slot.[c] j = w.[j])
+    ensures fine t && t.shift = old t.shift && t.n = n0 + k
+    ensures forall (i in 0 .. n0). byte t i = byte_of xs t.shift c i
+    ensures holds t n0 w k
+  (** The rope after add_leaf failed: the same leaves. *)
+  let kept : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : inout mutable rope a ga r) -> (spec xs : [Pia.Text.String.string r]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> unit
+    requires Pia.Mem.OwnedVec.valid t.leaves && t.leaves.len = c && full = (width t.shift)
+    requires sized xs c full last_n && c <= len xs && c <= len t.leaves.buf.slot && last_n = tail t
+    requires c = (t.n + full - 1) >> t.shift
+    requires forall (i in 0 .. c). t.leaves.buf.slot.[i] = xs.[i]
+    ensures fine t && t.shift = old t.shift && t.n = old t.n
+    ensures forall (i in 0 .. t.n). byte t i = byte_of xs t.shift c i
+  (** Adds a leaf holding the start of w. *)
+  let put_leaf : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : inout mutable rope a ga r) -> (w : [u8]) -> (c : usize) -> (full : usize) -> (last_n : usize) -> result usize Pia.Mem.Alloc.oom
+    requires fine t && len w > 0 && t.n + len w <= 281474976710656
+    requires c = t.leaves.len && full = (width t.shift) && last_n = tail t && (c = 0 || last_n = full)
+    ensures fine t && t.shift = old t.shift
+    ensures (match result with
+             | Ok k -> 0 < k && k <= len w && t.n = old t.n + k
+             | Err _ -> t.n = old t.n)
+    ensures forall (i in 0 .. old t.n). byte t i = old (byte t i)
+    ensures (match result with
+             | Ok k -> holds t (old t.n) w k
+             | Err _ -> true)
+  (** One step of an append: fills the last leaf's room, or adds a leaf. *)
+  let put : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : inout mutable rope a ga r) -> (w : [u8]) -> result usize Pia.Mem.Alloc.oom
+    requires fine t && len w > 0 && t.n + len w <= 281474976710656
+    ensures fine t && t.shift = old t.shift
+    ensures (match result with
+             | Ok k -> 0 < k && k <= len w && t.n = old t.n + k
+             | Err _ -> t.n = old t.n)
+    ensures forall (i in 0 .. old t.n). byte t i = old (byte t i)
+    ensures (match result with
+             | Ok k -> (forall (x in old t.n .. t.n). byte t x = w.[x - old t.n])
+             | Err _ -> true)
+  (** Pops leaves down to c0, giving each one's bytes back. *)
+  let drop_leaves : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) -> (c0 : usize) -> unit
+    requires Pia.Mem.OwnedVec.valid v && c0 <= v.len
+    ensures Pia.Mem.OwnedVec.valid v && v.len = c0
+    ensures forall (i in 0 .. c0). v.buf.slot.[i] = old (v.buf.slot.[i])
+  (** The last leaf, cut to m bytes. *)
+  let cut_last : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) -> (m : usize) -> (spec lastp : usize) -> (full : usize) -> unit
+    requires Pia.Mem.OwnedVec.valid v && v.len > 0 && v.len <= len v.buf.slot
+    requires m <= lastp && shaped v.buf.slot.[v.len - 1] lastp full
+    ensures Pia.Mem.OwnedVec.valid v && v.len = old v.len
+    ensures forall (i in 0 .. v.len - 1). v.buf.slot.[i] = old (v.buf.slot.[i])
+    ensures shaped v.buf.slot.[v.len - 1] m full
+    ensures forall (j in 0 .. m). Pia.Text.String.at v.buf.slot.[v.len - 1] j = old (Pia.Text.String.at v.buf.slot.[v.len - 1] j)
+  (** The first c0 of c sized leaves are sized. *)
+  let lemma prefix : (r : region) -> (xs : [Pia.Text.String.string r]) -> (c : usize) -> (c0 : usize) -> (full : usize) -> (last_n : usize) -> unit
+    requires sized xs c full last_n && c0 <= c && c0 > 0
+    ensures sized xs c0 full (if c0 < c then full else last_n)
+  (** No leaves are sized. *)
+  let lemma none_sized : (r : region) -> (xs : [Pia.Text.String.string r]) -> (full : usize) -> unit
+    ensures sized xs 0 full 0
+  (** Fewer bytes need no more leaves. *)
+  let lemma fewer : (s : int{12..30}) -> (n0 : usize) -> (n : usize) -> unit
+    requires n0 <= n && n <= 281474976710656
+    ensures (n0 + (width s) - 1) >> s <= (n + (width s) - 1) >> s
+  (** After drop_leaves: the last of c0 leaves cut to m bytes, n0 in all. *)
+  let cut_back : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : inout mutable rope a ga r) -> (spec xs : [Pia.Text.String.string r]) -> (c : usize) -> (c0 : usize) -> (full : usize) -> (spec lastp : usize) -> (m : usize) -> (n0 : usize) -> unit
+    requires Pia.Mem.OwnedVec.valid t.leaves && t.leaves.len = c0 && c0 > 0 && c0 <= c && c0 <= len xs && full = (width t.shift)
+    requires sized xs c0 full lastp && 0 < m && m <= lastp
+    requires forall (i in 0 .. c0). t.leaves.buf.slot.[i] = xs.[i]
+    requires n0 <= 281474976710656 && c0 = (n0 + full - 1) >> t.shift && n0 = start t.shift (c0 - 1) + m
+    ensures fine t && t.shift = old t.shift && t.n = n0
+    ensures forall (i in 0 .. n0). byte t i = byte_of xs t.shift c i
+  (** Cuts the rope back to its first n0 bytes. *)
+  let truncate : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : inout mutable rope a ga r) -> (n0 : usize) -> unit
+    requires fine t && n0 <= t.n
+    ensures fine t && t.shift = old t.shift && t.n = n0
+    ensures forall (i in 0 .. n0). byte t i = old (byte t i)
+  (** Appends w a step at a time; on Err the rope keeps its shape and its first old n bytes. *)
+  let fill_from : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : inout mutable rope a ga r) -> (w : [u8]) -> result unit Pia.Mem.Alloc.oom
+    requires fine t && t.n + len w <= 281474976710656
+    ensures fine t && t.shift = old t.shift && old t.n <= t.n
+    ensures forall (x in 0 .. old t.n). byte t x = old (byte t x)
+    ensures (match result with
+             | Ok () -> t.n = old t.n + len w && (forall (x in old t.n .. t.n). byte t x = w.[x - old t.n])
+             | Err _ -> true)
+  (** Appends w; on Err the rope is as it was. *)
+  let append : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : inout mutable rope a ga r) -> (w : [u8]) -> result unit Pia.Mem.Alloc.oom
+    requires fine t && t.n + len w <= 281474976710656
+    ensures fine t && t.shift = old t.shift
+    ensures forall (x in 0 .. old t.n). byte t x = old (byte t x)
+    ensures (match result with
+             | Ok () -> t.n = old t.n + len w && (forall (x in old t.n .. t.n). byte t x = w.[x - old t.n])
+             | Err _ -> t.n = old t.n)
+  (** An empty rope of 2^s-byte leaves over allocators m (leaves) and g (bytes). *)
+  let empty_with : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : moved a) -> (g : moved ga) -> (s : int{12..30}) -> result (rope a ga r) Pia.Mem.Alloc.oom
+    requires ready m && ready g
+    ensures (match result with
+             | Ok t -> fine t && size t = 0 && t.shift = s
+             | Err _ -> true)
+  (** Gives back every leaf's bytes and the allocators. *)
+  let free : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : moved rope a ga r) -> unit
+    requires fine t
+  (** An empty rope on the default heaps, with the target's leaf size. *)
+  let empty : result (rope (Pia.Mem.Heap.global (Pia.Text.String.string program)) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+    ensures (match result with
+             | Ok t -> fine t && size t = 0
+             | Err _ -> true)
+end
+
+(* A leaf's size, 2^s, and the mask of an offset in it. *)
+let spec width (s : int{12..30}) : u32 = 1u32 << s
+let spec mask (s : int{12..30}) : u32 = (1u32 << s) - 1
+
+(* Where leaf k starts. *)
+let spec start (s : int{12..30}) (k : int{0..16777216}) : usize = k << s
+
+(* A leaf of m bytes in a block of exactly `full`, the rest room. *)
+let spec shaped (r : region) (x : Pia.Text.String.string r) (m : usize) (full : usize) : bool =
+  m <= full && Pia.Text.String.size x = m && Pia.Text.String.spare x = full - m
+
+(* The first c leaves of xs: each full but the last, which holds last_n. *)
+let spec sized (r : region) (xs : [Pia.Text.String.string r]) (c : usize) (full : usize) (last_n : usize) : bool @opaque =
+  forall (k in 0 .. c). k < len xs && shaped xs.[k] (if k + 1 < c then full else last_n) full
+
+(* How many bytes the last leaf holds. *)
+let spec tail (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) : usize =
+  if t.leaves.len = 0 || t.leaves.len > 16777216 || t.n < (start t.shift (t.leaves.len - 1)) then 0 else t.n - (start t.shift (t.leaves.len - 1))
+
+let spec fine (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) : bool @opaque =
+  Pia.Mem.OwnedVec.valid t.leaves
+  && t.leaves.len = (t.n + (width t.shift) - 1) >> t.shift
+  && sized t.leaves.buf.slot t.leaves.len (width t.shift) (tail t)
+
+let spec size (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) : usize = t.n
+
+(* The leaf byte i is in, and its offset there. Opaque, so that goals
+   about bytes compare leaves and offsets, never bit-blast the shifts. *)
+let spec leaf_of (s : int{12..30}) (i : usize) : usize @opaque = i >> s
+let spec off_of (s : int{12..30}) (i : usize) : usize @opaque = i & (mask s)
+
+(* Byte i of leaves xs, c of them, 2^s bytes each. *)
+let spec byte_of (r : region) (xs : [Pia.Text.String.string r]) (s : int{12..30}) (c : usize) (i : usize) : u8 @opaque =
+  if leaf_of s i < c && leaf_of s i < len xs then Pia.Text.String.at xs.[leaf_of s i] (off_of s i) else 0
+
+(* Equal leaves hold equal bytes. *)
+let lemma same_at (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.String.string r]) (c : usize) : unit
+= ()
+
+(* Bytes p*2^s .. p*2^s + m are in leaf p. *)
+let lemma inside (s : int{12..30}) (p : int{0..16777216}) (m : usize) : unit
+  with leaf_of, off_of
+= ()
+
+(* Bytes n .. n + k, where leaf p's offset o lands, are in leaf p at o + (x - n). *)
+let lemma landed (s : int{12..30}) (p : int{0..16777216}) (o : usize) (n : usize) (k : usize) : unit
+  with leaf_of, off_of
+= ()
+
+(* Leaf p holds w from offset o: the rope holds w from n. *)
+let lemma put_at (r : region) (ys : [Pia.Text.String.string r]) (w : [u8]) (s : int{12..30}) (cy : usize) (p : int{0..16777216}) (o : usize) (n : usize) : unit
+  with byte_of
+= landed s p o n (len w)
+
+(* Bytes below p*2^s are in the first p leaves. *)
+let lemma before (s : int{12..30}) (p : int{0..16777216}) : unit
+  with leaf_of
+= ()
+
+let lemma kept_full (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.String.string r]) (s : int{12..30}) (cx : usize) (cy : usize) (p : int{0..16777216}) : unit
+  with byte_of
+= before s p
+
+let lemma kept_part (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.String.string r]) (s : int{12..30}) (cx : usize) (cy : usize) (p : int{0..16777216}) (m : usize) : unit
+  with byte_of
+= inside s p m;
+  assert (forall (x in start s p .. start s p + m). Pia.Text.String.at ys.[p] (x - start s p) = Pia.Text.String.at xs.[p] (x - start s p))
+
+(* The first p leaves agree, and leaf p below m: so do bytes below p*2^s + m. *)
+let lemma kept_bytes (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.String.string r]) (s : int{12..30}) (cx : usize) (cy : usize) (p : int{0..16777216}) (m : usize) : unit
+= kept_full xs ys s cx cy p;
+  (if m > 0 then kept_part xs ys s cx cy p m else ())
+
+let spec byte (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (i : usize) : u8 @opaque =
+  byte_of t.leaves.buf.slot t.shift t.leaves.len i
+
+let lemma split (s : int{12..30}) (i : usize) : unit
+= ()
+
+let lemma below (s : int{12..30}) (n : usize) (i : usize) : unit
+= ()
+
+let lemma last (s : int{12..30}) (n : usize) (i : usize) : unit
+= ()
+
+let lemma counted (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) : unit
+  with fine
+= ()
+
+(* How many bytes leaf k holds. *)
+let spec held_of (r : region) (xs : [Pia.Text.String.string r]) (k : usize) : usize =
+  if k < len xs then Pia.Text.String.size xs.[k] else 0
+
+(* Leaf k of sized leaves: its size. *)
+let lemma leaf_at (r : region) (xs : [Pia.Text.String.string r]) (c : usize) (full : usize) (last_n : usize) (k : usize) : unit
+  with sized
+= assert (k < len xs && shaped xs.[k] (if k + 1 < c then full else last_n) full)
+
+(* byte, opened. *)
+(* Bytes n0 .. n0 + k of t are w's first k. *)
+let spec holds (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (n0 : usize) (w : [u8]) (k : usize) : bool @opaque =
+  k <= len w && forall (x in n0 .. n0 + k). byte t x = w.[x - n0]
+
+let lemma holds_is (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (n0 : usize) (w : [u8]) (k : usize) : unit
+  with holds
+= ()
+
+let lemma byte_is (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) : unit
+  with byte
+= ()
+
+let at (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (i : usize) : u8
+  with byte, byte_of, leaf_of, off_of
+= let k = i >> t.shift in
+  let o = i & ((1u32 << t.shift) - 1) in
+  split t.shift i;
+  counted t;
+  below t.shift t.n i;
+  (if k + 1 = t.leaves.len then last t.shift t.n i else ());
+  leaf_at t.leaves.buf.slot t.leaves.len (width t.shift) (tail t) k;
+  Pia.Mem.OwnedVec.states_open t.leaves.buf.slot t.leaves.len;
+  Pia.Text.String.get t.leaves.buf.slot.[k] o
+
+(* Equal leaves have equal sizes and room. *)
+let lemma alike (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.String.string r]) (c : usize) : unit
+= ()
+
+(* A leaf of m bytes added after c leaves whose last is full. *)
+let lemma grow (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.String.string r]) (c : usize) (full : usize) (last_n : usize) (m : usize) : unit
+  with sized
+= ()
+
+(* The last of c leaves, refilled to m bytes. *)
+let lemma refit (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.String.string r]) (c : usize) (full : usize) (last_n : usize) (m : usize) : unit
+  with sized
+= ()
+
+(* A new leaf of 2^s bytes holding w, pushed at the end. *)
+let add_leaf (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) (s : int{12..30}) (w : [u8]) : result unit Pia.Mem.Alloc.oom
+= let l = Pia.Mem.OwnedVec.take_bytes v (1u32 << s)? in
+  let x : mutable = Pia.Text.String.empty_in l in
+  let ok = Pia.Text.String.append x w in
+  Pia.Mem.OwnedVec.push v x
+
+(* The last leaf, given the bytes of w after what it holds. *)
+let fill_last (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) (w : [u8]) : unit
+= let x : mutable = Pia.Mem.OwnedVec.pop v in
+  let ok = Pia.Text.String.append x w in
+  assert (Pia.Text.String.spare x = old (Pia.Text.String.spare v.buf.slot.[v.len - 1]) - len w);
+  match Pia.Mem.OwnedVec.push v x with
+  | Ok () -> assert (Pia.Text.String.size v.buf.slot.[v.len - 1] = Pia.Text.String.size x && Pia.Text.String.spare v.buf.slot.[v.len - 1] = Pia.Text.String.spare x)
+  | Err _ -> abort ()
+
+(* Leaf k of sized leaves: its shape. *)
+let lemma leaf_shaped (r : region) (xs : [Pia.Text.String.string r]) (c : usize) (full : usize) (last_n : usize) (k : usize) : unit
+  with sized
+= assert (k < len xs && shaped xs.[k] (if k + 1 < c then full else last_n) full)
+
+(* fine, from its parts. *)
+let lemma made (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) : unit
+  with fine
+= ()
+
+(* Filling the last leaf's room keeps the count. *)
+let lemma refilled (s : int{12..30}) (n : usize) (c : usize) (k : usize) : unit
+= ()
+
+(* A new leaf after full ones adds one to the count. *)
+let lemma grown (s : int{12..30}) (n : usize) (c : usize) (k : usize) : unit
+= ()
+
+(* Leaves of the same sizes and room are sized alike. *)
+let lemma kept_sized (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.String.string r]) (c : usize) (full : usize) (last_n : usize) : unit
+  with sized
+= ()
+
+(* n bytes fit in the leaves that count them. *)
+let lemma within (s : int{12..30}) (n : usize) (c : usize) : unit
+= ()
+
+(* The leaves before the last are below n. *)
+let lemma under (s : int{12..30}) (n : usize) (c : usize) : unit
+= ()
+
+(* Fills the last leaf's room from w. *)
+let put_room (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : inout mutable rope a ga r) (w : [u8]) (c : usize) (full : usize) (last_n : usize) : usize
+  with byte
+= counted t;
+  under t.shift t.n c;
+  assert (t.n = start t.shift (c - 1) + last_n);
+  leaf_shaped t.leaves.buf.slot c full last_n (c - 1);
+  let k = if full - last_n < len w then full - last_n else len w in
+  fill_last t.leaves w.[0 .. k];
+  same_at (old t.leaves.buf.slot) t.leaves.buf.slot (c - 1);
+  kept_bytes (old t.leaves.buf.slot) t.leaves.buf.slot t.shift c c (c - 1) last_n;
+  put_at t.leaves.buf.slot w.[0 .. k] t.shift c (c - 1) last_n t.n;
+  alike (old t.leaves.buf.slot) t.leaves.buf.slot (c - 1);
+  refit (old t.leaves.buf.slot) t.leaves.buf.slot c full last_n (last_n + k);
+  refilled t.shift t.n c k;
+  t.n <- t.n + k;
+  made t;
+  k
+
+(* The rope after add_leaf put k bytes in a new leaf. *)
+let added (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : inout mutable rope a ga r) (spec xs : [Pia.Text.String.string r]) (w : [u8]) (c : usize) (full : usize) (last_n : usize) (k : usize) (n0 : int{0..281474976710656}) : unit
+  with byte, holds
+= alike xs t.leaves.buf.slot c;
+  grow xs t.leaves.buf.slot c full last_n k;
+  grown t.shift t.n c k;
+  same_at xs t.leaves.buf.slot c;
+  kept_bytes xs t.leaves.buf.slot t.shift c (c + 1) c 0;
+  let v = w.[0 .. k] in
+  put_at t.leaves.buf.slot v t.shift (c + 1) c 0 t.n;
+  t.n <- t.n + k;
+  made t
+
+(* The rope after add_leaf failed: the same leaves. *)
+let kept (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : inout mutable rope a ga r) (spec xs : [Pia.Text.String.string r]) (c : usize) (full : usize) (last_n : usize) : unit
+  with byte
+= alike xs t.leaves.buf.slot c;
+  kept_sized xs t.leaves.buf.slot c full last_n;
+  within t.shift t.n c;
+  same_at xs t.leaves.buf.slot c;
+  kept_bytes xs t.leaves.buf.slot t.shift c c c 0;
+  made t
+
+(* Adds a leaf holding the start of w. *)
+let put_leaf (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : inout mutable rope a ga r) (w : [u8]) (c : usize) (full : usize) (last_n : usize) : result usize Pia.Mem.Alloc.oom
+= counted t;
+  byte_is t;
+  let n0 = t.n in
+  let k = if full < len w then full else len w in
+  let v = w.[0 .. k] in
+  match add_leaf t.leaves t.shift v with
+  | Ok () ->
+    (added t (old t.leaves.buf.slot) w c full last_n k n0; Ok k)
+  | Err e -> (kept t (old t.leaves.buf.slot) c full last_n; Err e)
+
+(* One step of an append: fills the last leaf's room, or adds a leaf. *)
+let put (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : inout mutable rope a ga r) (w : [u8]) : result usize Pia.Mem.Alloc.oom
+= counted t;
+  let full : usize = 1u32 << t.shift in
+  let c = t.leaves.len in
+  (if c > 0 then under t.shift t.n c else ());
+  let last_n : usize = if c = 0 then 0 else (let k : int{0..16777215} = c - 1 in t.n - (k << t.shift)) in
+  if c > 0 && last_n < full then Ok (put_room t w c full last_n)
+  else (let n0 = t.n in
+        match put_leaf t w c full last_n with
+        | Ok k -> (holds_is t n0 w k; Ok k)
+        | Err e -> Err e)
+
+
+(* Pops leaves down to c0, giving each one's bytes back. *)
+let drop_leaves (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) (c0 : usize) : unit
+= while v.len > c0
+    invariant Pia.Mem.OwnedVec.valid v && c0 <= v.len
+    invariant forall (i in 0 .. v.len). v.buf.slot.[i] = old (v.buf.slot.[i])
+    decreases v.len
+  do
+    let x = Pia.Mem.OwnedVec.pop v in
+    match Pia.Text.String.release x with
+    | None -> ()
+    | Some l -> Pia.Mem.OwnedVec.give_bytes v l
+  done
+
+(* The last leaf, cut to m bytes. *)
+let cut_last (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) (m : usize) (spec lastp : usize) (full : usize) : unit
+= let x : mutable = Pia.Mem.OwnedVec.pop v in
+  Pia.Text.String.cut x m;
+  assert (shaped x m full);
+  match Pia.Mem.OwnedVec.push v x with
+  | Ok () -> assert (Pia.Text.String.size v.buf.slot.[v.len - 1] = Pia.Text.String.size x && Pia.Text.String.spare v.buf.slot.[v.len - 1] = Pia.Text.String.spare x)
+  | Err _ -> abort ()
+
+(* The first c0 of c sized leaves are sized. *)
+let lemma prefix (r : region) (xs : [Pia.Text.String.string r]) (c : usize) (c0 : usize) (full : usize) (last_n : usize) : unit
+  with sized
+= ()
+
+(* No leaves are sized. *)
+let lemma none_sized (r : region) (xs : [Pia.Text.String.string r]) (full : usize) : unit
+  with sized
+= ()
+
+(* Fewer bytes need no more leaves. *)
+let lemma fewer (s : int{12..30}) (n0 : usize) (n : usize) : unit
+= ()
+
+
+(* After drop_leaves: the last of c0 leaves cut to m bytes, n0 in all. *)
+let cut_back (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : inout mutable rope a ga r) (spec xs : [Pia.Text.String.string r]) (c : usize) (c0 : usize) (full : usize) (spec lastp : usize) (m : usize) (n0 : usize) : unit
+  with byte
+= alike xs t.leaves.buf.slot c0;
+  same_at xs t.leaves.buf.slot c0;
+  leaf_shaped xs c0 full lastp (c0 - 1);
+  let p : usize = c0 - 1 in
+  assert (shaped t.leaves.buf.slot.[p] lastp full);
+  cut_last t.leaves m lastp full;
+  alike (old t.leaves.buf.slot) t.leaves.buf.slot (c0 - 1);
+  same_at (old t.leaves.buf.slot) t.leaves.buf.slot (c0 - 1);
+  assert (forall (i in 0 .. c0 - 1). Pia.Text.String.size t.leaves.buf.slot.[i] = Pia.Text.String.size xs.[i] && Pia.Text.String.spare t.leaves.buf.slot.[i] = Pia.Text.String.spare xs.[i]);
+  assert (shaped t.leaves.buf.slot.[c0 - 1] m full);
+  refit xs t.leaves.buf.slot c0 full lastp m;
+  t.n <- n0;
+  made t;
+  kept_bytes xs t.leaves.buf.slot t.shift c c0 (c0 - 1) m
+
+(* Cuts the rope back to its first n0 bytes. *)
+let truncate (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : inout mutable rope a ga r) (n0 : usize) : unit
+= counted t;
+  byte_is t;
+  let full : usize = 1u32 << t.shift in
+  let c = t.leaves.len in
+  let c0 : usize = (n0 + full - 1) >> t.shift in
+  fewer t.shift n0 t.n;
+  (if c > 0 then under t.shift t.n c else ());
+  let last_n : usize = if c = 0 then 0 else (let q : int{0..16777215} = c - 1 in t.n - (q << t.shift)) in
+  let lastp : usize = if c0 < c then full else last_n in
+  (if c0 > 0 then prefix t.leaves.buf.slot c c0 full last_n else ());
+  drop_leaves t.leaves c0;
+  (if c0 = 0 then
+     (none_sized t.leaves.buf.slot full;
+      t.n <- n0;
+      made t;
+      byte_is t)
+   else
+     (under t.shift n0 c0;
+      let p : int{0..16777215} = c0 - 1 in
+      let m : usize = n0 - (p << t.shift) in
+      cut_back t (old t.leaves.buf.slot) c c0 full lastp m n0))
+
+(* Appends w a step at a time; on Err the rope keeps its shape and its first old n bytes. *)
+let fill_from (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : inout mutable rope a ga r) (w : [u8]) : result unit Pia.Mem.Alloc.oom
+= let i : mutable usize = 0 in
+  let failed : mutable bool = false in
+  while i < len w
+    invariant fine t && t.shift = old t.shift && i <= len w && old t.n <= t.n
+    invariant failed ==> i = len w
+    invariant failed = false ==> t.n = old t.n + i
+    invariant forall (x in 0 .. old t.n). byte t x = old (byte t x)
+    invariant failed = false ==> (forall (x in old t.n .. t.n). byte t x = w.[x - old t.n])
+    decreases len w - i
+  do
+    match put t w.[i .. len w] with
+    | Ok k -> i <- i + k
+    | Err _ -> (failed <- true; i <- len w)
+  done;
+  if failed then Err Pia.Mem.Alloc.OutOfMemory else Ok ()
+
+(* Appends w; on Err the rope is as it was. *)
+let append (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : inout mutable rope a ga r) (w : [u8]) : result unit Pia.Mem.Alloc.oom
+= let n0 = t.n in
+  match fill_from t w with
+  | Ok () -> Ok ()
+  | Err e -> (truncate t n0; Err e)
+
+(* An empty rope of 2^s-byte leaves over allocators m (leaves) and g (bytes). *)
+let empty_with (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : moved a) (g : moved ga) (s : int{12..30}) : result (rope a ga r) Pia.Mem.Alloc.oom
+= match Pia.Mem.OwnedVec.with_capacity<Pia.Text.String.string r> m g 0 with
+  | Err e -> Err e
+  | Ok v -> (
+    let t : mutable rope a ga r = { leaves = v; n = 0; shift = s } in
+    none_sized t.leaves.buf.slot (width s);
+    made t;
+    Ok t)
+
+(* Gives back every leaf's bytes and the allocators. *)
+let free (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : moved rope a ga r) : unit
+= counted t;
+  match t with
+  | { leaves = v; n = _; shift = _ } -> Pia.Mem.OwnedVec.free v
+
+(* An empty rope on the default heaps, with the target's leaf size. *)
+let empty : result (rope (Pia.Mem.Heap.global (Pia.Text.String.string program)) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
+= match Pia.Mem.OwnedVec.empty<Pia.Text.String.string program> with
+  | Err e -> Err e
+  | Ok v -> (
+    let s : int{12..30} = Target.rope_shift in
+    let t : mutable rope (Pia.Mem.Heap.global (Pia.Text.String.string program)) (Pia.Mem.Heap.global u8) program = { leaves = v; n = 0; shift = s } in
+    none_sized t.leaves.buf.slot (width s);
+    made t;
+    Ok t)
+

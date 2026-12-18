@@ -54,6 +54,10 @@ interface Strings = sig
   let view : (r : region) -> (s : string r) -> borrowed(s) [u8]
     ensures len result = size s
     ensures forall (i in 0 .. size s). result.[i] = at s i
+  (** The byte at i. *)
+  let get : (r : region) -> (s : string r) -> (i : usize) -> u8
+    requires i < size s
+    ensures result = at s i
   (** The bytes s can still take without a new buffer: what is left of its 30 inline bytes, or of its buffer (up to the 2^40 bytes a string holds). *)
   let spec spare : (r : region) -> (s : string r) -> usize
   let room : (r : region) -> (s : string r) -> usize
@@ -66,6 +70,12 @@ interface Strings = sig
     ensures result = false ==> size s = old (size s) && spare s = old (spare s)
     ensures forall (i in 0 .. old (size s)). at s i = old (at s i)
     ensures result ==> (forall (j in 0 .. len w). at s (old (size s) + j) = w.[j])
+  (** Keeps only s's first n bytes; the rest becomes room again. It never moves a byte or gives a buffer back. *)
+  let cut : (r : region) -> (s : inout mutable string r) -> (n : usize) -> unit
+    requires n <= size s
+    ensures size s = n && spare s = old (spare s) + (old (size s) - n)
+    ensures holding s = old (holding s) && holder s = old (holder s) && held_at s = old (held_at s)
+    ensures forall (i in 0 .. n). at s i = old (at s i)
   (** Writes w into the front of dst, as copy does. *)
   let fill : (dst : inout mutable [u8]) -> (w : [u8]) -> unit
     requires len w <= len dst
@@ -217,6 +227,11 @@ let view (r : region) (s : string r) : borrowed(s) [u8]
   | Inline i -> i.bytes.[0 .. i.len]
   | Held h -> h.bytes.slot.[0 .. h.n]
 
+let get (r : region) (s : string r) (i : usize) : u8
+= match s with
+  | Inline v -> v.bytes.[i]
+  | Held h -> h.bytes.slot.[i]
+
 let spec spare (r : region) (s : string r) : usize =
   match s with
   | Inline i -> 30 - i.len
@@ -274,6 +289,11 @@ let append (r : region) (s : inout mutable string r) (w : [u8]) : bool
       extend h w;
       true)
     else false)
+
+let cut (r : region) (s : inout mutable string r) (n : usize) : unit
+= match s with
+  | Inline (inout i) -> i.len <- n
+  | Held (inout h) -> h.n <- n
 
 (* dst.[0 .. len w] <- w, and nothing else of dst changes. *)
 let fill (dst : inout mutable [u8]) (w : [u8]) : unit
