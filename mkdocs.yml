@@ -88,6 +88,7 @@ nav:
   - Build times: build-times.md
   - A tour of Pia: tour.md
   - "Ranges: a sensor log, walked and proved": ranges.pia.md
+  - "Count-words: owned strings in a proved hash map": countwords.pia.md
   - Feature index: features.md
   - The standard library today: library.md
   - Idiomatic Pia: idioms.md

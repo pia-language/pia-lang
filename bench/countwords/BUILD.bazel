@@ -6,7 +6,8 @@ load("//tools/piac:pia.bzl", "pia_library", "pia_link")
 load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 # count-words (#1141): Ben Hoyt's countwords problem, words read from stdin,
-# lowercased, counted and printed most frequent first. countwords.pia counts
+# lowercased, counted and printed most frequent first. The Pia program is the
+# literate page docs/countwords.pia.md, which counts
 # in Pia.Mem.HashMap's flat_hash_map keyed by Pia.Text.String's owned
 # strings, against upstream's C, C++ and Rust programs
 # (third_party/benchmarks/benhoyt). tools/bench/countwords.py times them;
@@ -14,7 +15,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 pia_library(
     name = "countwords_pia_lib",
-    src = "countwords.pia",
+    src = "//docs:countwords.pia.md",
     target_compatible_with = PIA_TARGETS,
     deps = [
         "//lib/Pia:fn",

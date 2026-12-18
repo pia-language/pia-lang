@@ -6,6 +6,7 @@ exports_files([
     "cases/rust-vecdeque.pia.md",
     "cases/heartbleed.pia.md",
     "cases/index.md",
+    "countwords.pia.md",
     "cases/libwebp.pia.md",
     "cases/bun-readfile.pia.md",
     "cases/giflib-background.pia.md",

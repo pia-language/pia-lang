@@ -263,3 +263,43 @@ py_test(
     ],
     main = "doc_examples_test.py",
 )
+
+# The count-words showcase (docs/countwords.pia.md, #1141): a literate page
+# that is the whole program bench/countwords builds and times. It imports the
+# dense hash map, owned strings and a heap sort, so their sources are data,
+# which the page builds interfaces from as `lib/...`, and it proves the whole
+# page.
+py_test(
+    name = "countwords_docs_test",
+    srcs = ["doc_examples_test.py"],
+    args = ["$(rootpath //tools/piac)", "$(rootpath //docs:countwords.pia.md)"],
+    data = [
+        "//docs:countwords.pia.md",
+        "//lib/Pia/Core:Order.pia",
+        "//lib/Pia/Core:Option.pia",
+        "//lib/Pia/Core:Hash.pia",
+        "//lib/Pia/Mem:Alloc.pia",
+        "//lib/Pia/Mem:Release.pia",
+        "//lib/Pia/Mem:Map.pia",
+        "//lib/Pia/Theory:Assoc.pia",
+        "//lib/Pia/Theory:Sorted.pia",
+        "//lib/Pia/Mem:Blocks.pia",
+        "//lib/Pia/Mem:Pool.pia",
+        "//lib/Pia/Mem:Capacity.pia",
+        "//lib/Pia/Mem:Slab.pia",
+        "//lib/Pia/Sys:Pages.pia",
+        "//lib/Pia/Mem:Heap.pia",
+        "//lib/Pia/Math:Cost.pia",
+        "//lib/Pia/Mem:HashMap.pia",
+        "//lib/Pia/Mem:Keyed.pia",
+        "//lib/Pia/Mem:HashKeyed.pia",
+        "//lib/Pia/Text:String.pia",
+        "//lib/Pia:Fn.pia",
+        "//lib/Pia/Core/Algo:Permutation.pia",
+        "//lib/Pia/Core/Algo:Sort.pia",
+        "//lib/Pia/Core/Algo:Heap.pia",
+        "//lib/Pia/Sys/Gen:arm64_macos.pia",
+        "//tools/piac",
+    ],
+    main = "doc_examples_test.py",
+)

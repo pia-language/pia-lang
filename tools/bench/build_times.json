@@ -117,7 +117,7 @@
       "rust": "bench/codegen/btree/btree.rs"
     },
     "countwords": {
-      "pia": "bench/countwords/countwords.pia",
+      "pia": "docs/countwords.pia.md",
       "driver": "bench/countwords/main.c",
       "c": "third_party/benchmarks/benhoyt/optimized.c",
       "cpp": "third_party/benchmarks/benhoyt/optimized.cpp",
