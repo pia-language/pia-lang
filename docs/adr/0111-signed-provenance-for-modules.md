@@ -217,7 +217,7 @@ Sigstore is a sound choice for the project's own release artifacts and can be ad
 
 ## Release
 
-This changes what piac and pia-cert accept, so it goes to a minor release, never a patch. Decided (Dean, 2026-12-03): steps 1 to 4 in **0.2.0**, steps 5 to 9 in **0.3.0**.
+This changes what piac and pia-cert accept, so it goes to a minor release, never a patch. Decided (Dean, 2026-12-03): steps 1 to 4 in **0.2.0**, steps 5 to 9 in **0.3.0**. Revised (Dean, 2026-12-18): steps 1 and 2 in 0.2.0; signed releases (step 3, #1551) and the trust policy (step 4, #1552) in the next minor release, since signing is opt-in and reproving untrusted prebuilds waits on ADR 0079's Pia IR reader.
 
 ## Steps
 
@@ -239,5 +239,5 @@ The self-check of section 2 is part of step 3.
 1. **The compiler as attesting tool.** Decided (Dean, 2026-12-03): the compiler's hash is a signed identity claim, keys stay outside the binary, piac self-checks at start, and attested builders come later (step 9).
 2. **Release key custody.** Decided (Dean, 2026-12-03): our own offline Ed25519 root on two hardware tokens, certifying a release key per minor series. Amended (Dean, 2026-12-05): unchanged until post-quantum tokens ship, then rotated to a post-quantum root on new tokens (question 5). Sigstore may be added for the release tarballs, but piac's checks do not depend on it.
 3. **Default for unsigned prebuilt modules.** Decided (Dean, 2026-12-03), first as "refuse unless named with `--trust-unsigned`", then revised the same day: since modules ship their Pia IR, an untrusted prebuild is rebuilt and reproved from it with a warning. Refusal, and `--trust-unsigned`, remain only for modules that cannot be reproved (section 5).
-4. **Release split.** Decided (Dean, 2026-12-03): steps 1 to 4 in 0.2.0, steps 5 to 9 in 0.3.0.
+4. **Release split.** Decided (Dean, 2026-12-03): steps 1 to 4 in 0.2.0, steps 5 to 9 in 0.3.0. Revised (Dean, 2026-12-18): steps 3 and 4 move to the next minor release.
 5. **Post-quantum signatures.** Decided (Dean, 2026-12-05): "Use post-quantum cryptography for the signing keys." Decided (Dean, 2026-12-05): each post-quantum signature is paired with a second scheme and every part must verify (section 10.2). Decided (Dean, 2026-12-05): the root stays Ed25519 on two hardware tokens until post-quantum tokens ship, then rotates (section 10.5), rather than moving to an air-gapped machine or an HSM now.
