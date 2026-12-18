@@ -986,6 +986,26 @@ public:
         bool fire = false;
         if (all) {
           fire = theories.count(theoryOf(axioms[i])) > 0;
+          // A fact with no parameters that shares no function with the
+          // query, as it stands or as other axioms grow it, constrains
+          // only its own constants: the theory's model meets it, so it
+          // cannot make the goal or its counterexample change. Leave it
+          // out until a function it names comes in (#1571).
+          if (fire && triggers[i]->triggers.empty()) {
+            // Only the theory's abstract functions tie it to the query;
+            // a defined helper such as `is_pow2` ties nothing.
+            bool shares = false, names = false;
+            axioms[i].walk([&](mlir::func::CallOp c) {
+              std::string callee = c.getCallee().str();
+              auto g = funcNamed(callee);
+              if (!g || theoryOf(g).empty() || !g.isExternal())
+                return;
+              names = true;
+              if (theoryFuns_.count(callee))
+                shares = true;
+            });
+            fire = shares || !names;
+          }
         } else if (triggers[i]->triggers.empty()) {
           // No parameters: it is a plain fact about its functions.
           fire = true;
