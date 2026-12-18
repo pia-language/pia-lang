@@ -4,8 +4,8 @@
 // a chunk at a time into a 64 KiB window. The cord starts empty and is
 // destroyed inside the timed loop that made it.
 
-#include <cstdint>
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 
 #if defined(__x86_64__)
