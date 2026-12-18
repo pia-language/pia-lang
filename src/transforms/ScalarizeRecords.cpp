@@ -807,6 +807,30 @@ struct MovedLowering : mlir::OpConversionPattern<MovedOp> {
   }
 };
 
+// A theory axiom's trigger whose term is a record (#1537): the call that
+// computes it is now one result per leaf, and one of them names the same
+// application, so the pattern keeps the first leaf of each term. A term
+// with no leaves cannot be matched, so the trigger goes and Z3 picks its
+// own patterns for the axiom.
+struct TriggerLowering : mlir::OpConversionPattern<contract::TriggerOp> {
+  using mlir::OpConversionPattern<contract::TriggerOp>::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(contract::TriggerOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    llvm::SmallVector<Value> terms;
+    for (mlir::ValueRange leaves : adaptor.getTerms()) {
+      if (leaves.empty()) {
+        rw.eraseOp(op);
+        return mlir::success();
+      }
+      terms.push_back(leaves.front());
+    }
+    contract::TriggerOp::create(rw, op.getLoc(), terms);
+    rw.eraseOp(op);
+    return mlir::success();
+  }
+};
+
 // A box's own ops (ADR 0046) take the object and the box as values: each
 // record operand or result becomes its leaves, in order, and the op keeps
 // its attributes, so codegen sees the object's fields and the box's words.
@@ -1113,12 +1137,12 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
       HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
       SliceLowering, LenLowering, MovedLowering, ViewLowering, AddressLowering,
       RecMakeLowering, RecPayloadLowering, RegionLowering, StateLowering,
-      CopyLowering, FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
-      FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
-      FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
-      FlattenLowering<BoxGiveOp>, FlattenLowering<ClosureEnvOp>,
-      FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
-      QuantifierLowering<contract::ForallOp>,
+      CopyLowering, TriggerLowering, FlattenLowering<BoxPackOp>,
+      FlattenLowering<BoxCallOp>, FlattenLowering<BoxHoldsOp>,
+      FlattenLowering<BoxUnpackOp>, FlattenLowering<BoxEmptyOp>,
+      FlattenLowering<BoxDropOp>, FlattenLowering<BoxGiveOp>,
+      FlattenLowering<ClosureEnvOp>, FlattenLowering<ClosureUnpackOp>,
+      FlattenLowering<ClosureStoreOp>, QuantifierLowering<contract::ForallOp>,
       QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);

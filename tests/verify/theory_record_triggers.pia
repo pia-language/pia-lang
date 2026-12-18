@@ -1,0 +1,30 @@
+(* A theory axiom's trigger may be a term of a record type (#1537): once
+   records are scalarized, the call that computes it gives one result per
+   field, and the pattern keeps one of them. Before, the trigger was never
+   lowered and every goal in the file failed.
+// RUN: piac --verify %s | FileCheck %s
+*)
+let pt = type { a : u8; b : u8 }
+
+let theory S = sig
+  let sort set
+  let spec pick : (s : set) -> (x : u8) -> pt
+  let axiom pick_a (s : set) (x : u8)
+    @trigger(pick s x)
+    ensures (pick s x).a = x
+end
+
+let model first : S = struct
+  let sort set = bool
+  let spec pick (s : set) (x : u8) : pt = { a = x; b = 0 }
+end
+
+(* The axiom, instantiated through its record-valued trigger. *)
+let lemma picks (s : S.set) (x : u8) : unit
+  ensures (S.pick s x).a = x
+= ()
+
+(*
+// CHECK: theory_record_triggers.pia:24:3: proved: the postcondition holds
+// CHECK: 2 proved, 0 failed, 0 skipped
+*)

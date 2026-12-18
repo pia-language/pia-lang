@@ -382,6 +382,12 @@ constexpr unsigned long long kIntBlastRlimit = 5000000;
 // axioms' quantifiers can keep int-blasting searching, so it is kept small.
 constexpr unsigned long long kAxiomIntBlastRlimit = 1000000;
 
+// The budget of the attempt at a counterexample without theory axioms
+// (#1539), after the queries with them gave up. HashMap's take-twice goal,
+// whose context holds Pia.Theory.Assoc's axioms, takes 2.6M there and
+// timed out with them; it runs only on goals that already failed.
+constexpr unsigned long long kWithoutAxiomsRlimit = 10000000;
+
 // The budget of the attempt in `solve` without array extensionality
 // (#1135). The frames it is for, a spec of a record holding buffers of
 // slices kept across calls, take 0.25M to 2.7M there in Pia.Mem.Nodes and
@@ -644,6 +650,63 @@ bool namesAxiom(std::string_view form, const std::string &name) {
 // the theory axioms a goal is given (ADR 0036), or "" when nothing else
 // is left out, so that what remains can be asked whether it could be
 // int-blasted (#1402).
+// Whether the claim, the last of `as`, applies a function of a theory one
+// of `axioms` belongs to, directly or through the constants the query
+// defines, `(= pia_3 (Clock.time pia_2))`: `Pia.Theory.Assoc.Assoc.has<..>`
+// belongs to the theory of `Pia.Theory.Assoc.Assoc.put_has<u16, u8>`, its
+// name to the last dot before any type arguments (#1539).
+bool claimAppliesTheory(const z3::expr_vector &as,
+                        const std::vector<std::string> &axioms) {
+  std::map<unsigned, z3::expr> defs;
+  for (unsigned i = 0; i + 1 < as.size(); ++i) {
+    z3::expr a = as[i];
+    if (a.is_app() && a.decl().decl_kind() == Z3_OP_EQ && a.num_args() == 2 &&
+        a.arg(0).is_const() &&
+        a.arg(0).decl().decl_kind() == Z3_OP_UNINTERPRETED)
+      defs.emplace(a.arg(0).decl().id(), a.arg(1));
+  }
+  z3::expr claim = as[as.size() - 1];
+  std::set<std::string> theories;
+  for (const std::string &a : axioms) {
+    std::string name = a.substr(0, a.find('<'));
+    if (size_t dot = name.rfind('.'); dot != std::string::npos)
+      theories.insert(name.substr(0, dot + 1));
+  }
+  std::vector<z3::expr> todo{claim};
+  std::set<unsigned> seen;
+  while (!todo.empty()) {
+    z3::expr e = todo.back();
+    todo.pop_back();
+    if (!seen.insert(e.id()).second)
+      continue;
+    if (e.is_quantifier()) {
+      todo.push_back(e.body());
+      continue;
+    }
+    if (!e.is_app())
+      continue;
+    // A value of a theory's sort, such as a map's spec field passed to
+    // `valid`, is a handle the claim cannot look into: only what a theory
+    // function says of it, `has m x`, decides anything.
+    std::string sort = e.get_sort().to_string();
+    if (std::any_of(theories.begin(), theories.end(),
+                    [&](const std::string &t) {
+                      return sort.find(t) != std::string::npos;
+                    }))
+      continue;
+    if (e.is_const())
+      if (auto d = defs.find(e.decl().id()); d != defs.end())
+        todo.push_back(d->second);
+    std::string f = e.decl().name().str();
+    for (const std::string &t : theories)
+      if (f.rfind(t, 0) == 0 || f.find("." + t) != std::string::npos)
+        return true;
+    for (unsigned i = 0; i < e.num_args(); ++i)
+      todo.push_back(e.arg(i));
+  }
+  return false;
+}
+
 std::string withoutAxioms(const std::string &script,
                           const std::vector<std::string> &axioms) {
   if (axioms.empty())
@@ -1559,6 +1622,59 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   // The caller says why, from the answer's query: fuel, an opaque
   // function (#188, ADR 0063).
   out.undecided = true;
+  // Z3 builds no model of a theory such as Pia.Theory.Assoc, whose models
+  // over 132-bit keys are infinite, so a false goal beside its axioms runs
+  // to the timeout (#1539). Its counterexample then comes from the query
+  // without the theory's axioms, and says so: the goal fails either way,
+  // since neither query proved it, and the values show the case it misses
+  // with the theory's functions free. As the full query, its arrays are
+  // opaque values (#1006).
+  // Only a claim, the query's last assertion, that applies none of the
+  // theories' functions: it is decided by the program's own values, which
+  // the model gives, while one over the theory's functions, such as
+  // `time (ticks c n) = time c + n`, would fail only for want of the axioms
+  // that were left out.
+  if (result == z3::unknown && last != &witness && !q.axioms.empty() &&
+      job.strategy.empty() && q.assumes.empty())
+    if (std::string rest = withoutAxioms(*job.script, q.axioms); !rest.empty())
+      try {
+        z3::context nctx;
+        z3::params np(nctx);
+        np.set("timeout", options.timeoutMs);
+        np.set("rlimit",
+               static_cast<unsigned>(
+                   options.rlimit ? std::min<unsigned long long>(
+                                        options.rlimit, kWithoutAxiomsRlimit)
+                                  : kWithoutAxiomsRlimit));
+        z3::solver bare(nctx);
+        bare.set(np);
+        bare.from_string(rest.c_str());
+        z3::expr_vector as = bare.assertions();
+        if (as.empty() || claimAppliesTheory(as, q.axioms))
+          throw z3::exception("the claim applies a theory function");
+        z3::solver plain(nctx);
+        z3::solver *ask = &bare;
+        if (std::optional<z3::expr_vector> opaque =
+                opaqueArrays(nctx, bare.assertions())) {
+          plain.set(np);
+          for (unsigned i = 0; i < opaque->size(); ++i)
+            plain.add((*opaque)[i]);
+          ask = &plain;
+        }
+        SolverCost before = solverCost(*ask);
+        z3::check_result r = ask->check();
+        charge(solverCost(*ask) - before);
+        if (r == z3::sat) {
+          z3::model m = ask->get_model();
+          out.proved = false;
+          out.method = "counterexample";
+          out.answer = Answer::Goal;
+          out.withoutAxioms = true;
+          out.values = modelValues(nctx, m, q.symbols, job.width);
+          return;
+        }
+      } catch (const z3::exception &) {
+      }
   if (result == z3::unknown) {
     out.proved = false;
     out.method = "the solver gave up: " + last->reason_unknown();
