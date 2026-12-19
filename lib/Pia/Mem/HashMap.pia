@@ -3565,7 +3565,7 @@ let add_new (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
   ensures (match result with | Ok _ -> m.abs = Pia.Theory.Assoc.Assoc.put (old m.abs) x y | Err _ -> m.abs = old m.abs)
   ensures agree (old m) ==> agree m
   costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old m.buckets) (heft (old m.keys.slot) (old m.tags.slot) 1 (full (old m.tags.slot) (len (old m.tags.slot))) 0 (len (old m.keys.slot)))) (weight x)) (old m.len)) (weight x))
-  costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old m.keys.slot) (old m.tags.slot) 0 4 0 (len (old m.keys.slot))) (Pia.Math.Cost.sadd 106 (weight x))))) (Pia.Math.Cost.sadd 3 (weight x)))
+  costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old m.keys.slot) (old m.tags.slot) 0 4 0 (len (old m.keys.slot))) (Pia.Math.Cost.sadd 106 (weight x))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (weight x))))
 = match slot_for m x p with
   | Err e -> (give_key x; Err e)
   | Ok q ->
@@ -3601,7 +3601,7 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
            | Err _ -> m.abs = old m.abs)
   ensures agree (old m) ==> agree m
   costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old m.tags.slot) (len (old m.keys.slot))) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old m.buckets) (heft (old m.keys.slot) (old m.tags.slot) 1 (full (old m.tags.slot) (len (old m.tags.slot))) 0 (len (old m.keys.slot)))) (weight x)) (old m.len)) (weight x))
-  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old m.tags.slot) (len (old m.keys.slot))) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old m.keys.slot) (old m.tags.slot) 0 4 0 (len (old m.keys.slot))) (Pia.Math.Cost.sadd 106 (weight x))))) (Pia.Math.Cost.sadd 3 (weight x))))
+  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old m.tags.slot) (len (old m.keys.slot))) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old m.keys.slot) (old m.tags.slot) 0 4 0 (len (old m.keys.slot))) (Pia.Math.Cost.sadd 106 (weight x))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (weight x)))))
 = let p = probe m.keys.slot m.tags.slot m.buckets x in
   agree_at m x;
   if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (stored_by m.keys.slot m.tags.slot p; give_key x; Ok ({ at = p; found = true }, false))
@@ -3681,7 +3681,7 @@ let put (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v 
   ensures result = false ==> m.abs = old m.abs
   ensures agree (old m) ==> agree m
   costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old m.tags.slot) (len (old m.keys.slot))) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old m.buckets) (heft (old m.keys.slot) (old m.tags.slot) 1 (full (old m.tags.slot) (len (old m.tags.slot))) 0 (len (old m.keys.slot)))) (weight x)) (old m.len)) (weight x)))
-  costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old m.tags.slot) (len (old m.keys.slot))) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old m.keys.slot) (old m.tags.slot) 0 4 0 (len (old m.keys.slot))) (Pia.Math.Cost.sadd 106 (weight x))))) (Pia.Math.Cost.sadd 3 (weight x)))))
+  costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old m.tags.slot) (len (old m.keys.slot))) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old m.keys.slot) (old m.tags.slot) 0 4 0 (len (old m.keys.slot))) (Pia.Math.Cost.sadd 106 (weight x))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (weight x))))))
 = match insert m x y with
   | Ok _ -> true
   | Err _ -> false
@@ -4809,7 +4809,7 @@ let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
   ensures (match result with | Ok -> s.buckets = nb | Err _ -> s.buckets = old s.buckets)
   ensures s.abs = old s.abs && (agree (old s) ==> agree s)
   costs iterations <= Pia.Math.Cost.sadd nb (heft (old s.keys.slot) (old s.tags.slot) 1 (full (old s.tags.slot) (len (old s.tags.slot))) 0 (len (old s.keys.slot)))
-  costs calls <= Pia.Math.Cost.sadd 69 (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot)))
+  costs calls <= (Pia.Math.Cost.sadd 69 (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))))
   with held
 = let c = nb in
   match s with
@@ -4839,7 +4839,7 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
   ensures valid s && s.len = old s.len && (s.buckets = nb || s.buckets = old s.buckets)
   ensures forall (z : k). stored s.keys.slot s.tags.slot z = stored (old s.keys.slot) (old s.tags.slot) z
   costs iterations <= Pia.Math.Cost.sadd nb (heft (old s.keys.slot) (old s.tags.slot) 1 (full (old s.tags.slot) (len (old s.tags.slot))) 0 (len (old s.keys.slot)))
-  costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 69 (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))))
+  costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 69 (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot)))))
 = match rebuild s nb with
   | Ok -> true
   | Err _ -> false
@@ -4852,7 +4852,7 @@ let compact (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
   ensures forall (z : k). stored s.keys.slot s.tags.slot z = stored (old s.keys.slot) (old s.tags.slot) z
   ensures s.abs = old s.abs && (agree (old s) ==> agree s)
   costs iterations <= Pia.Math.Cost.sadd (old s.len + old s.len / 3 + 8) (heft (old s.keys.slot) (old s.tags.slot) 1 (full (old s.tags.slot) (len (old s.tags.slot))) 0 (len (old s.keys.slot)))
-  costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 69 (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))))
+  costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 69 (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot)))))
 = let nb = s.len + s.len / 3 + 8 in
   if nb >= s.buckets then Ok () else rebuild s nb
 
@@ -4900,7 +4900,7 @@ let slot_for_key (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release
            | Err _ -> true)
   ensures s.abs = old s.abs && (agree (old s) ==> agree s)
   costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old s.buckets) (heft (old s.keys.slot) (old s.tags.slot) 1 (full (old s.tags.slot) (len (old s.tags.slot))) 0 (len (old s.keys.slot)))) (weight x)) (old s.len)
-  costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))) (Pia.Math.Cost.sadd 69 (Pia.Math.Cost.sadd 4 (weight x))))
+  costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))) (Pia.Math.Cost.sadd 69 (Pia.Math.Cost.sadd 4 (weight x)))))
 = if (s.len + 1) * 4 <= s.buckets * 3 then Ok p else room s x
 
 (* The set's add_new: x, which the set lacks, goes into p or room's slot,
@@ -4919,7 +4919,7 @@ let add_key (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
   ensures (match result with | Ok _ -> s.abs = Pia.Theory.Assoc.Assoc.put (old s.abs) x true | Err _ -> s.abs = old s.abs)
   ensures agree (old s) ==> agree s
   costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old s.buckets) (heft (old s.keys.slot) (old s.tags.slot) 1 (full (old s.tags.slot) (len (old s.tags.slot))) 0 (len (old s.keys.slot)))) (weight x)) (old s.len)) (weight x)
-  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))) (Pia.Math.Cost.sadd 69 (Pia.Math.Cost.sadd 4 (weight x)))))) (Pia.Math.Cost.sadd 3 (weight x))
+  costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))) (Pia.Math.Cost.sadd 69 (Pia.Math.Cost.sadd 4 (weight x)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (weight x))))
 = match slot_for_key s x p with
   | Err e -> (give_key x; Err e)
   | Ok q ->
@@ -4952,7 +4952,7 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
            | Err _ -> s.abs = old s.abs)
   ensures agree (old s) ==> agree s
   costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old s.tags.slot) (len (old s.keys.slot))) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old s.buckets) (heft (old s.keys.slot) (old s.tags.slot) 1 (full (old s.tags.slot) (len (old s.tags.slot))) 0 (len (old s.keys.slot)))) (weight x)) (old s.len)) (weight x))
-  costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old s.tags.slot) (len (old s.keys.slot))) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))) (Pia.Math.Cost.sadd 69 (Pia.Math.Cost.sadd 4 (weight x)))))) (Pia.Math.Cost.sadd 3 (weight x))))
+  costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old s.tags.slot) (len (old s.keys.slot))) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))) (Pia.Math.Cost.sadd 69 (Pia.Math.Cost.sadd 4 (weight x)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (weight x))))))
 = let p = probe s.keys.slot s.tags.slot s.buckets x in
   agree_at s x;
   if p < len s.keys.slot && s.tags.slot.[p] <> 0 then (stored_by s.keys.slot s.tags.slot p; give_key x; Ok false)
@@ -5006,7 +5006,7 @@ let put (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r 
   ensures result = false ==> s.abs = old s.abs
   ensures agree (old s) ==> agree s
   costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old s.tags.slot) (len (old s.keys.slot))) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old s.buckets) (heft (old s.keys.slot) (old s.tags.slot) 1 (full (old s.tags.slot) (len (old s.tags.slot))) 0 (len (old s.keys.slot)))) (weight x)) (old s.len)) (weight x))
-  costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old s.tags.slot) (len (old s.keys.slot))) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))) (Pia.Math.Cost.sadd 69 (Pia.Math.Cost.sadd 4 (weight x)))))) (Pia.Math.Cost.sadd 3 (weight x)))))
+  costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old s.tags.slot) (len (old s.keys.slot))) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))) (Pia.Math.Cost.sadd 69 (Pia.Math.Cost.sadd 4 (weight x)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (weight x)))))))
 = match insert s x with
   | Ok _ -> true
   | Err _ -> false

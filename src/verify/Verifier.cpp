@@ -4701,7 +4701,7 @@ public:
       out.push_back(recMeasure(m.getKind(), in[0], m.getInput().getType()));
       return true;
     }
-    if (op->hasAttr("pia.cost_add") && mlir::isa<AddOp>(op) && in.size() == 2)
+    if (op->hasAttr("pia.cost_sadd") && mlir::isa<AddOp>(op) && in.size() == 2)
       if (Value sum = costSum(in[0], in[1])) {
         out.push_back(sum);
         return true;
