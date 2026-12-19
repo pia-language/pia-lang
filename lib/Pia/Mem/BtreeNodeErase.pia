@@ -313,8 +313,11 @@ let leaf_del (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
         Pia.Mem.BtreeErase.past p.lf.keys.v.[l * 8 + q] p.lf.keys.v.[l * 8 + q + 1] x)
      else ());
     Pia.Mem.Map.beyond p.lf.keys.v.[l * 8 .. l * 8 + 8] c (q + 1) x;
+    assert (spent calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))));
     Pia.Mem.Rows.erase_row p.lf.keys l c q;
+    assert (spent calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w)))) 4);
     Pia.Mem.OptRows.shift_down_row p.lf.vals l q c;
+    assert (spent calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w)))) 4) 4);
     Pia.Mem.Cells.put p.lf.cnt l (c - 1);
     for i in 0 .. c - 1
       invariant forall (h in 0 .. i). less p.lf.keys.v.[l * 8 + h] x || less x p.lf.keys.v.[l * 8 + h]
