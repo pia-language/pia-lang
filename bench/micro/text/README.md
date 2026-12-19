@@ -23,16 +23,16 @@ Measured on a 4-core Intel Xeon at 2.1 GHz cloud container (48 KiB L1d and 2 MiB
 
 | Case | n | Pia | std | absl | ankerl | Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| count | 8,192 | 26.3 | 34.2 | 30.7 | 25.7 | 26.1 |
-| count | 1,048,576 | 120.7 | 120.9 | 76.2 | 54.4 | 83.2 |
-| count | 8,388,608 | 190.8 | 277.9 | 144.4 | 94.3 | 180.7 |
-| recount | 8,192 | 20.2 | 20.8 | 15.9 | 23.3 | 22.4 |
-| recount | 1,048,576 | 106.0 | 96.7 | 50.4 | 46.1 | 63.6 |
-| recount | 8,388,608 | 152.1 | 211.8 | 139.1 | 81.2 | 167.2 |
+| count | 8,192 | 22.8 | 33.9 | 31.7 | 29.5 | 30.1 |
+| count | 1,048,576 | 89.7 | 126.0 | 83.9 | 70.3 | 86.2 |
+| count | 8,388,608 | 168.8 | 338.3 | 183.7 | 115.4 | 201.6 |
+| recount | 8,192 | 18.5 | 21.3 | 24.4 | 21.1 | 20.3 |
+| recount | 1,048,576 | 54.7 | 89.4 | 71.1 | 51.1 | 56.9 |
+| recount | 8,388,608 | 169.4 | 291.6 | 143.3 | 73.5 | 156.6 |
 
-When every word fits in L2, Pia is level with the others. Past L2 it is up to 2.3 times behind ankerl, and [#1460](https://github.com/pia-language/pia-lang/issues/1460) tracks that gap: a hit misses L1 about 8 times in Pia and about 2.5 times in Rust (cachegrind, 1,048,576 sightings), since a buffer of keys is a buffer per field of `string`, so one key is spread over several cache lines.
+Pia is level with Rust and absl at every size, and ahead of `std::unordered_map`, but up to 2.3 times behind ankerl when the words outgrow L2 ([#1460](https://github.com/pia-language/pia-lang/issues/1460)). The shared machine moves these figures by about 10 to 20% from run to run; compare within a row.
 
-Until the cases moved to `Pia.Mem.HashMap.empty`, each map made three fresh heaps and gave their pages back to the system when it was freed, so every map faulted its pages in again: 125 page faults a map at 8,192 sightings, and `count` took 68.1 ns there, against 26.3 now.
+Two fixes brought Pia here. Until the cases moved to `Pia.Mem.HashMap.empty`, each map made three fresh heaps and gave their pages back to the system when it was freed, so every map faulted its pages in again: 125 page faults a map at 8,192 sightings, and `count` took 68.1 ns there. And until the dense map took a key's bucket from every bit of its hash, it scaled FNV-1a's low 32 bits, whose top bits short words barely stir: a search probed about 10 slots and compared about 4 keys, where it now probes 1.5 and compares 1, and `recount` at 1,048,576 sightings took 106 ns.
 
 ## Build times
 

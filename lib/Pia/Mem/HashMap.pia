@@ -1206,21 +1206,25 @@ interface HashMaps = sig
   let from_keys : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (km : moved ka) -> (gm : moved ga) -> (xs : [k]) -> result (flat_hash_set k ka ga r) Pia.Mem.Alloc.oom
 end
 
-(* The bucket of hash h in a table of m buckets: the low 32 bits of h
-   scaled to m by a multiply and a shift, which costs a few cycles where
-   `h % m` is a division of tens (#1032). The tag takes the top bits, so
-   the two stay independent. Tables past 2^32 buckets divide. The scaled
-   value is always below m; the clamp says so without a nonlinear proof.
-   Opaque, so tables' goals see only `result < m`. *)
-let spec bucket (h : u64) (m : usize) : usize @opaque
-= if m <= 4294967296 then (let w : u64 = ((h & 4294967295) * m) >> 32 in if w < m then (let r : usize = w in r) else m - 1)
+(* The bucket of hash h in a table of m buckets: h times 2^64 over the
+   golden ratio, whose top 32 bits draw on every bit of h, scaled to m by
+   a multiply and a shift, which costs a few cycles where `h % m` is a
+   division of tens (#1032). Scaling h's own low 32 bits instead took its
+   bucket from bits 14 to 31 of FNV-1a, which short keys barely stir:
+   words of 3 to 12 letters probed 10 slots a search where these probe
+   1.5 (#1460). The tag takes h's top bits. Tables past 2^32 buckets
+   divide. The scaled value is always below m; the clamp says so without
+   a nonlinear proof. Opaque, so tables' goals see only `result < m`. *)
+let spec bucket (h : u64) (m : usize) : usize @opaque @overflow(wrap)
+= if m <= 4294967296 then (let s : u64 = (h * 11400714819323198485) >> 32 in let w : u64 = (s * m) >> 32 in if w < m then (let r : usize = w in r) else m - 1)
   else (let w : u64 = h % m in let r : usize = w in r)
 
 (* bucket h m, computed. *)
 let slot_of (h : u64) (m : usize) : usize @overflow(wrap)
   with bucket
 = if m <= 4294967296 then
-    (let w : u64 = ((h & 4294967295) * m) >> 32 in
+    (let s : u64 = (h * 11400714819323198485) >> 32 in
+     let w : u64 = (s * m) >> 32 in
      if w < m then (let r : usize = w in r) else m - 1)
   else (let w : u64 = h % m in let r : usize = w in r)
 
