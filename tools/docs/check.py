@@ -92,6 +92,8 @@ VERIFY_EXEMPT = {
     "cost_requirements_bad.pia",
     # Input of cost_total.pia: the program whose failing bound it checks.
     "cost_total_bad.pia",
+    # Input of cost_cap.pia: the program whose too-low ceiling it checks.
+    "cost_cap_bad.pia",
     # An IRGen regression: a call to a function that takes a function
     # carries its `inout` argument out of a loop or branch.
     "hof_threaded.pia",

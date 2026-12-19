@@ -90,6 +90,8 @@ interface BtreeNodeKernels = sig
     ensures forall (j : usize). Pia.Mem.Rows.present g j = old (Pia.Mem.Rows.present g j)
     ensures g.v.[n * 8 + i] = x
     ensures forall (e in 0 .. len g.v). e = n * 8 + i || g.v.[e] = old (g.v.[e])
+    costs calls <= 1
+    costs iterations <= 0
   (** Reads element i of node n's value row; the rows must be there. *)
   let rv : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> t
     requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.some g && Pia.Mem.OptRows.present g (n / 64) && n < 536870912 && i < 8
@@ -103,6 +105,8 @@ interface BtreeNodeKernels = sig
     ensures forall (j : usize). Pia.Mem.OptRows.present g j = old (Pia.Mem.OptRows.present g j)
     ensures g.v.[n * 8 + i] = x
     ensures forall (e in 0 .. len g.v). e = n * 8 + i || g.v.[e] = old (g.v.[e])
+    costs calls <= 2
+    costs iterations <= 0
   (** Copies element j of node m's value row to element i of node n's, in the rows when they are there; the books and every other element stay. *)
   let cv : (t : type) -> (r : region) -> (@keeps g : inout mutable Pia.Mem.OptRows.orows t r) -> (n : usize) -> (i : usize) -> (m : usize) -> (j : usize) -> unit
     requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (n / 64) && Pia.Mem.OptRows.present g (m / 64) && n < 536870912 && i < 8 && m < 536870912 && j < 8
@@ -110,6 +114,8 @@ interface BtreeNodeKernels = sig
     ensures forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h)
     ensures g.v.[n * 8 + i] = old (g.v.[m * 8 + j])
     ensures forall (e in 0 .. len g.v). e = n * 8 + i || g.v.[e] = old (g.v.[e])
+    costs calls <= 3
+    costs iterations <= 0
   (** C++: std::upper_bound over the f - b sorted elements of node n's row from b: the first whose key is greater than x. *)
   let upper_at : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed Pia.Mem.Rows.rows k r) -> (n : usize) -> (b : usize) -> (f : usize) -> (x : k) -> usize
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (n / 64) && n < 536870912 && b <= f && f <= 8
@@ -194,6 +200,8 @@ interface BtreeNodeKernels = sig
     ensures forall (z : k). holds p z ==> Pia.Mem.Btree.has (old p.lf.keys.v) (old p.lf.cnt.v) p.lf.llive.v z || Pia.Mem.Map.equiv x z
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    costs calls <= 14
+    costs iterations <= 16
 end
 
 (* The pools' nineteen views have the lengths the Btree specs ask of a

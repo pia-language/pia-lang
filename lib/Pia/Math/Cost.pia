@@ -13,6 +13,125 @@ interface Scan = sig
   let spec scan : (n : usize) -> (w : usize) -> usize
   let lemma sadd_grows : (a : usize) -> (b : usize) -> unit
     ensures a <= sadd a b
+  (** A saturating term whose input at most doubled (plus one) at most doubles. *)
+  let lemma sadd_dbl1 : (x2 : usize) -> (x : usize) -> (c : usize) -> unit
+    requires x2 <= 2 * x + 1 && 1 <= c
+    ensures sadd x2 c <= sadd (sadd x c) (sadd x c)
+  (** Saturating sums of terms that at most doubled at most double. *)
+  let lemma sadd_dbl : (a2 : usize) -> (b2 : usize) -> (a : usize) -> (b : usize) -> unit
+    requires a2 <= sadd a a && b2 <= sadd b b
+    ensures sadd a2 b2 <= sadd (sadd a b) (sadd a b)
+  (** Saturating sums are monotone. *)
+  let lemma sadd_mono : (a2 : usize) -> (b2 : usize) -> (a : usize) -> (b : usize) -> unit
+    requires a2 <= a && b2 <= b
+    ensures sadd a2 b2 <= sadd a b
+  (** Saturating adds group either way. *)
+  let lemma sadd_assoc : (a : usize) -> (b : usize) -> (c : usize) -> unit
+    ensures sadd (sadd a b) c = sadd a (sadd b c)
+  (** Saturating adds take their last two terms in either order. *)
+  let lemma sadd_swap : (a : usize) -> (b : usize) -> (c : usize) -> unit
+    ensures sadd (sadd a b) c = sadd (sadd a c) b
+  (** A saturating term whose input at most doubled, saturating, at most doubles. *)
+  let lemma sadd_dbl2 : (x2 : usize) -> (x : usize) -> (c : usize) -> unit
+    requires x2 <= sadd x x && 1 <= c
+    ensures sadd x2 c <= sadd (sadd x c) (sadd x c)
+  (** Each of the m elements of xs from a has c at most w. *)
+  let spec capr : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (c : f) -> (w : usize) -> bool
+  (** A search over a run whose elements each have c at most w spends at most scan i w on either counter. *)
+  let lemma runs_cap : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (i : usize) -> (c : f) -> (w : usize) -> unit
+    requires capr xs a m c w
+    ensures runs xs a m i c <= scan i w && steps xs a m i c <= scan i w
+    decreases i
+  (** In xs read as rows of 8, every live row n's slots lo .. deg.[n] have c at most w: the compare ceiling a B+ tree's live separators or keys keep while junk fills dead rows. Opaque: reason with rcap_at, rcap_row and top_rcap. *)
+  let spec rcap : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> bool
+  (** A larger cap holds too. *)
+  let lemma rcap_mono : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (w2 : usize) -> unit
+    requires rcap xs live deg lo c w && w <= w2
+    ensures rcap xs live deg lo c w2
+  (** With no live row past lo, any cap holds. *)
+  let lemma rcap_none : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> unit
+    requires forall (n in 0 .. len live). live.[n] ==> (n < len deg ==> deg.[n] <= lo)
+    ensures rcap xs live deg lo c w
+  (** The larger of a and b. *)
+  let spec maxu : (a : usize) -> (b : usize) -> usize
+  let lemma rcap_at : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (n : usize) -> (i : usize) -> unit
+    requires rcap xs live deg lo c w && n < len live && n < len deg && live.[n] && lo <= i && i < deg.[n] && i < 8 && n * 8 + i < len xs
+    ensures c xs.[n * 8 + i] <= w
+  let lemma rcap_row : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (n : usize) -> (b : usize) -> (e : usize) -> unit
+    requires rcap xs live deg lo c w && n < len live && n < len deg && live.[n] && lo <= b && b <= e && e <= deg.[n] && e <= 8 && n * 8 + 8 <= len xs
+    ensures capr xs (n * 8 + b) (e - b) c w
+  (** rcap from what it says. *)
+  let lemma rcap_by : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> unit
+    requires forall (e in 0 .. len xs). (e / 8 < len live && e / 8 < len deg && live.[e / 8] && lo <= e % 8 && e % 8 < deg.[e / 8]) ==> c xs.[e] <= w
+    ensures rcap xs live deg lo c w
+  (** rcap survives a write that keeps every row live in live2 live in live with no more slots, and the slots of those rows. *)
+  let lemma rcap_kept : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (ys : [t]) -> (live2 : [bool]) -> (deg2 : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> unit
+    requires rcap xs live deg lo c w
+    requires forall (n in 0 .. len live2). live2.[n] ==> n < len live && live.[n] && n < len deg && (n < len deg2 ==> deg2.[n] <= deg.[n])
+    requires forall (e in 0 .. len ys). (e / 8 < len live2 && live2.[e / 8]) ==> e < len xs && ys.[e] = xs.[e]
+    ensures rcap ys live2 deg2 lo c w
+  (** With n the only live row and no slot of it at lo or past, rcap holds for any w. *)
+  let lemma rcap_one : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (n : usize) -> unit
+    requires forall (m in 0 .. len live). live.[m] ==> m = n
+    requires n < len deg ==> deg.[n] <= lo
+    ensures rcap xs live deg lo c w
+  (** rcap_kept, with one row n new in live2 and no slot of it at lo or past. *)
+  let lemma rcap_kept1 : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (ys : [t]) -> (live2 : [bool]) -> (deg2 : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (n : usize) -> unit
+    requires rcap xs live deg lo c w
+    requires forall (m in 0 .. len live2). (live2.[m] && m <> n) ==> m < len live && live.[m] && m < len deg && (m < len deg2 ==> deg2.[m] <= deg.[m])
+    requires n < len deg2 ==> deg2.[n] <= lo
+    requires forall (e in 0 .. len ys). (e / 8 < len live2 && live2.[e / 8] && e / 8 <> n) ==> e < len xs && ys.[e] = xs.[e]
+    ensures rcap ys live2 deg2 lo c w
+  (** Slot e of ys, when live in live2 and deg2 from lo, has c at most w. *)
+  let spec cap_slot : (t : type) -> (f : type where Function f t usize) -> (ys : [t]) -> (live2 : [bool]) -> (deg2 : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (e : usize) -> bool
+  (** One slot of rcap_kept3. *)
+  let lemma kept3_at : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (ys : [t]) -> (live2 : [bool]) -> (deg2 : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (n1 : usize) -> (n2 : usize) -> (n3 : usize) -> (e : usize) -> unit
+    requires rcap xs live deg lo c w
+    requires forall (m in 0 .. len live2). (live2.[m] && m <> n1 && m <> n2 && m <> n3) ==> m < len live && live.[m] && m < len deg && (m < len deg2 ==> deg2.[m] <= deg.[m])
+    requires forall (q in 0 .. len ys). (n1 * 8 <= q && q < n1 * 8 + 8) || (n2 * 8 <= q && q < n2 * 8 + 8) || (n3 * 8 <= q && q < n3 * 8 + 8) || ((q / 8 < len live2 && live2.[q / 8]) ==> q < len xs && ys.[q] = xs.[q])
+    requires forall (i in 0 .. 8). (n1 < len live2 && live2.[n1] && n1 < len deg2 && lo <= i && i < deg2.[n1] && n1 * 8 + i < len ys) ==> c ys.[n1 * 8 + i] <= w
+    requires forall (i in 0 .. 8). (n2 < len live2 && live2.[n2] && n2 < len deg2 && lo <= i && i < deg2.[n2] && n2 * 8 + i < len ys) ==> c ys.[n2 * 8 + i] <= w
+    requires forall (i in 0 .. 8). (n3 < len live2 && live2.[n3] && n3 < len deg2 && lo <= i && i < deg2.[n3] && n3 * 8 + i < len ys) ==> c ys.[n3 * 8 + i] <= w
+    requires e < len ys
+    ensures cap_slot ys live2 deg2 lo c w e
+  (** rcap survives a write that changes only rows n1, n2 and n3 (which may repeat), keeping every other row's live flag (none newly live), its slots and no more of them, when each live slot of n1, n2 and n3 has c at most w. *)
+  let lemma rcap_kept3 : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (ys : [t]) -> (live2 : [bool]) -> (deg2 : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (n1 : usize) -> (n2 : usize) -> (n3 : usize) -> unit
+    requires rcap xs live deg lo c w
+    requires forall (m in 0 .. len live2). (live2.[m] && m <> n1 && m <> n2 && m <> n3) ==> m < len live && live.[m] && m < len deg && (m < len deg2 ==> deg2.[m] <= deg.[m])
+    requires forall (e in 0 .. len ys). (n1 * 8 <= e && e < n1 * 8 + 8) || (n2 * 8 <= e && e < n2 * 8 + 8) || (n3 * 8 <= e && e < n3 * 8 + 8) || ((e / 8 < len live2 && live2.[e / 8]) ==> e < len xs && ys.[e] = xs.[e])
+    requires forall (i in 0 .. 8). (n1 < len live2 && live2.[n1] && n1 < len deg2 && lo <= i && i < deg2.[n1] && n1 * 8 + i < len ys) ==> c ys.[n1 * 8 + i] <= w
+    requires forall (i in 0 .. 8). (n2 < len live2 && live2.[n2] && n2 < len deg2 && lo <= i && i < deg2.[n2] && n2 * 8 + i < len ys) ==> c ys.[n2 * 8 + i] <= w
+    requires forall (i in 0 .. 8). (n3 < len live2 && live2.[n3] && n3 < len deg2 && lo <= i && i < deg2.[n3] && n3 * 8 + i < len ys) ==> c ys.[n3 * 8 + i] <= w
+    ensures rcap ys live2 deg2 lo c w
+  (** Slots b .. e of row n of ys copy slots s .. s + e - b of live row m of xs, which rcap caps: each has c at most w. *)
+  let lemma rcap_run : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (ys : [t]) -> (m : usize) -> (s : usize) -> (n : usize) -> (b : usize) -> (e : usize) -> unit
+    requires rcap xs live deg lo c w && m < len live && m < len deg && live.[m] && lo <= s && b <= e && s + (e - b) <= deg.[m] && s + (e - b) <= 8 && m * 8 + 8 <= len xs && n * 8 + e <= len ys
+    requires forall (i in b .. e). ys.[n * 8 + i] = xs.[m * 8 + s + (i - b)]
+    ensures forall (i in b .. e). c ys.[n * 8 + i] <= w
+  (** rcap survives a write of one slot q with a value whose c is at most w. *)
+  let lemma rcap_set : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (ys : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (q : usize) -> unit
+    requires rcap xs live deg lo c w && len ys = len xs && q < len ys && c ys.[q] <= w
+    requires forall (e in 0 .. len ys). e = q || ys.[e] = xs.[e]
+    ensures rcap ys live deg lo c w
+  (** What n levels of a walk spend when each level above the last costs a plus the footprint f of a pool it may take from, the last costs b, and a take from a pool with r spare grows it when r is gone: the footprint at most doubles and g spare follow. Opaque: reason with gcost_base, gcost_step and gcost_le. *)
+  let spec gcost : (n : usize) -> (f : usize) -> (r : int) -> (g : int) -> (a : usize) -> (b : usize) -> usize
+  let lemma gcost_base : (n : usize) -> (f : usize) -> (r : int) -> (g : int) -> (a : usize) -> (b : usize) -> unit
+    requires n <= 1
+    ensures gcost n f r g a b = b
+  let lemma gcost_step : (n : usize) -> (f : usize) -> (r : int) -> (g : int) -> (a : usize) -> (b : usize) -> unit
+    requires 2 <= n
+    ensures gcost n f r g a b = sadd (sadd a f) (gcost (n - 1) (if 1 <= r then f else sadd f f) (if 1 <= r then r - 1 else g) g a b)
+  (** A walk one level longer spends no less. *)
+  let lemma gcost_more : (n : usize) -> (f : usize) -> (r : int) -> (g : int) -> (a : usize) -> (b : usize) -> unit
+    requires 1 <= n && n < 18446744073709551615
+    ensures gcost n f r g a b <= gcost (n + 1) f r g a b
+  (** A walk from a smaller footprint, with no less spare, or with half the footprint and at most g spare, spends no more. *)
+  let lemma gcost_le : (n : usize) -> (f : usize) -> (r : int) -> (f2 : usize) -> (r2 : int) -> (g : int) -> (a : usize) -> (b : usize) -> (b2 : usize) -> unit
+    requires f <= f2 && b <= b2 && (r2 <= r || (sadd f f <= f2 && r2 <= g))
+    ensures gcost n f r g a b <= gcost n f2 r2 g a b2
+    decreases n
+  let lemma top_rcap : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> unit
+    ensures rcap xs live deg lo c (top xs (len xs) c)
   let lemma scan_zero : (w : usize) -> unit
     ensures scan 0 w = 0
   let lemma scan_step : (n : usize) -> (w : usize) -> unit
@@ -21,6 +140,11 @@ interface Scan = sig
   let lemma scan_mono : (i : usize) -> (n : usize) -> (w : usize) -> unit
     requires i <= n
     ensures scan i w <= scan n w
+  (** Steps that each cost more cost no less. *)
+  let lemma scan_wmono : (n : usize) -> (w : usize) -> (w2 : usize) -> unit
+    requires w <= w2
+    ensures scan n w <= scan n w2
+    decreases n
   let lemma scan_out : (i : usize) -> (n : usize) -> (w : usize) -> unit
     requires i <= n
     ensures scan i w <= scan n w
@@ -95,6 +219,155 @@ let spec scan (n : usize) (w : usize) : usize @opaque
   decreases n
 = if n = 0 then 0 else sadd (scan (n - 1) w) (sadd 1 w)
 
+let lemma sadd_dbl1 (x2 : usize) (x : usize) (c : usize) : unit
+= ()
+
+let lemma sadd_dbl (a2 : usize) (b2 : usize) (a : usize) (b : usize) : unit
+= ()
+
+let lemma sadd_mono (a2 : usize) (b2 : usize) (a : usize) (b : usize) : unit
+= ()
+
+let lemma sadd_assoc (a : usize) (b : usize) (c : usize) : unit
+= ()
+
+let lemma sadd_swap (a : usize) (b : usize) (c : usize) : unit
+= ()
+
+let lemma sadd_dbl2 (x2 : usize) (x : usize) (c : usize) : unit
+= ()
+
+let spec capr (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (c : f) (w : usize) : bool
+= forall (j in 0 .. m). within (len xs) a j ==> c xs.[a + j] <= w
+
+let lemma runs_cap (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (i : usize) (c : f) (w : usize) : unit
+  decreases i
+= if i = 0 then (runs_zero xs a m c; scan_zero w)
+  else (
+    runs_step xs a m (i - 1) c;
+    scan_step (i - 1) w;
+    runs_cap xs a m (i - 1) c w;
+    sum_le (runs xs a m (i - 1) c) (if i - 1 < m && within (len xs) a (i - 1) then sadd 1 (c xs.[a + (i - 1)]) else 0) (scan (i - 1) w) (sadd 1 w);
+    sum_le (steps xs a m (i - 1) c) (sadd 1 (if i - 1 < m && within (len xs) a (i - 1) then c xs.[a + (i - 1)] else 0)) (scan (i - 1) w) (sadd 1 w))
+
+let spec rcap (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) : bool @opaque
+= forall (e in 0 .. len xs). (e / 8 < len live && e / 8 < len deg && live.[e / 8] && lo <= e % 8 && e % 8 < deg.[e / 8]) ==> c xs.[e] <= w
+
+let lemma rcap_mono (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) (w2 : usize) : unit
+  with rcap
+= ()
+
+let lemma rcap_none (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) : unit
+  with rcap
+= ()
+
+let spec maxu (a : usize) (b : usize) : usize
+= if a <= b then b else a
+
+let lemma rcap_at (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) (n : usize) (i : usize) : unit
+  with rcap
+= let e = n * 8 + i in
+  assert (e / 8 = n && e % 8 = i)
+
+let lemma rcap_row (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) (n : usize) (b : usize) (e : usize) : unit
+= for j in 0 .. e - b
+    invariant forall (h in 0 .. j). within (len xs) (n * 8 + b) h ==> c xs.[n * 8 + b + h] <= w
+  do rcap_at xs live deg lo c w n (b + j)
+  done
+
+let lemma rcap_by (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) : unit
+  with rcap
+= ()
+
+let lemma rcap_kept (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (ys : [t]) (live2 : [bool]) (deg2 : [usize]) (lo : usize) (c : f) (w : usize) : unit
+  with rcap
+= ()
+
+let lemma rcap_one (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) (n : usize) : unit
+  with rcap
+= ()
+
+(* Slot e of ys, when live in live2 and deg2 from lo, has c at most w. *)
+let spec cap_slot (t : type) (f : type where Function f t usize) (ys : [t]) (live2 : [bool]) (deg2 : [usize]) (lo : usize) (c : f) (w : usize) (e : usize) : bool
+= e < len ys && (e / 8 < len live2 && e / 8 < len deg2 && live2.[e / 8] && lo <= e % 8 && e % 8 < deg2.[e / 8]) ==> c ys.[e] <= w
+
+(* One slot of rcap_kept3. *)
+let lemma kept3_at (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (ys : [t]) (live2 : [bool]) (deg2 : [usize]) (lo : usize) (c : f) (w : usize) (n1 : usize) (n2 : usize) (n3 : usize) (e : usize) : unit
+= let n = e / 8 in
+  let i = e % 8 in
+  assert (e = n * 8 + i && i < 8);
+  if n < len live2 && n < len deg2 && live2.[n] && lo <= i && i < deg2.[n] then (
+    if n = n1 then (assert (c ys.[n1 * 8 + i] <= w); assert (c ys.[e] <= w))
+    else if n = n2 then (assert (c ys.[n2 * 8 + i] <= w); assert (c ys.[e] <= w))
+    else if n = n3 then (assert (c ys.[n3 * 8 + i] <= w); assert (c ys.[e] <= w))
+    else (assert (e < n1 * 8 || n1 * 8 + 8 <= e); assert (e < n2 * 8 || n2 * 8 + 8 <= e); assert (e < n3 * 8 || n3 * 8 + 8 <= e); assert (ys.[e] = xs.[e] && e < len xs); rcap_at xs live deg lo c w n i; assert (c ys.[e] <= w)))
+  else ()
+
+let lemma rcap_kept3 (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (ys : [t]) (live2 : [bool]) (deg2 : [usize]) (lo : usize) (c : f) (w : usize) (n1 : usize) (n2 : usize) (n3 : usize) : unit
+= for e in 0 .. len ys
+    invariant forall (h in 0 .. e). cap_slot ys live2 deg2 lo c w h
+  do kept3_at xs live deg ys live2 deg2 lo c w n1 n2 n3 e
+  done;
+  assert (forall (h in 0 .. len ys). (h / 8 < len live2 && h / 8 < len deg2 && live2.[h / 8] && lo <= h % 8 && h % 8 < deg2.[h / 8]) ==> c ys.[h] <= w);
+  rcap_by ys live2 deg2 lo c w
+
+let lemma rcap_run (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) (ys : [t]) (m : usize) (s : usize) (n : usize) (b : usize) (e : usize) : unit
+= for i in b .. e
+    invariant forall (h in b .. i). c ys.[n * 8 + h] <= w
+  do (assert (ys.[n * 8 + i] = xs.[m * 8 + s + (i - b)]); rcap_at xs live deg lo c w m (s + (i - b)))
+  done
+
+let lemma rcap_set (t : type) (f : type where Function f t usize) (xs : [t]) (ys : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) (q : usize) : unit
+  with rcap
+= ()
+
+let lemma rcap_kept1 (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (ys : [t]) (live2 : [bool]) (deg2 : [usize]) (lo : usize) (c : f) (w : usize) (n : usize) : unit
+  with rcap
+= ()
+
+let spec gcost (n : usize) (f : usize) (r : int) (g : int) (a : usize) (b : usize) : usize @opaque
+  decreases n
+= if n <= 1 then b else sadd (sadd a f) (gcost (n - 1) (if 1 <= r then f else sadd f f) (if 1 <= r then r - 1 else g) g a b)
+
+let lemma gcost_base (n : usize) (f : usize) (r : int) (g : int) (a : usize) (b : usize) : unit
+  with gcost
+= ()
+
+let lemma gcost_step (n : usize) (f : usize) (r : int) (g : int) (a : usize) (b : usize) : unit
+  with gcost
+= ()
+
+let lemma gcost_more (n : usize) (f : usize) (r : int) (g : int) (a : usize) (b : usize) : unit
+= gcost_step (n + 1) f r g a b;
+  sadd_grows f f;
+  gcost_le n f r (if 1 <= r then f else sadd f f) (if 1 <= r then r - 1 else g) g a b b;
+  sadd_mono 0 (gcost n (if 1 <= r then f else sadd f f) (if 1 <= r then r - 1 else g) g a b) (sadd a f) (gcost n (if 1 <= r then f else sadd f f) (if 1 <= r then r - 1 else g) g a b)
+
+let lemma gcost_le (n : usize) (f : usize) (r : int) (f2 : usize) (r2 : int) (g : int) (a : usize) (b : usize) (b2 : usize) : unit
+  decreases n
+= if n <= 1 then (gcost_base n f r g a b; gcost_base n f2 r2 g a b2)
+  else (
+    gcost_step n f r g a b;
+    gcost_step n f2 r2 g a b2;
+    sadd_grows f f;
+    sadd_mono f f f2 f2;
+    sadd_mono a f a f2;
+    let fl = (if 1 <= r then f else sadd f f) in
+    let rl = (if 1 <= r then r - 1 else g) in
+    let fr = (if 1 <= r2 then f2 else sadd f2 f2) in
+    let rr = (if 1 <= r2 then r2 - 1 else g) in
+    sadd_grows f2 f2;
+    sadd_mono fl fl fr fr;
+    gcost_le (n - 1) fl rl fr rr g a b b2;
+    sadd_mono (sadd a f) (gcost (n - 1) fl rl g a b) (sadd a f2) (gcost (n - 1) fr rr g a b2))
+
+let lemma top_rcap (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) : unit
+  with rcap
+= for e in 0 .. len xs
+    invariant forall (h in 0 .. e). c xs.[h] <= top xs (len xs) c
+  do top_at xs (len xs) c e
+  done
+
 let lemma scan_zero (w : usize) : unit
   with scan
 = ()
@@ -110,6 +383,11 @@ let lemma scan_mono (i : usize) (n : usize) (w : usize) : unit
   decreases n - i
 = if i = n then ()
   else (scan_step (n - 1) w; sadd_grows (scan (n - 1) w) (sadd 1 w); scan_mono i (n - 1) w)
+
+let lemma scan_wmono (n : usize) (w : usize) (w2 : usize) : unit
+  decreases n
+= if n = 0 then (scan_zero w; scan_zero w2)
+  else (scan_step (n - 1) w; scan_step (n - 1) w2; scan_wmono (n - 1) w w2; sum_le (scan (n - 1) w) (sadd 1 w) (scan (n - 1) w2) (sadd 1 w2))
 
 (* What a walk that stops at step i of at most n has spent, in all: the
    steps so far, and one more when it stopped on a step it took. *)

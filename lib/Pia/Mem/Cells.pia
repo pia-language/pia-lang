@@ -309,6 +309,7 @@ interface CellStore = sig
   (** Moves every segment to a directory twice as long (one, from none), and gives the old one back; on OutOfMemory nothing changes. *)
   let widen : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable cells t r) -> (m : inout mutable a) -> result unit Pia.Mem.Alloc.oom
     requires coupled g && owned g m && g.held = len g.dir.slot
+    ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures len g.dir.slot >= old (len g.dir.slot) && (forall (h in 0 .. old (len g.dir.slot)). g.dir.slot.[h].i = old g.dir.slot.[h].i && len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot))
     ensures coupled g && owned g m && g.held = old g.held
     ensures owner m = old (owner m)

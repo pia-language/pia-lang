@@ -1,0 +1,75 @@
+(* A ceiling on each step's cost, said outside a cost clause (ADR 0128,
+   rung A): `find_cap` requires that `same` costs at most w on every
+   element, through Pia.Math.Cost.capr over a lambda that reads `cost of
+   same`. A requires is about no one counter, so it holds on each: piac
+   makes it once for calls and once for iterations, at the caller as in
+   the callee, and `find_cap` is proved once, for every type, its bounds
+   linear in w. At u8, where `same` costs nothing, `find8` meets the
+   requires at w = 0; Inputs/cost_cap_bad.pia's `find8_bad` claims a
+   ceiling an element can pass and fails.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: not piac --verify --no-lint --iface-path=%t %S/Inputs/cost_cap_bad.pia | FileCheck --check-prefix=BAD %s
+// RUN: piac --emit=obj --no-lint --iface-path=%t -o %t/cap.o %s
+*)
+import Pia.Math.Cost.Scan
+
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let same (a : u8) (b : u8) : bool = a = b
+
+let find_cap (t : type where Same t) (xs : [t]) (x : t) (spec w : usize) : usize
+  requires Pia.Math.Cost.capr xs 0 (len xs) (let [x] (e : t) : usize => cost of same e x) w
+  costs calls <= Pia.Math.Cost.scan (len xs) w
+  costs iterations <= Pia.Math.Cost.scan (len xs) w
+= let i : mutable usize = 0 in
+  let found : mutable usize = len xs in
+  while i < len xs
+    invariant i <= len xs
+    invariant spent calls <= Pia.Math.Cost.runs xs 0 (len xs) i (let [x] (e : t) : usize => cost of same e x)
+    invariant spent iterations <= Pia.Math.Cost.steps xs 0 (len xs) i (let [x] (e : t) : usize => cost of same e x)
+    decreases len xs - i
+  do
+    Pia.Math.Cost.runs_step xs 0 (len xs) i (let [x] (e : t) : usize => cost of same e x);
+    (if same xs.[i] x then found <- i else ());
+    i <- i + 1
+  done;
+  Pia.Math.Cost.runs_cap xs 0 (len xs) (len xs) (let [x] (e : t) : usize => cost of same e x) w;
+  found
+
+let find8 (xs : [u8]) (x : u8) : usize
+  costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan (len xs) 0)
+= find_cap xs x 0
+
+
+(* A spec whose body reads `cost of` outside a cost clause, as `ceil`
+   does through its lambda, means the larger of what it reads on calls
+   and on iterations, so one `ceil xs x` bounds both counters and
+   `find_top` is proved once, for every type. *)
+let spec ceil (t : type where Same t) (xs : [t]) (x : t) : usize = Pia.Math.Cost.top xs (len xs) (let [x] (e : t) : usize => cost of same e x)
+
+let find_top (t : type where Same t) (xs : [t]) (x : t) : usize
+  requires Pia.Math.Cost.capr xs 0 (len xs) (let [x] (e : t) : usize => cost of same e x) (ceil xs x)
+  costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan (len xs) (ceil xs x))
+  costs iterations <= Pia.Math.Cost.scan (len xs) (ceil xs x)
+= find_cap xs x (ceil xs x)
+
+(* find_cap proves once, for every type, its requires made on both
+   counters; find8 meets both copies.
+// CHECK: cost_cap.pia:40:3: proved: the precondition of 'Pia.Math.Cost.runs_cap<t, [[ONE:.*]]>' holds [generic]
+// CHECK-NOT: [[ONE]]
+// CHECK: cost_cap.pia:40:3: proved: the precondition of 'Pia.Math.Cost.runs_cap<t, {{.*}}>' holds [generic]
+// CHECK: cost_cap.pia:26:3: proved: the cost on calls is within its bound [generic]
+// CHECK: cost_cap.pia:27:3: proved: the cost on iterations is within its bound [generic]
+// CHECK: cost_cap.pia:58:3: proved: the precondition of 'find_cap<t>' holds [generic]
+// CHECK: cost_cap.pia:56:3: proved: the cost on calls is within its bound [generic]
+// CHECK: cost_cap.pia:57:3: proved: the cost on iterations is within its bound [generic]
+// CHECK: cost_cap.pia:45:3: proved: the precondition of 'find_cap<u8>' holds
+// CHECK: 'find_cap<u8>' is an instance of the generic proof of 'find_cap' [generic]
+// CHECK: 0 failed
+// BAD: cost_cap_bad.pia:33:3: failed: the precondition of 'find_cap<u16>' holds
+// BAD: 1 failed
+*)
