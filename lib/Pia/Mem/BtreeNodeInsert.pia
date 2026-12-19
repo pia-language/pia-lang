@@ -235,6 +235,15 @@ interface BtreeNodeInserts = sig
     requires Pia.Mem.BtreeSplit.low4 ka kb l && Pia.Mem.BtreeSplit.high4 ka kb l m && Pia.Mem.BtreeSplit.kframe ka ca kb cb l m
     requires q < 4294967296
     ensures (q / 8 < 536870912 && lb.[q / 8] && q % 8 < cb.[q / 8]) ==> cf kb.[q] <= w
+  (** Slot h of rows xs, eight to a row, live rows' slots lo .. deg, costs at most w under cf; opaque, opened by capped_is, capped_each and capped_all. *)
+  let spec capped : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (cf : f) -> (w : usize) -> (h : usize) -> bool
+  let lemma capped_is : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (cf : f) -> (w : usize) -> (h : usize) -> unit
+    ensures capped xs live deg lo cf w h = ((h < len xs && h / 8 < len live && h / 8 < len deg && live.[h / 8] && lo <= h % 8 && h % 8 < deg.[h / 8]) ==> cf xs.[h] <= w)
+  let lemma capped_all : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (cf : f) -> (w : usize) -> unit
+    requires forall (h in 0 .. len xs). capped xs live deg lo cf w h
+    ensures Pia.Math.Cost.rcap xs live deg lo cf w
+  let lemma capped_each : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (cf : f) -> (w : usize) -> unit
+    ensures forall (h in 0 .. len xs). capped xs live deg lo cf w h = ((h < len xs && h / 8 < len live && h / 8 < len deg && live.[h / 8] && lo <= h % 8 && h % 8 < deg.[h / 8]) ==> cf xs.[h] <= w)
   (** A leaf split of l into l and m keeps the keys' compare ceiling. *)
   let lemma rcap_lsplit_keys : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (ka : [k]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lb : [bool]) -> (l : usize) -> (m : usize) -> (cf : f) -> (w : usize) -> unit
     requires len ka = 4294967296 && len kb = 4294967296 && len ca = 536870912 && len cb = 536870912 && len la = 536870912 && len lb = 536870912
@@ -1074,19 +1083,15 @@ let spec capped (t : type) (f : type where Function f t usize) (xs : [t]) (live 
 = (h < len xs && h / 8 < len live && h / 8 < len deg && live.[h / 8] && lo <= h % 8 && h % 8 < deg.[h / 8]) ==> cf xs.[h] <= w
 
 let lemma capped_is (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (cf : f) (w : usize) (h : usize) : unit
-  ensures capped xs live deg lo cf w h = ((h < len xs && h / 8 < len live && h / 8 < len deg && live.[h / 8] && lo <= h % 8 && h % 8 < deg.[h / 8]) ==> cf xs.[h] <= w)
   with capped
 = ()
 
 (* Every slot capped: rcap. *)
 let lemma capped_all (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (cf : f) (w : usize) : unit
-  requires forall (h in 0 .. len xs). capped xs live deg lo cf w h
-  ensures Pia.Math.Cost.rcap xs live deg lo cf w
 = capped_each xs live deg lo cf w;
   Pia.Math.Cost.rcap_by xs live deg lo cf w
 
 let lemma capped_each (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (cf : f) (w : usize) : unit
-  ensures forall (h in 0 .. len xs). capped xs live deg lo cf w h = ((h < len xs && h / 8 < len live && h / 8 < len deg && live.[h / 8] && lo <= h % 8 && h % 8 < deg.[h / 8]) ==> cf xs.[h] <= w)
   with capped
 = ()
 

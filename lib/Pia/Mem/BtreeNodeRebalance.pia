@@ -433,6 +433,15 @@ interface BtreeNodeRebalances = sig
     ensures Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     costs calls <= 343
     costs iterations <= 32
+  (** Slot a + h of xs, from h = lo, costs at most w under cf; opaque, opened by cw_is, cw_each and cw_all. *)
+  let spec cw : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (lo : usize) -> (cf : f) -> (w : usize) -> (h : usize) -> bool
+  let lemma cw_is : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (lo : usize) -> (cf : f) -> (w : usize) -> (h : usize) -> unit
+    ensures cw xs a lo cf w h = ((lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w)
+  let lemma cw_each : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (lo : usize) -> (cf : f) -> (w : usize) -> (n : usize) -> unit
+    requires forall (h in 0 .. n). cw xs a lo cf w h
+    ensures forall (h in 0 .. n). (lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w
+  let lemma cw_all : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (lo : usize) -> (cf : f) -> (w : usize) -> (n : usize) -> unit
+    ensures forall (h in 0 .. n). cw xs a lo cf w h = ((lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w)
   (** Slot 0 of row n and the cm after it have cf at most w: so do slots 0 .. cm. *)
   let lemma up1 : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (xs : [k]) -> (n : usize) -> (cm : usize) -> (cf : f) -> (w : usize) -> unit
     requires len xs = 4294967296 && n < 536870912 && cm < 8
@@ -588,17 +597,13 @@ let spec cw (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize
 = (lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w
 
 let lemma cw_is (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (lo : usize) (cf : f) (w : usize) (h : usize) : unit
-  ensures cw xs a lo cf w h = ((lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w)
   with cw
 = ()
 
 let lemma cw_each (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (lo : usize) (cf : f) (w : usize) (n : usize) : unit
-  requires forall (h in 0 .. n). cw xs a lo cf w h
-  ensures forall (h in 0 .. n). (lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w
 = cw_all xs a lo cf w n
 
 let lemma cw_all (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (lo : usize) (cf : f) (w : usize) (n : usize) : unit
-  ensures forall (h in 0 .. n). cw xs a lo cf w h = ((lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w)
   with cw
 = ()
 
