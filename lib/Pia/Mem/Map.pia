@@ -233,6 +233,17 @@ interface Maps = sig
   let lemma keys_snoc : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ks : [k]) -> (n : usize) -> (s : Pia.Theory.Sorted.Sorted.map k v) -> (y : v) -> unit
     requires n < len ks
     ensures keys_agree ks n s ==> keys_agree ks (n + 1) (Pia.Theory.Sorted.Sorted.put s ks.[n] y)
+  (** What vals_agree says, at entry i: s has its key, with its value. *)
+  let lemma vals_ix : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ks : [k]) -> (vs : [v]) -> (n : usize) -> (s : Pia.Theory.Sorted.Sorted.map k v) -> (i : usize) -> unit
+    requires i < n && n <= len ks && n <= len vs
+    ensures vals_agree ks vs n s ==> Pia.Theory.Sorted.Sorted.has s ks.[i] && Pia.Theory.Sorted.Sorted.get s ks.[i] = vs.[i]
+  (** Entry i joins the entries before it. *)
+  let lemma vals_ext : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ks : [k]) -> (vs : [v]) -> (i : usize) -> (s : Pia.Theory.Sorted.Sorted.map k v) -> unit
+    requires i < len ks && i < len vs
+    ensures vals_agree ks vs i s && Pia.Theory.Sorted.Sorted.has s ks.[i] && Pia.Theory.Sorted.Sorted.get s ks.[i] = vs.[i] ==> vals_agree ks vs (i + 1) s
+  (** No entries agree with any map. *)
+  let lemma vals_zero : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ks : [k]) -> (vs : [v]) -> (s : Pia.Theory.Sorted.Sorted.map k v) -> unit
+    ensures vals_agree ks vs 0 s
   (** (x, y) put in at q and the entries from q moved up one: what put leaves. *)
   let lemma vals_up : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (a : [k]) -> (av : [v]) -> (b : [k]) -> (bv : [v]) -> (n : usize) -> (q : usize) -> (s : Pia.Theory.Sorted.Sorted.map k v) -> (x : k) -> (y : v) -> unit
     requires q <= n && n <= len a && n <= len av && n < len b && n < len bv
@@ -291,6 +302,10 @@ interface Maps = sig
   let spec abs_of : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ks : [k]) -> (vs : [v]) -> (n : usize) -> Pia.Theory.Sorted.Sorted.map k v
     requires n <= len ks && n <= len vs
     decreases n
+  (** A prefix of a sorted run is sorted. *)
+  let lemma sorted_prefix : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (n : usize) -> (h : usize) -> unit
+    requires h <= n && n <= len ks
+    ensures sorted ks n ==> sorted ks h
   (** Sorted entries agree with the map of them. *)
   let lemma abs_of_agree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ks : [k]) -> (vs : [v]) -> (n : usize) -> unit
     requires n <= len ks && n <= len vs && n <= 16777215 && sorted ks n
@@ -973,25 +988,45 @@ let lemma keys_snoc (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k]) 
   with keys_agree, has
 = ()
 
-(* (x, y) put in at q and the entries from q moved up one: what put leaves. *)
-let lemma vals_up (k : type where Pia.Core.Order.Ord k) (v : type) (a : [k]) (av : [v]) (b : [k]) (bv : [v]) (n : usize) (q : usize) (s : Pia.Theory.Sorted.Sorted.map k v) (x : k) (y : v) : unit
+(* What vals_agree says, at entry i: s has its key, with its value. *)
+let lemma vals_ix (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k]) (vs : [v]) (n : usize) (s : Pia.Theory.Sorted.Sorted.map k v) (i : usize) : unit
   with vals_agree
-= for i in 0 .. n + 1
-    invariant forall (h in 0 .. i). vals_agree a av n s ==> Pia.Theory.Sorted.Sorted.has (Pia.Theory.Sorted.Sorted.put s x y) b.[h] && Pia.Theory.Sorted.Sorted.get (Pia.Theory.Sorted.Sorted.put s x y) b.[h] = bv.[h]
+= ()
+
+(* Entry i joins the entries before it. *)
+let lemma vals_ext (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k]) (vs : [v]) (i : usize) (s : Pia.Theory.Sorted.Sorted.map k v) : unit
+  with vals_agree
+= ()
+
+(* No entries agree with any map. *)
+let lemma vals_zero (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k]) (vs : [v]) (s : Pia.Theory.Sorted.Sorted.map k v) : unit
+  with vals_agree
+= ()
+
+(* (x, y) put in at q and the entries from q moved up one: what put leaves.
+   Entry by entry, each from one entry of a, so no goal holds vals_agree's
+   forall open beside the theory's axioms. *)
+let lemma vals_up (k : type where Pia.Core.Order.Ord k) (v : type) (a : [k]) (av : [v]) (b : [k]) (bv : [v]) (n : usize) (q : usize) (s : Pia.Theory.Sorted.Sorted.map k v) (x : k) (y : v) : unit
+= vals_zero b bv (Pia.Theory.Sorted.Sorted.put s x y);
+  for i in 0 .. n + 1
+    invariant vals_agree a av n s ==> vals_agree b bv i (Pia.Theory.Sorted.Sorted.put s x y)
   do
-    (if i < q then assert (b.[i] = a.[i] && bv.[i] = av.[i])
+    (if i < q then (vals_ix a av n s i; assert (b.[i] = a.[i] && bv.[i] = av.[i]))
      else if i = q then ()
-     else (let h = i - 1 in assert (b.[i] = a.[h] && bv.[i] = av.[h] && equiv a.[h] x = false)))
+     else (let h = i - 1 in vals_ix a av n s h; assert (b.[i] = a.[h] && bv.[i] = av.[h] && equiv a.[h] x = false)));
+    vals_ext b bv i (Pia.Theory.Sorted.Sorted.put s x y)
   done
 
-(* The entry at p taken out and the rest moved down one: what erase leaves. *)
+(* The entry at p taken out and the rest moved down one: what erase leaves.
+   Entry by entry, as vals_up. *)
 let lemma vals_down (k : type where Pia.Core.Order.Ord k) (v : type) (a : [k]) (av : [v]) (b : [k]) (bv : [v]) (n : usize) (p : usize) (s : Pia.Theory.Sorted.Sorted.map k v) (x : k) : unit
-  with vals_agree
-= for i in 0 .. n - 1
-    invariant forall (h in 0 .. i). vals_agree a av n s ==> Pia.Theory.Sorted.Sorted.has (Pia.Theory.Sorted.Sorted.del s x) b.[h] && Pia.Theory.Sorted.Sorted.get (Pia.Theory.Sorted.Sorted.del s x) b.[h] = bv.[h]
+= vals_zero b bv (Pia.Theory.Sorted.Sorted.del s x);
+  for i in 0 .. n - 1
+    invariant vals_agree a av n s ==> vals_agree b bv i (Pia.Theory.Sorted.Sorted.del s x)
   do
-    (if i < p then assert (b.[i] = a.[i] && bv.[i] = av.[i] && equiv b.[i] x = false)
-     else (let h = i + 1 in assert (b.[i] = a.[h] && bv.[i] = av.[h] && equiv b.[i] x = false)))
+    (if i < p then (vals_ix a av n s i; assert (b.[i] = a.[i] && bv.[i] = av.[i] && equiv b.[i] x = false))
+     else (let h = i + 1 in vals_ix a av n s h; assert (b.[i] = a.[h] && bv.[i] = av.[h] && equiv b.[i] x = false)));
+    vals_ext b bv i (Pia.Theory.Sorted.Sorted.del s x)
   done
 
 (* No entry's key is equivalent to x, so deleting x from s keeps them all. *)
@@ -1004,10 +1039,16 @@ let lemma vals_same (k : type where Pia.Core.Order.Ord k) (v : type) (a : [k]) (
   with vals_agree
 = ()
 
-(* One more entry, (ks.[n], vs.[n]), whose key is none of the others'. *)
+(* One more entry, (ks.[n], vs.[n]), whose key is none of the others'.
+   Entry by entry, as vals_up. *)
 let lemma vals_snoc (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k]) (vs : [v]) (n : usize) (s : Pia.Theory.Sorted.Sorted.map k v) : unit
-  with vals_agree
-= ()
+= vals_zero ks vs (Pia.Theory.Sorted.Sorted.put s ks.[n] vs.[n]);
+  for i in 0 .. n + 1
+    invariant vals_agree ks vs n s ==> vals_agree ks vs i (Pia.Theory.Sorted.Sorted.put s ks.[n] vs.[n])
+  do
+    (if i < n then (vals_ix ks vs n s i; assert (equiv ks.[i] ks.[n] = false)) else ());
+    vals_ext ks vs i (Pia.Theory.Sorted.Sorted.put s ks.[n] vs.[n])
+  done
 
 (* n + 1 and n - 1 as ints: kept out of the theory's goals (#1472). *)
 let lemma int_succ (n : usize) : unit
@@ -1036,12 +1077,17 @@ let spec abs_of (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k]) (vs 
   decreases n
 = if n = 0 then Pia.Theory.Sorted.Sorted.empty<k = k, v = v> else Pia.Theory.Sorted.Sorted.put (abs_of ks vs (n - 1)) ks.[n - 1] vs.[n - 1]
 
+(* A prefix of a sorted run is sorted. *)
+let lemma sorted_prefix (k : type where Pia.Core.Order.Ord k) (ks : [k]) (n : usize) (h : usize) : unit
+= ()
+
 (* Sorted entries agree with the map of them. *)
 let lemma abs_of_agree (k : type where Pia.Core.Order.Ord k) (v : type) (ks : [k]) (vs : [v]) (n : usize) : unit
   decreases n
 = if n = 0 then agree_empty<k, v> ks vs
   else
     (let h = n - 1 in
+     sorted_prefix ks n h;
      abs_of_agree ks vs h;
      nb_def ks;
      (if h = 0 then () else (let g = h - 1 in assert (nb ks g)));
@@ -1068,6 +1114,7 @@ let lemma keys_of_agree (k : type where Pia.Core.Order.Ord k) (ks : [k]) (n : us
 = if n = 0 then keys_empty<k, bool> ks
   else
     (let h = n - 1 in
+     sorted_prefix ks n h;
      keys_of_agree ks h;
      nb_def ks;
      (if h = 0 then () else (let g = h - 1 in assert (nb ks g)));

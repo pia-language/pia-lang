@@ -182,6 +182,7 @@ interface Strings = sig
   (** Clone: the bytes a clone of x holds in a block of its own, `capacity_for (size x)` when they do not fit inline, else 0. *)
   let needs : (r : region) -> (x : string r) -> usize
     ensures result = (if size x > 30 then Pia.Mem.Capacity.capacity_for (size x) else 0)
+    ensures (result = 0) = (size x <= 30)
   (** Clone: a string of x's bytes, inline when they fit, else in l, a block of `needs x` bytes the caller took from its allocator. A map's copy clones its keys with it. *)
   let clone : (r : region) -> (x : string r) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> string r
     requires (match l with | None -> needs x = 0 | Some blk -> needs x > 0 && len blk.slot = needs x)
@@ -347,6 +348,30 @@ let seek (v : [u8]) (c : u8) : usize
 let empty_in (r : region) (l : moved Pia.Mem.Pool.lease u8 r) : string r
 = Held { bytes = l; n = 0 }
 
+(* clone's arms, each as its own function, so clone reads one fact
+   about the bytes rather than unfold `at` through a fill (#1570). copy
+   keeps its arms inline: it is exported with its definition, which may
+   only call what the interface lists. The inline arm: w in a fresh
+   30-byte array. *)
+let inline_with (r : region) (w : [u8]) : string r
+  requires len w <= 30
+  ensures size result = len w && (forall (i in 0 .. len w). at result i = w.[i])
+  ensures holding result = false
+= let b : mutable [u8; 30] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0] in
+  fill b w;
+  let n : int{0..30} = len w in
+  Inline { bytes = b; len = n }
+
+(* The held arm: w in l, a block with room for it. *)
+let held_with (r : region) (l : moved Pia.Mem.Pool.lease u8 r) (w : [u8]) : string r
+  requires len w <= len l.slot && len w <= 1099511627776
+  ensures size result = len w && (forall (i in 0 .. len w). at result i = w.[i])
+  ensures holding result && holder result = l.owner && held_at result = l.i
+= let b : mutable Pia.Mem.Pool.lease u8 r = l in
+  fill b.slot w;
+  let n : int{0..1099511627776} = len w in
+  Held { bytes = b; n = n }
+
 let copy (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout mutable a) (w : [u8]) : result (string r) Pia.Mem.Alloc.oom
 = if len w <= 30 then (
     let b : mutable [u8; 30] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0] in
@@ -412,7 +437,16 @@ let same (r : region) (a : string r) (b : string r) : bool
       invariant spent calls <= 2
       decreases len y - i
     do i <- i + 1 done;
-    if i = len y then (prefix_agrees a b (len y); true) else false)
+    if i = len y then (prefix_agrees a b (len y); true)
+    else (
+      differs a b i;
+      false))
+
+(* Strings that differ at one byte are not alike. *)
+let lemma differs (r : region) (a : string r) (b : string r) (i : usize) : unit
+  requires i < size a && at a i <> at b i
+  ensures alike a b = false
+= ()
 
 let lemma reflexive (r : region) (a : string r) : unit = ()
 let lemma symmetric (r : region) (a : string r) (b : string r) : unit = ()
@@ -490,6 +524,12 @@ let lemma prefix_names (r : region) (s : string r) (w : [u8]) (n : usize) : unit
 let lemma hashed (r : region) (x : string r) (w : [u8]) : unit
 = prefix_names x w (len w)
 
+(* A string that differs from w at one byte does not name w. *)
+let lemma misses (r : region) (s : string r) (w : [u8]) (i : usize) : unit
+  requires i < len w && at s i <> w.[i]
+  ensures names s w = false
+= ()
+
 let lemma matched (r : region) (x : string r) (z : string r) (w : [u8]) : unit = ()
 
 let matches (r : region) (x : string r) (w : [u8]) : bool
@@ -504,7 +544,10 @@ let matches (r : region) (x : string r) (w : [u8]) : bool
       invariant spent calls <= 1
       decreases len w - i
     do i <- i + 1 done;
-    if i = len w then (prefix_names x w (len w); true) else false)
+    if i = len w then (prefix_names x w (len w); true)
+    else (
+      misses x w i;
+      false))
 
 let make (r : region) (a : type where Pia.Mem.Pool.Freeing a u8 r) (m : inout mutable a) (w : [u8]) : result (string r) Pia.Mem.Alloc.oom
 = if len w > 1099511627776 then Err OutOfMemory else copy m w
@@ -516,13 +559,5 @@ let needs (r : region) (x : string r) : usize
 let clone (r : region) (x : string r) (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) : string r
 = let w = view x in
   match l with
-  | None -> (
-    let b : mutable [u8; 30] = [0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0] in
-    fill b w;
-    let n : int{0..30} = len w in
-    Inline { bytes = b; len = n })
-  | Some l0 -> (
-    let b : mutable Pia.Mem.Pool.lease u8 r = l0 in
-    fill b.slot w;
-    let n : int{0..1099511627776} = len w in
-    Held { bytes = b; n = n })
+  | None -> inline_with w
+  | Some l0 -> held_with l0 w
