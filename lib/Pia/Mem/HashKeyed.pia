@@ -52,6 +52,8 @@ interface ByKey = sig
   let fill_made : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [v]) -> (tags : borrowed inout mutable [u8]) -> (m : usize) -> (p : usize) -> (x : moved k) -> (y : v) -> (g : borrowed ga) -> (spec g0 : ga) -> (gi : u32) -> unit
   (** Makes a key from w in the map's byte allocator and places it with value y at the empty slot q where w's search ended. *)
   let place_made : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r && Pia.Mem.Keyed.Make ga k b r) -> (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> (y : v) -> (q : usize) -> result unit Pia.Mem.Alloc.oom
+  (** Room for one more entry under three quarters' load: the map grown once, to twice its buckets, when it is at that load. *)
+  let grow_once : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> result unit Pia.Mem.Alloc.oom
   (** The empty slot where w's key goes, the map grown once, to twice its buckets, at three quarters' load. *)
   let room_by : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (b : type where Pia.Mem.Keyed.Keyed k b) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable Pia.Mem.HashMap.flat_hash_map k v ka va ga r) -> (w : b) -> result usize Pia.Mem.Alloc.oom
   (** Adds a key made from the borrowed w, with value y, unless the map has a key matching w, and gives its slot and whether it added one: `let e, inserted = insert_by m w y ?`. The key is copied into the map's byte allocator only on a miss. *)
@@ -262,6 +264,19 @@ let place_made (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k
      m.len <- m.len + 1;
      Ok ())
 
+(* Room for one more entry under three quarters' load: the map grown
+   once, to twice its buckets, when it is at that load. A function, so
+   its caller's goals read the buffers after the call, not ones an `if`
+   chose between the grown table and the old one (#1352, #1575). *)
+let grow_once (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable flat_hash_map k v ka va ga r) : result unit Pia.Mem.Alloc.oom
+  requires valid m
+  ensures valid m && m.len = old m.len
+  ensures forall (z : k). stored m.keys.slot m.tags.slot z = stored (old m.keys.slot) (old m.tags.slot) z
+  ensures (match result with | Ok -> (m.len + 1) * 4 <= m.buckets * 3 | Err _ -> true)
+= if (m.len + 1) * 4 <= m.buckets * 3 then Ok ()
+  else if m.buckets > 549755813888 then Err OutOfMemory
+  else rebuild m (2 * m.buckets)
+
 (* room, by w, when the map is at three quarters' load: it grows to twice
    its buckets, once, and gives the empty slot where w's key goes. *)
 let room_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (b : type where Pia.Mem.Keyed.Keyed k b) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable flat_hash_map k v ka va ga r) (w : b) : result usize Pia.Mem.Alloc.oom
@@ -274,11 +289,7 @@ let room_by (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
                      && (forall (j in 0 .. len m.keys.slot). m.tags.slot.[j] = 0 || matches m.keys.slot.[j] w = false)
                      && (m.len + 1) * 4 <= m.buckets * 3
            | Err _ -> true)
-= let grown : result unit Pia.Mem.Alloc.oom =
-    if (m.len + 1) * 4 <= m.buckets * 3 then Ok ()
-    else if m.buckets > 549755813888 then Err OutOfMemory
-    else rebuild m (2 * m.buckets) in
-  match grown with
+= match grow_once m with
   | Err e -> Err e
   | Ok ->
     let q = probe_by m.keys.slot m.tags.slot m.buckets w in
