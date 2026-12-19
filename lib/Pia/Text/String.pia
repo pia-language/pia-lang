@@ -81,6 +81,11 @@ interface Strings = sig
     requires len w <= len dst
     ensures len dst = old (len dst)
     ensures forall (i in 0 .. len w). dst.[i] = w.[i]
+  (** The first place in v whose byte is c, or len v: memchr, a vector at a time. *)
+  let seek : (v : [u8]) -> (c : u8) -> usize
+    ensures result <= len v
+    ensures forall (x in 0 .. result). v.[x] <> c
+    ensures result < len v ==> v.[result] = c
   (** One step of FNV-1a, opaque to importers. *)
   let spec mixed : (h : u64) -> (c : u8) -> u64
   (** A string of the bytes of w: inline when they fit, else in a buffer of `capacity_for (len w)` bytes from m. *)
@@ -304,6 +309,41 @@ let fill (dst : inout mutable [u8]) (w : [u8]) : unit
   do
     dst.[i] <- w.[i]
   done
+
+(* Whether some byte of v.[j .. j + w] is c, for w = 128 or 32. The flags
+   are or-ed, not tested one by one, so the loop has no early exit and
+   LLVM compares the bytes a vector at a time (vpcmpeqb on x86-64, cmeq on
+   arm64). A constant w lets it unroll the loop whole. *)
+let spotted (v : [u8]) (c : u8) (j : usize) (w : usize) : bool
+  requires (w = 128 || w = 32) && j <= len v && len v - j >= w
+  ensures result = false ==> (forall (x in j .. j + w). v.[x] <> c)
+= let h : mutable u8 = 0 in
+  for i in 0 .. w
+    invariant h <= 1
+    invariant h = 0 ==> (forall (x in j .. j + i). v.[x] <> c)
+  do h <- (h | (if v.[j + i] = c then 1 else 0)) done;
+  h <> 0
+
+(* 128 bytes a step while they last, then 32, then one: the 128-byte step
+   keeps four vector compares in flight, as memchr does. *)
+let seek (v : [u8]) (c : u8) : usize
+= let j : mutable usize = 0 in
+  while len v - j >= 128 && spotted v c j 128 = false
+    invariant j <= len v
+    invariant forall (x in 0 .. j). v.[x] <> c
+    decreases len v - j
+  do j <- j + 128 done;
+  while len v - j >= 32 && spotted v c j 32 = false
+    invariant j <= len v
+    invariant forall (x in 0 .. j). v.[x] <> c
+    decreases len v - j
+  do j <- j + 32 done;
+  while j < len v && v.[j] <> c
+    invariant j <= len v
+    invariant forall (x in 0 .. j). v.[x] <> c
+    decreases len v - j
+  do j <- j + 1 done;
+  j
 
 let empty_in (r : region) (l : moved Pia.Mem.Pool.lease u8 r) : string r
 = Held { bytes = l; n = 0 }
