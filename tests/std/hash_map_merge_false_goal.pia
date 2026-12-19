@@ -5,7 +5,8 @@
    of them became opaque (src/verify/Opaque.cpp), and Z3 split their pairs
    for extensionality past 5 GB in 20 s instead of giving a model. Now an
    `ite` between two opaque arrays is one too, and the counterexample
-   comes in a few seconds.
+   comes in a few seconds (about 3 s on Linux). The goal gets CI's 60 s,
+   not 5 s: a loaded macOS runner timed out at 5 s (#1584).
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Option.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Hash.pia
@@ -22,7 +23,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Math/Cost.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/HashMap.pia
-// RUN: not piac --verify --no-lint --solver-timeout=5000 --verify-only=count --iface-path=%t %s | FileCheck %s
+// RUN: not piac --verify --no-lint --solver-timeout=60000 --verify-only=count --iface-path=%t %s | FileCheck %s
 *)
 import Pia.Core.Order.Ops
 import Pia.Core.Option.Optional
