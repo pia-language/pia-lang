@@ -172,6 +172,8 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreeSplit.prefix (old seps.v) (old kids.v) seps.v kids.v p j && Pia.Mem.BtreeSplit.shifted (old seps.v) (old kids.v) seps.v kids.v p j (old (deg.v.[p]))
     ensures Pia.Mem.BtreeSplit.others (old seps.v) (old kids.v) (old deg.v) seps.v kids.v deg.v p
     ensures forall (n in 0 .. len deg.v). n = p || deg.v.[n] = old (deg.v.[n])
+    costs calls <= 13
+    costs iterations <= 16
   (** Row m's first four elements take row l's last four; only row m changes. *)
   let half4 : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (l : usize) -> (m : usize) -> unit
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (l / 64) && Pia.Mem.Rows.present g (m / 64)
@@ -179,6 +181,8 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h))
     ensures forall (t in 0 .. 4). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
     ensures forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + 8) || g.v.[e] = old (g.v.[e])
+    costs calls <= 16
+    costs iterations <= 4
   (** Row m's first four elements take row l's last four; only row m changes. *)
   let half4_v : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.OptRows.orows t r) -> (l : usize) -> (m : usize) -> unit
     requires Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.present g (l / 64) && Pia.Mem.OptRows.present g (m / 64)
@@ -186,6 +190,8 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g && (forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h))
     ensures forall (t in 0 .. 4). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
     ensures forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + 8) || g.v.[e] = old (g.v.[e])
+    costs calls <= 16
+    costs iterations <= 4
   (** Leaf l keeps its first four keys and values, leaf m takes the last four, and each has four. *)
   let leaf_keys : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (keys : inout mutable Pia.Mem.Rows.rows k r) -> (vals : inout mutable Pia.Mem.OptRows.orows v r) -> (cnt : inout mutable Pia.Mem.Cells.cells usize r) -> (l : usize) -> (m : usize) -> (spec la : [bool]) -> (spec lb : [bool]) -> unit
     requires len keys.v = 4294967296 && len vals.v = 4294967296 && len la = 536870912 && len lb = 536870912 && cnt.v.[l] = 8
@@ -200,6 +206,8 @@ interface BtreeNodeInserts = sig
     ensures len cnt.v = 536870912 && cnt.v.[l] = 4 && cnt.v.[m] = 4
     ensures Pia.Mem.BtreeSplit.low4 (old keys.v) keys.v l && Pia.Mem.BtreeSplit.high4 (old keys.v) keys.v l m && Pia.Mem.BtreeSplit.kframe (old keys.v) (old cnt.v) keys.v cnt.v l m
     ensures Pia.Mem.BtreeNodePair.pairs_all (old keys.v) (old vals.v) (old cnt.v) la keys.v vals.v cnt.v lb && Pia.Mem.BtreeNodePair.pairs_all keys.v vals.v cnt.v lb (old keys.v) (old vals.v) (old cnt.v) la
+    costs calls <= 36
+    costs iterations <= 8
   (** l's range ends at s, where m's begins; m takes the rest of l's range and names p as its parent. Only l and m change. *)
   let leaf_meta : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (lpar : inout mutable Pia.Mem.Cells.cells u32 r) -> (llo : inout mutable Pia.Mem.Cells.cells k r) -> (llop : inout mutable Pia.Mem.Cells.cells bool r) -> (lhi : inout mutable Pia.Mem.Cells.cells k r) -> (lhop : inout mutable Pia.Mem.Cells.cells bool r) -> (l : usize) -> (m : usize) -> (p : usize) -> (s : k) -> unit
     requires Pia.Mem.Cells.coupled lpar && Pia.Mem.Cells.present lpar (l / 64) && Pia.Mem.Cells.present lpar (m / 64)
@@ -216,8 +224,63 @@ interface BtreeNodeInserts = sig
     ensures forall (n in 0 .. 536870912). n = l || n = m || (lpar.v.[n] = old (lpar.v.[n]) && llo.v.[n] = old (llo.v.[n]) && llop.v.[n] = old (llop.v.[n]) && lhi.v.[n] = old (lhi.v.[n]) && lhop.v.[n] = old (lhop.v.[n]))
     ensures lpar.v.[l] = old (lpar.v.[l]) && llo.v.[l] = old (llo.v.[l]) && llop.v.[l] = old (llop.v.[l]) && lhi.v.[l] = s && lhop.v.[l] = false
     ensures lpar.v.[m] = p && llo.v.[m] = s && llop.v.[m] = false && lhi.v.[m] = old (lhi.v.[l]) && lhop.v.[m] = old (lhop.v.[l])
+    costs calls <= 11
+    costs iterations <= 0
+  (** lsplit_keys at slot q. *)
+  let lemma lsplit_keys_at : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (ka : [k]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lb : [bool]) -> (l : usize) -> (m : usize) -> (cf : f) -> (w : usize) -> (q : usize) -> unit
+    requires len ka = 4294967296 && len kb = 4294967296 && len ca = 536870912 && len cb = 536870912 && len la = 536870912 && len lb = 536870912
+    requires Pia.Math.Cost.rcap ka la ca 0 cf w
+    requires forall (n in 0 .. len lb). n = m || lb.[n] = la.[n]
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && ca.[l] = 8 && cb.[l] = 4 && cb.[m] = 4
+    requires Pia.Mem.BtreeSplit.low4 ka kb l && Pia.Mem.BtreeSplit.high4 ka kb l m && Pia.Mem.BtreeSplit.kframe ka ca kb cb l m
+    requires q < 4294967296
+    ensures (q / 8 < 536870912 && lb.[q / 8] && q % 8 < cb.[q / 8]) ==> cf kb.[q] <= w
+  (** A leaf split of l into l and m keeps the keys' compare ceiling. *)
+  let lemma rcap_lsplit_keys : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (ka : [k]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lb : [bool]) -> (l : usize) -> (m : usize) -> (cf : f) -> (w : usize) -> unit
+    requires len ka = 4294967296 && len kb = 4294967296 && len ca = 536870912 && len cb = 536870912 && len la = 536870912 && len lb = 536870912
+    requires Pia.Math.Cost.rcap ka la ca 0 cf w
+    requires forall (n in 0 .. len lb). n = m || lb.[n] = la.[n]
+    requires l < 536870912 && m < 536870912 && l <> m && la.[l] && ca.[l] = 8 && cb.[l] = 4 && cb.[m] = 4
+    requires Pia.Mem.BtreeSplit.low4 ka kb l && Pia.Mem.BtreeSplit.high4 ka kb l m && Pia.Mem.BtreeSplit.kframe ka ca kb cb l m
+    ensures Pia.Math.Cost.rcap kb lb cb 0 cf w
+  (** One case of lsplit_seps_at. *)
+  let lemma ls_p : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (sa : [k]) -> (kda : [u32]) -> (da : [usize]) -> (il : [bool]) -> (sb : [k]) -> (kdb : [u32]) -> (db : [usize]) -> (ka : [k]) -> (ca : [usize]) -> (la : [bool]) -> (pn : usize) -> (j : usize) -> (l : usize) -> (cf : f) -> (w : usize) -> (q : usize) -> unit
+    requires len sa = 4294967296 && len kda = 4294967296 && len sb = 4294967296 && len kdb = 4294967296 && len da = 536870912 && len db = 536870912 && len il = 536870912 && len ka = 4294967296 && len ca = 536870912 && len la = 536870912
+    requires Pia.Math.Cost.rcap sa il da 1 cf w && Pia.Math.Cost.rcap ka la ca 0 cf w
+    requires pn < 536870912 && il.[pn] && da.[pn] < 8 && j < da.[pn] && l < 536870912 && la.[l] && ca.[l] = 8
+    requires Pia.Mem.BtreeSplit.prefix sa kda sb kdb pn j && Pia.Mem.BtreeSplit.shifted sa kda sb kdb pn j (da.[pn]) && sb.[pn * 8 + j + 1] = ka.[l * 8 + 4]
+    requires q < 4294967296 && q / 8 = pn && 1 <= q % 8 && q % 8 <= da.[pn]
+    ensures cf sb.[q] <= w
+  (** One case of lsplit_seps_at. *)
+  let lemma ls_o : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (sa : [k]) -> (kda : [u32]) -> (da : [usize]) -> (il : [bool]) -> (sb : [k]) -> (kdb : [u32]) -> (db : [usize]) -> (pn : usize) -> (n : usize) -> (cf : f) -> (w : usize) -> (q : usize) -> unit
+    requires len sa = 4294967296 && len kda = 4294967296 && len sb = 4294967296 && len kdb = 4294967296 && len da = 536870912 && len db = 536870912 && len il = 536870912
+    requires Pia.Math.Cost.rcap sa il da 1 cf w
+    requires Pia.Mem.BtreeSplit.others sa kda da sb kdb db pn
+    requires n < 536870912 && n <> pn && il.[n] && q < 4294967296 && q / 8 = n && 1 <= q % 8 && q % 8 < db.[n]
+    ensures cf sb.[q] <= w
+  (** lsplit_seps at slot q. *)
+  let lemma lsplit_seps_at : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (sa : [k]) -> (kda : [u32]) -> (da : [usize]) -> (il : [bool]) -> (sb : [k]) -> (kdb : [u32]) -> (db : [usize]) -> (il2 : [bool]) -> (ka : [k]) -> (ca : [usize]) -> (la : [bool]) -> (pn : usize) -> (j : usize) -> (l : usize) -> (cf : f) -> (w : usize) -> (q : usize) -> unit
+    requires len sa = 4294967296 && len kda = 4294967296 && len sb = 4294967296 && len kdb = 4294967296 && len da = 536870912 && len db = 536870912 && len il = 536870912 && len il2 = 536870912
+    requires len ka = 4294967296 && len ca = 536870912 && len la = 536870912
+    requires Pia.Math.Cost.rcap sa il da 1 cf w && Pia.Math.Cost.rcap ka la ca 0 cf w
+    requires forall (n in 0 .. len il2). il2.[n] = il.[n]
+    requires pn < 536870912 && il.[pn] && da.[pn] < 8 && j < da.[pn] && db.[pn] = da.[pn] + 1 && l < 536870912 && la.[l] && ca.[l] = 8
+    requires Pia.Mem.BtreeSplit.prefix sa kda sb kdb pn j && Pia.Mem.BtreeSplit.shifted sa kda sb kdb pn j (da.[pn]) && Pia.Mem.BtreeSplit.others sa kda da sb kdb db pn && sb.[pn * 8 + j + 1] = ka.[l * 8 + 4]
+    requires q < 4294967296
+    ensures (q / 8 < 536870912 && il2.[q / 8] && 1 <= q % 8 && q % 8 < db.[q / 8]) ==> cf sb.[q] <= w
+  (** A leaf split under pn keeps the separators' compare ceiling: the new separator is a live key. *)
+  let lemma rcap_lsplit_seps : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (sa : [k]) -> (kda : [u32]) -> (da : [usize]) -> (il : [bool]) -> (sb : [k]) -> (kdb : [u32]) -> (db : [usize]) -> (il2 : [bool]) -> (ka : [k]) -> (ca : [usize]) -> (la : [bool]) -> (pn : usize) -> (j : usize) -> (l : usize) -> (cf : f) -> (w : usize) -> unit
+    requires len sa = 4294967296 && len kda = 4294967296 && len sb = 4294967296 && len kdb = 4294967296 && len da = 536870912 && len db = 536870912 && len il = 536870912 && len il2 = 536870912
+    requires len ka = 4294967296 && len ca = 536870912 && len la = 536870912
+    requires Pia.Math.Cost.rcap sa il da 1 cf w && Pia.Math.Cost.rcap ka la ca 0 cf w
+    requires forall (n in 0 .. len il2). il2.[n] = il.[n]
+    requires pn < 536870912 && il.[pn] && da.[pn] < 8 && j < da.[pn] && db.[pn] = da.[pn] + 1 && l < 536870912 && la.[l] && ca.[l] = 8
+    requires Pia.Mem.BtreeSplit.prefix sa kda sb kdb pn j && Pia.Mem.BtreeSplit.shifted sa kda sb kdb pn j (da.[pn]) && Pia.Mem.BtreeSplit.others sa kda da sb kdb db pn && sb.[pn * 8 + j + 1] = ka.[l * 8 + 4]
+    ensures Pia.Math.Cost.rcap sb il2 db 1 cf w
   (** Leaf l, child j of the height-1 node pn and full, gives its last four keys and values to leaf m, just taken from the pool; l's fifth key becomes pn's separator j + 1 and m its child j + 1. The tree holds the same keys. *)
-  let leaf_split : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec ll0 : [bool]) -> (pn : usize) -> (j : usize) -> (l : usize) -> (m : usize) -> unit
+  let leaf_split : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec ll0 : [bool]) -> (pn : usize) -> (j : usize) -> (l : usize) -> (m : usize) -> (spec x : k) -> (spec w : usize) -> unit
+    requires Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v ll0 p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v ll0 p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     requires Pia.Mem.BtreeNodes.shaped p00 && Pia.Mem.BtreePools.lkept p00.lf p.lf && (forall (n in 0 .. 536870912). ll0.[n] = p00.lf.llive.v.[n])
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && lbut p ll0 m
     requires Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v ll0
@@ -236,6 +299,8 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 <= old (Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912) + 1
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    costs calls <= 65
+    costs iterations <= 24
   (** The tree whose root is rt: a leaf with no internal node when lf, else the tallest internal node; both pools route and are in order. *)
   let spec tree : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (lf : bool) -> bool
     requires Pia.Mem.BtreeNodes.shaped p
@@ -304,7 +369,9 @@ interface BtreeNodeInserts = sig
     ensures forall (e in 0 .. 4294967296). ll.[e / 8] ==> p.lf.keys.v.[e] = p0.lf.keys.v.[e]
     ensures forall (e in 0 .. 4294967296). p.nd.kids.v.[e] = p0.nd.kids.v.[e]
   (** The root leaf l gets rt, just taken from the pool, above it as the root of a tree of height 1. *)
-  let leaf_root : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (l : usize) -> (rt : usize) -> unit
+  let leaf_root : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (l : usize) -> (rt : usize) -> (spec x : k) -> (spec w : usize) -> unit
+    requires Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     requires Pia.Mem.BtreeNodePair.kv p00 p
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.but p il0 rt && Pia.Mem.BtreeGrow.bare il0
     requires Pia.Mem.BtreeNodes.leaves_fine p && l < 536870912 && p.lf.llive.v.[l] && p.lf.llop.v.[l] && p.lf.lhop.v.[l]
@@ -315,6 +382,9 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = 0
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    ensures Pia.Mem.BtreePools.ifoot p = Pia.Mem.BtreePools.ifoot (old p) && Pia.Mem.BtreePools.lfoot p = Pia.Mem.BtreePools.lfoot (old p)
+    costs calls <= 7
+    costs iterations <= 0
   (** The index of internal node n's child whose range holds x, when n's does. *)
   let pick : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (n : usize) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
@@ -322,11 +392,35 @@ interface BtreeNodeInserts = sig
     ensures result < p.nd.deg.v.[n] && p.nd.deg.v.[n] <= 8
     ensures p.nd.ht.v.[n] = 1 ==> (let m : usize = p.nd.kids.v.[n * 8 + result] in m < 536870912 && p.lf.llive.v.[m] && Pia.Mem.BtreeNodes.leaf_in p m x)
     ensures p.nd.ht.v.[n] <> 1 ==> (let m : usize = p.nd.kids.v.[n * 8 + result] in m < 536870912 && p.nd.ilive.v.[m] && p.nd.ht.v.[m] + 1 = p.nd.ht.v.[n] && Pia.Mem.BtreeNodes.inner_in p m x)
+    costs calls <= Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))
+    costs iterations <= Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e))
+  (** Rows.upper_row_cap over node n's separators from 1 to f, the ceiling read off the live ones. *)
+  let upper_cap : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed Pia.Mem.Rows.rows k r) -> (spec live : [bool]) -> (spec deg : [usize]) -> (n : usize) -> (f : usize) -> (x : k) -> (spec w : usize) -> usize
+    requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (n / 64) && n < 536870912 && 1 <= f && f <= 8
+    requires Pia.Mem.Map.sorted g.v.[n * 8 + 1 .. n * 8 + f] (f - 1)
+    requires Pia.Math.Cost.rcap g.v live deg 1 (let [x] (e : k) : usize => cost of less x e) w && n < len live && n < len deg && live.[n] && f <= deg.[n] && n * 8 + 8 <= len g.v
+    ensures result <= f - 1
+    ensures forall (i in 0 .. result). less x g.v.[n * 8 + 1 + i] = false
+    ensures forall (i in result .. f - 1). less x g.v.[n * 8 + 1 + i]
+    costs calls <= Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan 8 w)
+    costs iterations <= Pia.Math.Cost.scan 8 w
+  (** pick, its compares bounded by w, a ceiling on the live separators. *)
+  let pick_cap : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (n : usize) -> (x : k) -> (spec w : usize) -> usize
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p
+    requires n < 536870912 && p.nd.ilive.v.[n] && Pia.Mem.BtreeNodes.routes_at p n && Pia.Mem.BtreeNodes.inner_in p n x
+    requires Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w
+    ensures result < p.nd.deg.v.[n] && p.nd.deg.v.[n] <= 8
+    ensures p.nd.ht.v.[n] = 1 ==> (let m : usize = p.nd.kids.v.[n * 8 + result] in m < 536870912 && p.lf.llive.v.[m] && Pia.Mem.BtreeNodes.leaf_in p m x)
+    ensures p.nd.ht.v.[n] <> 1 ==> (let m : usize = p.nd.kids.v.[n * 8 + result] in m < 536870912 && p.nd.ilive.v.[m] && p.nd.ht.v.[m] + 1 = p.nd.ht.v.[n] && Pia.Mem.BtreeNodes.inner_in p m x)
+    costs calls <= Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)
+    costs iterations <= (Pia.Math.Cost.scan 8 w)
   (** From live internal node n, whose range holds x, down to the internal node one high whose range holds x: the parent of the leaf that does. *)
   let base : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (n : usize) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p
     requires n < 536870912 && p.nd.ilive.v.[n] && Pia.Mem.BtreeNodes.inner_in p n x
     ensures result < 536870912 && p.nd.ilive.v.[result] && p.nd.ht.v.[result] = 1 && Pia.Mem.BtreeNodes.inner_in p result x
+    costs calls <= Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (p.nd.ht.v.[n] - 1) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))
+    costs iterations <= Pia.Math.Cost.scan (p.nd.ht.v.[n] - 1) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))
   (** Slot i of row n. *)
   let lemma slot8 : (n : usize) -> (i : usize) -> unit
     requires n < 536870912 && i < 8
@@ -337,6 +431,13 @@ interface BtreeNodeInserts = sig
     ensures result = (q < c && less x p.lf.keys.v.[l * 8 + q] = false)
     costs calls <= Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.top p.lf.keys.v (len p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e)))
     costs iterations <= (Pia.Math.Cost.top p.lf.keys.v (len p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e))
+  (** hit_key, its compare bounded by w, a ceiling on leaf l's c keys. *)
+  let hit_cap : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (l : usize) -> (q : usize) -> (c : usize) -> (x : k) -> (spec w : usize) -> bool
+    requires Pia.Mem.Rows.coupled p.lf.keys && Pia.Mem.Rows.present p.lf.keys (l / 64) && l < 536870912 && c <= 8
+    requires Pia.Math.Cost.capr p.lf.keys.v (l * 8) c (let [x] (e : k) : usize => cost of less x e) w
+    ensures result = (q < c && less x p.lf.keys.v.[l * 8 + q] = false)
+    costs calls <= Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w)
+    costs iterations <= w
   (** x's place in leaf l: the index of its key, or l's count when the tree has no x. *)
   let leaf_find : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.leaves_fine p
@@ -368,9 +469,12 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreeNodePair.kv_but (old p) p (p.lf.keys.v.[l * 8 + i])
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    costs calls <= 3
+    costs iterations <= 0
   (** Puts x with value y into leaf l, which has room and whose range holds x, or gives x the value y when the tree has it and over; true when x is new. *)
-  let leaf_add : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (x : k) -> (y : v) -> (over : bool) -> (bool, usize)
+  let leaf_add : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (l : usize) -> (x : k) -> (y : v) -> (over : bool) -> (spec w : usize) -> (bool, usize)
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
+    requires Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     requires l < 536870912 && p.lf.llive.v.[l] && p.lf.cnt.v.[l] < 8 && Pia.Mem.BtreeNodes.leaf_in p l x
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
     ensures Pia.Mem.BtreePools.nsame (old p.nd) p.nd && Pia.Mem.BtreeNodes.lmeta (old p.lf) p.lf
@@ -383,6 +487,8 @@ interface BtreeNodeInserts = sig
     ensures result.0 || over || Pia.Mem.BtreeNodePair.kv (old p) p
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) 15)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16
   (** After an inner split: the same keys. *)
   let lemma split_holds : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> unit
     requires Pia.Mem.BtreeNodes.shaped p0 && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.lnopar p0.lf p.lf
@@ -398,8 +504,63 @@ interface BtreeNodeInserts = sig
     requires Pia.Mem.BtreePools.nsame p0.nd p.nd && Pia.Mem.BtreeNodes.lmeta p0.lf p.lf && Pia.Mem.BtreeNodes.routed p && Pia.Mem.BtreeNodes.leaves_fine p
     ensures tree p rt lf
   (** inner_split, with the tree at rt kept: the root stays the tallest and the keys the same. *)
-  let split_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (c : usize) -> (d : usize) -> unit
+  (** An inner split of c into c and d under pn keeps the separators' compare ceiling: every live slot of b is a live slot of a. *)
+  let lemma rcap_isplit : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (s0 : [k]) -> (kd0 : [u32]) -> (d0 : [usize]) -> (l0 : [bool]) -> (s2 : [k]) -> (kd2 : [u32]) -> (d2 : [usize]) -> (l2 : [bool]) -> (pn : usize) -> (j : usize) -> (c : usize) -> (d : usize) -> (cf : f) -> (w : usize) -> unit
+    requires len s0 = 4294967296 && len kd0 = 4294967296 && len s2 = 4294967296 && len kd2 = 4294967296 && len d0 = 536870912 && len d2 = 536870912 && len l0 = 536870912 && len l2 = 536870912
+    requires Pia.Math.Cost.rcap s0 l0 d0 1 cf w
+    requires forall (e in 0 .. len l2). e = d || l2.[e] = l0.[e]
+    requires pn < 536870912 && c < 536870912 && d < 536870912 && pn <> c && pn <> d && c <> d && l0.[pn] && l0.[c]
+    requires d0.[c] = 8 && d0.[pn] < 8 && j < d0.[pn] && d2.[pn] = d0.[pn] + 1 && d2.[c] = 4 && d2.[d] = 4
+    requires Pia.Mem.BtreeGrow.upper4 s0 kd0 s2 kd2 c d && Pia.Mem.BtreeGrow.slots s0 kd0 s2 kd2 pn d && Pia.Mem.BtreeGrow.degs d0 d2 pn c d
+    requires Pia.Mem.BtreeSplit.prefix s0 kd0 s2 kd2 pn j && Pia.Mem.BtreeSplit.shifted s0 kd0 s2 kd2 pn j (d0.[pn]) && s2.[pn * 8 + j + 1] = s0.[c * 8 + 4]
+    ensures Pia.Math.Cost.rcap s2 l2 d2 1 cf w
+  (** One case of isplit_at. *)
+  let lemma ic_d : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (s0 : [k]) -> (kd0 : [u32]) -> (d0 : [usize]) -> (l0 : [bool]) -> (s2 : [k]) -> (kd2 : [u32]) -> (c : usize) -> (d : usize) -> (cf : f) -> (w : usize) -> (q : usize) -> unit
+    requires len s0 = 4294967296 && len kd0 = 4294967296 && len s2 = 4294967296 && len kd2 = 4294967296 && len d0 = 536870912 && len l0 = 536870912
+    requires Pia.Math.Cost.rcap s0 l0 d0 1 cf w
+    requires c < 536870912 && d < 536870912 && l0.[c] && d0.[c] = 8 && (q % 8) < 4
+    requires Pia.Mem.BtreeGrow.upper4 s0 kd0 s2 kd2 c d
+    requires q < 4294967296 && q / 8 = d
+    ensures cf s2.[q] <= w
+  (** One case of isplit_at. *)
+  let lemma ic_p : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (s0 : [k]) -> (kd0 : [u32]) -> (d0 : [usize]) -> (l0 : [bool]) -> (s2 : [k]) -> (kd2 : [u32]) -> (pn : usize) -> (j : usize) -> (c : usize) -> (cf : f) -> (w : usize) -> (q : usize) -> unit
+    requires len s0 = 4294967296 && len kd0 = 4294967296 && len s2 = 4294967296 && len kd2 = 4294967296 && len d0 = 536870912 && len l0 = 536870912
+    requires Pia.Math.Cost.rcap s0 l0 d0 1 cf w
+    requires pn < 536870912 && c < 536870912 && l0.[pn] && l0.[c] && d0.[c] = 8 && d0.[pn] < 8 && j < d0.[pn] && 1 <= (q % 8) && (q % 8) <= d0.[pn]
+    requires Pia.Mem.BtreeSplit.prefix s0 kd0 s2 kd2 pn j && Pia.Mem.BtreeSplit.shifted s0 kd0 s2 kd2 pn j (d0.[pn]) && s2.[pn * 8 + j + 1] = s0.[c * 8 + 4]
+    requires q < 4294967296 && q / 8 = pn
+    ensures cf s2.[q] <= w
+  (** One case of isplit_at. *)
+  let lemma ic_c : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (s0 : [k]) -> (kd0 : [u32]) -> (d0 : [usize]) -> (l0 : [bool]) -> (s2 : [k]) -> (kd2 : [u32]) -> (pn : usize) -> (c : usize) -> (d : usize) -> (cf : f) -> (w : usize) -> (q : usize) -> unit
+    requires len s0 = 4294967296 && len kd0 = 4294967296 && len s2 = 4294967296 && len kd2 = 4294967296 && len d0 = 536870912 && len l0 = 536870912
+    requires Pia.Math.Cost.rcap s0 l0 d0 1 cf w
+    requires c < 536870912 && c <> pn && c <> d && l0.[c] && d0.[c] = 8 && 1 <= (q % 8) && (q % 8) < 4
+    requires Pia.Mem.BtreeGrow.slots s0 kd0 s2 kd2 pn d
+    requires q < 4294967296 && q / 8 = c
+    ensures cf s2.[q] <= w
+  (** One case of isplit_at. *)
+  let lemma ic_o : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (s0 : [k]) -> (kd0 : [u32]) -> (d0 : [usize]) -> (l0 : [bool]) -> (s2 : [k]) -> (kd2 : [u32]) -> (d2 : [usize]) -> (pn : usize) -> (c : usize) -> (d : usize) -> (n : usize) -> (cf : f) -> (w : usize) -> (q : usize) -> unit
+    requires len s0 = 4294967296 && len kd0 = 4294967296 && len s2 = 4294967296 && len kd2 = 4294967296 && len d0 = 536870912 && len l0 = 536870912 && len d2 = 536870912
+    requires Pia.Math.Cost.rcap s0 l0 d0 1 cf w
+    requires n < 536870912 && n <> pn && n <> c && n <> d && l0.[n] && 1 <= (q % 8) && (q % 8) < d2.[n] && (q % 8) < 8
+    requires Pia.Mem.BtreeGrow.slots s0 kd0 s2 kd2 pn d && Pia.Mem.BtreeGrow.degs d0 d2 pn c d
+    requires q < 4294967296 && q / 8 = n
+    ensures cf s2.[q] <= w
+  (** rcap_isplit at slot q. *)
+  let lemma isplit_at : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (s0 : [k]) -> (kd0 : [u32]) -> (d0 : [usize]) -> (l0 : [bool]) -> (s2 : [k]) -> (kd2 : [u32]) -> (d2 : [usize]) -> (l2 : [bool]) -> (pn : usize) -> (j : usize) -> (c : usize) -> (d : usize) -> (cf : f) -> (w : usize) -> (q : usize) -> unit
+    requires len s0 = 4294967296 && len kd0 = 4294967296 && len s2 = 4294967296 && len kd2 = 4294967296 && len d0 = 536870912 && len d2 = 536870912 && len l0 = 536870912 && len l2 = 536870912
+    requires Pia.Math.Cost.rcap s0 l0 d0 1 cf w
+    requires forall (e in 0 .. len l2). e = d || l2.[e] = l0.[e]
+    requires pn < 536870912 && c < 536870912 && d < 536870912 && pn <> c && pn <> d && c <> d && l0.[pn] && l0.[c]
+    requires d0.[c] = 8 && d0.[pn] < 8 && j < d0.[pn] && d2.[pn] = d0.[pn] + 1 && d2.[c] = 4 && d2.[d] = 4
+    requires Pia.Mem.BtreeGrow.upper4 s0 kd0 s2 kd2 c d && Pia.Mem.BtreeGrow.slots s0 kd0 s2 kd2 pn d && Pia.Mem.BtreeGrow.degs d0 d2 pn c d
+    requires Pia.Mem.BtreeSplit.prefix s0 kd0 s2 kd2 pn j && Pia.Mem.BtreeSplit.shifted s0 kd0 s2 kd2 pn j (d0.[pn]) && s2.[pn * 8 + j + 1] = s0.[c * 8 + 4]
+    requires q < 4294967296
+    ensures (q / 8 < 536870912 && l2.[q / 8] && 1 <= q % 8 && q % 8 < d2.[q / 8]) ==> cf s2.[q] <= w
+  let split_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (c : usize) -> (d : usize) -> (spec x : k) -> (spec w : usize) -> unit
     requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires at <> c && Pia.Math.Cost.rcap p.nd.seps.v il0 p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.but p il0 d && Pia.Mem.Btree.inner_ok p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v && Pia.Mem.BtreeNodes.leaves_fine p
     requires at < 536870912 && il0.[at] && 1 < p.nd.ht.v.[at] && p.nd.deg.v.[at] < 8 && j < p.nd.deg.v.[at]
     requires p.nd.kids.v.[at * 8 + j] = c && c < 536870912 && il0.[c] && p.nd.deg.v.[c] = 8
@@ -414,8 +575,13 @@ interface BtreeNodeInserts = sig
     ensures il0.[c] ==> Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 + 3 <= Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
     ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    ensures Pia.Mem.BtreePools.ifoot p = Pia.Mem.BtreePools.ifoot (old p) && Pia.Mem.BtreePools.lfoot p = Pia.Mem.BtreePools.lfoot (old p)
+    costs calls <= 85
+    costs iterations <= 20
   (** grow_root, with the leaves kept fine and the keys the same. *)
-  let grow_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (c : usize) -> (rt : usize) -> unit
+  let grow_in : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec il0 : [bool]) -> (c : usize) -> (rt : usize) -> (spec x : k) -> (spec w : usize) -> unit
+    requires Pia.Math.Cost.rcap p.nd.seps.v il0 p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     requires Pia.Mem.BtreeNodePair.kv p00 p
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeGrow.but p il0 rt && Pia.Mem.BtreeNodes.leaves_fine p
     requires c < 536870912 && rt <> c && il0.[c] && p.nd.ilop.v.[c] && p.nd.ihop.v.[c] && 1 <= p.nd.ht.v.[c] && p.nd.ht.v.[c] < 4294967295
@@ -429,9 +595,13 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    ensures Pia.Mem.BtreePools.ifoot p = Pia.Mem.BtreePools.ifoot (old p) && Pia.Mem.BtreePools.lfoot p = Pia.Mem.BtreePools.lfoot (old p)
+    costs calls <= 10
+    costs iterations <= 0
   (** leaf_add, with the tree at rt kept. *)
-  let tree_add : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (spec lf : bool) -> (l : usize) -> (x : k) -> (y : v) -> (over : bool) -> (bool, usize)
+  let tree_add : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (spec lf : bool) -> (l : usize) -> (x : k) -> (y : v) -> (over : bool) -> (spec w : usize) -> (bool, usize)
     requires Pia.Mem.BtreeNodePair.kv p00 p
+    requires Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lf
     requires l < 536870912 && p.lf.llive.v.[l] && p.lf.cnt.v.[l] < 8 && Pia.Mem.BtreeNodes.leaf_in p l x
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lf
@@ -446,8 +616,12 @@ interface BtreeNodeInserts = sig
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = old (Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912)
     ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) 15))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16
   (** Node at, which has room, has its full child c at j split, with the new half taken from the pool; the result is the half whose range holds x. On Err the tree is the same. *)
-  let inner_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+  let inner_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> (spec w : usize) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures (match result with | Ok _ -> Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w | Err _ -> true)
     requires Pia.Mem.BtreeNodePair.kv p00 p
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
     requires at < 536870912 && p.nd.ilive.v.[at] && 1 < p.nd.ht.v.[at] && p.nd.deg.v.[at] < 8 && j < p.nd.deg.v.[at]
@@ -460,8 +634,13 @@ interface BtreeNodeInserts = sig
     ensures (match result with | Ok _ -> phi p >= phi (old p) | Err _ -> true)
     ensures phi (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lfoot p = Pia.Mem.BtreePools.lfoot (old p) && (1 <= Pia.Mem.BtreePools.iroom (old p) ==> Pia.Mem.BtreePools.ifoot p <= Pia.Mem.BtreePools.ifoot (old p) && Pia.Mem.BtreePools.iroom (old p) - 1 <= Pia.Mem.BtreePools.iroom p) && (Pia.Mem.BtreePools.iroom (old p) < 1 ==> Pia.Mem.BtreePools.ifoot p <= Pia.Math.Cost.sadd (Pia.Mem.BtreePools.ifoot (old p)) (Pia.Mem.BtreePools.ifoot (old p)) && (63 <= Pia.Mem.BtreePools.iroom p || Pia.Mem.BtreePools.ifoot p <= Pia.Mem.BtreePools.ifoot (old p))) | Err _ -> true)
+    costs calls <= Pia.Math.Cost.sadd 1274 (Pia.Math.Cost.sadd 1 w)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (Pia.Mem.BtreePools.ifoot p)) 20) w
   (** Node at, of height 1 with room, has its full leaf l at j split, with the new leaf taken from the pool; the result is the leaf whose range holds x. On Err the tree is the same. *)
-  let leaf_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+  let leaf_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> (spec w : usize) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures (match result with | Ok _ -> Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w | Err _ -> true)
     requires Pia.Mem.BtreeNodePair.kv p00 p
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
     requires at < 536870912 && p.nd.ilive.v.[at] && p.nd.ht.v.[at] = 1 && p.nd.deg.v.[at] < 8 && j < p.nd.deg.v.[at]
@@ -474,8 +653,12 @@ interface BtreeNodeInserts = sig
     ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && pt p <= pt (old p) + 1 | Err _ -> true)
     ensures Pia.Mem.BtreePools.lroom (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    costs calls <= Pia.Math.Cost.sadd 1083 (Pia.Math.Cost.sadd 1 w)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (Pia.Mem.BtreePools.lfoot p)) 24) w
   (** Node at, of height 1 with room, gives the leaf at j whose range holds x, split first when full. On Err the tree is the same. *)
-  let leaf_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+  let leaf_at : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (j : usize) -> (x : k) -> (spec w : usize) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures (match result with | Ok _ -> Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w | Err _ -> true)
     requires Pia.Mem.BtreeNodePair.kv p00 p
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
     requires at < 536870912 && p.nd.ilive.v.[at] && p.nd.ht.v.[at] = 1 && p.nd.deg.v.[at] < 8 && j < p.nd.deg.v.[at]
@@ -488,8 +671,12 @@ interface BtreeNodeInserts = sig
     ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && pt p <= pt (old p) + 1 | Err _ -> true)
     ensures Pia.Mem.BtreePools.lroom (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    costs calls <= Pia.Math.Cost.sadd 4 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1083 (Pia.Math.Cost.sadd 1 w)))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (Pia.Mem.BtreePools.lfoot p)) 24) w
   (** The root leaf rt gets a node taken from the pool above it: the result is the root of a tree of height 1. On Err the tree is the same. *)
-  let root_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> result usize Pia.Mem.Alloc.oom
+  let root_step : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : usize) -> (spec x : k) -> (spec w : usize) -> (spec f0 : usize) -> (spec r0 : int) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures (match result with | Ok _ -> Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w | Err _ -> true)
     requires Pia.Mem.BtreeNodePair.kv p00 p
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt true
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p
@@ -500,8 +687,14 @@ interface BtreeNodeInserts = sig
     ensures (match result with | Ok n -> phi p >= phi (old p) - 3 && p.nd.ht.v.[n] = 1 | Err _ -> true)
     ensures phi (old p) >= 3 ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    requires Pia.Mem.BtreePools.ifoot p = f0 && Pia.Mem.BtreePools.iroom p = r0
+    ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lfoot p = Pia.Mem.BtreePools.lfoot (old p) && (1 <= r0 ==> Pia.Mem.BtreePools.ifoot p <= f0 && r0 - 1 <= Pia.Mem.BtreePools.iroom p) && (r0 < 1 ==> Pia.Mem.BtreePools.ifoot p <= Pia.Math.Cost.sadd f0 f0 && (63 <= Pia.Mem.BtreePools.iroom p || Pia.Mem.BtreePools.ifoot p <= f0)) | Err _ -> true)
+    costs calls <= 1192
+    costs iterations <= f0
   (** Where the descent for x starts: the root, or when the root is full, the half of it that holds x after a new root went above it. On Err the tree is valid. *)
-  let top : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : inout mutable usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+  let top : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : inout mutable usize) -> (x : k) -> (spec w : usize) -> (spec f0 : usize) -> (spec r0 : int) -> result usize Pia.Mem.Alloc.oom
+    requires Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures (match result with | Ok _ -> Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w | Err _ -> true)
     requires Pia.Mem.BtreeNodePair.kv p00 p
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt false
@@ -514,8 +707,38 @@ interface BtreeNodeInserts = sig
     ensures phi (old p) >= 4 && old (p.nd.ht.v.[rt]) < 4294967295 ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures old (p.nd.deg.v.[rt]) < 8 ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    requires Pia.Mem.BtreePools.ifoot p = f0 && Pia.Mem.BtreePools.iroom p = r0
+    ensures (match result with | Ok _ -> Pia.Mem.BtreePools.lfoot p = Pia.Mem.BtreePools.lfoot (old p) && (1 <= r0 ==> Pia.Mem.BtreePools.ifoot p <= f0 && r0 - 1 <= Pia.Mem.BtreePools.iroom p) && (r0 < 1 ==> Pia.Mem.BtreePools.ifoot p <= Pia.Math.Cost.sadd f0 f0 && (63 <= Pia.Mem.BtreePools.iroom p || Pia.Mem.BtreePools.ifoot p <= f0)) | Err _ -> true)
+    ensures (match result with | Ok n -> n = rt && (p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt]) || (old (p.nd.ht.v.[rt]) < 4294967295 && p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt]) + 1)) | Err _ -> true)
+    costs calls <= 1199
+    costs iterations <= f0
+  (** Calls one level of descend spends above the leaves, past the next level's. *)
+  let spec dac : (w : usize) -> usize
+  (** Calls descend spends at the level of the leaves. *)
+  let spec dbc : (w : usize) -> usize
+  (** Iterations one level of descend spends above the leaves, past the footprint of the take and the next level's. *)
+  let spec dai : (w : usize) -> usize
+  (** Iterations descend spends at the level of the leaves, with l the leaf take's footprint. *)
+  let spec dbi : (l : usize) -> (w : usize) -> usize
+  (** The walk after one level, from a pool whose footprint and spare a step took from f0, r0 to f1, r1, spends no more than gcost's next level. *)
+  let lemma walk_next : (n : usize) -> (f0 : usize) -> (r0 : int) -> (f1 : usize) -> (r1 : int) -> (a : usize) -> (b : usize) -> unit
+    requires 1 <= r0 ==> f1 <= f0 && r0 - 1 <= r1
+    requires r0 < 1 ==> f1 <= Pia.Math.Cost.sadd f0 f0 && (63 <= r1 || f1 <= f0)
+    ensures Pia.Math.Cost.gcost n f1 r1 (int 63) a b <= Pia.Math.Cost.gcost n (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) a b
+  (** One level's iterations, in the order descend spends them, within gcost's. *)
+  let lemma lvl_iter : (a : usize) -> (f : usize) -> (b : usize) -> (c : usize) -> (g : usize) -> (g2 : usize) -> unit
+    requires g <= g2
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f b) c)) g <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a b) c) f) g2
+    ensures Pia.Math.Cost.sadd a g <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a b) c) f) g2
+  (** One level's calls, in the order descend spends them, within gcost's. *)
+  let lemma lvl_call : (x : usize) -> (x2 : usize) -> (g : usize) -> (g2 : usize) -> unit
+    requires x2 <= x && g <= g2
+    ensures Pia.Math.Cost.sadd x2 (Pia.Math.Cost.sadd 1 g) <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd x 1) 0) g2
   (** From node at, which has room and whose range holds x, down to the leaf for x, splitting every full node on the way; the leaf has room. On Err the tree is the same. *)
-  let descend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (x : k) -> result usize Pia.Mem.Alloc.oom
+  let descend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (x : k) -> (spec w : usize) -> (spec hh : usize) -> (spec f0 : usize) -> (spec r0 : int) -> (spec l0 : usize) -> result usize Pia.Mem.Alloc.oom
+    requires p.nd.ht.v.[at] = hh && Pia.Mem.BtreePools.ifoot p = f0 && Pia.Mem.BtreePools.iroom p = r0 && Pia.Mem.BtreePools.lfoot p = l0
+    requires Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures (match result with | Ok _ -> Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w | Err _ -> true)
     requires Pia.Mem.BtreeNodePair.kv p00 p
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
     requires at < 536870912 && p.nd.ilive.v.[at] && p.nd.deg.v.[at] < 8 && 1 <= p.nd.ht.v.[at] && Pia.Mem.BtreeNodes.inner_in p at x
@@ -527,12 +750,19 @@ interface BtreeNodeInserts = sig
     ensures phi (old p) >= 1 && Pia.Mem.BtreePools.lroom (old p) >= 1 ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures p.nd.ht.v.[rt] = old (p.nd.ht.v.[rt])
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    costs calls <= Pia.Math.Cost.gcost hh 0 (int 0) (int 63) (dac w) (dbc w)
+    costs iterations <= Pia.Math.Cost.gcost hh f0 r0 (int 63) (dai w) (dbi l0 w)
   (** A height at most one more than b, stated over ints. *)
   let lemma ht_le : (a : usize) -> (b : usize) -> unit
     requires a <= b || (b < 18446744073709551615 && a <= b + 1)
     ensures int a <= int b + 1
+  (** A walk from a root that grew at most one level spends within the walk one level longer than the old height. *)
+  let lemma ins_more : (hh : usize) -> (hr : usize) -> (f : usize) -> (r : int) -> (a : usize) -> (b : usize) -> unit
+    requires 1 <= hh && (hh = hr || (hr < 18446744073709551615 && hh = hr + 1))
+    ensures Pia.Math.Cost.gcost hh f r (int 63) a b <= Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hr 1) f r (int 63) a b
   (** pool_insert below a root that is an inner node: top, descend, then tree_add, with the keys and values kept relative to p00, which the tree had before a root step. With room in the root it needs no node from the pool to start. *)
-  let inner_insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : inout mutable usize) -> (x : k) -> (y : v) -> (over : bool) -> result (bool, usize) Pia.Mem.Alloc.oom
+  let inner_insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (rt : inout mutable usize) -> (x : k) -> (y : v) -> (over : bool) -> (spec w : usize) -> (spec hr : usize) -> (spec f0 : usize) -> (spec r0 : int) -> (spec l0 : usize) -> result (bool, usize) Pia.Mem.Alloc.oom
+    requires Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     requires Pia.Mem.BtreeNodePair.kv p00 p
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt false
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt false
@@ -544,8 +774,55 @@ interface BtreeNodeInserts = sig
     ensures (match result with | Ok _ -> (old (p.nd.deg.v.[rt]) < 8 || old (p.nd.ht.v.[rt]) < 4294967295) && p.nd.ht.v.[rt] <= old (p.nd.ht.v.[rt]) + (if old (p.nd.deg.v.[rt]) < 8 then 0 else 1) | Err _ -> true)
     ensures Pia.Mem.BtreePools.lroom (old p) >= 1 && ((old (p.nd.deg.v.[rt]) < 8 && phi (old p) >= 1) || (phi (old p) >= 4 && old (p.nd.ht.v.[rt]) < 4294967295)) ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    requires p.nd.ht.v.[rt] = hr && Pia.Mem.BtreePools.ifoot p = f0 && Pia.Mem.BtreePools.iroom p = r0 && Pia.Mem.BtreePools.lfoot p = l0
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hr 1) 0 (int 0) (int 63) (dac w) (dbc w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) 15))))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hr 1) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16)
+  (** inner_insert's iterations: the descent's walk within the longer one, under the root step's take and the leaf's. *)
+  (** inner_insert's calls the same way: root step, descent, leaf. *)
+  let lemma ic_lift : (g1 : usize) -> (g3 : usize) -> (t : usize) -> unit
+    requires g1 <= g3
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t
+    ensures Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1) <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t
+    ensures 1200 <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t
+  let lemma ii_lift : (f0 : usize) -> (g1 : usize) -> (g2 : usize) -> (g3 : usize) -> (t : usize) -> unit
+    requires g1 <= g2 && g2 <= g3
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 g1) t <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 g3) t
+    ensures Pia.Math.Cost.sadd f0 g1 <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 g3) t
+    ensures f0 <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 g3) t
+  (** inner_insert's iterations within the walk one level longer. *)
+  let lemma pi_up : (n : usize) -> (f : usize) -> (r : int) -> (a : usize) -> (b : usize) -> (t : usize) -> unit
+    requires 1 <= n && n < 18446744073709551615
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f (Pia.Math.Cost.gcost n (if 1 <= r then f else Pia.Math.Cost.sadd f f) (if 1 <= r then r - 1 else int 63) (int 63) a b)) t <= Pia.Math.Cost.sadd (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd n 1) f r (int 63) a b) t
+  (** A root step's take, then the rest, within one more level. *)
+  let lemma pi_root : (f : usize) -> (g : usize) -> (d : usize) -> (t : usize) -> unit
+    ensures Pia.Math.Cost.sadd f (Pia.Math.Cost.sadd g t) <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd d f) g) t
+  (** The calls pool_insert spends from height hn with compare ceiling w. *)
+  let spec pcalls : (hn : usize) -> (w : usize) -> usize
+  (** The iterations pool_insert spends from height hn, compare ceiling w and pool footprints f0, r0, l0. *)
+  let spec piters : (hn : usize) -> (f0 : usize) -> (r0 : int) -> (l0 : usize) -> (w : usize) -> usize
+  (** piters grows with the footprints. *)
+  let lemma piters_mono : (hn : usize) -> (f0 : usize) -> (r0 : int) -> (l0 : usize) -> (w : usize) -> (f2 : usize) -> (l2 : usize) -> unit
+    requires f0 <= f2 && l0 <= l2
+    ensures piters hn f0 r0 l0 w <= piters hn f2 r0 l2 w
+  (** inner_insert's iterations from height hn within piters. *)
+  let lemma pc_iter : (hn : usize) -> (f0 : usize) -> (r0 : int) -> (l0 : usize) -> (w : usize) -> unit
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hn 1) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16) <= piters hn f0 r0 l0 w
+  (** A leaf root's split, then inner_insert from height 1, within the walk of four levels. *)
+  let lemma pa_iter : (hn : usize) -> (f0 : usize) -> (r0 : int) -> (f1 : usize) -> (r1 : int) -> (a : usize) -> (b : usize) -> (t : usize) -> unit
+    requires hn = 2
+    requires 1 <= r0 ==> f1 <= f0 && r0 - 1 <= r1
+    requires r0 < 1 ==> f1 <= Pia.Math.Cost.sadd f0 f0 && (63 <= r1 || f1 <= f0)
+    ensures Pia.Math.Cost.sadd f0 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f1 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd 1 1) (if 1 <= r1 then f1 else Pia.Math.Cost.sadd f1 f1) (if 1 <= r1 then r1 - 1 else int 63) (int 63) a b)) t) <= Pia.Math.Cost.sadd (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd hn 1) 1) f0 r0 (int 63) a b) t
+  (** A leaf root's failed split spent within the walk of four levels. *)
+  let lemma pa_err : (hn : usize) -> (f0 : usize) -> (r0 : int) -> (a : usize) -> (b : usize) -> (t : usize) -> unit
+    requires hn = 2
+    ensures f0 <= Pia.Math.Cost.sadd (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd hn 1) 1) f0 r0 (int 63) a b) t
+  (** The calls of a leaf root's split, within those from height 2. *)
+  let lemma pa_call : (a : usize) -> (b : usize) -> (t : usize) -> unit
+    ensures Pia.Math.Cost.sadd 1195 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd 1 1) 0 (int 0) (int 63) a b))) t)) <= Pia.Math.Cost.sadd 1195 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd 2 1) 0 (int 0) (int 63) a b))) t))
   (** Puts x with value y into the tree at rt (a leaf when lfy), or gives x the value y when the tree has it and over: true when x is new, and the slot of x. A split takes its node from the pool; when a pool or the height runs out, Err, and the tree holds the same keys. *)
-  let pool_insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rt : inout mutable usize) -> (lfy : inout mutable bool) -> (x : k) -> (y : v) -> (over : bool) -> result (bool, usize) Pia.Mem.Alloc.oom
+  let pool_insert : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rt : inout mutable usize) -> (lfy : inout mutable bool) -> (x : k) -> (y : v) -> (over : bool) -> (spec w : usize) -> (spec hn : usize) -> (spec f0 : usize) -> (spec r0 : int) -> (spec l0 : usize) -> result (bool, usize) Pia.Mem.Alloc.oom
+    requires Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
     ensures Pia.Mem.BtreePools.ok p km vm um zm bm && owner km = old (owner km) && owner vm = old (owner vm) && owner um = old (owner um) && owner zm = old (owner zm) && owner bm = old (owner bm) && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
     ensures (match result with | Ok a -> Pia.Mem.BtreeNodes.holds p x && ((a.0 || over) ==> Pia.Mem.BtreeInsert.maps p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v x y) && a.0 = (old (Pia.Mem.BtreeNodes.holds p x) = false) && Pia.Mem.BtreeInsert.slot_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v a.1 x | Err _ -> true)
@@ -556,6 +833,9 @@ interface BtreeNodeInserts = sig
     ensures (match result with | Ok _ -> hgt p rt lfy <= old (hgt p rt lfy) + 1 | Err _ -> true)
     ensures Pia.Mem.BtreePools.lroom (old p) >= 1 && phi (old p) >= 4 && old (hgt p rt lfy) < 4294967294 ==> (match result with | Ok _ -> true | Err _ -> false)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    requires (lfy ==> hn = 2) && (lfy = false ==> p.nd.ht.v.[rt] = hn) && Pia.Mem.BtreePools.ifoot p = f0 && Pia.Mem.BtreePools.iroom p = r0 && Pia.Mem.BtreePools.lfoot p = l0
+    costs calls <= pcalls hn w
+    costs iterations <= piters hn f0 r0 l0 w
 end
 
 (* The leaves are ok in pool b when they were in pool a, the same leaves
@@ -725,6 +1005,7 @@ let half4 (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (l :
     invariant Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h))
     invariant forall (t in 0 .. i). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
     invariant forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + i) || g.v.[e] = old (g.v.[e])
+    invariant spent calls <= 4 * i && spent iterations <= i
   do
     let x = Pia.Mem.BtreeNodes.rk g l (4 + i) in
     Pia.Mem.BtreeNodes.wk g m i x
@@ -736,6 +1017,7 @@ let half4_v (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows t r
     invariant Pia.Mem.OptRows.coupled g && Pia.Mem.OptRows.same_books (old g) g && (forall (h : usize). Pia.Mem.OptRows.present g h = old (Pia.Mem.OptRows.present g h))
     invariant forall (t in 0 .. i). g.v.[m * 8 + t] = old (g.v.[l * 8 + 4 + t])
     invariant forall (e in 0 .. len g.v). (m * 8 <= e && e < m * 8 + i) || g.v.[e] = old (g.v.[e])
+    invariant spent calls <= 4 * i && spent iterations <= i
   do
     Pia.Mem.BtreeNodes.cv g m i l (4 + i)
   done
@@ -768,9 +1050,71 @@ let leaf_meta (k : type where Pia.Core.Order.Ord k) (r : region) (lpar : inout m
   Pia.Mem.Cells.put lhi l s;
   Pia.Mem.Cells.put lhop l false
 
+(* lsplit_keys at slot q. *)
+let lemma lsplit_keys_at (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (ka : [k]) (ca : [usize]) (la : [bool]) (kb : [k]) (cb : [usize]) (lb : [bool]) (l : usize) (m : usize) (cf : f) (w : usize) (q : usize) : unit
+= let n = q / 8 in
+  let i = q % 8 in
+  assert (q = n * 8 + i);
+  if n < 536870912 && lb.[n] && i < cb.[n] then (
+    if n = l then (
+      Pia.Mem.BtreeSplit.low_at ka kb l i;
+      Pia.Math.Cost.rcap_at ka la ca 0 cf w l i)
+    else if n = m then (
+      Pia.Mem.BtreeSplit.high_at ka kb l m i;
+      Pia.Math.Cost.rcap_at ka la ca 0 cf w l (4 + i))
+    else (
+      Pia.Mem.BtreeSplit.kframe_at ka ca kb cb l m q;
+      Pia.Math.Cost.rcap_at ka la ca 0 cf w n i))
+  else ()
+
+(* A leaf split keeps the keys' compare ceiling. *)
+let lemma rcap_lsplit_keys (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (ka : [k]) (ca : [usize]) (la : [bool]) (kb : [k]) (cb : [usize]) (lb : [bool]) (l : usize) (m : usize) (cf : f) (w : usize) : unit
+= for q in 0 .. 4294967296
+    invariant forall (h in 0 .. q). (h / 8 < len lb && h / 8 < len cb && lb.[h / 8] && 0 <= h % 8 && h % 8 < cb.[h / 8]) ==> cf kb.[h] <= w
+  do lsplit_keys_at ka ca la kb cb lb l m cf w q
+  done;
+  Pia.Math.Cost.rcap_by kb lb cb 0 cf w
+
+(* One case of lsplit_seps_at. *)
+let lemma ls_p (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (kda : [u32]) (da : [usize]) (il : [bool]) (sb : [k]) (kdb : [u32]) (db : [usize]) (ka : [k]) (ca : [usize]) (la : [bool]) (pn : usize) (j : usize) (l : usize) (cf : f) (w : usize) (q : usize) : unit
+= let i = q % 8 in
+  assert (q = pn * 8 + i);
+  if i <= j then (
+    Pia.Mem.BtreeSplit.prefix_at sa kda sb kdb pn j i;
+    Pia.Math.Cost.rcap_at sa il da 1 cf w pn i)
+  else if i = j + 1 then Pia.Math.Cost.rcap_at ka la ca 0 cf w l 4
+  else (
+    Pia.Mem.BtreeSplit.shift_at sa kda sb kdb pn j (da.[pn]) (i - 1);
+    Pia.Math.Cost.rcap_at sa il da 1 cf w pn (i - 1))
+
+(* One case of lsplit_seps_at. *)
+let lemma ls_o (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (kda : [u32]) (da : [usize]) (il : [bool]) (sb : [k]) (kdb : [u32]) (db : [usize]) (pn : usize) (n : usize) (cf : f) (w : usize) (q : usize) : unit
+= let i = q % 8 in
+  assert (q = n * 8 + i);
+  Pia.Mem.BtreeSplit.other_at sa kda da sb kdb db pn n i;
+  Pia.Math.Cost.rcap_at sa il da 1 cf w n i
+
+(* lsplit_seps at slot q. *)
+let lemma lsplit_seps_at (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (kda : [u32]) (da : [usize]) (il : [bool]) (sb : [k]) (kdb : [u32]) (db : [usize]) (il2 : [bool]) (ka : [k]) (ca : [usize]) (la : [bool]) (pn : usize) (j : usize) (l : usize) (cf : f) (w : usize) (q : usize) : unit
+= let n = q / 8 in
+  let i = q % 8 in
+  assert (q = n * 8 + i);
+  if n < 536870912 && il2.[n] && 1 <= i && i < db.[n] then (
+    if n = pn then ls_p sa kda da il sb kdb db ka ca la pn j l cf w q
+    else ls_o sa kda da il sb kdb db pn n cf w q)
+  else ()
+
+(* A leaf split keeps the separators' compare ceiling. *)
+let lemma rcap_lsplit_seps (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (kda : [u32]) (da : [usize]) (il : [bool]) (sb : [k]) (kdb : [u32]) (db : [usize]) (il2 : [bool]) (ka : [k]) (ca : [usize]) (la : [bool]) (pn : usize) (j : usize) (l : usize) (cf : f) (w : usize) : unit
+= for q in 0 .. 4294967296
+    invariant forall (h in 0 .. q). (h / 8 < len il2 && h / 8 < len db && il2.[h / 8] && 1 <= h % 8 && h % 8 < db.[h / 8]) ==> cf sb.[h] <= w
+  do lsplit_seps_at sa kda da il sb kdb db il2 ka ca la pn j l cf w q
+  done;
+  Pia.Math.Cost.rcap_by sb il2 db 1 cf w
+
 (* Leaf l, child j of pn and full, gives its last four keys and values to
    the leaf m, just taken from the pool. *)
-let leaf_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec ll0 : [bool]) (pn : usize) (j : usize) (l : usize) (m : usize) : unit
+let leaf_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec ll0 : [bool]) (pn : usize) (j : usize) (l : usize) (m : usize) (spec x : k) (spec w : usize) : unit
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm pn;
   Pia.Mem.BtreePools.ok_leaf p km vm um zm bm m;
@@ -800,7 +1144,10 @@ let leaf_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
   Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
   Pia.Mem.BtreeInsert.bump_pot (old p.nd.deg.v) p.nd.ilive.v p.nd.deg.v pn;
   Pia.Mem.BtreeNodePair.kv_alloc p00 (old p) ll0;
-  Pia.Mem.BtreeNodePair.kv_close p00 (old p.lf.keys.v) (old p.lf.vals.v) (old p.lf.cnt.v) ll0 p
+  Pia.Mem.BtreeNodePair.kv_close p00 (old p.lf.keys.v) (old p.lf.vals.v) (old p.lf.cnt.v) ll0 p;
+  rcap_lsplit_keys (old p.lf.keys.v) (old p.lf.cnt.v) ll0 p.lf.keys.v p.lf.cnt.v p.lf.llive.v l m (let [x] (e : k) : usize => cost of less x e) w;
+  rcap_lsplit_keys (old p.lf.keys.v) (old p.lf.cnt.v) ll0 p.lf.keys.v p.lf.cnt.v p.lf.llive.v l m (let [x] (e : k) : usize => cost of less e x) w;
+  rcap_lsplit_seps (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ilive.v (old p.lf.keys.v) (old p.lf.cnt.v) ll0 pn j l (let [x] (e : k) : usize => cost of less x e) w
 
 (* The tree whose root is rt: a leaf with no internal node when lf, else
    the tallest internal node; both pools route and are in order. *)
@@ -875,7 +1222,7 @@ let lemma lf_kept (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) 
   has_kept p0.lf.keys.v p0.lf.cnt.v p0.lf.llive.v p.lf.keys.v p.lf.cnt.v ll
 
 (* The root leaf l gets rt above it as the root of a tree of height 1. *)
-let leaf_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (l : usize) (rt : usize) : unit
+let leaf_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (l : usize) (rt : usize) (spec x : k) (spec w : usize) : unit
   with Pia.Mem.Btree.inner_ok
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm rt;
@@ -899,10 +1246,14 @@ let leaf_root (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
   Pia.Mem.BtreeGrow.tall_by p.nd.ht.v p.nd.ilive.v rt;
   Pia.Mem.BtreePools.kept_inner_mk (old p.nd) p.nd;
   Pia.Mem.BtreePools.kept_leaf_mk (old p.lf) p.lf;
+  Pia.Mem.BtreePools.foot_kept (old p) p;
   Pia.Mem.BtreePools.ok_kept (old p) p km vm um zm bm;
   Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
   Pia.Mem.BtreeNodePair.kv_eq (old p) p;
-  Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p
+  Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+  Pia.Math.Cost.rcap_one p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w rt;
+  Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
+  Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
 
 (* The index of internal node n's child whose range holds x. *)
 let pick (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (n : usize) (x : k) : usize
@@ -924,16 +1275,50 @@ let pick (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
    else Pia.Mem.Btree.cover_in p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v m ao a bo b x);
   u
 
+(* upper_cap: the run's ceiling from the live rows', then the capped search. *)
+let upper_cap (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed Pia.Mem.Rows.rows k r) (spec live : [bool]) (spec deg : [usize]) (n : usize) (f : usize) (x : k) (spec w : usize) : usize
+= Pia.Math.Cost.rcap_row g.v live deg 1 (let [x] (e : k) : usize => cost of less x e) w n 1 f;
+  Pia.Math.Cost.capq_by g.v (n * 8 + 1) (f - 1) (let [x] (e : k) : usize => cost of less x e) w;
+  Pia.Mem.Rows.upper_row_cap g n 1 f x w
+
+(* pick with its compares bounded by w. *)
+let pick_cap (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (n : usize) (x : k) (spec w : usize) : usize
+= Pia.Mem.BtreePools.ok_inner p km vm um zm bm n;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n;
+  let f = Pia.Mem.BtreeNodes.ck p.nd.deg n in
+  Pia.Mem.BtreeNodes.sorted_to p.nd.seps.v (n * 8 + 1) (n * 8 + p.nd.deg.v.[n]) (n * 8 + f);
+  let u = upper_cap p.nd.seps p.nd.ilive.v p.nd.deg.v n f x w in
+  Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n u;
+  let m : usize = Pia.Mem.BtreeNodes.rk p.nd.kids n u in
+  let lop = Pia.Mem.BtreeNodes.ck p.nd.ilop n in
+  let hop = Pia.Mem.BtreeNodes.ck p.nd.ihop n in
+  let hn = Pia.Mem.BtreeNodes.ck p.nd.ht n in
+  let ao = u = 0 && lop in
+  let a = if u = 0 then Pia.Mem.BtreeNodes.ck p.nd.ilo n else Pia.Mem.BtreeNodes.rk p.nd.seps n u in
+  let bo = u + 1 = f && hop in
+  let b = if u + 1 = f then Pia.Mem.BtreeNodes.ck p.nd.ihi n else Pia.Mem.BtreeNodes.rk p.nd.seps n (u + 1) in
+  (if hn = 1 then Pia.Mem.Btree.cover_in p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v m ao a bo b x
+   else Pia.Mem.Btree.cover_in p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v m ao a bo b x);
+  u
+
 (* From live internal node n, whose range holds x, down to the internal node one high whose range holds x: the parent of the leaf that does. *)
 let base (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (n : usize) (x : k) : usize
 = let at : mutable usize = n in
   Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm n;
+  Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n;
   let h : mutable usize = Pia.Mem.BtreeNodes.ck p.nd.ht n in
+  Pia.Math.Cost.scan_zero (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e))));
+  Pia.Math.Cost.scan_zero (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)));
   while h > 1
     invariant at < 536870912 && p.nd.ilive.v.[at] && Pia.Mem.BtreeNodes.routes_at p at && Pia.Mem.BtreeNodes.inner_in p at x && h = p.nd.ht.v.[at]
+    invariant 1 <= h && h <= p.nd.ht.v.[n]
+    invariant spent calls <= Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (p.nd.ht.v.[n] - h) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))))
+    invariant spent iterations <= Pia.Math.Cost.scan (p.nd.ht.v.[n] - h) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)))
     decreases h
   do
+    Pia.Math.Cost.scan_call 2 (spent calls) (p.nd.ht.v.[n] - h) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e))));
+    Pia.Math.Cost.scan_iter (spent iterations) (p.nd.ht.v.[n] - h) (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top p.nd.seps.v (len p.nd.seps.v) (let [x] (e : k) : usize => cost of less x e)));
     let c = Pia.Mem.BtreeNodes.child<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm at x in
     at <- c;
     Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
@@ -954,6 +1339,13 @@ let hit_key (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p : b
     Pia.Math.Cost.top_at p.lf.keys.v (len p.lf.keys.v) (let [x] (e : k) : usize => cost of less x e) (l * 8 + q);
     less x (Pia.Mem.BtreeNodes.rk p.lf.keys l q) = false)
   else false
+(* hit_key with its compare bounded by w. *)
+let hit_cap (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (l : usize) (q : usize) (c : usize) (x : k) (spec w : usize) : bool
+= if q < c then (
+    assert (Pia.Math.Cost.within (len p.lf.keys.v) (l * 8) q);
+    less x (Pia.Mem.BtreeNodes.rk p.lf.keys l q) = false)
+  else false
+
 (* x's place in leaf l: the index of its key, or l's count when the tree
    has no x. *)
 let leaf_find (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (x : k) : usize
@@ -991,14 +1383,16 @@ let leaf_set (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
 
 (* Puts x with value y into leaf l, or gives x the value y when the tree
    has it and over; true when x is new. *)
-let leaf_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (x : k) (y : v) (over : bool) : (bool, usize)
+let leaf_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (l : usize) (x : k) (y : v) (over : bool) (spec w : usize) : (bool, usize)
 = Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
   Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
   Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
   let c = Pia.Mem.BtreeNodes.ck p.lf.cnt l in
-  let i = Pia.Mem.Rows.lower_row p.lf.keys l c x in
-  let hit = if i < c then less x (Pia.Mem.BtreeNodes.rk p.lf.keys l i) = false else false in
+  Pia.Math.Cost.rcap_row p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w l 0 c;
+  Pia.Math.Cost.rcap_row p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w l 0 c;
+  let i = Pia.Mem.Rows.lower_row_cap p.lf.keys l c x w in
+  let hit = hit_cap p l i c x w in
   if hit then (
     slot8 l i;
     Pia.Mem.Btree.has_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + i) x;
@@ -1044,26 +1438,89 @@ let lemma tree_kept (k : type where Pia.Core.Order.Ord k) (v : type) (r : region
   Pia.Mem.BtreeNodes.lmeta_open p0.lf p.lf;
   if lf then () else tall_eq p0.nd.ht.v p0.nd.ilive.v p.nd.ht.v p.nd.ilive.v rt
 
+(* One case of isplit_at. *)
+let lemma ic_d (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (s0 : [k]) (kd0 : [u32]) (d0 : [usize]) (l0 : [bool]) (s2 : [k]) (kd2 : [u32]) (c : usize) (d : usize) (cf : f) (w : usize) (q : usize) : unit
+= let i = q % 8 in
+  assert (q = d * 8 + i);
+  Pia.Mem.BtreeGrow.up_at s0 kd0 s2 kd2 c d i;
+  Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w c (4 + i)
+
+(* One case of isplit_at. *)
+let lemma ic_p (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (s0 : [k]) (kd0 : [u32]) (d0 : [usize]) (l0 : [bool]) (s2 : [k]) (kd2 : [u32]) (pn : usize) (j : usize) (c : usize) (cf : f) (w : usize) (q : usize) : unit
+= let i = q % 8 in
+  assert (q = pn * 8 + i);
+  if i <= j then (
+    Pia.Mem.BtreeSplit.prefix_at s0 kd0 s2 kd2 pn j i;
+    Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w pn i)
+  else if i = j + 1 then Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w c 4
+  else (
+    Pia.Mem.BtreeSplit.shift_at s0 kd0 s2 kd2 pn j (d0.[pn]) (i - 1);
+    Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w pn (i - 1))
+
+(* One case of isplit_at. *)
+let lemma ic_c (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (s0 : [k]) (kd0 : [u32]) (d0 : [usize]) (l0 : [bool]) (s2 : [k]) (kd2 : [u32]) (pn : usize) (c : usize) (d : usize) (cf : f) (w : usize) (q : usize) : unit
+= let i = q % 8 in
+  assert (q = c * 8 + i);
+  Pia.Mem.BtreeGrow.slot_at s0 kd0 s2 kd2 pn d c i;
+  Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w c i
+
+(* One case of isplit_at. *)
+let lemma ic_o (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (s0 : [k]) (kd0 : [u32]) (d0 : [usize]) (l0 : [bool]) (s2 : [k]) (kd2 : [u32]) (d2 : [usize]) (pn : usize) (c : usize) (d : usize) (n : usize) (cf : f) (w : usize) (q : usize) : unit
+= let i = q % 8 in
+  assert (q = n * 8 + i);
+  Pia.Mem.BtreeGrow.slot_at s0 kd0 s2 kd2 pn d n i;
+  Pia.Mem.BtreeGrow.deg_at d0 d2 pn c d n;
+  Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w n i
+
+(* rcap_isplit at slot q. *)
+let lemma isplit_at (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (s0 : [k]) (kd0 : [u32]) (d0 : [usize]) (l0 : [bool]) (s2 : [k]) (kd2 : [u32]) (d2 : [usize]) (l2 : [bool]) (pn : usize) (j : usize) (c : usize) (d : usize) (cf : f) (w : usize) (q : usize) : unit
+= let n = q / 8 in
+  let i = q % 8 in
+  assert (q = n * 8 + i);
+  if n < 536870912 && l2.[n] && 1 <= i && i < d2.[n] then (
+    if n = d then ic_d s0 kd0 d0 l0 s2 kd2 c d cf w q
+    else if n = pn then ic_p s0 kd0 d0 l0 s2 kd2 pn j c cf w q
+    else if n = c then ic_c s0 kd0 d0 l0 s2 kd2 pn c d cf w q
+    else ic_o s0 kd0 d0 l0 s2 kd2 d2 pn c d n cf w q)
+  else ()
+
+(* An inner split keeps the separators' compare ceiling. *)
+let lemma rcap_isplit (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (s0 : [k]) (kd0 : [u32]) (d0 : [usize]) (l0 : [bool]) (s2 : [k]) (kd2 : [u32]) (d2 : [usize]) (l2 : [bool]) (pn : usize) (j : usize) (c : usize) (d : usize) (cf : f) (w : usize) : unit
+= for e in 0 .. 4294967296
+    invariant forall (h in 0 .. e). (h / 8 < len l2 && h / 8 < len d2 && l2.[h / 8] && 1 <= h % 8 && h % 8 < d2.[h / 8]) ==> cf s2.[h] <= w
+  do isplit_at s0 kd0 d0 l0 s2 kd2 d2 l2 pn j c d cf w e
+  done;
+  Pia.Math.Cost.rcap_by s2 l2 d2 1 cf w
+
 (* inner_split, with the tree at rt kept. *)
-let split_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (spec rt : usize) (at : usize) (j : usize) (c : usize) (d : usize) : unit
+let split_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (spec rt : usize) (at : usize) (j : usize) (c : usize) (d : usize) (spec x : k) (spec w : usize) : unit
 = Pia.Mem.BtreeNodeGrow.inner_split<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm il0 at j c d;
+  Pia.Mem.BtreePools.foot_kept (old p) p;
+  rcap_isplit (old p.nd.seps.v) (old p.nd.kids.v) (old p.nd.deg.v) il0 p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ilive.v at j c d (let [x] (e : k) : usize => cost of less x e) w;
   split_holds (old p) p;
   Pia.Mem.BtreeNodeGrow.lnopar_open (old p.lf) p.lf;
+  Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
+  Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w;
   Pia.Mem.BtreeNodePair.kv_eq (old p) p;
   Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
   Pia.Mem.BtreeGrow.scal_at (old p.nd.ht.v) (old p.nd.ilo.v) (old p.nd.ilop.v) (old p.nd.ihi.v) (old p.nd.ihop.v) il0 p.nd.ht.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v c d rt;
   tall_split (old p.nd.ht.v) (old p.nd.ilo.v) (old p.nd.ilop.v) (old p.nd.ihi.v) (old p.nd.ihop.v) il0 p.nd.ht.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v c d rt
 
 (* grow_root, with the leaves kept fine and the keys the same. *)
-let grow_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (c : usize) (rt : usize) : unit
+let grow_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (c : usize) (rt : usize) (spec x : k) (spec w : usize) : unit
 = Pia.Mem.BtreeNodeGrow.grow_root<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm il0 c rt;
   same_leaves (old p) p;
   Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
-  Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p
+  Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+  Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
+  Pia.Mem.BtreePools.foot_kept (old p) p;
+  Pia.Math.Cost.rcap_kept1 (old p.nd.seps.v) il0 (old p.nd.deg.v) p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w rt;
+  Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
+  Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
 
 (* leaf_add, with the tree at rt kept. *)
-let tree_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (spec lf : bool) (l : usize) (x : k) (y : v) (over : bool) : (bool, usize)
-= let a = leaf_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x y over in
+let tree_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (spec lf : bool) (l : usize) (x : k) (y : v) (over : bool) (spec w : usize) : (bool, usize)
+= let a = leaf_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x y over w in
   tree_kept (old p) p rt lf;
   Pia.Mem.BtreePools.nsame_open (old p.nd) p.nd;
   Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v p.nd.ilive.v 536870912;
@@ -1073,7 +1530,7 @@ let tree_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
   a
 
 (* Splits node at's full child at j, with the new half from the pool. *)
-let inner_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (j : usize) (x : k) : result usize Pia.Mem.Alloc.oom
+let inner_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (j : usize) (x : k) (spec w : usize) : result usize Pia.Mem.Alloc.oom
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
   let c : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at j in
@@ -1082,6 +1539,9 @@ let inner_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
   Pia.Mem.BtreeGrow.tall_at p.nd.ht.v p.nd.ilive.v rt at;
   Pia.Mem.BtreeGrow.pot_full p.nd.deg.v p.nd.ilive.v c 536870912;
   phi_full p;
+  Pia.Mem.BtreePools.ok_low p km vm um zm bm;
+  Pia.Mem.BtreePools.ifoot_ge p;
+  Pia.Math.Cost.rcap_at p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w c 4;
   match Pia.Mem.BtreePools.alloc_inner p km vm um zm bm with
   | Err e ->
     Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
@@ -1094,22 +1554,32 @@ let inner_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
     Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
     let dn : usize = d in
     nf_kept (old p) p (old p.nd.ilive.v);
+    Pia.Mem.BtreePools.ok_low p km vm um zm bm;
+    Pia.Mem.BtreePools.ifoot_step (old p) p;
+    Pia.Mem.BtreePools.lfoot_same (old p) p;
     Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v (old p.nd.ilive.v) 536870912;
     Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
     Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
     tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v (old p.nd.ilive.v) rt;
     Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
-    split_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) rt at j c dn;
+    Pia.Math.Cost.rcap_kept (old p.nd.seps.v) (old p.nd.ilive.v) (old p.nd.deg.v) p.nd.seps.v (old p.nd.ilive.v) p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w;
+    Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
+    Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
+    Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w;
+    split_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) rt at j c dn x w;
     phi_split (old p) p;
     if less x s then Ok c else Ok dn
 
 (* Splits node at's full leaf at j, with the new leaf from the pool. *)
-let leaf_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (j : usize) (x : k) : result usize Pia.Mem.Alloc.oom
+let leaf_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (j : usize) (x : k) (spec w : usize) : result usize Pia.Mem.Alloc.oom
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
   let l : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at j in
   Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
   let s = Pia.Mem.BtreeNodes.rk p.lf.keys l 4 in
+  Pia.Mem.BtreePools.ok_low p km vm um zm bm;
+  Pia.Mem.BtreePools.lfoot_ge p;
+  Pia.Math.Cost.rcap_at p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w l 4;
   match Pia.Mem.BtreePools.alloc_leaf p km vm um zm bm with
   | Err e ->
     Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
@@ -1125,25 +1595,32 @@ let leaf_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
     Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v p.nd.ilive.v 536870912;
     tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v p.nd.ilive.v rt;
     Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
-    leaf_split<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) (old p.lf.llive.v) at j l mn;
+    Pia.Mem.BtreePools.nsame_open (old p.nd) p.nd;
+    Pia.Mem.BtreePools.lkept_open (old p.lf) p.lf;
+    Pia.Math.Cost.rcap_kept (old p.nd.seps.v) (old p.nd.ilive.v) (old p.nd.deg.v) p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w;
+    Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v (old p.lf.llive.v) p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
+    Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v (old p.lf.llive.v) p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w;
+    leaf_split<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) (old p.lf.llive.v) at j l mn x w;
     pt_bump (old p) p;
     Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
     if less x s then Ok l else Ok mn
 
 (* The leaf at j of node at, split first when full. *)
-let leaf_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (j : usize) (x : k) : result usize Pia.Mem.Alloc.oom
+let leaf_at (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (j : usize) (x : k) (spec w : usize) : result usize Pia.Mem.Alloc.oom
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
   let l : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at j in
   Pia.Mem.BtreePools.ok_leaf p km vm um zm bm l;
   Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l;
   Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v l;
-  if Pia.Mem.BtreeNodes.ck p.lf.cnt l = 8 then leaf_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at j x
+  if Pia.Mem.BtreeNodes.ck p.lf.cnt l = 8 then leaf_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at j x w
   else Ok l
 
 (* The root leaf rt gets a node from the pool above it. *)
-let root_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : usize) : result usize Pia.Mem.Alloc.oom
-= match Pia.Mem.BtreePools.alloc_inner p km vm um zm bm with
+let root_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : usize) (spec x : k) (spec w : usize) (spec f0 : usize) (spec r0 : int) : result usize Pia.Mem.Alloc.oom
+= Pia.Mem.BtreePools.ok_low p km vm um zm bm;
+  Pia.Mem.BtreePools.ifoot_ge p;
+  match Pia.Mem.BtreePools.alloc_inner p km vm um zm bm with
   | Err e ->
     Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
     nf_kept (old p) p p.nd.ilive.v;
@@ -1155,24 +1632,32 @@ let root_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
     Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
     let rn : usize = n in
     nf_kept (old p) p (old p.nd.ilive.v);
+    Pia.Mem.BtreePools.ok_low p km vm um zm bm;
+    Pia.Mem.BtreePools.ifoot_step (old p) p;
+    Pia.Mem.BtreePools.lfoot_same (old p) p;
     same_leaves (old p) p;
     Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
     Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
-    leaf_root<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) rt rn;
+    Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
+    Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
+    Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w;
+    leaf_root<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) rt rn x w;
     Ok rn
 
 (* Where the descent for x starts. *)
-let top (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : inout mutable usize) (x : k) : result usize Pia.Mem.Alloc.oom
+let top (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : inout mutable usize) (x : k) (spec w : usize) (spec f0 : usize) (spec r0 : int) : result usize Pia.Mem.Alloc.oom
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm rt;
   let c = rt in
   Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c;
   Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c;
-  if Pia.Mem.BtreeNodes.ck p.nd.deg c < 8 then Ok c
+  if Pia.Mem.BtreeNodes.ck p.nd.deg c < 8 then (Pia.Math.Cost.sadd_grows f0 f0; Ok c)
   else if Pia.Mem.BtreeNodes.ck p.nd.ht c >= 4294967295 then Err Pia.Mem.Alloc.OutOfMemory
   else (
     Pia.Mem.BtreeGrow.pot_full p.nd.deg.v p.nd.ilive.v c 536870912;
     phi_full p;
+    Pia.Mem.BtreePools.ok_low p km vm um zm bm;
+    Pia.Mem.BtreePools.ifoot_ge p;
     match Pia.Mem.BtreePools.alloc_inner p km vm um zm bm with
     | Err e ->
       Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
@@ -1185,53 +1670,193 @@ let top (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Me
       Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
       let rn : usize = n in
       nf_kept (old p) p (old p.nd.ilive.v);
+      Pia.Mem.BtreePools.ok_low p km vm um zm bm;
+      Pia.Mem.BtreePools.ifoot_step (old p) p;
+      Pia.Mem.BtreePools.lfoot_same (old p) p;
       Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
       Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
       tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v (old p.nd.ilive.v) c;
       Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v (old p.nd.ilive.v) 536870912;
       Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
-      grow_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) c rn;
+      Pia.Math.Cost.rcap_kept (old p.nd.seps.v) (old p.nd.ilive.v) (old p.nd.deg.v) p.nd.seps.v (old p.nd.ilive.v) p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w;
+      Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
+      Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
+      Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w;
+      grow_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) c rn x w;
       phi_root (old p) p;
       rt <- rn;
-      inner_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rn rn 0 x)
+      Ok rn)
+
+let spec dac (w : usize) : usize = Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) 2) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1274 (Pia.Math.Cost.sadd 1 w)))) 1
+
+let spec dbc (w : usize) : usize = Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 4 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1083 (Pia.Math.Cost.sadd 1 w)))))
+
+let spec dai (w : usize) : usize = Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) 20) w
+
+let spec dbi (l : usize) (w : usize) : usize = Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd l 24) w)
+
+let lemma walk_next (n : usize) (f0 : usize) (r0 : int) (f1 : usize) (r1 : int) (a : usize) (b : usize) : unit
+= if 1 <= r0 then Pia.Math.Cost.gcost_le n f1 r1 f0 (r0 - 1) (int 63) a b b
+  else if f1 <= f0 then (
+    Pia.Math.Cost.sadd_mono f1 f1 f0 f0;
+    Pia.Math.Cost.sadd_grows f0 f0;
+    Pia.Math.Cost.gcost_le n f1 r1 (Pia.Math.Cost.sadd f0 f0) (int 63) (int 63) a b b)
+  else Pia.Math.Cost.gcost_le n f1 r1 (Pia.Math.Cost.sadd f0 f0) (int 63) (int 63) a b b
+
+let lemma lvl_iter (a : usize) (f : usize) (b : usize) (c : usize) (g : usize) (g2 : usize) : unit
+= Pia.Math.Cost.sadd_assoc f b c;
+  Pia.Math.Cost.sadd_assoc a f (Pia.Math.Cost.sadd b c);
+  Pia.Math.Cost.sadd_swap a f (Pia.Math.Cost.sadd b c);
+  Pia.Math.Cost.sadd_assoc a b c;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f b) c)) g (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a b) c) f) g2;
+  Pia.Math.Cost.sadd_grows a b;
+  Pia.Math.Cost.sadd_grows (Pia.Math.Cost.sadd a b) c;
+  Pia.Math.Cost.sadd_grows (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a b) c) f;
+  Pia.Math.Cost.sadd_mono a g (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a b) c) f) g2
+
+let lemma lvl_call (x : usize) (x2 : usize) (g : usize) (g2 : usize) : unit
+= ()
 
 (* From node at down to the leaf for x. *)
-let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (x : k) : result usize Pia.Mem.Alloc.oom
+let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (x : k) (spec w : usize) (spec hh : usize) (spec f0 : usize) (spec r0 : int) (spec l0 : usize) : result usize Pia.Mem.Alloc.oom
   decreases p.nd.ht.v.[at]
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreePools.ok_inner p km vm um zm bm at;
   Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v at;
   let h = Pia.Mem.BtreeNodes.ck p.nd.ht at in
-  let j = pick<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm at x in
-  if h = 1 then leaf_at<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at j x
+  (if h <= 1 then (Pia.Math.Cost.gcost_base h 0 (int 0) (int 63) (dac w) (dbc w); Pia.Math.Cost.gcost_base h f0 r0 (int 63) (dai w) (dbi l0 w))
+   else (Pia.Math.Cost.gcost_step h 0 (int 0) (int 63) (dac w) (dbc w); Pia.Math.Cost.gcost_step h f0 r0 (int 63) (dai w) (dbi l0 w)));
+  let j = pick_cap<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm at x w in
+  if h = 1 then (
+    leaf_at<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at j x w)
   else (
     let c : usize = Pia.Mem.BtreeNodes.rk p.nd.kids at j in
     Pia.Mem.Btree.routes_of p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c;
     Pia.Mem.Btree.route_deg p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c;
     Pia.Mem.BtreePools.ok_inner p km vm um zm bm c;
     if Pia.Mem.BtreeNodes.ck p.nd.deg c = 8 then (
-      match inner_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at j x with
-      | Err e -> Err e
-      | Ok n -> descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt n x)
-    else descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt c x)
+      match inner_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at j x w with
+      | Err e -> (lvl_iter (Pia.Math.Cost.scan 8 w) f0 20 w 0 (Pia.Math.Cost.gcost (h - 1) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w)); Err e)
+      | Ok n ->
+        walk_next (h - 1) f0 r0 (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) (dai w) (dbi l0 w);
+        walk_next (h - 1) 0 (int 0) 0 (int 0) (dac w) (dbc w);
+        lvl_call (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) 2) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1274 (Pia.Math.Cost.sadd 1 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) 2) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1274 (Pia.Math.Cost.sadd 1 w)))) (Pia.Math.Cost.gcost (h - 1) 0 (int 0) (int 63) (dac w) (dbc w)) (Pia.Math.Cost.gcost (h - 1) (if 1 <= int 0 then 0 else Pia.Math.Cost.sadd 0 0) (if 1 <= int 0 then int 0 - 1 else int 63) (int 63) (dac w) (dbc w));
+        lvl_iter (Pia.Math.Cost.scan 8 w) f0 20 w (Pia.Math.Cost.gcost (h - 1) (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.gcost (h - 1) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w));
+        descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt n x w (h - 1) (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) l0)
+    else (
+      walk_next (h - 1) f0 r0 f0 r0 (dai w) (dbi l0 w);
+      walk_next (h - 1) 0 (int 0) 0 (int 0) (dac w) (dbc w);
+      lvl_call (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) 2) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1274 (Pia.Math.Cost.sadd 1 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) 2) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1274 (Pia.Math.Cost.sadd 1 w)))) (Pia.Math.Cost.gcost (h - 1) 0 (int 0) (int 63) (dac w) (dbc w)) (Pia.Math.Cost.gcost (h - 1) (if 1 <= int 0 then 0 else Pia.Math.Cost.sadd 0 0) (if 1 <= int 0 then int 0 - 1 else int 63) (int 63) (dac w) (dbc w));
+      lvl_iter (Pia.Math.Cost.scan 8 w) f0 20 w (Pia.Math.Cost.gcost (h - 1) f0 r0 (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.gcost (h - 1) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w));
+      descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt c x w (h - 1) f0 r0 l0))
 
 (* A height at most one more than b, stated over ints. *)
 let lemma ht_le (a : usize) (b : usize) : unit
 = ()
 
+(* A root that grew at most one level. *)
+let lemma ins_more (hh : usize) (hr : usize) (f : usize) (r : int) (a : usize) (b : usize) : unit
+= if hh = hr && hr < 18446744073709551615 then Pia.Math.Cost.gcost_more hr f r (int 63) a b else ()
+
 (* pool_insert below a root that is an inner node: top, descend, then
    tree_add, keys and values kept relative to p00. *)
-let inner_insert (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : inout mutable usize) (x : k) (y : v) (over : bool) : result (bool, usize) Pia.Mem.Alloc.oom
-= match top<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt x with
+let inner_insert (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (rt : inout mutable usize) (x : k) (y : v) (over : bool) (spec w : usize) (spec hr : usize) (spec f0 : usize) (spec r0 : int) (spec l0 : usize) : result (bool, usize) Pia.Mem.Alloc.oom
+= match top<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt x w (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) with
   | Err e -> Err e
   | Ok at ->
-    match descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at x with
+    walk_next (p.nd.ht.v.[at]) f0 r0 (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) (dai w) (dbi l0 w);
+    ins_more (p.nd.ht.v.[at]) hr (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (dai w) (dbi l0 w);
+    ins_more (p.nd.ht.v.[at]) hr 0 (int 0) (dac w) (dbc w);
+    ic_lift (Pia.Math.Cost.gcost (p.nd.ht.v.[at]) 0 (int 0) (int 63) (dac w) (dbc w)) (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hr 1) 0 (int 0) (int 63) (dac w) (dbc w)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) 15))));
+    ii_lift f0 (Pia.Math.Cost.gcost (p.nd.ht.v.[at]) (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.gcost (p.nd.ht.v.[at]) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hr 1) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16);
+    match descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at x w (p.nd.ht.v.[at]) (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) l0 with
     | Err e -> Err e
     | Ok l ->
-        Ok (tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt false l x y over)
+        Ok (tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt false l x y over w)
+
+(* inner_insert's calls: the descent's walk within the longer one. *)
+let lemma ic_lift (g1 : usize) (g3 : usize) (t : usize) : unit
+= Pia.Math.Cost.sadd_mono 1 g1 1 g3;
+  Pia.Math.Cost.sadd_mono 1200 (Pia.Math.Cost.sadd 1 g1) 1200 (Pia.Math.Cost.sadd 1 g3);
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) 0 (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t;
+  Pia.Math.Cost.sadd_mono 1200 0 (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t
+
+(* inner_insert's iterations: the descent's walk within the longer one. *)
+let lemma ii_lift (f0 : usize) (g1 : usize) (g2 : usize) (g3 : usize) (t : usize) : unit
+= Pia.Math.Cost.sadd_mono f0 g1 f0 g3;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd f0 g1) t (Pia.Math.Cost.sadd f0 g3) t;
+  Pia.Math.Cost.sadd_mono f0 0 f0 g3;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd f0 g3) 0 (Pia.Math.Cost.sadd f0 g3) t;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd f0 g1) 0 (Pia.Math.Cost.sadd f0 g3) t
+
+(* inner_insert's iterations within the walk one level longer. *)
+let lemma pi_up (n : usize) (f : usize) (r : int) (a : usize) (b : usize) (t : usize) : unit
+= assert (Pia.Math.Cost.sadd n 1 = n + 1);
+  Pia.Math.Cost.gcost_step (n + 1) f r (int 63) a b;
+  Pia.Math.Cost.sadd_mono 0 f a f;
+  Pia.Math.Cost.sadd_mono f (Pia.Math.Cost.gcost n (if 1 <= r then f else Pia.Math.Cost.sadd f f) (if 1 <= r then r - 1 else int 63) (int 63) a b) (Pia.Math.Cost.sadd a f) (Pia.Math.Cost.gcost n (if 1 <= r then f else Pia.Math.Cost.sadd f f) (if 1 <= r then r - 1 else int 63) (int 63) a b);
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd f (Pia.Math.Cost.gcost n (if 1 <= r then f else Pia.Math.Cost.sadd f f) (if 1 <= r then r - 1 else int 63) (int 63) a b)) t (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd n 1) f r (int 63) a b) t
+
+(* A root step's take, then the rest, within one more level. *)
+let lemma pi_root (f : usize) (g : usize) (d : usize) (t : usize) : unit
+= Pia.Math.Cost.sadd_assoc f g t;
+  Pia.Math.Cost.sadd_mono 0 f d f;
+  Pia.Math.Cost.sadd_mono f g (Pia.Math.Cost.sadd d f) g;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd f g) t (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd d f) g) t
+
+(* The calls pool_insert spends. *)
+let spec pcalls (hn : usize) (w : usize) : usize
+= Pia.Math.Cost.sadd 1195 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hn 1) 0 (int 0) (int 63) (dac w) (dbc w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) 15))))))
+
+(* The iterations pool_insert spends. *)
+let spec piters (hn : usize) (f0 : usize) (r0 : int) (l0 : usize) (w : usize) : usize
+= if hn < 4294967295 then Pia.Math.Cost.sadd (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd hn 1) 1) f0 r0 (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16) else 18446744073709551615
+
+(* piters grows with the footprints. *)
+let lemma piters_mono (hn : usize) (f0 : usize) (r0 : int) (l0 : usize) (w : usize) (f2 : usize) (l2 : usize) : unit
+= Pia.Math.Cost.sadd_mono l0 24 l2 24;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd l0 24) w (Pia.Math.Cost.sadd l2 24) w;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.scan 8 w) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd l0 24) w) (Pia.Math.Cost.scan 8 w) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd l2 24) w);
+  Pia.Math.Cost.gcost_le (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd hn 1) 1) f0 r0 f2 r0 (int 63) (dai w) (dbi l0 w) (dbi l2 w);
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd hn 1) 1) f0 r0 (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16) (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd hn 1) 1) f2 r0 (int 63) (dai w) (dbi l2 w)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16)
+
+(* inner_insert's iterations from height hn within piters. *)
+let lemma pc_iter (hn : usize) (f0 : usize) (r0 : int) (l0 : usize) (w : usize) : unit
+= if hn < 4294967295 then pi_up (Pia.Math.Cost.sadd hn 1) f0 r0 (dai w) (dbi l0 w) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16) else ()
+
+(* A leaf root's split, then inner_insert from height 1. *)
+let lemma pa_iter (hn : usize) (f0 : usize) (r0 : int) (f1 : usize) (r1 : int) (a : usize) (b : usize) (t : usize) : unit
+= pi_up 2 f1 r1 a b t;
+  walk_next 3 f0 r0 f1 r1 a b;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.gcost 3 f1 r1 (int 63) a b) t (Pia.Math.Cost.gcost 3 (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) a b) t;
+  pi_root f0 (Pia.Math.Cost.gcost 3 (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) a b) a t;
+  Pia.Math.Cost.gcost_step 4 f0 r0 (int 63) a b;
+  assert (Pia.Math.Cost.sadd 2 1 = 3 && Pia.Math.Cost.sadd (Pia.Math.Cost.sadd hn 1) 1 = 4);
+  Pia.Math.Cost.sadd_mono f0 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f1 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd 1 1) (if 1 <= r1 then f1 else Pia.Math.Cost.sadd f1 f1) (if 1 <= r1 then r1 - 1 else int 63) (int 63) a b)) t) f0 (Pia.Math.Cost.sadd (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd 2 1) f1 r1 (int 63) a b) t)
+
+(* A leaf root's failed split. *)
+let lemma pa_err (hn : usize) (f0 : usize) (r0 : int) (a : usize) (b : usize) (t : usize) : unit
+= assert (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd hn 1) 1 = 4);
+  Pia.Math.Cost.gcost_step 4 f0 r0 (int 63) a b;
+  Pia.Math.Cost.sadd_mono 0 f0 a f0;
+  Pia.Math.Cost.sadd_grows (Pia.Math.Cost.sadd a f0) (Pia.Math.Cost.gcost 3 (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) a b);
+  Pia.Math.Cost.sadd_grows (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a f0) (Pia.Math.Cost.gcost 3 (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) a b)) t
+
+(* The calls of a leaf root's split. *)
+let lemma pa_call (a : usize) (b : usize) (t : usize) : unit
+= Pia.Math.Cost.gcost_more 2 0 (int 0) (int 63) a b;
+  let g1 = Pia.Math.Cost.gcost (Pia.Math.Cost.sadd 1 1) 0 (int 0) (int 63) a b in
+  let g2 = Pia.Math.Cost.gcost (Pia.Math.Cost.sadd 2 1) 0 (int 0) (int 63) a b in
+  assert (g1 <= g2);
+  Pia.Math.Cost.sadd_mono 1 g1 1 g2;
+  Pia.Math.Cost.sadd_mono 1200 (Pia.Math.Cost.sadd 1 g1) 1200 (Pia.Math.Cost.sadd 1 g2);
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g2)) t;
+  Pia.Math.Cost.sadd_mono 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t) 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g2)) t);
+  Pia.Math.Cost.sadd_mono 1195 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t)) 1195 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g2)) t))
 
 (* Puts x with value y into the tree at rt. *)
-let pool_insert (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rt : inout mutable usize) (lfy : inout mutable bool) (x : k) (y : v) (over : bool) : result (bool, usize) Pia.Mem.Alloc.oom
+let pool_insert (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rt : inout mutable usize) (lfy : inout mutable bool) (x : k) (y : v) (over : bool) (spec w : usize) (spec hn : usize) (spec f0 : usize) (spec r0 : int) (spec l0 : usize) : result (bool, usize) Pia.Mem.Alloc.oom
 = Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
   Pia.Mem.BtreeNodes.ok_shaped p km vm um zm bm;
   Pia.Mem.BtreeNodePair.kv_refl p;
@@ -1243,23 +1868,27 @@ let pool_insert (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
      Pia.Mem.Btree.leaf_of p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v rt;
      Pia.Mem.Btree.leaf_parts p.lf.keys.v p.lf.cnt.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v rt;
      if Pia.Mem.BtreeNodes.ck p.lf.cnt rt = 8 then (
-       match root_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt with
-       | Err e -> Err Pia.Mem.Alloc.OutOfMemory
+       match root_step<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt x w f0 r0 with
+       | Err e -> (pa_err hn f0 r0 (dai w) (dbi l0 w) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16); Err Pia.Mem.Alloc.OutOfMemory)
        | Ok n ->
          (rt <- n;
           lfy <- false;
           assert (p.nd.deg.v.[rt] < 8 && p.nd.ht.v.[rt] = 1 && phi p >= phi (old p) - 3 && Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p));
-          let a = inner_insert<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt x y over in
+          pa_iter hn f0 r0 (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) (dai w) (dbi l0 w) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16);
+          pa_call (dac w) (dbc w) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) 15))));
+          let a = inner_insert<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt x y over w 1 (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) l0 in
           assert (match a with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 && phi p >= phi (old p) - 4 && hgt p rt lfy <= 1 | Err _ -> true);
           assert (Pia.Mem.BtreePools.lroom (old p) >= 1 && phi (old p) >= 4 ==> (match a with | Ok _ -> true | Err _ -> false));
           a))
      else (
-       let t = tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt true rt x y over in
+       Pia.Math.Cost.sadd_mono 0 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16) (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd hn 1) 1) f0 r0 (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16);
+       let t = tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt true rt x y over w in
        assert (Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && phi p = phi (old p) && hgt p rt lfy = 0);
        Ok t))
   else (
     assert (old (hgt p rt lfy) = int p.nd.ht.v.[rt] && phi (old p) = phi p && Pia.Mem.BtreePools.lroom (old p) = Pia.Mem.BtreePools.lroom p);
-    let a = inner_insert<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt x y over in
+    pc_iter hn f0 r0 l0 w;
+    let a = inner_insert<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) rt x y over w hn f0 r0 l0 in
     assert (hgt p rt lfy = int p.nd.ht.v.[rt]);
     assert (match a with | Ok _ -> Pia.Mem.BtreePools.lroom p >= Pia.Mem.BtreePools.lroom (old p) - 1 | Err _ -> true);
     assert (match a with | Ok _ -> phi p >= phi (old p) - 4 | Err _ -> true);

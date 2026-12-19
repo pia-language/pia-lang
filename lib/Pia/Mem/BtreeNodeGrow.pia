@@ -49,6 +49,11 @@ interface BtreeNodeGrows = sig
     ensures Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 = Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    ensures Pia.Mem.BtreePools.kept_inner (old p.nd) p.nd && Pia.Mem.BtreePools.kept_leaf (old p.lf) p.lf
+    ensures forall (e in 0 .. len p.nd.seps.v). p.nd.seps.v.[e] = old (p.nd.seps.v.[e])
+    ensures forall (e in 0 .. len p.nd.deg.v). e = rt || p.nd.deg.v.[e] = old (p.nd.deg.v.[e])
+    costs calls <= 9
+    costs iterations <= 0
   (** Slot u of row n is element n * 8 + u. *)
   let lemma row_of : (n : usize) -> (u : usize) -> unit
     requires n < 536870912 && u < 8
@@ -96,6 +101,8 @@ interface BtreeNodeGrows = sig
     ensures forall (t in 0 .. len seps.v). (p * 8 <= t && t < p * 8 + 8) || seps.v.[t] = old (seps.v.[t])
     ensures forall (t in 0 .. len kids.v). (p * 8 <= t && t < p * 8 + 8) || kids.v.[t] = old (kids.v.[t])
     ensures forall (t in 0 .. 8). seps.v.[m * 8 + t] = old (seps.v.[m * 8 + t]) && kids.v.[m * 8 + t] = old (kids.v.[m * 8 + t])
+    costs calls <= 13
+    costs iterations <= 16
   (** d's first four slots take c's last four; only d's slots change. *)
   let copy4 : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (seps : inout mutable Pia.Mem.Rows.rows k r) -> (kids : inout mutable Pia.Mem.Rows.rows u32 r) -> (c : usize) -> (d : usize) -> unit
     requires Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.present seps (c / 64) && Pia.Mem.Rows.present seps (d / 64)
@@ -106,6 +113,8 @@ interface BtreeNodeGrows = sig
     ensures forall (t in 0 .. 4). seps.v.[d * 8 + t] = old (seps.v.[c * 8 + 4 + t]) && kids.v.[d * 8 + t] = old (kids.v.[c * 8 + 4 + t])
     ensures forall (t in 0 .. len seps.v). (d * 8 <= t && t < d * 8 + 8) || seps.v.[t] = old (seps.v.[t])
     ensures forall (t in 0 .. len kids.v). (d * 8 <= t && t < d * 8 + 8) || kids.v.[t] = old (kids.v.[t])
+    costs calls <= 32
+    costs iterations <= 4
   (** p gains c's middle separator and child d at j + 1, d's slots take c's last four, and c and d have four children each; only p's and d's slots change. *)
   let split_slots : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (seps : inout mutable Pia.Mem.Rows.rows k r) -> (kids : inout mutable Pia.Mem.Rows.rows u32 r) -> (deg : inout mutable Pia.Mem.Cells.cells usize r) -> (p : usize) -> (j : usize) -> (c : usize) -> (d : usize) -> unit
     requires Pia.Mem.Rows.coupled seps && Pia.Mem.Rows.present seps (p / 64) && Pia.Mem.Rows.present seps (c / 64) && Pia.Mem.Rows.present seps (d / 64)
@@ -120,6 +129,8 @@ interface BtreeNodeGrows = sig
     ensures seps.v.[p * 8 + j + 1] = old (seps.v.[c * 8 + 4]) && kids.v.[p * 8 + j + 1] = d && kids.v.[p * 8 + j] = old (kids.v.[p * 8 + j])
     ensures Pia.Mem.BtreeGrow.upper4 (old seps.v) (old kids.v) seps.v kids.v c d && Pia.Mem.BtreeGrow.slots (old seps.v) (old kids.v) seps.v kids.v p d && Pia.Mem.BtreeGrow.degs (old deg.v) deg.v p c d
     ensures Pia.Mem.BtreeSplit.prefix (old seps.v) (old kids.v) seps.v kids.v p j && Pia.Mem.BtreeSplit.shifted (old seps.v) (old kids.v) seps.v kids.v p j (old (deg.v.[p]))
+    costs calls <= 51
+    costs iterations <= 20
   (** c's last four children name d as their parent, and d names p. *)
   let reparent : (r : region) -> (ht : borrowed Pia.Mem.Cells.cells usize r) -> (kids : borrowed Pia.Mem.Rows.rows u32 r) -> (ipar : inout mutable Pia.Mem.Cells.cells u32 r) -> (lpar : inout mutable Pia.Mem.Cells.cells u32 r) -> (c : usize) -> (d : usize) -> (p : usize) -> unit
     requires Pia.Mem.Cells.coupled ht && Pia.Mem.Cells.present ht (c / 64) && Pia.Mem.Rows.coupled kids && Pia.Mem.Rows.present kids (c / 64)
@@ -131,6 +142,8 @@ interface BtreeNodeGrows = sig
     ensures Pia.Mem.Cells.coupled lpar && Pia.Mem.Cells.same_books (old lpar) lpar && (forall (h : usize). Pia.Mem.Cells.present lpar h = old (Pia.Mem.Cells.present lpar h))
     ensures ipar.v.[d] = p && (c = d || ipar.v.[c] = old (ipar.v.[c]))
     ensures Pia.Mem.BtreeGrow.moved4 kids.v ht.v ipar.v lpar.v c d && Pia.Mem.BtreeGrow.pars kids.v (old ipar.v) ipar.v c d && Pia.Mem.BtreeGrow.lpars kids.v (old lpar.v) lpar.v c d
+    costs calls <= 15
+    costs iterations <= 0
   (** d takes c's height and upper bound, and s for its lower bound; c's upper bound becomes s. Only c and d change; d's live flag is the pool's, il1 against the tree's il0 from before. *)
   let set_scal : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (ht : inout mutable Pia.Mem.Cells.cells usize r) -> (ilo : inout mutable Pia.Mem.Cells.cells k r) -> (ilop : inout mutable Pia.Mem.Cells.cells bool r) -> (ihi : inout mutable Pia.Mem.Cells.cells k r) -> (ihop : inout mutable Pia.Mem.Cells.cells bool r) -> (spec il0 : [bool]) -> (spec il1 : [bool]) -> (c : usize) -> (d : usize) -> (p : usize) -> (s : k) -> unit
     requires Pia.Mem.Cells.coupled ht && Pia.Mem.Cells.present ht (c / 64) && Pia.Mem.Cells.present ht (d / 64)
@@ -149,6 +162,8 @@ interface BtreeNodeGrows = sig
     ensures ht.v.[c] = old (ht.v.[c]) && ilo.v.[c] = old (ilo.v.[c]) && ilop.v.[c] = old (ilop.v.[c]) && ihi.v.[c] = s && ihop.v.[c] = false
     ensures ht.v.[d] = old (ht.v.[c]) && ilo.v.[d] = s && ilop.v.[d] = false && ihi.v.[d] = old (ihi.v.[c]) && ihop.v.[d] = old (ihop.v.[c])
     ensures ht.v.[p] = old (ht.v.[p]) && ilo.v.[p] = old (ilo.v.[p]) && ilop.v.[p] = old (ilop.v.[p]) && ihi.v.[p] = old (ihi.v.[p]) && ihop.v.[p] = old (ihop.v.[p])
+    costs calls <= 13
+    costs iterations <= 0
   (** c's last four children are live and their segments are present, in the leaf pool when c has height 1, else in the inner pool, where none is d: what reparent asks. *)
   let lemma kids_here : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (il0 : [bool]) -> (c : usize) -> (d : usize) -> unit
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && but p il0 d
@@ -175,6 +190,11 @@ interface BtreeNodeGrows = sig
     ensures il0.[c] ==> Pia.Mem.BtreeGrow.pot p.nd.deg.v p.nd.ilive.v 536870912 + 3 <= Pia.Mem.BtreeGrow.pot (old p.nd.deg.v) il0 536870912
     ensures Pia.Mem.BtreePools.lroom p = Pia.Mem.BtreePools.lroom (old p) && Pia.Mem.BtreePools.iroom p = Pia.Mem.BtreePools.iroom (old p)
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
+    ensures Pia.Mem.BtreePools.kept_inner (old p.nd) p.nd && Pia.Mem.BtreePools.kept_leaf (old p.lf) p.lf
+    ensures Pia.Mem.BtreeGrow.upper4 (old p.nd.seps.v) (old p.nd.kids.v) p.nd.seps.v p.nd.kids.v c d && Pia.Mem.BtreeGrow.slots (old p.nd.seps.v) (old p.nd.kids.v) p.nd.seps.v p.nd.kids.v pn d && Pia.Mem.BtreeGrow.degs (old p.nd.deg.v) p.nd.deg.v pn c d
+    ensures Pia.Mem.BtreeSplit.prefix (old p.nd.seps.v) (old p.nd.kids.v) p.nd.seps.v p.nd.kids.v pn j && Pia.Mem.BtreeSplit.shifted (old p.nd.seps.v) (old p.nd.kids.v) p.nd.seps.v p.nd.kids.v pn j (old (p.nd.deg.v.[pn])) && p.nd.seps.v.[pn * 8 + j + 1] = old (p.nd.seps.v.[c * 8 + 4])
+    costs calls <= 84
+    costs iterations <= 20
   (** The potential of the live nodes of inner segment j: their weights added to acc, the potential of the nodes before the segment. *)
   let seg_pot : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (j : usize) -> (acc : usize) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && j < 8388608
@@ -269,6 +289,7 @@ let copy4 (k : type where Pia.Core.Order.Ord k) (r : region) (seps : inout mutab
     invariant forall (t in 0 .. i). seps.v.[d * 8 + t] = old (seps.v.[c * 8 + 4 + t]) && kids.v.[d * 8 + t] = old (kids.v.[c * 8 + 4 + t])
     invariant forall (t in 0 .. len seps.v). (d * 8 <= t && t < d * 8 + i) || seps.v.[t] = old (seps.v.[t])
     invariant forall (t in 0 .. len kids.v). (d * 8 <= t && t < d * 8 + i) || kids.v.[t] = old (kids.v.[t])
+    invariant spent calls <= 8 * i && spent iterations <= i
   do
     let s = Pia.Mem.BtreeNodes.rk seps c (4 + i) in
     Pia.Mem.BtreeNodes.wk seps d i s;

@@ -31,14 +31,14 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 1772 proved, 0 failed, 0 skipped
+// CHECK: 2510 proved, 0 failed, 0 skipped
 *)
 
 (* The insert keeps the pools' invariant and the tree's whatever happens,
    and on Err the tree holds the same keys.
 // IFACE: let spec tree :
 // IFACE: let pool_insert :
-// IFACE-SAME: requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
+// IFACE: requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
 // IFACE-SAME: ensures Pia.Mem.BtreePools.ok p km vm um zm bm
 // IFACE-SAME: Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
 // IFACE-SAME: Err _ -> forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)

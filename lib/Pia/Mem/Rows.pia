@@ -69,6 +69,8 @@ interface RowStore = sig
   let get : (t : type) -> (r : region) -> (g : borrowed rows t r) -> (e : usize) -> t
     requires coupled g && present g (e / 512)
     ensures result = g.v.[e]
+    costs calls <= 0
+    costs iterations <= 0
   (** Writes element e of a present segment; the books and every other element stay. *)
   let put : (t : type) -> (r : region) -> (@keeps g : inout mutable rows t r) -> (e : usize) -> (x : t) -> unit
     requires coupled g && present g (e / 512)
@@ -76,6 +78,8 @@ interface RowStore = sig
     ensures forall (j : usize). present g j = old (present g j)
     ensures g.v.[e] = x
     ensures forall (i in 0 .. len g.v). i = e || g.v.[i] = old (g.v.[i])
+    costs calls <= 0
+    costs iterations <= 0
   (** Row l is the eight elements from offset (l & 63) * 8 of segment l >> 6. *)
   let lemma row_base : (l : usize) -> unit
     requires l < 536870912
@@ -93,6 +97,8 @@ interface RowStore = sig
     ensures forall (j : usize). present g j = old (present g j)
     ensures g.v.[l * 8 + i] = x
     ensures forall (e in 0 .. len g.v). e = l * 8 + i || g.v.[e] = old (g.v.[e])
+    costs calls <= 0
+    costs iterations <= 0
   (** The eight elements of ks from o are sorted up to n. *)
   let spec sorted_at : (k : type where Pia.Core.Order.Ord k) -> (ks : [k]) -> (o : usize) -> (n : usize) -> bool
     requires o + 8 <= len ks && n <= 8
@@ -109,6 +115,8 @@ interface RowStore = sig
     ensures forall (j in 0 .. n). j < q || sg.[o + j + 1] = old (sg.[o + j])
     ensures sorted_at sg o (n + 1)
     ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+    costs calls <= 2
+    costs iterations <= 8
   (** A row copied element by element is as sorted as the original. *)
   let lemma copied8 : (k : type where Pia.Core.Order.Ord k) -> (a : [k]) -> (ao : usize) -> (b : [k]) -> (bo : usize) -> (n : usize) -> unit
     requires ao + 8 <= len a && bo + 8 <= len b && n <= 8
@@ -154,6 +162,8 @@ interface RowStore = sig
     ensures forall (j in 0 .. n). j < q || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j])
     ensures Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] (n + 1)
     ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+    costs calls <= 3
+    costs iterations <= 8
   (** Erases element p of the n sorted elements of the row at offset o (erase_row's step). *)
   let er8 : (k : type where Pia.Core.Order.Ord k) -> (sg : borrowed inout mutable [k]) -> (o : usize) -> (n : usize) -> (p : usize) -> unit
     requires o + 8 <= len sg && p < n && n <= 8
@@ -163,6 +173,8 @@ interface RowStore = sig
     ensures forall (j in 0 .. n). j < p || j + 1 >= n || sg.[o + j] = old (sg.[o + j + 1])
     ensures sorted_at sg o (n - 1)
     ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+    costs calls <= 2
+    costs iterations <= 14
   (** Erases element p of row l's n sorted elements; no other row changes. *)
   let erase_row : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : inout mutable rows k r) -> (l : usize) -> (n : usize) -> (p : usize) -> unit
     requires coupled g && present g (l / 64)
@@ -173,6 +185,8 @@ interface RowStore = sig
     ensures forall (j in 0 .. n). j < p || j + 1 >= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j + 1])
     ensures Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] (n - 1)
     ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+    costs calls <= 3
+    costs iterations <= 14
   (** Moves elements p .. n of the row at offset o up one (shift_up_row's step). *)
   let up8 : (t : type) -> (sg : borrowed inout mutable [t]) -> (o : usize) -> (p : usize) -> (n : usize) -> unit
     requires o + 8 <= len sg && p <= n && n < 8
@@ -181,6 +195,8 @@ interface RowStore = sig
     ensures forall (j in 0 .. n). j < p || sg.[o + j + 1] = old (sg.[o + j])
     ensures forall (j in 0 .. 8). j <= n || sg.[o + j] = old (sg.[o + j])
     ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+    costs calls <= 1
+    costs iterations <= 8
   (** Moves elements p .. n of row l up one, leaving p as it was; no other row changes. *)
   let shift_up_row : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (l : usize) -> (p : usize) -> (n : usize) -> unit
     requires coupled g && present g (l / 64)
@@ -191,6 +207,8 @@ interface RowStore = sig
     ensures forall (j in 0 .. n). j < p || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j])
     ensures forall (j in 0 .. 8). j <= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j])
     ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+    costs calls <= 2
+    costs iterations <= 8
   (** Moves elements p + 1 .. n of the row at offset o down one (shift_down_row's step). *)
   let down8 : (t : type) -> (sg : borrowed inout mutable [t]) -> (o : usize) -> (p : usize) -> (n : usize) -> unit
     requires o + 8 <= len sg && p < n && n <= 8
@@ -199,6 +217,8 @@ interface RowStore = sig
     ensures forall (j in 0 .. n). j < p || j + 1 >= n || sg.[o + j] = old (sg.[o + j + 1])
     ensures forall (j in 0 .. 8). j + 1 < n || sg.[o + j] = old (sg.[o + j])
     ensures forall (i in 0 .. len sg). (i >= o && i < o + 8) || sg.[i] = old (sg.[i])
+    costs calls <= 1
+    costs iterations <= 8
   (** Moves elements p + 1 .. n of row l down one; no other row changes. *)
   let shift_down_row : (t : type) -> (r : region) -> (g : inout mutable rows t r) -> (l : usize) -> (p : usize) -> (n : usize) -> unit
     requires coupled g && present g (l / 64)
@@ -209,6 +229,8 @@ interface RowStore = sig
     ensures forall (j in 0 .. n). j < p || j + 1 >= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j + 1])
     ensures forall (j in 0 .. 8). j + 1 < n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j])
     ensures forall (e in 0 .. len g.v). e / 8 = l || g.v.[e] = old (g.v.[e])
+    costs calls <= 2
+    costs iterations <= 8
   (** The first of the n sorted elements of the row at offset o not less than x (lower_row's step). *)
   let low8 : (k : type where Pia.Core.Order.Ord k) -> (sg : [k]) -> (o : usize) -> (n : usize) -> (x : k) -> usize
     requires o + 8 <= len sg && n <= 8
@@ -245,6 +267,26 @@ interface RowStore = sig
     ensures forall (i in result .. f - b). less x g.v.[l * 8 + b + i]
     costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less x e)))
     costs iterations <= Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less x e))
+  (** lower_row, its compares bounded by w, a ceiling on the n keys it reads, rather than by every key's. *)
+  let lower_row_cap : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed rows k r) -> (l : usize) -> (n : usize) -> (x : k) -> (spec w : usize) -> usize
+    requires coupled g && present g (l / 64)
+    requires n <= 8 && Pia.Mem.Map.sorted g.v.[l * 8 .. l * 8 + 8] n
+    requires Pia.Math.Cost.capr g.v (l * 8) n (let [x] (e : k) : usize => cost of less e x) w
+    ensures result <= n
+    ensures forall (i in 0 .. result). less g.v.[l * 8 + i] x
+    ensures forall (i in result .. n). less g.v.[l * 8 + i] x = false
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)
+    costs iterations <= Pia.Math.Cost.scan 8 w
+  (** upper_row, its compares bounded by w, a ceiling on the f - b keys it reads. *)
+  let upper_row_cap : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed rows k r) -> (l : usize) -> (b : usize) -> (f : usize) -> (x : k) -> (spec w : usize) -> usize
+    requires coupled g && present g (l / 64)
+    requires b <= f && f <= 8 && Pia.Mem.Map.sorted g.v.[l * 8 + b .. l * 8 + f] (f - b)
+    requires Pia.Math.Cost.capq g.v (l * 8 + b) (f - b) (let [x] (e : k) : usize => cost of less x e) w
+    ensures result <= f - b
+    ensures forall (i in 0 .. result). less x g.v.[l * 8 + b + i] = false
+    ensures forall (i in result .. f - b). less x g.v.[l * 8 + b + i]
+    costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)
+    costs iterations <= Pia.Math.Cost.scan 8 w
   (** The directory and every present segment are live blocks of m, the segments distinct and apart from the directory. *)
   let spec owned : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : rows t r) -> (m : a) -> bool @opaque
   (** What owned says of the allocator and the directory. *)
@@ -485,6 +527,7 @@ interface RowStore = sig
   (** Moves every segment to a directory twice as long (one, from none), and gives the old one back; on OutOfMemory nothing changes. *)
   let widen : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable rows t r) -> (m : inout mutable a) -> result unit Pia.Mem.Alloc.oom
     requires coupled g && owned g m && g.held = len g.dir.slot
+    ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures len g.dir.slot >= old (len g.dir.slot) && (forall (h in 0 .. old (len g.dir.slot)). g.dir.slot.[h].i = old g.dir.slot.[h].i && len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot))
     ensures coupled g && owned g m && g.held = old g.held
     ensures owner m = old (owner m)
@@ -734,6 +777,29 @@ let upper8 (k : type where Pia.Core.Order.Ord k) (sg : [k]) (o : usize) (b : usi
   u
 
 (* C++: std::upper_bound over the f - b sorted elements of row l from b: how many are not above x, read from the row's segment, found once. *)
+(* lower_row with its compares bounded by w. *)
+let lower_row_cap (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed rows k r) (l : usize) (n : usize) (x : k) (spec w : usize) : usize
+= row_view g l;
+  let s = l >> 6 in
+  let o = (l & 63) * 8 in
+  Pia.Mem.Map.copied g.v.[l * 8 .. l * 8 + 8] g.dir.slot.[s].slot.[o .. o + 8] n;
+  let u = low8 g.dir.slot.[s].slot o n x in
+  Pia.Math.Cost.runs_same g.dir.slot.[s].slot o g.v (l * 8) n 8 (let [x] (e : k) : usize => cost of less e x);
+  Pia.Math.Cost.runs_cap g.v (l * 8) n 8 (let [x] (e : k) : usize => cost of less e x) w;
+  u
+
+(* upper_row with its compares bounded by w. *)
+let upper_row_cap (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed rows k r) (l : usize) (b : usize) (f : usize) (x : k) (spec w : usize) : usize
+= row_view g l;
+  let s = l >> 6 in
+  let o = (l & 63) * 8 in
+  Pia.Mem.Map.copied g.v.[l * 8 + b .. l * 8 + f] g.dir.slot.[s].slot.[o + b .. o + f] (f - b);
+  let u = upper8 g.dir.slot.[s].slot o b f x in
+  Pia.Math.Cost.runs_same g.dir.slot.[s].slot (o + b) g.v (l * 8 + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e);
+  Pia.Math.Cost.runs_capq g.v (l * 8 + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e) w;
+  Pia.Math.Cost.scan_mono (8 - b) 8 w;
+  u
+
 let upper_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed rows k r) (l : usize) (b : usize) (f : usize) (x : k) : usize
 = row_view g l;
   let s = l >> 6 in

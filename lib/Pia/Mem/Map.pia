@@ -548,12 +548,15 @@ let shift_up (t : type) (xs : borrowed inout mutable [t]) (p : usize) (n : usize
   ensures forall (i in 0 .. p + 1). xs.[i] = old (xs.[i])
   ensures forall (j in 0 .. n). j < p || xs.[j + 1] = old (xs.[j])
   ensures forall (j in 0 .. len xs). j <= n || xs.[j] = old (xs.[j])
+  costs calls <= 0
+  costs iterations <= n - p
 = let i : mutable usize = n in
   while i > p
     invariant p <= i && i <= n && len xs = old (len xs)
     invariant forall (j in 0 .. i + 1). xs.[j] = old (xs.[j])
     invariant forall (j in 0 .. n). j < i || xs.[j + 1] = old (xs.[j])
     invariant forall (j in 0 .. len xs). j <= n || xs.[j] = old (xs.[j])
+    invariant spent calls <= 0 && spent iterations <= n - i
     decreases i
   do
     xs.[i] <- xs.[i - 1];
@@ -592,6 +595,8 @@ let insert_pos (k : type where Pia.Core.Order.Ord k) (ks : borrowed inout mutabl
   ensures forall (i in 0 .. p). ks.[i] = old (ks.[i])
   ensures forall (j in 0 .. n). j < p || ks.[j + 1] = old (ks.[j])
   ensures sorted ks (n + 1)
+  costs calls <= 1
+  costs iterations <= n - p
 = nb_def ks;
   shift_up ks p n;
   ks.[p] <- x;
@@ -619,12 +624,15 @@ let shift_down (t : type) (xs : borrowed inout mutable [t]) (p : usize) (n : usi
   ensures forall (i in 0 .. p). xs.[i] = old (xs.[i])
   ensures forall (j in 0 .. n). j < p || j + 1 >= n || xs.[j] = old (xs.[j + 1])
   ensures forall (j in 0 .. len xs). j + 1 < n || xs.[j] = old (xs.[j])
+  costs calls <= 0
+  costs iterations <= n - p - 1
 = let i : mutable usize = p in
   while i + 1 < n
     invariant p <= i && i < n && len xs = old (len xs)
     invariant forall (j in 0 .. i). j < p || xs.[j] = old (xs.[j + 1])
     invariant forall (j in 0 .. len xs). j < i || xs.[j] = old (xs.[j])
     invariant forall (j in 0 .. p). xs.[j] = old (xs.[j])
+    invariant spent calls <= 0 && spent iterations <= i - p
     decreases n - i
   do
     xs.[i] <- xs.[i + 1];
@@ -636,9 +644,12 @@ let copy (t : type) (dst : borrowed inout mutable [t]) (src : [t]) (n : usize) :
   requires n <= len dst && n <= len src
   ensures len dst = old (len dst)
   ensures forall (j in 0 .. n). dst.[j] = src.[j]
+  costs calls <= 0
+  costs iterations <= n
 = for i in 0 .. n
     invariant len dst = old (len dst)
     invariant forall (j in 0 .. i). dst.[j] = src.[j]
+    invariant spent calls <= 0 && spent iterations <= i
   do dst.[i] <- src.[i] done
 
 (* A copy of a sorted run is sorted. *)
@@ -661,11 +672,14 @@ let erase_at (k : type where Pia.Core.Order.Ord k) (ks : borrowed inout mutable 
   ensures forall (i in 0 .. p). ks.[i] = old (ks.[i])
   ensures forall (j in 0 .. n). j < p || j + 1 >= n || ks.[j] = old (ks.[j + 1])
   ensures sorted ks (n - 1)
+  costs calls <= 1
+  costs iterations <= n - p - 1 + (n - 1)
 = nb_def ks;
   shift_down ks p n;
   nb_def ks;
   for i in 0 .. n - 1
     invariant forall (j in 0 .. i). j + 2 >= n || nb ks j
+    invariant spent calls <= 1 && spent iterations <= n - p - 1 + i
   do
     (if i + 2 >= n then ()
      else

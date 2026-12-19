@@ -1,0 +1,33 @@
+(* cost_cap.pia's find_cap at a type whose `same` calls something: a
+   ceiling of 0 is too low, and the requires fails on calls. *)
+import Pia.Math.Cost.Scan
+
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+end
+
+let id (a : u16) : u16 = a
+
+let same (a : u16) (b : u16) : bool = id a = b
+
+let find_cap (t : type where Same t) (xs : [t]) (x : t) (spec w : usize) : usize
+  requires Pia.Math.Cost.capr xs 0 (len xs) (let [x] (e : t) : usize => cost of same e x) w
+  costs calls <= Pia.Math.Cost.scan (len xs) w
+  costs iterations <= Pia.Math.Cost.scan (len xs) w
+= let i : mutable usize = 0 in
+  let found : mutable usize = len xs in
+  while i < len xs
+    invariant i <= len xs
+    invariant spent calls <= Pia.Math.Cost.runs xs 0 (len xs) i (let [x] (e : t) : usize => cost of same e x)
+    invariant spent iterations <= Pia.Math.Cost.steps xs 0 (len xs) i (let [x] (e : t) : usize => cost of same e x)
+    decreases len xs - i
+  do
+    Pia.Math.Cost.runs_step xs 0 (len xs) i (let [x] (e : t) : usize => cost of same e x);
+    (if same xs.[i] x then found <- i else ());
+    i <- i + 1
+  done;
+  Pia.Math.Cost.runs_cap xs 0 (len xs) (len xs) (let [x] (e : t) : usize => cost of same e x) w;
+  found
+
+let find8_bad (xs : [u16]) (x : u16) : usize
+= find_cap xs x 0

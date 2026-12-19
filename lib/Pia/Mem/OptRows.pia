@@ -65,6 +65,8 @@ interface OptRowStore = sig
   let get : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (e : usize) -> t
     requires coupled o && some o && present o (e / 512)
     ensures result = o.v.[e]
+    costs calls <= 2
+    costs iterations <= 0
   (** Reads element i of row l of a present segment, by row (Pia.Mem.Rows.at). *)
   let at : (t : type) -> (r : region) -> (o : borrowed orows t r) -> (l : usize) -> (i : usize) -> t
     requires coupled o && some o && present o (l / 64) && l < 536870912 && i < 8
@@ -78,6 +80,8 @@ interface OptRowStore = sig
     ensures forall (j : usize). present o j = old (present o j)
     ensures o.v.[e] = x
     ensures forall (i in 0 .. len o.v). i = e || o.v.[i] = old (o.v.[i])
+    costs calls <= 1
+    costs iterations <= 0
   (** Copies element s to element d, in the rows when they are there and in the view. *)
   let copy : (t : type) -> (r : region) -> (@keeps o : inout mutable orows t r) -> (d : usize) -> (s : usize) -> unit
     requires coupled o && present o (d / 512) && present o (s / 512) && d < 4294967296 && s < 4294967296
@@ -85,6 +89,8 @@ interface OptRowStore = sig
     ensures forall (j : usize). present o j = old (present o j)
     ensures o.v.[d] = old (o.v.[s])
     ensures forall (i in 0 .. len o.v). i = d || o.v.[i] = old (o.v.[i])
+    costs calls <= 2
+    costs iterations <= 0
   (** Writes element i of row l, by row (Pia.Mem.Rows.put_at), in the rows when they are there. *)
   let put_at : (t : type) -> (r : region) -> (@keeps o : inout mutable orows t r) -> (l : usize) -> (i : usize) -> (x : t) -> unit
     requires coupled o && present o (l / 64) && l < 536870912 && i < 8
@@ -92,6 +98,8 @@ interface OptRowStore = sig
     ensures forall (j : usize). present o j = old (present o j)
     ensures o.v.[l * 8 + i] = x
     ensures forall (e in 0 .. len o.v). e = l * 8 + i || o.v.[e] = old (o.v.[e])
+    costs calls <= 1
+    costs iterations <= 0
   (** Copies element j of row m to element i of row l, by row, in the rows when they are there and in the view. *)
   let copy_at : (t : type) -> (r : region) -> (@keeps o : inout mutable orows t r) -> (l : usize) -> (i : usize) -> (m : usize) -> (j : usize) -> unit
     requires coupled o && present o (l / 64) && present o (m / 64) && l < 536870912 && i < 8 && m < 536870912 && j < 8
@@ -99,6 +107,8 @@ interface OptRowStore = sig
     ensures forall (h : usize). present o h = old (present o h)
     ensures o.v.[l * 8 + i] = old (o.v.[m * 8 + j])
     ensures forall (e in 0 .. len o.v). e = l * 8 + i || o.v.[e] = old (o.v.[e])
+    costs calls <= 2
+    costs iterations <= 0
   (** A shift up of a row's elements p .. n by one, from index form to offset form. *)
   let lemma m2p : (t : type) -> (a : [t]) -> (a0 : [t]) -> (b : usize) -> (p : usize) -> (n : usize) -> unit
     requires b + 8 <= len a && len a = len a0 && p <= n && n < 8
@@ -119,6 +129,8 @@ interface OptRowStore = sig
     ensures forall (j in 0 .. n). j < p || o.v.[l * 8 + j + 1] = old (o.v.[l * 8 + j])
     ensures forall (j in 0 .. 8). j <= n || o.v.[l * 8 + j] = old (o.v.[l * 8 + j])
     ensures forall (e in 0 .. len o.v). e / 8 = l || o.v.[e] = old (o.v.[e])
+    costs calls <= 3
+    costs iterations <= 8
   (** Moves elements p + 1 .. n of row l down one, in the rows when they are there and in the view. *)
   let shift_down_row : (t : type) -> (r : region) -> (o : inout mutable orows t r) -> (l : usize) -> (p : usize) -> (n : usize) -> unit
     requires coupled o && present o (l / 64) && l < 536870912
@@ -129,6 +141,8 @@ interface OptRowStore = sig
     ensures forall (j in 0 .. n). j < p || j + 1 >= n || o.v.[l * 8 + j] = old (o.v.[l * 8 + j + 1])
     ensures forall (j in 0 .. 8). j + 1 < n || o.v.[l * 8 + j] = old (o.v.[l * 8 + j])
     ensures forall (e in 0 .. len o.v). e / 8 = l || o.v.[e] = old (o.v.[e])
+    costs calls <= 3
+    costs iterations <= 8
   (** The rows g, there. *)
   let of_rows : (t : type) -> (r : region) -> (g : moved Pia.Mem.Rows.rows t r) -> orows t r
     requires Pia.Mem.Rows.coupled g
@@ -265,6 +279,7 @@ let shift_up_row (t : type) (r : region) (o : inout mutable orows t r) (l : usiz
       invariant b + p <= e && e <= b + n && len o.v = 4294967296
       invariant forall (u in e .. b + n). o.v.[u + 1] = old (o.v.[u])
       invariant forall (u in 0 .. len o.v). (e < u && u <= b + n) || o.v.[u] = old (o.v.[u])
+      invariant spent calls <= 0 && spent iterations <= b + n - e
       decreases e
     do
       o.v.[e] <- o.v.[e - 1];
@@ -286,6 +301,7 @@ let shift_down_row (t : type) (r : region) (o : inout mutable orows t r) (l : us
       invariant b + p <= e && e + 1 <= b + n && len o.v = 4294967296
       invariant forall (u in b + p .. e). o.v.[u] = old (o.v.[u + 1])
       invariant forall (u in 0 .. len o.v). (b + p <= u && u < e) || o.v.[u] = old (o.v.[u])
+      invariant spent calls <= 0 && spent iterations <= e - (b + p)
       decreases b + n - e
     do
       o.v.[e] <- o.v.[e + 1];

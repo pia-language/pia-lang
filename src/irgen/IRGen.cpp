@@ -2364,6 +2364,14 @@ class Gen {
     costs_.clear();
     costSymbol_ = sig.name;
     spentOk_ = false;
+    struct ContractsScope {
+      const Node *&s, *saved;
+      ~ContractsScope() { s = saved; }
+    } contractsScope{
+        costContracts_,
+        std::exchange(costContracts_, sig.item && sig.item->kids.size() > 2
+                                          ? sig.item->kids[2].get()
+                                          : nullptr)};
     // A function that reads `spent` was proved with steps written for the
     // clamped sums, which `sadd` made costlier (HashMap 1.03G -> 1.71G).
     costSadd_ = !sig.item || !mentions(*sig.item, "spent");
@@ -2994,7 +3002,7 @@ class Gen {
                  ? genEnvReferenceCall(bodyNode, sig, entry)
              : box.kind != BoxOp::None ? genBoxOp(bodyNode, box, sig, entry)
              : isExtern ? genForeign(bodyNode, foreign, sig, entry)
-             : isSpec   ? genContractExpr(bodyNode, sig.result, true)
+             : isSpec   ? genSpecBody(bodyNode, sig.result)
                         : genExpr(*bodyPtr, sig.result);
     spread_.reset();
     if (!body) return;
@@ -3665,11 +3673,14 @@ class Gen {
           return false;
         part = *v;
       } else if (isPromised(sig) && k.clause &&
-                 namesCost(*k.clause->kids[0], sig)) {
+                 (namesCost(*k.clause->kids[0], sig) ||
+                  contractNamesCost(sig))) {
         // A requirement's cost, which no concept states, named in the
-        // bound: uninterpreted in the generic proof (ADR 0128, rung A). A
-        // bound that does not name it leaves the generic to be proved at
-        // each instance, as before (unboundedCost).
+        // bound, or in a requires or ensures that caps it, as `capr xs 0
+        // n (let [x] (e : t) : usize => cost of same e x) w`:
+        // uninterpreted in the generic proof (ADR 0128, rung A). A
+        // function that names it nowhere leaves the generic to be proved
+        // at each instance, as before (unboundedCost).
         std::optional<Value> v = unstatedCost(n, sig, k.name, operands, call);
         if (!v)
           return false;
@@ -3799,6 +3810,19 @@ class Gen {
     }
     markCostBound(v->value);
     return v->value;
+  }
+
+  // Whether a requires or ensures of the function being made names `cost
+  // of g ...` for the function `sig` is a call of.
+  bool contractNamesCost(const sema::FuncSig &sig) const {
+    if (!costContracts_)
+      return false;
+    for (const NodePtr &c : costContracts_->kids)
+      if (c &&
+          (c->kind == NodeKind::Requires || c->kind == NodeKind::Ensures) &&
+          !c->kids.empty() && c->kids[0] && namesCost(*c->kids[0], sig))
+        return true;
+    return false;
   }
 
   // Whether a cost bound names `cost of g ...` for the function `sig` is
@@ -4959,6 +4983,17 @@ class Gen {
         spentCounters(*k, out);
   }
 
+  // Whether n has a lambda whose body reads `cost of`.
+  static bool lambdaReadsCost(const Node &n, bool inLambda = false) {
+    if (inLambda && n.kind == NodeKind::Name && n.text == "cost of")
+      return true;
+    bool in = inLambda || n.kind == NodeKind::Lambda;
+    for (const NodePtr &k : n.kids)
+      if (k && lambdaReadsCost(*k, in))
+        return true;
+    return false;
+  }
+
   R genPredicate(const Node &n) {
     std::string savedCounter = costCounter_;
     if (costCounter_.empty()) {
@@ -4966,6 +5001,28 @@ class Gen {
       spentCounters(n, counters);
       if (counters.size() == 1)
         costCounter_ = *counters.begin();
+    }
+    // A lambda that reads `cost of` outside a cost clause, as in `requires
+    // capr xs a m (let [x] (e : k) : usize => cost of less x e) w`, is
+    // about no one counter, so the predicate holds on each: it is made
+    // once for calls and once for iterations, the same two at a caller
+    // and in the callee, and the copies are and-ed (ADR 0128, rung A).
+    if (costCounter_.empty() && lambdaReadsCost(n)) {
+      Value all;
+      R last = std::nullopt;
+      for (const char *c : {"calls", "iterations"}) {
+        costCounter_ = c;
+        last = genContractExpr(n, boolType());
+        costCounter_ = savedCounter;
+        if (!last)
+          return last;
+        if (!isBool(last->type))
+          return fail(n, cat("a contract must be a bool, found ",
+                             typeName(last->type)));
+        all = all ? create<mlir::arith::AndIOp>(loc(n), all, last->value)
+                  : last->value;
+      }
+      return TV{all, last->type};
     }
     R p = genContractExpr(n, boolType());
     costCounter_ = savedCounter;
@@ -4979,6 +5036,54 @@ class Gen {
   // `ownMode` for a spec function's body, which computes in the mode its
   // @overflow states, as code does: `mulw a b = a * b` with
   // @overflow(wrap) is the wrapped product.
+  // A spec function's body. One whose lambdas read `cost of` outside any
+  // cost clause, as `let spec ceil m x = top xs n (let [x] (e : k) : usize
+  // => cost of less x e)`, is about no one counter, so it is made once for
+  // calls and once for iterations and means the larger of the two (both,
+  // for a bool), which bounds the read on either counter: a caller passes
+  // it where a callee's `requires` caps both (ADR 0128, rung A).
+  R genSpecBody(const Node &body, Type result) {
+    if (!costCounter_.empty() || !lambdaReadsCost(body))
+      return genContractExpr(body, result, true);
+    Location l = loc(body);
+    std::optional<TV> all;
+    for (const char *c : {"calls", "iterations"}) {
+      std::string saved = std::exchange(costCounter_, c);
+      R v = genContractExpr(body, result, true);
+      costCounter_ = saved;
+      if (!v)
+        return v;
+      if (!all) {
+        all = v;
+        continue;
+      }
+      if (isBool(v->type)) {
+        all->value = create<mlir::arith::AndIOp>(l, all->value, v->value);
+        continue;
+      }
+      if (!mlir::isa<IntType, UnboundedIntType>(v->type) ||
+          v->type != all->type)
+        return fail(body, cat("a spec function whose lambdas read 'cost of' "
+                              "outside a cost clause returns a bool or an "
+                              "integer, found ",
+                              typeName(v->type)));
+      Value below = cmp(l, CmpPredicate::le, all->value, v->value);
+      auto thenBlock = std::make_unique<Block>();
+      auto elseBlock = std::make_unique<Block>();
+      {
+        OpBuilder::InsertionGuard guard(b_);
+        b_.setInsertionPointToEnd(thenBlock.get());
+        create<mlir::scf::YieldOp>(l, mlir::ValueRange{v->value});
+        b_.setInsertionPointToEnd(elseBlock.get());
+        create<mlir::scf::YieldOp>(l, mlir::ValueRange{all->value});
+      }
+      all->value = makeIf(l, mlir::TypeRange{v->type}, below,
+                          std::move(thenBlock), std::move(elseBlock))
+                       .getResult(0);
+    }
+    return all;
+  }
+
   R genContractExpr(const Node &n, Type expected, bool ownMode = false) {
     bool saved = contract_;
     bool savedStated = modeStated_;
@@ -26825,6 +26930,9 @@ class Gen {
   // The counter of the cost clause whose bound is being made, which
   // `cost of g x` names g's bound on (ADR 0128, rung A).
   std::string costCounter_;
+  // The contracts of the function whose costs are counted, whose requires
+  // and ensures may name a requirement's cost (contractNamesCost).
+  const Node *costContracts_ = nullptr;
   // The counters each contract lambda's text was read under, and the
   // counter of each lifted contract lambda.
   std::map<std::string, std::set<std::string>> lambdaCounters_;

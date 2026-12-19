@@ -109,6 +109,10 @@ interface Splits = sig
   (** Leaf m's first four keys in b are leaf l's last four in a. Opaque. *)
   let spec high4 : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (kb : [k]) -> (l : usize) -> (m : usize) -> bool
   let lemma high4_by : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (kb : [k]) -> (l : usize) -> (m : usize) -> unit
+  (** low4 at slot i. *)
+  let lemma low_at : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (kb : [k]) -> (l : usize) -> (i : usize) -> unit
+  (** high4 at slot i. *)
+  let lemma high_at : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (kb : [k]) -> (l : usize) -> (m : usize) -> (i : usize) -> unit
   (** Old slot s's key is in the split tree. *)
   let lemma slot_fwd : (k : type where Pia.Core.Order.Ord k) -> (ka : [k]) -> (ca : [usize]) -> (lva : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lvb : [bool]) -> (l : usize) -> (m : usize) -> (s : usize) -> unit
   (** New slot t's key was in the tree before the split. *)
@@ -917,6 +921,22 @@ let lemma high4_by (k : type where Pia.Core.Order.Ord k) (ka : [k]) (kb : [k]) (
   requires len kb = len ka && l * 8 + 8 <= len ka && m * 8 + 8 <= len ka
   requires forall (i in 0 .. 4). kb.[m * 8 + i] = ka.[l * 8 + 4 + i]
   ensures high4 ka kb l m
+  with high4
+= ()
+
+(* low4 at slot i. *)
+let lemma low_at (k : type where Pia.Core.Order.Ord k) (ka : [k]) (kb : [k]) (l : usize) (i : usize) : unit
+  requires len kb = len ka && l * 8 + 8 <= len ka
+  requires low4 ka kb l && i < 4
+  ensures kb.[l * 8 + i] = ka.[l * 8 + i]
+  with low4
+= ()
+
+(* high4 at slot i. *)
+let lemma high_at (k : type where Pia.Core.Order.Ord k) (ka : [k]) (kb : [k]) (l : usize) (m : usize) (i : usize) : unit
+  requires len kb = len ka && l * 8 + 8 <= len ka && m * 8 + 8 <= len ka
+  requires high4 ka kb l m && i < 4
+  ensures kb.[m * 8 + i] = ka.[l * 8 + 4 + i]
   with high4
 = ()
 
