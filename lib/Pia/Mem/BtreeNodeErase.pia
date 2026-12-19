@@ -254,9 +254,9 @@ interface BtreeNodeErases = sig
     requires b2 <= b
     ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd b2 p) t) r <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd b p) t) r
     ensures t <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd b p) t) r
-  (** pool_erase's calls and iterations, for compare ceiling w and root height hr. *)
-  let spec ecalls : (w : usize) -> (hr : usize) -> usize
-  let spec eiters : (w : usize) -> (hr : usize) -> usize
+  (** pool_erase's calls and iterations, for compare ceiling w and root height hm + 1. *)
+  let spec ecalls : (w : usize) -> (hm : usize) -> usize
+  let spec eiters : (w : usize) -> (hm : usize) -> usize
   (** Takes x out of the tree at rt, if it has it; true when it had x. It goes down to x's leaf as a lookup does and takes x out; a leaf left under half full then borrows from a sibling or merges with it, and a parent that merge leaves under half full is fixed from the root (`repair`); after a fix, a root left with one child gives way to it. Merges and the collapse give the emptied leaves and internal nodes back to their pools. *)
   let pool_erase : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (rt : inout mutable usize) -> (lfy : inout mutable bool) -> (x : k) -> (spec w : usize) -> (spec hr : usize) -> bool
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && Pia.Mem.BtreeNodeInsert.tree p rt lfy
@@ -270,8 +270,8 @@ interface BtreeNodeErases = sig
     ensures forall (z : k). old (Pia.Mem.BtreeNodes.holds p z) && Pia.Mem.Map.equiv x z = false ==> Pia.Mem.BtreeNodes.holds p z
     ensures Pia.Mem.BtreeNodePair.kv_but (old p) p x
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-    costs calls <= ecalls w hr
-    costs iterations <= eiters w hr
+    costs calls <= ecalls w (hr - 1)
+    costs iterations <= eiters w (hr - 1)
 end
 
 (* Every live leaf but l keeps its keys and count, and l is fine: the leaves are fine. *)
@@ -621,9 +621,9 @@ let lemma pe_call (b2 : usize) (b : usize) (p : usize) (t : usize) (r : usize) :
 let lemma pe_iter (b2 : usize) (b : usize) (p : usize) (t : usize) (r : usize) : unit
 = ()
 
-let spec ecalls (w : usize) (hr : usize) : usize = Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan (hr - 1) (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w)))) 4) 4) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 355) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (hr - 1) (ea w)) (eb w)))))) 278
+let spec ecalls (w : usize) (hm : usize) : usize = Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan hm (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w)))) 4) 4) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 355) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan hm (ea w)) (eb w)))))) 278
 
-let spec eiters (w : usize) (hr : usize) : usize = Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (hr - 1) (Pia.Math.Cost.scan 8 w)) (Pia.Math.Cost.scan 8 w)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 14) 8) 7) 7)) (Pia.Math.Cost.sadd 32 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (hr - 1) (ia w)) (ib w)))
+let spec eiters (w : usize) (hm : usize) : usize = Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan hm (Pia.Math.Cost.scan 8 w)) (Pia.Math.Cost.scan 8 w)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 14) 8) 7) 7)) (Pia.Math.Cost.sadd 32 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan hm (ia w)) (ib w)))
 
 (* Takes x out of the tree at rt, if it has it; true when it had x. It goes down to x's leaf as a lookup does and takes x out; a leaf left under half full then borrows from a sibling or merges with it, and a parent that merge leaves under half full is fixed from the root (`repair`); after a fix, a root left with one child gives way to it. Merges and the collapse give the emptied leaves and internal nodes back to their pools. *)
 let pool_erase (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rt : inout mutable usize) (lfy : inout mutable bool) (x : k) (spec w : usize) (spec hr : usize) : bool

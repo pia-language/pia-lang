@@ -2602,11 +2602,11 @@ let spec ins_calls (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type w
 = Pia.Math.Cost.sadd 1101 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Mem.BtreeNodeInsert.pcalls (walk_h m) (ceil m x))))
 (* The calls an erase of x does past its own. *)
 let spec del_calls (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (x : k) : usize
-= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.BtreeNodeErase.ecalls (ceil m x) (walk_h m))) 251) 1
+= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.BtreeNodeErase.ecalls (ceil m x) (walk_h m -| 1))) 251) 1
 
 (* The loop iterations an erase of x does. *)
 let spec del_iters (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (x : k) : usize
-= Pia.Mem.BtreeNodeErase.eiters (ceil m x) (walk_h m)
+= Pia.Mem.BtreeNodeErase.eiters (ceil m x) (walk_h m -| 1)
 
 (* The loop iterations an insert of x does. *)
 let spec ins_iters (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (m : btree_map k v ka va ua za ba r) (x : k) : usize
