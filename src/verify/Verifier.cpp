@@ -6259,17 +6259,6 @@ public:
       env_[call.getResult(0)] = eq(a, b);
       return true;
     }
-    // `size_of t` over sorts is the theory's one constant itself, not a
-    // fresh value equal to it at each use (#1573): a cast's count divides
-    // by it, and with a copy per use the solver blasted a 132-bit divider
-    // and multiplier per copy, since it cannot share them before it knows
-    // the copies are equal. Heap's take had five.
-    if (callee && callee->hasAttr("pia.generic_size") &&
-        call.getNumOperands() == 0 && call.getNumResults() == 1)
-      if (Value app = abstractCall(callee, {})) {
-        env_[call.getResult(0)] = app;
-        return true;
-      }
     bool hasBody = callee && !callee.isExternal();
     // The views this call's arguments make are shared by its own
     // precondition and postcondition, and with contracts and spec
