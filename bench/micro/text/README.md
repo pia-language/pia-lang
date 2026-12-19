@@ -15,22 +15,24 @@ Like for like:
 
 - **Every map hashes with FNV-1a**, as `Pia.Text.String` does. The C++ maps take it as their hasher, with ankerl told not to mix it again. Rust's `Hasher` skips the `0xff` that `str` appends, so it hashes the same bytes.
 - **A word is copied into an owned string only on a miss.** C++ does `find` on the view, then `emplace(std::string(view), 1)`. Rust does `get_mut(&str)`, then `insert(to_owned(), 1)`.
-- **Every map uses its library's default allocator, starts empty, is not presized, and is freed inside the timed loop that made it.** Pia's is `Pia.Mem.Heap` over mapped pages, one heap per element type. The others use malloc.
+- **Every map uses its library's default allocator, starts empty, is not presized, and is freed inside the timed loop that made it.** Pia's is `Pia.Mem.HashMap.empty`, on the default heap of each element type ([ADR 0120](../../../docs/adr/0120-one-default-heap-per-type-in-module-state.md)), which keeps the pages a freed map gave back for the next map, as malloc does. The others use malloc.
 
 ## Results
 
-Measured at the commit that added this package, on a 4-core Intel Xeon at 2.1 GHz cloud container (48 KiB L1d and 2 MiB L2 per core) shared with other work. The programs were built with `bazel build --config=cloud -c opt`: clang 19.1.7, rustc 1.89.0, and the flags in [bench/codegen/flags.bzl](../../codegen/flags.bzl). Each figure is nanoseconds per sighting, the median of 3 repetitions, each with at least 0.2 s of timed work.
+Measured on a 4-core Intel Xeon at 2.1 GHz cloud container (48 KiB L1d and 2 MiB L2 per core) shared with other work. The programs were built with `bazel build --config=cloud -c opt`: clang 19.1.7, rustc 1.89.0, and the flags in [bench/codegen/flags.bzl](../../codegen/flags.bzl). Each figure is nanoseconds per sighting, the median of 3 repetitions, each with at least 0.2 s of timed work.
 
 | Case | n | Pia | std | absl | ankerl | Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| count | 8,192 | 68.1 | 46.6 | 43.0 | 29.9 | 43.0 |
-| count | 1,048,576 | 151.7 | 107.4 | 111.9 | 72.0 | 83.7 |
-| count | 8,388,608 | 191.8 | 270.1 | 148.2 | 87.2 | 173.1 |
-| recount | 8,192 | 26.4 | 29.2 | 26.4 | 24.4 | 25.1 |
-| recount | 1,048,576 | 94.5 | 87.5 | 49.1 | 49.1 | 49.0 |
-| recount | 8,388,608 | 155.8 | 235.9 | 139.9 | 93.1 | 153.1 |
+| count | 8,192 | 26.3 | 34.2 | 30.7 | 25.7 | 26.1 |
+| count | 1,048,576 | 120.7 | 120.9 | 76.2 | 54.4 | 83.2 |
+| count | 8,388,608 | 190.8 | 277.9 | 144.4 | 94.3 | 180.7 |
+| recount | 8,192 | 20.2 | 20.8 | 15.9 | 23.3 | 22.4 |
+| recount | 1,048,576 | 106.0 | 96.7 | 50.4 | 46.1 | 63.6 |
+| recount | 8,388,608 | 152.1 | 211.8 | 139.1 | 81.2 | 167.2 |
 
-When every word fits in L2 and every sighting hits, Pia is level with the others. Past L2, and wherever inserts and growth dominate, it is up to 2.3 times behind ankerl. [#1460](https://github.com/pia-language/pia-lang/issues/1460) tracks that gap.
+When every word fits in L2, Pia is level with the others. Past L2 it is up to 2.3 times behind ankerl, and [#1460](https://github.com/pia-language/pia-lang/issues/1460) tracks that gap: a hit misses L1 about 8 times in Pia and about 2.5 times in Rust (cachegrind, 1,048,576 sightings), since a buffer of keys is a buffer per field of `string`, so one key is spread over several cache lines.
+
+Until the cases moved to `Pia.Mem.HashMap.empty`, each map made three fresh heaps and gave their pages back to the system when it was freed, so every map faulted its pages in again: 125 page faults a map at 8,192 sightings, and `count` took 68.1 ns there, against 26.3 now.
 
 ## Build times
 
