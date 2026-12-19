@@ -10,6 +10,7 @@
 #include "codegen/Lowerings.h"
 #include "codegen/Phases.h"
 #include "codegen/Raise.h"
+#include "codegen/RowReads.h"
 #include "codegen/SliceBuffers.h"
 #include "codegen/SlimSlices.h"
 #include "codegen/TailReturns.h"
@@ -6748,6 +6749,10 @@ static void runPipeline(llvm::Module &m, llvm::TargetMachine *tm,
   llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(level);
   // A self call whose result's fields meet in a shared return block
   // becomes a loop (#1082).
+  // Rows copied onto the stack are read in place, once inlining has put
+  // each read in the arm that makes it (#1583).
+  if (optLevel > 0)
+    mpm.addPass(llvm::createModuleToFunctionPassAdaptor(rowReadPasses()));
   if (optLevel > 0)
     mpm.addPass(llvm::createModuleToFunctionPassAdaptor(selfTailCallPasses()));
   // Last, so no later fold puts a loop's step back on its compare (#1091).
@@ -6889,6 +6894,7 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
                                       llvm::ThinOrFullLTOPhase::ThinLTOPreLink)
           : pb.buildThinLTOPreLinkDefaultPipeline(level);
   if (level != llvm::OptimizationLevel::O0) {
+    mpm.addPass(llvm::createModuleToFunctionPassAdaptor(rowReadPasses()));
     mpm.addPass(llvm::createModuleToFunctionPassAdaptor(selfTailCallPasses()));
     mpm.addPass(llvm::createModuleToFunctionPassAdaptor(StepOnBackedgesPass()));
   }

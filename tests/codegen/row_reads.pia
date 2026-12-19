@@ -1,0 +1,50 @@
+(* A string-like variant read from a buffer by value: its inline arm's
+   bytes, a fixed array, are copied onto the stack where the element is
+   read, before the match picks an arm (#1583). ReadRowsInPlacePass
+   (src/codegen/RowReads.cpp) reads them from the row instead, so the
+   `Far` arm never touches the row and the `Inline` arm reads one byte.
+// RUN: piac --emit=llvm --target=x86_64-unknown-linux-gnu %s | FileCheck %s
+*)
+
+module RowReads : Api
+
+interface Api = sig
+  let small = type { bytes : [u8; 30]; n : int{0..30} }
+  let far = type { p : u64; n : u64 }
+  let s = type | Inline of small | Far of far
+  let pick : (xs : [s]) -> (k : usize) -> (i : int{0..29}) -> u8
+    requires k < len xs
+  let keep : (xs : inout mutable [s]) -> (k : usize) -> (i : int{0..29}) -> u8
+    requires k < len xs
+end
+
+let small = type { bytes : [u8; 30]; n : int{0..30} }
+let far = type { p : u64; n : u64 }
+let s = type | Inline of small | Far of far
+
+let get (x : s) (i : int{0..29}) : u8
+= match x with
+  | Inline v -> v.bytes.[i]
+  | Far f -> 7
+
+(* The Far arm reads nothing of the row, and the Inline arm one byte of it.
+// CHECK-LABEL: define {{.*}} @"__pia$RowReads$pick"(
+// CHECK-NOT: alloca
+// CHECK: load i8
+// CHECK: load i8
+// CHECK: ret i8
+*)
+let pick (xs : [s]) (k : usize) (i : int{0..29}) : u8
+= get xs.[k] i
+
+(* The row is written between the copy and its read, so the read must see
+   the copy, not the row.
+// CHECK-LABEL: define {{.*}} @"__pia$RowReads$keep"(
+// CHECK: alloca [30 x i8]
+// CHECK: ret i8
+*)
+let keep (xs : inout mutable [s]) (k : usize) (i : int{0..29}) : u8
+= let x = xs.[k] in
+  let blank : [u8; 30] = zeros in
+  xs.[k] <- Inline { bytes = blank; n = 0 };
+  get x i

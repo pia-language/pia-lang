@@ -4,10 +4,10 @@
    copied to a stack slot. The slot is made once, at the function's entry,
    not where the read is: an alloca in the loop body took new stack every
    iteration and never gave it back, so a rehash of 350,000 string keys
-   overflowed the stack.
+   overflowed the stack. Once `weigh` is inlined, ReadRowsInPlacePass
+   (#1583) reads the bytes from the row itself, so no slot is left at all.
 // RUN: piac --emit=llvm %s | FileCheck %s
 // CHECK-LABEL: define {{.*}}total
-// CHECK-NEXT: alloca [30 x i8]
 // CHECK-NOT: alloca
 // CHECK: ret void
 *)
