@@ -45,8 +45,8 @@ let fail (code : i32) : i32
   ensures true
 = extern "micro_fail"
 
-(* Word counts keyed by owned strings, each element type on its own heap. *)
-let counts = let (r : region) => Pia.Mem.HashMap.flat_hash_map (Pia.Text.String.string r) u64 (Pia.Mem.Heap.typed (Pia.Text.String.string r) r) (Pia.Mem.Heap.typed u64 r) (Pia.Mem.Heap.typed u8 r) r
+(* Word counts keyed by owned strings, on each element type's default heap. *)
+let counts = let (r : region) => Pia.Mem.HashMap.flat_hash_map (Pia.Text.String.string r) u64 (Pia.Mem.Heap.global (Pia.Text.String.string r)) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u8) r
 
 (* SplitMix64's finaliser, spreading word j's number over 64 bits. *)
 let mixed (j : u64) : u64 @overflow(wrap)
@@ -71,27 +71,10 @@ let word_of (i : int{0..10000000}) (n : int{8..10000000}) : u64
 = let w : u64 = i in
   (w * 2654435761) % (n / 8)
 
-(* An empty map on fresh heaps, with room for one entry: not presized. *)
-let made (r : region) (sp : borrowed inout mutable Pia.Sys.Pages.space r) : result (counts r) Pia.Mem.Alloc.oom
-  ensures (match result with | Ok m -> Pia.Mem.HashMap.valid m | Err _ -> true)
-= match Pia.Mem.Heap.make sp 4096 1024 256 16 with
-  | Err e -> Err e
-  | Ok hk ->
-  match Pia.Mem.Heap.make sp 4096 1024 256 16 with
-  | Err e -> (Pia.Mem.Heap.close hk; Err e)
-  | Ok hv ->
-  match Pia.Mem.Heap.make sp 4096 1024 256 16 with
-  | Err e -> (Pia.Mem.Heap.close hk; Pia.Mem.Heap.close hv; Err e)
-  | Ok hg ->
-  let km : Pia.Mem.Heap.typed (Pia.Text.String.string r) r = Pia.Mem.Heap.of_heap<Pia.Text.String.string r> hk in
-  let vm : Pia.Mem.Heap.typed u64 r = Pia.Mem.Heap.of_heap<u64> hv in
-  let gm : Pia.Mem.Heap.typed u8 r = Pia.Mem.Heap.of_heap<u8> hg in
-  Pia.Mem.HashMap.with_capacity<Pia.Text.String.string r, u64> km vm gm 1
-
 (* n sightings counted into m: a word's key is made on its first sighting
    only, and each later one bumps its count through the spot insert_by
    gives, with no second search. *)
-let count_all (r : region) (m : inout mutable counts r) (n : int{8..10000000}) : bool
+let count_all (m : inout mutable counts program) (n : int{8..10000000}) : bool
   requires Pia.Mem.HashMap.valid m
   ensures Pia.Mem.HashMap.valid m
 = let w : mutable [u8; 16] = zeros in
@@ -112,11 +95,10 @@ let count_all (r : region) (m : inout mutable counts r) (n : int{8..10000000}) :
 (* count: n sightings into an empty map, then the map is freed, all timed.
    Returns the distinct words, n / 8 at most. *)
 let mb_count (n : int{8..10000000}) (iters : int{1..1000000000}) : u64
-= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
-  let total : mutable u64 = 0 in
+= let total : mutable u64 = 0 in
   let r0 = resume 0 in
   for it in 0 .. iters do
-    match made sp with
+    match Pia.Mem.HashMap.empty<Pia.Text.String.string program, u64> with
     | Err _ -> (let f = fail 1 in ())
     | Ok fresh ->
       let m : mutable = fresh in
@@ -129,8 +111,7 @@ let mb_count (n : int{8..10000000}) (iters : int{1..1000000000}) : u64
 (* recount: n sightings into a map that has every word already, so every
    one is a hit and a bump. Returns the counts' growth, n an iteration. *)
 let mb_recount (n : int{8..10000000}) (iters : int{1..1000000000}) : u64
-= let sp : mutable Pia.Sys.Pages.space = { maps = 0 } in
-  match made sp with
+= match Pia.Mem.HashMap.empty<Pia.Text.String.string program, u64> with
   | Err _ -> (let f = fail 1 in 0)
   | Ok fresh ->
     let m : mutable = fresh in
