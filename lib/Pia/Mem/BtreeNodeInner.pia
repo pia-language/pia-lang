@@ -436,19 +436,21 @@ let inner_borrow_right (k : type where Pia.Core.Order.Ord k) (v : type) (ka : ty
 (* Node q's slots 0 .. n - 1 move up one, to 1 .. n; only row q changes. *)
 let su_row (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (q : usize) (n : usize) : unit
 = let e : mutable usize = q * 8 + n in
+  let c : mutable usize = 0 in
   while e > q * 8
-    invariant q * 8 <= e && e <= q * 8 + n
+    invariant q * 8 <= e && e <= q * 8 + n && e + c = q * 8 + n && c <= 8
     invariant Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h)) && len g.v = 4294967296
     invariant forall (t in e .. q * 8 + n). g.v.[t + 1] = old (g.v.[t])
     invariant forall (t in 0 .. len g.v). (e < t && t < q * 8 + 8) || g.v.[t] = old (g.v.[t])
-    invariant spent calls <= (q * 8 + n - e) * 4 && spent iterations <= q * 8 + n - e
+    invariant spent calls <= c * 4 && spent iterations <= c
     decreases e
   do
     let i = e - q * 8 in
     let x = Pia.Mem.BtreeNodes.rk g q (i - 1) in
     Pia.Mem.BtreeNodes.wk g q i x;
     assert (g.v.[e] = old (g.v.[e - 1]));
-    e <- e - 1
+    e <- e - 1;
+    c <- c + 1
   done
 
 (* The slot moves of inner_borrow_left: b's slots move up one, a's last child and g's separator j + 1 go to the front of b, and a's last separator becomes g's separator j + 1. Only g's, a's and b's slots and a's and b's degrees change. *)
@@ -507,17 +509,20 @@ let inner_borrow_left (k : type where Pia.Core.Order.Ord k) (v : type) (ka : typ
 (* Row b's slots s .. n - 1 go to row a's slots o + s .. o + n - 1; only those slots of row a change. *)
 let ap_row (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (a : usize) (b : usize) (o : usize) (n : usize) (s : usize) : unit
 = assert (a * 8 + 8 <= b * 8 || b * 8 + 8 <= a * 8);
+  let c : mutable usize = 0 in
   for e in a * 8 + o + s .. a * 8 + o + n
     invariant Pia.Mem.Rows.coupled g && Pia.Mem.Rows.same_books (old g) g && (forall (h : usize). Pia.Mem.Rows.present g h = old (Pia.Mem.Rows.present g h)) && len g.v = 4294967296
     invariant forall (t in a * 8 + o + s .. e). g.v.[t] = old (g.v.[t + b * 8 - a * 8 - o])
     invariant forall (t in 0 .. len g.v). (a * 8 + o + s <= t && t < e) || g.v.[t] = old (g.v.[t])
-    invariant spent calls <= (e - (a * 8 + o + s)) * 4 && spent iterations <= e - (a * 8 + o + s)
+    invariant a * 8 + o + s + c = e && c <= 8
+    invariant spent calls <= c * 4 && spent iterations <= c
   do
     let i = e - a * 8 - o in
     assert (b * 8 + i = e + b * 8 - a * 8 - o && i < n);
     let x = Pia.Mem.BtreeNodes.rk g b i in
     Pia.Mem.BtreeNodes.wk g a (o + i) x;
-    assert (g.v.[e] = old (g.v.[e + b * 8 - a * 8 - o]))
+    assert (g.v.[e] = old (g.v.[e + b * 8 - a * 8 - o]));
+    c <- c + 1
   done
 
 (* The slot moves of inner_merge: b's children and separators go after a's, with g's separator j + 1 between, and g's slot j + 1 is taken out. Only g's and a's slots and degrees change. *)
@@ -542,18 +547,21 @@ let lemma adopt_ext (kids : [u32]) (lpar : [u32]) (ipar : [u32]) (hb : usize) (a
 let adopt (r : region) (ht : borrowed Pia.Mem.Cells.cells usize r) (kids : borrowed Pia.Mem.Rows.rows u32 r) (ipar : inout mutable Pia.Mem.Cells.cells u32 r) (lpar : inout mutable Pia.Mem.Cells.cells u32 r) (a : usize) (b : usize) (db : usize) : unit
 = let au : u32 = a in
   let hb = Pia.Mem.BtreeNodes.ck ht b in
+  let c : mutable usize = 0 in
   for e in b * 8 .. b * 8 + db
     invariant Pia.Mem.Cells.coupled ipar && Pia.Mem.Cells.same_books (old ipar) ipar && (forall (h : usize). Pia.Mem.Cells.present ipar h = old (Pia.Mem.Cells.present ipar h)) && Pia.Mem.Cells.coupled lpar && Pia.Mem.Cells.same_books (old lpar) lpar && (forall (h : usize). Pia.Mem.Cells.present lpar h = old (Pia.Mem.Cells.present lpar h)) && len ipar.v = 536870912 && len lpar.v = 536870912
     invariant forall (t in b * 8 .. e). (let y : usize = kids.v.[t] in (hb = 1 ==> y < 536870912 && lpar.v.[y] = a) && (hb <> 1 ==> y < 536870912 && ipar.v.[y] = a))
     invariant forall (n in 0 .. 536870912). ipar.v.[n] = old (ipar.v.[n]) || (hb <> 1 && old (ipar.v.[n]) = b)
     invariant forall (n in 0 .. 536870912). lpar.v.[n] = old (lpar.v.[n]) || (hb = 1 && old (lpar.v.[n]) = b)
-    invariant spent calls <= 2 + (e - b * 8) * 3 && spent iterations <= e - b * 8
+    invariant b * 8 + c = e && c <= 8
+    invariant spent calls <= 2 + c * 3 && spent iterations <= c
   do
     let y : usize = Pia.Mem.BtreeNodes.rk kids b (e - b * 8) in
     assert (b * 8 + (e - b * 8) = e && y = kids.v.[e]);
     (if hb = 1 then Pia.Mem.Cells.put lpar y au else Pia.Mem.Cells.put ipar y au);
     assert ((hb = 1 ==> y < 536870912 && lpar.v.[y] = a) && (hb <> 1 ==> y < 536870912 && ipar.v.[y] = a));
-    adopt_ext kids.v lpar.v ipar.v hb a (b * 8) e
+    adopt_ext kids.v lpar.v ipar.v hb a (b * 8) e;
+    c <- c + 1
   done
 
 (* Every child of the live node b is live and its segment present, in the leaf pool when b has height 1, else in the inner pool, and names b: what adopt asks. *)

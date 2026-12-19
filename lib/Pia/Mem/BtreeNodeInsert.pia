@@ -777,6 +777,18 @@ interface BtreeNodeInserts = sig
     requires p.nd.ht.v.[rt] = hr && Pia.Mem.BtreePools.ifoot p = f0 && Pia.Mem.BtreePools.iroom p = r0 && Pia.Mem.BtreePools.lfoot p = l0
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hr 1) 0 (int 0) (int 63) (dac w) (dbc w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) 15))))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hr 1) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16)
+  (** inner_insert's iterations: the descent's walk within the longer one, under the root step's take and the leaf's. *)
+  (** inner_insert's calls the same way: root step, descent, leaf. *)
+  let lemma ic_lift : (g1 : usize) -> (g3 : usize) -> (t : usize) -> unit
+    requires g1 <= g3
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t
+    ensures Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1) <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t
+    ensures 1200 <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t
+  let lemma ii_lift : (f0 : usize) -> (g1 : usize) -> (g2 : usize) -> (g3 : usize) -> (t : usize) -> unit
+    requires g1 <= g2 && g2 <= g3
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 g1) t <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 g3) t
+    ensures Pia.Math.Cost.sadd f0 g1 <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 g3) t
+    ensures f0 <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd f0 g3) t
   (** inner_insert's iterations within the walk one level longer. *)
   let lemma pi_up : (n : usize) -> (f : usize) -> (r : int) -> (a : usize) -> (b : usize) -> (t : usize) -> unit
     requires 1 <= n && n < 18446744073709551615
@@ -1755,10 +1767,28 @@ let inner_insert (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type whe
     walk_next (p.nd.ht.v.[at]) f0 r0 (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) (dai w) (dbi l0 w);
     ins_more (p.nd.ht.v.[at]) hr (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (dai w) (dbi l0 w);
     ins_more (p.nd.ht.v.[at]) hr 0 (int 0) (dac w) (dbc w);
+    ic_lift (Pia.Math.Cost.gcost (p.nd.ht.v.[at]) 0 (int 0) (int 63) (dac w) (dbc w)) (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hr 1) 0 (int 0) (int 63) (dac w) (dbc w)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) 15))));
+    ii_lift f0 (Pia.Math.Cost.gcost (p.nd.ht.v.[at]) (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.gcost (p.nd.ht.v.[at]) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.gcost (Pia.Math.Cost.sadd hr 1) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan 8 w) w) 16);
     match descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt at x w (p.nd.ht.v.[at]) (Pia.Mem.BtreePools.ifoot p) (Pia.Mem.BtreePools.iroom p) l0 with
     | Err e -> Err e
     | Ok l ->
         Ok (tree_add<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt false l x y over w)
+
+(* inner_insert's calls: the descent's walk within the longer one. *)
+let lemma ic_lift (g1 : usize) (g3 : usize) (t : usize) : unit
+= Pia.Math.Cost.sadd_mono 1 g1 1 g3;
+  Pia.Math.Cost.sadd_mono 1200 (Pia.Math.Cost.sadd 1 g1) 1200 (Pia.Math.Cost.sadd 1 g3);
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) 0 (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t;
+  Pia.Math.Cost.sadd_mono 1200 0 (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g3)) t
+
+(* inner_insert's iterations: the descent's walk within the longer one. *)
+let lemma ii_lift (f0 : usize) (g1 : usize) (g2 : usize) (g3 : usize) (t : usize) : unit
+= Pia.Math.Cost.sadd_mono f0 g1 f0 g3;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd f0 g1) t (Pia.Math.Cost.sadd f0 g3) t;
+  Pia.Math.Cost.sadd_mono f0 0 f0 g3;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd f0 g3) 0 (Pia.Math.Cost.sadd f0 g3) t;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd f0 g1) 0 (Pia.Math.Cost.sadd f0 g3) t
 
 (* inner_insert's iterations within the walk one level longer. *)
 let lemma pi_up (n : usize) (f : usize) (r : int) (a : usize) (b : usize) (t : usize) : unit
@@ -1815,7 +1845,15 @@ let lemma pa_err (hn : usize) (f0 : usize) (r0 : int) (a : usize) (b : usize) (t
 
 (* The calls of a leaf root's split. *)
 let lemma pa_call (a : usize) (b : usize) (t : usize) : unit
-= Pia.Math.Cost.gcost_more 2 0 (int 0) (int 63) a b
+= Pia.Math.Cost.gcost_more 2 0 (int 0) (int 63) a b;
+  let g1 = Pia.Math.Cost.gcost (Pia.Math.Cost.sadd 1 1) 0 (int 0) (int 63) a b in
+  let g2 = Pia.Math.Cost.gcost (Pia.Math.Cost.sadd 2 1) 0 (int 0) (int 63) a b in
+  assert (g1 <= g2);
+  Pia.Math.Cost.sadd_mono 1 g1 1 g2;
+  Pia.Math.Cost.sadd_mono 1200 (Pia.Math.Cost.sadd 1 g1) 1200 (Pia.Math.Cost.sadd 1 g2);
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g2)) t;
+  Pia.Math.Cost.sadd_mono 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t) 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g2)) t);
+  Pia.Math.Cost.sadd_mono 1195 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g1)) t)) 1195 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1200 (Pia.Math.Cost.sadd 1 g2)) t))
 
 (* Puts x with value y into the tree at rt. *)
 let pool_insert (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (rt : inout mutable usize) (lfy : inout mutable bool) (x : k) (y : v) (over : bool) (spec w : usize) (spec hn : usize) (spec f0 : usize) (spec r0 : int) (spec l0 : usize) : result (bool, usize) Pia.Mem.Alloc.oom

@@ -462,6 +462,14 @@ interface BtreeNodeRebalances = sig
     requires (forall (q in 0 .. cl). kb.[l * 8 + q] = ka.[l * 8 + q]) && (forall (h in 0 .. cm). kb.[l * 8 + cl + h] = ka.[m * 8 + h])
     requires lb.[m] = false && (forall (n in 0 .. 536870912). n = m || lb.[n] = la.[n])
     ensures Pia.Math.Cost.rcap kb lb cb 0 cf w
+  (** cap_mrs's step: slot i of pn after the move keeps the ceiling. *)
+  let lemma mrs_at : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (sa : [k]) -> (da : [usize]) -> (sb : [k]) -> (il : [bool]) -> (pn : usize) -> (j : usize) -> (d : usize) -> (cf : f) -> (w : usize) -> (i : usize) -> unit
+    requires len sa = 4294967296 && len sb = 4294967296 && len da = 536870912 && len il = 536870912
+    requires Pia.Math.Cost.rcap sa il da 1 cf w
+    requires pn < 536870912 && il.[pn] && da.[pn] = d && j + 1 < d && d <= 8 && 1 <= i && i < d - 1
+    requires forall (t in pn * 8 .. pn * 8 + j + 1). sb.[t] = sa.[t]
+    requires forall (t in pn * 8 + j + 1 .. pn * 8 + d - 1). sb.[t] = sa.[t + 1]
+    ensures cf sb.[pn * 8 + i] <= w
   (** Node pn lost slot j + 1, its later slots moving down one (mrn): the separators' compare ceiling stays. *)
   let lemma cap_mrs : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (sa : [k]) -> (da : [usize]) -> (sb : [k]) -> (db : [usize]) -> (il : [bool]) -> (pn : usize) -> (j : usize) -> (d : usize) -> (cf : f) -> (w : usize) -> unit
     requires len sa = 4294967296 && len sb = 4294967296 && len da = 536870912 && len db = 536870912 && len il = 536870912
@@ -572,11 +580,15 @@ let lemma cap_mrk (k : type where Pia.Core.Order.Ord k) (f : type where Function
   done;
   Pia.Math.Cost.rcap_kept3 ka la ca kb lb cb 0 cf w l m m
 
+(* cap_mrs's step. *)
+let lemma mrs_at (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (da : [usize]) (sb : [k]) (il : [bool]) (pn : usize) (j : usize) (d : usize) (cf : f) (w : usize) (i : usize) : unit
+= if i <= j then (assert (sb.[pn * 8 + i] = sa.[pn * 8 + i]); Pia.Math.Cost.rcap_at sa il da 1 cf w pn i) else (assert (sb.[pn * 8 + i] = sa.[pn * 8 + i + 1]); Pia.Math.Cost.rcap_at sa il da 1 cf w pn (i + 1))
+
 (* Node pn lost slot j + 1, its later slots moving down one (mrn): the separators' compare ceiling stays. *)
 let lemma cap_mrs (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (da : [usize]) (sb : [k]) (db : [usize]) (il : [bool]) (pn : usize) (j : usize) (d : usize) (cf : f) (w : usize) : unit
 = for i in 0 .. d - 1
     invariant forall (h in 0 .. i). 1 <= h ==> cf sb.[pn * 8 + h] <= w
-  do (if i = 0 then () else if i <= j then (assert (sb.[pn * 8 + i] = sa.[pn * 8 + i]); Pia.Math.Cost.rcap_at sa il da 1 cf w pn i) else (assert (sb.[pn * 8 + i] = sa.[pn * 8 + i + 1]); Pia.Math.Cost.rcap_at sa il da 1 cf w pn (i + 1)))
+  do (if i = 0 then () else mrs_at sa da sb il pn j d cf w i)
   done;
   Pia.Math.Cost.rcap_kept3 sa il da sb il db 1 cf w pn pn pn
 
