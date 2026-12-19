@@ -1266,6 +1266,7 @@ let pick (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.M
 (* upper_cap: the run's ceiling from the live rows', then the capped search. *)
 let upper_cap (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed Pia.Mem.Rows.rows k r) (spec live : [bool]) (spec deg : [usize]) (n : usize) (f : usize) (x : k) (spec w : usize) : usize
 = Pia.Math.Cost.rcap_row g.v live deg 1 (let [x] (e : k) : usize => cost of less x e) w n 1 f;
+  Pia.Math.Cost.capq_by g.v (n * 8 + 1) (f - 1) (let [x] (e : k) : usize => cost of less x e) w;
   Pia.Mem.Rows.upper_row_cap g n 1 f x w
 
 (* pick with its compares bounded by w. *)

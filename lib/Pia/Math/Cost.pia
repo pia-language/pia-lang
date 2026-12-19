@@ -42,6 +42,14 @@ interface Scan = sig
     requires capr xs a m c w
     ensures runs xs a m i c <= scan i w && steps xs a m i c <= scan i w
     decreases i
+  (** capr, opaque: a requires that says it keeps its forall out of the caller's other goals (a slice precondition beside it cost 16.8M). *)
+  let spec capq : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (c : f) -> (w : usize) -> bool
+  let lemma capq_by : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (c : f) -> (w : usize) -> unit
+    requires capr xs a m c w
+    ensures capq xs a m c w
+  let lemma runs_capq : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (m : usize) -> (i : usize) -> (c : f) -> (w : usize) -> unit
+    requires capq xs a m c w
+    ensures runs xs a m i c <= scan i w && steps xs a m i c <= scan i w
   (** In xs read as rows of 8, every live row n's slots lo .. deg.[n] have c at most w: the compare ceiling a B+ tree's live separators or keys keep while junk fills dead rows. Opaque: reason with rcap_at, rcap_row and top_rcap. *)
   let spec rcap : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> bool
   (** A larger cap holds too. *)
@@ -249,6 +257,17 @@ let lemma runs_cap (t : type) (f : type where Function f t usize) (xs : [t]) (a 
     runs_cap xs a m (i - 1) c w;
     sum_le (runs xs a m (i - 1) c) (if i - 1 < m && within (len xs) a (i - 1) then sadd 1 (c xs.[a + (i - 1)]) else 0) (scan (i - 1) w) (sadd 1 w);
     sum_le (steps xs a m (i - 1) c) (sadd 1 (if i - 1 < m && within (len xs) a (i - 1) then c xs.[a + (i - 1)] else 0)) (scan (i - 1) w) (sadd 1 w))
+
+let spec capq (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (c : f) (w : usize) : bool @opaque
+= capr xs a m c w
+
+let lemma capq_by (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (c : f) (w : usize) : unit
+  with capq
+= ()
+
+let lemma runs_capq (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (m : usize) (i : usize) (c : f) (w : usize) : unit
+  with capq
+= runs_cap xs a m i c w
 
 let spec rcap (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) : bool @opaque
 = forall (e in 0 .. len xs). (e / 8 < len live && e / 8 < len deg && live.[e / 8] && lo <= e % 8 && e % 8 < deg.[e / 8]) ==> c xs.[e] <= w

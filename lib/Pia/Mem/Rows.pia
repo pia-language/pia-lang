@@ -281,7 +281,7 @@ interface RowStore = sig
   let upper_row_cap : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (g : borrowed rows k r) -> (l : usize) -> (b : usize) -> (f : usize) -> (x : k) -> (spec w : usize) -> usize
     requires coupled g && present g (l / 64)
     requires b <= f && f <= 8 && Pia.Mem.Map.sorted g.v.[l * 8 + b .. l * 8 + f] (f - b)
-    requires Pia.Math.Cost.capr g.v (l * 8 + b) (f - b) (let [x] (e : k) : usize => cost of less x e) w
+    requires Pia.Math.Cost.capq g.v (l * 8 + b) (f - b) (let [x] (e : k) : usize => cost of less x e) w
     ensures result <= f - b
     ensures forall (i in 0 .. result). less x g.v.[l * 8 + b + i] = false
     ensures forall (i in result .. f - b). less x g.v.[l * 8 + b + i]
@@ -796,7 +796,7 @@ let upper_row_cap (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrow
   Pia.Mem.Map.copied g.v.[l * 8 + b .. l * 8 + f] g.dir.slot.[s].slot.[o + b .. o + f] (f - b);
   let u = upper8 g.dir.slot.[s].slot o b f x in
   Pia.Math.Cost.runs_same g.dir.slot.[s].slot (o + b) g.v (l * 8 + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e);
-  Pia.Math.Cost.runs_cap g.v (l * 8 + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e) w;
+  Pia.Math.Cost.runs_capq g.v (l * 8 + b) (f - b) (8 - b) (let [x] (e : k) : usize => cost of less x e) w;
   Pia.Math.Cost.scan_mono (8 - b) 8 w;
   u
 
