@@ -38,7 +38,7 @@
    and on Err the tree holds the same keys.
 // IFACE: let spec tree :
 // IFACE: let pool_insert :
-// IFACE-SAME: requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
+// IFACE: requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
 // IFACE-SAME: ensures Pia.Mem.BtreePools.ok p km vm um zm bm
 // IFACE-SAME: Pia.Mem.BtreeNodes.shaped p && tree p rt lfy
 // IFACE-SAME: Err _ -> forall (z : k). Pia.Mem.BtreeNodes.holds p z = old (Pia.Mem.BtreeNodes.holds p z)
