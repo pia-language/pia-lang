@@ -4701,6 +4701,11 @@ public:
       out.push_back(recMeasure(m.getKind(), in[0], m.getInput().getType()));
       return true;
     }
+    if (op->hasAttr("pia.cost_add") && mlir::isa<AddOp>(op) && in.size() == 2)
+      if (Value sum = costSum(in[0], in[1])) {
+        out.push_back(sum);
+        return true;
+      }
     if (auto m = arithMode(op)) {
       Value exact = exactArith(op, in[0], in[1]);
       divisionLemma(op, in[0], in[1], exact);
@@ -7283,6 +7288,30 @@ public:
     }
   }
 
+  // A cost counter's add, read as the `Pia.Math.Cost.sadd` that bounds are
+  // written with. A counter adds `1 + bound` for each call, in call order,
+  // and a bound sums the same terms in the same order, so the two are the
+  // same term by congruence; read as two different saturating sums, Z3
+  // bit-blasts both (#1441: NodeHash insert's goal 30.6M -> 1.8M). None
+  // where the module does not import sadd.
+  Value costSum(Value a, Value b) {
+    if (!saddLooked_) {
+      saddLooked_ = true;
+      if (auto f =
+              module_.lookupSymbol<mlir::func::FuncOp>("Pia.Math.Cost.sadd"))
+        if (!f.getBody().empty() && f.getNumArguments() == 2 &&
+            f.getNumResults() == 1)
+          sadd_ = f;
+    }
+    if (!sadd_ || !specFuns_.count(sadd_.getOperation()))
+      return Value();
+    mlir::Block &entry = sadd_.getBody().front();
+    Demand d;
+    d.values[entry.getArgument(0)] = a;
+    d.values[entry.getArgument(1)] = b;
+    return specCall(sadd_, 0, d);
+  }
+
   Value specCall(mlir::func::FuncOp callee, unsigned k, Demand &args) {
     auto it = specFuns_.find(callee.getOperation());
     if (it == specFuns_.end()) return Value();
@@ -8644,6 +8673,9 @@ public:
   // result, the definitions being unfolded, and definitions made inside a
   // quantifier, which it takes as hypotheses.
   llvm::DenseMap<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // Pia.Math.Cost.sadd, once looked up (costSum).
+  mlir::func::FuncOp sadd_;
+  bool saddLooked_ = false;
   // The spec functions whose definitions a call has unfolded. A quantifier
   // is not restated over the absolute index at their applications
   // (reindexOffsets): a bare trigger would instantiate it at every one,
