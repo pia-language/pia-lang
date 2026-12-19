@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -1036,30 +1037,78 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     return;
   }
   const Query &q = *job.query;
-  z3::context ctx;
-  z3::params p(ctx);
-  p.set("timeout", options.timeoutMs);
-  if (options.rlimit)
-    p.set("rlimit", options.rlimit);
-  // An axiom over a buffer quantifies over arrays, where Z3's search for
-  // a model, with its automatic configuration, can run for minutes on a
-  // goal that does not hold. Without them, a goal the axioms' instances do
-  // not prove fails at once; the proofs are the same.
-  if (q.quantifiesBuffers ||
-      (job.fallback && job.fallback->quantifiesBuffers)) {
-    p.set("auto_config", false);
-    p.set("smt.mbqi", false);
-  }
+  // The parameters every query of the goal is solved with.
+  auto paramsIn = [&](z3::context &c) {
+    z3::params p(c);
+    p.set("timeout", options.timeoutMs);
+    if (options.rlimit)
+      p.set("rlimit", options.rlimit);
+    // An axiom over a buffer quantifies over arrays, where Z3's search for
+    // a model, with its automatic configuration, can run for minutes on a
+    // goal that does not hold. Without them, a goal the axioms' instances
+    // do not prove fails at once; the proofs are the same.
+    if (q.quantifiesBuffers ||
+        (job.fallback && job.fallback->quantifiesBuffers)) {
+      p.set("auto_config", false);
+      p.set("smt.mbqi", false);
+    }
+    return p;
+  };
+  // The goal's context: the one the query is read into, or a fresh one
+  // for its opaque form (below).
+  auto owned = std::make_unique<z3::context>();
   std::optional<z3::solver> made;
   try {
-    made.emplace(solverFor(ctx, job.strategy));
+    made.emplace(solverFor(*owned, job.strategy));
   } catch (const std::exception &e) {
     out.proved = false;
     out.method = std::string("the solver strategy is invalid: ") + e.what();
     return;
   }
-  z3::solver &parsed = *made;
-  parsed.set(p);
+  made->set(paramsIn(*owned));
+  try {
+    made->from_string(job.script->c_str());
+  } catch (const z3::exception &e) {
+    out.proved = false;
+    out.method = std::string("the solver rejected the query: ") + e.msg();
+    return;
+  }
+  // Arrays the query only passes to spec functions, such as a container's
+  // allocators, become opaque values (#1006): the same answers, without
+  // Z3 deciding which of them are equal before it can give a model. A
+  // query with a strategy of its own is left as its strategy expects, and
+  // one with assumptions as its fallback reads it again. Theory axioms do
+  // not stop it: the unsat core that names the ones a proof used comes
+  // from the query read again (`tracked`), and a concept's laws, which a
+  // client of a generic container gets with every goal, quantify over its
+  // keys, never over the opaque arrays.
+  // The opaque query moves to a context of its own. Z3's search follows
+  // the order its terms were made in, so beside the query as read, whose
+  // terms it no longer uses, it is a different search: RbLink's put1
+  // postcondition's slice took 8M alone and over 32M there (#1564).
+  if (job.strategy.empty() && q.assumes.empty()) {
+    std::optional<z3::expr_vector> opaque =
+        opaqueArrays(*owned, made->assertions());
+    if (opaque) {
+      auto fresh = std::make_unique<z3::context>();
+      z3::expr_vector moved(*fresh);
+      for (unsigned i = 0; i < opaque->size(); ++i)
+        moved.push_back(
+            z3::expr(*fresh, Z3_translate(*owned, (*opaque)[i], *fresh)));
+      fresh->check_error();
+      // Every term of the old context goes before it does.
+      opaque.reset();
+      made.reset();
+      owned = std::move(fresh);
+      made.emplace(*owned);
+      made->set(paramsIn(*owned));
+      for (const z3::expr &a : moved)
+        made->add(a);
+      js.opaque = true;
+    }
+  }
+  z3::context &ctx = *owned;
+  z3::params p = paramsIn(ctx);
   // What a finished query spent, added to the goal's totals.
   auto charge = [&](SolverCost spent) {
     js.cost += spent.rlimit;
@@ -1082,33 +1131,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   };
   // What the goal has cost so far, recorded with its cache entry.
   auto spentSoFar = [&] { return SolverCost{js.cost, js.clauses}; };
-  try {
-    parsed.from_string(job.script->c_str());
-  } catch (const z3::exception &e) {
-    out.proved = false;
-    out.method = std::string("the solver rejected the query: ") + e.msg();
-    return;
-  }
-  // Arrays the query only passes to spec functions, such as a container's
-  // allocators, become opaque values (#1006): the same answers, without
-  // Z3 deciding which of them are equal before it can give a model. A
-  // query with a strategy of its own is left as its strategy expects, and
-  // one with assumptions as its fallback reads it again. Theory axioms do
-  // not stop it: the unsat core that names the ones a proof used comes
-  // from the query read again (`tracked`), and a concept's laws, which a
-  // client of a generic container gets with every goal, quantify over its
-  // keys, never over the opaque arrays.
-  std::optional<z3::solver> remade;
-  if (job.strategy.empty() && q.assumes.empty())
-    if (std::optional<z3::expr_vector> opaque =
-            opaqueArrays(ctx, parsed.assertions())) {
-      remade.emplace(ctx);
-      remade->set(p);
-      for (unsigned i = 0; i < opaque->size(); ++i)
-        remade->add((*opaque)[i]);
-      js.opaque = true;
-    }
-  z3::solver &full = remade ? *remade : parsed;
+  z3::solver &full = *made;
   z3::solver sliced = solverFor(ctx, job.strategy);
   sliced.set(p);
   z3::solver *first = &full;
