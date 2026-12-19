@@ -433,6 +433,15 @@ interface BtreeNodeRebalances = sig
     ensures Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     costs calls <= 343
     costs iterations <= 32
+  (** Slot a + h of xs, from h = lo, costs at most w under cf; opaque, opened by cw_is, cw_each and cw_all. *)
+  let spec cw : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (lo : usize) -> (cf : f) -> (w : usize) -> (h : usize) -> bool
+  let lemma cw_is : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (lo : usize) -> (cf : f) -> (w : usize) -> (h : usize) -> unit
+    ensures cw xs a lo cf w h = ((lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w)
+  let lemma cw_each : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (lo : usize) -> (cf : f) -> (w : usize) -> (n : usize) -> unit
+    requires forall (h in 0 .. n). cw xs a lo cf w h
+    ensures forall (h in 0 .. n). (lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w
+  let lemma cw_all : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (lo : usize) -> (cf : f) -> (w : usize) -> (n : usize) -> unit
+    ensures forall (h in 0 .. n). cw xs a lo cf w h = ((lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w)
   (** Slot 0 of row n and the cm after it have cf at most w: so do slots 0 .. cm. *)
   let lemma up1 : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (xs : [k]) -> (n : usize) -> (cm : usize) -> (cf : f) -> (w : usize) -> unit
     requires len xs = 4294967296 && n < 536870912 && cm < 8
@@ -532,24 +541,31 @@ let lb_row_r_v (t : type) (r : region) (g : inout mutable Pia.Mem.OptRows.orows 
 (* Leaf l, child j of the height-1 node pn, takes the first key and value of leaf m, child j + 1, which has two or more, and pn's separator j + 1 moves up to m's new first key. The tree stays ok and holds the same keys; only l's and m's keys, values, counts and bounds and pn's separator j + 1 change. *)
 (* Slot 0 of row n and the cm after it have cf at most w: so do slots 0 .. cm. *)
 let lemma up1 (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (xs : [k]) (n : usize) (cm : usize) (cf : f) (w : usize) : unit
-= for i in 1 .. cm + 1
-    invariant forall (h in 0 .. i). cf xs.[n * 8 + h] <= w
-  do (let j = i - 1 in assert (j < cm && n * 8 + j + 1 = n * 8 + i && cf xs.[n * 8 + j + 1] <= w))
-  done
+= cw_is xs (n * 8) 0 cf w 0;
+  for i in 1 .. cm + 1
+    invariant forall (h in 0 .. i). cw xs (n * 8) 0 cf w h
+  do (let j = i - 1 in assert (j < cm && n * 8 + j + 1 = n * 8 + i && cf xs.[n * 8 + j + 1] <= w));
+      cw_is xs (n * 8) 0 cf w i
+  done;
+  cw_each xs (n * 8) 0 cf w (cm + 1)
 
 (* Leaf l took leaf m's first key at its end and m's others moved down one (lb_keys_r): the keys' compare ceiling stays. *)
 let lemma cap_brr (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (ka : [k]) (ca : [usize]) (kb : [k]) (cb : [usize]) (la : [bool]) (l : usize) (m : usize) (cl : usize) (cm : usize) (cf : f) (w : usize) : unit
 = Pia.Mem.BtreeNodePair.rowr_open ka kb l m cl cm;
   Pia.Mem.BtreeNodePair.cf2_open ca cb l m;
   for i in 0 .. cl
-    invariant forall (h in 0 .. i). cf kb.[l * 8 + h] <= w
-  do (assert (kb.[l * 8 + i] = ka.[l * 8 + i]); Pia.Math.Cost.rcap_at ka la ca 0 cf w l i)
+    invariant forall (h in 0 .. i). cw kb (l * 8) 0 cf w h
+  do (assert (kb.[l * 8 + i] = ka.[l * 8 + i]); Pia.Math.Cost.rcap_at ka la ca 0 cf w l i);
+      cw_is kb (l * 8) 0 cf w i
   done;
+  cw_each kb (l * 8) 0 cf w (cl);
   Pia.Math.Cost.rcap_at ka la ca 0 cf w m 0;
   for i in 0 .. cm - 1
-    invariant forall (h in 0 .. i). cf kb.[m * 8 + h] <= w
-  do (assert (kb.[m * 8 + i] = ka.[m * 8 + i + 1]); Pia.Math.Cost.rcap_at ka la ca 0 cf w m (i + 1))
+    invariant forall (h in 0 .. i). cw kb (m * 8) 0 cf w h
+  do (assert (kb.[m * 8 + i] = ka.[m * 8 + i + 1]); Pia.Math.Cost.rcap_at ka la ca 0 cf w m (i + 1));
+      cw_is kb (m * 8) 0 cf w i
   done;
+  cw_each kb (m * 8) 0 cf w (cm - 1);
   assert (forall (s in 0 .. 4294967296). (l * 8 <= s && s < l * 8 + 8) || (m * 8 <= s && s < m * 8 + 8) || kb.[s] = ka.[s]);
   Pia.Math.Cost.rcap_kept3 ka la ca kb la cb 0 cf w l m m
 
@@ -558,26 +574,48 @@ let lemma cap_brl (k : type where Pia.Core.Order.Ord k) (f : type where Function
 = Pia.Mem.BtreeNodePair.rowl_open ka kb l m cl cm;
   Pia.Mem.BtreeNodePair.cf2_open ca cb l m;
   for i in 0 .. cl - 1
-    invariant forall (h in 0 .. i). cf kb.[l * 8 + h] <= w
-  do (assert (kb.[l * 8 + i] = ka.[l * 8 + i]); Pia.Math.Cost.rcap_at ka la ca 0 cf w l i)
+    invariant forall (h in 0 .. i). cw kb (l * 8) 0 cf w h
+  do (assert (kb.[l * 8 + i] = ka.[l * 8 + i]); Pia.Math.Cost.rcap_at ka la ca 0 cf w l i);
+      cw_is kb (l * 8) 0 cf w i
   done;
+  cw_each kb (l * 8) 0 cf w (cl - 1);
   Pia.Math.Cost.rcap_at ka la ca 0 cf w l (cl - 1);
   assert (kb.[m * 8] = ka.[l * 8 + cl - 1]);
   for i in 0 .. cm
-    invariant forall (h in 0 .. i). cf kb.[m * 8 + h + 1] <= w
-  do (assert (kb.[m * 8 + i + 1] = ka.[m * 8 + i]); Pia.Math.Cost.rcap_at ka la ca 0 cf w m i)
+    invariant forall (h in 0 .. i). cw kb (m * 8 + 1) 0 cf w h
+  do (assert (kb.[m * 8 + i + 1] = ka.[m * 8 + i]); Pia.Math.Cost.rcap_at ka la ca 0 cf w m i);
+      cw_is kb (m * 8 + 1) 0 cf w i
   done;
+  cw_each kb (m * 8 + 1) 0 cf w (cm);
   up1 kb m cm cf w;
   assert (forall (s in 0 .. 4294967296). (l * 8 <= s && s < l * 8 + 8) || (m * 8 <= s && s < m * 8 + 8) || kb.[s] = ka.[s]);
   Pia.Math.Cost.rcap_kept3 ka la ca kb la cb 0 cf w l m m
 
+(* Slot a + h of xs costs at most w under cf. Opaque, so a loop that
+   gathers a row's slots carries one term a slot, not the array reads. *)
+let spec cw (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (lo : usize) (cf : f) (w : usize) (h : usize) : bool @opaque
+= (lo <= h && h < len xs && a < len xs - h) ==> cf xs.[a + h] <= w
+
+let lemma cw_is (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (lo : usize) (cf : f) (w : usize) (h : usize) : unit
+  with cw
+= ()
+
+let lemma cw_each (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (lo : usize) (cf : f) (w : usize) (n : usize) : unit
+= cw_all xs a lo cf w n
+
+let lemma cw_all (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (lo : usize) (cf : f) (w : usize) (n : usize) : unit
+  with cw
+= ()
+
 (* Leaf m merged into leaf l and died (mrl): the keys' compare ceiling stays. *)
 let lemma cap_mrk (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (ka : [k]) (ca : [usize]) (la : [bool]) (kb : [k]) (cb : [usize]) (lb : [bool]) (l : usize) (m : usize) (cl : usize) (cm : usize) (cf : f) (w : usize) : unit
 = for i in 0 .. cl + cm
-    invariant forall (h in 0 .. i). cf kb.[l * 8 + h] <= w
+    invariant forall (h in 0 .. i). cw kb (l * 8) 0 cf w h
   do (if i < cl then (assert (kb.[l * 8 + i] = ka.[l * 8 + i]); Pia.Math.Cost.rcap_at ka la ca 0 cf w l i)
-      else (assert (kb.[l * 8 + cl + (i - cl)] = ka.[m * 8 + (i - cl)] && l * 8 + cl + (i - cl) = l * 8 + i); Pia.Math.Cost.rcap_at ka la ca 0 cf w m (i - cl)))
+      else (assert (kb.[l * 8 + cl + (i - cl)] = ka.[m * 8 + (i - cl)] && l * 8 + cl + (i - cl) = l * 8 + i); Pia.Math.Cost.rcap_at ka la ca 0 cf w m (i - cl)));
+      cw_is kb (l * 8) 0 cf w i
   done;
+  cw_each kb (l * 8) 0 cf w (cl + cm);
   Pia.Math.Cost.rcap_kept3 ka la ca kb lb cb 0 cf w l m m
 
 (* cap_mrs's step. *)
@@ -586,10 +624,13 @@ let lemma mrs_at (k : type where Pia.Core.Order.Ord k) (f : type where Function 
 
 (* Node pn lost slot j + 1, its later slots moving down one (mrn): the separators' compare ceiling stays. *)
 let lemma cap_mrs (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (da : [usize]) (sb : [k]) (db : [usize]) (il : [bool]) (pn : usize) (j : usize) (d : usize) (cf : f) (w : usize) : unit
-= for i in 0 .. d - 1
-    invariant forall (h in 0 .. i). 1 <= h ==> cf sb.[pn * 8 + h] <= w
-  do (if i = 0 then () else mrs_at sa da sb il pn j d cf w i)
+= cw_is sb (pn * 8) 1 cf w 0;
+  for i in 1 .. d - 1
+    invariant forall (h in 0 .. i). cw sb (pn * 8) 1 cf w h
+  do mrs_at sa da sb il pn j d cf w i;
+      cw_is sb (pn * 8) 1 cf w i
   done;
+  cw_each sb (pn * 8) 1 cf w (d - 1);
   Pia.Math.Cost.rcap_kept3 sa il da sb il db 1 cf w pn pn pn
 
 let route_borrow_right (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (pn : usize) (j : usize) (spec x : k) (spec w : usize) : unit

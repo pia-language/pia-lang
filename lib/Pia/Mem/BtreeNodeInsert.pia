@@ -235,6 +235,15 @@ interface BtreeNodeInserts = sig
     requires Pia.Mem.BtreeSplit.low4 ka kb l && Pia.Mem.BtreeSplit.high4 ka kb l m && Pia.Mem.BtreeSplit.kframe ka ca kb cb l m
     requires q < 4294967296
     ensures (q / 8 < 536870912 && lb.[q / 8] && q % 8 < cb.[q / 8]) ==> cf kb.[q] <= w
+  (** Slot h of rows xs, eight to a row, live rows' slots lo .. deg, costs at most w under cf; opaque, opened by capped_is, capped_each and capped_all. *)
+  let spec capped : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (cf : f) -> (w : usize) -> (h : usize) -> bool
+  let lemma capped_is : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (cf : f) -> (w : usize) -> (h : usize) -> unit
+    ensures capped xs live deg lo cf w h = ((h < len xs && h / 8 < len live && h / 8 < len deg && live.[h / 8] && lo <= h % 8 && h % 8 < deg.[h / 8]) ==> cf xs.[h] <= w)
+  let lemma capped_all : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (cf : f) -> (w : usize) -> unit
+    requires forall (h in 0 .. len xs). capped xs live deg lo cf w h
+    ensures Pia.Math.Cost.rcap xs live deg lo cf w
+  let lemma capped_each : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (cf : f) -> (w : usize) -> unit
+    ensures forall (h in 0 .. len xs). capped xs live deg lo cf w h = ((h < len xs && h / 8 < len live && h / 8 < len deg && live.[h / 8] && lo <= h % 8 && h % 8 < deg.[h / 8]) ==> cf xs.[h] <= w)
   (** A leaf split of l into l and m keeps the keys' compare ceiling. *)
   let lemma rcap_lsplit_keys : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (ka : [k]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (cb : [usize]) -> (lb : [bool]) -> (l : usize) -> (m : usize) -> (cf : f) -> (w : usize) -> unit
     requires len ka = 4294967296 && len kb = 4294967296 && len ca = 536870912 && len cb = 536870912 && len la = 536870912 && len lb = 536870912
@@ -1067,13 +1076,34 @@ let lemma lsplit_keys_at (k : type where Pia.Core.Order.Ord k) (f : type where F
       Pia.Math.Cost.rcap_at ka la ca 0 cf w n i))
   else ()
 
+(* Slot h of rows xs (eight to a row, rows live in live with deg slots,
+   from lo) costs at most w under cf. Opaque, so a loop that gathers it
+   slot by slot carries one term a slot, not the row arithmetic. *)
+let spec capped (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (cf : f) (w : usize) (h : usize) : bool @opaque
+= (h < len xs && h / 8 < len live && h / 8 < len deg && live.[h / 8] && lo <= h % 8 && h % 8 < deg.[h / 8]) ==> cf xs.[h] <= w
+
+let lemma capped_is (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (cf : f) (w : usize) (h : usize) : unit
+  with capped
+= ()
+
+(* Every slot capped: rcap. *)
+let lemma capped_all (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (cf : f) (w : usize) : unit
+= capped_each xs live deg lo cf w;
+  Pia.Math.Cost.rcap_by xs live deg lo cf w
+
+let lemma capped_each (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (cf : f) (w : usize) : unit
+  with capped
+= ()
+
 (* A leaf split keeps the keys' compare ceiling. *)
 let lemma rcap_lsplit_keys (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (ka : [k]) (ca : [usize]) (la : [bool]) (kb : [k]) (cb : [usize]) (lb : [bool]) (l : usize) (m : usize) (cf : f) (w : usize) : unit
 = for q in 0 .. 4294967296
-    invariant forall (h in 0 .. q). (h / 8 < len lb && h / 8 < len cb && lb.[h / 8] && 0 <= h % 8 && h % 8 < cb.[h / 8]) ==> cf kb.[h] <= w
-  do lsplit_keys_at ka ca la kb cb lb l m cf w q
+    invariant forall (h in 0 .. q). capped kb lb cb 0 cf w h
+  do
+    lsplit_keys_at ka ca la kb cb lb l m cf w q;
+    capped_is kb lb cb 0 cf w q
   done;
-  Pia.Math.Cost.rcap_by kb lb cb 0 cf w
+  capped_all kb lb cb 0 cf w
 
 (* One case of lsplit_seps_at. *)
 let lemma ls_p (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (kda : [u32]) (da : [usize]) (il : [bool]) (sb : [k]) (kdb : [u32]) (db : [usize]) (ka : [k]) (ca : [usize]) (la : [bool]) (pn : usize) (j : usize) (l : usize) (cf : f) (w : usize) (q : usize) : unit
@@ -1107,10 +1137,12 @@ let lemma lsplit_seps_at (k : type where Pia.Core.Order.Ord k) (f : type where F
 (* A leaf split keeps the separators' compare ceiling. *)
 let lemma rcap_lsplit_seps (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (kda : [u32]) (da : [usize]) (il : [bool]) (sb : [k]) (kdb : [u32]) (db : [usize]) (il2 : [bool]) (ka : [k]) (ca : [usize]) (la : [bool]) (pn : usize) (j : usize) (l : usize) (cf : f) (w : usize) : unit
 = for q in 0 .. 4294967296
-    invariant forall (h in 0 .. q). (h / 8 < len il2 && h / 8 < len db && il2.[h / 8] && 1 <= h % 8 && h % 8 < db.[h / 8]) ==> cf sb.[h] <= w
-  do lsplit_seps_at sa kda da il sb kdb db il2 ka ca la pn j l cf w q
+    invariant forall (h in 0 .. q). capped sb il2 db 1 cf w h
+  do
+    lsplit_seps_at sa kda da il sb kdb db il2 ka ca la pn j l cf w q;
+    capped_is sb il2 db 1 cf w q
   done;
-  Pia.Math.Cost.rcap_by sb il2 db 1 cf w
+  capped_all sb il2 db 1 cf w
 
 (* Leaf l, child j of pn and full, gives its last four keys and values to
    the leaf m, just taken from the pool. *)
@@ -1487,10 +1519,12 @@ let lemma isplit_at (k : type where Pia.Core.Order.Ord k) (f : type where Functi
 (* An inner split keeps the separators' compare ceiling. *)
 let lemma rcap_isplit (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (s0 : [k]) (kd0 : [u32]) (d0 : [usize]) (l0 : [bool]) (s2 : [k]) (kd2 : [u32]) (d2 : [usize]) (l2 : [bool]) (pn : usize) (j : usize) (c : usize) (d : usize) (cf : f) (w : usize) : unit
 = for e in 0 .. 4294967296
-    invariant forall (h in 0 .. e). (h / 8 < len l2 && h / 8 < len d2 && l2.[h / 8] && 1 <= h % 8 && h % 8 < d2.[h / 8]) ==> cf s2.[h] <= w
-  do isplit_at s0 kd0 d0 l0 s2 kd2 d2 l2 pn j c d cf w e
+    invariant forall (h in 0 .. e). capped s2 l2 d2 1 cf w h
+  do
+    isplit_at s0 kd0 d0 l0 s2 kd2 d2 l2 pn j c d cf w e;
+    capped_is s2 l2 d2 1 cf w e
   done;
-  Pia.Math.Cost.rcap_by s2 l2 d2 1 cf w
+  capped_all s2 l2 d2 1 cf w
 
 (* inner_split, with the tree at rt kept. *)
 let split_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec il0 : [bool]) (spec rt : usize) (at : usize) (j : usize) (c : usize) (d : usize) (spec x : k) (spec w : usize) : unit
@@ -1566,8 +1600,10 @@ let inner_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
     Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
     Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
     Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w;
+    assert (spent iterations <= old (Pia.Mem.BtreePools.ifoot p));
     split_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) rt at j c dn x w;
     phi_split (old p) p;
+    assert (spent iterations <= Pia.Math.Cost.sadd (old (Pia.Mem.BtreePools.ifoot p)) 20);
     if less x s then Ok c else Ok dn
 
 (* Splits node at's full leaf at j, with the new leaf from the pool. *)
@@ -1603,6 +1639,7 @@ let leaf_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
     leaf_split<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm (old p) (old p.lf.llive.v) at j l mn x w;
     pt_bump (old p) p;
     Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
+    assert (spent iterations <= Pia.Math.Cost.sadd (old (Pia.Mem.BtreePools.lfoot p)) 24);
     if less x s then Ok l else Ok mn
 
 (* The leaf at j of node at, split first when full. *)
