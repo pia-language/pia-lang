@@ -886,6 +886,9 @@ class Gen {
   std::vector<Counter> costs_;
   std::string costSymbol_; // the function they belong to
   bool spentOk_ = false;   // in a loop invariant, an assert or a lemma call
+  // The verifier reads this function's counters as `Pia.Math.Cost.sadd`
+  // (addCost): it never reads `spent`.
+  bool costSadd_ = false;
   // The call each inferred bound's constant stands for, for its error.
   std::map<mlir::Operation *, syntax::SourceLoc> costSites_;
 
@@ -2344,23 +2347,26 @@ class Gen {
       std::vector<Counter> &costs;
       std::string &symbol;
       bool &ok;
+      bool &sadd;
       std::vector<Counter> saved;
       std::string savedSymbol;
       bool savedOk;
+      bool savedSadd;
       ~CostScope() {
         costs = std::move(saved);
         symbol = std::move(savedSymbol);
         ok = savedOk;
+        sadd = savedSadd;
       }
-    } costScope{costs_,
-                costSymbol_,
-                spentOk_,
-                std::move(costs_),
-                std::move(costSymbol_),
-                spentOk_};
+    } costScope{costs_,    costSymbol_,       spentOk_,
+                costSadd_, std::move(costs_), std::move(costSymbol_),
+                spentOk_,  costSadd_};
     costs_.clear();
     costSymbol_ = sig.name;
     spentOk_ = false;
+    // A function that reads `spent` was proved with steps written for the
+    // clamped sums, which `sadd` made costlier (HashMap 1.03G -> 1.71G).
+    costSadd_ = !sig.item || !mentions(*sig.item, "spent");
     pushScope();
     for (size_t i = 0; i < sig.params.size(); ++i) {
       const sema::Param &p = sig.params[i];
@@ -3313,12 +3319,23 @@ class Gen {
   // `spent + k`, saturating at 2^64 - 1, which no run reaches: a bound
   // below that is exact, and the add raises no goal.
   // Marked so that the verifier reads it as a sum of two counts, which
-  // cannot go below 0, with no test for it in every cost goal (#1441).
+  // cannot go below 0, with no test for it in every cost goal, and as
+  // the `sadd` bounds are written with where the module imports it and the
+  // function never reads `spent` (`pia.cost_sadd`, costSadd_). There 0 plus
+  // k is k, so a first charge is the callee's term itself, as a bound
+  // writes it (#1441); but not a callee's constant that resolveCosts fills
+  // in later.
   Value addCost(Location l, Value spent, Value k) {
+    if (costSadd_)
+      if (auto c = spent.getDefiningOp<ConstantOp>())
+        if (c.getValue() == 0 && !c->hasAttr("pia.cost_of"))
+          return k;
     auto add =
         create<AddOp>(l, counterType(), spent, k,
                       OverflowModeAttr::get(&ctx_, OverflowMode::saturate));
     add->setAttr("pia.cost_add", b_.getUnitAttr());
+    if (costSadd_)
+      add->setAttr("pia.cost_sadd", b_.getUnitAttr());
     return add;
   }
 
@@ -3671,7 +3688,9 @@ class Gen {
       // once, and that call is the requirement's, not an event of its own.
       if (isEvent(sig, k.name) &&
           !llvm::StringRef(costSymbol_).ends_with(".contract"))
-        part = addCost(l, part, counterConst(l, 1));
+        // `1 + bound`, in the order bounds write it (`sadd 1 (...)`).
+        part = costSadd_ ? addCost(l, counterConst(l, 1), part)
+                         : addCost(l, part, counterConst(l, 1));
       k.spent->value = addCost(l, k.spent->value, part);
     }
     return true;

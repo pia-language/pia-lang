@@ -2454,6 +2454,11 @@ public:
         labelPremise(assume(assumeAs_ ? assumeAs_ : term), cat("goal ", index));
       return;
     }
+    // A cost goal's query, alone, holds the definitions of its counter's
+    // sums (costSum).
+    if (llvm::StringRef(claim).starts_with("the cost on"))
+      for (Value d : costDefs_)
+        assertTerm(d);
     for (auto &[label, value] : witnesses) {
       Value w = declare(value.getType(), "", false);
       witnesses_.push_back({mlir::cast<mlir::smt::DeclareFunOp>(
@@ -4721,6 +4726,11 @@ public:
       out.push_back(recMeasure(m.getKind(), in[0], m.getInput().getType()));
       return true;
     }
+    if (op->hasAttr("pia.cost_sadd") && mlir::isa<AddOp>(op) && in.size() == 2)
+      if (Value sum = costSum(in[0], in[1])) {
+        out.push_back(sum);
+        return true;
+      }
     if (auto m = arithMode(op)) {
       Value exact = exactArith(op, in[0], in[1]);
       divisionLemma(op, in[0], in[1], exact);
@@ -7194,6 +7204,10 @@ public:
 
   // A definition: asserted, or a hypothesis of the enclosing quantifier.
   void define(Value fact) {
+    if (collectDefs_) {
+      collectDefs_->push_back(fact);
+      return;
+    }
     if (quantifierDepth_ > 0) pendingDefs_.push_back(fact);
     else assertTerm(fact);
   }
@@ -7301,6 +7315,36 @@ public:
       if (prev)
         define(implies(outside, eq(app, prev)));
     }
+  }
+
+  // A cost counter's add, read as the `Pia.Math.Cost.sadd` that bounds are
+  // written with. A counter adds `1 + bound` for each call, in call order,
+  // and a bound sums the same terms in the same order, so the two are the
+  // same term by congruence; read as two different saturating sums, Z3
+  // bit-blasts both (#1441: NodeHash insert's goal 30.6M -> 1.8M). None
+  // where the module does not import sadd.
+  Value costSum(Value a, Value b) {
+    if (!saddLooked_) {
+      saddLooked_ = true;
+      if (auto f =
+              module_.lookupSymbol<mlir::func::FuncOp>("Pia.Math.Cost.sadd"))
+        if (!f.getBody().empty() && f.getNumArguments() == 2 &&
+            f.getNumResults() == 1)
+          sadd_ = f;
+    }
+    if (!sadd_ || !specFuns_.count(sadd_.getOperation()))
+      return Value();
+    mlir::Block &entry = sadd_.getBody().front();
+    Demand d;
+    d.values[entry.getArgument(0)] = a;
+    d.values[entry.getArgument(1)] = b;
+    // Its definitions are hypotheses of the cost goals alone: asserted for
+    // the whole function, they slowed every other goal (Nodes +13%).
+    std::vector<Value> *saved = collectDefs_;
+    collectDefs_ = &costDefs_;
+    Value sum = specCall(sadd_, 0, d);
+    collectDefs_ = saved;
+    return sum;
   }
 
   Value specCall(mlir::func::FuncOp callee, unsigned k, Demand &args) {
@@ -8664,6 +8708,13 @@ public:
   // result, the definitions being unfolded, and definitions made inside a
   // quantifier, which it takes as hypotheses.
   llvm::DenseMap<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // The definitions of a counter's sums, and where define() collects
+  // instead of asserting (costSum).
+  std::vector<Value> costDefs_;
+  std::vector<Value> *collectDefs_ = nullptr;
+  // Pia.Math.Cost.sadd, once looked up (costSum).
+  mlir::func::FuncOp sadd_;
+  bool saddLooked_ = false;
   // The spec functions whose definitions a call has unfolded. A quantifier
   // is not restated over the absolute index at their applications
   // (reindexOffsets): a bare trigger would instantiate it at every one,

@@ -320,6 +320,12 @@ private:
 
   // A variable for a value the stage does not model: it can be anything
   // its sort holds, which over-approximates the term.
+  static bool isCostSum(Value f) {
+    auto d = f.getDefiningOp<smt::DeclareFunOp>();
+    std::optional<llvm::StringRef> name = d ? d.getNamePrefix() : std::nullopt;
+    return name && *name == "spec.Pia.Math.Cost.sadd";
+  }
+
   Lin opaque(Value v) {
     v = canon(v);
     auto it = opaque_.find(v);
@@ -469,6 +475,38 @@ private:
       defs.push_back(atom({def, true}));
       return Lin::var(mlir::isa<smt::IntModOp>(op) ? r : q);
     }
+    // `Pia.Math.Cost.sadd a b`, which cost counters and bounds sum with
+    // (#1441): min(a + b, 2^64 - 1), a clamp like a saturating add's, so
+    // a cost goal stays linear. Its variable is the call's own, so two
+    // calls on the same terms are one.
+    if (auto app = mlir::dyn_cast<smt::ApplyFuncOp>(op))
+      if (app.getArgs().size() == 2 && isCostSum(app.getFunc())) {
+        Lin s = term(app.getArgs()[0]);
+        s.add(term(app.getArgs()[1]), DynamicAPInt(1));
+        DynamicAPInt max = pow2(64) - DynamicAPInt(1);
+        Value cv = canon(v);
+        unsigned t;
+        if (auto it = opaque_.find(cv); it != opaque_.end()) {
+          t = it->second;
+        } else {
+          t = fresh({DynamicAPInt(0), max});
+          opaque_[cv] = t;
+        }
+        Lin x = Lin::var(t), hi = Lin::constant(max);
+        Range rs = rangeOf(s);
+        if (rs.hi && *rs.hi <= max) {
+          defs.push_back(atom({minus(x, s), true}));
+          return x;
+        }
+        clamps.insert(t);
+        defs.push_back(atom({minus(s, x), false}));
+        defs.push_back(atom({minus(hi, x), false}));
+        Dnf either = atom({minus(x, s), true});
+        Dnf other = atom({minus(x, hi), true});
+        either.insert(either.end(), other.begin(), other.end());
+        defs.push_back(std::move(either));
+        return x;
+      }
     if (auto ite = mlir::dyn_cast<smt::IteOp>(op)) {
       // A fresh t with (c and t = a) or (not c and t = b), within the
       // hull of the branches' ranges.
