@@ -2358,14 +2358,9 @@ class Gen {
         ok = savedOk;
         sadd = savedSadd;
       }
-    } costScope{costs_,
-                costSymbol_,
-                spentOk_,
-                costSadd_,
-                std::move(costs_),
-                std::move(costSymbol_),
-                spentOk_,
-                costSadd_};
+    } costScope{costs_,    costSymbol_,       spentOk_,
+                costSadd_, std::move(costs_), std::move(costSymbol_),
+                spentOk_,  costSadd_};
     costs_.clear();
     costSymbol_ = sig.name;
     spentOk_ = false;
