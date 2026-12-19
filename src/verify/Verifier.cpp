@@ -2434,6 +2434,11 @@ public:
         labelPremise(assume(assumeAs_ ? assumeAs_ : term), cat("goal ", index));
       return;
     }
+    // A cost goal's query, alone, holds the definitions of its counter's
+    // sums (costSum).
+    if (llvm::StringRef(claim).starts_with("the cost on"))
+      for (Value d : costDefs_)
+        assertTerm(d);
     for (auto &[label, value] : witnesses) {
       Value w = declare(value.getType(), "", false);
       witnesses_.push_back({mlir::cast<mlir::smt::DeclareFunOp>(
@@ -7179,6 +7184,10 @@ public:
 
   // A definition: asserted, or a hypothesis of the enclosing quantifier.
   void define(Value fact) {
+    if (collectDefs_) {
+      collectDefs_->push_back(fact);
+      return;
+    }
     if (quantifierDepth_ > 0) pendingDefs_.push_back(fact);
     else assertTerm(fact);
   }
@@ -7309,7 +7318,13 @@ public:
     Demand d;
     d.values[entry.getArgument(0)] = a;
     d.values[entry.getArgument(1)] = b;
-    return specCall(sadd_, 0, d);
+    // Its definitions are hypotheses of the cost goals alone: asserted for
+    // the whole function, they slowed every other goal (Nodes +13%).
+    std::vector<Value> *saved = collectDefs_;
+    collectDefs_ = &costDefs_;
+    Value sum = specCall(sadd_, 0, d);
+    collectDefs_ = saved;
+    return sum;
   }
 
   Value specCall(mlir::func::FuncOp callee, unsigned k, Demand &args) {
@@ -8673,6 +8688,10 @@ public:
   // result, the definitions being unfolded, and definitions made inside a
   // quantifier, which it takes as hypotheses.
   llvm::DenseMap<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // The definitions of a counter's sums, and where define() collects
+  // instead of asserting (costSum).
+  std::vector<Value> costDefs_;
+  std::vector<Value> *collectDefs_ = nullptr;
   // Pia.Math.Cost.sadd, once looked up (costSum).
   mlir::func::FuncOp sadd_;
   bool saddLooked_ = false;
