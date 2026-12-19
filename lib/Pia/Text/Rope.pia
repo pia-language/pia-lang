@@ -197,6 +197,7 @@ interface Ropes = sig
     requires fine t && lo < hi && hi <= size t && whole t lo hi && len p > 0
     ensures lo <= result && result <= hi
     ensures result < hi ==> byte t result = p.[0]
+    ensures byte t lo <> p.[0] ==> lo < result
     ensures forall (k in lo .. result). found t k p = false
   (** The first place from s up to final whose byte is p's first, or final + 1: a leaf at a time, each skimmed from its start. *)
   let reach : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (t : rope a ga r) -> (p : [u8]) -> (s : usize) -> (final : usize) -> usize
