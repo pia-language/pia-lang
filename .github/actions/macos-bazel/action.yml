@@ -1,0 +1,94 @@
+# What every macOS Bazel job in ci.yml sets up after its checkout: the disk
+# cache, Mathlib's downloads, the BuildBuddy remote cache and the Metal
+# toolchain. The proof shards and the test shards (`prove-macos`, `test`)
+# must build with the same settings, so that the test shards find the
+# shards' proofs in the remote cache.
+name: macOS Bazel setup
+description: Disk cache, Mathlib, BuildBuddy remote cache and Metal for a macOS Bazel job
+inputs:
+  buildbuddy-api-key:
+    description: The BUILDBUDDY_API_KEY secret, empty for forks
+    required: false
+    default: ""
+outputs:
+  cache-key:
+    description: The disk cache's key
+    value: ${{ steps.key.outputs.key }}
+  cache-hit:
+    description: Whether the disk cache was restored from that exact key
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    # One cache entry per set of dependencies. Pia's own code is cheap to
+    # rebuild; LLVM, MLIR and Z3 are what the cache is for.
+    - name: Name the cache
+      id: key
+      shell: bash
+      run: echo "key=bazel-disk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel', 'MODULE.bazel.lock') }}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the Bazel disk cache
+      id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cache/pia-bazel-disk
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: |
+          ${{ steps.key.outputs.key }}-partial-
+          bazel-disk-${{ runner.os }}-${{ runner.arch }}-
+
+    # Mathlib's prebuilt .olean files (ADR 0061), for Lean proofs over
+    # reals: lake downloads them into ~/.cache/mathlib, about 460 MB, and
+    # tools/lean/mathlib.bzl unpacks them from there, so a run with this
+    # cache downloads nothing. The key is the pinned Mathlib commit.
+    - name: Name Mathlib's commit
+      id: mathlib
+      shell: bash
+      run: echo "commit=$(sed -n 's/^    commit = \"\([0-9a-f]*\)\",$/\1/p' MODULE.bazel | head -1)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Mathlib's download cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/mathlib
+        key: mathlib-${{ runner.os }}-${{ steps.mathlib.outputs.commit }}
+        restore-keys: |
+          mathlib-${{ runner.os }}-
+
+    # BuildBuddy remote cache and results UI (.bazelrc, config buildbuddy).
+    # Pull requests from forks get no secrets, so they build without it.
+    - name: Use the BuildBuddy remote cache
+      shell: bash
+      env:
+        BUILDBUDDY_API_KEY: ${{ inputs.buildbuddy-api-key }}
+      run: |
+        if [ -n "$BUILDBUDDY_API_KEY" ]; then
+          {
+            echo "common --config=buildbuddy"
+            echo "common --remote_header=x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
+            echo "common --build_metadata=ROLE=CI"
+            echo "common --build_metadata=REPO_URL=${{ github.server_url }}/${{ github.repository }}"
+          } > user.bazelrc
+          echo "BuildBuddy remote cache on."
+        else
+          echo "No BUILDBUDDY_API_KEY secret; building without the remote cache."
+        fi
+
+    # Xcode 26 ships the Metal compiler as a separate component, which
+    # tests/gpu needs for its .metallib (ADR 0068). Without it, the
+    # requires-metal targets are left out, and the summary says so.
+    - name: Metal toolchain
+      shell: bash
+      run: |
+        if ! xcrun -sdk macosx metal --version > /dev/null 2>&1; then
+          xcodebuild -downloadComponent MetalToolchain || true
+        fi
+        if xcrun -sdk macosx metal --version > /dev/null 2>&1 &&
+           xcrun -sdk macosx -f metallib > /dev/null 2>&1; then
+          echo "Metal toolchain: $(xcrun -sdk macosx metal --version | head -1)"
+        else
+          {
+            echo "common --build_tag_filters=-requires-metal"
+            echo "common --test_tag_filters=-requires-metal"
+          } >> user.bazelrc
+          echo "No Metal toolchain: requires-metal targets skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+        fi
