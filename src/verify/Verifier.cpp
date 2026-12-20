@@ -5954,27 +5954,22 @@ public:
     assume(implies(
         ran, andOf(andOf(cmp(P::sge, exit, ub), past),
                    eq(bvBin("srem", bvBin("sub", exit, lb), st), bv(0)))));
-    // With a step of one that is `exit = ub`, said outright: left to the
-    // range facts above, Z3 bit-blasts them to find it. A cost bound's
-    // products (`spent iterations <= i * m`, ADR 0062) then compare two
-    // terms it cannot tell are equal, and a quantified invariant read at
-    // a symbolic `exit` cost 3M where `exit = ub` costs 8k (String.pia's
-    // spotted, #1570). A constant `ub` already pins `exit` through those
-    // facts, and saying it again only reshuffled Z3's search: an
-    // assertion after a loop to 2^32 in BtreeNodePair's but_put timed
-    // out. Functions without a cost bound keep that query.
-    auto range = [](Value index) -> std::optional<Interval> {
-      if (auto t = index.getDefiningOp<ToIndexOp>())
-        return valueRange(t.getInput());
-      return std::nullopt;
-    };
-    auto lr = range(forOp.getLowerBound()), ur = range(forOp.getUpperBound());
-    bool constantUb = ur && ur->first == ur->second;
+    // With a step of one that is `exit = ub`, said outright in a function
+    // with a cost bound (ADR 0062): its bounds multiply loop variables, as
+    // in `spent iterations <= i * m`, and Z3 bit-blasts two products it
+    // cannot tell are equal rather than derive `exit = ub` first. Other
+    // functions keep the query they had.
     if (stepConst && stepConst.value() == 1 &&
-        (fn_->hasAttr("pia.costs") || floatReals_ || !constantUb)) {
+        (fn_->hasAttr("pia.costs") || floatReals_)) {
       // When the bounds' ranges say the loop cannot run backwards, as in
       // `0..n`, it is `exit = ub` whether or not the loop ran, which Z3
       // substitutes.
+      auto range = [](Value index) -> std::optional<Interval> {
+        if (auto t = index.getDefiningOp<ToIndexOp>())
+          return valueRange(t.getInput());
+        return std::nullopt;
+      };
+      auto lr = range(forOp.getLowerBound()), ur = range(forOp.getUpperBound());
       if (lr && ur && ur->first.sge(lr->second))
         assume(eq(exit, ub));
       else
