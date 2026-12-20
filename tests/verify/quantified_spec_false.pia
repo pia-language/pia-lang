@@ -1,0 +1,38 @@
+(* A false goal over a `forall` that calls a spec function fails quickly,
+   with a counterexample (#618). The definition of `plus` at `a.[k]` and
+   `b.[k]` is a hypothesis of the quantifier, so a model refuting the goal
+   had to satisfy it at every k, and Z3 ran until its rlimit (6 minutes)
+   before giving up. The verifier now first tries the goal with `plus`
+   also defined over its own parameters, triggered by `plus x y`, which
+   gives the model the function directly. `lowered_ok` checks a true goal of the same shape.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+@trusted
+
+let spec plus (x : i32) (y : i32) : i32 @overflow(wrap) = x + y
+
+let op0 (a : [i32; 4]) (b : [i32; 4]) (c : inout mutable [i32; 4]) : unit @overflow(wrap)
+  ensures forall (d0 in 0 .. 4). c.[d0] = a.[d0] - b.[d0]
+= assume false
+
+let lowered (a : [i32; 4]) (b : [i32; 4]) (c : inout mutable [i32; 4]) : unit
+  ensures forall (k in 0 .. 4). c.[k] = plus a.[k] b.[k]
+= op0 a b c
+
+let spec widen (x : i32) (y : i32) : i64 = x + y
+
+let op1 (a : [i32; 4]) (b : [i32; 4]) (c : inout mutable [i64; 4]) : unit
+  ensures forall (d0 in 0 .. 4). c.[d0] = a.[d0] + b.[d0]
+= assume false
+
+let lowered_ok (a : [i32; 4]) (b : [i32; 4]) (c : inout mutable [i64; 4]) : unit
+  ensures forall (k in 0 .. 4). c.[k] = widen a.[k] b.[k]
+= op1 a b c
+
+(*
+// CHECK: quantified_spec_false.pia:15:3: proved: the postcondition holds
+// CHECK: quantified_spec_false.pia:19:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: k = {{[0-3]}}, plus a.[k] b.[k] =
+// CHECK: quantified_spec_false.pia:29:3: proved: the postcondition holds
+// CHECK: 4 proved, 1 failed, 0 skipped
+*)

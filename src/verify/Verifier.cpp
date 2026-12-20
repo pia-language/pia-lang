@@ -910,6 +910,8 @@ public:
   // and each callee's `ensures`, are tracked like axioms, so that an unsat
   // core names every one the proof used.
   void setTrackPremises(bool v) { trackPremises_ = v; }
+  void setParamDefs(bool v) { paramDefs_ = v; }
+  bool wantsParamDefs() const { return wantsParamDefs_; }
 
   // The consistency check of a trusted theory (ADR 0036): every axiom of
   // `theory`, and, by the relevance closure, the axioms of the theories
@@ -2481,6 +2483,10 @@ public:
       done_ = true;
       return;
     }
+    // The attempt with definitions over parameters is for a claim that
+    // applies such a spec itself, as #618's does: one that only assumes
+    // facts about it is proved as before.
+    wantsParamDefs_ = !definedApps_.empty() && readsAny(term, definedApps_);
     Value path = pathCondition();
     Value asked = goalTerm(term);
     Value negated = andOf(path, notOf(asked));
@@ -7496,6 +7502,22 @@ public:
 
     if (auto apply = app.getDefiningOp<mlir::smt::ApplyFuncOp>())
       unfoldedFuns_.insert(apply.getFunc());
+    // Inside a quantifier, the definition at the call's arguments is a
+    // hypothesis over the quantifier's own variables, and a model that
+    // refutes a false goal must satisfy it at every value of them, which
+    // Z3 searched for minutes (#618). A non-recursive spec over scalars
+    // is also defined once over its own parameters, triggered by its
+    // application, which gives the model the function's table directly.
+    bool forced = forceUnfold_ == callee.getOperation();
+    forceUnfold_ = nullptr;
+    if (forced)
+      defsFrom_ = pendingDefs_.size();
+    else if (quantifierDepth_ > 0 && llvm::any_of(flat, readsBound) &&
+             definableOverParams(callee)) {
+      if (paramDefs_)
+        defineOverParams(callee, k);
+      definedApps_.insert(app);
+    }
     specStack_.push_back(callee.getOperation());
     unsigned before = unknowns_;
     Demand body;
@@ -7569,6 +7591,164 @@ public:
     else if (def && unknowns_ == before)
       define(implies(pre, eq(app, def)));
     return app;
+  }
+
+  // Whether a term reads one of `values`, inside its quantifiers too.
+  static bool readsAny(Value v, const llvm::DenseSet<Value> &values) {
+    llvm::SmallVector<Value> work{v};
+    llvm::DenseSet<Value> seen;
+    llvm::DenseSet<Operation *> walked;
+    while (!work.empty()) {
+      Value t = work.pop_back_val();
+      if (!seen.insert(t).second)
+        continue;
+      if (values.contains(t))
+        return true;
+      Operation *op = t.getDefiningOp();
+      if (!op || !walked.insert(op).second)
+        continue;
+      for (Value o : op->getOperands())
+        work.push_back(o);
+      bool found = false;
+      op->walk([&](Operation *inner) {
+        for (Value r : inner->getResults())
+          if (values.contains(r))
+            found = true;
+        for (Value o : inner->getOperands())
+          work.push_back(o);
+      });
+      if (found)
+        return true;
+    }
+    return false;
+  }
+
+  // Whether a term reads a quantifier's variable. A call at ground
+  // arguments inside a quantifier keeps its definition there alone.
+  static bool readsBound(Value v) {
+    llvm::SmallVector<Value> work{v};
+    llvm::DenseSet<Value> seen;
+    while (!work.empty()) {
+      Value t = work.pop_back_val();
+      if (!seen.insert(t).second)
+        continue;
+      if (mlir::isa<mlir::BlockArgument>(t))
+        return true;
+      Operation *op = t.getDefiningOp();
+      if (!op)
+        continue;
+      if (op->getNumRegions() > 0)
+        return true;
+      for (Value o : op->getOperands())
+        work.push_back(o);
+    }
+    return false;
+  }
+
+  // A spec function whose definition can be stated over its own
+  // parameters: scalars only, outside any cycle of calls, and calling
+  // nothing, so its trigger cannot match a term its own body makes.
+  bool definableOverParams(mlir::func::FuncOp callee) {
+    if (measureOf(callee) || callee->hasAttr("pia.recursive_group"))
+      return false;
+    mlir::Block &entry = callee.getBody().front();
+    if (entry.getNumArguments() == 0)
+      return false; // a constant: ground
+    // Integers and Booleans: a float's definition, through its bits or a
+    // real, costs the attempt more than it finds.
+    auto scalar = [](Type t) {
+      return mlir::isa<IntType>(t) || t.isInteger(1);
+    };
+    for (mlir::BlockArgument a : entry.getArguments())
+      if (!scalar(a.getType()) || !sortOf(a.getType()))
+        return false;
+    for (Type t : callee.getFunctionType().getResults())
+      if (!scalar(t) || !sortOf(t))
+        return false;
+    // A body of arithmetic alone: one that calls a function, as `equiv`
+    // calls Ord's `less`, puts new terms under every application, which
+    // the theory's axioms then match, and a BtreeNodePair assertion that
+    // proved in 17 s timed out.
+    bool plain = true;
+    callee.walk([&](Operation *op) {
+      if (mlir::isa<mlir::func::CallOp, contract::ForallOp, contract::ExistsOp>(
+              op))
+        plain = false;
+    });
+    return plain;
+  }
+
+  // Asserts, once per query, `forall params. f params = body` with the
+  // application as its trigger, the facts the body's unfolding makes
+  // joining the conclusion, as a theory axiom's do.
+  void defineOverParams(mlir::func::FuncOp callee, unsigned k) {
+    if (!definedOverParams_.insert({callee.getOperation(), k}).second)
+      return;
+    mlir::Block &entry = callee.getBody().front();
+    llvm::SmallVector<Type> sorts;
+    llvm::SmallVector<std::string> names;
+    for (mlir::BlockArgument a : entry.getArguments()) {
+      sorts.push_back(sortOf(a.getType()));
+      names.push_back("p" + std::to_string(a.getArgNumber()));
+    }
+    llvm::SmallVector<llvm::StringRef> nameRefs(names.begin(), names.end());
+    bool failed = false, stated = false;
+    unsigned before = unknowns_;
+    auto bindParams = [&](Demand &d, mlir::ValueRange vars) {
+      for (mlir::BlockArgument a : entry.getArguments())
+        d.values[a] = vars[a.getArgNumber()];
+    };
+    auto body = [&](OpBuilder &ob, Location, mlir::ValueRange vars) -> Value {
+      OpBuilder::InsertionGuard g(b_);
+      b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
+      ++quantifierDepth_;
+      Demand d;
+      bindParams(d, vars);
+      size_t mark = pendingDefs_.size();
+      defsFrom_ = SIZE_MAX;
+      forceUnfold_ = callee.getOperation();
+      if (!specCall(callee, k, d))
+        failed = true;
+      forceUnfold_ = nullptr;
+      // The result's range and the callee's ensures, which come before
+      // the unfolding, are stated where it is called; repeated here they
+      // made a false goal time out again (#618).
+      if (defsFrom_ == SIZE_MAX)
+        failed = true;
+      Value facts = boolConst(true);
+      for (size_t i = mark; i < pendingDefs_.size(); ++i) {
+        nestedDefs_.erase(pendingDefs_[i]);
+        if (i < defsFrom_)
+          continue;
+        facts = andOf(facts, pendingDefs_[i]);
+        stated = true;
+      }
+      pendingDefs_.resize(mark);
+      --quantifierDepth_;
+      return facts;
+    };
+    llvm::SmallVector<Value> patternTerms;
+    auto patterns = [&](OpBuilder &ob, Location,
+                        mlir::ValueRange vars) -> mlir::ValueRange {
+      OpBuilder::InsertionGuard g(b_);
+      b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
+      llvm::SmallVector<Value> flat(vars.begin(), vars.end());
+      if (Value t = applySpecFun(callee, k, flat))
+        patternTerms.push_back(t);
+      else
+        failed = true;
+      return mlir::ValueRange(patternTerms);
+    };
+    OpBuilder::InsertionGuard guard(b_);
+    b_.setInsertionPointToEnd(solverBlock_);
+    auto q = create<mlir::smt::ForallOp>(
+        mlir::TypeRange(sorts), body, llvm::ArrayRef<llvm::StringRef>(nameRefs),
+        patterns);
+    if (failed || !stated || unknowns_ != before) {
+      eraseTerm(q);
+      return;
+    }
+    assertTerm(q.getResult());
   }
 
   // A spec call met while demanding a contract.
@@ -8798,6 +8978,15 @@ public:
   llvm::DenseMap<Operation *, bool> pureFunction_;
   llvm::SmallVector<Operation *> specStack_, ensuresStack_;
   std::vector<Value> pendingDefs_;
+  // Spec results defined over their own parameters in this query, and the
+  // one whose definition is being built (#618).
+  std::set<std::pair<Operation *, unsigned>> definedOverParams_;
+  Operation *forceUnfold_ = nullptr;
+  // Whether this query states those definitions, and whether it met a
+  // call that would have one: the goal's attempt with them (#618).
+  bool paramDefs_ = false, wantsParamDefs_ = false;
+  llvm::DenseSet<Value> definedApps_;
+  size_t defsFrom_ = 0;
   // The definitions of quantifiers nested in another (see `quantifier`):
   // facts for the enclosing quantifier's definitions, never hypotheses.
   llvm::DenseSet<Value> nestedDefs_;
@@ -8938,6 +9127,8 @@ struct Query : solve::Query {
   // script, its witnesses and the calls at them, and the symbols its
   // counterexample reads, the goal's and then those.
   std::string leadSmtlib;
+  // The lead query with spec definitions over their parameters (#618).
+  std::string definedLead;
   std::vector<Encoder::Decl> leads;
   std::vector<solve::Symbol> leadSymbols;
   bool reached = false;
@@ -9102,7 +9293,7 @@ Query buildQuery(
     unsigned width, int target, std::vector<Goal> &goals,
     bool allAxioms = false, bool vacuity = false, bool presburgerStage = false,
     const std::function<bool(const std::string &)> &known = nullptr,
-    bool trackPremises = false, bool guards = false) {
+    bool trackPremises = false, bool guards = false, bool paramDefs = false) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -9121,6 +9312,7 @@ Query buildQuery(
   enc.setVacuity(vacuity);
   enc.setGuards(guards);
   enc.setTrackPremises(trackPremises);
+  enc.setParamDefs(paramDefs);
   // Every query of a function raises the same goals, probes included, so
   // a goal's index means the same in each (#685).
   enc.setProbes(module->hasAttr(kProbeArms));
@@ -9212,6 +9404,22 @@ Query buildQuery(
       presburgerStage && !vacuity && q.reached && enc.goalAssertion();
   if (q.presburgerStage && !(known && !q.smtlib.empty() && known(q.smtlib)))
     q.fplProblem = presburger::prepare(*block, enc.goalAssertion(), q.fpl);
+  // A spec called in a quantifier at the quantifier's variables: the
+  // goal is first tried with its definition over its own parameters too,
+  // which gives a false goal's counterexample at once where the query
+  // alone ran to the rlimit (#618). An attempt, not the query, since the
+  // extra quantifier turns some proofs that hold into timeouts.
+  if (!paramDefs && !vacuity && enc.wantsParamDefs() && !q.smtlib.empty()) {
+    std::vector<Goal> scratchGoals;
+    Query d = buildQuery(module, scan, fn, width, target, scratchGoals,
+                         allAxioms, vacuity, /*presburgerStage=*/false, nullptr,
+                         trackPremises, guards, /*paramDefs=*/true);
+    if (d.symbols.size() == q.symbols.size() && d.smtlib != q.smtlib) {
+      q.defined = d.smtlib;
+      if (d.leadSymbols.size() == q.leadSymbols.size())
+        q.definedLead = d.leadSmtlib;
+    }
+  }
   return q;
 }
 
@@ -9449,13 +9657,18 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
       v.answer == solve::Answer::Goal && !job.query.leadSmtlib.empty()) {
     std::vector<std::string> values;
     const Query &q = job.query;
-    if (solve::leadCounterexample(
-            q.leadSmtlib, q.leadSymbols, job.width, q.quantifiesBuffers,
-            job.strategy.empty() && q.axioms.empty() && q.assumes.empty(),
-            options, values, stats)) {
-      v.values = std::move(values);
-      led = true;
-    }
+    // With the spec definitions first, which find the model at once
+    // where the lead query alone can search to its budget (#618).
+    for (const std::string *script : {&q.definedLead, &q.leadSmtlib})
+      if (!script->empty() &&
+          solve::leadCounterexample(
+              *script, q.leadSymbols, job.width, q.quantifiesBuffers,
+              job.strategy.empty() && q.axioms.empty() && q.assumes.empty(),
+              options, values, stats)) {
+        v.values = std::move(values);
+        led = true;
+        break;
+      }
   }
   // A quantifier's witness and the calls at it come first: they say why
   // the claim fails (#1264). The fields only opaque functions read are
