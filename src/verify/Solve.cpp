@@ -1184,12 +1184,15 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
     js.clauses += spent.clauses;
     return spent;
   };
-  // A proof's counts, reported with reportCost.
+  // A proof's counts, reported with reportCost: every query the goal took,
+  // the attempts that did not prove it included, as an int-blasting try
+  // that spends its whole budget before the bit-blaster proves the goal
+  // (#1115). The gate and the costly_goal lint read these.
   auto report = [&](SolverCost spent) {
     if (!options.reportCost)
       return;
-    out.cost = spent.rlimit;
-    out.clauses = spent.clauses;
+    out.cost = std::max(spent.rlimit, js.cost);
+    out.clauses = std::max(spent.clauses, js.clauses);
   };
   // A cache answer: what the goal cost when it was solved, less what this
   // run has already spent on it (#867).
@@ -1272,7 +1275,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
       credit(total);
       out.proved = true;
       out.method = "smt";
-      report(cost);
+      report({std::max(cost.rlimit, total.rlimit),
+              std::max(cost.clauses, total.clauses)});
       out.axiomsUsed = core;
       return;
     }
@@ -1678,7 +1682,8 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         credit(total);
         out.proved = true;
         out.method = "smt";
-        report(cost);
+        report({std::max(cost.rlimit, total.rlimit),
+                std::max(cost.clauses, total.clauses)});
         out.axiomsUsed = core;
         return;
       }
