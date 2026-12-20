@@ -158,7 +158,7 @@ void find(const Rule &rule, const syntax::Node &, std::string_view source,
 
 Rule dropWeight() {
   return {"drop-weight",
-          "0.1.0+1251",
+          "0.1.0+1640",
           "Eq, Ord, Hash and Release no longer require 'weight': bounds name "
           "'cost of same', 'cost of hash' or 'cost of release' instead",
           "ADR 0128",

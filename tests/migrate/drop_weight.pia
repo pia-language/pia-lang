@@ -11,7 +11,7 @@
 // RUN: FileCheck %s --check-prefix=MIGRATED < %t/old.pia
 // RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
 // RUN: piac --verify --no-lint --iface-path=%t %t/old.pia | FileCheck %s --check-prefix=PROVED
-// RUN: piac migrate --from=0.1.0+1251 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: piac migrate --from=0.1.0+1640 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
 // RUN: printf 'let find (t : type where Pia.Core.Order.Eq t) (a : t) : bool\n  costs calls <= weight a + 1\n= same a a\n' > %t/reads.pia
 // RUN: piac migrate %t/reads.pia | FileCheck %s --check-prefix=READS
 *)
