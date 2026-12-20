@@ -173,11 +173,11 @@ let error_or (t : type) (e : type) (r : result t e) (d : e) : e
 let spec same_cost (t : type where Pia.Core.Order.Eq t) (e : type where Pia.Core.Order.Eq e) (a : result t e) (b : result t e) : usize
 = match a with
   | Ok x -> (match b with
-    | Ok y -> (let c = cost of same x y in if c < 18446744073709551615 then c + 1 else c)
+    | Ok y -> ((cost of same x y) +| 1)
     | Err _ -> 0)
   | Err x -> (match b with
     | Ok _ -> 0
-    | Err y -> (let c = cost of same x y in if c < 18446744073709551615 then c + 1 else c))
+    | Err y -> ((cost of same x y) +| 1))
 
 (** C++: a == b. Two values are equal when they are the same, and so are
     two errors; a value is never an error. *)

@@ -70,7 +70,7 @@ let spec same_cost (t : type where Pia.Core.Order.Eq t) (a : option t) (b : opti
   | None -> 0
   | Some x -> (match b with
     | None -> 0
-    | Some y -> (let c = cost of same x y in if c < 18446744073709551615 then c + 1 else c))
+    | Some y -> ((cost of same x y) +| 1))
 
 (* One call more than ordering the values, or nothing. *)
 let spec less_cost (t : type where Pia.Core.Order.Ord t) (a : option t) (b : option t) : usize
@@ -78,7 +78,7 @@ let spec less_cost (t : type where Pia.Core.Order.Ord t) (a : option t) (b : opt
   | None -> 0
   | Some y -> (match a with
     | None -> 0
-    | Some x -> (let c = cost of less x y in if c < 18446744073709551615 then c + 1 else c))
+    | Some x -> ((cost of less x y) +| 1))
 
 (** C++: a == b. Two Nones are equal, and two Somes when their values are. *)
 let same (t : type where Pia.Core.Order.Eq t) (a : option t) (b : option t) : bool
