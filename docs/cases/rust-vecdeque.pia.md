@@ -122,10 +122,10 @@ grow.pia:10:48: proved: the index is within bounds [presburger]
 grow.pia:10:27: failed: the index is within bounds
   counterexample: len buf = 16233511021939330180, old_cap = 15098680658861804673, r.head = 3530892493789154496, r.tail = 4541436590208057858, index = 17879290520661494913, length = 16233511021939330180
 grow.pia:11:21: failed: '+' does not overflow usize
-  counterexample: len buf = 18446726485818605566, old_cap = 18446726481523507198, r.head = 4611650834055299072, r.tail = 4611668426241343489, result = 23058377315578806270
+  counterexample: len buf = 18446708889337462784, old_cap = 18446708750053554135, r.head = 1121045294364666209, r.tail = 14010995644194895831, result = 19567754044418220344
 ...
 grow.pia:6:3: failed: the postcondition holds
-  counterexample: len buf = 12677269138058477485, old_cap = 11124079053479378995, r.head = 1757134085014192249, r.tail = 9315894506577822301
+  counterexample: len buf = 14626405023655919614, old_cap = 14195354840892178433, r.head = 828671144742682623, r.tail = 9943961324918669314
 9 proved, 4 failed, 0 skipped
 ```
 
