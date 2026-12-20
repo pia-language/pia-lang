@@ -17843,6 +17843,8 @@ class Gen {
         if (!elem)
           return fail(obj, cat("only arrays and slices can be indexed, found ",
                                typeName(buf->type)));
+        if (isUnit(elem))
+          return unitElementStore(place);
         // The record the field chain starts from: an `out` or `inout`
         // parameter, or a writable borrow, lets its buffers be written.
         const Node *root = &obj;
@@ -17896,6 +17898,8 @@ class Gen {
       if (!elem)
         return fail(obj, cat("only arrays and slices can be indexed, found ",
                              typeName(b->type)));
+      if (isUnit(elem))
+        return unitElementStore(place);
       if (!writableBuffer(*b))
         return fail(obj,
                     cat("cannot write to '", obj.text, "': ",
@@ -17942,6 +17946,12 @@ class Gen {
       return unit();
     }
     return fail(place, "only a name or an element can be assigned");
+  }
+
+  // A `unit` element has no storage to write until zero-size buffers are
+  // built (#828); the store had no value to lower and crashed piac (#1647).
+  R unitElementStore(const Node &place) {
+    return fail(place, "slices of `unit` are not supported yet");
   }
 
   // A store of a whole element that owns its slices must find the element
