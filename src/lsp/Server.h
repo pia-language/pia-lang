@@ -26,7 +26,7 @@ std::string uriToPath(const std::string &uri);
 
 struct ServerOptions {
   ProofChecker checker; // empty in a build without MLIR
-  std::string version = "0.1.0";
+  std::string version = "0.2.0";
 };
 
 // Serves until `exit`. Returns the process exit status: 0 if `shutdown`

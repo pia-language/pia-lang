@@ -1,6 +1,6 @@
 # Status and roadmap
 
-Pia is an experimental language under active development. The compiler proves and compiles a growing part of the language, and the rest is designed but not built. [The feature index](features.md) lists every built feature with a proved example, and [the standard library](library.md) every module written with them. [0.1.0](releases/0.1.0.md) is the first release. Nothing is stable yet: syntax, flags and the compiled ABI can all change between releases, and each change that breaks source ships a [migration rule](migrations.md).
+Pia is an experimental language under active development. The compiler proves and compiles a growing part of the language, and the rest is designed but not built. [The feature index](features.md) lists every built feature with a proved example, and [the standard library](library.md) every module written with them. [0.1.0](releases/0.1.0.md) was the first release, and [0.2.0](releases/0.2.0.md), with freeing allocators, maps and sets, is the latest. Nothing is stable yet: syntax, flags and the compiled ABI can all change between releases, and each change that breaks source ships a [migration rule](migrations.md).
 
 ## What works today
 

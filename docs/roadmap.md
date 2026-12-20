@@ -5,7 +5,7 @@ Pia's roadmap is an ordered list of milestones, not of version numbers. Each mil
 | Milestone | The demo that completes it | What it brings you |
 | --- | --- | --- |
 | [Proved numerics on Apple Silicon](#done-proved-numerics-on-apple-silicon) (done, 0.1.0) | Stream delineation, sediment transport and a small LLM, on an Apple Silicon Mac's CPU and GPU | Floats with proved error bounds, linear algebra, `spread`, GPU kernels written in Pia |
-| [Memory and containers](#020-the-cut) (0.2.0, being cut) | Maps and sets on an allocator that frees, measured against C++ and Rust | Tuples and destructuring, freeing allocators and a default heap, maps and sets, debug info |
+| [Memory and containers](#020-the-cut) (done, 0.2.0) | Maps and sets on an allocator that frees, measured against C++ and Rust | Tuples and destructuring, freeing allocators and a default heap, maps and sets, debug info |
 | [Embedding and networking](#embedding-and-networking) | A service hosting a Pia REPL, reprogrammed from a control plane while it serves gRPC | Pia as a library inside other programs; proved HTTP/2; gRPC and Protocol Buffers from `.proto` files |
 | [Data](#data) | A small SQL server written in Pia, using every core, the SIMD units and the GPU | Queries checked against their schema at compile time; a crash-safe embedded database; block I/O |
 | [C++ interoperability](#c-interoperability) | Pia driving MLIR and LLVM through their C++ APIs | Bindings to C++ libraries, with templates, exceptions and ownership carried across |
@@ -33,9 +33,9 @@ Released as [0.1.0](releases/0.1.0.md). Programs that use the whole of an M-seri
 
 It brought `f32` and `f64` with real-valued specifications and rounding error, `Pia.Math` without libm, linear algebra kernels, `@lower` for writing compiler lowerings in Pia, and GPU code through Metal. [ADR 0080](adr/0080-release-0-1-0-gates.md) gives the gates it passed.
 
-## 0.2.0: the cut
+## Done: memory and containers {#020-the-cut}
 
-The release after 0.1.0, first planned as 0.1.1. It brings memory that is given back and the containers built on it, so a Pia program can hold data the way a C++ or Rust program does, and still prove what it holds.
+Released as [0.2.0](releases/0.2.0.md), the release after 0.1.0, first planned as 0.1.1. It brought memory that is given back and the containers built on it, so a Pia program can hold data the way a C++ or Rust program does, and still prove what it holds.
 
 In the cut:
 
@@ -49,7 +49,7 @@ In the cut:
 - **A theory's laws run against a trusted or foreign model** ([ADR 0093](adr/0093-theory-case-spaces-covering-arrays-and-sampling.md)).
 - The fixes the heap and the B+ tree need to match C++ and Rust, releases that ship the `spread` runtime, and the build and CI work open against this release (proof caching across compiler changes, proof benchmark shards, `clang-tidy`, piac's flag table).
 
-Everything else waits for the next minor release. Issues in the cut carry the `release: 0.2.0` label.
+Everything else waits for the next minor release. Issues in the cut carry the `release: 0.2.0` label; the speed-only issues still open when it was cut moved to `release: next`.
 
 ## Embedding and networking
 
