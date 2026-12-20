@@ -390,6 +390,10 @@ interface SparseHashes = sig
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (filled bs (64 * len bs) + 1) (cw ks x)) (hc x)
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (filled bs (64 * len bs) + 1) (Pia.Math.Cost.sadd 4 (cw ks x))) (Pia.Math.Cost.sadd 3 (hc x))
   (** The probe's walk from x's bucket b: x's slot, or the first empty slot on from b, round the end. Each step costs a compare, so the walk costs one step of 1 + hc x per entry, and one more for the empty slot that ends it. *)
+  (** One step of the probe's walk on calls: full_at, place and the compare, within one more scan step. *)
+  let lemma walk_call : (a : usize) -> (w : usize) -> (s : usize) -> unit
+    requires s <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a 1) 3) (Pia.Math.Cost.sadd 1 w)
+    ensures s <= Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 4 w))
   let walk : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (bs : [u64]) -> (ids : [u32]) -> (m : usize) -> (x : k) -> (b : usize) -> usize
     requires sound ks bs ids m && filled bs (64 * len bs) < 64 * len bs && b = bucket (hash x) m
     ensures result < 64 * len bs
@@ -2594,6 +2598,10 @@ let lemma based (n : usize) (bs : [u64]) (ids : [u32]) (j : usize) : unit
 let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (m : usize) (x : k) : usize
 = walk ks bs ids m x (bucket_of (hash x) m)
 
+(* One step of the probe's walk on calls fits one more scan step. *)
+let lemma walk_call (a : usize) (w : usize) (s : usize) : unit
+= ()
+
 (* The probe's walk from x's bucket b. s counts the steps, each 1 + cw ks
    x at most on iterations and 5 + cw ks x on calls (full_at, place and
    its two, and the compare); every step but the last passes a full
@@ -2634,8 +2642,12 @@ let walk (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u
          inside (len ks) bs ids i;
          based (len ks) bs ids i;
          run_step bs b i c;
-         Pia.Math.Cost.top_at ks (len ks) (let [x] (e : k) : usize => cost of same e x) (place bs ids i);
-         (if same ks.[place bs ids i] x then (hit <- true; go <- false; at <- i) else ());
+         let q = place bs ids i in
+         assert (spent calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan s (Pia.Math.Cost.sadd 4 (cw ks x))) 1) 3);
+         Pia.Math.Cost.top_at ks (len ks) (let [x] (e : k) : usize => cost of same e x) q;
+         (if same ks.[q] x then (hit <- true; go <- false; at <- i) else ());
+         assert (spent calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan s (Pia.Math.Cost.sadd 4 (cw ks x))) 1) 3) (Pia.Math.Cost.sadd 1 (cw ks x)));
+         walk_call (Pia.Math.Cost.scan s (Pia.Math.Cost.sadd 4 (cw ks x))) (cw ks x) (spent calls);
          c <- c + 1;
          i <- if i + 1 = n then 0 else i + 1)
       else go <- false);
@@ -4104,7 +4116,9 @@ let lemma copied_all (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : [k])
 (* lodge, keeping what a refill has copied. *)
 let lodge_copy (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (oks : [k]) (ovs : [t]) (obs : [u64]) (oids : [u32]) (ks : borrowed inout mutable [k]) (vs : borrowed inout mutable [t]) (bs : borrowed inout mutable [u64]) (ids : borrowed inout mutable [u32]) (m : usize) (@keeps sp : inout mutable Pia.Mem.Slab.slab u8 r) (nil : borrowed(r) mutable [u8]) (i : usize) (x : k) (y : t) (spec cap : usize) (spec e1 : usize) (spec e2 : usize) : result unit Pia.Mem.Alloc.oom
 = unkeyed ks bs ids x;
-  let p = vacant_from ks bs ids m x (hash x) in
+  let h = hash x in
+  assert (spent calls <= Pia.Math.Cost.sadd 1 (hc x) && spent iterations <= hc x);
+  let p = vacant_from ks bs ids m x h in
   match lodge ks vs bs ids m sp nil p x y with
   | Ok ->
     (copied_put (old ks) (old vs) (old bs) (old ids) ks vs bs ids oks ovs obs oids i x y;
