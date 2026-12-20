@@ -517,15 +517,16 @@ let lower (k : type where Pia.Core.Order.Ord k) (ks : [k]) (n : usize) (x : k) :
   ensures forall (i in 0 .. result). less ks.[i] x
   ensures forall (i in result .. n). less ks.[i] x = false
 = let lo : mutable usize = 0 in
-  let hi : mutable usize = n in
-  while lo < hi
-    invariant lo <= hi && hi <= n
+  let count : mutable usize = n in
+  while count > 0
+    invariant count <= n - lo && lo <= n
     invariant lo = 0 || less ks.[lo - 1] x
-    invariant hi = n || less ks.[hi] x = false
-    decreases hi - lo
+    invariant lo + count = n || less ks.[lo + count] x = false
+    decreases count
   do
-    (let mid = lo + (hi - lo) / 2 in
-     if less ks.[mid] x then lo <- mid + 1 else hi <- mid)
+    (let step = count / 2 in
+     if less ks.[lo + step] x then (lo <- lo + step + 1; count <- count - step - 1)
+     else count <- step)
   done;
   below ks n lo x;
   above ks n lo x;
