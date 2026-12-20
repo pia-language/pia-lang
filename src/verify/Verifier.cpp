@@ -7496,6 +7496,19 @@ public:
 
     if (auto apply = app.getDefiningOp<mlir::smt::ApplyFuncOp>())
       unfoldedFuns_.insert(apply.getFunc());
+    // Inside a quantifier, the definition at the call's arguments is a
+    // hypothesis over the quantifier's own variables, and a model that
+    // refutes a false goal must satisfy it at every value of them, which
+    // Z3 searched for minutes (#618). A non-recursive spec over scalars
+    // is also defined once over its own parameters, triggered by its
+    // application, which gives the model the function's table directly.
+    bool forced = forceUnfold_ == callee.getOperation();
+    forceUnfold_ = nullptr;
+    if (forced)
+      defsFrom_ = pendingDefs_.size();
+    else if (quantifierDepth_ > 0 && llvm::any_of(flat, readsBound) &&
+             definableOverParams(callee))
+      defineOverParams(callee, k);
     specStack_.push_back(callee.getOperation());
     unsigned before = unknowns_;
     Demand body;
@@ -7569,6 +7582,124 @@ public:
     else if (def && unknowns_ == before)
       define(implies(pre, eq(app, def)));
     return app;
+  }
+
+  // Whether a term reads a quantifier's variable. A call at ground
+  // arguments inside a quantifier keeps its definition there alone.
+  static bool readsBound(Value v) {
+    llvm::SmallVector<Value> work{v};
+    llvm::DenseSet<Value> seen;
+    while (!work.empty()) {
+      Value t = work.pop_back_val();
+      if (!seen.insert(t).second)
+        continue;
+      if (mlir::isa<mlir::BlockArgument>(t))
+        return true;
+      Operation *op = t.getDefiningOp();
+      if (!op)
+        continue;
+      if (op->getNumRegions() > 0)
+        return true;
+      for (Value o : op->getOperands())
+        work.push_back(o);
+    }
+    return false;
+  }
+
+  // A spec function whose definition can be stated over its own
+  // parameters: scalars only, and outside any cycle of calls, so its
+  // trigger cannot match a term its own body makes.
+  bool definableOverParams(mlir::func::FuncOp callee) {
+    if (measureOf(callee) || callee->hasAttr("pia.recursive_group"))
+      return false;
+    mlir::Block &entry = callee.getBody().front();
+    if (entry.getNumArguments() == 0)
+      return false; // a constant: ground
+    for (mlir::BlockArgument a : entry.getArguments())
+      if (mlir::isa<ArrayType, SliceType>(a.getType()) || !sortOf(a.getType()))
+        return false;
+    for (Type t : callee.getFunctionType().getResults())
+      if (mlir::isa<ArrayType, SliceType>(t) || !sortOf(t))
+        return false;
+    bool self = false;
+    callee.walk([&](mlir::func::CallOp c) {
+      if (c.getCallee() == callee.getSymName())
+        self = true;
+    });
+    return !self;
+  }
+
+  // Asserts, once per query, `forall params. f params = body` with the
+  // application as its trigger, the facts the body's unfolding makes
+  // joining the conclusion, as a theory axiom's do.
+  void defineOverParams(mlir::func::FuncOp callee, unsigned k) {
+    if (!definedOverParams_.insert({callee.getOperation(), k}).second)
+      return;
+    mlir::Block &entry = callee.getBody().front();
+    llvm::SmallVector<Type> sorts;
+    llvm::SmallVector<std::string> names;
+    for (mlir::BlockArgument a : entry.getArguments()) {
+      sorts.push_back(sortOf(a.getType()));
+      names.push_back("p" + std::to_string(a.getArgNumber()));
+    }
+    llvm::SmallVector<llvm::StringRef> nameRefs(names.begin(), names.end());
+    bool failed = false, stated = false;
+    unsigned before = unknowns_;
+    auto bindParams = [&](Demand &d, mlir::ValueRange vars) {
+      for (mlir::BlockArgument a : entry.getArguments())
+        d.values[a] = vars[a.getArgNumber()];
+    };
+    auto body = [&](OpBuilder &ob, Location, mlir::ValueRange vars) -> Value {
+      OpBuilder::InsertionGuard g(b_);
+      b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
+      ++quantifierDepth_;
+      Demand d;
+      bindParams(d, vars);
+      size_t mark = pendingDefs_.size();
+      defsFrom_ = SIZE_MAX;
+      forceUnfold_ = callee.getOperation();
+      if (!specCall(callee, k, d))
+        failed = true;
+      forceUnfold_ = nullptr;
+      // The result's range and the callee's ensures, which come before
+      // the unfolding, are stated where it is called; repeated here they
+      // made a false goal time out again (#618).
+      if (defsFrom_ == SIZE_MAX)
+        failed = true;
+      Value facts = boolConst(true);
+      for (size_t i = mark; i < pendingDefs_.size(); ++i) {
+        nestedDefs_.erase(pendingDefs_[i]);
+        if (i < defsFrom_)
+          continue;
+        facts = andOf(facts, pendingDefs_[i]);
+        stated = true;
+      }
+      pendingDefs_.resize(mark);
+      --quantifierDepth_;
+      return facts;
+    };
+    llvm::SmallVector<Value> patternTerms;
+    auto patterns = [&](OpBuilder &ob, Location,
+                        mlir::ValueRange vars) -> mlir::ValueRange {
+      OpBuilder::InsertionGuard g(b_);
+      b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
+      llvm::SmallVector<Value> flat(vars.begin(), vars.end());
+      if (Value t = applySpecFun(callee, k, flat))
+        patternTerms.push_back(t);
+      else
+        failed = true;
+      return mlir::ValueRange(patternTerms);
+    };
+    OpBuilder::InsertionGuard guard(b_);
+    b_.setInsertionPointToEnd(solverBlock_);
+    auto q = create<mlir::smt::ForallOp>(
+        mlir::TypeRange(sorts), body, llvm::ArrayRef<llvm::StringRef>(nameRefs),
+        patterns);
+    if (failed || !stated || unknowns_ != before) {
+      eraseTerm(q);
+      return;
+    }
+    assertTerm(q.getResult());
   }
 
   // A spec call met while demanding a contract.
@@ -8798,6 +8929,11 @@ public:
   llvm::DenseMap<Operation *, bool> pureFunction_;
   llvm::SmallVector<Operation *> specStack_, ensuresStack_;
   std::vector<Value> pendingDefs_;
+  // Spec results defined over their own parameters in this query, and the
+  // one whose definition is being built (#618).
+  std::set<std::pair<Operation *, unsigned>> definedOverParams_;
+  Operation *forceUnfold_ = nullptr;
+  size_t defsFrom_ = 0;
   // The definitions of quantifiers nested in another (see `quantifier`):
   // facts for the enclosing quantifier's definitions, never hypotheses.
   llvm::DenseSet<Value> nestedDefs_;
