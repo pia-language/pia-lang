@@ -1,0 +1,18 @@
+(* A store into a `[unit]` element is rejected until zero-size buffers
+   are built (#828); it used to crash piac (#1647).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+(* CHECK: unit_slice_store_errors.pia:[[@LINE+4]]:3: error: slices of `unit` are not supported yet
+*)
+let put (a : borrowed inout mutable [unit]) (i : usize) : unit
+  requires i < len a
+= a.[i] <- ()
+
+let cell = type { units : [unit] }
+
+(* CHECK: unit_slice_store_errors.pia:[[@LINE+4]]:3: error: slices of `unit` are not supported yet
+*)
+let put_field (c : borrowed inout mutable cell) (i : usize) : unit
+  requires i < len c.units
+= c.units.[i] <- ()
