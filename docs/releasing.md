@@ -17,7 +17,11 @@ scarce, and a macOS job still waiting in a pull request's run kept that run's
 failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
 2026-12-14).
 
-- **Every push to `main`** runs `bazel test (macOS arm64)`, in batches. CI runs
+- **Every push to `main`** runs the macOS jobs, in batches: four proof shards,
+  `prove (macOS arm64, shard K/4)`, prove the library and leave it in the
+  remote cache, then three test shards, `bazel test (macOS arm64, shard K/3)`,
+  build and test the rest, while `package (macOS arm64)` builds the release
+  binaries beside them. CI runs
   on `main` one at a time and GitHub keeps only the newest waiting run, so
   while a macOS run is going the commits that land wait, and the next run
   tests the head of `main` as it then is. A run replaced this way shows as
@@ -40,7 +44,8 @@ The release is cut by a manual run of `ci.yml` on `main` with `release` set,
 and that run tests the commit on macOS itself. Its `publish-release` job tags
 and publishes only when, in that same run and on that same commit:
 
-- `bazel test (macOS arm64)` and `package (macOS arm64)` passed,
+- every `prove (macOS arm64)` and `bazel test (macOS arm64)` shard passed, and
+  `package (macOS arm64)` passed,
 - `bazel test (Linux x86_64)` passed, with the licence audit,
 - the proof benchmark gate passed, and
 - `MODULE.bazel` and the Linux `piac --version` say the release's version, and
@@ -75,6 +80,10 @@ time a patch is planned:
 gh api repos/pia-language/pia-lang/git/refs -f ref=refs/heads/release/0.2 \
   -f sha="$(gh api repos/pia-language/pia-lang/git/ref/tags/v0.2.0 --jq .object.sha)"
 ```
+
+A manual run uses the workflow file of the ref it runs on, so a new branch
+first gets the commits that taught CI about `release/**` (#1649) and any CI
+fix it needs, cherry-picked like the fixes below.
 
 1. **Issues.** The patch's issues carry `release: <version>` (for example
    `release: 0.2.1`). Each one is a fix: wrong code, an unsound or failing
