@@ -43,7 +43,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # release/<major>.<minor> branches carry patch releases cut from a tag
+    # (docs/releasing.md): pushes there test macOS like main does.
+    branches: [main, "release/**"]
   pull_request:
   merge_group:
   schedule:
@@ -1532,7 +1534,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       inputs.release != '' &&
-      github.ref == 'refs/heads/main' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
       needs.test.result == 'success' &&
       needs.package-macos.result == 'success' &&
       needs.linux.result == 'success' &&
@@ -1574,6 +1576,16 @@ jobs:
           RELEASE: ${{ inputs.release }}
         run: |
           set -euo pipefail
+          # A patch release comes from its own release/<major>.<minor> branch
+          # (docs/releasing.md), and only a release of that line does.
+          case "$GITHUB_REF" in
+            refs/heads/release/*)
+              line="${GITHUB_REF#refs/heads/release/}"
+              case "$RELEASE" in
+                "$line".*) ;;
+                *) echo "release $RELEASE is not on the $line line of $GITHUB_REF"; exit 1 ;;
+              esac ;;
+          esac
           grep -qx "module(name = \"pia\", version = \"$RELEASE\")" MODULE.bazel
           test -f "docs/releases/$RELEASE.md"
           mkdir -p linux && tar -xzf dist/pia-linux-x86_64.tar.gz -C linux
