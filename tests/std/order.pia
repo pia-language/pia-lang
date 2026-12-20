@@ -25,7 +25,6 @@
 // OPS-NEXT:  {{^}}interface Ops = sig{{$}}
 // OPS-NEXT:  {{^}}  let meta Eq : concept{{$}}
 // OPS-NEXT:  {{^}}  let meta Ord : concept{{$}}
-// OPS-NEXT:  {{^}}  let weight : (a : u8) -> usize ensures result = 2{{$}}
 // OPS-NEXT:  {{^}}  let same : (a : u8) -> (b : u8) -> bool ensures result <==> a = b costs calls <= 0 costs iterations <= 0{{$}}
 // OPS-NEXT:  {{^}}  let less : (a : u8) -> (b : u8) -> bool ensures result <==> a < b costs calls <= 0 costs iterations <= 0{{$}}
 // OPS:       {{^}}  let swap : (xs : borrowed inout mutable [i64]) -> (i : usize) -> (j : usize) -> unit requires i < len xs && j < len xs{{$}}

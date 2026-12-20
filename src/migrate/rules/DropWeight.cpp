@@ -76,8 +76,7 @@ void find(const Rule &rule, const syntax::Node &, std::string_view source,
       R"(^([ \t]*)let\s+(?:spec\s+)?weight\s*(:\s*)?(?:\(\s*\w+\s*:\s*(?:type|region)[^()]*\)\s*(?:->\s*)?)*\(\s*\w+\s*:\s*([^()]+?)\s*\)\s*(?:->|:)\s*usize\b)");
   static const std::regex oldBound(
       R"(^[ \t]*costs\s+(?:calls|iterations)\s*<=\s*weight\s+\w+\s*$)");
-  static const std::regex readsWeight(
-      R"(^[ \t]*costs\b.*\bweight\b)");
+  static const std::regex readsWeight(R"(^[ \t]*costs\b.*\bweight\b)");
   auto lint = [&](size_t from, size_t to, size_t column) {
     syntax::Lint l;
     l.name = rule.id;
@@ -141,13 +140,13 @@ void find(const Rule &rule, const syntax::Node &, std::string_view source,
       out.push_back(std::move(l));
     } else if (std::regex_search(line, readsWeight)) {
       syntax::Lint l = lint(at, at, line.find_first_not_of(" \t"));
-      l.message = cat(
-          "this bound reads 'weight', which Eq, Ord, Hash and Release no "
-          "longer require since ",
-          rule.adr,
-          ": name the cost of the compare, hash or release instead, as "
-          "'cost of same e x', 'cost of less x e', 'cost of hash x' or "
-          "'cost of release x'");
+      l.message =
+          cat("this bound reads 'weight', which Eq, Ord, Hash and Release no "
+              "longer require since ",
+              rule.adr,
+              ": name the cost of the compare, hash or release instead, as "
+              "'cost of same e x', 'cost of less x e', 'cost of hash x' or "
+              "'cost of release x'");
       l.preferred = false;
       out.push_back(std::move(l));
     }

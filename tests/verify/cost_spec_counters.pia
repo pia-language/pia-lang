@@ -1,0 +1,47 @@
+(* Cost specs per counter (ADR 0128, rung A): a spec function that reads
+   `cost of`, itself, as `hc x = cost of hash x`, or through a spec it
+   calls, as `pair_cost`, means one thing on each counter. In a bound on
+   calls, `hc x` is `cost of hash x` on calls, term for term as the call
+   adds it, and in a bound on iterations it is the cost on iterations. A
+   lemma about such a spec, as `pair_split`, holds on each counter, each
+   its own goal, and a call of the lemma gives both.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let meta Hashes (t : type) : concept = sig
+  let hash : (a : t) -> u64
+end
+
+(* a + b, or the largest usize when that overflows: how counters add. *)
+let spec sadd (a : usize) (b : usize) : usize =
+  if a <= 18446744073709551615 - b then a + b else 18446744073709551615
+
+let spec hc (t : type where Hashes t) (x : t) : usize = cost of hash x
+
+let spec pair_cost (t : type where Hashes t) (x : t) (y : t) : usize @opaque
+= sadd (sadd 1 (hc x)) (sadd 1 (hc y))
+
+let lemma pair_split (t : type where Hashes t) (x : t) (y : t) : unit
+  ensures pair_cost x y = sadd (sadd 1 (hc x)) (sadd 1 (hc y))
+  with pair_cost
+= ()
+
+let both (t : type where Hashes t) (x : t) (y : t) : u64
+  costs calls <= pair_cost x y
+  costs iterations <= sadd (hc x) (hc y)
+= pair_split x y;
+  let a = hash x in
+  let b = hash y in
+  a ^ b
+
+let hash (a : u8) : u64 = a
+
+let use (a : u8) (b : u8) : u64
+  costs calls <= 3
+= pair_split a b;
+  both a b
+
+(* Expected: both is proved once, over every cost hash has.
+// CHECK: cost_spec_counters.pia:29:3: proved: the cost on calls is within its bound [generic]
+// CHECK: cost_spec_counters.pia:30:3: proved: the cost on iterations is within its bound [generic]
+// CHECK: 0 failed
+*)

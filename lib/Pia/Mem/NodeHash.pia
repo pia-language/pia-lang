@@ -442,8 +442,8 @@ interface NodeHashes = sig
     ensures m.len = (if Pia.Mem.HashMap.at_key (old m.keys.slot) (old m.tags.slot) e.at x then old m.len else old m.len + 1)
     ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = (Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z || same x z)
     ensures m.abs = Pia.Theory.Assoc.Assoc.put (old m.abs) x y && (agree (old m) ==> agree m)
-    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1))
-    costs iterations <= (Pia.Mem.HashMap.hc x)
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Mem.HashMap.cw (old m.keys.slot) x) (Pia.Mem.HashMap.hc x)
   (** A node hash set: the map without values, its elements the store's keys, where they stay while they are in the set. The store's value allocator is galloc, which also gives the table's tags, held by the store; each entry's value is an unused byte. *)
   let hash_set = let (k : type) (ka : type) (ia : type) (ga : type) (r : region) => type { g : Pia.Mem.Nodes.nodes k u8 ka ga ia r; keys : Pia.Mem.Pool.lease k r; ids : Pia.Mem.Pool.lease u32 r; tags : Pia.Mem.Pool.lease u8 r; buckets : usize; len : usize; spec abs : Pia.Theory.Assoc.Assoc.map k bool }
   (** The set's invariant: the map's, with the tags held by the store. *)
@@ -1299,6 +1299,7 @@ let entry (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
    not there. No entry moves, so every loan is kept. *)
 let put_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (@keeps m : inout mutable hash_map k v ka va ia ga r) (x : k) (e : Pia.Mem.Map.spot) (y : v) : unit
 = shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
+  (if e.at < len m.keys.slot then Pia.Math.Cost.top_at m.keys.slot (len m.keys.slot) (let [x] (e : k) : usize => cost of same e x) e.at else ());
   if e.at < len m.keys.slot && m.tags.slot.[e.at] <> 0 && same m.keys.slot.[e.at] x then
     (Pia.Mem.HashMap.stored_by m.keys.slot m.tags.slot e.at;
      slot_entry m.keys.slot m.ids.slot m.tags.slot m.g e.at;

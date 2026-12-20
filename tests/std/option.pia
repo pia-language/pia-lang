@@ -16,6 +16,6 @@
 // IFACE:      {{^}}module Pia.Core.Option{{$}}
 // IFACE-NEXT: {{^}}interface Optional = sig{{$}}
 // IFACE-NEXT: {{^}}  let option = let (t : type) => type | None | Some of t{{$}}
-// IFACE:      {{^}}  let less : (t : type where Pia.Core.Order.Ord t) -> (a : option t) -> (b : option t) -> bool costs calls <= weight b costs iterations <= weight b{{$}}
+// IFACE:      {{^}}  let less : (t : type where Pia.Core.Order.Ord t) -> (a : option t) -> (b : option t) -> bool costs calls <= less_cost a b costs iterations <= less_cost a b{{$}}
 // IFACE-NEXT: {{^}}end{{$}}
 *)

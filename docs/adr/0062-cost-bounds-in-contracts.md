@@ -2,7 +2,7 @@
 
 Date: 2026-11-24
 
-Status: Accepted (2026-11-24, with Dean's answers below). Extended by [ADR 0121](0121-operation-count-bounds.md) (Accepted 2026-12-08): counters written as metaprograms over syntax, invariants piac writes, recurrences solved in Lean, and `@advisory` bounds.
+Status: Accepted (2026-11-24, with Dean's answers below). Extended by [ADR 0121](0121-operation-count-bounds.md) (Accepted 2026-12-08): counters written as metaprograms over syntax, invariants piac writes, recurrences solved in Lean, and `@advisory` bounds. Its key-weights amendment is superseded by [ADR 0128](0128-dependent-types-checked-by-z3.md), rung A.
 
 ## Context
 
@@ -158,6 +158,8 @@ Dean answered when he accepted it (2026-11-24):
 2. **A lint asks for bounds on the library.** `unbounded_cost` warns on an exported `Pia.Core` function with a loop or recursion and no cost clause (step 6).
 
 ## Amendment 2026-12-10: key weights
+
+**Superseded (2026-12-20)** by [ADR 0128](0128-dependent-types-checked-by-z3.md), rung A (#1251): `weight` is gone from `Eq`, `Ord`, `Hash` and `Release`. Each instance bounds its own `same`, `less`, `hash` and `release`, and the maps state their bounds through `cost of same`, `cost of hash` and `cost of release`. Migration rule `drop-weight` removes the old definitions. The text below records the route as it was.
 
 Dean chose this route on 2026-12-10 for #711, after the design review [Key weights and hash map cost bounds](https://claude.ai/artifact/NeVwhKvDQKEyRecQJhLZZS).
 

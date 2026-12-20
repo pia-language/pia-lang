@@ -3293,7 +3293,8 @@ class Gen {
           std::string saved = std::exchange(costCounter_, counter);
           R p = genPredicate(*c->kids[0]);
           costCounter_ = saved;
-          if (!p) return;
+          if (!p)
+            return;
           create<contract::EnsuresOp>(loc(*c), p->value);
         }
         continue;
@@ -5116,6 +5117,19 @@ class Gen {
       spentCounters(n, counters);
       if (counters.size() == 1)
         costCounter_ = *counters.begin();
+      // `spent iterations <= a && spent calls <= b`: each side on its own
+      // counter, as two predicates would be.
+      if (counters.size() > 1 && n.kind == NodeKind::Binary &&
+          n.text == "&&" && n.kids.size() == 2) {
+        R l = genPredicate(*n.kids[0]);
+        if (!l)
+          return l;
+        R r = genPredicate(*n.kids[1]);
+        if (!r)
+          return r;
+        return TV{create<mlir::arith::AndIOp>(loc(n), l->value, r->value),
+                  l->type};
+      }
     }
     // A lambda that reads `cost of` outside a cost clause, as in `requires
     // capr xs a m (let [x] (e : k) : usize => cost of less x e) w`, is
@@ -5154,12 +5168,13 @@ class Gen {
   // A spec function's body. One that reads `cost of` outside any cost
   // clause, itself, as `let spec same_cost a b = ... cost of same x y`, or
   // through its lambdas, as `let spec ceil m x = top xs n (let [x] (e : k)
-  // : usize => cost of less x e)`, is about no one counter, so it is made once for
-  // calls and once for iterations and means the larger of the two (both,
+  // : usize => cost of less x e)`, is about no one counter, so it is made once
+  // for calls and once for iterations and means the larger of the two (both,
   // for a bool), which bounds the read on either counter: a caller passes
   // it where a callee's `requires` caps both (ADR 0128, rung A).
   R genSpecBody(const Node &body, Type result) {
-    if (!costCounter_.empty() || !(lambdaReadsCost(body, true) || readsCost(body)))
+    if (!costCounter_.empty() ||
+        !(lambdaReadsCost(body, true) || readsCost(body)))
       return genContractExpr(body, result, true);
     Location l = loc(body);
     std::optional<TV> all;
@@ -16569,8 +16584,7 @@ class Gen {
     if (sig.item && specReadsCost(*sig.item))
       if (std::string c = specCounter(); !c.empty())
         callee = costVariant(sig, c);
-    auto call = create<mlir::func::CallOp>(loc(n), callee, results,
-                                              operands);
+    auto call = create<mlir::func::CallOp>(loc(n), callee, results, operands);
     if (options_.collect && !costSymbol_.empty())
       options_.collect->calls[costSymbol_].insert(sig.name);
     threadedResults_.clear();

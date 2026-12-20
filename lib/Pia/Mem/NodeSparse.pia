@@ -390,14 +390,28 @@ interface NodeSparses = sig
     ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 g) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 g) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))
-  (** The empty slot where x, which the map lacks, goes, in a map with room for one more entry: a search from x's bucket, which compares x with each entry on the way. *)
+  (** vacancy's cost, which compares nothing, fits the old bound a search from x's bucket had, one step of 1 + c per entry, whatever c is: so a caller that rebuilt the table before vacancy keeps its bound over the keys it started with. *)
+  let lemma vac_fit : (h : usize) -> (n : usize) -> (c : usize) -> unit
+    requires n < 9223372036854775807
+    ensures Pia.Math.Cost.sadd h n <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) c) h
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 h) (Pia.Math.Cost.sadd 4 n) <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) (Pia.Math.Cost.sadd 4 c)) (Pia.Math.Cost.sadd 3 h))) 1
+  (** seat_for's cost, through vacancy, which compares nothing, fits the bound it had through a search, whatever c is. *)
+  let lemma seat_fit : (a : usize) -> (h : usize) -> (n : usize) -> (c : usize) -> unit
+    requires n < 9223372036854775807
+    ensures Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 h) (Pia.Math.Cost.sadd 4 n))) 11))) <= Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) (Pia.Math.Cost.sadd 4 c)) (Pia.Math.Cost.sadd 3 h))) 1)) 11)))
+    ensures Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd h n) <= Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) c) h)
+  (** n steps cost at least n. *)
+  let lemma scan_ge : (n : usize) -> (w : usize) -> unit
+    ensures n <= Pia.Math.Cost.scan n w
+    decreases n
+  (** The empty slot where x, which the map lacks, goes, in a map with room for one more entry: a walk from x's bucket over the full slots, with no compare, since x is not there. *)
   let vacancy : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : borrowed sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> usize
     requires valid m && Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false && (m.len + 1) * 4 <= m.buckets * 3
     ensures result < 64 * len m.t.bl.slot && Pia.Mem.SparseHash.on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot result = false
     ensures forall (j in 0 .. 64 * len m.t.bl.slot). Pia.Mem.SparseHash.around (Pia.Mem.SparseHash.bucket (hash x) m.buckets) result j ==> Pia.Mem.SparseHash.on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j
     ensures forall (j in 0 .. 64 * len m.t.bl.slot). Pia.Mem.SparseHash.on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j = false || same (Pia.Mem.SparseHash.kat m.t.kl.slot m.t.bl.slot m.t.il.slot j) x = false
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw m.t.kl.slot x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)
-    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Mem.SparseHash.cw m.t.kl.slot x)) (Pia.Mem.SparseHash.hc x)
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Mem.SparseHash.hc x) m.len
+    costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.SparseHash.hc x)) (Pia.Math.Cost.sadd 4 m.len)
   (** The empty slot where x, which the map lacks, goes, with room for one more entry under three quarters' load; the map grows once, to twice the buckets, to get it, into a slab twice the size when its slab is full. Searches wrap, so the slot is always there. *)
   let room : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> result usize Pia.Mem.Alloc.oom
     requires valid m && Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
@@ -443,33 +457,31 @@ interface NodeSparses = sig
     ensures m.abs = old m.abs && (agree (old m) ==> agree m)
     costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)) 11))))))
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x)) (Pia.Mem.SparseHash.hc x))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of (old m.buckets)) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x)) (Pia.Mem.SparseHash.hc x)))
-  (** After ready_room found x's group block full and the slab out of room: moves the map to a slab twice the size and finds x's vacant slot there, ready. sl, gs, h37 and h62 bound the rebuild's slots, groups and heft, so the cost reads without old. *)
-  let respot : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> (spec sl : usize) -> (spec gs : usize) -> (spec h37 : usize) -> (spec h62 : usize) -> result usize Pia.Mem.Alloc.oom
+  (** After ready_room found x's group block full and the slab out of room: moves the map to a slab twice the size and finds x's vacant slot there, ready. sl and gs bound the rebuild's slots and groups, so the cost reads without old. *)
+  let respot : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> (spec sl : usize) -> (spec gs : usize) -> result usize Pia.Mem.Alloc.oom
     requires valid m && Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false && (m.len + 1) * 4 <= m.buckets * 3 && m.t.sb.sp.n <= 4194304
     requires len m.t.bl.slot <= 1099511627776 && len m.t.il.slot = len m.t.bl.slot && 64 * len m.t.bl.slot <= sl && Pia.Mem.SparseHash.groups m.buckets <= gs
-    requires Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot) = h37 && Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot) = h62
     ensures valid m && m.len = old m.len
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures (match result with | Ok q -> vacant m.t m.buckets m.len q x | Err _ -> true)
     ensures m.g.nopen = old m.g.nopen && m.g.nholes = old m.g.nholes && len m.g.kd.slot = len (old m.g.kd.slot)
     ensures m.abs = old m.abs && (agree (old m) ==> agree m)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd sl h37))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)) 11))
-    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 gs) (Pia.Math.Cost.sadd sl h62)) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x)) (Pia.Mem.SparseHash.hc x))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd sl (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.SparseHash.hc x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 11))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 gs) (Pia.Math.Cost.sadd sl (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.hc x) (old m.len))
   (** ready_room for the slot q that room found, and when x's group block is full and the slab out of room, respot. One call, so spot_for sums two costs. *)
-  let seat_for : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) -> (q : usize) -> (x : k) -> (spec sl : usize) -> (spec gs : usize) -> (spec h37 : usize) -> (spec h62 : usize) -> result usize Pia.Mem.Alloc.oom
+  let seat_for : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) -> (q : usize) -> (x : k) -> (spec sl : usize) -> (spec gs : usize) -> result usize Pia.Mem.Alloc.oom
     requires valid m && Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false && (m.len + 1) * 4 <= m.buckets * 3
     requires q < 64 * len m.t.bl.slot && Pia.Mem.SparseHash.on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot q = false
     requires forall (j in 0 .. 64 * len m.t.bl.slot). Pia.Mem.SparseHash.around (Pia.Mem.SparseHash.bucket (hash x) m.buckets) q j ==> Pia.Mem.SparseHash.on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j
     requires forall (j in 0 .. 64 * len m.t.bl.slot). Pia.Mem.SparseHash.on (len m.t.kl.slot) m.t.bl.slot m.t.il.slot j = false || same (Pia.Mem.SparseHash.kat m.t.kl.slot m.t.bl.slot m.t.il.slot j) x = false
     requires len m.t.bl.slot <= 1099511627776 && len m.t.il.slot = len m.t.bl.slot && 64 * len m.t.bl.slot <= sl && Pia.Mem.SparseHash.groups m.buckets <= gs
-    requires Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot) = h37 && Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot) = h62
     ensures valid m && m.len = old m.len
     ensures forall (z : k). Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot z = Pia.Mem.SparseHash.keyed (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) z
     ensures (match result with | Ok q2 -> vacant m.t m.buckets m.len q2 x | Err _ -> true)
     ensures m.g.nopen = old m.g.nopen && m.g.nholes = old m.g.nholes && len m.g.kd.slot = len (old m.g.kd.slot)
     ensures m.abs = old m.abs && (agree (old m) ==> agree m)
-    costs calls <= (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd sl h37))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)) 11))))
-    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 gs) (Pia.Math.Cost.sadd sl h62)) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x)) (Pia.Mem.SparseHash.hc x))
+    costs calls <= (Pia.Math.Cost.sadd 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd sl (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.SparseHash.hc x)) (Pia.Math.Cost.sadd 4 (old m.len)))) 11))))
+    costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 gs) (Pia.Math.Cost.sadd sl (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.hc x) (old m.len))
   (** entry's miss: spot_for, then a slot of the store made ready. One call, so entry sums two costs. *)
   let make_spot : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) -> (x : k) -> result usize Pia.Mem.Alloc.oom
     requires valid m && Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false
@@ -1206,19 +1218,36 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
         assert (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (old m.len + 62) 0 (64 * len m.t.bl.slot) = Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)));
         rebuild m (2 * m.buckets) (2 * m.t.sb.sp.n)))
 
+(* vacancy's cost fits the bound a search from x's bucket had. *)
+let lemma vac_fit (h : usize) (n : usize) (c : usize) : unit
+= scan_ge (n + 1) c;
+  scan_ge (n + 1) (Pia.Math.Cost.sadd 4 c)
+
+(* seat_for's cost through vacancy fits the bound it had through a search. *)
+let lemma seat_fit (a : usize) (h : usize) (n : usize) (c : usize) : unit
+= vac_fit h n c;
+  Pia.Math.Cost.sadd_mono 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 h) (Pia.Math.Cost.sadd 4 n)) 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) (Pia.Math.Cost.sadd 4 c)) (Pia.Math.Cost.sadd 3 h))) 1);
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 h) (Pia.Math.Cost.sadd 4 n))) 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) (Pia.Math.Cost.sadd 4 c)) (Pia.Math.Cost.sadd 3 h))) 1)) 11;
+  Pia.Math.Cost.sadd_mono a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 h) (Pia.Math.Cost.sadd 4 n))) 11) a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) (Pia.Math.Cost.sadd 4 c)) (Pia.Math.Cost.sadd 3 h))) 1)) 11);
+  Pia.Math.Cost.sadd_mono 1 (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 h) (Pia.Math.Cost.sadd 4 n))) 11)) 1 (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) (Pia.Math.Cost.sadd 4 c)) (Pia.Math.Cost.sadd 3 h))) 1)) 11));
+  Pia.Math.Cost.sadd_mono 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 h) (Pia.Math.Cost.sadd 4 n))) 11))) 11 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) (Pia.Math.Cost.sadd 4 c)) (Pia.Math.Cost.sadd 3 h))) 1)) 11)));
+  Pia.Math.Cost.sadd_mono a (Pia.Math.Cost.sadd h n) a (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (n + 1) c) h)
+
+(* n steps cost at least n. *)
+let lemma scan_ge (n : usize) (w : usize) : unit
+  decreases n
+= if n = 0 then Pia.Math.Cost.scan_zero w
+  else (scan_ge (n - 1) w; Pia.Math.Cost.scan_step (n - 1) w)
+
 (* The empty slot where x, which the map lacks, goes, in a map with room
-   for one more entry. *)
+   for one more entry: a walk over full slots, with no compare. *)
 let vacancy (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : borrowed sparse_hash_map k v ka va ia wa ua ca r) (x : k) : usize
 = shaped_open m.t m.g m.buckets m.len;
   Pia.Mem.SparseHash.spare m.t.bl.slot;
   Pia.Mem.SparseHash.filled_tally m.t.bl.slot (len m.t.bl.slot);
-  let q = Pia.Mem.SparseHash.probe m.t.kl.slot m.t.bl.slot m.t.il.slot m.buckets x in
   Pia.Mem.SparseHash.unkeyed m.t.kl.slot m.t.bl.slot m.t.il.slot x;
-  (if Pia.Mem.SparseHash.full_at m.t.bl.slot q then
-     (Pia.Mem.SparseHash.laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot; Pia.Mem.SparseHash.inside (len m.t.kl.slot) m.t.bl.slot m.t.il.slot q; assert false)
-   else ());
-  Pia.Mem.SparseHash.laid_elim (len m.t.kl.slot) m.t.bl.slot m.t.il.slot;
-  q
+  let h = hash x in
+  Pia.Mem.SparseHash.vacant_from m.t.kl.slot m.t.bl.slot m.t.il.slot m.buckets x h
 
 (* The empty slot where x, which the map lacks, goes, with room for one
    more entry under three quarters' load; the map grows once, to twice
@@ -1237,8 +1266,10 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
   | Ok ->
     (shaped_open m.t m.g m.buckets m.len;
      assert (m.len = old m.len);
-     Pia.Mem.SparseHash.sadd_le (spent calls) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw m.t.kl.slot x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1));
-     Pia.Mem.SparseHash.sadd_le (spent iterations) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (m.len + 1) (Pia.Mem.SparseHash.cw m.t.kl.slot x)) (Pia.Mem.SparseHash.hc x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x)) (Pia.Mem.SparseHash.hc x));
+     vac_fit (Pia.Mem.SparseHash.hc x) m.len (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x);
+     Pia.Math.Cost.sadd_mono 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.SparseHash.hc x)) (Pia.Math.Cost.sadd 4 m.len)) 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1);
+     Pia.Mem.SparseHash.sadd_le (spent calls) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.SparseHash.hc x)) (Pia.Math.Cost.sadd 4 m.len))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1));
+     Pia.Mem.SparseHash.sadd_le (spent iterations) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.hc x) m.len) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x)) (Pia.Mem.SparseHash.hc x));
      Ok (vacancy m x))
 
 (* ready_slot at the map level: makes x's group ready for the vacant slot
@@ -1265,18 +1296,20 @@ let spot_for (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r
   let b0 : usize = m.buckets in
   let q = room m x? in
   shaped_open m.t m.g m.buckets m.len;
-  seat_for m q x (Pia.Math.Cost.sadd l0 (Pia.Mem.SparseHash.grown_slots b0)) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of b0) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled b0))) (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot)) (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot))
+  seat_fit (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Mem.SparseHash.hc x) (old m.len) (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x);
+  seat_fit (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of (old m.buckets)) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.grown_slots (old m.buckets))) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Mem.SparseHash.hc x) (old m.len) (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x);
+  seat_for m q x (Pia.Math.Cost.sadd l0 (Pia.Mem.SparseHash.grown_slots b0)) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.groups_of b0) (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled b0)))
 
 (* After ready_room found x's group block full and the slab out of room:
    a slab twice the size, and x's vacant slot there. *)
-let respot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (x : k) (spec sl : usize) (spec gs : usize) (spec h37 : usize) (spec h62 : usize) : result usize Pia.Mem.Alloc.oom
+let respot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (x : k) (spec sl : usize) (spec gs : usize) : result usize Pia.Mem.Alloc.oom
 = shaped_open m.t m.g m.buckets m.len;
-  Pia.Mem.SparseHash.sadd_le (64 * len m.t.bl.slot) h37 sl h37;
-  Pia.Mem.SparseHash.sadd_le (64 * len m.t.bl.slot) h62 sl h62;
+  Pia.Mem.SparseHash.sadd_le (64 * len m.t.bl.slot) (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot)) sl (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot));
+  Pia.Mem.SparseHash.sadd_le (64 * len m.t.bl.slot) (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot)) sl (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot));
   Pia.Mem.SparseHash.sadd_le 7 (Pia.Mem.SparseHash.groups m.buckets) 7 gs;
-  Pia.Mem.SparseHash.sadd_le 560 (Pia.Math.Cost.sadd (64 * len m.t.bl.slot) h37) 560 (Pia.Math.Cost.sadd sl h37);
-  Pia.Mem.SparseHash.sadd_le 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len m.t.bl.slot) h37)) 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd sl h37));
-  Pia.Mem.SparseHash.sadd_le (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups m.buckets)) (Pia.Math.Cost.sadd (64 * len m.t.bl.slot) h62) (Pia.Math.Cost.sadd 7 gs) (Pia.Math.Cost.sadd sl h62);
+  Pia.Mem.SparseHash.sadd_le 560 (Pia.Math.Cost.sadd (64 * len m.t.bl.slot) (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot))) 560 (Pia.Math.Cost.sadd sl (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot)));
+  Pia.Mem.SparseHash.sadd_le 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len m.t.bl.slot) (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot)))) 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd sl (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 37) 0 (64 * len m.t.bl.slot))));
+  Pia.Mem.SparseHash.sadd_le (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups m.buckets)) (Pia.Math.Cost.sadd (64 * len m.t.bl.slot) (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot))) (Pia.Math.Cost.sadd 7 gs) (Pia.Math.Cost.sadd sl (Pia.Mem.SparseHash.heft m.t.kl.slot m.t.bl.slot m.t.il.slot 0 (m.len + 62) 0 (64 * len m.t.bl.slot)));
   match rebuild m m.buckets (2 * m.t.sb.sp.n) with
   | Ok ->
     (let q2 = vacancy m x in
@@ -1285,12 +1318,12 @@ let respot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
 
 (* ready_room for the slot q that room found, then respot when the
    slab is out of room. *)
-let seat_for (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (q : usize) (x : k) (spec sl : usize) (spec gs : usize) (spec h37 : usize) (spec h62 : usize) : result usize Pia.Mem.Alloc.oom
+let seat_for (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (q : usize) (x : k) (spec sl : usize) (spec gs : usize) : result usize Pia.Mem.Alloc.oom
 = if ready_room m q x then Ok q
   else
     (shaped_open m.t m.g m.buckets m.len;
      if m.t.sb.sp.n > 4194304 then Err OutOfMemory
-     else respot m x sl gs h37 h62)
+     else respot m x sl gs)
 
 (* entry's miss: spot_for, then a slot of the store made ready. *)
 let make_spot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (wa : type where Pia.Mem.Pool.Freeing wa u64 r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (ca : type where Pia.Mem.Pool.Freeing ca u8 r) (m : inout mutable sparse_hash_map k v ka va ia wa ua ca r) (x : k) : result usize Pia.Mem.Alloc.oom

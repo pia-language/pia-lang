@@ -2,7 +2,7 @@
 
 Date: 2026-12-11
 
-Status: Accepted (2026-12-11, Dean), with his answers to its four questions on decision cards on 2026-12-10 (below). Scheduled for a later release, in the [Pia in Pia](../roadmap.md#pia-in-pia) milestone (Dean, 2026-12-11), except rung A, which Dean moved into 0.2.0 on 2026-12-16 as the fix for the proof cost of the hash tables' bounds (#1441); tracked by #1251. The design was reviewed as a visual document first: [Pia dependent types](https://claude.ai/artifact/Xdivq1ChSqLyqvj9M9hsFU).
+Status: Accepted (2026-12-11, Dean), with his answers to its four questions on decision cards on 2026-12-10 (below). Scheduled for a later release, in the [Pia in Pia](../roadmap.md#pia-in-pia) milestone (Dean, 2026-12-11), except rung A, which Dean moved into 0.2.0 on 2026-12-16 as the fix for the proof cost of the hash tables' bounds (#1441); rung A is tracked by #1251, rungs B to D by #1596 (Dean, 2026-12-20). The design was reviewed as a visual document first: [Pia dependent types](https://claude.ai/artifact/Xdivq1ChSqLyqvj9M9hsFU).
 
 ## Context
 
@@ -128,7 +128,7 @@ A type index carries a fact every holder of a value must keep: a length, a shape
 
 Each step is its own PR, with its tests in `tests/verify`, the skills and the public docs (`tour.md`, `features.md`). Rung A is in 0.2.0 (Dean, 2026-12-16); the rest is for a later release, with the Pia in Pia milestone.
 
-1. **Rung A:** `cost of f`; requirement costs as uninterpreted spec functions in generic proofs; `total` and its lemmas in `Pia.Math.Cost`; HashMap, SparseHash, NodeHash and NodeSparse bounds on it; `weight` removed from the concepts with migration rule `drop-weight`. It lands in three PRs: `cost of g x` for a named function, with each call of `g` added by that name where a bound names it (tests/verify/cost_named.pia); then requirement costs and `total`; then the tables' bounds and `weight`'s removal.
+1. **Rung A:** `cost of f`; requirement costs as uninterpreted spec functions in generic proofs; `total` and its lemmas in `Pia.Math.Cost`; HashMap, SparseHash, NodeHash and NodeSparse bounds on it; `weight` removed from the concepts with migration rule `drop-weight`. It lands in three PRs: `cost of g x` for a named function, with each call of `g` added by that name where a bound names it (tests/verify/cost_named.pia); then requirement costs and `total`; then the tables' bounds and `weight`'s removal. In that last step a spec function that reads `cost of`, as `hc x = cost of hash x`, means one thing on each counter: a bound on calls reads its copy on calls, term for term as a call adds the cost, and a lemma about it holds on each counter, so a table's bound loses nothing to a maximum over the two.
 2. **Rung B:** run-time indices behind a borrow or a pointer; index equations as goals; static and erased indices; `spec` indices; `split` in `Pia.Core`; `Pia.Linalg` and `Pia.Tensor` shapes from run-time values.
 3. **Rung C:** dependent fields, tag-field layout, `match` refinement; `Pia.Codec` and the HTTP/2 framer as first users.
 4. **Rung D:** indexed constructors, refinement in arms, typestate with `@linear`; the prover in Pia's terms as first user.
