@@ -5958,18 +5958,23 @@ public:
     // range facts above, Z3 bit-blasts them to find it. A cost bound's
     // products (`spent iterations <= i * m`, ADR 0062) then compare two
     // terms it cannot tell are equal, and a quantified invariant read at
-    // `exit` cost 3M where `exit = ub` costs 8k (String.pia's spotted,
-    // #1570).
-    if (stepConst && stepConst.value() == 1) {
+    // a symbolic `exit` cost 3M where `exit = ub` costs 8k (String.pia's
+    // spotted, #1570). A constant `ub` already pins `exit` through those
+    // facts, and saying it again only reshuffled Z3's search: an
+    // assertion after a loop to 2^32 in BtreeNodePair's but_put timed
+    // out. Functions without a cost bound keep that query.
+    auto range = [](Value index) -> std::optional<Interval> {
+      if (auto t = index.getDefiningOp<ToIndexOp>())
+        return valueRange(t.getInput());
+      return std::nullopt;
+    };
+    auto lr = range(forOp.getLowerBound()), ur = range(forOp.getUpperBound());
+    bool constantUb = ur && ur->first == ur->second;
+    if (stepConst && stepConst.value() == 1 &&
+        (fn_->hasAttr("pia.costs") || floatReals_ || !constantUb)) {
       // When the bounds' ranges say the loop cannot run backwards, as in
       // `0..n`, it is `exit = ub` whether or not the loop ran, which Z3
       // substitutes.
-      auto range = [](Value index) -> std::optional<Interval> {
-        if (auto t = index.getDefiningOp<ToIndexOp>())
-          return valueRange(t.getInput());
-        return std::nullopt;
-      };
-      auto lr = range(forOp.getLowerBound()), ur = range(forOp.getUpperBound());
       if (lr && ur && ur->first.sge(lr->second))
         assume(eq(exit, ub));
       else
