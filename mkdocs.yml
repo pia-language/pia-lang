@@ -112,6 +112,7 @@ nav:
       - "Spectre, Meltdown and Rowhammer": cases/spectre-rowhammer.pia.md
   - Status and roadmap: status.md
   - Cutting a release: releasing.md
+  - "Release notes: 0.2.0": releases/0.2.0.md
   - "Release notes: 0.1.0": releases/0.1.0.md
   - Roadmap: roadmap.md
   - Design:
